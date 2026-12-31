@@ -443,6 +443,8 @@ impl Runner {
             || crate::polar_vision::run_custom_object_script(self, &name, self_object)
             || crate::telos_surface_politics::run_custom_object_script(self, &name, self_object)
             || crate::midgame_factions::run_custom_object_script(self, &name, self_object)
+            || crate::korriban_echoes::run_custom_object_script(self, &name, self_object)
+            || crate::dantooine_politics::run_custom_object_script(self, &name, self_object)
             || crate::resonance_cascades::run_custom_object_script(self, &name, self_object)
             || crate::telos_palindrome::run_custom_object_script(self, &name, self_object)
             || crate::kreia_telepathy::run_custom_object_script(self, &name, self_object)

@@ -40,6 +40,8 @@ use std::f32::consts::FRAC_PI_2;
 use tsl_dialogue::model::{
     Camera, Dlg, Link, LocText, Node, Res, Stage, angle_cycle, res_from_text,
 };
+use tsl_nwscript::vm::Value;
+use tsl_world::object::ObjectId;
 
 use crate::area::Thing;
 use crate::barks::Said;
@@ -47,7 +49,7 @@ use crate::citadel_orbital::{GLOBAL_CIT_PROSP, pc_credits, adjust_pc_credits};
 use crate::disturbances::{
     EchoPolarity, GLOBAL_DISTURB_106PER, GLOBAL_FORCE_SIGHT, PLANET_CITADEL, PLANET_DANTOOINE,
     PLANET_DXUN, PLANET_MALACHOR_V, PLANET_NAR_SHADDAA, PLANET_ONDERON, PLANET_PERAGUS,
-    PLANET_TELOS, STATE_COMBAT_DEFEATED, has_force_sight,
+    PLANET_TELOS, STATE_COMBAT_DEFEATED, exile_pc, has_force_sight,
 };
 use crate::faction_bridge::{
     self, COURT_PENDING, FactionId, FactionStanding, GLOBAL_GOTO_UNLOCKED,
@@ -61,6 +63,7 @@ use crate::phase_d::{
     GLOBAL_REP_STABILITY,
 };
 use crate::script::Runner;
+use crate::torment_philosophy::{exile_effective_intelligence, exile_effective_wisdom};
 
 // =================================================================================================
 // Persistent Global Variable Keys (Strictly <= 21 ASCII Bytes for GLOBALVARS.res)
@@ -77,12 +80,19 @@ pub const GLOBAL_RES_EXEC_A: &str = "PR_RES_EXEC_A";
 pub const GLOBAL_RES_EXEC_B: &str = "PR_RES_EXEC_B";
 /// Early Force Sight grant from the Telos Military Base Awakened Tank Golem (`INT >= 16`).
 pub const GLOBAL_TEL_GOLEM_FSIGHT: &str = "PR_TEL_GOLEM_FSIGHT";
+/// Shared Cycles & Echoes bitmask A (`bits 0..=7`); bit 7 (`0x80`) = Macro-Echo Synthesis.
+pub const GLOBAL_CYCLE_MASK_A: &str = "PR_CYCLE_MASK_A";
 
-pub const ALL_RESONANCE_GLOBAL_KEYS: [&str; 12] = [
+/// `PR_CYCLE_MASK_A` bit 7 (`0x80`): Macro-Echo Synthesis at `pr_goto_net` (`WIS 16` or `INT 16` + Force Sight).
+/// Note: `PR_CYCLE_MASK_B` bit 5 (`0x20`, Clangorous Rapture Tier 4) is owned exclusively by `cycles_echoes.rs`.
+pub const CYCLE_A_MACRO_ECHO: u8 = 1 << 7;
+
+pub const ALL_RESONANCE_GLOBAL_KEYS: [&str; 13] = [
     GLOBAL_GOTO_DIR_MASK,
     GLOBAL_RES_EXEC_A,
     GLOBAL_RES_EXEC_B,
     GLOBAL_TEL_GOLEM_FSIGHT,
+    GLOBAL_CYCLE_MASK_A,
     GLOBAL_RESONANCE_A,
     GLOBAL_RESONANCE_B,
     GLOBAL_FORCE_SIGHT,
@@ -121,8 +131,12 @@ const S_CHK_FS_ON: &str = "pr_g0n_fs";
 const S_CHK_FS_OFF: &str = "pr_g0n_nofs";
 const S_CHK_ASCEND: &str = "pr_g0n_asc";
 const S_ACT_SYNC_RES: &str = "pr_g0n_sync";
+const S_CHK_MAC_WIS: &str = "pr_g0n_mw";
+const S_CHK_MAC_INT: &str = "pr_g0n_mi";
+const S_ACT_MAC_WIS: &str = "pr_g0n_amw";
+const S_ACT_MAC_INT: &str = "pr_g0n_ami";
 
-pub const ALL_RESONANCE_RESREFS: [&str; 19] = [
+pub const ALL_RESONANCE_RESREFS: [&str; 23] = [
     TAG_GOTO_CONSOLE,
     DLG_GOTO_CONSOLE,
     S_OBJ_GOTO_NET,
@@ -142,6 +156,10 @@ pub const ALL_RESONANCE_RESREFS: [&str; 19] = [
     S_CHK_FS_OFF,
     S_CHK_ASCEND,
     S_ACT_SYNC_RES,
+    S_CHK_MAC_WIS,
+    S_CHK_MAC_INT,
+    S_ACT_MAC_WIS,
+    S_ACT_MAC_INT,
 ];
 
 // Compile-time invariants: globals <= 21 ASCII bytes; ResRefs/tags/scripts <= 16 lowercase ASCII.
@@ -1217,6 +1235,9 @@ pub fn format_resonance_ledger(runner: &Runner) -> String {
             sensed_n
         ));
     }
+    if (faction_bridge::read_raw_u8(runner, GLOBAL_CYCLE_MASK_A) & CYCLE_A_MACRO_ECHO) != 0 {
+        s.push_str("Macro-Echo Vector: CONVERGING BEYOND THE OUTER RIM\n");
+    }
     s
 }
 
@@ -1391,7 +1412,16 @@ pub fn build_goto_console_dlg(runner: &Runner) -> Dlg {
             ],
         ),
         // E2: Force Sight Resonance Ledger active readout
-        entry_node(&ledger, S_ACT_SYNC_RES, vec![rlink(11), rlink(4)]),
+        entry_node(
+            &ledger,
+            S_ACT_SYNC_RES,
+            vec![
+                link(12, S_CHK_MAC_WIS),
+                link(13, S_CHK_MAC_INT),
+                rlink(11),
+                rlink(4),
+            ],
+        ),
         // E3: Force Sight inactive note
         entry_node(
             "My statistical models detect clustering anomalies across Telos, Nar Shaddaa, and Onderon, yet my optical sensors cannot read whatever tremor binds them. Should you ever learn to see through the Force as you claim Jedi can, return here.",
@@ -1411,6 +1441,18 @@ pub fn build_goto_console_dlg(runner: &Runner) -> Dlg {
         entry_node(SHADOW_DIRECTIVES[3].execution_report, "", vec![rlink(11), rlink(4)]),
         entry_node(SHADOW_DIRECTIVES[4].execution_report, "", vec![rlink(11), rlink(4)]),
         entry_node(SHADOW_DIRECTIVES[5].execution_report, "", vec![rlink(11), rlink(4)]),
+        // E11: Macro-Echo Synthesis (WIS 16 + Force Sight -> PR_CYCLE_MASK_A bit 7)
+        entry_node(
+            "Intriguing. You describe an outward resonance pull beyond the Outer Rim, and my long-range HoloNet relays do register an unexplained harmonic drift past Republic border buoys. Whatever your Force Sight hears, the shocks from Peragus and Telos are not fading -- they are traveling outward toward an unseen receiver.",
+            "",
+            vec![rlink(11), rlink(4)],
+        ),
+        // E12: Macro-Echo Synthesis (INT 16 + Force Sight -> PR_CYCLE_MASK_A bit 7)
+        entry_node(
+            "Cross-correlating your vector projection against forty years of Republic trade collapses yields a troubling fit. The fault lines do not dissipate with distance; they converge on bearings beyond the Unknown Regions frontier. If an external actor is harvesting galactic instability, my stabilization projections will require revision.",
+            "",
+            vec![rlink(11), rlink(4)],
+        ),
     ];
 
     let cost_label = |d: ShadowDirective| -> String {
@@ -1443,6 +1485,16 @@ pub fn build_goto_console_dlg(runner: &Runner) -> Dlg {
         reply_node(&cost_label(ShadowDirective::OnderonCovertSupply), S_DIR_EXEC_4, vec![rlink(9)]),
         reply_node(&cost_label(ShadowDirective::OrbitalTradeHubSurge), S_DIR_EXEC_5, vec![rlink(10)]),
         reply_node("Return to main terminal menu.", "", vec![rlink(0)]),
+        reply_node(
+            "[Wisdom 16 / Force Sight] Focus past the local nodes -- these echoes do not fade; they pull outward past the Rim.",
+            S_ACT_MAC_WIS,
+            vec![rlink(11)],
+        ),
+        reply_node(
+            "[Intelligence 16 / Force Sight] Correlate the fault-line trajectories -- every crisis converges on one bearing beyond known space.",
+            S_ACT_MAC_INT,
+            vec![rlink(12)],
+        ),
     ];
 
     wrap_dlg(vec![rlink(0)], entries, replies)
@@ -1569,11 +1621,78 @@ fn can_run_directive(runner: &Runner, d: ShadowDirective) -> bool {
         && pc_credits(runner) >= directive_effective_cost(runner, d)
 }
 
+fn award_xp_to_exile(runner: &mut Runner, owner: u32, xp: i32) {
+    if xp <= 0 {
+        return;
+    }
+    let Some(exile) = exile_pc(runner) else {
+        return;
+    };
+    let had_table = runner.server.party.table.is_some();
+    let _ = runner.engine_call(
+        "GiveXPToCreature",
+        &[Value::Object(exile), Value::Int(xp)],
+        owner,
+    );
+    if !had_table
+        && let Some(Thing::Creature(c)) = runner
+            .server
+            .area
+            .as_mut()
+            .and_then(|a| a.objects.get_mut(&ObjectId(exile)))
+    {
+        c.data.stats.experience = c.data.stats.experience.saturating_add(xp as u32);
+    }
+}
+
+/// Returns `true` if `PR_CYCLE_MASK_A` bit 7 (`0x80`, Macro-Echo Synthesis) can be committed.
+pub fn can_synthesize_macro_echo(runner: &Runner, use_int: bool) -> bool {
+    let Some(exile) = exile_pc(runner) else {
+        return false;
+    };
+    if runner.server.party.controlled_creature() != exile {
+        return false;
+    }
+    if !has_active_force_sight(runner) {
+        return false;
+    }
+    if (faction_bridge::read_raw_u8(runner, GLOBAL_CYCLE_MASK_A) & CYCLE_A_MACRO_ECHO) != 0 {
+        return false;
+    }
+    if use_int {
+        exile_effective_intelligence(runner) >= 16
+    } else {
+        exile_effective_wisdom(runner) >= 16
+    }
+}
+
+fn commit_macro_echo_synthesis(runner: &mut Runner, owner: u32, use_int: bool) {
+    ensure_globals(runner);
+    if !can_synthesize_macro_echo(runner, use_int) {
+        return;
+    }
+    let cur = faction_bridge::read_raw_u8(runner, GLOBAL_CYCLE_MASK_A);
+    faction_bridge::write_raw_u8(runner, GLOBAL_CYCLE_MASK_A, cur | CYCLE_A_MACRO_ECHO);
+    award_xp_to_exile(runner, owner, 400);
+    if use_int && faction_bridge::is_goto_unlocked(runner) {
+        let _ = faction_bridge::adjust_rep_with_notice(
+            runner,
+            FactionId::GotoShadowNetwork,
+            4,
+            "Macro-Echo Vector Analysis",
+        );
+    }
+    runner.server.barks.said.push(Said::Log {
+        line: b"Macro-Echo Synthesis: Galactic resonance vectors converge beyond the Outer Rim."
+            .to_vec(),
+    });
+}
+
 /// Dispatches G0-T0 Shadow Network Console conditionals and directive action scripts.
 pub fn run_custom_dialogue_script(
     runner: &mut Runner,
     name: &str,
-    _owner: u32,
+    owner: u32,
 ) -> Option<Option<i32>> {
     match name {
         S_DIR_AVAIL_0 => Some(Some(i32::from(can_run_directive(runner, ShadowDirective::HuttFuelRedirect)))),
@@ -1588,6 +1707,8 @@ pub fn run_custom_dialogue_script(
             faction_bridge::is_goto_unlocked(runner)
                 && faction_bridge::get_rep(runner, FactionId::GotoShadowNetwork) >= GOTO_ASCENDANT_MIN,
         ))),
+        S_CHK_MAC_WIS => Some(Some(i32::from(can_synthesize_macro_echo(runner, false)))),
+        S_CHK_MAC_INT => Some(Some(i32::from(can_synthesize_macro_echo(runner, true)))),
         S_DIR_EXEC_0 => {
             let _ = execute_shadow_directive(runner, ShadowDirective::HuttFuelRedirect);
             Some(None)
@@ -1614,6 +1735,14 @@ pub fn run_custom_dialogue_script(
         }
         S_ACT_SYNC_RES => {
             let _ = evaluate_and_execute_cascades(runner);
+            Some(None)
+        }
+        S_ACT_MAC_WIS => {
+            commit_macro_echo_synthesis(runner, owner, false);
+            Some(None)
+        }
+        S_ACT_MAC_INT => {
+            commit_macro_echo_synthesis(runner, owner, true);
             Some(None)
         }
         _ => None,
@@ -1703,14 +1832,75 @@ mod tests {
         let dlg = build_goto_console_dlg(&r);
         assert!(dlg.ok && dlg.stage == Stage::Done);
         for (i, e) in dlg.entries.iter().enumerate() {
+            assert_eq!(e.sound, [0; 16], "E{i} must obey Rule 10 empty sound");
+            assert_eq!(e.sound_exists, 0);
             let txt = String::from_utf8_lossy(&e.text.as_ref().unwrap().strings[0].1);
             assert!(txt.is_ascii(), "E{i} must be pure ASCII");
             assert!(!txt.contains("003ebo") && !txt.contains("PR_"), "E{i} leaked dev ID");
         }
         for (i, rep) in dlg.replies.iter().enumerate() {
+            assert_eq!(rep.sound, [0; 16], "R{i} must obey Rule 10 empty sound");
             let txt = String::from_utf8_lossy(&rep.text.as_ref().unwrap().strings[0].1);
             assert!(txt.is_ascii(), "R{i} must be pure ASCII");
         }
+    }
+
+    #[test]
+    fn macro_echo_synthesis_enforces_force_sight_wis_int_and_never_writes_cycle_mask_b() {
+        let mut r = make_runner("003ebo", 5000);
+        ensure_globals(&mut r);
+        unlock_goto(&mut r);
+
+        // 1. Default INT 10 / WIS 10 + NO Force Sight -> both gates locked and raw actions no-op!
+        assert_eq!(run_custom_dialogue_script(&mut r, S_CHK_MAC_WIS, 0), Some(Some(0)));
+        assert_eq!(run_custom_dialogue_script(&mut r, S_CHK_MAC_INT, 0), Some(Some(0)));
+        assert_eq!(run_custom_dialogue_script(&mut r, S_ACT_MAC_INT, 0), Some(None));
+        assert_eq!(faction_bridge::read_raw_u8(&r, GLOBAL_CYCLE_MASK_A), 0);
+        assert_eq!(faction_bridge::read_raw_u8(&r, "PR_CYCLE_MASK_B"), 0);
+
+        // 2. Grant Force Sight + INT 16 (WIS still 12) -> INT Macro-Echo unlocks, WIS stays locked!
+        faction_bridge::write_raw_u8(&mut r, GLOBAL_TEL_GOLEM_FSIGHT, 1);
+        let pc_id = exile_pc(&r).unwrap();
+        if let Some(Thing::Creature(c)) = r
+            .server
+            .area
+            .as_mut()
+            .unwrap()
+            .objects
+            .get_mut(&ObjectId(pc_id))
+        {
+            // GFF order: [STR, DEX, INT, WIS, CON, CHA]
+            c.data.stats.abilities = [10, 10, 16, 12, 10, 10];
+        }
+        assert_eq!(run_custom_dialogue_script(&mut r, S_CHK_MAC_WIS, 0), Some(Some(0)));
+        assert_eq!(run_custom_dialogue_script(&mut r, S_CHK_MAC_INT, 0), Some(Some(1)));
+
+        // Commit Macro-Echo Synthesis via INT 16 reply -> sets PR_CYCLE_MASK_A bit 7 (0x80) idempotently,
+        // leaves PR_CYCLE_MASK_B strictly untouched (owned by cycles_echoes.rs Tier 4!), and stays
+        // alignment-neutral (zero forced Purple center-pull on factual deductions)!
+        assert_eq!(run_custom_dialogue_script(&mut r, S_ACT_MAC_INT, 0), Some(None));
+        assert_ne!(
+            faction_bridge::read_raw_u8(&r, GLOBAL_CYCLE_MASK_A) & CYCLE_A_MACRO_ECHO,
+            0
+        );
+        assert_eq!(
+            faction_bridge::read_raw_u8(&r, "PR_CYCLE_MASK_B"),
+            0,
+            "resonance_cascades must NEVER write PR_CYCLE_MASK_B (cycles_echoes.rs owns Tier 4 0x20)"
+        );
+        assert_eq!(
+            faction_bridge::read_raw_u8(&r, crate::phase_a::GLOBAL_UNDIVIDED_PTS),
+            0,
+            "factual Macro-Echo deduction must not trigger Purple center-pull"
+        );
+        assert_eq!(run_custom_dialogue_script(&mut r, S_CHK_MAC_INT, 0), Some(Some(0)));
+        assert_eq!(run_custom_dialogue_script(&mut r, "pr_g0n_rap", 0), None);
+        assert_eq!(run_custom_dialogue_script(&mut r, "pr_g0n_arap", 0), None);
+
+        let ledger = format_resonance_ledger(&r);
+        assert!(ledger.contains("CONVERGING BEYOND THE OUTER RIM"));
+        assert!(!ledger.contains("CLANGOROUS RAPTURE PERCEIVED"));
+        assert!(ledger.is_ascii());
     }
 
     #[test]

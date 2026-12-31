@@ -84,6 +84,31 @@ pub const GLOBAL_MID_FAC_A: &str = "PR_MID_FAC_A";
 /// - `bit 7`: Citadel-Revenge Exchange Hit Squad confrontation triggered
 pub const GLOBAL_MID_FAC_B: &str = "PR_MID_FAC_B";
 
+/// Shared Cycles & Echoes bitmask A (`80bf724f` contract, `Image::extended`, 0 vanilla slots):
+/// - `bit 3` (`0x08`): Nar Shaddaa -- Echo of Mass Suffering (`301nar..303nar`)
+/// - `bit 4` (`0x10`): Onderon / Dxun -- Mandalorian War Cycle (`502ond`, `401dxn`)
+/// - `bit 5` (`0x20`): Dantooine -- Republic Collapse Cadence (`601dan`)
+pub const GLOBAL_CYCLE_MASK_A: &str = "PR_CYCLE_MASK_A";
+pub const CYCLE_A_NAR_SUFFERING: u8 = 1 << 3;
+pub const CYCLE_A_OND_WAR_CYCLE: u8 = 1 << 4;
+pub const CYCLE_A_DAN_REP_CADENCE: u8 = 1 << 5;
+
+/// Idempotent Wave 5 paired WIS/INT Socratic Cycle deduction guard (`Image::extended`, 0 vanilla slots):
+/// - `bit 0` (`0x01`): `301nar` Exchange Handler Dal / Hitman Varro (Suffering-Echo)
+/// - `bit 1` (`0x02`): `302nar` Refugee Broker Sera-Lin / Serocco Quartermaster Tor (Suffering-Echo)
+/// - `bit 2` (`0x04`): `303nar` Hutt Cartel Factor Grakk Voss (Suffering-Echo)
+/// - `bit 3` (`0x08`): `502ond` Royalist Hal / Separatist Vex (Mandalorian/Onderon War Cycle)
+/// - `bit 4` (`0x10`): `401dxn` Clan Ordo Marshal Keldar Ordo (Mandalorian War Cycle)
+/// - `bit 5` (`0x20`): `601dan` Republic Logistics Officer Lt. Maris Tane (Republic Collapse Cadence)
+/// (Bits 6..=7 are owned by `telos_surface_politics.rs` -- zero overlap.)
+pub const GLOBAL_W5_WISINT_M: &str = "PR_W5_WISINT_M";
+pub const W5_BIT_NAR_EXCH: u8 = 1 << 0;
+pub const W5_BIT_NAR_QUAD: u8 = 1 << 1;
+pub const W5_BIT_NAR_HUTT: u8 = 1 << 2;
+pub const W5_BIT_OND_WAR: u8 = 1 << 3;
+pub const W5_BIT_DXN_WAR: u8 = 1 << 4;
+pub const W5_BIT_DAN_REP: u8 = 1 << 5;
+
 pub const MID_A_EXCH_SUMMIT_DONE: u8 = 1 << 0;
 pub const MID_A_EXCH_REVENGE_BEAT: u8 = 1 << 1;
 pub const MID_A_EXCH_CONTRACT_HI: u8 = 1 << 2;
@@ -108,10 +133,10 @@ pub const JRL_MID_OND: &str = "pr_mf_ond";
 pub const JRL_MID_DAN: &str = "pr_mf_dan";
 
 /// `planetary.2da` row indices for Journal planet headers.
-const PLANET_DANTOOINE: i32 = 1;
-const PLANET_DXUN: i32 = 2;
-const PLANET_NAR_SHADDAA: i32 = 6;
-const PLANET_ONDERON: i32 = 7;
+const PLANET_DANTOOINE: i32 = crate::disturbances::PLANET_DANTOOINE;
+const PLANET_DXUN: i32 = crate::disturbances::PLANET_DXUN;
+const PLANET_NAR_SHADDAA: i32 = crate::disturbances::PLANET_NAR_SHADDAA;
+const PLANET_ONDERON: i32 = crate::disturbances::PLANET_ONDERON;
 
 // --- Entity Tags & Dialogue ResRefs (All <= 16 Lowercase ASCII Bytes) -------------------------------
 
@@ -262,7 +287,50 @@ const S_ACT_DAN_DS: &str = "pr_mf_a_dnd";
 const S_ACT_DAN_PR: &str = "pr_mf_a_dnp";
 const S_ACT_DAN_APX: &str = "pr_mf_a_dnx";
 
-const ALL_MID_GLOBALS: [&str; 2] = [GLOBAL_MID_FAC_A, GLOBAL_MID_FAC_B];
+// Wave 5 paired WIS/INT Socratic Cycle conditionals (<= 16 lowercase ASCII bytes)
+const S_W5_EX_WIS: &str = "pr_mf_w5exw";
+const S_W5_EX_INT: &str = "pr_mf_w5exi";
+const S_W5_EXK_WIS: &str = "pr_mf_w5ekw";
+const S_W5_RF_WIS: &str = "pr_mf_w5rfw";
+const S_W5_RF_INT: &str = "pr_mf_w5rfi";
+const S_W5_SR_WIS: &str = "pr_mf_w5srw";
+const S_W5_SR_INT: &str = "pr_mf_w5sri";
+const S_W5_HT_WIS: &str = "pr_mf_w5htw";
+const S_W5_HT_INT: &str = "pr_mf_w5hti";
+const S_W5_RY_WIS: &str = "pr_mf_w5ryw";
+const S_W5_RY_INT: &str = "pr_mf_w5ryi";
+const S_W5_SP_WIS: &str = "pr_mf_w5spw";
+const S_W5_SP_INT: &str = "pr_mf_w5spi";
+const S_W5_MN_WIS: &str = "pr_mf_w5mnw";
+const S_W5_MN_INT: &str = "pr_mf_w5mni";
+const S_W5_DN_WIS: &str = "pr_mf_w5dnw";
+const S_W5_DN_INT: &str = "pr_mf_w5dni";
+
+// Wave 5 Escape-safe WIS/INT Socratic Cycle commit actions (<= 16 lowercase ASCII bytes)
+const S_A_W5_EXW: &str = "pr_mf_a_w5ew";
+const S_A_W5_EXI: &str = "pr_mf_a_w5ei";
+const S_A_W5_EKW: &str = "pr_mf_a_w5kw";
+const S_A_W5_RFW: &str = "pr_mf_a_w5rw";
+const S_A_W5_RFI: &str = "pr_mf_a_w5ri";
+const S_A_W5_SRW: &str = "pr_mf_a_w5sw";
+const S_A_W5_SRI: &str = "pr_mf_a_w5si";
+const S_A_W5_HTW: &str = "pr_mf_a_w5hw";
+const S_A_W5_HTI: &str = "pr_mf_a_w5hi";
+const S_A_W5_RYW: &str = "pr_mf_a_w5yw";
+const S_A_W5_RYI: &str = "pr_mf_a_w5yi";
+const S_A_W5_SPW: &str = "pr_mf_a_w5pw";
+const S_A_W5_SPI: &str = "pr_mf_a_w5pi";
+const S_A_W5_MNW: &str = "pr_mf_a_w5mw";
+const S_A_W5_MNI: &str = "pr_mf_a_w5mi";
+const S_A_W5_DNW: &str = "pr_mf_a_w5dw";
+const S_A_W5_DNI: &str = "pr_mf_a_w5di";
+
+const ALL_MID_GLOBALS: [&str; 4] = [
+    GLOBAL_MID_FAC_A,
+    GLOBAL_MID_FAC_B,
+    GLOBAL_CYCLE_MASK_A,
+    GLOBAL_W5_WISINT_M,
+];
 
 const ALL_MID_RESREFS_1: [&str; 57] = [
     JRL_MID_NAR,
@@ -387,7 +455,7 @@ const ALL_MID_RESREFS_2: [&str; 60] = [
     S_ACT_MND_DS,
 ];
 
-const ALL_MID_RESREFS_3: [&str; 11] = [
+const ALL_MID_RESREFS_3: [&str; 45] = [
     S_ROY_CRED,
     S_SEP_CRED,
     S_ACT_HUT_PRS,
@@ -399,6 +467,40 @@ const ALL_MID_RESREFS_3: [&str; 11] = [
     S_ACT_DAN_DS,
     S_ACT_DAN_PR,
     S_ACT_DAN_APX,
+    S_W5_EX_WIS,
+    S_W5_EX_INT,
+    S_W5_EXK_WIS,
+    S_W5_RF_WIS,
+    S_W5_RF_INT,
+    S_W5_SR_WIS,
+    S_W5_SR_INT,
+    S_W5_HT_WIS,
+    S_W5_HT_INT,
+    S_W5_RY_WIS,
+    S_W5_RY_INT,
+    S_W5_SP_WIS,
+    S_W5_SP_INT,
+    S_W5_MN_WIS,
+    S_W5_MN_INT,
+    S_W5_DN_WIS,
+    S_W5_DN_INT,
+    S_A_W5_EXW,
+    S_A_W5_EXI,
+    S_A_W5_EKW,
+    S_A_W5_RFW,
+    S_A_W5_RFI,
+    S_A_W5_SRW,
+    S_A_W5_SRI,
+    S_A_W5_HTW,
+    S_A_W5_HTI,
+    S_A_W5_RYW,
+    S_A_W5_RYI,
+    S_A_W5_SPW,
+    S_A_W5_SPI,
+    S_A_W5_MNW,
+    S_A_W5_MNI,
+    S_A_W5_DNW,
+    S_A_W5_DNI,
 ];
 
 // Compile-time invariants: every global <= 21 ASCII bytes; every ResRef/tag/script <= 16 lowercase ASCII bytes.
@@ -513,10 +615,12 @@ const SKILL_COMPUTER_USE: u8 = 0;
 const SKILL_AWARENESS: u8 = 3;
 const SKILL_PERSUADE: u8 = 4;
 
-/// `tsl-world` `CreatureStats::abilities[]` index for Intelligence (`[Str=0, Dex=1, Int=2, Wis=3, Con=4, Cha=5]`).
+/// `tsl-world` `CreatureStats::abilities[]` indices (`[Str=0, Dex=1, Int=2, Wis=3, Con=4, Cha=5]`).
 const GFF_ABILITY_INT: usize = 2;
+const GFF_ABILITY_WIS: usize = 3;
 const ITEM_PROP_ABILITY_BONUS: u16 = 0;
 const NW_ABILITY_INT_SUBTYPE: u16 = 3;
+const NW_ABILITY_WIS_SUBTYPE: u16 = 4;
 
 /// Verified retail reward item templates (with safe fallback tags if a template is absent in synthetic tests).
 const ITEM_EXCH_REVERED: &str = "a_belt_15";
@@ -636,6 +740,56 @@ fn set_bit_b(runner: &mut Runner, bit: u8) -> bool {
     true
 }
 
+fn w5_mask(runner: &Runner) -> u8 {
+    read_raw_u8(runner, GLOBAL_W5_WISINT_M)
+}
+
+fn set_w5_bit(runner: &mut Runner, bit: u8) -> bool {
+    ensure_globals(runner);
+    let cur = w5_mask(runner);
+    if (cur & bit) != 0 {
+        return false;
+    }
+    write_raw_u8(runner, GLOBAL_W5_WISINT_M, cur | bit);
+    true
+}
+
+fn set_cycle_a_bit(runner: &mut Runner, bit: u8) {
+    ensure_globals(runner);
+    let cur = read_raw_u8(runner, GLOBAL_CYCLE_MASK_A);
+    if (cur & bit) == 0 {
+        write_raw_u8(runner, GLOBAL_CYCLE_MASK_A, cur | bit);
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn commit_w5_cycle_deduction(
+    runner: &mut Runner,
+    owner: u32,
+    w5_bit: u8,
+    cycle_a_bit: u8,
+    use_wis: bool,
+    dc: i32,
+    faction: FactionId,
+    rep_delta: i8,
+    notice: &str,
+    xp: i32,
+) {
+    let score = if use_wis {
+        speaker_effective_wis(runner)
+    } else {
+        speaker_effective_int(runner)
+    };
+    if score < dc {
+        return;
+    }
+    if set_w5_bit(runner, w5_bit) {
+        set_cycle_a_bit(runner, cycle_a_bit);
+        adjust_rep_with_notice(runner, faction, rep_delta, notice);
+        award_xp(runner, owner, xp);
+    }
+}
+
 fn active_speaker(runner: &Runner) -> Option<u32> {
     let controlled = runner.server.party.controlled_creature();
     if runner.creature_of(controlled).is_some() {
@@ -645,7 +799,7 @@ fn active_speaker(runner: &Runner) -> Option<u32> {
     }
 }
 
-pub fn speaker_effective_int(runner: &Runner) -> i32 {
+fn speaker_effective_ability(runner: &Runner, gff_idx: usize, nw_subtype: u16) -> i32 {
     const EFFECT_ABILITY_INCREASE: u16 = 36;
     const EFFECT_ABILITY_DECREASE: u16 = 37;
     let Some(s) = active_speaker(runner) else {
@@ -654,14 +808,14 @@ pub fn speaker_effective_int(runner: &Runner) -> i32 {
     let Some(c) = runner.creature_of(s) else {
         return 0;
     };
-    let nw_int = i32::from(NW_ABILITY_INT_SUBTYPE);
+    let nw_ability = i32::from(nw_subtype);
     let mut effect_delta = 0i32;
     let mut has_effect_bonus = false;
     for ef in &c.data.effects {
-        if ef.kind == EFFECT_ABILITY_INCREASE && ef.int(0) == nw_int {
+        if ef.kind == EFFECT_ABILITY_INCREASE && ef.int(0) == nw_ability {
             effect_delta += ef.int(1);
             has_effect_bonus = true;
-        } else if ef.kind == EFFECT_ABILITY_DECREASE && ef.int(0) == nw_int {
+        } else if ef.kind == EFFECT_ABILITY_DECREASE && ef.int(0) == nw_ability {
             effect_delta -= ef.int(1);
         }
     }
@@ -669,7 +823,7 @@ pub fn speaker_effective_int(runner: &Runner) -> i32 {
     if !has_effect_bonus {
         for (_, item) in &c.data.equipment {
             for prop in &item.properties[0] {
-                if prop.kind == ITEM_PROP_ABILITY_BONUS && prop.subtype == NW_ABILITY_INT_SUBTYPE {
+                if prop.kind == ITEM_PROP_ABILITY_BONUS && prop.subtype == nw_subtype {
                     unhydrated_item_delta += i32::from(prop.cost_value);
                 }
             }
@@ -686,13 +840,21 @@ pub fn speaker_effective_int(runner: &Runner) -> i32 {
             runner,
             s,
             "GetAbilityScore",
-            &[Value::Object(s), Value::Int(nw_int), Value::Int(0)],
+            &[Value::Object(s), Value::Int(nw_ability), Value::Int(0)],
         )
         && let Some(Value::Int(score)) = vals.first()
     {
         return score + unhydrated_item_delta;
     }
-    i32::from(c.data.stats.abilities[GFF_ABILITY_INT]) + effect_delta + unhydrated_item_delta
+    i32::from(c.data.stats.abilities[gff_idx]) + effect_delta + unhydrated_item_delta
+}
+
+pub fn speaker_effective_int(runner: &Runner) -> i32 {
+    speaker_effective_ability(runner, GFF_ABILITY_INT, NW_ABILITY_INT_SUBTYPE)
+}
+
+pub fn speaker_effective_wis(runner: &Runner) -> i32 {
+    speaker_effective_ability(runner, GFF_ABILITY_WIS, NW_ABILITY_WIS_SUBTYPE)
 }
 
 pub fn speaker_effective_skill(runner: &mut Runner, skill: u8) -> i32 {
@@ -1053,7 +1215,12 @@ pub fn build_exchange_summit_dlg() -> Dlg {
             "The Nar Shaddaa books are settled under your seal. Privateer skiffs and dock mines \
              stand on cold alert whenever Citadel Station's orbital lanes heat up.",
             "",
-            vec![link(3, S_EX_HI_OPEN), rlink(6)],
+            vec![
+                link(3, S_EX_HI_OPEN),
+                link(7, S_W5_EX_WIS),
+                link(8, S_W5_EX_INT),
+                rlink(6),
+            ],
         ),
         // E1: Trusted (+25+) opening -- Summit available or Revered dock compact available
         node(
@@ -1067,6 +1234,8 @@ pub fn build_exchange_summit_dlg() -> Dlg {
                 link(1, S_EX_SUM_OPEN),
                 link(2, S_EX_SUM_OPEN),
                 link(3, S_EX_HI_OPEN),
+                link(7, S_W5_EX_WIS),
+                link(8, S_W5_EX_INT),
                 rlink(6),
             ],
         ),
@@ -1077,7 +1246,13 @@ pub fn build_exchange_summit_dlg() -> Dlg {
              behind blast doors. Prove you understand how Nar Shaddaa runs first -- an outer-ring \
              freighter defaulted on dock tariffs, and I need a sharp tongue to settle their debt.",
             "",
-            vec![link(4, S_EX_H_PERS), rlink(5), rlink(6)],
+            vec![
+                link(4, S_EX_H_PERS),
+                link(7, S_W5_EX_WIS),
+                link(8, S_W5_EX_INT),
+                rlink(5),
+                rlink(6),
+            ],
         ),
         // E3: Resolution confirmation
         node(
@@ -1110,6 +1285,24 @@ pub fn build_exchange_summit_dlg() -> Dlg {
              docks forget how to stay polite.'",
             "",
             vec![rlink(6)],
+        ),
+        // E7: Wave 5 WIS 14 Socratic concession (Suffering-Echo beneath syndicate ledgers)
+        node(
+            "Dal's stylus freezes above the glass slate. For one unguarded second, the polished \
+             bookkeeper looks tired to the bone. 'You hear it too, then. Every freighter docking \
+             from the Rim brings more terrified faces, and our Overseers double the squeeze because \
+             they feel something cold closing in behind the refugees.'",
+            "",
+            vec![rlink(9), rlink(6)],
+        ),
+        // E8: Wave 5 INT 15 Socratic concession (Economic despair feedback Cycle)
+        node(
+            "Dal lets out a low, mirthless breath. 'Every war fills this moon with desperate labor, \
+             our tariffs strip them bare, and the collapse they leave behind buys us another war ten \
+             years later. Keep an eye that sharp, Exile -- you just read the Exchange's real balance \
+             sheet.'",
+            "",
+            vec![rlink(9), rlink(6)],
         ),
     ];
     let replies = vec![
@@ -1144,6 +1337,26 @@ pub fn build_exchange_summit_dlg() -> Dlg {
             Vec::new(),
         ),
         node("[End conversation]", "", Vec::new()),
+        node(
+            "[Wisdom 14] Listen past your ledgers, Dal. The fear pulsing out of every tariffed dock on this moon is not profit -- it is an echo waiting for something hungrier than the Exchange to feed on it.",
+            S_A_W5_EXW,
+            vec![rlink(7)],
+        ),
+        node(
+            "[Intelligence 15] Your warring cells are not a quirk of business. Every war dumps survivors here, the Exchange squeezes their despair into credits, and that ruin breeds the next Cycle of collapse.",
+            S_A_W5_EXI,
+            vec![rlink(8)],
+        ),
+        node(
+            "Let us return to your ledgers.",
+            "",
+            vec![
+                link(6, S_EX_BURN),
+                link(0, S_EX_SUM_DONE),
+                link(1, S_EX_TRUST),
+                rlink(2),
+            ],
+        ),
     ];
     wrap_dlg(
         vec![
@@ -1177,6 +1390,7 @@ pub fn build_exchange_revenge_dlg() -> Dlg {
                 rlink(0),
                 link(1, S_EX_K_PERS),
                 link(2, S_EX_K_INT),
+                link(5, S_W5_EXK_WIS),
                 rlink(3),
             ],
         ),
@@ -1197,6 +1411,15 @@ pub fn build_exchange_revenge_dlg() -> Dlg {
             "",
             vec![rlink(4)],
         ),
+        // E4: Wave 5 WIS 14 outcome (Perceiving the moon's bleeding echo of violence)
+        node(
+            "Varro's grip twitches on his carbine as the landing-pad wind dies around both of you. \
+             'You talk like a ghost from Malachor,' he hisses softly, letting the barrel drop. \
+             'Dead men pay no bounties, and this whole moon already smells like a grave. Walk past \
+             me before I remember why I took the writ.'",
+            "",
+            vec![rlink(4)],
+        ),
     ];
     let replies = vec![
         node(
@@ -1210,7 +1433,7 @@ pub fn build_exchange_revenge_dlg() -> Dlg {
             vec![rlink(2)],
         ),
         node(
-            "[Intelligence 14 -- Undivided] Look at the payout math. The Exchange spent more clearing Telos wreckage than your writ is worth. Walk away and live to spend your credits.",
+            "[Intelligence 14 -- Undivided] Look at the payout math. The Exchange spent more clearing Telos wreckage than your writ is worth -- one debt feeding the next Cycle of ruin. Walk away and spend your credits.",
             S_ACT_EXK_PR,
             vec![rlink(3)],
         ),
@@ -1220,6 +1443,11 @@ pub fn build_exchange_revenge_dlg() -> Dlg {
             Vec::new(),
         ),
         node("[Leave him to his thoughts]", "", Vec::new()),
+        node(
+            "[Wisdom 14 -- Undivided] Feel how still this landing pad just grew, Varro. You are not hunting me for Citadel credits -- you are echoing the same endless violence that keeps this entire moon bleeding.",
+            S_A_W5_EKW,
+            vec![rlink(4)],
+        ),
     ];
     wrap_dlg(vec![link(0, S_EX_K_DONE), rlink(1)], entries, replies)
 }
@@ -1244,7 +1472,12 @@ pub fn build_refugee_broker_dlg() -> Dlg {
              heart. If the Sith ever reach Telos again, half the families on that ring will have a \
              door out because of you.",
             "",
-            vec![link(3, S_REF_EVAC_OK), rlink(6)],
+            vec![
+                link(3, S_REF_EVAC_OK),
+                link(7, S_W5_RF_WIS),
+                link(8, S_W5_RF_INT),
+                rlink(6),
+            ],
         ),
         // E2: Trusted (`>= +25`) opening -- Underground Broker + Evac Corridor
         node(
@@ -1254,7 +1487,13 @@ pub fn build_refugee_broker_dlg() -> Dlg {
              couriers have two things credits cannot buy: eyes inside every dock bay, and quiet \
              evacuation lanes back toward Telos.",
             "",
-            vec![link(2, S_REF_NET_OP), link(3, S_REF_EVAC_OK), rlink(6)],
+            vec![
+                link(2, S_REF_NET_OP),
+                link(3, S_REF_EVAC_OK),
+                link(7, S_W5_RF_WIS),
+                link(8, S_W5_RF_INT),
+                rlink(6),
+            ],
         ),
         // E3: Below Trusted (`< +25`) -- earn trust via genuine credits or Awareness
         node(
@@ -1263,7 +1502,13 @@ pub fn build_refugee_broker_dlg() -> Dlg {
              trust -- fund a clean med-ration crate or catch the Exchange informant watching our \
              water pipes -- and the underground will open its ears for you.",
             "",
-            vec![link(0, S_REF_CRED), link(1, S_REF_AWR), rlink(6)],
+            vec![
+                link(0, S_REF_CRED),
+                link(1, S_REF_AWR),
+                link(7, S_W5_RF_WIS),
+                link(8, S_W5_RF_INT),
+                rlink(6),
+            ],
         ),
         // E4: Confirmation
         node(
@@ -1280,6 +1525,24 @@ pub fn build_refugee_broker_dlg() -> Dlg {
              be a savior.'",
             "",
             vec![rlink(6)],
+        ),
+        // E6: Wave 5 WIS 14 concession (Suffering-Echo radiating from the Refugee Quad)
+        node(
+            "Sera-Lin lowers her gaze toward the crowded grates. 'Sometimes at night the quad goes \
+             dead quiet, and you can feel the weight of fifty dead worlds pressing against the \
+             bulkheads. I thought it was only exhaustion. If someone out in the dark is listening \
+             to that misery, we need a way out before it answers back.'",
+            "",
+            vec![rlink(9), rlink(6)],
+        ),
+        // E7: Wave 5 INT 15 concession (40-year refugee manifest Cycle)
+        node(
+            "Sera-Lin taps her datapad slowly, her lekku twitching in grim recognition. 'My mother \
+             kept transit tallies from Exar Kun's war, and the dock stamps match mine almost to the \
+             month -- bombardment, flight, debt, collapse, repeat. We are not living through an \
+             aftermath, Exile. We are standing inside the gears.'",
+            "",
+            vec![rlink(9), rlink(6)],
         ),
     ];
     let replies = vec![
@@ -1310,6 +1573,26 @@ pub fn build_refugee_broker_dlg() -> Dlg {
             vec![rlink(5)],
         ),
         node("[Step back into the quad]", "", Vec::new()),
+        node(
+            "[Wisdom 14] Close your eyes and feel the quad around us, Sera-Lin. A million displaced lives compressed into one dark deck -- their despair does not stay trapped here. It echoes outward through the Force like a beacon.",
+            S_A_W5_RFW,
+            vec![rlink(6)],
+        ),
+        node(
+            "[Intelligence 15] Trace the transit manifests from the last forty years: every Core conflict dumps its survivors into this exact sector until syndicates harvest them for the next war. This quad is the crucible of a repeating Cycle.",
+            S_A_W5_RFI,
+            vec![rlink(7)],
+        ),
+        node(
+            "Let us turn back to the quad's needs.",
+            "",
+            vec![
+                link(0, S_REF_HOST),
+                link(1, S_REF_DONE),
+                link(2, S_REF_TRUST),
+                rlink(3),
+            ],
+        ),
     ];
     wrap_dlg(
         vec![
@@ -1339,7 +1622,12 @@ pub fn build_serocco_muster_dlg() -> Dlg {
              knows the rally beacon. When Telos needs soldiers who have already stared down orbital \
              bombardment once, the Serocco will hold the corridor.",
             "",
-            vec![link(5, S_SER_ARMS_OK), rlink(6)],
+            vec![
+                link(5, S_SER_ARMS_OK),
+                link(7, S_W5_SR_WIS),
+                link(8, S_W5_SR_INT),
+                rlink(6),
+            ],
         ),
         // E2: Trusted (`>= +25`) opening -- Veteran Muster + Surplus Arms Cache
         node(
@@ -1353,6 +1641,8 @@ pub fn build_serocco_muster_dlg() -> Dlg {
                 link(3, S_SER_MST_OP),
                 link(4, S_SER_MST_OP),
                 link(5, S_SER_ARMS_OK),
+                link(7, S_W5_SR_WIS),
+                link(8, S_W5_SR_INT),
                 rlink(6),
             ],
         ),
@@ -1363,7 +1653,13 @@ pub fn build_serocco_muster_dlg() -> Dlg {
              actually understand squad logistics -- or put real credits toward replacement power \
              packs -- and maybe we talk business.",
             "",
-            vec![link(0, S_SER_INT), link(1, S_SER_CRED), rlink(6)],
+            vec![
+                link(0, S_SER_INT),
+                link(1, S_SER_CRED),
+                link(7, S_W5_SR_WIS),
+                link(8, S_W5_SR_INT),
+                rlink(6),
+            ],
         ),
         // E4: Confirmation
         node(
@@ -1380,6 +1676,24 @@ pub fn build_serocco_muster_dlg() -> Dlg {
              use than rusting in a Nar Shaddaa stairwell.'",
             "",
             vec![rlink(6)],
+        ),
+        // E6: Wave 5 WIS 14 concession (Unclosed wound of Serocco repeating inside veterans)
+        node(
+            "Tor's hand tightens around his carbine stock before he forces his fingers open. 'Half \
+             my squad still sleeps in boots waiting for the sky to light up. I knew you were a \
+             veteran the moment you walked up -- only someone carrying Malachor could read that \
+             echo off us so cleanly.'",
+            "",
+            vec![rlink(9), rlink(6)],
+        ),
+        // E7: Wave 5 INT 15 concession (Wars manufacturing the garrison of the next Cycle)
+        node(
+            "Tor lets out a bitter grunt. 'Mandalorians glassed Serocco, the Senate forgot our \
+             serial numbers, and Nar Shaddaa handed us blasters to guard a slum. Every war leaves \
+             just enough broken soldiers behind to ignite the next one. At least someone still sees \
+             the blueprint.'",
+            "",
+            vec![rlink(9), rlink(6)],
         ),
     ];
     let replies = vec![
@@ -1414,6 +1728,26 @@ pub fn build_serocco_muster_dlg() -> Dlg {
             vec![rlink(5)],
         ),
         node("[Leave the quartermaster]", "", Vec::new()),
+        node(
+            "[Wisdom 14] You still flinch at the hum of heavy orbital thrusters, Tor. Serocco burned years ago, yet your squad keeps replaying that sky in these dark corridors -- carrying a wound that refuses to close.",
+            S_A_W5_SRW,
+            vec![rlink(6)],
+        ),
+        node(
+            "[Intelligence 15] Look at the arithmetic of how the galaxy discards its veterans: Mandalorians glassed Serocco, the Republic abandoned you here, and Nar Shaddaa arms you to bleed the displaced. Every war manufactures the garrison for the next Cycle.",
+            S_A_W5_SRI,
+            vec![rlink(7)],
+        ),
+        node(
+            "Let us return to the muster.",
+            "",
+            vec![
+                link(0, S_SER_HOST),
+                link(1, S_SER_DONE),
+                link(2, S_SER_TRUST),
+                rlink(3),
+            ],
+        ),
     ];
     wrap_dlg(
         vec![
@@ -1447,7 +1781,7 @@ pub fn build_hutt_factor_dlg() -> Dlg {
              interdiction. Telos Citadel's reserve reactors will stay hot as long as the credits \
              keep moving.",
             "",
-            vec![rlink(5)],
+            vec![link(6, S_W5_HT_WIS), link(7, S_W5_HT_INT), rlink(5)],
         ),
         // E2: Ready (`Hutts >= +25` OR `200TEL_Fuel >= 4`)
         node(
@@ -1456,7 +1790,14 @@ pub fn build_hutt_factor_dlg() -> Dlg {
              out of this moon, yet Cartel haulers still carry the heavy reserve fuel Citadel Station \
              needs to survive. Name the terms of our fuel-line pact.",
             "",
-            vec![rlink(2), rlink(3), rlink(4), rlink(5)],
+            vec![
+                rlink(2),
+                rlink(3),
+                rlink(4),
+                link(6, S_W5_HT_WIS),
+                link(7, S_W5_HT_INT),
+                rlink(5),
+            ],
         ),
         // E3: Below Trusted & fuel not yet routed
         node(
@@ -1465,7 +1806,13 @@ pub fn build_hutt_factor_dlg() -> Dlg {
              docks. Secure Vogga's fuel interest or post a real shipping bond before asking the \
              Cartel to run guns through Exchange space.",
             "",
-            vec![link(0, S_HUT_PERS), link(1, S_HUT_CRED), rlink(5)],
+            vec![
+                link(0, S_HUT_PERS),
+                link(1, S_HUT_CRED),
+                link(6, S_W5_HT_WIS),
+                link(7, S_W5_HT_INT),
+                rlink(5),
+            ],
         ),
         // E4: Confirmation
         node(
@@ -1474,6 +1821,24 @@ pub fn build_hutt_factor_dlg() -> Dlg {
              the same stroke. Profit and survival rarely share the same berth, Exile.'",
             "",
             vec![rlink(5)],
+        ),
+        // E5: Wave 5 WIS 14 concession (Cold dread beneath Cartel swagger)
+        node(
+            "Voss's facial tendrils draw flat against his jaw. 'Keep your voice down near the \
+             slips. Yes -- our scouts beyond the Rim have stopped reporting, and the old Hutt \
+             houses feel a chill no pirate fleet ever caused. Vogga hoards fuel because he senses \
+             a winter coming that credits alone will not buy off.'",
+            "",
+            vec![rlink(8), rlink(5)],
+        ),
+        // E6: Wave 5 INT 15 concession (Scarcity-arbitrage Cycle hollowing out the Rim)
+        node(
+            "Voss blinks slowly, recalculating you on the spot. 'Peragus burns, Telos starves, \
+             and the Cartel buys the shortage -- the exact spiral that gutted the Rim after Exar \
+             Kun and the Mandalorian Wars. You are right about one thing, Exile: a cartel cannot \
+             collect tariffs from dead trade lanes.'",
+            "",
+            vec![rlink(8), rlink(5)],
         ),
     ];
     let replies = vec![
@@ -1503,6 +1868,26 @@ pub fn build_hutt_factor_dlg() -> Dlg {
             vec![rlink(4)],
         ),
         node("[Leave the docks factor]", "", Vec::new()),
+        node(
+            "[Wisdom 14] Beneath the swagger of Vogga's docks, I sense cold panic in every shipping factor here. You hoard fuel because you feel the hyperspace lanes going dark before the Senate even notices.",
+            S_A_W5_HTW,
+            vec![rlink(5)],
+        ),
+        node(
+            "[Intelligence 15] Peragus dies, Telos starves, and Vogga corners the shortage -- the exact scarcity Cycle that hollowed out the Rim after Exar Kun and the Mandalorian Wars. You are profiting off the rust before the hull buckles.",
+            S_A_W5_HTI,
+            vec![rlink(6)],
+        ),
+        node(
+            "Let us return to Vogga's shipping terms.",
+            "",
+            vec![
+                link(0, S_HUT_HOST),
+                link(1, S_HUT_DONE),
+                link(2, S_HUT_READY),
+                rlink(3),
+            ],
+        ),
     ];
     wrap_dlg(
         vec![
@@ -1535,7 +1920,7 @@ pub fn build_onderon_royalist_dlg() -> Dlg {
             "Our cruiser wing and Telos relief manifests are logged under Queen Talia's seal. When \
              the orbital line above Citadel Station calls for aid, Onderon's loyalists will answer.",
             "",
-            vec![rlink(5)],
+            vec![link(6, S_W5_RY_WIS), link(7, S_W5_RY_INT), rlink(5)],
         ),
         // E2: Ready (`OnderonRoyalists >= +25` OR `506OND_End == 1`)
         node(
@@ -1549,6 +1934,8 @@ pub fn build_onderon_royalist_dlg() -> Dlg {
                 link(1, S_ROY_CHT_DS),
                 rlink(2),
                 rlink(3),
+                link(6, S_W5_RY_WIS),
+                link(7, S_W5_RY_INT),
                 rlink(5),
             ],
         ),
@@ -1563,6 +1950,8 @@ pub fn build_onderon_royalist_dlg() -> Dlg {
                 link(0, S_ROY_CHT_LS),
                 link(1, S_ROY_CHT_DS),
                 link(4, S_ROY_CRED),
+                link(6, S_W5_RY_WIS),
+                link(7, S_W5_RY_INT),
                 rlink(5),
             ],
         ),
@@ -1572,6 +1961,24 @@ pub fn build_onderon_royalist_dlg() -> Dlg {
              Queen Talia remembers who stood for order when secession looked easier.'",
             "",
             vec![rlink(5)],
+        ),
+        // E5: Wave 5 WIS 15 concession (Old Beast War / Mandalorian trauma haunting Iziz)
+        node(
+            "Hal's rigid posture softens by a fraction. 'Every family inside these walls still \
+             remembers Mandalorian drop-pods tearing through the sky, or dark lords whispering from \
+             the palace crypts. You read the city better than our own intelligence officers -- fear \
+             of being abandoned again is the sharpest blade Vaklu swings.'",
+            "",
+            vec![rlink(8), rlink(5)],
+        ),
+        // E6: Wave 5 INT 15 concession (Onderon's century-long repeating border-fracture Cycle)
+        node(
+            "Hal stares past the market banners toward the palace spire. 'Freedon Nadd, Exar Kun, \
+             the Neo-Crusaders, and now civil war -- each time the Republic weakens on the Rim, the \
+             exact same fracture splits Iziz open. If an unseen shadow is leaning on that fault line \
+             again, Queen Talia needs to hear it.'",
+            "",
+            vec![rlink(8), rlink(5)],
         ),
     ];
     let replies = vec![
@@ -1601,6 +2008,26 @@ pub fn build_onderon_royalist_dlg() -> Dlg {
             vec![rlink(4)],
         ),
         node("[Move on through the square]", "", Vec::new()),
+        node(
+            "[Wisdom 15] Listen to the dread beneath your patrols, Captain. Queen Talia fears losing Onderon's soul while Vaklu fears being abandoned again -- both sides are fighting ghosts of the Beast Wars and Mandalorians instead of the hand behind the curtain.",
+            S_A_W5_RYW,
+            vec![rlink(5)],
+        ),
+        node(
+            "[Intelligence 15] Trace Onderon's century-long ledger: Freedon Nadd, Exar Kun, the Mandalorian invasion, and now Vaklu's coup. Every time the Republic weakens on the Rim, the same border fracture opens inside Iziz -- and an outside shadow steps through it.",
+            S_A_W5_RYI,
+            vec![rlink(6)],
+        ),
+        node(
+            "Let us return to the palace dispatches.",
+            "",
+            vec![
+                link(0, S_ROY_HOST),
+                link(1, S_ROY_DONE),
+                link(2, S_ROY_READY),
+                rlink(3),
+            ],
+        ),
     ];
     wrap_dlg(
         vec![
@@ -1630,7 +2057,7 @@ pub fn build_onderon_separatist_dlg() -> Dlg {
              Onderon breaks free or burns down the Senate's treaties, our ships will hit where you \
              pointed them.",
             "",
-            vec![rlink(5)],
+            vec![link(6, S_W5_SP_WIS), link(7, S_W5_SP_INT), rlink(5)],
         ),
         // E2: Ready (`OnderonSeparatists >= +25` OR `506OND_End == 2`)
         node(
@@ -1644,6 +2071,8 @@ pub fn build_onderon_separatist_dlg() -> Dlg {
                 link(1, S_SEP_CHT_LS),
                 rlink(2),
                 rlink(3),
+                link(6, S_W5_SP_WIS),
+                link(7, S_W5_SP_INT),
                 rlink(5),
             ],
         ),
@@ -1658,6 +2087,8 @@ pub fn build_onderon_separatist_dlg() -> Dlg {
                 link(0, S_SEP_CHT_DS),
                 link(1, S_SEP_CHT_LS),
                 link(4, S_SEP_CRED),
+                link(6, S_W5_SP_WIS),
+                link(7, S_W5_SP_INT),
                 rlink(5),
             ],
         ),
@@ -1667,6 +2098,24 @@ pub fn build_onderon_separatist_dlg() -> Dlg {
              and for allies who understand that strength writes every border.'",
             "",
             vec![rlink(5)],
+        ),
+        // E5: Wave 5 WIS 15 concession (Cold borrowed Sith hunger steering Vaklu's grievance)
+        node(
+            "Vex's jaw tightens as he glances toward the darkened upper ramparts. 'Careful with \
+             that tongue, Jedi. Even officers who bleed for Vaklu have noticed the masked advisors \
+             who never give names and leave rooms colder than they found them. Pride opens the gate, \
+             does it not?'",
+            "",
+            vec![rlink(8), rlink(5)],
+        ),
+        // E6: Wave 5 INT 15 concession (Secession repeating Exar Kun / Mandalorian border Cycle)
+        node(
+            "Vex scowls, unable to brush away the history. 'Every time Onderon tore up its Core \
+             treaties mid-crisis, a darker banner moved into the vacuum before our own ships could \
+             refuel. If we break free this time, we had better keep our own guns pointed outward -- \
+             not at each other.'",
+            "",
+            vec![rlink(8), rlink(5)],
         ),
     ];
     let replies = vec![
@@ -1696,6 +2145,26 @@ pub fn build_onderon_separatist_dlg() -> Dlg {
             vec![rlink(4)],
         ),
         node("[Leave the checkpoint]", "", Vec::new()),
+        node(
+            "[Wisdom 15] You speak of sovereignty, Major, yet there is a cold borrowed hunger moving behind Vaklu's slogans. Secession did not start in these streets -- someone is feeding your grievance to keep the Rim fractured.",
+            S_A_W5_SPW,
+            vec![rlink(5)],
+        ),
+        node(
+            "[Intelligence 15] Break from the Republic now and you replay the exact geopolitical Cycle that exposed Onderon to Exar Kun and the Neo-Crusaders. A border world that burns its treaties mid-war only trades a distant Senate for a closer master.",
+            S_A_W5_SPI,
+            vec![rlink(6)],
+        ),
+        node(
+            "Back to your blockade terms, Major.",
+            "",
+            vec![
+                link(0, S_SEP_HOST),
+                link(1, S_SEP_DONE),
+                link(2, S_SEP_READY),
+                rlink(3),
+            ],
+        ),
     ];
     wrap_dlg(
         vec![
@@ -1729,7 +2198,12 @@ pub fn build_mando_muster_dlg() -> Dlg {
              the drop signal against the Sith flagship, Clan Ordo will tear straight through its \
              hull beside you.",
             "",
-            vec![link(4, S_MND_REV), rlink(5)],
+            vec![
+                link(4, S_MND_REV),
+                link(6, S_W5_MN_WIS),
+                link(7, S_W5_MN_INT),
+                rlink(5),
+            ],
         ),
         // E2: Trusted (`>= +25`) opening -- Ravager Vanguard Muster + Revered Armory
         node(
@@ -1743,6 +2217,8 @@ pub fn build_mando_muster_dlg() -> Dlg {
                 link(2, S_MND_MST_OP),
                 link(3, S_MND_MST_OP),
                 link(4, S_MND_REV),
+                link(6, S_W5_MN_WIS),
+                link(7, S_W5_MN_INT),
                 rlink(5),
             ],
         ),
@@ -1752,7 +2228,12 @@ pub fn build_mando_muster_dlg() -> Dlg {
              pledge boarding wings to Jedi who forgot how a real war is fought. Show me you still \
              read terrain and flanking arcs like a commander from the old campaigns.",
             "",
-            vec![link(0, S_MND_TAC), rlink(5)],
+            vec![
+                link(0, S_MND_TAC),
+                link(6, S_W5_MN_WIS),
+                link(7, S_W5_MN_INT),
+                rlink(5),
+            ],
         ),
         // E4: Confirmation
         node(
@@ -1769,6 +2250,24 @@ pub fn build_mando_muster_dlg() -> Dlg {
              waits beyond Telos.",
             "",
             vec![rlink(5)],
+        ),
+        // E6: Wave 5 WIS 15 concession (Canderous's quiet dread of the colder war beyond the Rim)
+        node(
+            "Keldar's visor tilts slowly toward the rain-choked canopy. 'You heard what Mandalore \
+             never says aloud around the campfires. Our crusade was not the storm -- it was only \
+             the warning tremor. He rebuilds the clans because something far colder than the \
+             Republic is waiting past the Outer Rim.'",
+            "",
+            vec![rlink(8), rlink(5)],
+        ),
+        // E7: Wave 5 INT 15 concession (Mandalorian War Cycle harvested by an unseen third power)
+        node(
+            "Keldar slams an iron gauntlet against a crate lid, the sound cracking through the mist. \
+             'Pointed at the Republic, shattered at Malachor, while the victors bled themselves dry \
+             fighting us -- and neither banner won the war. Only an enemy standing outside the \
+             board profits when both warriors break their blades on each other.'",
+            "",
+            vec![rlink(8), rlink(5)],
         ),
     ];
     let replies = vec![
@@ -1798,6 +2297,26 @@ pub fn build_mando_muster_dlg() -> Dlg {
             vec![rlink(5)],
         ),
         node("[Return to the jungle trail]", "", Vec::new()),
+        node(
+            "[Wisdom 15] Your clans keep camp among old landing craters for a reason, Marshal. Mandalore's oath is not nostalgia -- he senses a colder war gathering beyond the Rim that dwarfs the crusade we fought.",
+            S_A_W5_MNW,
+            vec![rlink(6)],
+        ),
+        node(
+            "[Intelligence 15] Trace the Mandalorian War Cycle back to its first shot: your clans were pointed at the Republic, broken at Malachor, and scattered while the Republic bled out winning. Neither side won -- an unseen third power harvested the aftermath.",
+            S_A_W5_MNI,
+            vec![rlink(7)],
+        ),
+        node(
+            "Let us return to the war-table.",
+            "",
+            vec![
+                link(0, S_MND_HOST),
+                link(1, S_MND_DONE),
+                link(2, S_MND_TRUST),
+                rlink(3),
+            ],
+        ),
     ];
     wrap_dlg(
         vec![
@@ -1830,7 +2349,12 @@ pub fn build_dantooine_logistics_dlg() -> Dlg {
             "Khoonda's reserve manifests are synced with Admiral Onasi's jump beacons. When Telos \
              Citadel signals distress, the Republic fleet will not arrive blind.",
             "",
-            vec![link(5, S_DAN_REV), rlink(6)],
+            vec![
+                link(5, S_DAN_REV),
+                link(7, S_W5_DN_WIS),
+                link(8, S_W5_DN_INT),
+                rlink(6),
+            ],
         ),
         // E2: Trusted (`>= +25`) opening -- Khoonda Logistics + Revered Onasi Fleet Cipher
         node(
@@ -1844,6 +2368,8 @@ pub fn build_dantooine_logistics_dlg() -> Dlg {
                 link(3, S_DAN_LOG_OP),
                 link(4, S_DAN_LOG_OP),
                 link(5, S_DAN_REV),
+                link(7, S_W5_DN_WIS),
+                link(8, S_W5_DN_INT),
                 rlink(6),
             ],
         ),
@@ -1854,7 +2380,13 @@ pub fn build_dantooine_logistics_dlg() -> Dlg {
              our defense telemetry or fund a militia med-crate -- and I can clear you for fleet \
              coordination dispatches.",
             "",
-            vec![link(0, S_DAN_AUDIT), link(1, S_DAN_CRED), rlink(6)],
+            vec![
+                link(0, S_DAN_AUDIT),
+                link(1, S_DAN_CRED),
+                link(7, S_W5_DN_WIS),
+                link(8, S_W5_DN_INT),
+                rlink(6),
+            ],
         ),
         // E4: Confirmation
         node(
@@ -1871,6 +2403,25 @@ pub fn build_dantooine_logistics_dlg() -> Dlg {
              will drop out of hyperspace straight onto their flank.",
             "",
             vec![rlink(6)],
+        ),
+        // E6: Wave 5 WIS 15 concession (Hollow frontier dread rolling inward from the Rim)
+        node(
+            "Lt. Tane lowers her datapad, the crisp officer's mask slipping into quiet candor. \
+             'You felt it too. Half the colonists here talk like the Republic is already a ghost -- \
+             as if the Jedi Enclave's ruin left a hollow echo across the plains that drains the \
+             fight out of people before a shot is fired.'",
+            "",
+            vec![rlink(9), rlink(6)],
+        ),
+        // E7: Wave 5 INT 16 concession (Shortening external-cadence Republic collapse Cycle)
+        node(
+            "Tane scrolls back through her sector supply charts, her eyes widening. 'Great \
+             Hyperspace, Exar Kun, the Mandalorians, Malak's orbital strike, and now Khoonda -- the \
+             gap between crises is shrinking on a clean curve. One of the Republic historians inside \
+             the ruins hinted at the exact same cadence. Someone beyond known space is pushing the \
+             pendulum.'",
+            "",
+            vec![rlink(9), rlink(6)],
         ),
     ];
     let replies = vec![
@@ -1905,6 +2456,26 @@ pub fn build_dantooine_logistics_dlg() -> Dlg {
             vec![rlink(5)],
         ),
         node("[Leave the logistics post]", "", Vec::new()),
+        node(
+            "[Wisdom 15] Look past the turret schematics, Lieutenant. You are not afraid of Azkul's raiders -- you feel the same hollow dread that lingered in the ruined Enclave, as if every frontier world is surrendering before the next blow lands.",
+            S_A_W5_DNW,
+            vec![rlink(6)],
+        ),
+        node(
+            "[Intelligence 16] Plot Dantooine's supply collapses against Republic war archives -- Great Hyperspace, Exar Kun, the Mandalorians, Malak's bombardment, and now Khoonda. The interval between crises is shortening on a measurable cadence; something beyond known space is pushing the pendulum.",
+            S_A_W5_DNI,
+            vec![rlink(7)],
+        ),
+        node(
+            "Let us return to Khoonda's logistics.",
+            "",
+            vec![
+                link(0, S_DAN_HOST),
+                link(1, S_DAN_DONE),
+                link(2, S_DAN_TRUST),
+                rlink(3),
+            ],
+        ),
     ];
     wrap_dlg(
         vec![
@@ -2386,11 +2957,31 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
         }
         S_ACT_EXK_PR => {
             if set_bit_a(runner, MID_A_EXCH_REVENGE_BEAT) {
+                if speaker_effective_int(runner) >= 14 && set_w5_bit(runner, W5_BIT_NAR_EXCH) {
+                    set_cycle_a_bit(runner, CYCLE_A_NAR_SUFFERING);
+                }
                 adjust_rep_with_notice(
                     runner,
                     FactionId::Exchange,
                     6,
                     "Deterred Exchange Citadel Retaliation Squad",
+                );
+                crate::disturbances::award_undivided_alignment(runner, 2);
+                award_xp(runner, owner, 400);
+                set_journal_state(runner, JRL_MID_NAR, 20, false);
+            }
+            Some(None)
+        }
+        S_A_W5_EKW => {
+            if speaker_effective_wis(runner) >= 14 && set_bit_a(runner, MID_A_EXCH_REVENGE_BEAT) {
+                if set_w5_bit(runner, W5_BIT_NAR_EXCH) {
+                    set_cycle_a_bit(runner, CYCLE_A_NAR_SUFFERING);
+                }
+                adjust_rep_with_notice(
+                    runner,
+                    FactionId::Exchange,
+                    6,
+                    "Exposed Nar Shaddaa's Violence Echo to Varro",
                 );
                 crate::disturbances::award_undivided_alignment(runner, 2);
                 award_xp(runner, owner, 400);
@@ -3147,6 +3738,302 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
             }
             Some(None)
         }
+
+        // --- Wave 5 Paired WIS/INT Socratic Cycle Conditionals ---
+        S_W5_EX_WIS => Some(Some(i32::from(
+            (w5_mask(runner) & W5_BIT_NAR_EXCH) == 0 && speaker_effective_wis(runner) >= 14,
+        ))),
+        S_W5_EX_INT => Some(Some(i32::from(
+            (w5_mask(runner) & W5_BIT_NAR_EXCH) == 0 && speaker_effective_int(runner) >= 15,
+        ))),
+        S_W5_EXK_WIS => Some(Some(i32::from(
+            (mask_a(runner) & MID_A_EXCH_REVENGE_BEAT) == 0
+                && speaker_effective_wis(runner) >= 14,
+        ))),
+        S_W5_RF_WIS => Some(Some(i32::from(
+            (w5_mask(runner) & W5_BIT_NAR_QUAD) == 0 && speaker_effective_wis(runner) >= 14,
+        ))),
+        S_W5_RF_INT => Some(Some(i32::from(
+            (w5_mask(runner) & W5_BIT_NAR_QUAD) == 0 && speaker_effective_int(runner) >= 15,
+        ))),
+        S_W5_SR_WIS => Some(Some(i32::from(
+            (w5_mask(runner) & W5_BIT_NAR_QUAD) == 0 && speaker_effective_wis(runner) >= 14,
+        ))),
+        S_W5_SR_INT => Some(Some(i32::from(
+            (w5_mask(runner) & W5_BIT_NAR_QUAD) == 0 && speaker_effective_int(runner) >= 15,
+        ))),
+        S_W5_HT_WIS => Some(Some(i32::from(
+            (w5_mask(runner) & W5_BIT_NAR_HUTT) == 0 && speaker_effective_wis(runner) >= 14,
+        ))),
+        S_W5_HT_INT => Some(Some(i32::from(
+            (w5_mask(runner) & W5_BIT_NAR_HUTT) == 0 && speaker_effective_int(runner) >= 15,
+        ))),
+        S_W5_RY_WIS => Some(Some(i32::from(
+            (w5_mask(runner) & W5_BIT_OND_WAR) == 0 && speaker_effective_wis(runner) >= 15,
+        ))),
+        S_W5_RY_INT => Some(Some(i32::from(
+            (w5_mask(runner) & W5_BIT_OND_WAR) == 0 && speaker_effective_int(runner) >= 15,
+        ))),
+        S_W5_SP_WIS => Some(Some(i32::from(
+            (w5_mask(runner) & W5_BIT_OND_WAR) == 0 && speaker_effective_wis(runner) >= 15,
+        ))),
+        S_W5_SP_INT => Some(Some(i32::from(
+            (w5_mask(runner) & W5_BIT_OND_WAR) == 0 && speaker_effective_int(runner) >= 15,
+        ))),
+        S_W5_MN_WIS => Some(Some(i32::from(
+            (w5_mask(runner) & W5_BIT_DXN_WAR) == 0 && speaker_effective_wis(runner) >= 15,
+        ))),
+        S_W5_MN_INT => Some(Some(i32::from(
+            (w5_mask(runner) & W5_BIT_DXN_WAR) == 0 && speaker_effective_int(runner) >= 15,
+        ))),
+        S_W5_DN_WIS => Some(Some(i32::from(
+            (w5_mask(runner) & W5_BIT_DAN_REP) == 0 && speaker_effective_wis(runner) >= 15,
+        ))),
+        S_W5_DN_INT => Some(Some(i32::from(
+            (w5_mask(runner) & W5_BIT_DAN_REP) == 0 && speaker_effective_int(runner) >= 16,
+        ))),
+
+        // --- Wave 5 Escape-Safe WIS/INT Socratic Cycle Commit Actions ---
+        S_A_W5_EXW => {
+            commit_w5_cycle_deduction(
+                runner,
+                owner,
+                W5_BIT_NAR_EXCH,
+                CYCLE_A_NAR_SUFFERING,
+                true,
+                14,
+                FactionId::Exchange,
+                4,
+                "Exposed Dread Beneath Nar Shaddaa Ledgers",
+                300,
+            );
+            Some(None)
+        }
+        S_A_W5_EXI => {
+            commit_w5_cycle_deduction(
+                runner,
+                owner,
+                W5_BIT_NAR_EXCH,
+                CYCLE_A_NAR_SUFFERING,
+                false,
+                15,
+                FactionId::Exchange,
+                4,
+                "Mapped Nar Shaddaa's Despair Feedback Cycle",
+                300,
+            );
+            Some(None)
+        }
+        S_A_W5_RFW => {
+            commit_w5_cycle_deduction(
+                runner,
+                owner,
+                W5_BIT_NAR_QUAD,
+                CYCLE_A_NAR_SUFFERING,
+                true,
+                14,
+                FactionId::NarShaddaaRefugees,
+                4,
+                "Perceived Refugee Quad's Echo of Suffering",
+                300,
+            );
+            Some(None)
+        }
+        S_A_W5_RFI => {
+            commit_w5_cycle_deduction(
+                runner,
+                owner,
+                W5_BIT_NAR_QUAD,
+                CYCLE_A_NAR_SUFFERING,
+                false,
+                15,
+                FactionId::NarShaddaaRefugees,
+                4,
+                "Traced Forty-Year Refugee Displacement Cycle",
+                300,
+            );
+            Some(None)
+        }
+        S_A_W5_SRW => {
+            commit_w5_cycle_deduction(
+                runner,
+                owner,
+                W5_BIT_NAR_QUAD,
+                CYCLE_A_NAR_SUFFERING,
+                true,
+                14,
+                FactionId::Serroco,
+                4,
+                "Read Serocco's Unclosed Bombardment Echo",
+                300,
+            );
+            Some(None)
+        }
+        S_A_W5_SRI => {
+            commit_w5_cycle_deduction(
+                runner,
+                owner,
+                W5_BIT_NAR_QUAD,
+                CYCLE_A_NAR_SUFFERING,
+                false,
+                15,
+                FactionId::Serroco,
+                4,
+                "Exposed Repeating Post-War Veteran Cycle",
+                300,
+            );
+            Some(None)
+        }
+        S_A_W5_HTW => {
+            commit_w5_cycle_deduction(
+                runner,
+                owner,
+                W5_BIT_NAR_HUTT,
+                CYCLE_A_NAR_SUFFERING,
+                true,
+                14,
+                FactionId::Hutts,
+                4,
+                "Sensed Cold Dread Beneath Cartel Docks",
+                300,
+            );
+            Some(None)
+        }
+        S_A_W5_HTI => {
+            commit_w5_cycle_deduction(
+                runner,
+                owner,
+                W5_BIT_NAR_HUTT,
+                CYCLE_A_NAR_SUFFERING,
+                false,
+                15,
+                FactionId::Hutts,
+                4,
+                "Mapped Rim Fuel Scarcity Cycle With Voss",
+                300,
+            );
+            Some(None)
+        }
+        S_A_W5_RYW => {
+            commit_w5_cycle_deduction(
+                runner,
+                owner,
+                W5_BIT_OND_WAR,
+                CYCLE_A_OND_WAR_CYCLE,
+                true,
+                15,
+                FactionId::OnderonRoyalists,
+                4,
+                "Read Old War Trauma Beneath Iziz Patrols",
+                350,
+            );
+            Some(None)
+        }
+        S_A_W5_RYI => {
+            commit_w5_cycle_deduction(
+                runner,
+                owner,
+                W5_BIT_OND_WAR,
+                CYCLE_A_OND_WAR_CYCLE,
+                false,
+                15,
+                FactionId::OnderonRoyalists,
+                4,
+                "Traced Onderon's Century Border-Fracture Cycle",
+                350,
+            );
+            Some(None)
+        }
+        S_A_W5_SPW => {
+            commit_w5_cycle_deduction(
+                runner,
+                owner,
+                W5_BIT_OND_WAR,
+                CYCLE_A_OND_WAR_CYCLE,
+                true,
+                15,
+                FactionId::OnderonSeparatists,
+                4,
+                "Exposed Hidden Hunger Behind Vaklu's Coup",
+                350,
+            );
+            Some(None)
+        }
+        S_A_W5_SPI => {
+            commit_w5_cycle_deduction(
+                runner,
+                owner,
+                W5_BIT_OND_WAR,
+                CYCLE_A_OND_WAR_CYCLE,
+                false,
+                15,
+                FactionId::OnderonSeparatists,
+                4,
+                "Warned Vex of Onderon's Secession Cycle",
+                350,
+            );
+            Some(None)
+        }
+        S_A_W5_MNW => {
+            commit_w5_cycle_deduction(
+                runner,
+                owner,
+                W5_BIT_DXN_WAR,
+                CYCLE_A_OND_WAR_CYCLE,
+                true,
+                15,
+                FactionId::Mandalorians,
+                4,
+                "Perceived Mandalore's Dread Beyond the Rim",
+                350,
+            );
+            Some(None)
+        }
+        S_A_W5_MNI => {
+            commit_w5_cycle_deduction(
+                runner,
+                owner,
+                W5_BIT_DXN_WAR,
+                CYCLE_A_OND_WAR_CYCLE,
+                false,
+                15,
+                FactionId::Mandalorians,
+                4,
+                "Dissected Mandalorian War Cycle on Dxun",
+                350,
+            );
+            Some(None)
+        }
+        S_A_W5_DNW => {
+            commit_w5_cycle_deduction(
+                runner,
+                owner,
+                W5_BIT_DAN_REP,
+                CYCLE_A_DAN_REP_CADENCE,
+                true,
+                15,
+                FactionId::Republic,
+                4,
+                "Sensed Frontier Exhaustion Across Khoonda",
+                350,
+            );
+            Some(None)
+        }
+        S_A_W5_DNI => {
+            commit_w5_cycle_deduction(
+                runner,
+                owner,
+                W5_BIT_DAN_REP,
+                CYCLE_A_DAN_REP_CADENCE,
+                false,
+                16,
+                FactionId::Republic,
+                4,
+                "Proved Republic Collapse Cadence at Khoonda",
+                350,
+            );
+            Some(None)
+        }
         _ => None,
     }
 }
@@ -3521,6 +4408,8 @@ mod tests {
                 }
             }
             for (i, e) in dlg.entries.iter().enumerate() {
+                assert_eq!(e.sound, [0; 16], "{name} E{i} violates Rule 10 (non-empty sound)");
+                assert_eq!(e.sound_exists, 0, "{name} E{i} violates Rule 10 (sound_exists != 0)");
                 let txt = String::from_utf8_lossy(&e.text.as_ref().unwrap().strings[0].1);
                 assert!(txt.is_ascii(), "{name} E{i} non-ASCII");
                 assert!(
@@ -3544,6 +4433,8 @@ mod tests {
                 }
             }
             for (i, r) in dlg.replies.iter().enumerate() {
+                assert_eq!(r.sound, [0; 16], "{name} R{i} violates Rule 10 (non-empty sound)");
+                assert_eq!(r.sound_exists, 0, "{name} R{i} violates Rule 10 (sound_exists != 0)");
                 let txt = String::from_utf8_lossy(&r.text.as_ref().unwrap().strings[0].1);
                 assert!(txt.is_ascii(), "{name} R{i} non-ASCII");
                 assert!(
@@ -3775,6 +4666,186 @@ mod tests {
         assert!(
             ex_dlg.replies[5].links.is_empty(),
             "R5 neutral decline must exit cleanly (not link to burned-bridge E6)"
+        );
+    }
+
+    #[test]
+    fn wave5_paired_wis_int_cycles_are_escape_safe_idempotent_and_set_exact_cycle_a_bits() {
+        // 1. Low WIS (13) & Low INT (14) MUST fail Nar Shaddaa / Onderon / Dxun / Dantooine checks,
+        //    and direct invocation of commit scripts without meeting stats MUST be a strict no-op!
+        let mut r_low = make_runner("301nar", 14, 4, 4, 4, 500);
+        if let Some(pc_id) = crate::disturbances::exile_pc(&r_low)
+            && let Some(Thing::Creature(c)) = r_low
+                .server
+                .area
+                .as_mut()
+                .unwrap()
+                .objects
+                .get_mut(&ObjectId(pc_id))
+        {
+            c.data.stats.abilities[GFF_ABILITY_WIS] = 13;
+        }
+        assert_eq!(speaker_effective_wis(&r_low), 13);
+        assert_eq!(speaker_effective_int(&r_low), 14);
+        assert_eq!(run_custom_dialogue_script(&mut r_low, S_W5_EX_WIS, 0), Some(Some(0)));
+        assert_eq!(run_custom_dialogue_script(&mut r_low, S_W5_EX_INT, 0), Some(Some(0)));
+        assert_eq!(run_custom_dialogue_script(&mut r_low, S_W5_DN_INT, 0), Some(Some(0)));
+        run_custom_dialogue_script(&mut r_low, S_A_W5_EXW, 0);
+        run_custom_dialogue_script(&mut r_low, S_A_W5_EXI, 0);
+        run_custom_dialogue_script(&mut r_low, S_A_W5_DNI, 0);
+        assert_eq!(read_raw_u8(&r_low, GLOBAL_W5_WISINT_M), 0);
+        assert_eq!(read_raw_u8(&r_low, GLOBAL_CYCLE_MASK_A), 0);
+        assert_eq!(get_rep(&r_low, FactionId::Exchange), 0);
+
+        // 2. Escape-safety: opening Dal's live dialogue and aborting without picking a commit reply
+        //    MUST leave PR_CYCLE_MASK_A, PR_W5_WISINT_M, and Undivided strictly untouched!
+        let mut r_esc = make_runner("301nar", 16, 4, 4, 4, 500);
+        if let Some(pc_id) = crate::disturbances::exile_pc(&r_esc)
+            && let Some(Thing::Creature(c)) = r_esc
+                .server
+                .area
+                .as_mut()
+                .unwrap()
+                .objects
+                .get_mut(&ObjectId(pc_id))
+        {
+            c.data.stats.abilities[GFF_ABILITY_WIS] = 16;
+        }
+        assert_eq!(ensure_module_hooks(&mut r_esc), 1);
+        let dal_id = find_creature_by_tag(&r_esc, TAG_EXCH_HANDLER).expect("Dal spawned");
+        assert!(run_custom_object_script(&mut r_esc, S_OBJ_EXCH_H, dal_id));
+        assert!(crate::dialogue::running(&r_esc).is_some());
+        assert_eq!(read_raw_u8(&r_esc, GLOBAL_W5_WISINT_M), 0);
+        assert_eq!(read_raw_u8(&r_esc, GLOBAL_CYCLE_MASK_A), 0);
+        assert_eq!(read_raw_u8(&r_esc, crate::phase_a::GLOBAL_UNDIVIDED_PTS), 0);
+
+        // 3. Equipped +2 WIS implant lifts WIS 12 -> 14 cleanly!
+        let mut r_imp = make_runner("301nar", 12, 4, 4, 4, 500);
+        let pc_id = crate::disturbances::exile_pc(&r_imp).unwrap();
+        let mut wis_implant = tsl_world::Item::new(r_imp.server.ids.allocate(false));
+        wis_implant.properties[0].push(tsl_world::properties::ItemProperty {
+            kind: ITEM_PROP_ABILITY_BONUS,
+            subtype: NW_ABILITY_WIS_SUBTYPE,
+            cost_table: 1,
+            cost_value: 2,
+            param1: 0xff,
+            param1_value: 0,
+            chance: 100,
+            uses_per_day: 0xff,
+            useable: 1,
+            upgrade_type: 0xff,
+            prop_upgrade: 0xff,
+        });
+        if let Some(Thing::Creature(c)) = r_imp
+            .server
+            .area
+            .as_mut()
+            .unwrap()
+            .objects
+            .get_mut(&ObjectId(pc_id))
+        {
+            c.data.equipment.push((0x200, wis_implant));
+        }
+        assert_eq!(speaker_effective_wis(&r_imp), 14);
+        assert_eq!(run_custom_dialogue_script(&mut r_imp, S_W5_EX_WIS, 0), Some(Some(1)));
+
+        // 4. Full planetary progression across Nar Shaddaa (bit 3), Onderon+Dxun (bit 4),
+        //    and Dantooine (bit 5) with strict PR_W5_WISINT_M idempotency & zero vanilla slots!
+        let mut r = make_runner("301nar", 16, 4, 4, 4, 500);
+        if let Some(pc_id) = crate::disturbances::exile_pc(&r)
+            && let Some(Thing::Creature(c)) = r
+                .server
+                .area
+                .as_mut()
+                .unwrap()
+                .objects
+                .get_mut(&ObjectId(pc_id))
+        {
+            c.data.stats.abilities[GFF_ABILITY_WIS] = 15;
+        }
+        // Seed bits 6..7 (owned by telos_surface_politics) to prove zero cross-file bit clobber,
+        // and verify ensure_globals consumes 0 vanilla KIND_NUMBER slots (Image::extended only)!
+        let vanilla_nums_before = globals::count(&r.server.globals, globals::KIND_NUMBER);
+        ensure_globals(&mut r);
+        assert_eq!(
+            globals::count(&r.server.globals, globals::KIND_NUMBER),
+            vanilla_nums_before,
+            "PR_* globals must consume 0 vanilla KIND_NUMBER slots"
+        );
+        write_raw_u8(&mut r, GLOBAL_W5_WISINT_M, 0xC0);
+
+        // Nar Shaddaa 301nar (Dal WIS 14) -> bit 0 + CYCLE_A bit 3 (0x08).
+        assert_eq!(run_custom_dialogue_script(&mut r, S_W5_EX_WIS, 0), Some(Some(1)));
+        run_custom_dialogue_script(&mut r, S_A_W5_EXW, 0);
+        assert_eq!(read_raw_u8(&r, GLOBAL_CYCLE_MASK_A), CYCLE_A_NAR_SUFFERING);
+        assert_eq!(read_raw_u8(&r, GLOBAL_W5_WISINT_M), 0xC0 | W5_BIT_NAR_EXCH);
+        assert_eq!(get_rep(&r, FactionId::Exchange), 4);
+        // Re-running WIS or paired INT on Dal MUST be strictly blocked (no double-award)!
+        assert_eq!(run_custom_dialogue_script(&mut r, S_W5_EX_WIS, 0), Some(Some(0)));
+        assert_eq!(run_custom_dialogue_script(&mut r, S_W5_EX_INT, 0), Some(Some(0)));
+        run_custom_dialogue_script(&mut r, S_A_W5_EXI, 0);
+        assert_eq!(get_rep(&r, FactionId::Exchange), 4);
+
+        // Nar Shaddaa 302nar (Sera-Lin INT 15) + 303nar (Voss WIS 14) -> bits 1 & 2.
+        run_custom_dialogue_script(&mut r, S_A_W5_RFI, 0);
+        run_custom_dialogue_script(&mut r, S_A_W5_HTW, 0);
+        assert_eq!(get_rep(&r, FactionId::NarShaddaaRefugees), 4);
+        assert_eq!(get_rep(&r, FactionId::Hutts), 4);
+        // Serocco shares W5_BIT_NAR_QUAD (bit 1) with Sera-Lin -> already guarded!
+        assert_eq!(run_custom_dialogue_script(&mut r, S_W5_SR_WIS, 0), Some(Some(0)));
+        run_custom_dialogue_script(&mut r, S_A_W5_SRW, 0);
+        assert_eq!(get_rep(&r, FactionId::Serroco), 0);
+
+        // Onderon 502ond (Hal INT 15) + Dxun 401dxn (Keldar WIS 15) -> bits 3 & 4 + CYCLE_A bit 4 (0x10).
+        run_custom_dialogue_script(&mut r, S_A_W5_RYI, 0);
+        assert_eq!(
+            read_raw_u8(&r, GLOBAL_CYCLE_MASK_A),
+            CYCLE_A_NAR_SUFFERING | CYCLE_A_OND_WAR_CYCLE
+        );
+        assert_eq!(run_custom_dialogue_script(&mut r, S_W5_SP_WIS, 0), Some(Some(0)));
+        run_custom_dialogue_script(&mut r, S_A_W5_MNW, 0);
+        assert_eq!(get_rep(&r, FactionId::OnderonRoyalists), 4);
+        assert_eq!(get_rep(&r, FactionId::Mandalorians), 4);
+
+        // Dantooine 601dan (Tane INT 16) -> bit 5 + CYCLE_A bit 5 (0x20).
+        assert_eq!(run_custom_dialogue_script(&mut r, S_W5_DN_INT, 0), Some(Some(1)));
+        run_custom_dialogue_script(&mut r, S_A_W5_DNI, 0);
+        assert_eq!(
+            read_raw_u8(&r, GLOBAL_CYCLE_MASK_A),
+            CYCLE_A_NAR_SUFFERING | CYCLE_A_OND_WAR_CYCLE | CYCLE_A_DAN_REP_CADENCE
+        );
+        assert_eq!(read_raw_u8(&r, GLOBAL_W5_WISINT_M), 0xFF);
+        assert_eq!(get_rep(&r, FactionId::Republic), 4);
+        // Factual WIS/INT Cycles deductions stay alignment-neutral (0 Undivided center-pull on LS/DS builds!).
+        assert_eq!(read_raw_u8(&r, crate::phase_a::GLOBAL_UNDIVIDED_PTS), 0);
+
+        // 5. Hostile Exchange 301nar (Krel Varro) WIS 14 standoff also commits CYCLE_A bit 3!
+        let mut r_hostile = make_runner("301nar", 12, 4, 4, 4, 500);
+        if let Some(pc_id) = crate::disturbances::exile_pc(&r_hostile)
+            && let Some(Thing::Creature(c)) = r_hostile
+                .server
+                .area
+                .as_mut()
+                .unwrap()
+                .objects
+                .get_mut(&ObjectId(pc_id))
+        {
+            c.data.stats.abilities[GFF_ABILITY_WIS] = 14;
+        }
+        assert_eq!(run_custom_dialogue_script(&mut r_hostile, S_W5_EXK_WIS, 0), Some(Some(1)));
+        run_custom_dialogue_script(&mut r_hostile, S_A_W5_EKW, 0);
+        assert!(midgame_faction_summary(&r_hostile).exchange_revenge_resolved);
+        assert_eq!(read_raw_u8(&r_hostile, GLOBAL_CYCLE_MASK_A), CYCLE_A_NAR_SUFFERING);
+        assert_eq!(read_raw_u8(&r_hostile, GLOBAL_W5_WISINT_M), W5_BIT_NAR_EXCH);
+
+        // 6. Both PR_CYCLE_MASK_A and PR_W5_WISINT_M MUST reside in Image::extended!
+        assert!(
+            globals::find(&r.server.globals, GLOBAL_CYCLE_MASK_A.as_bytes()).unwrap()
+                >= globals::EXTENDED_SLOT_BASE
+        );
+        assert!(
+            globals::find(&r.server.globals, GLOBAL_W5_WISINT_M.as_bytes()).unwrap()
+                >= globals::EXTENDED_SLOT_BASE
         );
     }
 

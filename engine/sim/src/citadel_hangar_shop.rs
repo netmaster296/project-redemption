@@ -63,6 +63,8 @@ pub const MAX_RESREF_BYTES: usize = 16;
 /// - `bit 3 (0x08)`: Launched personal orbital craft from upgraded `200_info_term` Rapid Transit Kiosk
 /// - `bit 4 (0x10)`: Reviewed full Module 074 Vehicle Yard showroom catalog
 /// - `bit 5 (0x20)`: Reviewed Citadel Trade Hub sponsorship ledger with Daro Talin
+/// - `bit 6 (0x40)`: Passed Daro Talin's `[Wisdom 14]` Exile Cycles pilot-anxiety reflection (once!)
+/// - `bit 7 (0x80)`: Passed Daro Talin's `[Intelligence 15]` Exile Cycles Rim boom-crash analysis (once!)
 pub const GLOBAL_CIT_SHOP_F: &str = "PR_CIT_SHOP_F";
 
 pub const FLAG_VISITED_YARD: u8 = 1 << 0;
@@ -71,6 +73,8 @@ pub const FLAG_TECH_BONUS: u8 = 1 << 2;
 pub const FLAG_KIOSK_LAUNCHED: u8 = 1 << 3;
 pub const FLAG_CATALOG_READ: u8 = 1 << 4;
 pub const FLAG_SPONSOR_BRIEFED: u8 = 1 << 5;
+pub const FLAG_DARO_WIS_CYCLE: u8 = 1 << 6;
+pub const FLAG_DARO_INT_CYCLE: u8 = 1 << 7;
 
 /// Walkmesh room name for Module 074 Outer Trade Concourse & Vehicle Yard.
 pub const ROOM_CIT_YARD: &str = "pr_cit_yard";
@@ -134,6 +138,8 @@ const S_CHK_UP_ECM: &str = "pr_y_cu_ecm";
 const S_CHK_INV_REP: &str = "pr_y_ci_rep";
 const S_CHK_INV_EXC: &str = "pr_y_ci_exc";
 const S_CHK_IN_PORT_MOD: &str = "pr_y_c_pmod";
+const S_CHK_DARO_WIS: &str = "pr_y_c_dwis";
+const S_CHK_DARO_INT: &str = "pr_y_c_dint";
 
 // Dialogue actions (<= 16 lowercase ASCII bytes)
 const S_ACT_ENTER_YARD: &str = "pr_y_a_entr";
@@ -162,8 +168,10 @@ const S_ACT_KIOSK_LAUNCH: &str = "pr_y_ak_lnc";
 const S_ACT_KIOSK_YARD: &str = "pr_y_ak_yrd";
 const S_ACT_YARD_LAUNCH: &str = "pr_y_ay_lnc";
 const S_ACT_YARD_TEST: &str = "pr_y_ay_tst";
+const S_ACT_DARO_WIS: &str = "pr_y_a_dwis";
+const S_ACT_DARO_INT: &str = "pr_y_a_dint";
 
-const ALL_SHOP_RESREFS: [&str; 60] = [
+const ALL_SHOP_RESREFS: [&str; 64] = [
     ROOM_CIT_YARD,
     RETAIL_DLG_INFO_TERM,
     TPL_VEH_TS40,
@@ -200,6 +208,8 @@ const ALL_SHOP_RESREFS: [&str; 60] = [
     S_CHK_INV_REP,
     S_CHK_INV_EXC,
     S_CHK_IN_PORT_MOD,
+    S_CHK_DARO_WIS,
+    S_CHK_DARO_INT,
     S_ACT_ENTER_YARD,
     S_ACT_EXIT_YARD,
     S_ACT_MECH_MET,
@@ -224,6 +234,8 @@ const ALL_SHOP_RESREFS: [&str; 60] = [
     S_ACT_INV_EXC,
     S_ACT_KIOSK_LAUNCH,
     S_ACT_KIOSK_YARD,
+    S_ACT_DARO_WIS,
+    S_ACT_DARO_INT,
 ];
 
 const ALL_SHOP_LAUNCH_SCRIPTS: [&str; 2] = [S_ACT_YARD_LAUNCH, S_ACT_YARD_TEST];
@@ -340,10 +352,9 @@ const PLC_APP_COMP_DARK: u32 = 347; // PLC_CompPnl_b
 const PLC_APP_SHUTTLE_PAD: u32 = 25; // Fallback carrier for custom GLB vehicle models
 const FACTION_STANDARD_NEUTRAL: u32 = 5;
 
-/// `CreatureStats::abilities` uses GFF order: `[STR(0), DEX(1), INT(2), WIS(3), CON(4), CHA(5)]`.
-const GFF_ABILITY_INT: usize = 2;
 /// `CreatureRules::ability_modifiers` uses NWScript order: `[STR(0), DEX(1), CON(2), INT(3), WIS(4), CHA(5)]`.
 const NW_ABILITY_INT: usize = 3;
+const NW_ABILITY_WIS: usize = 4;
 /// `skills.2da` row `5` = `Repair`.
 const SKILL_REPAIR: u8 = 5;
 
@@ -551,22 +562,35 @@ fn can_invest_now(runner: &Runner, sponsor: TradeSponsor) -> bool {
     pc_credits(runner) >= cost
 }
 
+fn speaker_int_score(runner: &Runner) -> i32 {
+    let Some(exile) = exile_pc(runner) else {
+        return 10;
+    };
+    let Some(c) = runner.creature_of(exile) else {
+        return 10;
+    };
+    let effective = i32::from(crate::torment_philosophy::exile_effective_intelligence(runner));
+    let bonus = i32::from(c.data.stats.rules.ability_modifiers[NW_ABILITY_INT]);
+    effective.max(10 + bonus.saturating_mul(2))
+}
+
+fn speaker_wis_score(runner: &Runner) -> i32 {
+    let Some(exile) = exile_pc(runner) else {
+        return 10;
+    };
+    let Some(c) = runner.creature_of(exile) else {
+        return 10;
+    };
+    let effective = i32::from(crate::torment_philosophy::exile_effective_wisdom(runner));
+    let bonus = i32::from(c.data.stats.rules.ability_modifiers[NW_ABILITY_WIS]);
+    effective.max(10 + bonus.saturating_mul(2))
+}
+
 fn speaker_int_or_repair_ready(runner: &mut Runner) -> bool {
     let Some(exile) = exile_pc(runner) else {
         return false;
     };
-    let int_ok = runner.creature_of(exile).is_some_and(|c| {
-        let base = i32::from(c.data.stats.abilities[GFF_ABILITY_INT]);
-        let mod_val = i32::from(c.data.stats.rules.ability_modifiers[NW_ABILITY_INT]);
-        // Preserve odd ability scores while respecting active buff/gear modifiers.
-        let eff = if mod_val > (base - 10).div_euclid(2) {
-            base + (mod_val - (base - 10).div_euclid(2)) * 2
-        } else {
-            base
-        };
-        eff >= 15
-    });
-    if int_ok {
+    if speaker_int_score(runner) >= 15 {
         return true;
     }
     use tsl_world::rules::Rules as _;
@@ -1355,6 +1379,12 @@ pub fn run_custom_dialogue_script(
             runner,
             TradeSponsor::Exchange,
         )))),
+        S_CHK_DARO_WIS => Some(Some(i32::from(
+            (get_shop_flags(runner) & FLAG_DARO_WIS_CYCLE) == 0 && speaker_wis_score(runner) >= 14,
+        ))),
+        S_CHK_DARO_INT => Some(Some(i32::from(
+            (get_shop_flags(runner) & FLAG_DARO_INT_CYCLE) == 0 && speaker_int_score(runner) >= 15,
+        ))),
 
         // --- Navigation & Launch Actions ---
         S_ACT_ENTER_YARD => {
@@ -1421,6 +1451,21 @@ pub fn run_custom_dialogue_script(
             if set_shop_flag_once(runner, FLAG_TECH_BONUS) {
                 award_xp(runner, object, 150);
                 let _ = faction_bridge::adjust_rep(runner, FactionId::Republic, 3);
+            }
+            Some(None)
+        }
+        S_ACT_DARO_WIS => {
+            if speaker_wis_score(runner) >= 14 && set_shop_flag_once(runner, FLAG_DARO_WIS_CYCLE) {
+                award_xp(runner, object, 150);
+                let _ = faction_bridge::adjust_rep(runner, FactionId::Republic, 2);
+            }
+            Some(None)
+        }
+        S_ACT_DARO_INT => {
+            if speaker_int_score(runner) >= 15 && set_shop_flag_once(runner, FLAG_DARO_INT_CYCLE) {
+                award_xp(runner, object, 175);
+                let _ = faction_bridge::adjust_rep(runner, FactionId::Republic, 2);
+                let _ = faction_bridge::adjust_rep(runner, FactionId::Tsf, 2);
             }
             Some(None)
         }
@@ -1791,12 +1836,20 @@ pub fn build_mechanic_dlg(runner: &Runner, st: &CitadelOrbitalState) -> Dlg {
 
     let rep_cost = TradeSponsor::tier_cost(st.republic_invest_tier);
     let exc_cost = TradeSponsor::tier_cost(st.exchange_invest_tier);
+    let market_brief = citadel_orbital::trade_cycle_pressure_brief(
+        st.prosperity,
+        st.republic_invest_tier,
+        st.exchange_invest_tier,
+    );
     let inv_summary = format!(
         "Citadel Station sits on a razor edge. Put credits through Republic Trade Concourse charters and you fund clean beacons, steady freight insurance, and TSF patrol fuel -- slow build, honest margins (current tier {}/3{}). Back Exchange Shadow Logistics instead and illicit cargo floods Module 074 overnight -- fast prosperity and yard discounts, though Lieutenant Grenn won't thank you for it (current tier {}/3{}).",
         st.republic_invest_tier,
         rep_cost.map_or(" -- MAX".to_string(), |c| format!(", next {c} cr")),
         st.exchange_invest_tier,
         exc_cost.map_or(" -- MAX".to_string(), |c| format!(", next {c} cr")),
+    );
+    let e7_int_cycle = format!(
+        "[Daro gives a low whistle and taps the datapad chained to his tool rack] Spoken like someone who's watched more than one frontier boom go cold. {market_brief} That's why I keep spare ion seals stocked in cash instead of Senate bonds. Credits cycle in, fleets cycle out -- the only thing left standing after the crash is a well-built hull and a pilot sharp enough to fly it."
     );
 
     let entries = vec![
@@ -1808,6 +1861,8 @@ pub fn build_mechanic_dlg(runner: &Runner, st: &CitadelOrbitalState) -> Dlg {
                 rlink(0),
                 clink(1, S_CHK_TECH_OK),
                 rlink(2),
+                clink(6, S_CHK_DARO_WIS),
+                clink(7, S_CHK_DARO_INT),
                 rlink(3),
             ],
         ),
@@ -1815,13 +1870,24 @@ pub fn build_mechanic_dlg(runner: &Runner, st: &CitadelOrbitalState) -> Dlg {
         entry_node(
             "Five hulls on the apron, each built for the work it actually does. Czerka's TS-40 is a scarred dock-tender that won't quit. Corellian's CX-9 is an exposed-manifold orbital interceptor -- hot-running, heat-blued exhausts, and fast enough to outturn anything short of a starfighter. Beyond those, the specialized frames take real standing: TSF's Aegis-IV patrol cutter, the Exchange's matte-baffled Viper-K skiff, and the Ithorians' heavy-shield Verdant-7 cruiser. Check the Sales Terminal beside me to buy, switch active craft, or install upgrades.",
             S_ACT_CAT_READ,
-            vec![rlink(2), rlink(3)],
+            vec![
+                rlink(2),
+                clink(6, S_CHK_DARO_WIS),
+                clink(7, S_CHK_DARO_INT),
+                rlink(3),
+            ],
         ),
-        // E2: [Intelligence 15 / Repair 10] technical exchange on CX-9 manifolds
+        // E2: [Intelligence 15 / Repair 10] technical exchange on CX-9 manifolds (commit on R1!)
         entry_node(
             "[Daro pauses mid-wipe, eyeing you with genuine respect] Not many pilots walking off the public rail spot heat-blued titanium shunts on a Corellian manifold without reading the manual. Right on the mark -- running them unshrouded dumps waste heat straight to vacuum so the sublight burn doesn't cook the cockpit bulkhead. Tell you what: I'll log a clean Republic engineering endorsement on your yard docket. Good to have someone who respects the hardware.",
-            S_ACT_MECH_TECH,
-            vec![rlink(0), rlink(2), rlink(3)],
+            "",
+            vec![
+                rlink(0),
+                rlink(2),
+                clink(6, S_CHK_DARO_WIS),
+                clink(7, S_CHK_DARO_INT),
+                rlink(3),
+            ],
         ),
         // E3: Citadel Trade Hub investment explanation & live options
         entry_node(
@@ -1830,6 +1896,8 @@ pub fn build_mechanic_dlg(runner: &Runner, st: &CitadelOrbitalState) -> Dlg {
             vec![
                 clink(4, S_CHK_INV_REP),
                 clink(5, S_CHK_INV_EXC),
+                clink(6, S_CHK_DARO_WIS),
+                clink(7, S_CHK_DARO_INT),
                 rlink(3),
             ],
         ),
@@ -1837,13 +1905,33 @@ pub fn build_mechanic_dlg(runner: &Runner, st: &CitadelOrbitalState) -> Dlg {
         entry_node(
             "Republic Trade Concourse charter signed and routed to Docking 126. Expect heavier commercial lanes, stronger station stability, and sharper yard discounts as traffic picks up.",
             S_ACT_INV_REP,
-            vec![rlink(3)],
+            vec![
+                clink(6, S_CHK_DARO_WIS),
+                clink(7, S_CHK_DARO_INT),
+                rlink(3),
+            ],
         ),
         // E5: Exchange investment confirmed
         entry_node(
             "Exchange shadow brokerage wired cleanly -- no names on the public ledger. Contraband volume through Module 074 just spiked, and spare parts are moving fast off the outer slips.",
             S_ACT_INV_EXC,
-            vec![rlink(3)],
+            vec![
+                clink(6, S_CHK_DARO_WIS),
+                clink(7, S_CHK_DARO_INT),
+                rlink(3),
+            ],
+        ),
+        // E6: [Wisdom 14] Exile Cycles pilot-anxiety response (Rule 10: sound == [0; 16], commit on R6!)
+        entry_node(
+            "[Daro sets his hydrospanner down on a crate and looks out toward the north launch bay] You read a hangar better than most customs inspectors. Yeah -- nine out of ten spacers who scrape together four thousand credits out here ask for top boost speed before they ask about hold volume. You don't need to be a Jedi to feel what's under that: folks remember the Mandalorians burning Telos from orbit, and they remember Malak's fleet right after. People buy an exit vector when they stop trusting the walls around them.",
+            "",
+            vec![clink(7, S_CHK_DARO_INT), rlink(2), rlink(3)],
+        ),
+        // E7: [Intelligence 15] Exile Cycles economic boom-and-crash synthesis (Rule 10: sound == [0; 16], commit on R7!)
+        entry_node(
+            &e7_int_cycle,
+            "",
+            vec![clink(6, S_CHK_DARO_WIS), rlink(2), rlink(3)],
         ),
     ];
 
@@ -1865,7 +1953,7 @@ pub fn build_mechanic_dlg(runner: &Runner, st: &CitadelOrbitalState) -> Dlg {
         reply_node("Walk me through the five orbital craft parked on your apron.", "", vec![rlink(1)]),
         reply_node(
             "[Intelligence 15 / Repair 10] You left the Corellian CX-9's twin ion manifolds unshrouded on purpose -- dumping thermal bleed straight to vacuum for faster burn cycling.",
-            "",
+            S_ACT_MECH_TECH,
             vec![rlink(2)],
         ),
         reply_node(
@@ -1876,6 +1964,16 @@ pub fn build_mechanic_dlg(runner: &Runner, st: &CitadelOrbitalState) -> Dlg {
         reply_node("I'll inspect the apron and check the Sales Terminal.", "", vec![]),
         reply_node(&rep_reply, "", vec![rlink(4)]),
         reply_node(&exc_reply, "", vec![rlink(5)]),
+        reply_node(
+            "[Wisdom 14] Half the pilots browsing your apron aren't buying cargo capacity. They're buying thruster burn and ECM baffles because they don't believe Citadel's calm will hold.",
+            S_ACT_DARO_WIS,
+            vec![rlink(6)],
+        ),
+        reply_node(
+            "[Intelligence 15] Watch the ledger on Module 074's traffic boom. Postwar frontier stations always pull in Republic subsidies or syndicate credits, inflate orbital trade overnight, and crash the moment the next galactic conflict pulls capital back to the Core.",
+            S_ACT_DARO_INT,
+            vec![rlink(7)],
+        ),
     ];
 
     wrap_dlg(vec![rlink(0)], entries, replies)
@@ -2108,6 +2206,9 @@ mod tests {
             assert!((l.index as usize) < dlg.entries.len(), "{name}: broken start link");
         }
         for (i, e) in dlg.entries.iter().enumerate() {
+            assert_eq!(e.sound, [0; 16], "Rule 10 violation: {name} E{i} has non-empty sound");
+            assert_eq!(e.no_vo, 1, "Rule 10 violation: {name} E{i} must set no_vo=1");
+            assert_eq!(e.sound_exists, 0);
             if let Some(loc) = &e.text {
                 for (_, bytes) in &loc.strings {
                     let s = std::str::from_utf8(bytes).expect("utf8");
@@ -2122,6 +2223,9 @@ mod tests {
             }
         }
         for (i, r) in dlg.replies.iter().enumerate() {
+            assert_eq!(r.sound, [0; 16], "Rule 10 violation: {name} R{i} has non-empty sound");
+            assert_eq!(r.no_vo, 1);
+            assert_eq!(r.sound_exists, 0);
             if let Some(loc) = &r.text {
                 for (_, bytes) in &loc.strings {
                     let s = std::str::from_utf8(bytes).expect("utf8");
@@ -2358,16 +2462,145 @@ mod tests {
         assert_eq!(yard_links[0].active, res(S_CHK_IN_PORT_MOD));
         assert_eq!(yard_links[1].active, [0; 16]);
 
-        // Verify new injected nodes are strictly pure ASCII & diegetic
+        // Verify new injected nodes are strictly pure ASCII, diegetic, and Rule 10 VO-free!
         for e in &patched.entries[orig.entries.len()..] {
+            assert_eq!(e.sound, [0; 16], "Rule 10 violation: injected 200_info_term entry has VO");
+            assert_eq!(e.no_vo, 1);
             let s = std::str::from_utf8(&e.text.as_ref().unwrap().strings[0].1).unwrap();
             assert!(s.is_ascii());
             assert!(!s.contains("201tel") && !s.contains("202tel") && !s.contains("PR_CIT_"));
         }
         for rp in &patched.replies[orig.replies.len()..] {
+            assert_eq!(rp.sound, [0; 16], "Rule 10 violation: injected 200_info_term reply has VO");
+            assert_eq!(rp.no_vo, 1);
             let s = std::str::from_utf8(&rp.text.as_ref().unwrap().strings[0].1).unwrap();
             assert!(s.is_ascii());
         }
+    }
+
+    #[test]
+    fn daro_paired_wis_int_cycles_are_escape_safe_idempotent_and_non_crossover() {
+        // 1. GFF INT[2] vs WIS[3] non-crossover:
+        //    High INT (16) + Low WIS (10) passes INT 15 ONLY, fails WIS 14.
+        let mut r_int = make_runner("201tel", 5000, 16, 4);
+        assert_eq!(run_custom_dialogue_script(&mut r_int, S_CHK_DARO_INT, 0), Some(Some(1)));
+        assert_eq!(run_custom_dialogue_script(&mut r_int, S_CHK_DARO_WIS, 0), Some(Some(0)));
+
+        //    High WIS (14) + Low INT (10) passes WIS 14 ONLY, fails INT 15.
+        let mut r_wis = make_runner("201tel", 5000, 10, 4);
+        let wis_pc = exile_pc(&r_wis).unwrap();
+        if let Some(Thing::Creature(c)) = r_wis
+            .server
+            .area
+            .as_mut()
+            .unwrap()
+            .objects
+            .get_mut(&ObjectId(wis_pc))
+        {
+            c.data.stats.abilities = [12, 12, 10, 14, 12, 12]; // INT=10, WIS=14
+            c.data.stats.rules.ability_modifiers = [1, 1, 1, 0, 2, 1];
+        }
+        assert_eq!(run_custom_dialogue_script(&mut r_wis, S_CHK_DARO_WIS, 0), Some(Some(1)));
+        assert_eq!(run_custom_dialogue_script(&mut r_wis, S_CHK_DARO_INT, 0), Some(Some(0)));
+
+        // 2. Live Escape-safety + one-shot idempotent commit through `tsl-sim::dialogue` VM!
+        let mut r = make_runner("201tel", 10_000, 16, 4);
+        faction_bridge::write_raw_u8(&mut r, faction_bridge::GLOBAL_REP_UNLOCKED, 1);
+        citadel_orbital::set_u8_global(&mut r, citadel_orbital::GLOBAL_CIT_PROSP, 68);
+        citadel_orbital::set_u8_global(&mut r, citadel_orbital::GLOBAL_CIT_INV_EXC, 2);
+        ensure_module_hooks(&mut r);
+        let pc = exile_pc(&r).unwrap();
+        if let Some(Thing::Creature(c)) = r
+            .server
+            .area
+            .as_mut()
+            .unwrap()
+            .objects
+            .get_mut(&ObjectId(pc))
+        {
+            c.data.stats.abilities = [12, 12, 16, 15, 12, 12]; // INT=16, WIS=15
+            c.data.stats.rules.ability_modifiers = [1, 1, 1, 3, 2, 1];
+        }
+        let daro = find_creature_by_tag(&r, TAG_YARD_MECHANIC).expect("Daro spawned");
+        let xp0 = r.creature_of(pc).unwrap().data.stats.experience;
+        let ge0 = r.creature_of(pc).unwrap().data.stats.good_evil;
+        let rep0 = faction_bridge::get_rep(&r, FactionId::Republic);
+        let tsf0 = faction_bridge::get_rep(&r, FactionId::Tsf);
+
+        // Open Daro's dialogue and Escape immediately (reply = -1, end = 0): MUST close & grant 0 XP/rep/cycle bits!
+        let mut quiet = Quiet;
+        assert!(crate::dialogue::start(&mut r, &mut quiet, daro, pc, DLG_YARD_MECHANIC, 0));
+        crate::dialogue::advance(&mut r, &mut quiet, true, 60_000);
+        crate::dialogue::reply_dialog(&mut r, &mut quiet, daro, crate::dialogue::PLAYER, -1, 0, 0, 0);
+        crate::dialogue::update(&mut r, &mut quiet);
+        assert_eq!(crate::dialogue::running(&r), None, "Escape must close Daro dialogue cleanly");
+        assert_eq!(
+            get_shop_flags(&r) & (FLAG_DARO_WIS_CYCLE | FLAG_DARO_INT_CYCLE),
+            0,
+            "Escape must not commit Daro WIS/INT Cycles bits"
+        );
+        assert_eq!(r.creature_of(pc).unwrap().data.stats.experience, xp0, "Escape must award 0 XP");
+        assert_eq!(faction_bridge::get_rep(&r, FactionId::Republic), rep0);
+        assert_eq!(faction_bridge::get_rep(&r, FactionId::Tsf), tsf0);
+
+        // Verify live economic-cycle telemetry is woven into Daro's E7 prose!
+        let mech_dlg = r
+            .server
+            .dialogue
+            .custom_dlgs
+            .get(DLG_YARD_MECHANIC)
+            .expect("Daro DLG")
+            .clone();
+        let e7 = std::str::from_utf8(&mech_dlg.entries[7].text.as_ref().unwrap().strings[0].1).unwrap();
+        assert!(e7.contains(citadel_orbital::trade_cycle_pressure_brief(68, 0, 2)));
+
+        // Re-open Daro's dialogue and pick R6 ([Wisdom 14]), then pick R7 ([Intelligence 15]) from E6!
+        assert!(crate::dialogue::start(&mut r, &mut quiet, daro, pc, DLG_YARD_MECHANIC, 0));
+        crate::dialogue::advance(&mut r, &mut quiet, true, 60_000);
+        let view0 = crate::dialogue::view(&mut r).expect("Daro E0 view");
+        let r6_link = view0
+            .replies
+            .iter()
+            .find(|&&(_, reply_idx, _, live)| reply_idx == 6 && live)
+            .expect("R6 [Wisdom 14] must be offered live in Daro E0")
+            .0;
+        crate::dialogue::reply(&mut r, &mut quiet, daro, crate::dialogue::PLAYER, r6_link);
+        crate::dialogue::advance(&mut r, &mut quiet, true, 60_000);
+        assert_eq!(get_shop_flags(&r) & FLAG_DARO_WIS_CYCLE, FLAG_DARO_WIS_CYCLE);
+        assert_eq!(r.creature_of(pc).unwrap().data.stats.experience, xp0 + 150);
+        assert_eq!(faction_bridge::get_rep(&r, FactionId::Republic), rep0 + 2);
+        assert_eq!(r.creature_of(pc).unwrap().data.stats.good_evil, ge0, "Daro WIS check is alignment-neutral");
+
+        // Now pick R7 ([Intelligence 15]) offered live on E6!
+        let view6 = crate::dialogue::view(&mut r).expect("Daro E6 view");
+        assert_eq!(view6.entry.as_ref().map(|e| e.0), Some(6));
+        let r7_link = view6
+            .replies
+            .iter()
+            .find(|&&(_, reply_idx, _, live)| reply_idx == 7 && live)
+            .expect("R7 [Intelligence 15] must be offered live on Daro E6")
+            .0;
+        crate::dialogue::reply(&mut r, &mut quiet, daro, crate::dialogue::PLAYER, r7_link);
+        crate::dialogue::advance(&mut r, &mut quiet, true, 60_000);
+        let view7 = crate::dialogue::view(&mut r).expect("Daro E7 view");
+        assert_eq!(view7.entry.as_ref().map(|e| e.0), Some(7));
+        assert_eq!(
+            get_shop_flags(&r) & (FLAG_DARO_WIS_CYCLE | FLAG_DARO_INT_CYCLE),
+            FLAG_DARO_WIS_CYCLE | FLAG_DARO_INT_CYCLE
+        );
+        assert_eq!(r.creature_of(pc).unwrap().data.stats.experience, xp0 + 150 + 175);
+        assert_eq!(faction_bridge::get_rep(&r, FactionId::Republic), rep0 + 4);
+        assert_eq!(faction_bridge::get_rep(&r, FactionId::Tsf), tsf0 + 2);
+        assert_eq!(r.creature_of(pc).unwrap().data.stats.good_evil, ge0, "Daro INT check is alignment-neutral");
+
+        // Conditionals hide once spent and action scripts stay strictly idempotent!
+        assert_eq!(run_custom_dialogue_script(&mut r, S_CHK_DARO_WIS, daro), Some(Some(0)));
+        assert_eq!(run_custom_dialogue_script(&mut r, S_CHK_DARO_INT, daro), Some(Some(0)));
+        run_custom_dialogue_script(&mut r, S_ACT_DARO_WIS, daro);
+        run_custom_dialogue_script(&mut r, S_ACT_DARO_INT, daro);
+        assert_eq!(r.creature_of(pc).unwrap().data.stats.experience, xp0 + 325);
+        assert_eq!(faction_bridge::get_rep(&r, FactionId::Republic), rep0 + 4);
+        assert_eq!(faction_bridge::get_rep(&r, FactionId::Tsf), tsf0 + 2);
     }
 
     #[test]

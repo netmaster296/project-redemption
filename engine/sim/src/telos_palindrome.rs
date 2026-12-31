@@ -58,7 +58,9 @@ use crate::polar_vision::{GLOBAL_DISTURB_261TEL, STATE_RESOLVED as POLAR_SILENCE
 use crate::script::Runner;
 use crate::server::Server;
 use crate::torment_philosophy::{
-    GLOBAL_ALIGN_CHOICE_M, GLOBAL_PHIL_TIER, exile_effective_intelligence,
+    CYCLE_A_BIT_POLAR_CRUSADES, GLOBAL_ALIGN_CHOICE_M, GLOBAL_CYCLE_MASK_A, GLOBAL_CYCLE_MASK_B,
+    GLOBAL_PHIL_TIER, exile_effective_intelligence, exile_effective_wisdom, record_cycle_mask_a_bit,
+    record_cycle_mask_b_bit,
 };
 
 // =================================================================================================
@@ -145,6 +147,11 @@ pub const SIEGE_B_COMP_SHIELD_SEC: u8 = 1 << 7;
 /// alignment choices (bits `0..=3` belong to `7b4daae5`, bit `4` to `204tel` in `torment_philosophy.rs`).
 pub const CHOICE_BIT_221_HABAT_SIEGE: u8 = 1 << 5;
 
+/// Shared `80bf724f` `PR_CYCLE_MASK_B` bit 3 (`0x08`): Telos Palindrome & *Ravager* Siege Convergence Complete.
+pub const CYCLE_B_BIT_PALINDROME_RAVAGER: u8 = 1 << 3;
+/// Shared `80bf724f` `PR_CYCLE_MASK_B` bit 4 (`0x10`): Malachor V Trayus Core Echo Reasoned Through.
+pub const CYCLE_B_BIT_TRAYUS_CORE_ECHO: u8 = 1 << 4;
+
 /// Minimum Mandalorian reputation (`PR_REP_MAND`) required to unlock the Expanded Clan Ordo
 /// Boarding Wing aboard the Ravager (`851nih`).
 pub const CLAN_ORDO_EXPANDED_WING_MIN_REP: i8 = 30;
@@ -173,9 +180,12 @@ const S_OBJ_MAND_TALK: &str = "pr_p6_mnd_t";
 // Act I (`262tel` Atris Return) dialogue scripts.
 const S_C_ATRIS_INT16: &str = "pr_p6_c_atint";
 const S_C_ATRIS_INT17: &str = "pr_p6_c_at17";
+const S_C_ATRIS_WIS15: &str = "pr_p6_c_atw15";
+const S_C_ATRIS_WIS16: &str = "pr_p6_c_atw16";
 const S_C_ATRIS_FSIGHT: &str = "pr_p6_c_atfs";
 const S_C_ATRIS_WSIL: &str = "pr_p6_c_atws";
 const S_A_ATRIS_DISM: &str = "pr_p6_a_atdism";
+const S_A_ATRIS_CYC: &str = "pr_p6_a_atcyc";
 const S_A_ATRIS_LS: &str = "pr_p6_a_at_ls";
 const S_A_ATRIS_DS: &str = "pr_p6_a_at_ds";
 const S_A_ATRIS_PU: &str = "pr_p6_a_at_pu";
@@ -186,6 +196,7 @@ const S_C_SIEGE_NEMESIS: &str = "pr_p6_c_snem";
 const S_C_SIEGE_GOTO: &str = "pr_p6_c_sg0";
 const S_C_MAND_WING: &str = "pr_p6_c_mand30";
 const S_A_SIEGE_SYNC: &str = "pr_p6_a_siege";
+const S_A_SIEGE_COMMIT: &str = "pr_p6_a_scom";
 const S_A_HABAT_PU: &str = "pr_p6_a_habpu";
 const S_A_HABAT_DS: &str = "pr_p6_a_habds";
 const S_A_MAND_WING: &str = "pr_p6_a_mnd30";
@@ -195,14 +206,17 @@ const S_C_VISAS_FSIGHT: &str = "pr_p6_c_visfs";
 const S_C_VISAS_PURPLE: &str = "pr_p6_c_vispu";
 const S_A_VISAS_FSIGHT: &str = "pr_p6_a_visfs";
 const S_A_VISAS_PURPLE: &str = "pr_p6_a_vispu";
+const S_C_GOTO_CYCLE: &str = "pr_p6_c_g0cyc";
 const S_A_GOTO_RECKON: &str = "pr_p6_a_g0rec";
 const S_A_OPEN_GOTO: &str = "pr_p6_a_g0opn";
 const S_C_MAL_TRIUMPH: &str = "pr_p6_c_maltri";
 const S_C_MAL_INT17: &str = "pr_p6_c_malint";
+const S_C_MAL_WIS17: &str = "pr_p6_c_malwis";
 const S_A_MAL_TRIUMPH: &str = "pr_p6_a_maltri";
 const S_A_MAL_INT17: &str = "pr_p6_a_malint";
+const S_A_MAL_WIS17: &str = "pr_p6_a_malwis";
 
-pub const ALL_PALINDROME_GLOBALS: [&str; 7] = [
+pub const ALL_PALINDROME_GLOBALS: [&str; 9] = [
     GLOBAL_TEL_PALINDROME,
     GLOBAL_PAL_SIEGE_A,
     GLOBAL_PAL_SIEGE_B,
@@ -210,6 +224,8 @@ pub const ALL_PALINDROME_GLOBALS: [&str; 7] = [
     GLOBAL_G0T0_DIR_MASK,
     GLOBAL_RES_EXEC_A,
     GLOBAL_RES_EXEC_B,
+    GLOBAL_CYCLE_MASK_A,
+    GLOBAL_CYCLE_MASK_B,
 ];
 
 pub const ALL_PALINDROME_RESREFS: [&str; 32] = [
@@ -247,10 +263,17 @@ pub const ALL_PALINDROME_RESREFS: [&str; 32] = [
     S_C_MAL_TRIUMPH,
 ];
 
-const EXTRA_PALINDROME_RESREFS: [&str; 3] = [
+const EXTRA_PALINDROME_RESREFS: [&str; 10] = [
     S_C_MAL_INT17,
     S_A_MAL_TRIUMPH,
     S_A_MAL_INT17,
+    S_C_ATRIS_WIS15,
+    S_C_ATRIS_WIS16,
+    S_A_ATRIS_CYC,
+    S_A_SIEGE_COMMIT,
+    S_C_GOTO_CYCLE,
+    S_C_MAL_WIS17,
+    S_A_MAL_WIS17,
 ];
 
 // Compile-time enforcement of KOTOR II 21-byte global limit and 16-byte lowercase ResRef limit.
@@ -1326,6 +1349,19 @@ fn shift_alignment(runner: &mut Runner, owner: u32, align_const: i32, pts: i32) 
     );
 }
 
+fn maybe_record_palindrome_ravager_cycle(runner: &mut Runner) -> bool {
+    let pal = get_global(&runner.server, GLOBAL_TEL_PALINDROME);
+    let atris_resolved =
+        (pal & (PAL_BIT_ATRIS_REDEEMED | PAL_BIT_ATRIS_SLAIN | PAL_BIT_ATRIS_UNDIV)) != 0;
+    let siege_done = (pal & PAL_BIT_SIEGE_MARSHALED) != 0;
+    let ravager_done = (pal & (PAL_BIT_VISAS_ACK | PAL_BIT_RAVAGER_OPS)) != 0;
+    if atris_resolved && siege_done && ravager_done {
+        record_cycle_mask_b_bit(runner, CYCLE_B_BIT_PALINDROME_RAVAGER);
+        return true;
+    }
+    false
+}
+
 /// Dispatches all Phase 6 Telos Palindrome conditionals and action scripts (`pr_p6_*`).
 pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -> Option<Option<i32>> {
     match name {
@@ -1340,9 +1376,20 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
             let ok = not_done && exile_effective_intelligence(runner) >= 17;
             Some(Some(i32::from(ok)))
         }
+        S_C_ATRIS_WIS15 => {
+            let not_done = (get_global(&runner.server, GLOBAL_TEL_PALINDROME) & PAL_BIT_ATRIS_DISMANTLED) == 0;
+            let ok = not_done && exile_effective_wisdom(runner) >= 15;
+            Some(Some(i32::from(ok)))
+        }
+        S_C_ATRIS_WIS16 => {
+            let not_done = (get_global(&runner.server, GLOBAL_TEL_PALINDROME) & PAL_BIT_ATRIS_DISMANTLED) == 0;
+            let ok = not_done && exile_effective_wisdom(runner) >= 16;
+            Some(Some(i32::from(ok)))
+        }
         S_C_ATRIS_FSIGHT => Some(Some(i32::from(has_early_golem_force_sight(&runner.server)))),
         S_C_ATRIS_WSIL => Some(Some(i32::from(has_resolved_white_silence(&runner.server)))),
-        S_A_ATRIS_DISM => {
+        S_A_ATRIS_DISM | S_A_ATRIS_CYC => {
+            record_cycle_mask_a_bit(runner, CYCLE_A_BIT_POLAR_CRUSADES);
             if set_palindrome_bit(runner, PAL_BIT_ATRIS_DISMANTLED) {
                 award_xp(runner, owner, 450);
                 award_undivided_alignment(runner, 1);
@@ -1354,6 +1401,7 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
                 shift_alignment(runner, owner, ALIGN_LIGHT, 5);
                 award_xp(runner, owner, 300);
             }
+            let _ = maybe_record_palindrome_ravager_cycle(runner);
             Some(None)
         }
         S_A_ATRIS_DS => {
@@ -1361,6 +1409,7 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
                 shift_alignment(runner, owner, ALIGN_DARK, 8);
                 award_xp(runner, owner, 300);
             }
+            let _ = maybe_record_palindrome_ravager_cycle(runner);
             Some(None)
         }
         S_A_ATRIS_PU => {
@@ -1368,6 +1417,7 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
                 award_undivided_alignment(runner, 2);
                 award_xp(runner, owner, 400);
             }
+            let _ = maybe_record_palindrome_ravager_cycle(runner);
             Some(None)
         }
 
@@ -1393,6 +1443,11 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
             let _ = sync_palindrome_siege(runner);
             Some(None)
         }
+        S_A_SIEGE_COMMIT => {
+            let _ = sync_palindrome_siege(runner);
+            let _ = maybe_record_palindrome_ravager_cycle(runner);
+            Some(None)
+        }
         S_A_HABAT_PU => {
             let _ = sync_palindrome_siege(runner);
             let cur = get_global(&runner.server, GLOBAL_ALIGN_CHOICE_M);
@@ -1400,6 +1455,7 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
                 set_global(runner, GLOBAL_ALIGN_CHOICE_M, cur | CHOICE_BIT_221_HABAT_SIEGE);
                 award_undivided_alignment(runner, 1);
             }
+            let _ = maybe_record_palindrome_ravager_cycle(runner);
             Some(None)
         }
         S_A_HABAT_DS => {
@@ -1409,6 +1465,7 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
                 set_global(runner, GLOBAL_ALIGN_CHOICE_M, cur | CHOICE_BIT_221_HABAT_SIEGE);
                 shift_alignment(runner, owner, ALIGN_DARK, 5);
             }
+            let _ = maybe_record_palindrome_ravager_cycle(runner);
             Some(None)
         }
         S_A_MAND_WING => {
@@ -1416,6 +1473,7 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
             if set_palindrome_bit(runner, PAL_BIT_RAVAGER_OPS) {
                 award_xp(runner, owner, 350);
             }
+            let _ = maybe_record_palindrome_ravager_cycle(runner);
             Some(None)
         }
 
@@ -1435,6 +1493,7 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
             if set_palindrome_bit(runner, PAL_BIT_VISAS_ACK) {
                 award_xp(runner, owner, 300);
             }
+            let _ = maybe_record_palindrome_ravager_cycle(runner);
             Some(None)
         }
         S_A_VISAS_PURPLE => {
@@ -1442,13 +1501,19 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
                 award_undivided_alignment(runner, 1);
                 award_xp(runner, owner, 300);
             }
+            let _ = maybe_record_palindrome_ravager_cycle(runner);
             Some(None)
+        }
+        S_C_GOTO_CYCLE => {
+            let ok = exile_effective_intelligence(runner) >= 16 || exile_effective_wisdom(runner) >= 16;
+            Some(Some(i32::from(ok)))
         }
         S_A_GOTO_RECKON => {
             let _ = sync_palindrome_siege(runner);
             if set_palindrome_bit(runner, PAL_BIT_RAVAGER_OPS) {
                 award_xp(runner, owner, 350);
             }
+            let _ = maybe_record_palindrome_ravager_cycle(runner);
             Some(None)
         }
         S_A_OPEN_GOTO => {
@@ -1502,7 +1567,13 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
                     || get_global(&runner.server, GLOBAL_PHIL_TIER) >= 2);
             Some(Some(i32::from(ok)))
         }
+        S_C_MAL_WIS17 => {
+            let not_done = (get_global(&runner.server, GLOBAL_TEL_PALINDROME) & PAL_BIT_MALACHOR_MIRROR) == 0;
+            let ok = not_done && exile_effective_wisdom(runner) >= 17;
+            Some(Some(i32::from(ok)))
+        }
         S_A_MAL_TRIUMPH => {
+            record_cycle_mask_b_bit(runner, CYCLE_B_BIT_TRAYUS_CORE_ECHO);
             if set_palindrome_bit(runner, PAL_BIT_MALACHOR_MIRROR) {
                 award_undivided_alignment(runner, 2);
                 award_xp(runner, owner, 500);
@@ -1510,9 +1581,20 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
             Some(None)
         }
         S_A_MAL_INT17 => {
+            record_cycle_mask_b_bit(runner, CYCLE_B_BIT_TRAYUS_CORE_ECHO);
             if set_palindrome_bit(runner, PAL_BIT_MALACHOR_MIRROR) {
                 award_undivided_alignment(runner, 2);
                 award_xp(runner, owner, 600);
+            }
+            Some(None)
+        }
+        S_A_MAL_WIS17 => {
+            if exile_effective_wisdom(runner) >= 17 {
+                record_cycle_mask_b_bit(runner, CYCLE_B_BIT_TRAYUS_CORE_ECHO);
+                if set_palindrome_bit(runner, PAL_BIT_MALACHOR_MIRROR) {
+                    award_undivided_alignment(runner, 2);
+                    award_xp(runner, owner, 600);
+                }
             }
             Some(None)
         }
@@ -1830,6 +1912,19 @@ fn patch_atrend2(vanilla: &Dlg) -> Dlg {
             Some("Stop talking! Every word out of your mouth is the same poison Kreia whispered!"),
             true,
         );
+        inject_preserving_exchange(
+            &mut dlg,
+            e9,
+            &orig_e9,
+            S_C_ATRIS_WIS15,
+            S_A_ATRIS_CYC,
+            "[Wisdom 15] Listen to the choir humming inside your holocrons, Atris. Every war from Exar Kun to Malachor echoes through this chamber because you let fear wear the mask of purity.",
+            "Atris",
+            "You hear nothing! Those holocrons hold the secrets needed to hunt the true Sith back into the dark!",
+            Some("No -- they hold the exact Cycle that creates them. Every Jedi who hides behind secrecy to fight the dark ends up repeating the fall they swore to end."),
+            Some("Enough! Draw your blade, Exile, and silence your own voice if you dare!"),
+            true,
+        );
     }
     dlg
 }
@@ -1892,6 +1987,19 @@ fn patch_atrend3(vanilla: &Dlg) -> Dlg {
             Some("Go, then. Find Kreia before the hunger above Telos devours everything I failed to guard."),
             true,
         );
+        inject_preserving_exchange(
+            &mut dlg,
+            e31,
+            &orig_e31,
+            S_C_ATRIS_WIS16,
+            S_A_ATRIS_CYC,
+            "[Wisdom 16] Feel the cold stillness left in this hall now that the holocrons have fallen quiet. Every Jedi schism repeats the same echo until someone refuses to pass the fear forward.",
+            "",
+            "All those years I believed I was the last wall holding back the Sith... yet I only built another chamber for their whispers to multiply.",
+            Some("Then let that realization end the cycle inside these walls. Telos is burning above us, and what waits beyond the Rim is already listening to the echoes we leave behind."),
+            Some("Go, Exile. Stop Nihilus, and break whatever Kreia is summoning at the end of this trail."),
+            true,
+        );
     }
     dlg
 }
@@ -1905,7 +2013,7 @@ fn patch_221_grenn(vanilla: &Dlg) -> Dlg {
             e28,
             &orig_e28,
             S_C_SIEGE_TRIUMPH,
-            S_A_SIEGE_SYNC,
+            S_A_SIEGE_COMMIT,
             "Give me the full coalition tally, Lieutenant -- every fleet, shield grid, and orbital wing answering our transponder.",
             "",
             "Against all odds, the station is not standing alone. TSF shuttles are scrambling out of Entertainment 081, orbital fuel reserves are holding, and every ally you forged across the Rim is throwing fire into the Sith flank.",
@@ -1918,7 +2026,7 @@ fn patch_221_grenn(vanilla: &Dlg) -> Dlg {
             e28,
             &orig_e28,
             S_C_SIEGE_NEMESIS,
-            S_A_SIEGE_SYNC,
+            S_A_SIEGE_COMMIT,
             "What about internal sabotage? Half the syndicates and corporate outfits on this ring have old scores to settle.",
             "",
             "You called it -- hostile saboteurs are using the Sith boarding chaos to cut auxiliary relays and ambush our rear squads. Watch the flank corridors before you push toward the docks.",
@@ -2070,6 +2178,19 @@ fn patch_904_kreia(vanilla: &Dlg) -> Dlg {
             Some("Good. Never have I had a student strike so cleanly at the root. Now prove that your sovereign will can survive the blade."),
             true,
         );
+        inject_preserving_exchange(
+            &mut dlg,
+            e15,
+            &orig_e15,
+            S_C_MAL_WIS17,
+            S_A_MAL_WIS17,
+            "[Wisdom 17] Listen past the core, Kreia -- past Malachor, past the Outer Rim. The Great Hyperspace War, Exar Kun, the Mandalorians, the Jedi Civil War, and this Purge were never separate fires. Something waiting in Unknown Space has turned every wound in the Force into a clangorous rapture of echoes.",
+            "",
+            "You hear it... even through the deafening roar of Malachor's heart. Yes. Beyond the edge of the Republic's maps, the True Sith do not merely wait in silence -- they listen to every agony this galaxy repeats, and tune the chord louder with every age.",
+            Some("Then silencing the Force here would never have freed the galaxy -- it would only have answered an empire built on echoed ruin with a larger tomb. Whatever waits beyond the Rim will meet a mind that sees the Cycle whole, and refuses to repeat it."),
+            Some("If you truly mean to cross into that dark after this chamber, Exile, then prove here that your will can outlast the loudest echo ever struck. Raise your blade."),
+            true,
+        );
     }
     dlg
 }
@@ -2134,14 +2255,14 @@ pub fn build_siege_briefing_dlg(conv: &PalindromeConvergence) -> Dlg {
         entry_node(
             "",
             &goto_detail,
-            S_A_GOTO_RECKON,
+            "",
             vec![rlink(0), rlink(1), link(4, S_C_SIEGE_GOTO), rlink(3)],
         ),
     ];
     let replies = vec![
-        reply_node("[Review Allied Reinforcements]", "", vec![rlink(1)]),
-        reply_node("[Review Hostile Sabotage and Complications]", "", vec![rlink(2)]),
-        reply_node("[Decrypt G0-T0 Shadow Network Sabotage Telemetry]", "", vec![rlink(3)]),
+        reply_node("[Review Allied Reinforcements]", S_A_SIEGE_COMMIT, vec![rlink(1)]),
+        reply_node("[Review Hostile Sabotage and Complications]", S_A_SIEGE_COMMIT, vec![rlink(2)]),
+        reply_node("[Decrypt G0-T0 Shadow Network Sabotage Telemetry]", S_A_GOTO_RECKON, vec![rlink(3)]),
         reply_node("[Close Tactical Convergence Console]", "", vec![]),
         reply_node("[Open G0-T0 Strategic Channel]", S_A_OPEN_GOTO, vec![]),
     ];
@@ -2155,8 +2276,9 @@ pub fn build_clan_ordo_wing_dlg(conv: &PalindromeConvergence) -> Dlg {
     } else {
         "Mandalorian breaching point secured. Push forward toward the proton charge sites while we pin the Sith troopers."
     };
+    // Escape-safe commit: `S_A_MAND_WING` runs strictly on player command replies, never on E0 open!
     let entries = vec![
-        entry_node("", opener, S_A_MAND_WING, vec![rlink(0), rlink(1)]),
+        entry_node("", opener, "", vec![rlink(0), rlink(1)]),
         entry_node(
             "",
             "Understood. No Sith trooper passes this bulkhead while a single warrior of Clan Ordo still stands.",
@@ -2165,8 +2287,8 @@ pub fn build_clan_ordo_wing_dlg(conv: &PalindromeConvergence) -> Dlg {
         ),
     ];
     let replies = vec![
-        reply_node("Hold the breach and cover the proton-core teams until we drop Nihilus.", "", vec![rlink(1)]),
-        reply_node("Stay sharp. We finish this deck fast.", "", vec![rlink(1)]),
+        reply_node("Hold the breach and cover the proton-core teams until we drop Nihilus.", S_A_MAND_WING, vec![rlink(1)]),
+        reply_node("Stay sharp. We finish this deck fast.", S_A_MAND_WING, vec![rlink(1)]),
     ];
     make_dlg(DLG_CLAN_ORDO_WING, vec![rlink(0)], entries, replies)
 }
@@ -2191,13 +2313,17 @@ pub fn build_goto_reckoning_dlg(conv: &PalindromeConvergence) -> Dlg {
             "[G0-T0] Catastrophic insolvency. Every bridge burned across the Rim has arrived on one invoice at Citadel Station. I strongly advise destroying the Ravager before the debt becomes permanent."
         }
     };
+    let cycle_reply = "[G0-T0] Unwelcome deduction, Jedi... yet my long-horizon models confirm an anomalous perturbation beyond the Outer Rim. Republic wars repeat on a cadence no internal economy explains. Break Nihilus here, and if you survive Malachor, prepare for an older variable waiting outside charted space.";
+    // Escape-safe commit: `S_A_GOTO_RECKON` runs strictly on player replies, never blindly on E0 open!
     let entries = vec![
-        entry_node("", &opening, S_A_GOTO_RECKON, vec![rlink(0), rlink(1)]),
+        entry_node("", &opening, "", vec![rlink(0), link(2, S_C_GOTO_CYCLE), rlink(1)]),
         entry_node("", verdict_reply, "", vec![]),
+        entry_node("", cycle_reply, "", vec![]),
     ];
     let replies = vec![
-        reply_node("Peragus was a warning; Telos is the proof that survival takes more than ideology.", "", vec![rlink(1)]),
-        reply_node("Keep spoofing their dorsal batteries, G0-T0. I will handle Nihilus.", "", vec![rlink(1)]),
+        reply_node("Peragus was a warning; Telos is the proof that survival takes more than ideology.", S_A_GOTO_RECKON, vec![rlink(1)]),
+        reply_node("Keep spoofing their dorsal batteries, G0-T0. I will handle Nihilus.", S_A_GOTO_RECKON, vec![rlink(1)]),
+        reply_node("[Wisdom 16 / Intelligence 16] Your models only measure known space, G0-T0. Admit it -- the repeating collapses from the Mandalorian Wars to Telos carry an external cadence coming from beyond the Outer Rim.", S_A_GOTO_RECKON, vec![rlink(2)]),
     ];
     make_dlg(DLG_GOTO_RECKONING, vec![rlink(0)], entries, replies)
 }
@@ -2299,6 +2425,7 @@ mod tests {
         let conv = evaluate_palindrome_convergence(&runner);
         check_text("tactical_briefing", &conv.tactical_briefing());
 
+        // Rule 10 VO audit on every programmatic & patched node: sound == "" and sound_exists == 0!
         for (label, dlg) in [
             ("pr_pal_brief", build_siege_briefing_dlg(&conv)),
             ("pr_pal_mand", build_clan_ordo_wing_dlg(&conv)),
@@ -2313,6 +2440,8 @@ mod tests {
             ("904kreia", patch_dialogue_if_needed("904kreia", &synthetic_dlg("904kreia", 60, 60)).unwrap()),
         ] {
             for (i, e) in dlg.entries.iter().enumerate() {
+                assert_eq!(e.sound, [0; 16], "{label}.E{i} Rule 10 sound must be empty");
+                assert_eq!(e.sound_exists, 0, "{label}.E{i} Rule 10 sound_exists must be 0");
                 if let Some(lt) = &e.text {
                     for (_, b) in &lt.strings {
                         check_text(&format!("{label}.E{i}"), std::str::from_utf8(b).unwrap());
@@ -2320,6 +2449,8 @@ mod tests {
                 }
             }
             for (i, r) in dlg.replies.iter().enumerate() {
+                assert_eq!(r.sound, [0; 16], "{label}.R{i} Rule 10 sound must be empty");
+                assert_eq!(r.sound_exists, 0, "{label}.R{i} Rule 10 sound_exists must be 0");
                 if let Some(lt) = &r.text {
                     for (_, b) in &lt.strings {
                         check_text(&format!("{label}.R{i}"), std::str::from_utf8(b).unwrap());
@@ -2416,14 +2547,39 @@ mod tests {
         assert_eq!(get_global(&r1.server, GLOBAL_PAL_SIEGE_A), c1.siege_mask_a);
         assert_eq!(get_global(&r1.server, GLOBAL_PAL_SIEGE_B), c1.siege_mask_b);
 
-        // Act III: Visas Early-Sight / Purple + Malachor Final Mirror unlock cleanly!
+        // Act III: Visas Early-Sight / Purple + Malachor Final Mirror & Cycles Bridge unlock cleanly!
+        // Verify strict WIS 17 gate on S_C_MAL_WIS17 & S_A_MAL_WIS17 (WIS 8 must NOT bypass even at
+        // PR_PHIL_TIER == 3 + full PR_CYCLE_MASK_A!).
         assert_eq!(run_custom_dialogue_script(&mut r1, S_C_VISAS_FSIGHT, pc1), Some(Some(1)));
         assert_eq!(run_custom_dialogue_script(&mut r1, S_C_VISAS_PURPLE, pc1), Some(Some(1)));
         assert_eq!(run_custom_dialogue_script(&mut r1, S_A_VISAS_PURPLE, pc1), Some(None));
+        assert_ne!(
+            get_global(&r1.server, GLOBAL_CYCLE_MASK_B) & CYCLE_B_BIT_PALINDROME_RAVAGER,
+            0,
+            "Ravager Act III convergence commit (atris && siege && ravager) must set PR_CYCLE_MASK_B bit 3 (0x08)"
+        );
         assert_eq!(run_custom_dialogue_script(&mut r1, S_C_MAL_TRIUMPH, pc1), Some(Some(1)));
         assert_eq!(run_custom_dialogue_script(&mut r1, S_C_MAL_INT17, pc1), Some(Some(1)));
-        assert_eq!(run_custom_dialogue_script(&mut r1, S_A_MAL_INT17, pc1), Some(None));
+        if let Some(Thing::Creature(c)) = r1.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(pc1)) {
+            c.data.stats.abilities[3] = 8; // WIS 8 must strictly fail [Wisdom 17]!
+        }
+        set_global(&mut r1, GLOBAL_CYCLE_MASK_A, 0xFF);
+        assert_eq!(run_custom_dialogue_script(&mut r1, S_C_MAL_WIS17, pc1), Some(Some(0)));
+        assert_eq!(run_custom_dialogue_script(&mut r1, S_A_MAL_WIS17, pc1), Some(None));
+        assert_eq!(get_global(&r1.server, GLOBAL_TEL_PALINDROME) & PAL_BIT_MALACHOR_MIRROR, 0);
+        assert_eq!(get_global(&r1.server, GLOBAL_CYCLE_MASK_B) & CYCLE_B_BIT_TRAYUS_CORE_ECHO, 0);
+
+        if let Some(Thing::Creature(c)) = r1.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(pc1)) {
+            c.data.stats.abilities[3] = 17; // WIS 17 passes cleanly!
+        }
+        assert_eq!(run_custom_dialogue_script(&mut r1, S_C_MAL_WIS17, pc1), Some(Some(1)));
+        assert_eq!(run_custom_dialogue_script(&mut r1, S_A_MAL_WIS17, pc1), Some(None));
         assert_ne!(get_global(&r1.server, GLOBAL_TEL_PALINDROME) & PAL_BIT_MALACHOR_MIRROR, 0);
+        assert_ne!(
+            get_global(&r1.server, GLOBAL_CYCLE_MASK_B) & CYCLE_B_BIT_TRAYUS_CORE_ECHO,
+            0,
+            "Trayus Core Cycles/Clangorous Rapture commit must set PR_CYCLE_MASK_B bit 4 (0x10)"
+        );
 
         // --- Archetype 2: Ruthless Pragmatic Dark Side (Czerka Court, Slain Atris, G0-T0 Locked) ---
         let (mut r2, pc2) = test_runner("221tel", 12, 15);
@@ -2666,16 +2822,44 @@ mod tests {
         let picked = crate::dialogue::reply(&mut r, &mut quiet, term_id, crate::dialogue::PLAYER, 3);
         assert_ne!(picked, 0, "R4 Open G0-T0 Strategic Channel reply must succeed");
 
-        // Verify `pr_pal_goto` is now the live running dialogue with gui_state == 1 and PAL_BIT_RAVAGER_OPS set!
+        // Verify `pr_pal_goto` is now the live running dialogue with gui_state == 1, AND verify
+        // Rule 8 Escape safety: opening `pr_pal_goto` alone does NOT blindly grant PAL_BIT_RAVAGER_OPS
+        // or PR_CYCLE_MASK_B bit 3 until the player commits a reply!
         let active_owner = crate::dialogue::running(&r).expect("pr_pal_goto must be running");
         let active_dlg = r.server.dialogue.owned(active_owner).expect("active dialog");
         assert_eq!(active_dlg.resref, DLG_GOTO_RECKONING);
         assert_eq!(r.server.dialogue.gui_state, 1);
-        assert_ne!(get_global(&r.server, GLOBAL_TEL_PALINDROME) & PAL_BIT_RAVAGER_OPS, 0);
+        assert_eq!(get_global(&r.server, GLOBAL_TEL_PALINDROME) & PAL_BIT_RAVAGER_OPS, 0);
+        assert_eq!(get_global(&r.server, GLOBAL_CYCLE_MASK_B) & CYCLE_B_BIT_PALINDROME_RAVAGER, 0);
 
-        // Complete `pr_pal_goto` through R0 -> E1 -> [Continue] (-1) -> clean close (`gui_state == 0`)
+        // Complete `pr_pal_goto` through R2 ([Wisdom 16 / Intelligence 16] at link idx 1) -> E2 -> [Continue] (-1)
+        // Because Atris (`PAL_BIT_ATRIS_*`) has NOT been resolved yet, PR_CYCLE_MASK_B bit 3 (`0x08`)
+        // MUST stay 0 on pre-Ravager 221tel until all three gates (`atris && siege && ravager`) hold!
         let _ = crate::dialogue::advance(&mut r, &mut quiet, true, 60_000);
-        let _ = crate::dialogue::reply(&mut r, &mut quiet, active_owner, crate::dialogue::PLAYER, 0);
+        let _ = crate::dialogue::reply(&mut r, &mut quiet, active_owner, crate::dialogue::PLAYER, 1);
+        assert_ne!(get_global(&r.server, GLOBAL_TEL_PALINDROME) & PAL_BIT_RAVAGER_OPS, 0);
+        assert_eq!(
+            get_global(&r.server, GLOBAL_CYCLE_MASK_B) & CYCLE_B_BIT_PALINDROME_RAVAGER,
+            0,
+            "221tel G0-T0 commit without Atris resolved MUST NOT prematurely set PR_CYCLE_MASK_B bit 3 (0x08)"
+        );
+        // Also verify pre-Ravager siege commits (`S_A_SIEGE_COMMIT` / `S_A_HABAT_PU`) with Atris resolved
+        // but NO Ravager bit (`PAL_BIT_VISAS_ACK | PAL_BIT_RAVAGER_OPS`) STILL keep `0x08 == 0`!
+        let (mut r_pre, pc_pre) = test_runner("221tel", 16, 50);
+        let _ = run_custom_dialogue_script(&mut r_pre, S_A_ATRIS_PU, pc_pre);
+        let _ = run_custom_dialogue_script(&mut r_pre, S_A_SIEGE_COMMIT, pc_pre);
+        let _ = run_custom_dialogue_script(&mut r_pre, S_A_HABAT_PU, pc_pre);
+        assert_eq!(
+            get_global(&r_pre.server, GLOBAL_CYCLE_MASK_B) & CYCLE_B_BIT_PALINDROME_RAVAGER,
+            0,
+            "pre-Ravager 221tel siege commits MUST NOT set PR_CYCLE_MASK_B bit 3 (0x08) before Ravager"
+        );
+        // Once Ravager ops/Visas completes (`atris && siege && ravager`), bit 3 flips cleanly!
+        let _ = run_custom_dialogue_script(&mut r_pre, S_A_MAND_WING, pc_pre);
+        assert_eq!(
+            get_global(&r_pre.server, GLOBAL_CYCLE_MASK_B) & CYCLE_B_BIT_PALINDROME_RAVAGER,
+            CYCLE_B_BIT_PALINDROME_RAVAGER
+        );
         let _ = crate::dialogue::advance(&mut r, &mut quiet, true, 60_000);
         let _ = crate::dialogue::reply_dialog(
             &mut r,
@@ -2684,12 +2868,62 @@ mod tests {
             crate::dialogue::PLAYER,
             -1,
             0,
-            1,
+            2,
             0,
         );
         crate::dialogue::update(&mut r, &mut quiet);
         assert_eq!(crate::dialogue::running(&r), None);
         assert_eq!(r.server.dialogue.gui_state, 0);
+    }
+
+    #[test]
+    fn wave5_cycles_bridge_sets_atris_polar_bit_and_trayus_clangorous_rapture_escape_safely() {
+        // 1. Act I Atris Return paired WIS 15/16 sets PR_CYCLE_MASK_A bit 2 (0x04) on commit only!
+        let (mut r_atr, pc_atr) = test_runner("262tel", 12, 50);
+        if let Some(Thing::Creature(c)) = r_atr
+            .server
+            .area
+            .as_mut()
+            .unwrap()
+            .objects
+            .get_mut(&ObjectId(pc_atr))
+        {
+            c.data.stats.abilities[3] = 16; // WIS 16
+        }
+        assert_eq!(run_custom_dialogue_script(&mut r_atr, S_C_ATRIS_WIS15, pc_atr), Some(Some(1)));
+        assert_eq!(run_custom_dialogue_script(&mut r_atr, S_C_ATRIS_WIS16, pc_atr), Some(Some(1)));
+        assert_eq!(get_global(&r_atr.server, GLOBAL_CYCLE_MASK_A), 0);
+        assert_eq!(run_custom_dialogue_script(&mut r_atr, S_A_ATRIS_CYC, pc_atr), Some(None));
+        assert_eq!(
+            get_global(&r_atr.server, GLOBAL_CYCLE_MASK_A) & CYCLE_A_BIT_POLAR_CRUSADES,
+            CYCLE_A_BIT_POLAR_CRUSADES
+        );
+        assert_eq!(run_custom_dialogue_script(&mut r_atr, S_C_ATRIS_WIS15, pc_atr), Some(Some(0)));
+
+        // 2. Act III Trayus Core (`904kreia.dlg`): opening reply has empty script (Escape-safe),
+        //    commit reply (`S_A_MAL_WIS17`) sets PAL_BIT_MALACHOR_MIRROR + PR_CYCLE_MASK_B bit 4 (0x10)!
+        let k_base = synthetic_dlg("904kreia", 60, 60);
+        let orig_r = k_base.replies.len();
+        let k_patched = patch_dialogue_if_needed("904kreia", &k_base).unwrap();
+        let wis_r_open = k_patched
+            .replies
+            .iter()
+            .position(|r| {
+                r.text.as_ref().is_some_and(|lt| {
+                    lt.strings
+                        .iter()
+                        .any(|(_, b)| String::from_utf8_lossy(b).contains("clangorous rapture of echoes"))
+                })
+            })
+            .expect("904kreia must inject Wisdom 17 Clangorous Rapture exchange");
+        assert_eq!(k_patched.replies[wis_r_open].script, [0; 16], "opening reply must be Escape-safe");
+        let e1 = k_patched.replies[wis_r_open].links[0].index as usize;
+        let r_press = k_patched.entries[e1].links[0].index as usize;
+        assert_eq!(k_patched.replies[r_press].script, res(S_A_MAL_WIS17));
+        let e2 = k_patched.replies[r_press].links[0].index as usize;
+        for l in &k_patched.entries[e2].links {
+            assert!((l.index as usize) < orig_r, "904kreia WIS Beat 2 must not leak sibling replies");
+        }
     }
 
     #[test]
@@ -2754,6 +2988,14 @@ mod tests {
                 let patched_twice = patch_dialogue_if_needed(dlg_resref, &patched).unwrap();
                 assert_eq!(patched.entries.len(), patched_twice.entries.len(), "{archive}/{dlg_resref} entry idempotency");
                 assert_eq!(patched.replies.len(), patched_twice.replies.len(), "{archive}/{dlg_resref} reply idempotency");
+                for e in patched.entries.iter().skip(vanilla.entries.len()) {
+                    assert_eq!(e.sound, [0; 16], "{archive}/{dlg_resref} injected entry violated Rule 10 sound");
+                    assert_eq!(e.sound_exists, 0);
+                }
+                for r in patched.replies.iter().skip(vanilla.replies.len()) {
+                    assert_eq!(r.sound, [0; 16], "{archive}/{dlg_resref} injected reply violated Rule 10 sound");
+                    assert_eq!(r.sound_exists, 0);
+                }
 
                 for (ei, e) in patched.entries.iter().enumerate() {
                     for l in &e.links {
