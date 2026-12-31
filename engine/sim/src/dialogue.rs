@@ -615,12 +615,15 @@ pub fn load(runner: &Runner, resref: &str) -> Option<Dlg> {
     let file = tsl_world::gff::File::new(&bytes)?;
     let table = |name: &str| resman.read(name, ResType(2017)).ok().flatten().and_then(|b| tsl_formats::twoda::TwoDA::parse(&b).ok());
     let mut voice = Voice { emotion: table("emotion"), alien: table("alienvo") };
-    let d = Dlg::load(&file, &tsl_dialogue::res_from_text(resref.as_bytes()), true, &mut voice);
+    let mut d = Dlg::load(&file, &tsl_dialogue::res_from_text(resref.as_bytes()), true, &mut voice);
     if !d.ok {
         return None;
     }
     if key == "851medit" && crate::undivided::is_visas_undivided(&runner.server) {
-        return Some(crate::undivided::patch_visas_meditation_dlg(&d));
+        d = crate::undivided::patch_visas_meditation_dlg(&d);
+    }
+    if let Some(patched) = crate::torment_philosophy::patch_dialogue_if_needed(&key, &d) {
+        d = patched;
     }
     Some(d)
 }
@@ -644,6 +647,7 @@ pub fn run_vm(runner: &mut Runner, observer: &mut dyn Observer, name: &[u8], obj
         .or_else(|| crate::telos_ambush::run_custom_dialogue_script(runner, &name, object))
         .or_else(|| crate::onderon_diplomat::run_custom_dialogue_script(runner, &name, object))
         .or_else(|| crate::polar_vision::run_custom_dialogue_script(runner, &name, object))
+        .or_else(|| crate::torment_philosophy::run_custom_dialogue_script(runner, &name, object))
         .or_else(|| crate::undivided::run_custom_dialogue_script(runner, &name, object))
     {
         if let Some(v) = custom {
