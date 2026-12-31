@@ -776,6 +776,9 @@ pub fn custom_journal_entry(plot_id: &str, state: i64) -> Option<(&'static str, 
     if let Some(entry) = crate::onderon_diplomat::custom_journal_entry(plot_id, state) {
         return Some(entry);
     }
+    if let Some(entry) = crate::telos_surface_politics::custom_journal_entry(plot_id, state) {
+        return Some(entry);
+    }
     None
 }
 
@@ -2518,12 +2521,13 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
     purge_legacy_area_objects(runner, &[TAG_HOLONET, TPL_HOLONET.as_bytes()]);
     let ond_dip_added = crate::onderon_diplomat::ensure_module_hooks(runner);
     let polar_added = crate::polar_vision::ensure_module_hooks(runner);
+    let surf_pol_added = crate::telos_surface_politics::ensure_module_hooks(runner);
     let module = active_module_lower(runner);
     if !is_phase_a_module(&module) {
-        return ond_dip_added + polar_added;
+        return ond_dip_added + polar_added + surf_pol_added;
     }
     register_dialogues(runner);
-    let mut spawned = ond_dip_added + polar_added;
+    let mut spawned = ond_dip_added + polar_added + surf_pol_added;
 
     match module.as_str() {
         "003ebo" => {
