@@ -684,6 +684,7 @@ pub fn run_vm(runner: &mut Runner, observer: &mut dyn Observer, name: &[u8], obj
         .or_else(|| crate::faction_bridge::run_custom_dialogue_script(runner, &name, object))
         .or_else(|| crate::telos_surface_politics::run_custom_dialogue_script(runner, &name, object))
         .or_else(|| crate::midgame_factions::run_custom_dialogue_script(runner, &name, object))
+        .or_else(|| crate::korriban_echoes::run_custom_dialogue_script(runner, &name, object))
         .or_else(|| crate::resonance_cascades::run_custom_dialogue_script(runner, &name, object))
         .or_else(|| crate::planetary_whispers::run_custom_dialogue_script(runner, &name, object))
         .or_else(|| {
@@ -715,6 +716,7 @@ pub fn run_vm(runner: &mut Runner, observer: &mut dyn Observer, name: &[u8], obj
         || crate::polar_vision::run_custom_object_script(runner, &name, object)
         || crate::telos_surface_politics::run_custom_object_script(runner, &name, object)
         || crate::midgame_factions::run_custom_object_script(runner, &name, object)
+        || crate::korriban_echoes::run_custom_object_script(runner, &name, object)
         || crate::resonance_cascades::run_custom_object_script(runner, &name, object)
         || crate::telos_palindrome::run_custom_object_script(runner, &name, object)
     {

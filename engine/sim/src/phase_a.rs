@@ -1058,6 +1058,9 @@ pub fn custom_journal_entry(plot_id: &str, state: i64) -> Option<(&'static str, 
     if let Some(entry) = crate::midgame_factions::custom_journal_entry(plot_id, state) {
         return Some(entry);
     }
+    if let Some(entry) = crate::korriban_echoes::custom_journal_entry(plot_id, state) {
+        return Some(entry);
+    }
     None
 }
 
@@ -2860,6 +2863,7 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
     let shop_added = crate::citadel_hangar_shop::ensure_module_hooks(runner);
     let offgrid_added = crate::citadel_offgrid_rooms::ensure_module_hooks(runner);
     let mid_fac_added = crate::midgame_factions::ensure_module_hooks(runner);
+    let kor_echo_added = crate::korriban_echoes::ensure_module_hooks(runner);
     let res_cas_added = crate::resonance_cascades::ensure_module_hooks(runner);
     let pal_added = crate::telos_palindrome::ensure_module_hooks(runner);
     let whisp_added = crate::planetary_whispers::ensure_module_hooks(runner);
@@ -2873,6 +2877,7 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
         + shop_added
         + offgrid_added
         + mid_fac_added
+        + kor_echo_added
         + res_cas_added
         + pal_added
         + whisp_added;
