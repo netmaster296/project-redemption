@@ -522,7 +522,12 @@ pub fn sheet(r: &mut Runner, id: u32) -> Option<Sheet> {
             // whereas Ability::ALL and RulesStats::ability_modifiers are (Str, Dex, Con, Int, Wis, Cha).
             let base = stats.abilities[gff_ability_index(*a)] as i32;
             let score = tsl_rules::stats::ability_score(v, o, *a).map(i32::from).unwrap_or(base);
-            out.abilities[i] = (score, rules.ability_modifiers[i] as i32, base);
+            let modifier = if *a == Ability::Cha && tsl_rules::CreatureStats::balance_charisma_bonus(v, o) != 0 {
+                i32::from(tsl_rules::CreatureStats::ability_modifier(v, o, *a))
+            } else {
+                i32::from(rules.ability_modifiers[i])
+            };
+            out.abilities[i] = (score, modifier, base);
         }
         out.dex_mod = (tsl_rules::stats::dex_mod(v, o, true).map_or(0, |m| m as i8 as i32), tsl_rules::stats::dex_mod(v, o, false).map_or(0, |m| m as i8 as i32));
         out.saves = [
@@ -806,5 +811,92 @@ mod tests {
         assert_eq!(icon_resref("p_PltUseItm", 0, false, 92, 0, b"brokenitem", 64), "ip_pltuseitm_010");
         assert_eq!(icon_resref("p_PltUseItm", 0, false, 10, 0, b"brokenitem", 64), "ip_pltuseitm_010");
         assert_eq!(icon_resref("p_PltUseItm", 0, false, 92, 0, b"Airspeeder42", 64), "ip_pltuseitm_092");
+    }
+
+    #[test]
+    fn sheet_reflects_undivided_balance_charisma_buff_only() {
+        let mut server = tsl_sim::server::Server::blank_for_test();
+        server.rules.rule_tables = Some(tsl_world::tables::RuleTables::load(|_| None));
+        let exile_id = 0x8000_0020u32;
+        let atton_id = 0x8000_0021u32;
+
+        let mut pc = tsl_world::Creature::new(ObjectId(exile_id));
+        pc.object.tag = b"exile".to_vec();
+        pc.player_created = 1;
+        pc.party_member = 1;
+        pc.stats.is_pc = 1;
+        pc.stats.race = 6;
+        // GFF order: [STR, DEX, INT, WIS, CON, CHA]
+        pc.stats.abilities = [12, 14, 12, 14, 12, 11];
+        // Rules order: [STR, DEX, CON, INT, WIS, CHA]
+        pc.stats.rules.class_count = 0;
+        pc.stats.rules.ability_modifiers = [1, 2, 1, 1, 2, 0];
+        pc.stats.good_evil = 50;
+
+        let mut atton = tsl_world::Creature::new(ObjectId(atton_id));
+        atton.object.tag = b"atton".to_vec();
+        atton.party_member = 1;
+        atton.stats.race = 6;
+        atton.stats.abilities = [12, 14, 12, 10, 12, 11];
+        atton.stats.rules.class_count = 0;
+        atton.stats.rules.ability_modifiers = [1, 2, 1, 1, 0, 0];
+        atton.stats.good_evil = 50;
+
+        let masks = tsl_walkmesh::MaterialMasks { walkable: 0, walk_check: 0, line_of_sight: 0, all: 0 };
+        let wm = tsl_walkmesh::Area::new(
+            &tsl_formats::lyt::Layout::default(),
+            tsl_walkmesh::SurfaceMaterials::from_masks(masks),
+            |_| Ok(None),
+        )
+        .unwrap();
+        let mut area = tsl_sim::area::Area::new(tsl_world::Area::new(ObjectId(1)), wm);
+        for (id, cr) in [(exile_id, pc), (atton_id, atton)] {
+            area.list.push(ObjectId(id));
+            area.objects.insert(
+                ObjectId(id),
+                tsl_sim::area::Thing::Creature(Box::new(tsl_sim::area::Creature {
+                    data: cr,
+                    pathfind: tsl_walkmesh::Walker::new(id, 0.4, 0.4, 1.8),
+                })),
+            );
+        }
+        server.area = Some(area);
+        server.party.creatures = vec![exile_id, atton_id];
+        server.party.npcs = vec![-1, 0];
+
+        let mut runner = Runner::new(
+            server,
+            tsl_nwscript::nss::Definitions {
+                functions: Vec::new(),
+                constants: Vec::new(),
+                engine_types: Vec::new(),
+            },
+        );
+
+        let base_sheet = sheet(&mut runner, exile_id).expect("base sheet");
+        assert_eq!(base_sheet.abilities[5], (11, 0, 11));
+
+        // Baseline Equilibrium (+1 CHA): CHA 11 -> 12 (+1 mod), base stays 11 (orange highlight on UI!).
+        tsl_sim::undivided::set_global(&mut runner.server, "G_PC_Light_Total", 3);
+        tsl_sim::undivided::set_global(&mut runner.server, "G_PC_Dark_Total", 3);
+        let s1 = sheet(&mut runner, exile_id).expect("baseline sheet");
+        assert_eq!(s1.abilities[5], (12, 1, 11));
+        assert_eq!(s1.abilities[..5], base_sheet.abilities[..5], "only CHA changes");
+        assert_eq!(s1.saves, base_sheet.saves, "zero save bonuses");
+        assert_eq!(s1.defense, base_sheet.defense, "zero defense bonuses");
+        assert_eq!(s1.vitality, base_sheet.vitality);
+        assert_eq!(s1.force, base_sheet.force);
+
+        // Undivided Mastery (+3 CHA total, replaces +1): CHA 11 -> 14 (+2 mod), base stays 11.
+        tsl_sim::undivided::set_global(&mut runner.server, tsl_sim::phase_a::GLOBAL_UNDIVIDED_PTS, 3);
+        let s2 = sheet(&mut runner, exile_id).expect("mastery sheet");
+        assert_eq!(s2.abilities[5], (14, 2, 11));
+        assert_eq!(s2.abilities[..5], base_sheet.abilities[..5]);
+        assert_eq!(s2.saves, base_sheet.saves);
+        assert_eq!(s2.defense, base_sheet.defense);
+
+        // Atton's sheet stays unbuffed.
+        let sa = sheet(&mut runner, atton_id).expect("atton sheet");
+        assert_eq!(sa.abilities[5], (11, 0, 11));
     }
 }

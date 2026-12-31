@@ -347,8 +347,7 @@ fn shift_alignment(runner: &mut Runner, owner: u32, align_const: i32, amount: i3
 }
 
 fn add_undivided(runner: &mut Runner, delta: u8) {
-    let cur = get_global(runner, GLOBAL_UNDIVIDED_PTS);
-    set_global(runner, GLOBAL_UNDIVIDED_PTS, cur.saturating_add(delta));
+    crate::disturbances::award_undivided_alignment(runner, delta);
 }
 
 fn grant_ability_delta(runner: &mut Runner, target: u32, nw_attr: usize, delta: i32) {

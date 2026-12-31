@@ -83,7 +83,7 @@ pub fn leader(sim: &mut PlaySim, hostile: Option<HostileAsk>, host: &crate::gui:
     let o = ObjectId(id);
     // The creature's reads (the client stats mirror the server's: the known powers class by
     // class, the alignment).
-    let (known, alignment, flag_98, force_body, form, cha, ai_state, last_jedi, implant_feat, equipped_types, droid) = {
+    let (known, alignment, flag_98, force_body, form, ai_state, last_jedi, implant_feat, equipped_types, droid) = {
         let r = &sim.runner;
         let c = menu_data::creature(r, id)?;
         let rules = &c.stats.rules;
@@ -107,7 +107,7 @@ pub fn leader(sim: &mut PlaySim, hostile: Option<HostileAsk>, host: &crate::gui:
                 };
             }
         }
-        (known, c.stats.good_evil as i16, c.effect_fields.flag_98, force_body, c.current_form as i32, rules.ability_modifiers[5], c.stats.ai_state, last_jedi, rules.feats.contains(&0xcb), types, c.stats.race == 5)
+        (known, c.stats.good_evil as i16, c.effect_fields.flag_98, force_body, c.current_form as i32, c.stats.ai_state, last_jedi, rules.feats.contains(&0xcb), types, c.stats.race == 5)
     };
     // The rules: hit points, death, the party flag, and each known power's cost (
     // with alignment, party member 1, the zone, the form and the Charisma modifier).
@@ -117,11 +117,12 @@ pub fn leader(sim: &mut PlaySim, hostile: Option<HostileAsk>, host: &crate::gui:
     };
     let powers: Vec<(u32, Power)> = known.iter().filter_map(|&k| level_spells(sim, k).map(|p| (k, p))).collect();
     let computed = tsl_sim::combat::with_creature_view(&mut sim.runner, id, |v| {
-        use tsl_rules::{Creatures, Tables};
+        use tsl_rules::{CreatureStats, Creatures, Tables};
         let hp = v.current_hit_points(o).ok();
         let max = tsl_rules::creature::max_hit_points_virtual(v, o, true).ok();
         let dead = v.dead(o).unwrap_or(false);
         let party = v.party_member(o) != 0;
+        let cha = v.ability_modifier(o, tsl_rules::Ability::Cha);
         // : the area's alignment zone at the creature (0 without zones; an area
         // with zones isn't modelled: 0).
         let zone = 0;

@@ -364,9 +364,7 @@ fn shift_alignment(runner: &mut Runner, owner: u32, align_const: i32, amount: i3
 }
 
 fn award_undivided_point(runner: &mut Runner) {
-    ensure_number_global(runner, GLOBAL_UNDIVIDED_PTS);
-    let next = get_global(runner, GLOBAL_UNDIVIDED_PTS).saturating_add(1);
-    set_global(runner, GLOBAL_UNDIVIDED_PTS, next);
+    crate::disturbances::award_undivided_alignment(runner, 1);
 }
 
 fn give_party_item(runner: &mut Runner, template: &str) {

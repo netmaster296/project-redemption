@@ -4,7 +4,7 @@
 use crate::attributes::{adjust_spell_uses_per_day, class_spells_per_day, set_current_hit_points};
 use crate::creature::{can_level_up, max_force_points, max_hit_points_virtual};
 use crate::game_effect::INVALID;
-use crate::stats::{ability_score, base_attack_bonus, class_level, has_spell, level, skill_rank, spell_known};
+use crate::stats::{ability_score_base_and_effects, base_attack_bonus, class_level, has_spell, level, skill_rank, spell_known};
 use crate::tables::{class_can_use_skill, feat, is_class_skill, is_jedi, stat_modifier};
 use crate::*;
 
@@ -219,7 +219,7 @@ fn slot_class<W: CreatureStats + ?Sized>(w: &W, s: W::Stats, slot: u8) -> u8 {
 
 pub fn set_ability<W: LevelUp + ?Sized>(w: &mut W, s: W::Stats, ability: Ability, score: u8) -> Answer<()> {
     w.set_ability_base(s, ability, score);
-    let full = ability_score(w, s, ability)?;
+    let full = ability_score_base_and_effects(w, s, ability)?;
     w.set_ability_modifier(s, ability, stat_modifier(full) as i8);
     if matches!(ability, Ability::Int | Ability::Wis | Ability::Cha) {
         adjust_spell_uses_per_day(w, s, &[])?;

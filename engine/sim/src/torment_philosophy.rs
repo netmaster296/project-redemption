@@ -1736,7 +1736,11 @@ mod tests {
             run_custom_dialogue_script(&mut runner, SCRIPT_ITHORIAN_PRAGMATIC_PURPLE, pc_id),
             Some(None)
         );
-        assert_eq!(runner.creature_of(pc_id).unwrap().data.stats.good_evil, ge_before_purple);
+        assert_eq!(
+            runner.creature_of(pc_id).unwrap().data.stats.good_evil,
+            crate::undivided::pull_alignment_toward_center(ge_before_purple, ITHORIAN_PURPLE_PTS),
+            "Purple +1 must pull alignment closer to center 50 without overshooting"
+        );
         assert_eq!(get_global(&runner.server, GLOBAL_UNDIVIDED_PTS), 1);
         assert_eq!(runner.server.summary_events, vec![(SUMMARY_EVENT_UNDIVIDED, 1)]);
 

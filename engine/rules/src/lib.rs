@@ -487,6 +487,10 @@ pub trait CreatureStats: Handles {
     /// A base ability score and its cached modifier.
     fn ability_base(&self, s: Self::Stats, ability: Ability) -> u8;
     fn ability_modifier(&self, s: Self::Stats, ability: Ability) -> i8;
+    /// Active Undivided (Purple) Balance Charisma bonus (`0`, `1` Baseline, or `3` Mastery).
+    fn balance_charisma_bonus(&self, _s: Self::Stats) -> i32 {
+        0
+    }
     fn ac_part(&self, s: Self::Stats, part: AcPart) -> i8;
     /// : a fixed base attack bonus (0: from the classes).
     fn fixed_attack_bonus(&self, s: Self::Stats) -> u8;

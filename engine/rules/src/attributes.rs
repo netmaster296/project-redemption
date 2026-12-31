@@ -15,7 +15,7 @@
 //! (not below 0).
 
 use crate::creature::{max_force_points, max_hit_points_virtual};
-use crate::stats::ability_score;
+use crate::stats::ability_score_base_and_effects;
 use crate::tables::{is_jedi, stat_modifier};
 use crate::{Ability, Answer, ClassTable, CreatureEffectField, EffectLists, Need};
 
@@ -73,9 +73,10 @@ pub fn before<W: EffectLists + ?Sized>(w: &W, c: W::Creature, e: Option<W::Effec
     Ok(Some(b))
 }
 
-/// CalcStatModifier(GetXStat) into the stats' cached modifier.
+/// CalcStatModifier(GetXStat) into the stats' cached modifier (excluding dynamic Balance CHA
+/// so leaving the Balance Zone never leaves a stale cached CHA modifier).
 fn recompute<W: EffectLists + ?Sized>(w: &mut W, s: W::Stats, ability: Ability) -> Answer<()> {
-    let m = stat_modifier(ability_score(w, s, ability)?) as i8;
+    let m = stat_modifier(ability_score_base_and_effects(w, s, ability)?) as i8;
     w.set_ability_modifier(s, ability, m);
     Ok(())
 }
