@@ -1,4 +1,4 @@
-//! Project Redemption — Expansion Phase B:
+//! Project Redemption -- Expansion Phase B:
 //! 1. **#2 & #7 Nar Shaddaa Shadowy Black Market & GenoHaradan (Batu Rem Clone Questline)** (`303nar`):
 //!    Distinct shadowed Docks Black Market alcove (`room 303narb`, `Z = 8.6432`) featuring an
 //!    armored crimson/violet contraband stall (`pr_bm_stall.glb`), Black Market Fence *Rennik*
@@ -15,7 +15,7 @@
 //!    3-way moral resolution (`PR_OND_MUS`): Light Side (Persuade him clean to support his kids),
 //!    Dark Side (enable lethal spice & Juma overdose via `EffectDeath`), or Undivided (establish an
 //!    automated 60% Cantina Royalty Garnishment Escrow, `+1 PR_UNDIVIDED_PTS`).
-//! 3. **#4 Space Piracy — InterGalactic Banking Clan & Exchange Shell Conspiracy** (`202tel`, `303nar`, `502ond`):
+//! 3. **#4 Space Piracy -- InterGalactic Banking Clan & Exchange Shell Conspiracy** (`202tel`, `303nar`, `502ond`):
 //!    Dual-entry investigation where NEITHER side initially knows the Banking Clan is behind the raids:
 //!    - Light Side entry: *TSF Inspector Varek* (`202tel`, `room 202tel08`, `Z = 12.9411`)
 //!    - Dark Side entry: *Exchange Freight Broker Zorla* (`303nar`, `room 303narb`, `Z = 8.6431`)
@@ -50,16 +50,16 @@ use crate::script::Runner;
 
 /// GenoHaradan Batu Rem Clone questline state (`u8`):
 /// - `0`: untouched
-/// - `1`: Light Side — Overseer Rhan defeated, pods disabled, clone freed (`+10 LS`, `+750 XP`)
-/// - `2`: Dark Side — Defective Batu Rem clone executed for Guild (`+15 DS`, `+600 XP`, `+1000 cr`, belt)
-/// - `3`: Undivided — Pod encryption core seized, bloodless Guild withdrawal (`+1 Undivided`, `+750 XP`)
+/// - `1`: Light Side -- Overseer Rhan defeated, pods disabled, clone freed (`+10 LS`, `+750 XP`)
+/// - `2`: Dark Side -- Defective Batu Rem clone executed for Guild (`+15 DS`, `+600 XP`, `+1000 cr`, belt)
+/// - `3`: Undivided -- Pod encryption core seized, bloodless Guild withdrawal (`+1 Undivided`, `+750 XP`)
 pub const GLOBAL_GH_STATE: &str = "PR_GH_STATE";
 
 /// Onderon Iziz Cantina Washed-Up Bith Musician (*Nilo Fizz*) state (`u8`):
 /// - `0`: untouched
-/// - `1`: Light Side — Persuaded clean to support his kids (`+10 LS`, `+450 XP`)
-/// - `2`: Dark Side — Enabled fatal laced spice & Juma overdose (`+15 DS`, `+350 XP`, `EffectDeath`)
-/// - `3`: Undivided — 60% Cantina Royalty Garnishment Escrow established (`+1 Undivided`, `+450 XP`)
+/// - `1`: Light Side -- Persuaded clean to support his kids (`+10 LS`, `+450 XP`)
+/// - `2`: Dark Side -- Enabled fatal laced spice & Juma overdose (`+15 DS`, `+350 XP`, `EffectDeath`)
+/// - `3`: Undivided -- 60% Cantina Royalty Garnishment Escrow established (`+1 Undivided`, `+450 XP`)
 pub const GLOBAL_OND_MUS: &str = "PR_OND_MUS";
 
 /// Space Piracy entry affiliation (`0` = none, `1` = TSF Inspector Varek, `2` = Exchange Broker Zorla).
@@ -636,7 +636,7 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
             Some(None)
         }
 
-        // Space Piracy — Banking Clan & Exchange Shell Conspiracy (`202tel`, `303nar`, `502ond`)
+        // Space Piracy -- Banking Clan & Exchange Shell Conspiracy (`202tel`, `303nar`, `502ond`)
         S_PIR_IS_ACT => Some(Some(i32::from(get_global(runner, GLOBAL_PIR_STAGE) == PIR_ACTIVE))),
         S_PIR_HAS_LDG => Some(Some(i32::from(get_global(runner, GLOBAL_PIR_STAGE) == PIR_LEDGER_FOUND))),
         S_PIR_IS_LS => Some(Some(i32::from(get_global(runner, GLOBAL_PIR_STAGE) == PIR_DONE_LIGHT))),
@@ -1434,7 +1434,7 @@ fn wrap_dlg(starting: Vec<Link>, entries: Vec<Node>, replies: Vec<Node>) -> Dlg 
     }
 }
 
-/// 1. Black Market Fence *Rennik* (`pr_bm_rennik`, `303nar`) — Illicit store + GenoHaradan & Piracy leads!
+/// 1. Black Market Fence *Rennik* (`pr_bm_rennik`, `303nar`) -- Illicit store + GenoHaradan & Piracy leads!
 pub fn build_rennik_dlg() -> Dlg {
     let entries = vec![
         voiced_entry(
@@ -1458,7 +1458,7 @@ pub fn build_rennik_dlg() -> Dlg {
     wrap_dlg(vec![rlink(0)], entries, replies)
 }
 
-/// 2. GenoHaradan Overseer *Rhan* (`pr_gh_rhan`, `303nar`) — LS fight / DS clone hit / Undivided cipher leverage!
+/// 2. GenoHaradan Overseer *Rhan* (`pr_gh_rhan`, `303nar`) -- LS fight / DS clone hit / Undivided cipher leverage!
 pub fn build_rhan_dlg() -> Dlg {
     let entries = vec![
         // E0: Post-Dark Side revisit
@@ -1520,7 +1520,7 @@ pub fn build_rhan_dlg() -> Dlg {
     wrap_dlg(vec![link(0, S_GH_IS_DS), link(1, S_GH_IS_UND), rlink(2)], entries, replies)
 }
 
-/// 3. Batu Rem Clone Prototype (`pr_gh_baturem`, `303nar`) — Links to Telos Batu Rem impostor lore!
+/// 3. Batu Rem Clone Prototype (`pr_gh_baturem`, `303nar`) -- Links to Telos Batu Rem impostor lore!
 pub fn build_baturem_dlg() -> Dlg {
     let entries = vec![
         // E0: Post-Light Side liberation
@@ -1561,7 +1561,7 @@ pub fn build_baturem_dlg() -> Dlg {
     wrap_dlg(vec![link(0, S_GH_IS_LS), link(1, S_GH_IS_UND), rlink(2)], entries, replies)
 }
 
-/// 4. Washed-Up Bith Musician *Nilo Fizz* (`pr_ond_mus`, `503ond` Iziz Cantina) — LS / DS Overdose / Undivided Royalty Escrow!
+/// 4. Washed-Up Bith Musician *Nilo Fizz* (`pr_ond_mus`, `503ond` Iziz Cantina) -- LS / DS Overdose / Undivided Royalty Escrow!
 pub fn build_nilo_dlg() -> Dlg {
     let entries = vec![
         // E0: Post-Light Side revisit
@@ -1631,7 +1631,7 @@ pub fn build_nilo_dlg() -> Dlg {
     wrap_dlg(vec![link(0, S_MUS_IS_LS), link(1, S_MUS_IS_UND), rlink(2)], entries, replies)
 }
 
-/// 5. TSF Inspector *Varek* (`pr_pir_varek`, `202tel` Citadel) — Space Piracy Light Side Law Enforcement track
+/// 5. TSF Inspector *Varek* (`pr_pir_varek`, `202tel` Citadel) -- Space Piracy Light Side Law Enforcement track
 ///    + Telos Asteroid Belt TSF Exchange Ambush contract briefing & post-mission reactions!
 pub fn build_varek_dlg() -> Dlg {
     use crate::telos_ambush::{
@@ -1677,42 +1677,42 @@ pub fn build_varek_dlg() -> Dlg {
         // E5: Telos Asteroid Belt TSF Exchange Ambush Briefing!
         voiced_entry(
             "We just tracked two Exchange supply frigates running illegal spice and stolen Restoration kolto through the asteroid belt outside Telos. They're bristling with missile launchers, defense turrets, and fighter escorts. Strip their weapons without blowing the hulls, clear the fighters, and escort the disarmed frigates back to Citadel Station for TSF arrest -- ready to scramble the Ebon Hawk?",
-            "pr_pir_var_hi",
+            "pr_pb_vo_var05",
             "",
             vec![rlink(10), rlink(3)],
         ),
         // E6: Standard TSF Escort Debrief Reaction
         voiced_entry(
             "Textbook orbital interdiction! Both disarmed Exchange frigates docked cleanly in TSF detention bays with every crate of evidence intact. Lieutenant Grenn is already drafting the warrants -- Citadel Station owes you one.",
-            "pr_pir_var_ls",
+            "pr_pb_vo_var06",
             "",
             vec![rlink(3)],
         ),
         // E7: Dark Side Contraband Plunder Reaction
         voiced_entry(
             "Our orbital scopes saw what you did out in that asteroid belt. You didn't disarm those frigates -- you vaporized the crews and scooped the illegal Exchange cargo straight into your own hold! TSF can't prove it in court, but don't expect a medal on Citadel Station.",
-            "pr_pir_var_wt",
+            "pr_pb_vo_var07",
             "",
             vec![rlink(3)],
         ),
         // E8: Light Side Mercy Reaction
         voiced_entry(
             "You let the Exchange crews flee the belt instead of gunning them down. Half my squad wanted collars, yet we still recovered their jettisoned contraband buoys without a bloodbath. I suppose mercy still counts for something out here.",
-            "pr_pir_var_wt",
+            "pr_pb_vo_var08",
             "",
             vec![rlink(3)],
         ),
         // E9: Undivided Force-Sight Tribunal Reaction
         voiced_entry(
             "By the Force... our boarding cutters just retrieved the Iron Ledger after your distress beacon. Every captive rescued, the forged-transponder navigator bound with his own ledger, and the Exchange killers answered under Citadel Code 904 right on deck. Whatever Force sight you used out there, TSF magistrates are calling it the cleanest field tribunal in Telos history.",
-            "pr_pir_var_ls",
+            "pr_pb_vo_var09",
             "",
             vec![rlink(3)],
         ),
         // E10: Post-Undivided / Cross-Faction resolution acknowledgement (prevents quest loop!)
         voiced_entry(
             "Word already reached Citadel Station about the Muunilinst routing ledger. The IGBC piracy trail is blown wide open -- TSF has the shipping lanes on high alert now.",
-            "pr_pir_var_ls",
+            "pr_pb_vo_var10",
             "",
             vec![rlink(4), link(5, S_TA_IS_BOARDING), link(6, S_TA_IS_ESCORT), link(7, S_TA_IS_DARK), link(8, S_TA_IS_LIGHT), link(9, S_TA_IS_UND_DONE), rlink(3)],
         ),
@@ -1744,7 +1744,7 @@ pub fn build_varek_dlg() -> Dlg {
     )
 }
 
-/// 6. Exchange Freight Broker *Zorla* (`pr_pir_zorla`, `303nar` Black Market) — Space Piracy Dark Side Syndicate track!
+/// 6. Exchange Freight Broker *Zorla* (`pr_pir_zorla`, `303nar` Black Market) -- Space Piracy Dark Side Syndicate track!
 pub fn build_zorla_dlg() -> Dlg {
     let entries = vec![
         // E0: Post-Dark Side resolution
@@ -1785,7 +1785,7 @@ pub fn build_zorla_dlg() -> Dlg {
         // E5: Post-Undivided / Light-Side resolution acknowledgement (prevents quest loop!)
         voiced_entry(
             "You blew the lid off the Muunilinst shell accounts before we could cash in. Smart play or reckless one -- either way, that ledger's burned and our contract is closed.",
-            "pr_pir_zor_wt",
+            "pr_pb_vo_zor05",
             "",
             vec![rlink(3)],
         ),
@@ -1810,7 +1810,7 @@ pub fn build_zorla_dlg() -> Dlg {
     )
 }
 
-/// 7. Raider Captain *Drax* (`pr_pir_drax`, `502ond` Merchant Quarter) — Guarding the IGBC Telemetry Relay!
+/// 7. Raider Captain *Drax* (`pr_pir_drax`, `502ond` Merchant Quarter) -- Guarding the IGBC Telemetry Relay!
 pub fn build_drax_dlg() -> Dlg {
     let entries = vec![
         // E0: Post-surrender revisit
@@ -1848,7 +1848,7 @@ pub fn build_drax_dlg() -> Dlg {
     wrap_dlg(vec![link(0, S_PIR_DRX_OK), rlink(1)], entries, replies)
 }
 
-/// 8. IGBC Encrypted Piracy Telemetry Relay (`pr_pir_beacon`, `502ond`) — Reveals the Banking Clan Shell Conspiracy!
+/// 8. IGBC Encrypted Piracy Telemetry Relay (`pr_pir_beacon`, `502ond`) -- Reveals the Banking Clan Shell Conspiracy!
 pub fn build_beacon_dlg() -> Dlg {
     let entries = vec![
         // E0: Decrypted ledger readout -> download for Varek/Zorla OR broadcast anonymously directly from this relay!
@@ -1861,7 +1861,7 @@ pub fn build_beacon_dlg() -> Dlg {
         // E1: Direct [Undivided] anonymous hyperwave broadcast from the relay itself
         voiced_entry(
             "Anonymous hyperwave broadcast transmitted across Republic and Outer Rim channels. InterGalactic Banking Clan Shell Firm Forty-Seven is permanently exposed without handing leverage to either faction.",
-            "pr_pir_bcn_lg",
+            "pr_pb_vo_bcn01",
             S_PIR_FIN_UND,
             vec![rlink(2)],
         ),
@@ -2260,5 +2260,56 @@ mod tests {
             r_ds.creature_of(exile_ds).unwrap().data.stats.good_evil < 50,
             "turning in ledger to Zorla on DS path must grant Dark Side points"
         );
+    }
+
+    #[test]
+    fn phase_b_rule10_bespoke_vo_assets_and_mappings_are_valid() {
+        let varek = build_varek_dlg();
+        let zorla = build_zorla_dlg();
+        let beacon = build_beacon_dlg();
+
+        let expected: [(&str, &Node, &str); 8] = [
+            ("pr_pir_varek::E5", &varek.entries[5], "pr_pb_vo_var05"),
+            ("pr_pir_varek::E6", &varek.entries[6], "pr_pb_vo_var06"),
+            ("pr_pir_varek::E7", &varek.entries[7], "pr_pb_vo_var07"),
+            ("pr_pir_varek::E8", &varek.entries[8], "pr_pb_vo_var08"),
+            ("pr_pir_varek::E9", &varek.entries[9], "pr_pb_vo_var09"),
+            ("pr_pir_varek::E10", &varek.entries[10], "pr_pb_vo_var10"),
+            ("pr_pir_zorla::E5", &zorla.entries[5], "pr_pb_vo_zor05"),
+            ("pr_pir_beacon::E1", &beacon.entries[1], "pr_pb_vo_bcn01"),
+        ];
+
+        let override_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("pack")
+            .join("override");
+
+        let mut seen = std::collections::HashSet::new();
+        for (label, node, resref) in expected {
+            assert!(resref.len() <= 16 && resref.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'));
+            assert!(seen.insert(resref), "duplicate bespoke resref {resref}");
+            assert_eq!(res_text(&node.sound), resref, "{label}: expected bespoke VO {resref}");
+            assert_eq!(node.no_vo, 0, "{label}: no_vo must be 0");
+            assert_eq!(node.sound_exists, 1, "{label}: sound_exists must be 1");
+            assert_eq!(node.wait_flags, 2, "{label}: wait_flags must be 2");
+
+            let wav_path = override_dir.join(format!("{resref}.wav"));
+            let lip_path = override_dir.join(format!("{resref}.lip"));
+            let wav = std::fs::read(&wav_path)
+                .unwrap_or_else(|e| panic!("{label}: missing {}: {e}", wav_path.display()));
+            assert!(wav.len() > 44 && &wav[0..4] == b"RIFF" && &wav[8..12] == b"WAVE", "{label}: invalid WAV header");
+            assert_eq!(u16::from_le_bytes([wav[20], wav[21]]), 1, "{label}: must be PCM");
+            assert_eq!(u16::from_le_bytes([wav[22], wav[23]]), 1, "{label}: must be mono");
+            assert_eq!(u32::from_le_bytes([wav[24], wav[25], wav[26], wav[27]]), 48_000, "{label}: must be 48 kHz");
+            assert_eq!(u16::from_le_bytes([wav[34], wav[35]]), 16, "{label}: must be 16-bit PCM");
+
+            let lip_bytes = std::fs::read(&lip_path)
+                .unwrap_or_else(|e| panic!("{label}: missing {}: {e}", lip_path.display()));
+            let lip = tsl_formats::lip::Lip::parse(&lip_bytes)
+                .unwrap_or_else(|e| panic!("{label}: invalid LIP V1.0: {e}"));
+            assert!(lip.length > 0.5 && lip.keys.len() >= 4, "{label}: degenerate LIP");
+            assert!(lip.curve(0.0).is_some(), "{label}: Lip::curve(0.0) failed");
+        }
     }
 }

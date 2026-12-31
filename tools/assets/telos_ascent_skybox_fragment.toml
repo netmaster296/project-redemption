@@ -1,0 +1,58 @@
+# ==============================================================================
+# Wave 5B (Entry #43 Section 7.7): 003ebo Post-Polar Mid-Orbit Telos IV Ascent
+# Skybox & Ebon Hawk Cockpit Comm Holo-Projector Console Pedestal.
+# Declarative [[room_replacements]] fragment for pack/env_models.toml integration.
+#
+# Verified Retail Ground Truth (003ebo.lyt + all 16 room .wok walkmeshes + 003ebo.git):
+#   - 003ebop (Cockpit):         origin (47.30, 78.80,   0.00), floor Z=1.80, ceiling Z=4.93..5.67
+#                                walkable X=[50.40..54.79], Y=[73.13..81.36], door at Y=73.13
+#   - 003eboq (Viewport Skybox): origin (47.30, 80.9432, 0.00), canopy glass Plane06 Y=[77.63..83.75]
+#                                outer starfield sphere R=360m, ship hull Ship R<=73m from cockpit
+#
+# ALL offsets below are strictly ROOM-RELATIVE (`world_pos - room_origin`, matching
+# env_overhaul.rs:285). Runtime visibility of `pr_tel_ascent_sky` and dynamic earthshine /
+# cyan holo-bounce lighting & motes are controlled by `engine/render/src/telos_ascent_skybox.rs`
+# strictly when `PR_TSF_HAIL_DONE == 0 && 262TEL_Escape_Telos > 0` on `003ebo`.
+# ==============================================================================
+
+# ------------------------------------------------------------------------------
+# 1. Post-Polar Mid-Orbit Telos IV Ascent Panoramic Sky Dome (`003eboq`)
+#    World center: (+52.70, +79.4432, +3.20) -- directly centered on cockpit eye-point!
+#    R = 90.0 m clears every ship room & exterior hull mandible by >= 17 m and fits
+#    cleanly inside retail 003eboq::sphere (R = 360 m). `hide_nodes = []` preserves
+#    all other planetary skyboxes; `telos_ascent_skybox.rs` toggles visibility at runtime!
+# ------------------------------------------------------------------------------
+
+[[room_replacements]]
+resref = "pr_tel_ascent_sky"
+file = "models/pr_tel_ascent_sky.glb"
+modules = ["003ebo"]
+room = "003eboq"
+hide_nodes = []
+offset = [5.40, -1.50, 3.20]
+yaw_deg = 0.0
+
+# ------------------------------------------------------------------------------
+# 2. Ebon Hawk Cockpit Comm Holo-Projector Console Pedestal (`003ebop`)
+#    World anchor: (+54.75, +81.35, +1.80) -- front-starboard cockpit comm alcove!
+#    Verified mathematically against all 369 walkable tris in all 16 retail 003ebo .wok files:
+#      - Center min_walk_d = 1.758 m (>= 1.20 m requirement, all 9 footprint corners >= 1.45 m!)
+#      - Zero cockpit doorway blocking (8.22 m north of 003ebop/003eboo doorway at Y=73.13)
+#      - 100% obstacle-free 0.50m x 0.50m footprint on flat Z=1.800 deck, ceiling at Z=4.93m
+#      - Clear of front-starboard copilot seat (1.04 m), invisible002 (2.23 m),
+#        WP_gspawn_atton (3.65 m), mn_cockpit (3.35 m), and all 003ebo.git doors/NPCs/placeables
+#      - yaw_deg = -33.0 turns front -Y Aurebesh telemetry console directly toward the Exile
+#        standing at cockpit center (52.70, 78.20), framing Officer Mei-Lin Korr's holo-feed!
+# ------------------------------------------------------------------------------
+
+[[room_replacements]]
+resref = "pr_ebo_holo_proj"
+file = "models/pr_ebo_holo_proj.glb"
+modules = ["003ebo"]
+room = "003ebop"
+hide_nodes = []
+offset = [7.45, 2.55, 1.80]
+yaw_deg = -33.0
+colliders = [
+  [0.0, 0.0, 0.25, 0.25, 0.0, 0.0, 1.15],
+]

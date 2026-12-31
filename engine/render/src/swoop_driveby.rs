@@ -75,6 +75,65 @@ use crate::resources::LoadedTexture;
 use crate::scene::{Blend, Geometry, Light, Material, Scene, SceneEmitter};
 use crate::sound_calls::{self, Call};
 
+/// Re-exported canonical pure-Rust Telos Surface save-gated stagger threat API (`Spec 7.6`),
+/// shared 1:1 with `telos_merc_ai` and Lane A's `engine/rules/src/stagger.rs` drop-in hook.
+pub use crate::telos_merc_ai::{
+    MAX_PENDING_STAGGER_EVENTS, StaggerSaveKind, TELOS_STAGGER_ANTI_STUNLOCK_COOLDOWN_S,
+    TELOS_STAGGER_CLIP_NAME, TELOS_STAGGER_DURATION_S, TELOS_STAGGER_EVADE_CANCEL_AT_S,
+    TELOS_STAGGER_MAX_WINDUP_S, TELOS_STAGGER_MIN_WINDUP_S, TelosStaggerThreat,
+    TelosStaggerThreatKind, TelosStaggerThreatPhase, TelosStaggerThreatQueue,
+};
+
+/// Base Reflex/Fortitude (higher of the two, preferring Reflex on ties) DC for Telos Surface
+/// swoop bike ram / low-pass strafe shockwave stagger threats.
+pub const SWOOP_SHOCKWAVE_BASE_DC: i32 = 16;
+
+/// Pure-ASCII bark used specifically for low-pass swoop strafe salvos (dodge/take-cover, distinct from parryable RamCharge).
+const SWOOP_STRAFE_BARK_TEXT: &str = "Swoop strafe incoming -- dodge or take cover!";
+
+/// Computes the scaled Reflex/Fortitude DC for a swoop ram or strafe shockwave (`16` base on
+/// `231tel`, scaling to `17` for `233tel` elite camp ram charges).
+#[inline]
+pub fn swoop_shockwave_dc(module: &str, is_strafe_splash: bool) -> i32 {
+    let camp_bonus = if !is_strafe_splash && module.eq_ignore_ascii_case("233tel") {
+        1
+    } else {
+        0
+    };
+    (SWOOP_SHOCKWAVE_BASE_DC + camp_bonus).clamp(16, 18)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn make_swoop_strafe_threat(
+    threat_id: u64,
+    phase: TelosStaggerThreatPhase,
+    attacker_sim_id: u32,
+    target_sim_id: u32,
+    origin_pos: Vec3,
+    impact_pos: Vec3,
+    save_dc: i32,
+    attacker_level: u8,
+    time_to_impact_s: f32,
+) -> TelosStaggerThreat {
+    let mut ev = TelosStaggerThreat::new(
+        threat_id,
+        TelosStaggerThreatKind::SwoopRamShockwave,
+        phase,
+        attacker_sim_id,
+        target_sim_id,
+        origin_pos,
+        impact_pos,
+        save_dc,
+        attacker_level,
+        2,
+        time_to_impact_s,
+    );
+    // Strafe salvos are NOT accepted by `on_ram_parry`; use clear dodge/cover semantics!
+    ev.parryable = false;
+    ev.bark_text = SWOOP_STRAFE_BARK_TEXT;
+    ev
+}
+
 // ============================================================================
 // 1. Canonical Model Anchors, Constants & Certified 231tel Corridors
 // ============================================================================
@@ -1098,6 +1157,10 @@ struct ActiveSwoopRider {
     last_audio_pitch: f32,
     /// Fallback valid ground point from where this bike launched.
     launch_anchor: Vec3,
+    /// Active stagger threat ID associated with this rider's current ram charge (if any).
+    ram_threat_id: Option<u64>,
+    /// Active stagger threat ID associated with this rider's current strafe pass (if any).
+    strafe_threat_id: Option<u64>,
     /// Whether `CreatureKilled` / `CreatureDismounted` was already emitted for this rider.
     rider_resolved: bool,
 }
@@ -1114,6 +1177,8 @@ pub struct SwoopLaserBolt {
     pub max_age_s: f32,
     pub damage: i32,
     pub attacker_sim_id: u32,
+    /// Strafe salvo stagger threat ID (ensures at most 1 stagger resolution per 6-bolt salvo).
+    pub strafe_threat_id: Option<u64>,
     pub hit: bool,
 }
 
@@ -1190,6 +1255,10 @@ pub struct SwoopDrivebyState {
     party_hits: Vec<SwoopPartyHit>,
     sim_events: Vec<SwoopSimSyncEvent>,
     ram_parry_outcomes: Vec<SwoopRamParryOutcome>,
+    /// Save-gated swoop ram/strafe shockwave stagger threat queue + >= 3.5 s anti-stunlock tracker.
+    stagger_queue: TelosStaggerThreatQueue,
+    /// Strafe salvo threat IDs that have already resolved their single stagger check (prevents multi-bolt spam).
+    resolved_strafe_threats: HashSet<u64>,
     /// Thrown-prone mercenaries vulnerable to timed `[Y] FINISHER!` until `GettingUp` begins.
     grounded_targets: Vec<GroundedFinisherTarget>,
     /// Destroyed enemy speeder wrecks holding salvageable repulsor regulators for `@party-speeder`.
@@ -1252,6 +1321,8 @@ impl SwoopDrivebyState {
             party_hits: Vec::new(),
             sim_events: Vec::new(),
             ram_parry_outcomes: Vec::new(),
+            stagger_queue: TelosStaggerThreatQueue::new(),
+            resolved_strafe_threats: HashSet::new(),
             grounded_targets: Vec::new(),
             wreck_salvages: Vec::new(),
             rng_state: 0x2317_E105,
@@ -1294,6 +1365,8 @@ impl SwoopDrivebyState {
         self.party_hits.clear();
         self.sim_events.clear();
         self.ram_parry_outcomes.clear();
+        self.stagger_queue.clear();
+        self.resolved_strafe_threats.clear();
         self.grounded_targets.clear();
         self.wreck_salvages.clear();
         self.camp_engage_timer_s = 0.0;
@@ -1417,6 +1490,8 @@ impl SwoopDrivebyState {
         self.sim_events.clear();
         self.grounded_targets.clear();
         self.ram_parry_outcomes.clear();
+        self.stagger_queue.clear();
+        self.resolved_strafe_threats.clear();
         self.wreck_salvages.clear();
         self.enabled = false;
     }
@@ -1704,6 +1779,8 @@ impl SwoopDrivebyState {
             last_audio_volume: 0,
             last_audio_pitch: 1.0,
             launch_anchor: start_pos,
+            ram_threat_id: None,
+            strafe_threat_id: None,
             rider_resolved: false,
         });
         true
@@ -1735,11 +1812,12 @@ impl SwoopDrivebyState {
         }
         self.clock_s += dt;
 
-        // 1. Tick dismount cooldowns
+        // 1. Tick dismount & per-target anti-stunlock stagger cooldowns
         self.dismount_cooldowns.retain(|_, rem| {
             *rem -= dt;
             *rem > 0.0
         });
+        self.stagger_queue.tick(dt);
 
         // 2. Sync creature roster snapshots & orphan-death watchdog (ZERO immortal mercs!)
         let creature_map: HashMap<u32, &SwoopCreatureSnap> =
@@ -1834,8 +1912,14 @@ impl SwoopDrivebyState {
         // 5. Advance thrown-prone grounded finisher timers (`Prone` -> `GettingUp` -> cleared!)
         self.step_grounded_finisher_targets(dt, &creature_map, scene);
 
-        // 6. Advance twin red laser bolts & resolve fair party hits
-        self.step_laser_bolts(dt, party_list, walkmesh);
+        // 6. Advance twin red laser bolts & resolve fair party hits + at-most-once strafe stagger
+        self.step_laser_bolts(
+            dt,
+            party_list,
+            ctx.player_guard_active,
+            ctx.player_perfect_parry_active,
+            walkmesh,
+        );
 
         // 7. Step all live 3D particles & dynamic light pulses
         step_particle_vec(&mut self.sand_particles, dt);
@@ -2318,9 +2402,42 @@ impl SwoopDrivebyState {
         };
 
         // Mark ram impact resolved so it cannot double-trigger on the Exile
-        if let SwoopPhase::RamCharge { impact_resolved, .. } = &mut self.riders[idx].phase {
+        let ram_tid = self.riders[idx].ram_threat_id.take().unwrap_or_else(|| self.stagger_queue.next_threat_id());
+        let ram_target_id = if let SwoopPhase::RamCharge {
+            impact_resolved,
+            target_sim_id,
+            ..
+        } = &mut self.riders[idx].phase
+        {
             *impact_resolved = true;
-        }
+            *target_sim_id
+        } else {
+            0
+        };
+
+        // Emit parry stagger resolution:
+        // - Perfect Parry NEGATES stagger against party AND REVERSES stagger onto the swoop rider!
+        // - Standard Parry NEGATES stagger against party cleanly.
+        let parry_dc = swoop_shockwave_dc(&self.active_module, false);
+        let parry_lvl = if self.active_module.eq_ignore_ascii_case("233tel") { 9 } else { 8 };
+        let (parry_phase, parry_target) = if is_perfect_parry {
+            (TelosStaggerThreatPhase::ReversedOnPerfectParry, rider_sim_id)
+        } else {
+            (TelosStaggerThreatPhase::NegatedByParry, ram_target_id)
+        };
+        self.stagger_queue.push(TelosStaggerThreat::new(
+            ram_tid,
+            TelosStaggerThreatKind::SwoopRamShockwave,
+            parry_phase,
+            rider_sim_id,
+            parry_target,
+            bike_pos,
+            clash_pos,
+            parry_dc,
+            parry_lvl,
+            2,
+            0.0,
+        ));
 
         // Massive saber-vs-durasteel deflection sparks, light flash & verified retail clash SFX!
         self.spawn_impact_sparks(clash_pos, away_dir, if is_perfect_parry { 36 } else { 18 });
@@ -2542,6 +2659,126 @@ impl SwoopDrivebyState {
     /// Drains authoritative sim sync events (`CreaturePositionSync`, `CreatureDismounted`, `CreatureKilled`).
     pub fn drain_sim_events(&mut self) -> Vec<SwoopSimSyncEvent> {
         std::mem::take(&mut self.sim_events)
+    }
+
+    /// Drains all outbound [`TelosStaggerThreat`] events emitted by swoop ram/strafe shockwaves,
+    /// perfect-parry reversals, dodges, and anti-stunlock suppressions.
+    pub fn drain_stagger_threats(&mut self) -> Vec<TelosStaggerThreat> {
+        self.stagger_queue.drain()
+    }
+
+    /// Returns live snapshots of every active swoop ram/strafe stagger telegraph for HUD/VFX warning rings.
+    pub fn active_stagger_telegraphs(&self) -> Vec<TelosStaggerThreat> {
+        let mut out = Vec::new();
+        let dc_ram = swoop_shockwave_dc(&self.active_module, false);
+        let dc_strafe = swoop_shockwave_dc(&self.active_module, true);
+        let lvl = if self.active_module.eq_ignore_ascii_case("233tel") { 9 } else { 8 };
+        for r in &self.riders {
+            let Some(rider_id) = r.rider_sim_id else {
+                continue;
+            };
+            if r.rider_resolved {
+                continue;
+            }
+            match r.phase {
+                SwoopPhase::RamCharge {
+                    elapsed_s,
+                    telegraph_s,
+                    target_sim_id,
+                    target_pos,
+                    impact_resolved: false,
+                    ..
+                } => {
+                    let Some(tid) = r.ram_threat_id else {
+                        continue;
+                    };
+                    let dist_xy = (target_pos.truncate() - r.pos.truncate()).length();
+                    let rem_tele = (telegraph_s - elapsed_s).max(0.0);
+                    let tti = rem_tele
+                        + (dist_xy - SWOOP_RAM_HIT_RADIUS_M).max(0.0) / SWOOP_RAM_CHARGE_SPEED_MPS;
+                    out.push(TelosStaggerThreat::new(
+                        tid,
+                        TelosStaggerThreatKind::SwoopRamShockwave,
+                        TelosStaggerThreatPhase::Telegraphing,
+                        rider_id,
+                        target_sim_id,
+                        r.pos,
+                        target_pos,
+                        dc_ram,
+                        lvl,
+                        2,
+                        tti,
+                    ));
+                }
+                SwoopPhase::TelegraphingStrafe {
+                    elapsed_s,
+                    telegraph_s,
+                    target_sim_id,
+                    target_pos,
+                    ..
+                } if elapsed_s < telegraph_s => {
+                    let Some(tid) = r.strafe_threat_id else {
+                        continue;
+                    };
+                    out.push(make_swoop_strafe_threat(
+                        tid,
+                        TelosStaggerThreatPhase::Telegraphing,
+                        rider_id,
+                        target_sim_id,
+                        r.pos,
+                        target_pos,
+                        dc_strafe,
+                        lvl,
+                        (telegraph_s - elapsed_s).max(0.0),
+                    ));
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+
+    /// Cross-controller anti-stunlock bridge: arms or extends `target_sim_id`'s anti-stunlock
+    /// immunity cooldown (`>= 3.5 s`) strictly when `target_sim_id` **fails** a stagger save
+    /// (from this controller, `TelosMercTacticsController`, or `RedeemedPlaytest`). Resisted hits
+    /// must NOT call this method.
+    pub fn record_target_stagger_cooldown(&mut self, target_sim_id: u32, cooldown_s: f32) {
+        self.stagger_queue
+            .record_target_stagger_cooldown(target_sim_id, cooldown_s);
+    }
+
+    /// Evaluates a deterministic d20 save for `threat` (honoring higher-of-`Reflex`/`Fortitude`,
+    /// preferring `Reflex` on ties) and arms `target_sim_id`'s `>= 3.5 s` anti-stunlock cooldown
+    /// strictly if the save fails (resisted hits leave cooldown unarmed).
+    pub fn resolve_stagger_save_and_record_cooldown(
+        &mut self,
+        threat: &TelosStaggerThreat,
+        fort_bonus: i32,
+        reflex_bonus: i32,
+        will_bonus: i32,
+        d20_roll: u8,
+        defender_immune: bool,
+    ) -> (tsl_rules::Save, bool) {
+        self.stagger_queue.resolve_save_and_record_cooldown(
+            threat,
+            fort_bonus,
+            reflex_bonus,
+            will_bonus,
+            d20_roll,
+            defender_immune,
+        )
+    }
+
+    /// Returns `true` while `target_sim_id` is protected by the swoop `>= 3.5 s` anti-stunlock grace window.
+    #[inline]
+    pub fn is_target_on_stagger_cooldown(&self, target_sim_id: u32) -> bool {
+        self.stagger_queue.is_target_on_stagger_cooldown(target_sim_id)
+    }
+
+    /// Returns remaining swoop anti-stunlock immunity time (seconds) for `target_sim_id`.
+    #[inline]
+    pub fn target_stagger_cooldown_remaining_s(&self, target_sim_id: u32) -> f32 {
+        self.stagger_queue.target_cooldown_remaining_s(target_sim_id)
     }
 
     /// Read-only view of active laser bolts (useful for HUD/overlay or unit tests).
@@ -3062,6 +3299,30 @@ impl SwoopDrivebyState {
                     if let Some((tgt, _dist, _align)) = best_target {
                         let sweep_sign = if self.next_rand01() < 0.5 { 1.0 } else { -1.0 };
                         let lead_pos = tgt.position + tgt.velocity * 0.25 + Vec3::Z * 0.95;
+                        let rider_id = self.riders[idx].rider_sim_id.unwrap_or(0);
+                        let rider_pos = self.riders[idx].pos;
+                        // Keep `strafe_threat_id` and `active_stagger_telegraphs()` strictly consistent
+                        // with anti-stunlock cooldown gating (no phantom telegraph when on cooldown).
+                        let strafe_tid = if self.stagger_queue.is_target_on_stagger_cooldown(tgt.sim_id) {
+                            None
+                        } else {
+                            let tid = self.stagger_queue.next_threat_id();
+                            let dc = swoop_shockwave_dc(&self.active_module, true);
+                            let lvl = if self.active_module.eq_ignore_ascii_case("233tel") { 9 } else { 8 };
+                            self.stagger_queue.push(make_swoop_strafe_threat(
+                                tid,
+                                TelosStaggerThreatPhase::Telegraphing,
+                                rider_id,
+                                tgt.sim_id,
+                                rider_pos,
+                                lead_pos,
+                                dc,
+                                lvl,
+                                0.45,
+                            ));
+                            Some(tid)
+                        };
+                        self.riders[idx].strafe_threat_id = strafe_tid;
                         self.riders[idx].phase = SwoopPhase::TelegraphingStrafe {
                             elapsed_s: 0.0,
                             telegraph_s: 0.45,
@@ -3118,6 +3379,7 @@ impl SwoopDrivebyState {
                 if shots_remaining == 0 {
                     let r = &mut self.riders[idx];
                     r.fire_cooldown_s = 2.6 + (r.slot_id as f32) * 0.45;
+                    r.strafe_threat_id = None;
                     r.phase = SwoopPhase::StrafeOrbit;
                 } else {
                     self.riders[idx].phase = SwoopPhase::TelegraphingStrafe {
@@ -3149,6 +3411,9 @@ impl SwoopDrivebyState {
             Vec2::new(self.riders[idx].yaw.cos(), self.riders[idx].yaw.sin())
         };
         let max_charge_dist = (dist + 6.5).clamp(14.0, 30.0);
+        let ram_tid = self.stagger_queue.next_threat_id();
+        let rider_id = self.riders[idx].rider_sim_id.unwrap_or(0);
+        self.riders[idx].ram_threat_id = Some(ram_tid);
         self.riders[idx].phase = SwoopPhase::RamCharge {
             elapsed_s: 0.0,
             telegraph_s: SWOOP_RAM_TELEGRAPH_S,
@@ -3160,6 +3425,21 @@ impl SwoopDrivebyState {
             max_charge_dist,
             impact_resolved: false,
         };
+        let ram_dc = swoop_shockwave_dc(&self.active_module, false);
+        let ram_lvl = if self.active_module.eq_ignore_ascii_case("233tel") { 9 } else { 8 };
+        self.stagger_queue.push(TelosStaggerThreat::new(
+            ram_tid,
+            TelosStaggerThreatKind::SwoopRamShockwave,
+            TelosStaggerThreatPhase::Telegraphing,
+            rider_id,
+            target_sim_id,
+            origin,
+            target_pos,
+            ram_dc,
+            ram_lvl,
+            2,
+            SWOOP_RAM_TELEGRAPH_S,
+        ));
         // Unmistakable thruster boost telegraph flash + revving repulsor / spark crackle SFX!
         self.push_light_pulse(origin + Vec3::Z * 0.55, Vec3::new(1.0, 0.72, 0.14), 9.0, SWOOP_RAM_TELEGRAPH_S);
         sound_calls::push(Call::OneShot {
@@ -3273,8 +3553,25 @@ impl SwoopDrivebyState {
         if !in_telegraph && !impact_resolved {
             let is_exile_target = party.first().is_some_and(|p| p.sim_id == target_sim_id);
             if is_exile_target && player_evading && dist_to_target <= SWOOP_RAM_HIT_RADIUS_M {
-                // Clean evade whoosh -- zero damage!
+                // Clean evade whoosh -- zero damage and zero stagger!
                 impact_resolved = true;
+                let ram_tid = self.riders[idx].ram_threat_id.take().unwrap_or_else(|| self.stagger_queue.next_threat_id());
+                let attacker_sim_id = self.riders[idx].rider_sim_id.unwrap_or(0);
+                let ram_dc = swoop_shockwave_dc(&self.active_module, false);
+                let ram_lvl = if self.active_module.eq_ignore_ascii_case("233tel") { 9 } else { 8 };
+                self.stagger_queue.push(TelosStaggerThreat::new(
+                    ram_tid,
+                    TelosStaggerThreatKind::SwoopRamShockwave,
+                    TelosStaggerThreatPhase::NegatedByDodge,
+                    attacker_sim_id,
+                    target_sim_id,
+                    next_pos,
+                    target_pos,
+                    ram_dc,
+                    ram_lvl,
+                    2,
+                    0.0,
+                ));
             } else if is_exile_target
                 && (player_perfect_parry || player_guard)
                 && dist_to_target <= SWOOP_RAM_PARRY_CHECK_RADIUS_M
@@ -3288,6 +3585,7 @@ impl SwoopDrivebyState {
                 }
             } else if dist_to_target <= SWOOP_RAM_HIT_RADIUS_M {
                 impact_resolved = true;
+                let ram_tid = self.riders[idx].ram_threat_id.take().unwrap_or_else(|| self.stagger_queue.next_threat_id());
                 let attacker_sim_id = self.riders[idx].rider_sim_id.unwrap_or(0);
                 let hit_pos = target_pos + Vec3::Z * 0.95;
                 self.party_hits.push(SwoopPartyHit {
@@ -3297,6 +3595,19 @@ impl SwoopDrivebyState {
                     damage: SWOOP_RAM_UNPARRIED_DAMAGE,
                     deflectable: false,
                 });
+                let ram_dc = swoop_shockwave_dc(&self.active_module, false);
+                let ram_lvl = if self.active_module.eq_ignore_ascii_case("233tel") { 9 } else { 8 };
+                let _ = self.stagger_queue.emit_impact_or_cooldown(
+                    ram_tid,
+                    TelosStaggerThreatKind::SwoopRamShockwave,
+                    attacker_sim_id,
+                    target_sim_id,
+                    next_pos,
+                    hit_pos,
+                    ram_dc,
+                    ram_lvl,
+                    2,
+                );
                 self.spawn_impact_sparks(hit_pos, Vec3::new(charge_dir.x, charge_dir.y, 0.4), 20);
                 sound_calls::push(Call::OneShot {
                     sound: SFX_SWOOP_PARRY_CRUNCH.to_string(),
@@ -3314,9 +3625,32 @@ impl SwoopDrivebyState {
             || elapsed_s >= telegraph_s + 1.85;
 
         if finished_charge {
+            // If the ram charge completed without colliding (e.g. player cleanly sidestepped),
+            // emit NegatedByDodge and clear `ram_threat_id` so no stale telegraph lingers!
+            if !impact_resolved
+                && let Some(ram_tid) = self.riders[idx].ram_threat_id.take()
+            {
+                let attacker_sim_id = self.riders[idx].rider_sim_id.unwrap_or(0);
+                let ram_dc = swoop_shockwave_dc(&self.active_module, false);
+                let ram_lvl = if self.active_module.eq_ignore_ascii_case("233tel") { 9 } else { 8 };
+                self.stagger_queue.push(TelosStaggerThreat::new(
+                    ram_tid,
+                    TelosStaggerThreatKind::SwoopRamShockwave,
+                    TelosStaggerThreatPhase::NegatedByDodge,
+                    attacker_sim_id,
+                    target_sim_id,
+                    next_pos,
+                    target_pos,
+                    ram_dc,
+                    ram_lvl,
+                    2,
+                    0.0,
+                ));
+            }
             let corridor = self.riders[idx].corridor;
             let resume_s = self.corridors[&corridor].nearest_distance_to(next_pos.truncate());
             let r = &mut self.riders[idx];
+            r.ram_threat_id = None;
             r.spline_s = resume_s;
             r.ram_cooldown_s = SWOOP_RAM_COOLDOWN_S;
             r.fire_cooldown_s = 1.4;
@@ -3473,9 +3807,17 @@ impl SwoopDrivebyState {
     }
 
     fn fire_twin_laser_salvo(&mut self, idx: usize, aim_world: Vec3) {
-        let (pos, yaw, pitch, roll, attacker_sim_id, ground_z_hint) = {
+        let (pos, yaw, pitch, roll, attacker_sim_id, ground_z_hint, strafe_threat_id) = {
             let r = &self.riders[idx];
-            (r.pos, r.yaw, r.pitch, r.roll, r.rider_sim_id.unwrap_or(0), r.last_surface_z)
+            (
+                r.pos,
+                r.yaw,
+                r.pitch,
+                r.roll,
+                r.rider_sim_id.unwrap_or(0),
+                r.last_surface_z,
+                r.strafe_threat_id,
+            )
         };
         let rot = swoop_orientation_quat(yaw, pitch, roll);
         let bolt_speed = 46.0f32;
@@ -3495,6 +3837,7 @@ impl SwoopDrivebyState {
                     max_age_s: 1.35,
                     damage: 7, // Fair per-bolt damage (telegraphed & deflectable!)
                     attacker_sim_id,
+                    strafe_threat_id,
                     hit: false,
                 });
             }
@@ -3514,11 +3857,16 @@ impl SwoopDrivebyState {
         &mut self,
         dt: f32,
         party: &[SwoopPartyMemberSnap],
+        player_guard: bool,
+        player_perfect_parry: bool,
         walkmesh: Option<&tsl_walkmesh::Area>,
     ) {
         let mut new_hits = Vec::new();
+        // (threat_id, attacker_sim_id, target_sim_id, origin_pos, hit_pos, actively_deflected)
+        let mut strafe_stagger_hits: Vec<(u64, u32, u32, Vec3, Vec3, bool)> = Vec::new();
         let mut impact_vfx: Vec<(Vec3, Vec3, SurfacePlumeKind)> = Vec::new();
         let water_z = self.water_level_z;
+        let exile_id = party.first().map(|p| p.sim_id);
 
         for b in &mut self.bolts {
             if b.hit {
@@ -3544,6 +3892,21 @@ impl SwoopDrivebyState {
                         damage: b.damage,
                         deflectable: member.wielding_saber,
                     });
+                    // Only actively guarding/parrying with a saber negates strafe shockwave stagger;
+                    // standing AFK holding a saber does NOT grant free immunity!
+                    if let Some(tid) = b.strafe_threat_id {
+                        let is_exile = exile_id == Some(member.sim_id);
+                        let actively_deflected =
+                            is_exile && member.wielding_saber && (player_guard || player_perfect_parry);
+                        strafe_stagger_hits.push((
+                            tid,
+                            b.attacker_sim_id,
+                            member.sim_id,
+                            b.origin,
+                            b.pos,
+                            actively_deflected,
+                        ));
+                    }
                     impact_vfx.push((b.pos, -b.vel.normalize_or(Vec3::Y), SurfacePlumeKind::TurfDust));
                     sound_calls::push(Call::Bolt {
                         sound: SFX_SWOOP_LASER_HIT.to_string(),
@@ -3567,6 +3930,53 @@ impl SwoopDrivebyState {
         }
 
         self.bolts.retain(|b| !b.hit && b.age_s < b.max_age_s);
+        let strafe_dc = swoop_shockwave_dc(&self.active_module, true);
+        let strafe_lvl = if self.active_module.eq_ignore_ascii_case("233tel") { 9 } else { 8 };
+        if self.resolved_strafe_threats.len() > 64 {
+            self.resolved_strafe_threats.clear();
+        }
+        for (tid, attacker_sim_id, target_sim_id, origin_pos, hit_pos, actively_deflected) in
+            strafe_stagger_hits
+        {
+            // Strictly at most 1 stagger resolution per 6-bolt strafe salvo (zero multi-bolt spam!).
+            if !self.resolved_strafe_threats.insert(tid) {
+                continue;
+            }
+            if actively_deflected {
+                self.stagger_queue.push(make_swoop_strafe_threat(
+                    tid,
+                    TelosStaggerThreatPhase::NegatedByParry,
+                    attacker_sim_id,
+                    target_sim_id,
+                    origin_pos,
+                    hit_pos,
+                    strafe_dc,
+                    strafe_lvl,
+                    0.0,
+                ));
+            } else {
+                // Do NOT pre-arm anti-stunlock cooldown before the d20 save roll: resisted strafe
+                // hits must NOT suppress subsequent staggers. Callers arm cooldown via
+                // `record_target_stagger_cooldown` / `resolve_stagger_save_and_record_cooldown`
+                // strictly when the save fails.
+                let phase = if self.stagger_queue.is_target_on_stagger_cooldown(target_sim_id) {
+                    TelosStaggerThreatPhase::SuppressedByCooldown
+                } else {
+                    TelosStaggerThreatPhase::Impact
+                };
+                self.stagger_queue.push(make_swoop_strafe_threat(
+                    tid,
+                    phase,
+                    attacker_sim_id,
+                    target_sim_id,
+                    origin_pos,
+                    hit_pos,
+                    strafe_dc,
+                    strafe_lvl,
+                    0.0,
+                ));
+            }
+        }
         self.party_hits.extend(new_hits);
         for (p, dir, kind) in impact_vfx {
             self.spawn_impact_sparks(p, dir, 6);
@@ -3590,6 +4000,8 @@ impl SwoopDrivebyState {
                 return;
             }
             r.rider_resolved = true;
+            r.ram_threat_id = None;
+            r.strafe_threat_id = None;
             (r.pos, r.vel, r.yaw, r.rider_inst, r.launch_anchor, r.bike_index)
         };
 
@@ -3649,6 +4061,8 @@ impl SwoopDrivebyState {
                 return;
             }
             r.rider_resolved = true;
+            r.ram_threat_id = None;
+            r.strafe_threat_id = None;
             (r.pos, r.vel, r.yaw, r.rider_inst, r.launch_anchor, r.bike_index)
         };
 
@@ -3705,6 +4119,8 @@ impl SwoopDrivebyState {
         let (pos, vel, yaw, rider_inst, launch_anchor, bike_index) = {
             let r = &mut self.riders[idx];
             r.rider_resolved = true;
+            r.ram_threat_id = None;
+            r.strafe_threat_id = None;
             (r.pos, r.vel, r.yaw, r.rider_inst, r.launch_anchor, r.bike_index)
         };
 
@@ -3814,6 +4230,8 @@ impl SwoopDrivebyState {
                 return;
             }
             r.rider_resolved = true;
+            r.ram_threat_id = None;
+            r.strafe_threat_id = None;
             let (rp, ry, bp, by) = match r.phase {
                 SwoopPhase::SprintingToMount { rider_pos, rider_yaw, bike_pos, bike_yaw, .. } => {
                     (rider_pos, rider_yaw, bike_pos, bike_yaw)
@@ -5675,5 +6093,270 @@ mod tests {
             em_count_before,
             "shutdown must preserve append-only scene.emitters indices"
         );
+    }
+
+    #[test]
+    fn swoop_ram_stagger_telegraph_perfect_parry_reversal_dodge_and_anti_stunlock() {
+        let (mut scene, merc_insts) = test_scene_with_mercs();
+        let mut state = SwoopDrivebyState::new();
+        state.init_for_module("231tel", &mut scene);
+
+        let exile_pos = Vec3::new(378.5, 248.5, 93.4);
+        let rider_a = 0xD101;
+        let rider_b = 0xD102;
+        assert!(state.try_request_mount(rider_a, merc_insts[0], 0, Vec3::new(373.2, 245.2, 93.4), &mut scene));
+        assert!(state.try_request_mount(rider_b, merc_insts[1], 1, Vec3::new(384.2, 251.8, 93.4), &mut scene));
+
+        // 1. Triggering ram pass emits a 0.45 s Reflex/Fortitude DC 16 telegraph with parry & dodge windows open.
+        assert!(state.trigger_ram_pass(0, 1, exile_pos));
+        let active = state.active_stagger_telegraphs();
+        assert_eq!(active.len(), 1);
+        assert_eq!(active[0].kind, TelosStaggerThreatKind::SwoopRamShockwave);
+        assert_eq!(active[0].save_kind, StaggerSaveKind::ReflexOrFortitude);
+        assert_eq!(active[0].save_dc, 16);
+        assert!((active[0].windup_total_s - SWOOP_RAM_TELEGRAPH_S).abs() < 1e-4);
+
+        let drained_tele = state.drain_stagger_threats();
+        assert_eq!(drained_tele.len(), 1);
+        assert_eq!(drained_tele[0].phase, TelosStaggerThreatPhase::Telegraphing);
+
+        // 2. Perfect parry NEGATES stagger against Exile AND REVERSES stagger onto the swoop rider!
+        let parry_out = state
+            .on_ram_parry(0, true, exile_pos, &mut scene, None)
+            .expect("perfect parry succeeds");
+        assert!(parry_out.bike_destroyed);
+        let rev_events = state.drain_stagger_threats();
+        assert_eq!(rev_events.len(), 1);
+        assert_eq!(rev_events[0].phase, TelosStaggerThreatPhase::ReversedOnPerfectParry);
+        assert!(rev_events[0].reversed_onto_attacker);
+        assert_eq!(rev_events[0].target_sim_id, rider_a);
+        assert!(!rev_events[0].is_save_check_due());
+        assert!(!state.is_target_on_stagger_cooldown(1));
+
+        // 3. Unparried ram from bike 1 emits ReflexOrFortitude DC 16 Impact WITHOUT pre-arming cooldown!
+        assert!(state.trigger_ram_pass(1, 1, exile_pos));
+        let _ = state.drain_stagger_threats();
+        let ctx_unparried = SwoopUpdateContext {
+            module_name: "231tel".to_string(),
+            party: vec![SwoopPartyMemberSnap {
+                sim_id: 1,
+                position: exile_pos,
+                velocity: Vec3::ZERO,
+                alive: true,
+                wielding_saber: false,
+            }],
+            creatures: vec![SwoopCreatureSnap {
+                sim_id: rider_b,
+                scene_inst: merc_insts[1],
+                tag: "231_merc01".to_string(),
+                template: "g_mandalor002".to_string(),
+                position: Vec3::new(384.2, 251.8, 93.4),
+                current_hp: 100,
+                max_hp: 100,
+                hostile: true,
+                in_combat: true,
+                stunned: false,
+            }],
+            listener_pos: exile_pos,
+            party_engaged_in_combat: true,
+            external_mount_ai_active: true,
+            paused: false,
+            player_guard_active: false,
+            player_perfect_parry_active: false,
+            player_evading: false,
+        };
+        let mut ram_impact = None;
+        for _ in 0..45 {
+            state.update(1.0 / 30.0, &ctx_unparried, &mut scene, None);
+            for ev in state.drain_stagger_threats() {
+                if ev.phase == TelosStaggerThreatPhase::Impact {
+                    assert_eq!(ev.save_kind, StaggerSaveKind::ReflexOrFortitude);
+                    assert_eq!(ev.save_dc, 16);
+                    assert!(ev.is_save_check_due());
+                    ram_impact = Some(ev);
+                }
+            }
+            if ram_impact.is_some() {
+                break;
+            }
+        }
+        let ram_impact = ram_impact.expect("unparried swoop ram must emit ReflexOrFortitude DC 16 Impact");
+        assert!(
+            !state.is_target_on_stagger_cooldown(1),
+            "unparried swoop ram Impact must NOT pre-arm cooldown before save resolution"
+        );
+        // Resisted Fortitude save (Fort 12 > Reflex 4 -> chooses Fort, 6+12=18 >= 16) leaves cooldown unarmed!
+        assert_eq!(
+            state.resolve_stagger_save_and_record_cooldown(&ram_impact, 12, 4, 3, 6, false),
+            (tsl_rules::Save::Fort, false)
+        );
+        assert!(!state.is_target_on_stagger_cooldown(1));
+        // Tie prefers Reflex (Fort 5 == Reflex 5 -> chooses Reflex, 11+5=16 >= 16) and still leaves cooldown unarmed!
+        assert_eq!(
+            state.resolve_stagger_save_and_record_cooldown(&ram_impact, 5, 5, 3, 11, false),
+            (tsl_rules::Save::Reflex, false)
+        );
+        assert!(!state.is_target_on_stagger_cooldown(1));
+        // Failed save (Reflex 6 > Fort 4 -> chooses Reflex, 5+6=11 < 16) strictly arms >= 3.5 s cooldown!
+        assert_eq!(
+            state.resolve_stagger_save_and_record_cooldown(&ram_impact, 4, 6, 3, 5, false),
+            (tsl_rules::Save::Reflex, true)
+        );
+        assert!(state.is_target_on_stagger_cooldown(1));
+        assert!(state.target_stagger_cooldown_remaining_s(1) >= TELOS_STAGGER_ANTI_STUNLOCK_COOLDOWN_S - 0.1);
+
+        // 4. Second immediate ram impact while on cooldown is suppressed by anti-stunlock immunity!
+        let suppressed = state.stagger_queue.emit_impact_or_cooldown(
+            999,
+            TelosStaggerThreatKind::SwoopRamShockwave,
+            rider_b,
+            1,
+            exile_pos + Vec3::X * 2.0,
+            exile_pos,
+            16,
+            8,
+            2,
+        );
+        assert_eq!(suppressed.phase, TelosStaggerThreatPhase::SuppressedByCooldown);
+        assert!(!suppressed.is_save_check_due());
+
+        // 5. Verify DC scaling (233tel elite camp ram -> DC 17), standard parry -> NegatedByParry,
+        //    and clean player evade -> NegatedByDodge!
+        assert_eq!(swoop_shockwave_dc("231tel", false), 16);
+        assert_eq!(swoop_shockwave_dc("233tel", false), 17);
+        assert_eq!(swoop_shockwave_dc("233tel", true), 16);
+
+        let (mut scene2, mercs2) = test_scene_with_mercs();
+        let mut state2 = SwoopDrivebyState::new();
+        state2.init_for_module("231tel", &mut scene2);
+        assert!(state2.try_request_mount(0xD201, mercs2[0], 0, Vec3::new(373.2, 245.2, 93.4), &mut scene2));
+        assert!(state2.trigger_ram_pass(0, 1, exile_pos));
+        let _ = state2.drain_stagger_threats();
+        let std_parry = state2
+            .on_ram_parry(0, false, exile_pos, &mut scene2, None)
+            .expect("standard parry negates ram");
+        assert!(!std_parry.is_perfect_parry);
+        let std_evs = state2.drain_stagger_threats();
+        assert_eq!(std_evs.len(), 1);
+        assert_eq!(std_evs[0].phase, TelosStaggerThreatPhase::NegatedByParry);
+        assert!(!std_evs[0].reversed_onto_attacker);
+
+        // Clean dodge (player_evading = true) emits NegatedByDodge with zero stagger!
+        assert!(state2.try_request_mount(0xD202, mercs2[1], 1, Vec3::new(384.2, 251.8, 93.4), &mut scene2));
+        assert!(state2.trigger_ram_pass(1, 1, exile_pos));
+        let _ = state2.drain_stagger_threats();
+        let mut ctx_evade = ctx_unparried.clone();
+        ctx_evade.creatures[0].sim_id = 0xD202;
+        ctx_evade.creatures[0].scene_inst = mercs2[1];
+        ctx_evade.player_evading = true;
+        let mut saw_dodge = false;
+        for _ in 0..45 {
+            state2.update(1.0 / 30.0, &ctx_evade, &mut scene2, None);
+            if state2
+                .drain_stagger_threats()
+                .iter()
+                .any(|e| e.phase == TelosStaggerThreatPhase::NegatedByDodge)
+            {
+                saw_dodge = true;
+                break;
+            }
+        }
+        assert!(saw_dodge, "evading a swoop ram must emit NegatedByDodge");
+        assert!(state2.active_stagger_telegraphs().is_empty(), "ram_threat_id must clear after ram finishes");
+
+        // 6. Verify AFK saber-holder eating multi-bolt strafe salvo receives EXACTLY 1 Impact (with true
+        //    cannon origin != hit_pos) and ZERO multi-bolt SuppressedByCooldown spam, while cross-controller
+        //    `record_target_stagger_cooldown` blocks Swoop -> Merc and Merc -> Swoop stunlocks!
+        let (mut scene3, mercs3) = test_scene_with_mercs();
+        let mut state3 = SwoopDrivebyState::new();
+        state3.init_for_module("231tel", &mut scene3);
+        assert!(state3.try_request_mount(0xD301, mercs3[0], 0, Vec3::new(373.2, 245.2, 93.4), &mut scene3));
+        let target_pos = Vec3::new(378.0, 248.0, 93.4);
+        let bolt_origin = Vec3::new(373.2, 245.2, 94.3);
+        let dir = (target_pos + Vec3::Z * 0.95 - bolt_origin).normalize();
+        let tid = state3.stagger_queue.next_threat_id();
+        // Spawn 2 simultaneous salvo bolts with same strafe_threat_id hitting an AFK saber-wielding Exile!
+        for _ in 0..2 {
+            state3.bolts.push(SwoopLaserBolt {
+                origin: bolt_origin,
+                pos: target_pos + Vec3::Z * 0.95 - dir * 0.3,
+                prev_pos: target_pos + Vec3::Z * 0.95 - dir * 0.6,
+                vel: dir * 46.0,
+                ground_z_hint: 93.4,
+                age_s: 0.0,
+                max_age_s: 1.35,
+                damage: 7,
+                attacker_sim_id: 0xD301,
+                strafe_threat_id: Some(tid),
+                hit: false,
+            });
+        }
+        let afk_saber_party = [SwoopPartyMemberSnap {
+            sim_id: 1,
+            position: target_pos,
+            velocity: Vec3::ZERO,
+            alive: true,
+            wielding_saber: true,
+        }];
+        state3.step_laser_bolts(1.0 / 60.0, &afk_saber_party, false, false, None);
+        let strafe_evs = state3.drain_stagger_threats();
+        assert_eq!(
+            strafe_evs.len(),
+            1,
+            "multi-bolt strafe salvo must emit strictly 1 stagger event (zero spam)"
+        );
+        assert_eq!(strafe_evs[0].phase, TelosStaggerThreatPhase::Impact);
+        assert_eq!(strafe_evs[0].save_kind, StaggerSaveKind::ReflexOrFortitude);
+        assert!(!strafe_evs[0].parryable, "strafe threat must not falsely advertise ram-parry");
+        assert!(
+            !state3.is_target_on_stagger_cooldown(1),
+            "strafe Impact must NOT pre-arm cooldown before save resolution"
+        );
+        // Resisted strafe save leaves cooldown unarmed; failed save arms >= 3.5 s cooldown!
+        assert_eq!(
+            state3.resolve_stagger_save_and_record_cooldown(&strafe_evs[0], 10, 4, 2, 8, false),
+            (tsl_rules::Save::Fort, false)
+        );
+        assert!(!state3.is_target_on_stagger_cooldown(1));
+        assert_eq!(
+            state3.resolve_stagger_save_and_record_cooldown(&strafe_evs[0], 2, 4, 2, 5, false),
+            (tsl_rules::Save::Reflex, true)
+        );
+        assert!(state3.is_target_on_stagger_cooldown(1));
+        assert!(
+            (strafe_evs[0].origin_pos - strafe_evs[0].impact_pos).length() > 1.0,
+            "strafe origin_pos must reflect swoop firing origin, not hit_pos"
+        );
+
+        // Active saber guard on a new salvo negates strafe shockwave stagger via NegatedByParry!
+        let tid_guard = state3.stagger_queue.next_threat_id();
+        state3.bolts.push(SwoopLaserBolt {
+            origin: bolt_origin,
+            pos: target_pos + Vec3::Z * 0.95 - dir * 0.3,
+            prev_pos: target_pos + Vec3::Z * 0.95 - dir * 0.6,
+            vel: dir * 46.0,
+            ground_z_hint: 93.4,
+            age_s: 0.0,
+            max_age_s: 1.35,
+            damage: 7,
+            attacker_sim_id: 0xD301,
+            strafe_threat_id: Some(tid_guard),
+            hit: false,
+        });
+        state3.step_laser_bolts(1.0 / 60.0, &afk_saber_party, true, false, None);
+        let guard_evs = state3.drain_stagger_threats();
+        assert_eq!(guard_evs.len(), 1);
+        assert_eq!(guard_evs[0].phase, TelosStaggerThreatPhase::NegatedByParry);
+
+        // Cross-controller anti-stunlock bridge (Swoop -> Merc and Merc -> Swoop):
+        let mut merc_ctrl = crate::telos_merc_ai::TelosMercTacticsController::default();
+        merc_ctrl.record_target_stagger_cooldown(1, strafe_evs[0].anti_stunlock_cooldown_s);
+        assert!(merc_ctrl.is_target_on_stagger_cooldown(1));
+        assert!(merc_ctrl.target_stagger_cooldown_remaining_s(1) >= TELOS_STAGGER_ANTI_STUNLOCK_COOLDOWN_S - 1e-4);
+
+        let mut state4 = SwoopDrivebyState::new();
+        state4.record_target_stagger_cooldown(1, 1.0); // Floored strictly to >= 3.5 s!
+        assert!(state4.is_target_on_stagger_cooldown(1));
+        assert!(state4.target_stagger_cooldown_remaining_s(1) >= TELOS_STAGGER_ANTI_STUNLOCK_COOLDOWN_S - 1e-4);
     }
 }

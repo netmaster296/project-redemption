@@ -237,6 +237,12 @@ pub fn load_room_replacements() -> Vec<RoomReplacement> {
     for frag in [
         "telos_overhaul_env_models_fragment.toml",
         "telos_polar_academy_262tel.toml",
+        "peragus_harbinger_overhaul_fragment.toml",
+        "nar_shaddaa_overhaul_fragment.toml",
+        "telos_ascent_skybox_fragment.toml",
+        "dxun_onderon_overhaul_fragment.toml",
+        "dantooine_korriban_overhaul_fragment.toml",
+        "malachor_emperor_fragment.toml",
     ] {
         for dir in &search_dirs {
             let p = dir.join(frag);
@@ -470,6 +476,13 @@ pub fn load_citadel_expansion_models(pack_dir: &Path) -> HashMap<String, PathBuf
         "citadel_offgrid_modules.toml",
         "telos_overhaul_env_models_fragment.toml",
         "telos_polar_academy_262tel.toml",
+        "peragus_harbinger_overhaul_fragment.toml",
+        "nar_shaddaa_overhaul_fragment.toml",
+        "wave5_companions_pbr.toml",
+        "telos_ascent_skybox_fragment.toml",
+        "dxun_onderon_overhaul_fragment.toml",
+        "dantooine_korriban_overhaul_fragment.toml",
+        "malachor_emperor_fragment.toml",
     ];
     let mut search_dirs: Vec<PathBuf> = Vec::new();
     if let Some(parent) = pack_dir.parent() {
@@ -486,7 +499,13 @@ pub fn load_citadel_expansion_models(pack_dir: &Path) -> HashMap<String, PathBuf
         for dir in &search_dirs {
             let p = dir.join(frag);
             if let Ok(text) = std::fs::read_to_string(&p) {
-                for (k, v) in parse_env_models_toml(text.trim_start_matches('\u{feff}'), pack_dir) {
+                let clean = text.trim_start_matches('\u{feff}');
+                let parsed = if frag == "wave5_companions_pbr.toml" {
+                    parse_redeemed_pack_models_toml(clean, pack_dir)
+                } else {
+                    parse_env_models_toml(clean, pack_dir)
+                };
+                for (k, v) in parsed {
                     out.insert(k, v);
                 }
                 break;
@@ -521,6 +540,42 @@ pub fn load_citadel_expansion_models(pack_dir: &Path) -> HashMap<String, PathBuf
         ("pr_tel_acad_holocron_sith", "models/pr_tel_acad_holocron_sith.glb"),
         ("pr_npc_meilin_korr", "models/pr_npc_meilin_korr.glb"),
         ("pr_tsf_korr", "models/pr_npc_meilin_korr.glb"),
+        ("pr_tsf_holo", "models/pr_npc_meilin_korr.glb"),
+        ("pr_npc_brianna", "models/pr_npc_brianna.glb"),
+        ("p_handmaiden", "models/pr_npc_brianna.glb"),
+        ("handmaiden", "models/pr_npc_brianna.glb"),
+        ("pr_npc_mikal", "models/pr_npc_mikal.glb"),
+        ("p_disciple", "models/pr_npc_mikal.glb"),
+        ("disciple", "models/pr_npc_mikal.glb"),
+        ("pr_per_asteroid_drift", "models/pr_per_asteroid_drift.glb"),
+        ("pr_per_kolto_stasis", "models/pr_per_kolto_stasis.glb"),
+        ("pr_per_fuel_manifold", "models/pr_per_fuel_manifold.glb"),
+        ("pr_har_hull_rib", "models/pr_har_hull_rib.glb"),
+        ("pr_nar_sky_megatower", "models/pr_nar_sky_megatower.glb"),
+        ("pr_nar_cargo_gantry", "models/pr_nar_cargo_gantry.glb"),
+        ("pr_nar_dock_crane", "models/pr_nar_dock_crane.glb"),
+        ("pr_nar_hutt_holopylon", "models/pr_nar_hutt_holopylon.glb"),
+        ("pr_nar_refugee_barricade", "models/pr_nar_refugee_barricade.glb"),
+        ("pr_nar_refugee_canopy", "models/pr_nar_refugee_canopy.glb"),
+        ("pr_tel_ascent_sky", "models/pr_tel_ascent_sky.glb"),
+        ("pr_ebo_holo_proj", "models/pr_ebo_holo_proj.glb"),
+        ("pr_dxn_mando_beacon", "models/pr_dxn_mando_beacon.glb"),
+        ("pr_dxn_sith_obelisk", "models/pr_dxn_sith_obelisk.glb"),
+        ("pr_dxn_supply_cache", "models/pr_dxn_supply_cache.glb"),
+        ("pr_ond_iziz_barricade", "models/pr_ond_iziz_barricade.glb"),
+        ("pr_ond_bazaar_canopy", "models/pr_ond_bazaar_canopy.glb"),
+        ("pr_ond_plaza_lantern", "models/pr_ond_plaza_lantern.glb"),
+        ("pr_dan_enclave_colonnade", "models/pr_dan_enclave_colonnade.glb"),
+        ("pr_dan_khoonda_relay", "models/pr_dan_khoonda_relay.glb"),
+        ("pr_dan_field_shrine", "models/pr_dan_field_shrine.glb"),
+        ("pr_kor_sith_obelisk", "models/pr_kor_sith_obelisk.glb"),
+        ("pr_kor_tomb_brazier", "models/pr_kor_tomb_brazier.glb"),
+        ("pr_kor_salvage_rig", "models/pr_kor_salvage_rig.glb"),
+        ("pr_mal_trayus_spire", "models/pr_mal_trayus_spire.glb"),
+        ("pr_mal_shadow_pylon", "models/pr_mal_shadow_pylon.glb"),
+        ("pr_emp_threshold_arch", "models/pr_emp_threshold_arch.glb"),
+        ("pr_emp_sovereign_dais", "models/pr_emp_sovereign_dais.glb"),
+        ("pr_mal_storm_brazier", "models/pr_mal_storm_brazier.glb"),
     ] {
         if !out.contains_key(key) {
             let full = pack_dir.join(rel);
@@ -664,6 +719,23 @@ pub fn is_ambient_dimming_tweak(rgb: [f32; 3]) -> bool {
     (max_c - min_c) <= 0.18
 }
 
+/// Returns `true` for custom full-body character GLB override keys (e.g. Officer Mei-Lin Korr
+/// `pr_npc_meilin_korr` / `pr_tsf_korr` / `pr_tsf_holo`, Brianna `pr_npc_brianna` /
+/// `p_handmaiden` / `handmaiden`, Mikal `pr_npc_mikal` / `p_disciple` / `disciple`) that must
+/// never be rewritten to `__vanilla_guard_*` by `guard_tweak_and_non_placeable_overrides`.
+pub fn is_exempt_custom_creature_override(tmpl_low: &str) -> bool {
+    tmpl_low.starts_with("pr_npc_")
+        || matches!(
+            tmpl_low,
+            "pr_tsf_korr"
+                | "pr_tsf_holo"
+                | "p_handmaiden"
+                | "handmaiden"
+                | "p_disciple"
+                | "disciple"
+        )
+}
+
 /// Guards `Creature`, `Item`, `Door`, strongly chromatic `use_tweak_color != 0` placeables, and
 /// ALL instances inside the 6 R4-excluded swoop/turret modules from ever matching an
 /// `env_models.toml` `.glb` override in `RedeemedPbrGpu`. Neutral/subtle room-ambient dimming
@@ -674,13 +746,12 @@ pub fn guard_tweak_and_non_placeable_overrides(scene: &mut Scene, env_keys: &Has
     }
     let r4_excluded = crate::texture_upgrade::is_r4_excluded_module(&scene.area_module);
     for inst in &mut scene.instances {
-        // Explicit Phase A–D `pr_*` custom templates (e.g. `pr_dist_rift`, `pr_106_boss`,
-        // `pr_ufc_sera`, `pr_ring_door`) from `redeemed_anim.toml` must never be rewritten by
-        // the `env_models.toml` vanilla guard even if their carrier model is in `env_keys` or
-        // they carry a tint colour.
+        // Explicit Phase A-D `pr_*` custom templates (e.g. `pr_dist_rift`, `pr_106_boss`,
+        // `pr_ufc_sera`, `pr_ring_door`) from `redeemed_anim.toml` and Wave 5 full-body
+        // character GLB overrides must never be rewritten by the `env_models.toml` vanilla
+        // guard even if their key is in `env_keys` or they carry a tint colour.
         let tmpl_low = inst.placed.template.trim().to_ascii_lowercase();
-        if tmpl_low.starts_with("pr_npc_")
-            || tmpl_low == "pr_tsf_korr"
+        if (!r4_excluded && is_exempt_custom_creature_override(&tmpl_low))
             || (tmpl_low.starts_with("pr_") && !env_keys.contains(&tmpl_low))
         {
             continue;
@@ -2025,5 +2096,247 @@ colliders = [
             asset.includes_head,
             "pr_npc_meilin_korr.glb must declare extras.includes_head == true"
         );
+    }
+
+    #[test]
+    fn wave5_all_171_pack_binaries_and_7_toml_fragments_verify_cleanly() {
+        let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..");
+        let pack_dir = repo_root.join("pack");
+        let tools_dir = repo_root.join("tools").join("assets");
+
+        // 1. Verify all 7 Wave 5 TOML fragments parse strictly against real committed pack/.
+        let comp_toml = std::fs::read_to_string(tools_dir.join("wave5_companions_pbr.toml"))
+            .expect("read wave5_companions_pbr.toml");
+        assert!(comp_toml.is_ascii(), "wave5_companions_pbr.toml must be pure ASCII");
+        let comp_models = parse_redeemed_pack_models_toml(&comp_toml, &pack_dir);
+        for key in [
+            "pr_npc_brianna",
+            "p_handmaiden",
+            "handmaiden",
+            "pr_npc_mikal",
+            "p_disciple",
+            "disciple",
+        ] {
+            assert!(
+                comp_models.contains_key(key),
+                "wave5_companions_pbr.toml missing resolved key `{key}`"
+            );
+        }
+
+        let rr_specs: [(&str, usize); 6] = [
+            ("peragus_harbinger_overhaul_fragment.toml", 34),
+            ("nar_shaddaa_overhaul_fragment.toml", 33),
+            ("telos_ascent_skybox_fragment.toml", 2),
+            ("dxun_onderon_overhaul_fragment.toml", 34),
+            ("dantooine_korriban_overhaul_fragment.toml", 38),
+            ("malachor_emperor_fragment.toml", 24),
+        ];
+        for (frag, expected_len) in rr_specs {
+            let text = std::fs::read_to_string(tools_dir.join(frag))
+                .unwrap_or_else(|e| panic!("read {frag}: {e}"));
+            assert!(text.is_ascii(), "{frag} must be strictly pure ASCII");
+            let rr = parse_room_replacements_toml(&text, &pack_dir);
+            assert_eq!(rr.len(), expected_len, "unexpected placement count in {frag}");
+        }
+
+        // Verify `load_citadel_expansion_models` resolves all Wave 5 GLBs + pr_tsf_holo alias.
+        let exp = load_citadel_expansion_models(&pack_dir);
+        for key in [
+            "pr_tsf_holo",
+            "pr_npc_brianna",
+            "p_handmaiden",
+            "handmaiden",
+            "pr_npc_mikal",
+            "p_disciple",
+            "disciple",
+            "pr_per_asteroid_drift",
+            "pr_per_kolto_stasis",
+            "pr_per_fuel_manifold",
+            "pr_har_hull_rib",
+            "pr_nar_sky_megatower",
+            "pr_nar_cargo_gantry",
+            "pr_nar_dock_crane",
+            "pr_nar_hutt_holopylon",
+            "pr_nar_refugee_barricade",
+            "pr_nar_refugee_canopy",
+            "pr_tel_ascent_sky",
+            "pr_ebo_holo_proj",
+            "pr_dxn_mando_beacon",
+            "pr_dxn_sith_obelisk",
+            "pr_dxn_supply_cache",
+            "pr_ond_iziz_barricade",
+            "pr_ond_bazaar_canopy",
+            "pr_ond_plaza_lantern",
+            "pr_dan_enclave_colonnade",
+            "pr_dan_khoonda_relay",
+            "pr_dan_field_shrine",
+            "pr_kor_sith_obelisk",
+            "pr_kor_tomb_brazier",
+            "pr_kor_salvage_rig",
+            "pr_mal_trayus_spire",
+            "pr_mal_shadow_pylon",
+            "pr_emp_threshold_arch",
+            "pr_emp_sovereign_dais",
+            "pr_mal_storm_brazier",
+        ] {
+            assert!(
+                exp.contains_key(key),
+                "load_citadel_expansion_models missing `{key}`"
+            );
+        }
+
+        // 2. Verify all 171 Wave 5 pack binaries exist on disk and carry valid binary headers:
+        //    31 GLBs + 19 PNGs + 1 TGA + 60 WAVs + 60 LIPs = 171 binaries.
+        let mut verified = 0usize;
+
+        let hero_glbs: [(&str, bool); 31] = [
+            ("models/pr_npc_brianna.glb", true),
+            ("models/pr_npc_mikal.glb", true),
+            ("models/pr_per_asteroid_drift.glb", false),
+            ("models/pr_per_kolto_stasis.glb", false),
+            ("models/pr_per_fuel_manifold.glb", false),
+            ("models/pr_har_hull_rib.glb", false),
+            ("models/pr_nar_sky_megatower.glb", false),
+            ("models/pr_nar_cargo_gantry.glb", false),
+            ("models/pr_nar_dock_crane.glb", false),
+            ("models/pr_nar_hutt_holopylon.glb", false),
+            ("models/pr_nar_refugee_barricade.glb", false),
+            ("models/pr_nar_refugee_canopy.glb", false),
+            ("models/pr_tel_ascent_sky.glb", false),
+            ("models/pr_ebo_holo_proj.glb", false),
+            ("models/pr_dxn_mando_beacon.glb", false),
+            ("models/pr_dxn_sith_obelisk.glb", false),
+            ("models/pr_dxn_supply_cache.glb", false),
+            ("models/pr_ond_iziz_barricade.glb", false),
+            ("models/pr_ond_bazaar_canopy.glb", false),
+            ("models/pr_ond_plaza_lantern.glb", false),
+            ("models/pr_dan_enclave_colonnade.glb", false),
+            ("models/pr_dan_khoonda_relay.glb", false),
+            ("models/pr_dan_field_shrine.glb", false),
+            ("models/pr_kor_sith_obelisk.glb", false),
+            ("models/pr_kor_tomb_brazier.glb", false),
+            ("models/pr_kor_salvage_rig.glb", false),
+            ("models/pr_mal_trayus_spire.glb", false),
+            ("models/pr_mal_shadow_pylon.glb", false),
+            ("models/pr_emp_threshold_arch.glb", false),
+            ("models/pr_emp_sovereign_dais.glb", false),
+            ("models/pr_mal_storm_brazier.glb", false),
+        ];
+        for (rel, expect_head) in hero_glbs {
+            let p = pack_dir.join(rel);
+            let raw = std::fs::read(&p).unwrap_or_else(|e| panic!("read {}: {e}", p.display()));
+            assert!(raw.len() > 1024 && &raw[..4] == b"glTF", "bad GLB header: {rel}");
+            let asset = crate::redeemed_glb::GlbAsset::load(&p)
+                .unwrap_or_else(|e| panic!("parse {rel}: {e}"));
+            assert!(asset.odyssey_z_up, "{rel} must declare extras.odyssey_z_up == true");
+            assert!(!asset.primitives.is_empty(), "{rel} must contain mesh primitives");
+            if expect_head {
+                assert!(asset.includes_head, "{rel} must declare extras.includes_head == true");
+            }
+            verified += 1;
+        }
+
+        for rel in [
+            "ui/pr_feat_tact_prec.png",
+            "textures/pr_nar_ecumenopolis_albedo.png",
+            "textures/pr_nar_ecumenopolis_normal.png",
+            "textures/pr_nar_hutt_aurebesh_atlas.png",
+            "textures/pr_nar_refugee_tarp_albedo.png",
+            "textures/pr_nar_smog_gantry_albedo.png",
+            "textures/pr_nar_smog_gantry_normal.png",
+            "textures/pr_tel_ascent_sky.png",
+            "textures/pr_dxn_mando_armor_albedo.png",
+            "textures/pr_dxn_sith_basalt_albedo.png",
+            "textures/pr_dxn_sith_basalt_normal.png",
+            "textures/pr_ond_iziz_aurebesh_sign.png",
+            "textures/pr_ond_sandstone_albedo.png",
+            "textures/pr_ond_sandstone_normal.png",
+            "textures/pr_mal_basalt_albedo.png",
+            "textures/pr_mal_basalt_normal.png",
+            "textures/pr_mal_sith_bronze_albedo.png",
+            "textures/pr_mal_sith_bronze_normal.png",
+            "textures/pr_emp_runic_stone_albedo.png",
+        ] {
+            let raw = std::fs::read(pack_dir.join(rel))
+                .unwrap_or_else(|e| panic!("read {rel}: {e}"));
+            assert!(
+                raw.len() > 64 && &raw[..8] == b"\x89PNG\r\n\x1a\n",
+                "bad PNG header: {rel}"
+            );
+            verified += 1;
+        }
+
+        let tga = std::fs::read(pack_dir.join("ui/pr_feat_tact_prec.tga"))
+            .expect("read ui/pr_feat_tact_prec.tga");
+        assert!(tga.len() >= 18 + 256 * 256 * 4, "tga too small");
+        assert_eq!(tga[2], 2, "uncompressed true-color TGA");
+        assert_eq!(u16::from_le_bytes([tga[12], tga[13]]), 256);
+        assert_eq!(u16::from_le_bytes([tga[14], tga[15]]), 256);
+        assert_eq!(tga[16], 32, "32-bit BGRA TGA");
+        assert!(
+            crate::resources::has_redemption_runtime_texture("pr_feat_tact_prec"),
+            "resources.rs must resolve pr_feat_tact_prec runtime UI texture"
+        );
+        verified += 1;
+
+        let mut vo_stems: Vec<String> = Vec::with_capacity(60);
+        for idx in 1..=14 {
+            vo_stems.push(format!("pr_ond_vo_dip{idx:02}"));
+        }
+        for idx in 1..=8 {
+            vo_stems.push(format!("pr_ond_vo_cur{idx:02}"));
+        }
+        for idx in 5..=10 {
+            vo_stems.push(format!("pr_pb_vo_var{idx:02}"));
+        }
+        vo_stems.push("pr_pb_vo_zor05".to_string());
+        vo_stems.push("pr_pb_vo_bcn01".to_string());
+        vo_stems.push("pr_pc_vo_hol05".to_string());
+        for idx in 2..=7 {
+            vo_stems.push(format!("pr_pc_vo_nar{idx:02}"));
+        }
+        for idx in 6..=7 {
+            vo_stems.push(format!("pr_pd_vo_swp{idx:02}"));
+        }
+        for idx in [5u8, 6, 7, 8, 9, 10, 11, 12, 15] {
+            vo_stems.push(format!("pr_pd_vo_flt{idx:02}"));
+        }
+        for idx in 1..=12 {
+            vo_stems.push(format!("pr_emp_vo_{idx:02}"));
+        }
+        assert_eq!(
+            vo_stems.len(),
+            60,
+            "expected 22 Onderon + 26 Phase B/C/D + 12 Postgame Sith Emperor VO stems"
+        );
+        for stem in &vo_stems {
+            let wav = std::fs::read(pack_dir.join("override").join(format!("{stem}.wav")))
+                .unwrap_or_else(|e| panic!("read {stem}.wav: {e}"));
+            assert!(wav.len() > 44 && &wav[..4] == b"RIFF" && &wav[8..12] == b"WAVE");
+            let lip = std::fs::read(pack_dir.join("override").join(format!("{stem}.lip")))
+                .unwrap_or_else(|e| panic!("read {stem}.lip: {e}"));
+            assert!(lip.len() > 16 && &lip[..8] == b"LIP V1.0");
+            verified += 2;
+        }
+        assert_eq!(verified, 171, "all 171 Wave 5 pack binaries must be verified");
+
+        // 3. Verify guard exemption for pr_tsf_holo, Brianna, and Mikal on ObjectKind::Creature.
+        for key in [
+            "pr_tsf_holo",
+            "pr_npc_brianna",
+            "p_handmaiden",
+            "handmaiden",
+            "pr_npc_mikal",
+            "p_disciple",
+            "disciple",
+        ] {
+            assert!(
+                is_exempt_custom_creature_override(key),
+                "`{key}` must be exempt in guard_tweak_and_non_placeable_overrides"
+            );
+        }
+        assert!(!is_exempt_custom_creature_override("plc_crate"));
     }
 }

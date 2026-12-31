@@ -1,0 +1,41 @@
+# Project Redemption -- Wave 5 Lane C Hero Companion PBR Manifest
+# Clean-room 3951 BBY Old Republic Companion Character GLBs (PR_Human_v1, 68 joints)
+# Strictly pure ASCII, zero UTF-8 BOM, tomllib-valid.
+#
+# Brianna (The Handmaiden):
+#   Generator : tools/assets/build_companion_brianna_pbr.py
+#   Canonical KOTOR II tag / template : "handmaiden" / "p_handmaiden" (appearance 454)
+#   Specs     : 1.720 m Odyssey +Z-up, +Y forward, min_z = 0.000, <= 29K tris,
+#               extras.odyssey_z_up = true, extras.includes_head = true,
+#               alphaMode = "MASK" (cutoff 0.45, doubleSided = true) on hair/brows/lashes,
+#               0% inverted UVs, 0 degenerate tris, 0 red backfaces, POT textures <= 1024px.
+
+[models]
+pr_npc_brianna = "models/pr_npc_brianna.glb"
+p_handmaiden = "models/pr_npc_brianna.glb"
+handmaiden = "models/pr_npc_brianna.glb"
+pr_npc_mikal = "models/pr_npc_mikal.glb"
+p_disciple = "models/pr_npc_mikal.glb"
+disciple = "models/pr_npc_mikal.glb"
+
+[companion.brianna]
+display_name = "Brianna (The Handmaiden)"
+glb = "models/pr_npc_brianna.glb"
+rig = "PR_Human_v1"
+height_m = 1.720
+includes_head = true
+odyssey_z_up = true
+kotor_tag = "handmaiden"
+kotor_appearance_default = 454
+generator = "tools/assets/build_companion_brianna_pbr.py"
+
+[companion.mikal]
+display_name = "Mikal (The Disciple)"
+glb = "models/pr_npc_mikal.glb"
+rig = "PR_Human_v1"
+height_m = 1.800
+includes_head = true
+odyssey_z_up = true
+kotor_tag = "disciple"
+kotor_appearance_default = 451
+generator = "tools/assets/build_companion_mikal_pbr.py"
