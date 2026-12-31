@@ -446,12 +446,26 @@ pub struct PlayUi {
     /// textures have gone to the renderer yet.
     video_effect: Option<tsl_render::effects::ScriptEffect>,
     video_effect_images_sent: bool,
+    /// The `videoeffects.2da` row currently active on the renderer (`None` when off), so leader
+    /// video-effect synchronization is strictly idempotent.
+    active_video_effect_row: Option<i32>,
     /// True while a script-initiated video effect (`EnableVideoEffect`, e.g. Atton's comlink filter)
     /// is active; propagates into `InGameDialog::effect_held` so `CamVidEffect = -1` lines do not clear it.
     video_effect_held: bool,
+    /// The `videoeffects.2da` row held by `EnableVideoEffect` (cleared on `DisableVideoEffect`,
+    /// `close_talk`, or module change).
+    script_video_effect_row: Option<i32>,
+    /// When a gameplay Force Sight video effect (`EnableForceSight != 0`) is initiated outside an
+    /// active conversation (`self.talk.is_none()`), tracks the controlled party leader who owns it
+    /// so swapping to another character without Force Sight immediately deactivates it (and swapping
+    /// back restores it cleanly). `None` for dialogue/cutscene or non-Force-Sight effects.
+    script_video_effect_owner: Option<u32>,
     /// True while first-person free-look (`CapsLock` / `R3`) has enabled the active party leader's
-    /// `appearance.2da` `freelookeffect` (e.g., T3-M4's blue droid camera filter, row 1).
+    /// `appearance.2da` `freelookeffect` (e.g., T3-M4's blue droid camera filter row 1, Kreia row 15,
+    /// Visas row 5).
     freelook_video_effect: bool,
+    /// Last controlled party leader ID whose video effects were synchronized.
+    last_video_effect_leader: u32,
     /// animations.2da and DialogAnimations.2da's columns for the node animations.
     dialog_tables: Option<tsl_render::ingame_dialog_anim::DialogAnimTables>,
     /// The conversation that ended, its CGuiInGame state waiting for CloseDialog's resets.
@@ -688,8 +702,12 @@ impl PlayUi {
             cam_res: None,
             video_effect: None,
             video_effect_images_sent: false,
+            active_video_effect_row: None,
             video_effect_held: false,
+            script_video_effect_row: None,
+            script_video_effect_owner: None,
             freelook_video_effect: false,
+            last_video_effect_leader: INVALID,
             dialog_tables: None,
             closing: None,
             gui_dt: 0.0,
@@ -1809,11 +1827,25 @@ impl PlayUi {
                     tsl_render::sound_calls::push(tsl_render::sound_calls::Call::DialogAmbient(Some(track)));
                 }
             }
+            let leader = self.active_leader();
+            let dialog_effect_held = self.video_effect_held
+                && self.script_video_effect_owner.is_none_or(|owner| owner == leader);
+            if dialog_effect_held {
+                // Promote an already-active script effect (e.g. `telos_ambush` calling
+                // `EnableVideoEffect(4)` right before `ActionStartConversation`) to dialog-owned so
+                // it remains intact for the entire conversation.
+                self.script_video_effect_owner = None;
+            } else if self.active_video_effect_row.is_some() {
+                // Clear any gameplay-only Free-Look / `EffectForceSight` video effect before
+                // dialogue starts so it never bleeds into a normal conversation.
+                self.freelook_video_effect = false;
+                self.script_video_effect(None);
+            }
             let mut gui = tsl_render::ingame_dialog::InGameDialog {
                 manager: crate::dialog_host::MANAGER,
                 panel_40: crate::dialog_host::CINEMATIC,
                 panel_48: crate::dialog_host::PLACED_PANEL,
-                effect_held: u32::from(self.video_effect_held),
+                effect_held: u32::from(dialog_effect_held),
                 ..Default::default()
             };
             (gui.lock_orientation, gui.lock_head) = self.dialog_locks.clone();
@@ -1949,6 +1981,9 @@ impl PlayUi {
         // turned on (a placed camera's CamVidEffect -1 is EnableVideoEffect(0), the security camera).
         println!("ui: CloseDialog of {}: its DisableVideoEffect", t.resref);
         self.video_effect_held = false;
+        self.script_video_effect_row = None;
+        self.script_video_effect_owner = None;
+        self.freelook_video_effect = false;
         self.script_video_effect(None);
         // CloseDialog's state half runs with the scene (PlayUi::dialog_animations).
         self.closing = scene.is_some().then(|| t.gui.clone());
@@ -2572,6 +2607,7 @@ impl PlayUi {
             for line in self.input.party_switch(&mut self.sim, Some(slot)) {
                 println!("{line}");
             }
+            self.sync_leader_video_effect();
         }
     }
 
@@ -2584,6 +2620,7 @@ impl PlayUi {
             if let Some(target_id) = self.menu.take_closed_member() {
                 self.sync_leader_from_menu(target_id);
             }
+            self.sync_leader_video_effect();
             self.clear_gui_capture();
             let _ = self.show_hud(true);
             self.hud_shown.0.clear();
@@ -2743,6 +2780,120 @@ impl PlayUi {
 
     // --- the store and the container window ---------------------------------------------------
 
+    fn ensure_cam_res(&mut self) {
+        if self.cam_res.is_none() {
+            self.cam_res = tsl_render::resources::Resources::new(
+                &self.game,
+                None,
+                tsl_render::resources::DEFAULT_TEXTURE_PACK,
+            )
+            .ok();
+        }
+    }
+
+    /// Returns `true` if `videoeffects.2da` row `row` enables Force Sight (`EnableForceSight != 0`,
+    /// e.g. row `4` `VIDEO_EFFECT_FORCESIGHT`, row `5` `VIDEO_EFFECT_VISAS_FREELOOK`, row `15`
+    /// `VIDEO_EFFECT_KRIEA_FREELOOK`).
+    fn is_force_sight_video_row(&mut self, row: i32) -> bool {
+        self.ensure_cam_res();
+        if let (Some(table), Ok(i)) = (
+            self.cam_res.as_mut().and_then(|r| r.table("videoeffects")),
+            usize::try_from(row),
+        ) && i < table.rows()
+        {
+            return tsl_render::effects::VideoEffectRow::read(&table, i).force_sight;
+        }
+        matches!(row, 4 | 5 | 15)
+    }
+
+    /// Returns `true` when `creature` currently has an active `EffectForceSight` (`kind == 0x72 / 114`,
+    /// applied by `k_sp1_generic` when casting `spells.2da` row `176` `FORCE_POWER_FORCE_SIGHT`).
+    fn creature_has_effect_force_sight(&self, creature: u32) -> bool {
+        const EFFECT_FORCE_SIGHT: u16 = 0x72;
+        creature != INVALID
+            && self
+                .sim
+                .runner
+                .creature_of(creature)
+                .is_some_and(|c| c.data.effects.iter().any(|e| e.kind == EFFECT_FORCE_SIGHT))
+    }
+
+    /// Reads `appearance.2da`'s `freelookeffect` row for `creature` (vanilla
+    /// `CSWCCreature::GetFreeLookVideoEffect`: Kreia row 15, Visas row 5, T3-M4 row 1, HK-47 row 2,
+    /// G0-T0 row 12; Exile / Atton / Bao-Dur -> `None`). Never grants a Force Sight Free-Look row
+    /// to the Exile before Force Sight is acquired (`has_force_sight`).
+    fn leader_freelook_effect_row(&mut self, creature: u32) -> Option<i32> {
+        self.ensure_cam_res();
+        let appearance_row = self
+            .sim
+            .runner
+            .creature_of(creature)
+            .map(|c| c.data.stats.appearance_type as usize)?;
+        let row = self
+            .cam_res
+            .as_mut()
+            .and_then(|r| r.table("appearance"))
+            .and_then(|t| t.get(appearance_row, "freelookeffect").map(str::to_string))
+            .and_then(|s| s.trim().parse::<i32>().ok())
+            .filter(|&r| r >= 0)?;
+        let is_exile = creature != INVALID
+            && tsl_sim::disturbances::exile_pc(&self.sim.runner) == Some(creature);
+        if is_exile
+            && self.is_force_sight_video_row(row)
+            && !tsl_sim::disturbances::has_force_sight(&self.sim.runner)
+        {
+            return None;
+        }
+        Some(row)
+    }
+
+    /// Computes `(desired_video_effect_row, from_freelook)` for live gameplay (`self.talk.is_none()`)
+    /// given the currently controlled party `leader`.
+    fn desired_gameplay_video_effect(&mut self, leader: u32) -> (Option<i32>, bool) {
+        if self.video_effect_held
+            && let Some(row) = self.script_video_effect_row
+        {
+            match self.script_video_effect_owner {
+                // Non-Force-Sight or cutscene-owned script effect stays active until DisableVideoEffect.
+                None => return (Some(row), false),
+                // Gameplay Force Sight owned by a specific party member: active ONLY while controlling
+                // that owner (never bleeds onto Exile before learning Force Sight or onto companions;
+                // restores cleanly when swapping back to the owner!).
+                Some(owner) if owner == leader => return (Some(row), false),
+                Some(_) => {}
+            }
+        }
+        // Per-creature `EffectForceSight` (`0x72` from casting `spells.2da` row `176`) -> row `4`.
+        if self.creature_has_effect_force_sight(leader) {
+            return (Some(4), false);
+        }
+        // First-person Free-Look (`CapsLock` / `R3`): apply ONLY the new controlled leader's own
+        // authentic `appearance.2da` `freelookeffect`.
+        if self.sim.freelook_active
+            && let Some(row) = self.leader_freelook_effect_row(leader)
+        {
+            return (Some(row), true);
+        }
+        (None, false)
+    }
+
+    /// Re-evaluates and synchronizes the active gameplay video effect (Free-Look `freelookeffect`,
+    /// per-creature `EffectForceSight` `0x72`, and owner-bound gameplay `EnableVideoEffect` Force
+    /// Sight) for the currently controlled party leader. Strictly a no-op during active
+    /// conversations/cutscenes (`self.talk.is_some()`), and idempotent when unchanged.
+    fn sync_leader_video_effect(&mut self) {
+        if self.talk.is_some() {
+            return;
+        }
+        let leader = self.active_leader();
+        let (desired_row, from_freelook) = self.desired_gameplay_video_effect(leader);
+        self.last_video_effect_leader = leader;
+        self.freelook_video_effect = from_freelook && desired_row.is_some();
+        if desired_row != self.active_video_effect_row {
+            self.script_video_effect(desired_row);
+        }
+    }
+
     /// A script's EnableVideoEffect(row) or DisableVideoEffect (None), as CClientExoAppInternal::EnableVideoEffect
     /// takes it: everything off first; then, for a row of 0 or more that videoeffects.2da has, the row's
     /// switches (a row it does not have reads as nothing, and everything stays off). The renderer takes the change
@@ -2751,12 +2902,11 @@ impl PlayUi {
         use tsl_render::effects::{ScriptEffect, VideoEffectRow};
         let Some(row) = row else {
             println!("ui: video effect off (DisableVideoEffect)");
+            self.active_video_effect_row = None;
             self.video_effect = Some(ScriptEffect::Off);
             return;
         };
-        if self.cam_res.is_none() {
-            self.cam_res = tsl_render::resources::Resources::new(&self.game, None, tsl_render::resources::DEFAULT_TEXTURE_PACK).ok();
-        }
+        self.ensure_cam_res();
         let table = self.cam_res.as_mut().and_then(|r| r.table("videoeffects"));
         let read = match (&table, usize::try_from(row)) {
             (Some(t), Ok(i)) if i < t.rows() => Some((VideoEffectRow::read(t, i), t.get(i, "label").unwrap_or("").to_string())),
@@ -2764,6 +2914,7 @@ impl PlayUi {
         };
         let Some((values, label)) = read else {
             println!("ui: video effect {row}: not a row of videoeffects.2da ({}); everything off, as EnableVideoEffect leaves it", if table.is_some() { "out of range" } else { "the table is not readable" });
+            self.active_video_effect_row = None;
             self.video_effect = Some(ScriptEffect::Off);
             return;
         };
@@ -2772,6 +2923,7 @@ impl PlayUi {
             "ui: video effect {row} ({label}) on from the next frame: scan noise {}, colour matrix {:?}, clairvoyance {}, force sight {}, clairvoyance full {}, fury {}",
             values.scan_noise, values.saturation, values.clairvoyance, values.force_sight, values.clairvoyance_full, values.fury
         );
+        self.active_video_effect_row = Some(row);
         self.video_effect = Some(ScriptEffect::On { row, values, images });
     }
 
@@ -2782,13 +2934,28 @@ impl PlayUi {
         match effect {
             Some(row) => {
                 self.video_effect_held = true;
+                self.freelook_video_effect = false;
                 if let Some(t) = self.talk.as_mut() {
                     t.gui.effect_held = 1;
+                    self.script_video_effect_owner = None;
+                } else if self.is_force_sight_video_row(row) {
+                    let leader = self.active_leader();
+                    self.script_video_effect_owner = (leader != INVALID).then_some(leader);
+                    self.last_video_effect_leader = leader;
+                } else {
+                    self.script_video_effect_owner = None;
                 }
                 self.script_video_effect(Some(row));
+                self.script_video_effect_row = self.active_video_effect_row;
+                if self.script_video_effect_row.is_none() {
+                    self.script_video_effect_owner = None;
+                }
             }
             None => {
                 self.video_effect_held = false;
+                self.script_video_effect_row = None;
+                self.script_video_effect_owner = None;
+                self.freelook_video_effect = false;
                 if let Some(t) = self.talk.as_mut() {
                     t.gui.effect_held = 0;
                 }
@@ -2984,6 +3151,7 @@ impl PlayUi {
             );
         }
         if !self.trade.is_open() {
+            self.sync_leader_video_effect();
             let _ = self.show_hud(true);
             self.hud_shown.0.clear();
             self.party_sync_pending = true;
@@ -3655,6 +3823,7 @@ impl PlayUi {
                     for line in self.input.party_switch(&mut self.sim, None) {
                         println!("{line}");
                     }
+                    self.sync_leader_video_effect();
                     return true;
                 }
                 ev::PARTY_ACTIVE => {
@@ -4021,10 +4190,10 @@ impl PlayUi {
         }
     }
 
-    /// Drains status-summary notices (influence, alignment shifts, XP, suppression counts) from the
-    /// simulation and displays `statussummary_p` (when Feedback -> Status Summary is enabled, matching
-    /// vanilla `CGuiInGame::ShowStatusSummary` at + `MainLoop`'s 0.25 s delay) or flushes
-    /// HUD indicators, stingers, and VFX directly when disabled or sound-only.
+    /// Drains status-summary notices (influence, faction reputation flags, alignment shifts, XP,
+    /// suppression counts) from the simulation and displays `statussummary_p` (when Feedback ->
+    /// Status Summary is enabled, matching vanilla `CGuiInGame::ShowStatusSummary` at + `MainLoop`'s
+    /// 0.25 s delay) or flushes HUD indicators, stingers, and VFX directly when disabled or sound-only.
     fn flush_summary(&mut self, scene: &mut Scene, play: Option<&Play>, dt: f32) {
         let suppressed = std::mem::take(&mut self.sim.runner.server.summary_suppressed);
         if suppressed > 0 {
@@ -4158,6 +4327,9 @@ impl PlayUi {
                 self.apply_summary_effects(fallback, Some(scene), play);
                 return;
             }
+        }
+        for r in self.summary.reputation_rows() {
+            println!("ui: statussummary (flush): {}", String::from_utf8_lossy(&r.text).trim());
         }
         let effects = self.summary.flush(ctx.leader_in_area);
         self.summary.received.clear();
@@ -6914,51 +7086,27 @@ impl Overlay for PlayUi {
         for line in lines {
             println!("{line}");
         }
-        if self.sim.freelook_active {
-            self.set_freelook_active(true);
-        }
+        self.sync_leader_video_effect();
         true
     }
 
     fn set_freelook_active(&mut self, active: bool) {
         self.sim.freelook_active = active;
         if active {
-            if self.cam_res.is_none() {
-                self.cam_res = tsl_render::resources::Resources::new(
-                    &self.game,
-                    None,
-                    tsl_render::resources::DEFAULT_TEXTURE_PACK,
-                )
-                .ok();
-            }
-            let appearance_row = self
-                .sim
-                .runner
-                .creature_of(self.active_leader())
-                .map(|c| c.data.stats.appearance_type as usize);
-            let effect_row = appearance_row.and_then(|row| {
-                self.cam_res
-                    .as_mut()
-                    .and_then(|r| r.table("appearance"))
-                    .and_then(|t| t.get(row, "freelookeffect").map(str::to_string))
-                    .and_then(|s| s.trim().parse::<i32>().ok())
-                    .filter(|&r| r >= 0)
-            });
-            if !self.video_effect_held {
-                if let Some(row) = effect_row {
-                    self.script_video_effect(Some(row));
-                    self.freelook_video_effect = true;
-                } else if self.freelook_video_effect {
+            self.ensure_cam_res();
+        }
+        if self.talk.is_some() {
+            // Never clobber an active dialogue/cutscene video effect (e.g. `telos_ambush` or
+            // `003ebo` Kreia cutscene) when `window.rs` auto-exits Free-Look upon entering dialog.
+            if !active && self.freelook_video_effect {
+                self.freelook_video_effect = false;
+                if !self.video_effect_held {
                     self.script_video_effect(None);
-                    self.freelook_video_effect = false;
                 }
             }
-        } else if self.freelook_video_effect {
-            self.freelook_video_effect = false;
-            if !self.video_effect_held {
-                self.script_video_effect(None);
-            }
+            return;
         }
+        self.sync_leader_video_effect();
     }
 
     fn takeover(&mut self) -> Option<Box<dyn Takeover>> {
@@ -7724,6 +7872,7 @@ impl Overlay for PlayUi {
         if let Err(e) = self.update_conversation(scene, play.as_deref_mut()) {
             eprintln!("ui: conversation window: {e}");
         }
+        self.sync_leader_video_effect();
         self.update_malachor_holo_zoom(scene, play.as_deref(), if paused { 0.0 } else { dt });
         self.letterbox_frame(scene, play.as_deref_mut(), dt);
         self.dialog_animations(scene);
@@ -8431,6 +8580,7 @@ impl Overlay for PlayUi {
                     for line in lines {
                         println!("{line}");
                     }
+                    self.sync_leader_video_effect();
                     match click {
                         tsl_render::hud_callbacks::ButtonClick::Character | tsl_render::hud_callbacks::ButtonClick::LevelUp => self.open_menu(Some(ScreenId::Character)),
                         _ => {}
@@ -9238,8 +9388,11 @@ impl Overlay for PlayUi {
         self.mg_camera = None;
         self.closed_by_module = None;
         self.video_effect_held = false;
+        self.script_video_effect_row = None;
+        self.script_video_effect_owner = None;
         self.freelook_video_effect = false;
         self.sim.freelook_active = false;
+        self.last_video_effect_leader = INVALID;
         self.script_video_effect(None);
         tsl_render::sound_calls::push(tsl_render::sound_calls::Call::DialogAmbient(None));
         self.module = module.to_ascii_lowercase();
@@ -12559,6 +12712,555 @@ mod redeemed_vanilla_menu_tests {
             "Disabling Solo Mode (`SetSoloMode(0, 1)`) must unstealth the party!"
         );
     }
+
+    #[test]
+    fn kreia_force_sight_never_bleeds_onto_exile_on_party_swap_across_all_vectors() {
+        let Some(game) = tsl_render::steam_install() else { return };
+        let mut res = Resources::new(&game, Some("101per"), tsl_render::resources::DEFAULT_TEXTURE_PACK).expect("res");
+        let t = tsl_world::chargen::Tables::load(|name| res.read(name, "2da").ok().flatten()).expect("chargen");
+        let mut ch = tsl_world::chargen::Character::class_selection(&t, &mut tsl_world::chargen::Rand(19)).remove(4);
+        ch.quick(&t);
+        let _ = ch.set_name(b"TestExile");
+        let bic = ch.bic(&t);
+        let mut area = Area::load(&mut res, "101per", true).expect("101per area");
+        let spot = area.entry.expect("101per entry");
+        let spawn = crate::stand_in_campaign_exile(&mut res, &mut area, spot);
+        let mut scene = Scene::build(&mut res, &area, 0.0);
+        let mut play = crate::play(&mut res, &mut area, &mut scene, spawn, crate::ini_camera(&game)).expect("play");
+        let sim = crate::playsim::PlaySim::new_game(&game, "101per", &bic, &scene, play.instance).expect("sim");
+        let mut ui = PlayUi::with_sim(&game, sim, "101per", &play, None, (1280, 720), 55.0).expect("ui");
+        ui.load_fades = false;
+
+        let exile_id = ui.sim.pc;
+        let kreia_id = 0x55BB_0001u32;
+        let atton_id = 0x55BB_0002u32;
+        let t3_id = 0x55BB_0003u32;
+        let visas_id = 0x55BB_0004u32;
+
+        let make_member = |id: u32, tag: &[u8], appearance: u16| {
+            let mut c = tsl_world::Creature::new(tsl_world::ObjectId(id));
+            c.object.tag = tag.to_vec();
+            c.object.max_hp = 140;
+            c.object.current_hp = 140;
+            c.current_hit_points_read = 140;
+            c.stats.appearance_type = appearance;
+            c.effect_fields.ai_state = 1;
+            c.party_member = 1;
+            c.commandable = 1;
+            c
+        };
+        // Authentic KOTOR II appearance.2da rows:
+        // Kreia=455 (freelookeffect=15 VIDEO_EFFECT_KRIEA_FREELOOK), Visas=457 (freelookeffect=5
+        // VIDEO_EFFECT_VISAS_FREELOOK), T3-M4=2 (freelookeffect=1 VIDEO_EFFECT_FREELOOK_T3M4),
+        // Atton=451 (freelookeffect=****).
+        ui.sim.runner.server.register_creature(make_member(kreia_id, b"p_kreia", 455), None);
+        ui.sim.runner.server.register_creature(make_member(atton_id, b"p_atton", 451), None);
+        ui.sim.runner.server.register_creature(make_member(t3_id, b"p_t3m4", 2), None);
+        ui.sim.runner.server.register_creature(make_member(visas_id, b"p_visas", 457), None);
+        if let Some(tsl_sim::Thing::Creature(ex)) = ui
+            .sim
+            .runner
+            .server
+            .area
+            .as_mut()
+            .and_then(|a| a.objects.get_mut(&tsl_world::ObjectId(exile_id)))
+        {
+            ex.data.effect_fields.ai_state = 1;
+        }
+        ui.sim.runner.server.dialogue.gui_state = 0;
+        ui.sim.runner.server.cutscene.input_active = true;
+        ui.sim.runner.server.cutscene.fade_panel = false;
+        ui.sim.runner.server.cutscene.fade_until_script = false;
+        ui.sim.runner.server.cutscene.hold_world_fade = false;
+        ui.sim.runner.server.cutscene.script_fade_out = false;
+        ui.sim.runner.server.party.creatures = vec![exile_id, kreia_id, atton_id];
+        ui.sim.runner.server.party.npcs = vec![-1, 6, 0];
+        ui.sim.runner.server.party.client_slots = vec![kreia_id, exile_id, atton_id];
+        ui.sim.runner.server.party.controlled = Some(kreia_id);
+        ui.sim.pc = kreia_id;
+
+        assert!(
+            !tsl_sim::disturbances::has_force_sight(&ui.sim.runner),
+            "Exile must start WITHOUT Force Sight before learning spells.2da row 176"
+        );
+
+        let mut fe = tsl_render::effects::FrameEffects::default();
+        // Returns: None = no change, Some(None) = ScriptEffect::Off, Some(Some((row, force_sight, scan_noise))) = On.
+        let drain_fx = |ui: &mut PlayUi, fe: &mut tsl_render::effects::FrameEffects| -> Option<Option<(i32, bool, bool)>> {
+            let change = ui.video_effect()?;
+            match change {
+                tsl_render::effects::ScriptEffect::On { row, values, .. } => {
+                    fe.enable_video_effect(row, &values, true);
+                    Some(Some((row, values.force_sight, values.scan_noise)))
+                }
+                tsl_render::effects::ScriptEffect::Off => {
+                    fe.disable_video_effect();
+                    Some(None)
+                }
+            }
+        };
+
+        // --- PART 1: Free-Look Force Sight (Kreia appearance 455 -> freelookeffect 15) ----------
+        // 1a. Entering Free-Look as Kreia enables VIDEO_EFFECT_KRIEA_FREELOOK (row 15, force_sight=true).
+        ui.set_freelook_active(true);
+        let eff = drain_fx(&mut ui, &mut fe);
+        assert_eq!(
+            eff,
+            Some(Some((15, true, false))),
+            "Kreia Free-Look must enable row 15 (VIDEO_EFFECT_KRIEA_FREELOOK, force_sight=true), got {eff:?}"
+        );
+        assert!(fe.force_sight && fe.current_row == 15);
+
+        // 1b. Swapping Kreia -> Exile via Tab (`ev::CHANGE_CHAR`) BEFORE Exile has Force Sight
+        //     MUST immediately disable Force Sight!
+        assert!(ui.key(KeyCode::Tab, true, &scene, Some(&mut play)));
+        assert_eq!(ui.active_leader(), exile_id, "Tab must switch leader from Kreia to Exile");
+        let eff = drain_fx(&mut ui, &mut fe);
+        assert_eq!(
+            eff,
+            Some(None),
+            "Tab swap Kreia -> Exile (without Force Sight) MUST emit ScriptEffect::Off immediately, got {eff:?}"
+        );
+        assert!(!fe.force_sight && fe.current_row == -2, "Exile must NOT see Force Sight in Free-Look!");
+
+        // 1c. Swapping Exile -> Atton via Tab keeps Force Sight OFF; Atton -> Kreia restores Kreia's Force Sight!
+        assert!(ui.key(KeyCode::Tab, true, &scene, Some(&mut play)));
+        assert_eq!(ui.active_leader(), atton_id);
+        let _ = drain_fx(&mut ui, &mut fe);
+        assert!(!fe.force_sight, "Atton must NOT see Force Sight in Free-Look!");
+
+        assert!(ui.key(KeyCode::Tab, true, &scene, Some(&mut play)));
+        assert_eq!(ui.active_leader(), kreia_id);
+        let eff = drain_fx(&mut ui, &mut fe);
+        assert_eq!(
+            eff,
+            Some(Some((15, true, false))),
+            "Swapping back to Kreia in Free-Look must restore Kreia's Force Sight row 15, got {eff:?}"
+        );
+        assert!(fe.force_sight && fe.current_row == 15);
+
+        // 1d. Swapping Kreia -> Exile via gamepad RT (`switch_party(true)`) MUST disable Force Sight,
+        //     and cycling back to Kreia restores it cleanly!
+        assert!(ui.switch_party(true));
+        assert_eq!(ui.active_leader(), exile_id);
+        let eff = drain_fx(&mut ui, &mut fe);
+        assert_eq!(
+            eff,
+            Some(None),
+            "RT switch_party Kreia -> Exile MUST emit ScriptEffect::Off immediately, got {eff:?}"
+        );
+        assert!(!fe.force_sight && fe.current_row == -2);
+
+        // Rotate back to Kreia via RT twice (Exile -> Atton -> Kreia).
+        assert!(ui.switch_party(true));
+        assert_eq!(ui.active_leader(), atton_id);
+        let _ = drain_fx(&mut ui, &mut fe);
+        assert!(!fe.force_sight);
+        assert!(ui.switch_party(true));
+        assert_eq!(ui.active_leader(), kreia_id);
+        let _ = drain_fx(&mut ui, &mut fe);
+        assert!(fe.force_sight && fe.current_row == 15);
+
+        // 1e. Swapping Kreia -> Exile via live HUD portrait click (`BTN_CHAR2` through `mouse_button`)
+        //     MUST immediately disable Force Sight!
+        let btn_char2 = ui
+            .hud
+            .iter()
+            .find(|c| c.0 == "BTN_CHAR2")
+            .map(|c| c.2)
+            .expect("HUD must contain BTN_CHAR2");
+        let cam = play.camera(&Camera::new(Vec3::ZERO, 0.0, 0.0));
+        let m = ui.world.manager;
+        ui.world.w32(m + panel::EXTENT, 0).ok();
+        ui.world.w32(m + manager::HOVER, btn_char2).expect("hover BTN_CHAR2");
+        assert!(ui.mouse_button(true, &scene, &cam, Some(&mut play)));
+        ui.world.w32(m + manager::HOVER, btn_char2).expect("hover BTN_CHAR2 on release");
+        assert!(ui.mouse_button(false, &scene, &cam, Some(&mut play)));
+        assert_eq!(ui.active_leader(), exile_id, "BTN_CHAR2 click must switch leader from Kreia to Exile");
+        let eff = drain_fx(&mut ui, &mut fe);
+        assert_eq!(
+            eff,
+            Some(None),
+            "BTN_CHAR2 portrait click Kreia -> Exile MUST emit ScriptEffect::Off immediately, got {eff:?}"
+        );
+        assert!(!fe.force_sight && fe.current_row == -2);
+
+        // 1f. Swapping to T3-M4 (row 1 blue droid scanlines) and Visas (row 5 Force Sight) while
+        //     in Free-Look applies each character's authentic `appearance.2da` `freelookeffect`!
+        ui.sim.runner.server.party.creatures = vec![exile_id, t3_id, visas_id];
+        ui.sim.runner.server.party.npcs = vec![-1, 8, 9];
+        ui.sim.runner.server.party.client_slots = vec![exile_id, t3_id, visas_id];
+        ui.sim.runner.server.party.controlled = Some(exile_id);
+        ui.sim.pc = exile_id;
+        assert!(ui.key(KeyCode::Tab, true, &scene, Some(&mut play)));
+        assert_eq!(ui.active_leader(), t3_id);
+        let eff = drain_fx(&mut ui, &mut fe);
+        assert_eq!(
+            eff,
+            Some(Some((1, false, true))),
+            "T3-M4 Free-Look must enable row 1 (blue droid scanlines, force_sight=false), got {eff:?}"
+        );
+        assert!(!fe.force_sight && fe.scan_noise && fe.current_row == 1);
+
+        assert!(ui.key(KeyCode::Tab, true, &scene, Some(&mut play)));
+        assert_eq!(ui.active_leader(), visas_id);
+        let eff = drain_fx(&mut ui, &mut fe);
+        assert_eq!(
+            eff,
+            Some(Some((5, true, false))),
+            "Visas Free-Look must enable row 5 (VIDEO_EFFECT_VISAS_FREELOOK, force_sight=true), got {eff:?}"
+        );
+        assert!(fe.force_sight && fe.current_row == 5);
+
+        // Swapping Visas -> Exile via Menu (`switch_member` + close -> `after_menu` -> `sync_leader_from_menu`)
+        // MUST immediately disable Force Sight!
+        ui.open_menu(Some(ScreenId::Character));
+        assert!(ui.switch_party(true), "RT in menu cycles to next member");
+        let mut selected_exile = ui.menu.member_id(&ui.sim.runner) == exile_id;
+        for _ in 0..3 {
+            if selected_exile {
+                break;
+            }
+            assert!(ui.switch_party(true));
+            selected_exile = ui.menu.member_id(&ui.sim.runner) == exile_id;
+        }
+        assert!(selected_exile, "must select Exile inside Character menu");
+        assert!(ui.menu.click_control(&mut ui.world, &mut ui.sim.runner, &ui.player, "BTN_EXIT").expect("close"));
+        ui.after_menu();
+        assert!(!ui.menu.is_open());
+        assert_eq!(ui.active_leader(), exile_id);
+        let eff = drain_fx(&mut ui, &mut fe);
+        assert_eq!(
+            eff,
+            Some(None),
+            "Menu switch Visas -> Exile and close MUST emit ScriptEffect::Off immediately, got {eff:?}"
+        );
+        assert!(!fe.force_sight && fe.current_row == -2);
+
+        // Exit Free-Look cleanly before Part 2.
+        ui.set_freelook_active(false);
+        let _ = drain_fx(&mut ui, &mut fe);
+        assert!(!fe.force_sight);
+
+        // --- PART 2: Gameplay `EnableVideoEffect(4)` AND Spell `EffectForceSight` (`0x72`) ------
+        ui.sim.runner.server.party.creatures = vec![exile_id, kreia_id, atton_id];
+        ui.sim.runner.server.party.npcs = vec![-1, 6, 0];
+        ui.sim.runner.server.party.client_slots = vec![kreia_id, exile_id, atton_id];
+        ui.sim.runner.server.party.controlled = Some(kreia_id);
+        ui.sim.pc = kreia_id;
+
+        // 2a. Gameplay `EnableVideoEffect(4)` while controlling Kreia turns Force Sight ON for Kreia.
+        ui.apply_script_video_effect(Some(4));
+        let eff = drain_fx(&mut ui, &mut fe);
+        assert_eq!(
+            eff,
+            Some(Some((4, true, false))),
+            "Kreia gameplay EnableVideoEffect(4) must enable Force Sight, got {eff:?}"
+        );
+        assert!(fe.force_sight && fe.current_row == 4);
+
+        // Swapping Kreia -> Exile (Tab) turns Force Sight OFF immediately!
+        assert!(ui.key(KeyCode::Tab, true, &scene, Some(&mut play)));
+        assert_eq!(ui.active_leader(), exile_id);
+        let eff = drain_fx(&mut ui, &mut fe);
+        assert_eq!(
+            eff,
+            Some(None),
+            "Tab swap from Kreia's EnableVideoEffect(4) to Exile MUST disable Force Sight, got {eff:?}"
+        );
+        assert!(!fe.force_sight && fe.current_row == -2);
+
+        // Swapping Exile -> Atton keeps Force Sight OFF; Atton -> BACK to Kreia restores row 4!
+        assert!(ui.switch_party(true));
+        assert_eq!(ui.active_leader(), atton_id);
+        let _ = drain_fx(&mut ui, &mut fe);
+        assert!(!fe.force_sight);
+
+        assert!(ui.switch_party(true));
+        assert_eq!(ui.active_leader(), kreia_id);
+        let eff = drain_fx(&mut ui, &mut fe);
+        assert_eq!(
+            eff,
+            Some(Some((4, true, false))),
+            "Swapping back to Kreia while her EnableVideoEffect(4) is active must restore Force Sight, got {eff:?}"
+        );
+        assert!(fe.force_sight && fe.current_row == 4);
+
+        // Also test RT + BTN_CHAR2 + Menu close off Kreia's gameplay `EnableVideoEffect(4)`!
+        assert!(ui.switch_party(true));
+        assert_eq!(ui.active_leader(), exile_id);
+        let _ = drain_fx(&mut ui, &mut fe);
+        assert!(!fe.force_sight, "RT off Kreia EnableVideoEffect(4) must disable Force Sight");
+
+        assert!(ui.switch_party(false));
+        while ui.active_leader() != kreia_id {
+            assert!(ui.switch_party(true));
+        }
+        let _ = drain_fx(&mut ui, &mut fe);
+        assert!(fe.force_sight && fe.current_row == 4);
+
+        // BTN_CHAR2 portrait click off Kreia's EnableVideoEffect(4) -> Exile MUST disable Force Sight!
+        ui.world.w32(m + manager::HOVER, btn_char2).expect("hover BTN_CHAR2");
+        assert!(ui.mouse_button(true, &scene, &cam, Some(&mut play)));
+        ui.world.w32(m + manager::HOVER, btn_char2).expect("hover BTN_CHAR2 release");
+        assert!(ui.mouse_button(false, &scene, &cam, Some(&mut play)));
+        assert_eq!(ui.active_leader(), exile_id);
+        let _ = drain_fx(&mut ui, &mut fe);
+        assert!(!fe.force_sight, "BTN_CHAR2 click off Kreia EnableVideoEffect(4) must disable Force Sight");
+
+        // DisableVideoEffect clears Kreia's held effect permanently so swapping back does NOT resurrect it.
+        ui.apply_script_video_effect(None);
+        let _ = drain_fx(&mut ui, &mut fe);
+        while ui.active_leader() != kreia_id {
+            assert!(ui.switch_party(true));
+        }
+        let _ = drain_fx(&mut ui, &mut fe);
+        assert!(!fe.force_sight, "DisableVideoEffect must prevent Force Sight from resurrecting on Kreia");
+
+        // 2b. Per-creature spell `EffectForceSight` (`kind == 0x72 / 114` from `spells.2da` row `176`):
+        //     applying `0x72` on Kreia activates row 4 ONLY while Kreia is controlled, turns off on
+        //     Exile, restores when returning to Kreia, and turns off when `0x72` expires!
+        let mut fs_eff = tsl_rules::game_effect::GameEffect::new(0x7201, kreia_id);
+        fs_eff.kind = 0x72;
+        fs_eff.spell = tsl_sim::disturbances::SPELL_FORCE_SIGHT;
+        fs_eff.subtype = 1; // temporary
+        if let Some(tsl_sim::Thing::Creature(k)) = ui
+            .sim
+            .runner
+            .server
+            .area
+            .as_mut()
+            .and_then(|a| a.objects.get_mut(&tsl_world::ObjectId(kreia_id)))
+        {
+            k.data.effects.push(tsl_world::effects::Effect::of(fs_eff));
+        }
+        ui.sync_leader_video_effect();
+        let eff = drain_fx(&mut ui, &mut fe);
+        assert_eq!(
+            eff,
+            Some(Some((4, true, false))),
+            "Active EffectForceSight (0x72) on Kreia must enable VIDEO_EFFECT_FORCESIGHT row 4, got {eff:?}"
+        );
+        assert!(fe.force_sight && fe.current_row == 4);
+
+        // Swap Kreia -> Exile: Exile does NOT have `0x72` -> Force Sight OFF!
+        assert!(ui.key(KeyCode::Tab, true, &scene, Some(&mut play)));
+        assert_eq!(ui.active_leader(), exile_id);
+        let eff = drain_fx(&mut ui, &mut fe);
+        assert_eq!(eff, Some(None));
+        assert!(!fe.force_sight);
+
+        // Swap back to Kreia while `0x72` is still active -> Force Sight BACK ON!
+        while ui.active_leader() != kreia_id {
+            assert!(ui.key(KeyCode::Tab, true, &scene, Some(&mut play)));
+        }
+        let eff = drain_fx(&mut ui, &mut fe);
+        assert_eq!(
+            eff,
+            Some(Some((4, true, false))),
+            "Swapping back to Kreia with active EffectForceSight (0x72) must restore row 4, got {eff:?}"
+        );
+        assert!(fe.force_sight && fe.current_row == 4);
+
+        // Expire `0x72` on Kreia -> Force Sight OFF!
+        if let Some(tsl_sim::Thing::Creature(k)) = ui
+            .sim
+            .runner
+            .server
+            .area
+            .as_mut()
+            .and_then(|a| a.objects.get_mut(&tsl_world::ObjectId(kreia_id)))
+        {
+            k.data.effects.retain(|e| e.kind != 0x72);
+        }
+        ui.sync_leader_video_effect();
+        let _ = drain_fx(&mut ui, &mut fe);
+        assert!(!fe.force_sight, "Expiring EffectForceSight (0x72) must disable Force Sight");
+
+        // --- PART 3: Dialogue / Cutscene Force Sight (`self.talk.is_some()`) is NEVER killed! ---
+        ui.sim.runner.server.party.client_slots = vec![exile_id, kreia_id, atton_id];
+        ui.sim.runner.server.party.controlled = Some(exile_id);
+        ui.sim.pc = exile_id;
+        ui.talk = Some(Talking {
+            owner: kreia_id,
+            handle: 1,
+            resref: "kreia_fs_cutscene".to_string(),
+            camera: None,
+            cam: Default::default(),
+            panel: Default::default(),
+            arrivals: 0,
+            gui: tsl_render::ingame_dialog::InGameDialog::default(),
+            stunts: Vec::new(),
+            stunts_attached: HashMap::new(),
+            pending_entry_anims: Vec::new(),
+            anim_wait_elapsed: 0.0,
+        });
+        ui.apply_script_video_effect(Some(4));
+        let eff = drain_fx(&mut ui, &mut fe);
+        assert_eq!(
+            eff,
+            Some(Some((4, true, false))),
+            "Dialogue/cutscene EnableVideoEffect(4) must activate Force Sight, got {eff:?}"
+        );
+        assert!(fe.force_sight && fe.current_row == 4);
+        // Neither `sync_leader_video_effect()` nor `set_freelook_active(false)` may kill dialogue Force Sight!
+        ui.sync_leader_video_effect();
+        ui.set_freelook_active(false);
+        let eff = drain_fx(&mut ui, &mut fe);
+        assert_eq!(eff, None, "Active dialogue Force Sight must NOT be disabled, got {eff:?}");
+        assert!(fe.force_sight && fe.current_row == 4, "Dialogue/cutscene Force Sight must remain intact");
+        // Closing the dialogue cleanly turns off dialogue Force Sight.
+        ui.close_talk(Some(&mut scene)).expect("close_talk");
+        let eff = drain_fx(&mut ui, &mut fe);
+        assert_eq!(eff, Some(None));
+        assert!(!fe.force_sight);
+
+        // --- PART 4: After Exile learns Force Sight (`grant_force_sight`), Exile's Force Sight works! ---
+        tsl_sim::disturbances::grant_force_sight(&mut ui.sim.runner);
+        assert!(
+            tsl_sim::disturbances::has_force_sight(&ui.sim.runner),
+            "grant_force_sight must unlock has_force_sight on Exile"
+        );
+        // 4a. Casting `EffectForceSight` (0x72) on Exile turns row 4 ON for Exile (and stays ON in Free-Look!),
+        //     turns OFF when swapping to Atton, and restores when swapping BACK to Exile!
+        let mut exile_fs = tsl_rules::game_effect::GameEffect::new(0x7202, exile_id);
+        exile_fs.kind = 0x72;
+        exile_fs.spell = tsl_sim::disturbances::SPELL_FORCE_SIGHT;
+        exile_fs.subtype = 1;
+        if let Some(tsl_sim::Thing::Creature(ex)) = ui
+            .sim
+            .runner
+            .server
+            .area
+            .as_mut()
+            .and_then(|a| a.objects.get_mut(&tsl_world::ObjectId(exile_id)))
+        {
+            ex.data.effects.push(tsl_world::effects::Effect::of(exile_fs));
+        }
+        ui.sync_leader_video_effect();
+        let eff = drain_fx(&mut ui, &mut fe);
+        assert_eq!(
+            eff,
+            Some(Some((4, true, false))),
+            "Exile with Force Sight casting EffectForceSight (0x72) must activate row 4, got {eff:?}"
+        );
+        assert!(fe.force_sight && fe.current_row == 4);
+        ui.set_freelook_active(true);
+        let _ = drain_fx(&mut ui, &mut fe);
+        assert!(fe.force_sight && fe.current_row == 4, "Exile's active Force Sight must persist in Free-Look");
+        ui.set_freelook_active(false);
+        let _ = drain_fx(&mut ui, &mut fe);
+        assert!(fe.force_sight && fe.current_row == 4, "Exile's active Force Sight must persist after exiting Free-Look");
+
+        // Swap Exile -> Atton: Force Sight turns OFF for Atton!
+        ui.sim.runner.server.party.client_slots = vec![exile_id, atton_id, kreia_id];
+        assert!(ui.key(KeyCode::Tab, true, &scene, Some(&mut play)));
+        assert_eq!(ui.active_leader(), atton_id);
+        let _ = drain_fx(&mut ui, &mut fe);
+        assert!(!fe.force_sight, "Swapping from Exile's Force Sight to Atton must turn Force Sight OFF");
+
+        // Swap back to Exile: Exile's active Force Sight restores cleanly!
+        while ui.active_leader() != exile_id {
+            assert!(ui.key(KeyCode::Tab, true, &scene, Some(&mut play)));
+        }
+        let eff = drain_fx(&mut ui, &mut fe);
+        assert_eq!(
+            eff,
+            Some(Some((4, true, false))),
+            "Swapping back to Exile with active Force Sight must restore row 4, got {eff:?}"
+        );
+        assert!(fe.force_sight && fe.current_row == 4);
+
+        // 4b. Clear `0x72` and verify Exile-owned gameplay `EnableVideoEffect(4)` also works cleanly!
+        if let Some(tsl_sim::Thing::Creature(ex)) = ui
+            .sim
+            .runner
+            .server
+            .area
+            .as_mut()
+            .and_then(|a| a.objects.get_mut(&tsl_world::ObjectId(exile_id)))
+        {
+            ex.data.effects.retain(|e| e.kind != 0x72);
+        }
+        ui.sync_leader_video_effect();
+        let _ = drain_fx(&mut ui, &mut fe);
+        assert!(!fe.force_sight);
+
+        ui.apply_script_video_effect(Some(4));
+        let eff = drain_fx(&mut ui, &mut fe);
+        assert_eq!(
+            eff,
+            Some(Some((4, true, false))),
+            "Exile-owned gameplay EnableVideoEffect(4) after grant_force_sight must work cleanly, got {eff:?}"
+        );
+        assert!(fe.force_sight && fe.current_row == 4);
+
+        // --- PART 5: Live NWScript `EnableVideoEffect(4)` -> `ui.frame()` + `PrevMember` menu close
+        //     + server-driven leader switch in `ui.frame()`! ---
+        ui.apply_script_video_effect(None);
+        let _ = drain_fx(&mut ui, &mut fe);
+        ui.sim.runner.server.party.client_slots = vec![kreia_id, exile_id, atton_id];
+        ui.sim.runner.server.party.controlled = Some(kreia_id);
+        ui.sim.pc = kreia_id;
+        // Real NWScript `EnableVideoEffect(4)` call queued through `presentation` -> `gui_feed` -> `frame()`.
+        let _ = ui.sim.runner.engine_call("EnableVideoEffect", &[Value::Int(4)], kreia_id);
+        ui.frame(1.0 / 30.0, &mut scene, Some(&mut play), false);
+        let eff = drain_fx(&mut ui, &mut fe);
+        assert_eq!(
+            eff,
+            Some(Some((4, true, false))),
+            "Live NWScript EnableVideoEffect(4) via frame() must activate Force Sight for Kreia, got {eff:?}"
+        );
+        assert!(fe.force_sight && fe.current_row == 4);
+
+        // Menu `PrevMember` (`switch_party(false)` -> Atton, then again -> Exile) + `Escape` close ->
+        // MUST immediately turn Kreia's Force Sight OFF!
+        ui.open_menu(Some(ScreenId::Character));
+        assert!(ui.switch_party(false), "LT PrevMember in menu");
+        let mut on_exile = ui.menu.member_id(&ui.sim.runner) == exile_id;
+        for _ in 0..3 {
+            if on_exile {
+                break;
+            }
+            assert!(ui.switch_party(false), "LT PrevMember cycle");
+            on_exile = ui.menu.member_id(&ui.sim.runner) == exile_id;
+        }
+        assert!(on_exile, "PrevMember must reach Exile in menu");
+        assert!(ui.key(KeyCode::Escape, true, &scene, Some(&mut play)));
+        assert!(!ui.menu.is_open(), "Escape must close Character menu");
+        assert_eq!(ui.active_leader(), exile_id);
+        let eff = drain_fx(&mut ui, &mut fe);
+        assert_eq!(
+            eff,
+            Some(None),
+            "Closing menu via Escape after PrevMember -> Exile MUST disable Kreia's Force Sight, got {eff:?}"
+        );
+        assert!(!fe.force_sight && fe.current_row == -2);
+
+        // Server/script-driven leader switch (`SwitchPlayerCharacter` style) back to Kreia and off
+        // to Atton is automatically caught on `ui.frame()`!
+        ui.sim.runner.server.party.client_slots = vec![kreia_id, exile_id, atton_id];
+        ui.sim.runner.server.party.controlled = Some(kreia_id);
+        ui.frame(1.0 / 30.0, &mut scene, Some(&mut play), false);
+        let eff = drain_fx(&mut ui, &mut fe);
+        assert_eq!(
+            eff,
+            Some(Some((4, true, false))),
+            "frame() catching server leader switch back to Kreia must restore her Force Sight, got {eff:?}"
+        );
+        assert!(fe.force_sight && fe.current_row == 4);
+
+        ui.sim.runner.server.party.client_slots = vec![atton_id, kreia_id, exile_id];
+        ui.sim.runner.server.party.controlled = Some(atton_id);
+        ui.frame(1.0 / 30.0, &mut scene, Some(&mut play), false);
+        let eff = drain_fx(&mut ui, &mut fe);
+        assert_eq!(
+            eff,
+            Some(None),
+            "frame() catching server leader switch Kreia -> Atton must disable Force Sight, got {eff:?}"
+        );
+        assert!(!fe.force_sight && fe.current_row == -2);
+    }
 }
 
 /// A `--drive` step's named key: pressed once at the step's start.
@@ -12945,12 +13647,14 @@ pub fn drive(
             for line in lines {
                 println!("{line}");
             }
+            ui.sync_leader_video_effect();
         } else if keys == "changechar" {
             // Tab's ChangeCharacterToNextLivingPartyMember (the Tab key of the viewer is the
             // stand-in that cycles targets).
             for line in ui.input.party_switch(&mut ui.sim, None) {
                 println!("{line}");
             }
+            ui.sync_leader_video_effect();
         } else if keys == "stealth" {
             ui.press_stealth();
             let sm = ui

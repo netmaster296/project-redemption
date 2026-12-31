@@ -500,6 +500,14 @@ impl Area {
         if self.name.eq_ignore_ascii_case("207tel") && !tsl_sim::server::is_classic_vanilla_only() {
             tsl_sim::phase_a::append_telos_ring_walkmesh(&mut walkmesh);
         }
+        if !tsl_sim::server::is_classic_vanilla_only() {
+            if self.name.eq_ignore_ascii_case("202tel") {
+                tsl_sim::telos_tsf_dispatch::append_tsf_back_offices_walkmesh(&mut walkmesh);
+            }
+            if self.name.eq_ignore_ascii_case("201tel") || self.name.eq_ignore_ascii_case("202tel") {
+                tsl_sim::citadel_hangar_shop::append_vehicle_yard_walkmesh(&mut walkmesh);
+            }
+        }
         if self.name.eq_ignore_ascii_case("261tel") {
             tsl_sim::polar_vision::append_polar_vision_walkmesh(&mut walkmesh);
         }
@@ -821,4 +829,78 @@ pub(crate) fn door_model(res: &mut Resources, appearance: u8, generic_type: u8) 
     let table = res.table("genericdoors").ok_or_else(|| err("no genericdoors.2da"))?;
     let row = generic_type as usize;
     table.get(row, "modelname").map(|s| Some(s.to_string())).ok_or_else(|| err(format!("genericdoors.2da row {row} has no model")))
+}
+
+#[cfg(test)]
+mod custom_room_walkmesh_tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn retail_game_dir() -> Option<PathBuf> {
+        let env_dir = std::env::var_os("TSL_GAME_DIR").map(PathBuf::from);
+        [
+            env_dir,
+            Some(PathBuf::from(
+                r"C:\Program Files (x86)\Steam\steamapps\common\Knights of the Old Republic II",
+            )),
+            Some(PathBuf::from(
+                r"D:\SteamLibrary\steamapps\common\Knights of the Old Republic II",
+            )),
+        ]
+        .into_iter()
+        .flatten()
+        .find(|p| p.join("chitin.key").exists())
+    }
+
+    #[test]
+    fn client_load_objects_attaches_tsf_back_offices_and_module_074_yard_walkmeshes() {
+        let Some(game) = retail_game_dir() else {
+            return;
+        };
+        let mut res_202 =
+            Resources::new(&game, Some("202tel"), "swpc_tex_tpa.erf").expect("open 202tel");
+        let area_202 = Area::load(&mut res_202, "202tel", true).expect("load 202tel area");
+        let sim_202 = area_202.sim.as_ref().expect("202tel sim area built");
+        for (lbl, pos, expected_z) in [
+            (
+                "TSF_WING_ENTRY_POS",
+                tsl_sim::telos_tsf_dispatch::TSF_WING_ENTRY_POS,
+                tsl_sim::telos_tsf_dispatch::TSF_WING_Z,
+            ),
+            (
+                "TSF_HANGAR_TERM_POS",
+                tsl_sim::telos_tsf_dispatch::TSF_HANGAR_TERM_POS,
+                tsl_sim::telos_tsf_dispatch::TSF_WING_Z,
+            ),
+            (
+                "YARD_ENTRY_POS_202",
+                tsl_sim::citadel_hangar_shop::YARD_ENTRY_POS,
+                tsl_sim::citadel_hangar_shop::YARD_Z,
+            ),
+        ] {
+            let probe = [pos[0], pos[1], pos[2] + 0.3];
+            assert!(
+                sim_202.walkmesh.position_walkable(probe).unwrap_or(false),
+                "client 202tel Area::load_objects must walk {lbl} {pos:?}"
+            );
+            let (wz, _) = sim_202
+                .walkmesh
+                .compute_height(probe, true, None)
+                .unwrap_or_else(|e| panic!("client 202tel height missing at {lbl}: {e:?}"));
+            assert!((wz - expected_z).abs() < 0.05, "{lbl} height {wz} != {expected_z}");
+        }
+
+        let mut res_201 =
+            Resources::new(&game, Some("201tel"), "swpc_tex_tpa.erf").expect("open 201tel");
+        let area_201 = Area::load(&mut res_201, "201tel", true).expect("load 201tel area");
+        let sim_201 = area_201.sim.as_ref().expect("201tel sim area built");
+        let yp = tsl_sim::citadel_hangar_shop::YARD_ENTRY_POS;
+        let yprobe = [yp[0], yp[1], yp[2] + 0.3];
+        assert!(
+            sim_201.walkmesh.position_walkable(yprobe).unwrap_or(false),
+            "client 201tel Area::load_objects must walk YARD_ENTRY_POS"
+        );
+        let (wz, _) = sim_201.walkmesh.compute_height(yprobe, true, None).unwrap();
+        assert!((wz - tsl_sim::citadel_hangar_shop::YARD_Z).abs() < 0.05);
+    }
 }

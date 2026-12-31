@@ -59,6 +59,8 @@ struct PbrDraw {
     uv_scroll_pulse: vec4<f32>,
     // Telos Polar Plateau (`261tel`) real-time snow accumulation: [accum_01, class_code, feet_z, frost_rim]
     polar_snow: vec4<f32>,
+    // rgb = Force Sight GobSight highlight colour, a = pulsed glow intensity (active when hemi_sky.w bit 5 `32u` is set)
+    sight_highlight: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> globals: Globals;
@@ -1468,10 +1470,20 @@ fn fs_pbr(in: PbrVertexOut, @builtin(front_facing) front_facing: bool) -> @locat
     if ((draw.polar_snow.y > 0.5 || cool_arctic_sun) && max_emis < 0.12) {
         rgb = min(rgb, vec3<f32>(0.805));
     }
-    // Match vanilla Force Sight monochrome luminance scaling (`SIGHT_SCALE = 0.65`) when active.
+    // Match vanilla Force Sight highlight (`fp_highlight`) for creatures and monochrome luminance
+    // scaling (`SIGHT_SCALE = 0.65`) for non-highlighted objects (droids, doors, rooms, props).
     if (globals.misc.z > 0.5) {
-        let luma = dot(rgb, vec3<f32>(0.30, 0.59, 0.11)) * 0.65;
-        rgb = vec3<f32>(luma);
+        if ((flags_fs & 32u) != 0u) {
+            let sight_luma = dot(linear_to_srgb(albedo), vec3<f32>(0.30, 0.59, 0.11));
+            rgb = clamp(
+                draw.sight_highlight.rgb * (sight_luma + draw.sight_highlight.a),
+                vec3<f32>(0.0),
+                vec3<f32>(1.0),
+            );
+        } else {
+            let luma = dot(rgb, vec3<f32>(0.30, 0.59, 0.11)) * 0.65;
+            rgb = vec3<f32>(luma);
+        }
     }
     rgb = apply_fog(rgb, in.fog_distance);
     return vec4<f32>(rgb, alpha);

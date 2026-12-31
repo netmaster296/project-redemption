@@ -3262,6 +3262,14 @@ fn play(res: &mut Resources, area: &mut Area, scene: &mut Scene, spawn: Spawn, c
             if area.name.eq_ignore_ascii_case("207tel") && !tsl_sim::server::is_classic_vanilla_only() {
                 tsl_sim::phase_a::append_telos_ring_walkmesh(&mut wm);
             }
+            if !tsl_sim::server::is_classic_vanilla_only() {
+                if area.name.eq_ignore_ascii_case("202tel") {
+                    tsl_sim::telos_tsf_dispatch::append_tsf_back_offices_walkmesh(&mut wm);
+                }
+                if area.name.eq_ignore_ascii_case("201tel") || area.name.eq_ignore_ascii_case("202tel") {
+                    tsl_sim::citadel_hangar_shop::append_vehicle_yard_walkmesh(&mut wm);
+                }
+            }
             if area.name.eq_ignore_ascii_case("261tel") {
                 tsl_sim::polar_vision::append_polar_vision_walkmesh(&mut wm);
             }

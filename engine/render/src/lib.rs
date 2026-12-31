@@ -23,6 +23,7 @@ pub use crate::creature_ai::telos_merc_ai;
 pub use crate::gpu::telos_surface;
 pub use crate::weather::polar_snow;
 pub mod phase_d_arcade;
+pub mod citadel_flight;
 pub mod space_boarding;
 pub mod space_combat;
 pub mod space_models;

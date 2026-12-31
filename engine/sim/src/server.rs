@@ -31,6 +31,13 @@ pub type SimArea = Area<tsl_walkmesh::Area>;
 /// object the module makes).
 pub const MODULE_ID: u32 = 0;
 
+/// Status-summary GUI event kind (`13`) for Project Redemption faction reputation gained
+/// (White Flag icon `pr_rep_flag_pos`, value = canonical `FactionId` index `0..=11`).
+pub const SUMMARY_EVENT_REP_GAINED: u8 = 13;
+/// Status-summary GUI event kind (`14`) for Project Redemption faction reputation lost
+/// (Black Flag icon `pr_rep_flag_neg`, value = canonical `FactionId` index `0..=11`).
+pub const SUMMARY_EVENT_REP_LOST: u8 = 14;
+
 /// What module.ifo holds for scripts.
 #[derive(Clone, Debug, Default)]
 pub struct Module {
@@ -735,6 +742,15 @@ fn git_entries(git: &dyn Reader) -> Vec<(u32, u32)> {
 }
 
 impl Server {
+    /// Queues a faction reputation status-summary notice (`SUMMARY_EVENT_REP_GAINED = 13` or
+    /// `SUMMARY_EVENT_REP_LOST = 14`) for canonical faction index `0..=11`.
+    pub fn push_reputation_summary_event(&mut self, faction_index: u8, gained: bool) {
+        if faction_index < 12 {
+            let kind = if gained { SUMMARY_EVENT_REP_GAINED } else { SUMMARY_EVENT_REP_LOST };
+            self.summary_events.push((kind, u32::from(faction_index)));
+        }
+    }
+
     fn new(game: &Path, module: &str, load: LoadKind) -> Result<Server, String> {
         Server::with_resources(game, module, load, crate::lifecycle::base_resources(game)?)
     }
@@ -1578,6 +1594,12 @@ impl Server {
             if name.eq_ignore_ascii_case("207tel") {
                 crate::phase_a::append_telos_ring_walkmesh(&mut walkmesh);
             }
+            if name.eq_ignore_ascii_case("202tel") {
+                crate::telos_tsf_dispatch::append_tsf_back_offices_walkmesh(&mut walkmesh);
+            }
+            if name.eq_ignore_ascii_case("201tel") || name.eq_ignore_ascii_case("202tel") {
+                crate::citadel_hangar_shop::append_vehicle_yard_walkmesh(&mut walkmesh);
+            }
             if name.eq_ignore_ascii_case("003ebo") {
                 crate::telos_ambush::append_exchange_cargo_walkmesh(&mut walkmesh);
             }
@@ -2303,5 +2325,116 @@ mod stacking_tests {
         coalesce_party_items(&mut items, &SpikeRules);
         assert_eq!(items.len(), 2);
         assert_eq!((items[0].stack_size, items[1].stack_size), (99, 11));
+    }
+
+    #[test]
+    fn reputation_summary_event_constants_are_non_colliding() {
+        assert_eq!(SUMMARY_EVENT_REP_GAINED, 13);
+        assert_eq!(SUMMARY_EVENT_REP_LOST, 14);
+    }
+
+    #[test]
+    fn server_load_area_and_save_reload_ground_tsf_back_offices_and_module_074_yard() {
+        let env_dir = std::env::var_os("TSL_GAME_DIR").map(std::path::PathBuf::from);
+        let Some(game) = [
+            env_dir,
+            Some(std::path::PathBuf::from(
+                r"C:\Program Files (x86)\Steam\steamapps\common\Knights of the Old Republic II",
+            )),
+            Some(std::path::PathBuf::from(
+                r"D:\SteamLibrary\steamapps\common\Knights of the Old Republic II",
+            )),
+        ]
+        .into_iter()
+        .flatten()
+        .find(|p| p.join("chitin.key").exists()) else {
+            return;
+        };
+
+        // 1. Fresh load_module (`202tel` & `201tel`) MUST already carry custom room walkmeshes
+        //    BEFORE `ensure_module_spawns` runs so save-load settling never drops PC/NPCs into void!
+        let mut s202 = Server::load_module(&game, "202tel").expect("load 202tel");
+        {
+            let wm = &s202.area.as_ref().expect("202tel area").walkmesh;
+            for (lbl, pos, expected_z) in [
+                (
+                    "TSF_WING_ENTRY_POS",
+                    crate::telos_tsf_dispatch::TSF_WING_ENTRY_POS,
+                    crate::telos_tsf_dispatch::TSF_WING_Z,
+                ),
+                (
+                    "TSF_KORR_POS",
+                    crate::telos_tsf_dispatch::TSF_KORR_POS,
+                    crate::telos_tsf_dispatch::TSF_WING_Z,
+                ),
+                (
+                    "TSF_HANGAR_TERM_POS",
+                    crate::telos_tsf_dispatch::TSF_HANGAR_TERM_POS,
+                    crate::telos_tsf_dispatch::TSF_WING_Z,
+                ),
+                (
+                    "YARD_ENTRY_POS",
+                    crate::citadel_hangar_shop::YARD_ENTRY_POS,
+                    crate::citadel_hangar_shop::YARD_Z,
+                ),
+            ] {
+                let probe = [pos[0], pos[1], pos[2] + 0.3];
+                assert!(
+                    wm.position_walkable(probe).unwrap_or(false),
+                    "202tel load_area must include walkmesh at {lbl} {pos:?} before spawns"
+                );
+                let (wz, _) = wm.compute_height(probe, true, None).unwrap();
+                assert!((wz - expected_z).abs() < 0.05, "{lbl} Z {wz} != {expected_z}");
+            }
+        }
+        // Save-reload path (`from_save = true`): reloading 202tel grounds a creature placed in TSF Back Offices!
+        let are_202 = s202.resman.read("202tel", ResType(2012)).ok().flatten();
+        let git_202 = s202.resman.read("202tel", ResType(2023)).ok().flatten();
+        let reload_id = s202.ids.allocate(false);
+        s202.load_area("202tel", reload_id, are_202.as_deref(), git_202.as_deref(), true)
+            .expect("reload 202tel from_save=true");
+        {
+            let area = s202.area.as_ref().expect("reloaded 202tel area");
+            let tsf_p = crate::telos_tsf_dispatch::TSF_WING_ENTRY_POS;
+            let tsf_probe = [tsf_p[0], tsf_p[1], tsf_p[2] + 0.3];
+            assert!(area.walkmesh.position_walkable(tsf_probe).unwrap_or(false));
+            let (wz, _) = area.walkmesh.compute_height(tsf_probe, true, None).unwrap();
+            assert!((wz - crate::telos_tsf_dispatch::TSF_WING_Z).abs() < 0.05);
+        }
+
+        // 2. Fresh load_module & from_save reload on `201tel` grounds Module 074 Yard!
+        let mut s201 = Server::load_module(&game, "201tel").expect("load 201tel");
+        let are_201 = s201.resman.read("201tel", ResType(2012)).ok().flatten();
+        let git_201 = s201.resman.read("201tel", ResType(2023)).ok().flatten();
+        let reload_201 = s201.ids.allocate(false);
+        s201.load_area("201tel", reload_201, are_201.as_deref(), git_201.as_deref(), true)
+            .expect("reload 201tel from_save=true");
+        {
+            let area = s201.area.as_ref().expect("reloaded 201tel area");
+            for pos in [
+                crate::citadel_hangar_shop::YARD_ENTRY_POS,
+                crate::citadel_hangar_shop::YARD_MECHANIC_POS,
+                crate::citadel_hangar_shop::YARD_TERMINAL_POS,
+            ] {
+                let probe = [pos[0], pos[1], pos[2] + 0.3];
+                assert!(
+                    area.walkmesh.position_walkable(probe).unwrap_or(false),
+                    "201tel from_save reload must ground Module 074 Yard {pos:?}"
+                );
+                let (wz, _) = area.walkmesh.compute_height(probe, true, None).unwrap();
+                assert!((wz - crate::citadel_hangar_shop::YARD_Z).abs() < 0.05);
+            }
+        }
+
+        // 3. Classic vanilla mode MUST keep both custom room walkmeshes omitted!
+        s202.classic_vanilla_only = true;
+        let classic_id = s202.ids.allocate(false);
+        s202.load_area("202tel", classic_id, are_202.as_deref(), git_202.as_deref(), false)
+            .expect("classic 202tel load");
+        let classic_wm = &s202.area.as_ref().unwrap().walkmesh;
+        let tsf_p = crate::telos_tsf_dispatch::TSF_WING_ENTRY_POS;
+        assert!(!classic_wm.position_walkable([tsf_p[0], tsf_p[1], tsf_p[2] + 0.3]).unwrap_or(false));
+        let yard_p = crate::citadel_hangar_shop::YARD_ENTRY_POS;
+        assert!(!classic_wm.position_walkable([yard_p[0], yard_p[1], yard_p[2] + 0.3]).unwrap_or(false));
     }
 }

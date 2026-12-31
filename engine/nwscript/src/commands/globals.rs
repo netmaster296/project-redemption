@@ -62,6 +62,31 @@ pub const VALUES_SIZE: usize = CRC_TABLE_AT - BOOLEANS;
 /// Each type's room (the four add functions' limits: 900, 1000, 100, 5).
 pub const LIMITS: [i32; 4] = [900, 1000, 100, 5];
 
+/// Virtual slot base for Project Redemption extended `PR_*` globals (strictly disjoint from the
+/// vanilla table's `0..ENTRIES` hash slots so `find`, `kind_and_index`, and `slot_name` work
+/// seamlessly without consuming any of KOTOR II's fixed 1,000-slot vanilla table).
+pub const EXTENDED_SLOT_BASE: usize = ENTRIES;
+/// Virtual value-index base for extended `PR_*` globals (strictly outside the 14-bit vanilla
+/// `0..=0x3fff` word index range).
+pub const EXTENDED_INDEX_BASE: usize = 0x4000;
+
+/// Single entry in the unlimited Project Redemption extended globals store (`KIND_BOOLEAN` or
+/// `KIND_NUMBER`, persisted in `GLOBALVARS.res` via `PrCat*`/`PrVal*` fields).
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct ExtendedEntry {
+    pub name: Vec<u8>,
+    pub kind: u16,
+    pub value: u8,
+}
+
+/// Returns `true` when `name` uses Project Redemption's `PR_*` prefix (ASCII case-insensitive).
+/// `PR_*` boolean and number globals are routed to the unlimited extended store so vanilla and
+/// TSLRCM retain 100% of the retail `GLOBALVARS.res` `LIMITS = [900, 1000, 100, 5]` budget.
+pub fn is_extended_name(name: &[u8]) -> bool {
+    let clean = text(name);
+    clean.len() >= 3 && clean[..3].eq_ignore_ascii_case(b"pr_")
+}
+
 /// The word's types.
 pub const KIND_BOOLEAN: u16 = 0;
 pub const KIND_NUMBER: u16 = 1;
@@ -114,6 +139,28 @@ pub trait Table {
         let _ = index;
         Vec::new()
     }
+
+    /// Whether this table supports Project Redemption's unlimited extended `PR_*` store.
+    fn supports_extended(&self) -> bool {
+        false
+    }
+
+    /// Number of entries currently stored in the extended `PR_*` table.
+    fn ext_len(&self) -> usize {
+        0
+    }
+
+    /// Case-insensitive lookup of `name` inside the extended `PR_*` table.
+    fn ext_find(&self, name: &[u8]) -> Option<usize> {
+        let _ = name;
+        None
+    }
+
+    /// Returns `(name, kind, value)` for extended entry `index`.
+    fn ext_entry(&self, index: usize) -> Option<(&[u8], u16, u8)> {
+        let _ = index;
+        None
+    }
 }
 
 /// The table's memory as the functions write it.
@@ -139,6 +186,24 @@ pub trait TableMut: Table {
     /// memset of the five CExoStrings: each pointer and size zeroed (the texts
     /// leak, as the game's do).
     fn zero_strings(&mut self);
+
+    /// Registers `name` (`KIND_BOOLEAN` or `KIND_NUMBER`) in the unlimited extended `PR_*` store.
+    /// Idempotent when `name` already exists with the same kind; returns `None` on kind mismatch.
+    fn ext_add(&mut self, name: &[u8], kind: u16) -> Option<usize> {
+        let _ = (name, kind);
+        None
+    }
+
+    /// Updates the raw value byte (`0`/`1` for boolean, `u8` for number) of extended entry `index`.
+    fn ext_set_value(&mut self, index: usize, value: u8) {
+        let _ = (index, value);
+    }
+
+    /// Zeroes all values in the extended `PR_*` store while retaining registered names and kinds.
+    fn ext_clear_values(&mut self) {}
+
+    /// Removes all entries from the extended `PR_*` store.
+    fn ext_reset(&mut self) {}
 }
 
 /// A name's text as the game's CExoString functions see it: up to its first NUL.
@@ -187,7 +252,8 @@ fn same_name<T: Table + ?Sized>(t: &T, name: &[u8], entry: usize) -> bool {
 
 /// CSWGlobalVariableTable::FindIdentifierIndex: from the hash's slot, on past taken
 /// slots of other names up to an empty slot, a match, or all the way round; the slot where it
-/// stops if its name matches (None for -1).
+/// stops if its name matches (None for -1). Falls back to the extended `PR_*` store when not
+/// present in the vanilla table.
 pub fn find<T: Table + ?Sized>(t: &T, name: &[u8]) -> Option<usize> {
     let entry = |i: usize| i * ENTRY_SIZE;
     let start = hash_in(t, name);
@@ -202,19 +268,27 @@ pub fn find<T: Table + ?Sized>(t: &T, name: &[u8]) -> Option<usize> {
         }
         i = probe;
     }
-    same_name(t, name, entry(i)).then_some(i)
+    if same_name(t, name, entry(i)) {
+        return Some(i);
+    }
+    t.ext_find(name).map(|idx| EXTENDED_SLOT_BASE + idx)
 }
 
 /// Slot `slot`'s word (slot -1: the two bytes before the table).
 pub fn slot_word<T: Table + ?Sized>(t: &T, slot: Option<usize>) -> u16 {
     match slot {
-        Some(i) => t.word(i * ENTRY_SIZE + ENTRY_WORD),
-        None => t.before(),
+        Some(i) if i < ENTRIES => t.word(i * ENTRY_SIZE + ENTRY_WORD),
+        _ => t.before(),
     }
 }
 
 /// Entry `i`'s kind (the word's top two bits) and value index.
 pub fn kind_and_index<T: Table + ?Sized>(t: &T, i: usize) -> (u16, usize) {
+    if i >= EXTENDED_SLOT_BASE
+        && let Some((_, kind, _)) = t.ext_entry(i - EXTENDED_SLOT_BASE)
+    {
+        return (kind, EXTENDED_INDEX_BASE + (i - EXTENDED_SLOT_BASE));
+    }
     let word = t.word(i * ENTRY_SIZE + ENTRY_WORD);
     (word >> 14, (word & 0x3fff) as usize)
 }
@@ -238,7 +312,7 @@ pub fn construct<T: TableMut + ?Sized>(t: &mut T) {
 }
 
 /// : the slots memset to 0, the four counts and the three statistics 0, then the
-/// values cleared.
+/// values cleared (along with the extended `PR_*` store).
 pub fn reset<T: TableMut + ?Sized>(t: &mut T) {
     for at in 0..BOOLEANS {
         t.set_byte(at, 0);
@@ -249,16 +323,18 @@ pub fn reset<T: TableMut + ?Sized>(t: &mut T) {
     for k in 0..3 {
         t.set_dword(PROBES + 4 * k, 0);
     }
+    t.ext_reset();
     clear_values(t);
 }
 
 /// : memset of the booleans (0x71 bytes), the numbers (1000), the locations (0x960)
-/// and the five CExoStrings (0x28: their texts leak).
+/// and the five CExoStrings (0x28: their texts leak), plus zeroing extended `PR_*` values.
 pub fn clear_values<T: TableMut + ?Sized>(t: &mut T) {
     for at in (BOOLEANS..BOOLEANS + BOOLEAN_BYTES).chain(NUMBERS..NUMBERS + NUMBER_BYTES).chain(LOCATIONS..LOCATIONS + LOCATION_SLOTS * LOCATION_SIZE) {
         t.set_byte(at, 0);
     }
     t.zero_strings();
+    t.ext_clear_values();
 }
 
 pub fn add_identifier<T: TableMut + ?Sized>(t: &mut T, name: &[u8], kind: u16, index: u16) -> usize {
@@ -298,6 +374,13 @@ pub fn add_identifier<T: TableMut + ?Sized>(t: &mut T, name: &[u8], kind: u16, i
 }
 
 pub fn add<T: TableMut + ?Sized>(t: &mut T, name: &[u8], kind: u16) -> Option<usize> {
+    if t.supports_extended() && matches!(kind, KIND_BOOLEAN | KIND_NUMBER) && is_extended_name(name) {
+        if let Some(existing) = find(t, name) {
+            let (k, _) = kind_and_index(t, existing);
+            return (k == kind).then_some(existing);
+        }
+        return t.ext_add(name, kind).map(|idx| EXTENDED_SLOT_BASE + idx);
+    }
     let n = count(t, kind);
     if n >= LIMITS[kind as usize & 3] {
         return None;
@@ -342,6 +425,9 @@ pub fn lookup<T: Table + ?Sized>(t: &T, name: &[u8], kind: u16) -> Found {
 pub fn get_value_boolean<T: Table + ?Sized>(t: &T, name: &[u8]) -> (Found, i32) {
     let found = lookup(t, name, KIND_BOOLEAN);
     let value = match found {
+        Found::Index(i) if i >= EXTENDED_INDEX_BASE => {
+            t.ext_entry(i - EXTENDED_INDEX_BASE).is_some_and(|(_, _, v)| v != 0) as i32
+        }
         Found::Index(i) => get_bit(t, BOOLEANS, i) as i32,
         _ => 0,
     };
@@ -352,6 +438,9 @@ pub fn get_value_boolean<T: Table + ?Sized>(t: &T, name: &[u8]) -> (Found, i32) 
 pub fn get_value_number<T: Table + ?Sized>(t: &T, name: &[u8]) -> (Found, u8) {
     let found = lookup(t, name, KIND_NUMBER);
     let value = match found {
+        Found::Index(i) if i >= EXTENDED_INDEX_BASE => {
+            t.ext_entry(i - EXTENDED_INDEX_BASE).map_or(0, |(_, _, v)| v)
+        }
         Found::Index(i) => t.byte(NUMBERS + i),
         _ => 0,
     };
@@ -386,7 +475,11 @@ pub fn get_value_string<T: Table + ?Sized>(t: &T, name: &[u8]) -> (Found, Option
 pub fn set_value_boolean<T: TableMut + ?Sized>(t: &mut T, name: &[u8], value: i32) -> Found {
     let found = lookup(t, name, KIND_BOOLEAN);
     if let Found::Index(i) = found {
-        set_bit(t, BOOLEANS, i, value != 0);
+        if i >= EXTENDED_INDEX_BASE {
+            t.ext_set_value(i - EXTENDED_INDEX_BASE, u8::from(value != 0));
+        } else {
+            set_bit(t, BOOLEANS, i, value != 0);
+        }
     }
     found
 }
@@ -395,7 +488,11 @@ pub fn set_value_boolean<T: TableMut + ?Sized>(t: &mut T, name: &[u8], value: i3
 pub fn set_value_number<T: TableMut + ?Sized>(t: &mut T, name: &[u8], value: u8) -> Found {
     let found = lookup(t, name, KIND_NUMBER);
     if let Found::Index(i) = found {
-        t.set_byte(NUMBERS + i, value);
+        if i >= EXTENDED_INDEX_BASE {
+            t.ext_set_value(i - EXTENDED_INDEX_BASE, value);
+        } else {
+            t.set_byte(NUMBERS + i, value);
+        }
     }
     found
 }
@@ -439,7 +536,7 @@ pub fn value<T: Table + ?Sized>(t: &T, name: &[u8], kind: Kind) -> i32 {
 pub fn write<T: Table + ?Sized>(t: &T, name: &[u8], kind: Kind, new: i32) -> Option<(usize, u8)> {
     match kind {
         Kind::Boolean => match lookup(t, name, KIND_BOOLEAN) {
-            Found::Index(i) => {
+            Found::Index(i) if i < EXTENDED_INDEX_BASE => {
                 let at = BOOLEANS + i / 8;
                 let mask = 0x80u8 >> (i % 8);
                 let byte = t.byte(at);
@@ -448,7 +545,7 @@ pub fn write<T: Table + ?Sized>(t: &T, name: &[u8], kind: Kind, new: i32) -> Opt
             _ => None,
         },
         Kind::Number => match lookup(t, name, KIND_NUMBER) {
-            Found::Index(i) => Some((NUMBERS + i, new as u8)),
+            Found::Index(i) if i < EXTENDED_INDEX_BASE => Some((NUMBERS + i, new as u8)),
             _ => None,
         },
     }
@@ -521,6 +618,9 @@ pub fn string_slot<T: Table + ?Sized>(t: &T, name: &[u8]) -> Option<usize> {
 /// Slot `i`'s name as the game reads it (CExoString(char*) of the slot: up to its NUL, through
 /// the word and on for a name strcpy'd long); empty for a free slot.
 pub fn slot_name<T: Table + ?Sized>(t: &T, i: usize) -> Vec<u8> {
+    if i >= EXTENDED_SLOT_BASE {
+        return t.ext_entry(i - EXTENDED_SLOT_BASE).map(|(n, _, _)| n.to_vec()).unwrap_or_default();
+    }
     let at = i * ENTRY_SIZE;
     let mut name = Vec::new();
     while at + name.len() < SIZE {
@@ -543,7 +643,9 @@ pub fn name_arg(name: &str) -> Option<Vec<u8>> {
 
 /// A table of its own, laid out as the game's (tsl-sim's, and tsl-world's `GlobalTable`): the
 /// table's bytes, the two before it, and the five strings' texts beside it (their CExoStrings'
-/// bytes in `bytes` are whatever the copy held: a captured table keeps the game's pointers).
+/// bytes in `bytes` are whatever the copy held: a captured table keeps the game's pointers), plus
+/// an unlimited extended key-value store for Project Redemption's `PR_*` globals so they never
+/// consume KOTOR II's fixed 1,000-slot vanilla `GLOBALVARS.res` budget.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Image {
     pub bytes: Vec<u8>,
@@ -555,12 +657,20 @@ pub struct Image {
     /// Writes the game would make past the table (an index a full type's slot -1 gave, a name
     /// strcpy'd past the end): not modelled, counted.
     pub outside: u32,
+    /// Unlimited Project Redemption extended `PR_*` globals (`KIND_BOOLEAN` and `KIND_NUMBER`).
+    pub extended: Vec<ExtendedEntry>,
 }
 
 impl Default for Image {
     /// A table as the server's constructor leaves it.
     fn default() -> Image {
-        let mut image = Image { bytes: vec![0; SIZE], before: 0, strings: vec![Vec::new(); STRING_SLOTS], outside: 0 };
+        let mut image = Image {
+            bytes: vec![0; SIZE],
+            before: 0,
+            strings: vec![Vec::new(); STRING_SLOTS],
+            outside: 0,
+            extended: Vec::new(),
+        };
         construct(&mut image);
         image
     }
@@ -569,7 +679,16 @@ impl Default for Image {
 impl std::fmt::Debug for Image {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let names = (0..ENTRIES).filter(|&i| self.bytes[i * ENTRY_SIZE] != 0).count();
-        write!(f, "globals::Image({names} names, counts {:?})", self.counts())
+        if self.extended.is_empty() {
+            write!(f, "globals::Image({names} names, counts {:?})", self.counts())
+        } else {
+            write!(
+                f,
+                "globals::Image({names} names, counts {:?}, {} extended)",
+                self.counts(),
+                self.extended.len()
+            )
+        }
     }
 }
 
@@ -584,6 +703,26 @@ impl Table for Image {
 
     fn string(&self, index: usize) -> Vec<u8> {
         self.strings.get(index).cloned().unwrap_or_default()
+    }
+
+    fn supports_extended(&self) -> bool {
+        true
+    }
+
+    fn ext_len(&self) -> usize {
+        self.extended.len()
+    }
+
+    fn ext_find(&self, name: &[u8]) -> Option<usize> {
+        let clean = text(name);
+        if clean.is_empty() {
+            return None;
+        }
+        self.extended.iter().position(|e| e.name.eq_ignore_ascii_case(clean))
+    }
+
+    fn ext_entry(&self, index: usize) -> Option<(&[u8], u16, u8)> {
+        self.extended.get(index).map(|e| (e.name.as_slice(), e.kind, e.value))
     }
 }
 
@@ -606,6 +745,38 @@ impl TableMut for Image {
         for at in STRINGS..STRINGS + STRING_SLOTS * STRING_SIZE {
             self.bytes[at] = 0;
         }
+    }
+
+    fn ext_add(&mut self, name: &[u8], kind: u16) -> Option<usize> {
+        if !matches!(kind, KIND_BOOLEAN | KIND_NUMBER) {
+            return None;
+        }
+        let clean = text(name);
+        if clean.is_empty() {
+            return None;
+        }
+        if let Some(idx) = self.extended.iter().position(|e| e.name.eq_ignore_ascii_case(clean)) {
+            return (self.extended[idx].kind == kind).then_some(idx);
+        }
+        let idx = self.extended.len();
+        self.extended.push(ExtendedEntry { name: clean.to_vec(), kind, value: 0 });
+        Some(idx)
+    }
+
+    fn ext_set_value(&mut self, index: usize, value: u8) {
+        if let Some(entry) = self.extended.get_mut(index) {
+            entry.value = value;
+        }
+    }
+
+    fn ext_clear_values(&mut self) {
+        for entry in &mut self.extended {
+            entry.value = 0;
+        }
+    }
+
+    fn ext_reset(&mut self) {
+        self.extended.clear();
     }
 }
 
@@ -677,16 +848,25 @@ impl Image {
         std::array::from_fn(|k| self.dword(PROBES + 4 * k))
     }
 
+    /// Count of extended `PR_*` entries of `kind` (`KIND_BOOLEAN` or `KIND_NUMBER`).
+    pub fn extended_count(&self, kind: u16) -> usize {
+        self.extended.iter().filter(|e| e.kind == kind).count()
+    }
+
     /// The taken slots in order: (slot, name, kind, index), as WriteTable walks them (a slot is
-    /// taken when its first byte isn't 0).
+    /// taken when its first byte isn't 0), followed by any extended `PR_*` entries.
     pub fn slots(&self) -> Vec<(usize, Vec<u8>, u16, usize)> {
-        (0..ENTRIES)
+        let mut out: Vec<(usize, Vec<u8>, u16, usize)> = (0..ENTRIES)
             .filter(|&i| self.bytes[i * ENTRY_SIZE] != 0)
             .map(|i| {
                 let (kind, index) = kind_and_index(self, i);
                 (i, slot_name(self, i), kind, index)
             })
-            .collect()
+            .collect();
+        for (idx, e) in self.extended.iter().enumerate() {
+            out.push((EXTENDED_SLOT_BASE + idx, e.name.clone(), e.kind, EXTENDED_INDEX_BASE + idx));
+        }
+        out
     }
 }
 
@@ -888,10 +1068,76 @@ mod tests {
         let mut g = Image::default();
         add(&mut g, b"N", KIND_NUMBER);
         add(&mut g, b"S", KIND_STRING);
+        add(&mut g, b"PR_CUSTOM_TEST", KIND_NUMBER);
         set_value_string(&mut g, b"S", b"x");
         set_value_number(&mut g, b"N", 3);
+        set_value_number(&mut g, b"PR_CUSTOM_TEST", 99);
         g.set_dword(PROBES, 9);
         reset(&mut g);
         assert_eq!(g, Image::default());
+    }
+
+    #[test]
+    fn extended_pr_globals_never_consume_vanilla_slots_even_when_1000_full() {
+        let mut g = Image::default();
+        // Saturate 100% of KOTOR II's retail KIND_NUMBER (1000) and KIND_BOOLEAN (900) budgets.
+        for i in 0..1000 {
+            assert!(add(&mut g, format!("V_NUM_{i}").as_bytes(), KIND_NUMBER).is_some());
+            set_value_number(&mut g, format!("V_NUM_{i}").as_bytes(), (i % 251) as u8);
+        }
+        for i in 0..900 {
+            assert!(add(&mut g, format!("V_BL_{i}").as_bytes(), KIND_BOOLEAN).is_some());
+            set_value_boolean(&mut g, format!("V_BL_{i}").as_bytes(), (i % 2) as i32);
+        }
+        assert_eq!(g.counts(), [900, 1000, 0, 0]);
+        // Non-PR overflow still obeys strict vanilla LIMITS!
+        assert_eq!(add(&mut g, b"NON_PR_OVERFLOW", KIND_NUMBER), None);
+        assert_eq!(add(&mut g, b"NON_PR_BOOL_OVF", KIND_BOOLEAN), None);
+
+        // Register 300 PR_* KIND_NUMBER and 60 PR_* KIND_BOOLEAN globals past 1000/900!
+        let mut seen_slots = std::collections::HashSet::new();
+        for i in 0..300usize {
+            let name = format!("PR_EXT_NUM_{i}");
+            let slot = add(&mut g, name.as_bytes(), KIND_NUMBER).expect("PR_* number must never drop");
+            assert!(slot >= EXTENDED_SLOT_BASE);
+            assert!(seen_slots.insert(slot));
+            let val = ((i as i16 - 100).clamp(-100, 100) as i8) as u8;
+            assert!(matches!(set_value_number(&mut g, name.as_bytes(), val), Found::Index(_)));
+            // Wrong-kind lookup returns OtherKind without mutating the entry!
+            assert_eq!(set_value_boolean(&mut g, name.as_bytes(), 1), Found::OtherKind);
+        }
+        for i in 0..60usize {
+            let name = format!("PR_EXT_BL_{i}");
+            let slot = add(&mut g, name.as_bytes(), KIND_BOOLEAN).expect("PR_* bool must never drop");
+            assert!(slot >= EXTENDED_SLOT_BASE);
+            assert!(seen_slots.insert(slot));
+            assert!(matches!(set_value_boolean(&mut g, name.as_bytes(), (i % 2) as i32), Found::Index(_)));
+        }
+
+        // Vanilla counts untouched; extended store holds all 360 entries; zero outside writes!
+        assert_eq!(g.counts(), [900, 1000, 0, 0]);
+        assert_eq!(g.extended_count(KIND_NUMBER), 300);
+        assert_eq!(g.extended_count(KIND_BOOLEAN), 60);
+        assert_eq!(g.outside, 0);
+
+        // Verify case-insensitive reads, signed i8 sign-extension, and vanilla integrity.
+        for i in 0..300usize {
+            let lower = format!("pr_ext_num_{i}");
+            let expected_i8 = (i as i16 - 100).clamp(-100, 100) as i8;
+            assert_eq!(get_value_number(&g, lower.as_bytes()).1, expected_i8 as u8);
+            assert_eq!(value(&g, lower.as_bytes(), Kind::Number), i32::from(expected_i8));
+        }
+        for i in 0..60usize {
+            let lower = format!("pr_ext_bl_{i}");
+            assert_eq!(get_value_boolean(&g, lower.as_bytes()).1, (i % 2) as i32);
+        }
+        assert_eq!(get_value_number(&g, b"V_NUM_999").1, (999 % 251) as u8);
+        assert_eq!(get_value_boolean(&g, b"V_BL_899").1, 1);
+
+        // clear_values zeroes extended values while preserving names/kinds.
+        clear_values(&mut g);
+        assert_eq!(get_value_number(&g, b"PR_EXT_NUM_0").1, 0);
+        assert_eq!(get_value_boolean(&g, b"PR_EXT_BL_1").1, 0);
+        assert!(find(&g, b"PR_EXT_NUM_0").is_some());
     }
 }
