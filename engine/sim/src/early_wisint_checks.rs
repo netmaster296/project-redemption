@@ -145,6 +145,7 @@ pub struct EarlyCheckSpec {
 /// (`151har`, `152har`), and Citadel Station (`202tel`, `207tel`, `209tel`).
 pub const EARLY_CHECKS: &[EarlyCheckSpec] = &[
     // Slot 0 (0x01): 101per / 101kreia (Kreia, Morgue Hub E44 VAN / E43 RCM, sr=74067) -- WIS 12
+    // Strictly morgue-safe: zero "Peragus"/"mining"/"miners" references before speaking to Atton.
     EarlyCheckSpec {
         slot: 0,
         id: "peragus_kreia_morgue_echo",
@@ -158,10 +159,10 @@ pub const EARLY_CHECKS: &[EarlyCheckSpec] = &[
         cond_script: "pr_ew_c0",
         act_script: "pr_ew_a0",
         xp_reward: 125,
-        exile_opening: "[Wisdom 12] The silence in this facility is wrong. Miners died here, yes, yet the air carries the same hollow pull I felt when the Force went silent in me. Your voice crossed the kolto tank along that fracture.",
+        exile_opening: "[Wisdom 12] The silence on this station is wrong. People died here, yet the air carries the same hollow pull I felt when the Force went silent in me. Your voice crossed the kolto tank along that fracture.",
         npc_counter_1: "Sharp perception, for one who just climbed out of a kolto tank. Yes -- this station is deafened by something older than the corpses in its halls, and it answered when I reached for you.",
-        exile_press: "Then Peragus is not just a mining accident. Someone hunted me into an echo that was already waiting, and you felt it before I even woke.",
-        npc_concession_2: "Perhaps. An echo does not ask permission before it calls back the stone that cast it. Remember how this stillness feels when we leave this rock -- you will hear it again across the Outer Rim.",
+        exile_press: "Then this slaughter was no ordinary accident. Someone drew me into an echo that was already waiting, and you felt it before I even woke.",
+        npc_concession_2: "Perhaps. An echo does not ask permission before it calls back the stone that cast it. Remember how this stillness feels when we leave this place -- you will hear it again across the Outer Rim.",
     },
     // Slot 1 (0x02): 101per / 101atton (Atton Rand, Force Cage Hub E12 VAN/RCM, sr=73800) -- INT 12
     EarlyCheckSpec {
@@ -177,7 +178,7 @@ pub const EARLY_CHECKS: &[EarlyCheckSpec] = &[
         cond_script: "pr_ew_c1",
         act_script: "pr_ew_a1",
         xp_reward: 125,
-        exile_opening: "[Intelligence 12] Walk through the sequence with me. Dead miners in the morgue and medbay, mining droids turned lethal along the halls, communications locked down on this deck, and one unharmed prisoner left sitting in a force cage watching the only corridor out. That is not a mining accident -- it is a funnel.",
+        exile_opening: "[Intelligence 12] Look at the sequence: dead miners in medbay, droids turned lethal, comms locked down, and one unharmed prisoner left watching the only corridor out. That is not an accident -- it is a funnel.",
         npc_counter_1: "Whoa, slow down. You think somebody staged an entire mining disaster just to herd one groggy Jedi down a hallway? That is a lot of dead miners for a welcome mat.",
         exile_press: "Not a disaster -- containment. Every locked bulkhead and hostile mining droid along this deck left only one path open, and you were sitting right across from it.",
         npc_concession_2: "Great. Just what I needed -- another war story where the civilians die first and the survivors get to figure out whose crosshairs they walked into. Watch your back out there, because whoever set this board did not leave me in that cage by accident either.",
@@ -218,7 +219,7 @@ pub const EARLY_CHECKS: &[EarlyCheckSpec] = &[
         exile_opening: "[Wisdom 13] Compare the kolto stasis telemetry against the quiet emptiness clinging to this medbay.",
         npc_counter_1: "HARBINGER MEDICAL COMPUTER -- QUARANTINE AUDIT: Vital sign logs terminate sequentially across adjacent decks without weapons discharge or hull breach alerts. Stasis bay power remained nominal while crew telemetry dropped to zero.",
         exile_press: "[Wisdom 13] Focus on the gap between the Sith survivor's arrival and the final flatline.",
-        npc_concession_2: "AUDIT COMPLETE: The gap spans nineteen minutes of total silence before the last medical officer logged off mid-sentence. Even through cold durasteel, the stillness left in this bay carries the same hollow pull you felt on Peragus -- a wound echoing down an unbroken chain.",
+        npc_concession_2: "AUDIT COMPLETE: The gap spans nineteen minutes of total silence before the last medical officer logged off mid-sentence.\n\n[Even through cold durasteel, the stillness left in this bay carries the same hollow pull you felt on Peragus -- a wound echoing down an unbroken chain.]",
     },
     // Slot 4 (0x10): 202tel / 202grenn (Lt. Dol Grenn, TSF Hub E0 VAN/RCM, sr=115817) -- WIS 13
     EarlyCheckSpec {
@@ -234,7 +235,7 @@ pub const EARLY_CHECKS: &[EarlyCheckSpec] = &[
         cond_script: "pr_ew_c4",
         act_script: "pr_ew_a4",
         xp_reward: 175,
-        exile_opening: "[Wisdom 13] You run this precinct like a bunker under siege, Lieutenant, yet it is not the street thugs wearing you down. Citadel Station was built to heal a burned world, and every faction upstairs is bleeding your officers dry while they argue over who owns the ashes.",
+        exile_opening: "[Wisdom 13] You run this precinct like a bunker, Lieutenant, yet it is not street thugs wearing you down. Citadel was built to heal a burned world, and every faction upstairs is bleeding TSF dry over the ashes.",
         npc_counter_1: "Careful. That is a quick way to sound like one of the dockside agitators I spend half my shift clearing out of the cantina. TSF enforces Republic law here, short-handed or not.",
         exile_press: "Law requires backing, and your shift rosters are stretched across three modules with no reinforcements coming from the Core. You are not losing Telos to one smuggler -- you are holding a cracked hull together by sheer stubbornness.",
         npc_concession_2: "You see more than most travelers who step off a shuttle, I will give you that. The Senate wants Telos to look rebuilt on a holo-feed, Czerka wants the deeds, and the Exchange wants the docks. Somebody has to stand between them and the people actually living on these decks.",
@@ -253,19 +254,19 @@ pub const EARLY_CHECKS: &[EarlyCheckSpec] = &[
         cond_script: "pr_ew_c5",
         act_script: "pr_ew_a5",
         xp_reward: 175,
-        exile_opening: "[Intelligence 13] Your shelf turnover does not match Module 081 customs manifests, Samhan. Republic tariffs price half these parts out of honest retail, which means someone on the restoration docks is writing two sets of shipping ledgers.",
+        exile_opening: "[Intelligence 13] Your turnover does not match Module 081 customs manifests, Samhan. Republic tariffs price half these parts out of honest retail -- someone on the docks is keeping two sets of ledgers.",
         npc_counter_1: "Now, now -- a shrewd customer appreciates competitive sourcing without poking a hydrospanner into a merchant's bookkeeping. Citadel Station runs on tight margins and faster favors.",
         exile_press: "It runs on Republic restoration credits leaking through every bulkhead before they ever reach the surface. You are not cheating a working economy; you are skimming the overflow from a broken subsidy pipeline.",
         npc_concession_2: "Hah! If the Senate auditors in the Core had half your head for numbers, half of Citadel Station would be out of business by morning. Just remember -- around here, the people who pretend there is only one ledger are the first ones to go broke.",
     },
-    // Slot 6 (0x40): 207tel / 207luxa (Luxa, Post-Offer Cantina Hubs E92/E91 VAN/RCM, sr=81806/81805) -- WIS 14
-    // Strictly skips pre-offer E0 (sr=81807) where Luxa has not introduced herself or offered the Slusk deal!
+    // Slot 6 (0x40): 207tel / 207luxa (Luxa, Post-Slusk Cantina Hubs E92/E54/E55/E87/E63/E64 VAN/RCM) -- WIS 14
+    // Strictly skips pre-offer E0 (sr=81807) AND Czerka Test #1 E91 (sr=81805, 2 quests before Slusk pitch!).
     EarlyCheckSpec {
         slot: 6,
         id: "citadel_luxa_borrowed_smile",
         module: "207tel",
         dlg_resref: "207luxa",
-        target_strrefs: &[81806, 81805],
+        target_strrefs: &[81806, 81843, 81844, 107720, 81846, 81847],
         stat: CheckStat::Wisdom,
         min_score: 14,
         sets_cycle_a_bit0: false,
@@ -273,7 +274,7 @@ pub const EARLY_CHECKS: &[EarlyCheckSpec] = &[
         cond_script: "pr_ew_c6",
         act_script: "pr_ew_a6",
         xp_reward: 200,
-        exile_opening: "[Wisdom 14] You sell every threat in this cantina like a parlor game, Luxa, yet your whole stance hardens the moment Citadel's Exchange ladder comes up. Someone who truly held the upper hand would not need an off-worlder to bleed her own boss.",
+        exile_opening: "[Wisdom 14] You sell every threat like a parlor game, Luxa, yet your stance hardens whenever Citadel's Exchange ladder comes up. Someone truly in control would not need an outsider to bleed her own boss.",
         npc_counter_1: "My, what sharp eyes under that travel dust. Careful where you point them, darling -- on Citadel Station, people who read too much between the lines tend to misplace their breath.",
         exile_press: "That is the trap, isn't it? Inside the Exchange, you only climb by stepping over the corpse on the rung above you -- and the moment you take that seat, the rung below sharpens its knives for you.",
         npc_concession_2: "Spare me the sermon, stranger. Nobody climbs out of the lower rings by asking politely, and nobody stays alive here by pretending the Republic's rules reach past the cantina door. You either hold the blade or you learn what it tastes like.",
@@ -293,7 +294,7 @@ pub const EARLY_CHECKS: &[EarlyCheckSpec] = &[
         cond_script: "pr_ew_c7",
         act_script: "pr_ew_a7",
         xp_reward: 200,
-        exile_opening: "[Intelligence 14] Look at Czerka's Telos restoration charter, Lorso. Ecological recovery takes decades and pays no quarterly dividend, while provisional salvage and excavation rights turn an unfinished wasteland into a perpetual profit center.",
+        exile_opening: "[Intelligence 14] Look at Czerka's Telos charter, Lorso. Ecological recovery pays no quarterly dividend, while provisional salvage rights turn an unfinished wasteland into a perpetual profit center.",
         npc_counter_1: "How refreshing -- someone on this station who actually reads a balance sheet instead of reciting Ithorian poetry. Do you imagine the Republic funded Citadel Station out of pure charity?",
         exile_press: "The Republic cannot afford to rebuild Telos on its own, so it rented the surface to whoever promised speed. That gives Czerka every financial incentive to keep Telos permanently under construction.",
         npc_concession_2: "Call it pragmatism. The Core is bankrupt from back-to-back wars, and sentiment has never paid for an orbital shield or a freighter hull. If Czerka does not extract value from the rubble, nobody else will have the credits left to save Telos at all.",
@@ -880,7 +881,8 @@ pub fn patch_dialogue_if_needed(resref: &str, vanilla: &Dlg) -> Option<Dlg> {
 
         // Group hubs that share identical original reply links (e.g., 152har/medcon E4 & E9) so
         // they share one injected chain, while hubs with distinct menus (e.g., 151har/navcom E10 & E2
-        // or 207luxa E92 & E91) each get their own Beat-2 continuation back to that hub's exact original links!
+        // or 207luxa post-Slusk E92/E54/E55/E87/E63/E64) each get their own Beat-2 continuation back
+        // to that hub's exact original links!
         let mut groups: Vec<(Vec<usize>, Vec<Link>)> = Vec::new();
         for (hub_idx, orig_links) in matched_hubs {
             let sig = link_signature(&orig_links);
@@ -1101,6 +1103,36 @@ mod tests {
                 spec.id,
                 expected_prefix
             );
+            assert!(
+                spec.exile_opening.len() <= 220,
+                "{} opening exceeds 220-char Rule 9 cap ({} chars)",
+                spec.id,
+                spec.exile_opening.len()
+            );
+
+            // Entry #57 Major #1: 101kreia E43/E44 must stay morgue-safe (no "Peragus"/"mining"/"miners").
+            if spec.dlg_resref == "101kreia" {
+                for line in [
+                    spec.exile_opening,
+                    spec.npc_counter_1,
+                    spec.exile_press,
+                    spec.npc_concession_2,
+                ] {
+                    let low = line.to_ascii_lowercase();
+                    assert!(
+                        !low.contains("peragus") && !low.contains("miner") && !low.contains("mining"),
+                        "101kreia morgue check must not mention Peragus/miners before Atton: {line}"
+                    );
+                }
+            }
+
+            // Entry #57 Major #2: 152har/medcon must isolate Force perception in \n\n[...].
+            if spec.dlg_resref == "medcon" {
+                assert!(
+                    spec.npc_concession_2.contains("\n\n[") && spec.npc_concession_2.ends_with(']'),
+                    "152har/medcon must isolate inner Force sensation in \\n\\n[...]"
+                );
+            }
 
             for (label, text) in [
                 ("opening", spec.exile_opening),
@@ -1306,22 +1338,27 @@ mod tests {
                 assert_eq!(
                     matched_count,
                     spec.target_strrefs.len(),
-                    "[{label}] {} must match every target StrRef (incl. navcom E10+E2 and 207luxa E91+E92)",
+                    "[{label}] {} must match every target StrRef (incl. navcom E10+E2 and 207luxa post-Slusk E92/E54/E55/E87/E63/E64)",
                     spec.id
                 );
 
-                // Specifically verify pre-offer 207luxa E0 (sr=81807) is NEVER patched!
+                // Entry #57 Blocker: verify BOTH pre-offer 207luxa E0 (sr=81807) AND pre-Slusk
+                // Czerka Test #1 E91 (sr=81805) stay 100% untouched in Vanilla + TSLRCM!
                 if spec.dlg_resref == "207luxa" {
-                    let e0_idx = base
-                        .entries
-                        .iter()
-                        .position(|e| e.text.as_ref().is_some_and(|lt| lt.strref == 81807))
-                        .expect("207luxa pre-offer E0 sr=81807 exists");
-                    assert_eq!(
-                        patched.entries[e0_idx].links.len(),
-                        base.entries[e0_idx].links.len(),
-                        "[{label}] 207luxa pre-offer E0 (sr=81807) must stay untouched"
-                    );
+                    for forbidden_sr in [81807u32, 81805u32] {
+                        let e_idx = base
+                            .entries
+                            .iter()
+                            .position(|e| e.text.as_ref().is_some_and(|lt| lt.strref == forbidden_sr))
+                            .unwrap_or_else(|| {
+                                panic!("207luxa forbidden pre-Slusk sr={forbidden_sr} exists")
+                            });
+                        assert_eq!(
+                            patched.entries[e_idx].links.len(),
+                            base.entries[e_idx].links.len(),
+                            "[{label}] 207luxa pre-Slusk E{e_idx} (sr={forbidden_sr}) must stay untouched"
+                        );
+                    }
                 }
             }
         }
