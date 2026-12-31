@@ -206,11 +206,58 @@ pub fn load_room_replacements() -> Vec<RoomReplacement> {
     let Some(pack_dir) = crate::discover_pack_dir() else {
         return Vec::new();
     };
-    let manifest_path = pack_dir.join("env_models.toml");
-    let Ok(text) = std::fs::read_to_string(&manifest_path) else {
-        return Vec::new();
+    let mut out = if let Ok(text) = std::fs::read_to_string(pack_dir.join("env_models.toml")) {
+        parse_room_replacements_toml(text.trim_start_matches('\u{feff}'), &pack_dir)
+    } else {
+        Vec::new()
     };
-    parse_room_replacements_toml(&text, &pack_dir)
+    let mut seen: std::collections::HashSet<(String, Option<String>, i32, i32, i32)> = out
+        .iter()
+        .map(|r| {
+            (
+                r.resref.clone(),
+                r.room.clone(),
+                (r.offset[0] * 100.0).round() as i32,
+                (r.offset[1] * 100.0).round() as i32,
+                (r.offset[2] * 100.0).round() as i32,
+            )
+        })
+        .collect();
+    let mut search_dirs: Vec<PathBuf> = Vec::new();
+    if let Some(parent) = pack_dir.parent() {
+        search_dirs.push(parent.join("tools").join("assets"));
+    }
+    search_dirs.push(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("tools")
+            .join("assets"),
+    );
+    for frag in [
+        "telos_overhaul_env_models_fragment.toml",
+        "telos_polar_academy_262tel.toml",
+    ] {
+        for dir in &search_dirs {
+            let p = dir.join(frag);
+            if let Ok(text) = std::fs::read_to_string(&p) {
+                for r in parse_room_replacements_toml(text.trim_start_matches('\u{feff}'), &pack_dir) {
+                    let key = (
+                        r.resref.clone(),
+                        r.room.clone(),
+                        (r.offset[0] * 100.0).round() as i32,
+                        (r.offset[1] * 100.0).round() as i32,
+                        (r.offset[2] * 100.0).round() as i32,
+                    );
+                    if seen.insert(key) {
+                        out.push(r);
+                    }
+                }
+                break;
+            }
+        }
+    }
+    out
 }
 
 /// Applies explicit `[[room_replacements]]` entries onto `scene`: clears matching baked room
@@ -420,6 +467,9 @@ pub fn load_citadel_expansion_models(pack_dir: &Path) -> HashMap<String, PathBuf
         "tsf_back_offices_env_models_fragment.toml",
         "citadel_vehicles_env_models_fragment.toml",
         "citadel_yard_env_models_fragment.toml",
+        "citadel_offgrid_modules.toml",
+        "telos_overhaul_env_models_fragment.toml",
+        "telos_polar_academy_262tel.toml",
     ];
     let mut search_dirs: Vec<PathBuf> = Vec::new();
     if let Some(parent) = pack_dir.parent() {
@@ -436,7 +486,7 @@ pub fn load_citadel_expansion_models(pack_dir: &Path) -> HashMap<String, PathBuf
         for dir in &search_dirs {
             let p = dir.join(frag);
             if let Ok(text) = std::fs::read_to_string(&p) {
-                for (k, v) in parse_env_models_toml(&text, pack_dir) {
+                for (k, v) in parse_env_models_toml(text.trim_start_matches('\u{feff}'), pack_dir) {
                     out.insert(k, v);
                 }
                 break;
@@ -458,6 +508,19 @@ pub fn load_citadel_expansion_models(pack_dir: &Path) -> HashMap<String, PathBuf
         ("pr_orb_viperk", "models/pr_cit_viperk.glb"),
         ("pr_cit_verdant7", "models/pr_cit_verdant7.glb"),
         ("pr_orb_verd7", "models/pr_cit_verdant7.glb"),
+        ("pr_cit_mod099", "models/pr_cit_mod099.glb"),
+        ("pr_cit_mod118", "models/pr_cit_mod118.glb"),
+        ("pr_cit_mod132", "models/pr_cit_mod132.glb"),
+        ("pr_cit_mod063", "models/pr_cit_mod063.glb"),
+        ("pr_tel_surf_swoop", "models/pr_tel_surf_swoop.glb"),
+        ("pr_tel_surf_chaos_waste", "models/pr_tel_surf_chaos_waste.glb"),
+        ("pr_tel_acad_ice_column", "models/pr_tel_acad_ice_column.glb"),
+        ("pr_tel_acad_court_rib", "models/pr_tel_acad_court_rib.glb"),
+        ("pr_tel_acad_marble_rib", "models/pr_tel_acad_marble_rib.glb"),
+        ("pr_tel_acad_holocron_jedi", "models/pr_tel_acad_holocron_jedi.glb"),
+        ("pr_tel_acad_holocron_sith", "models/pr_tel_acad_holocron_sith.glb"),
+        ("pr_npc_meilin_korr", "models/pr_npc_meilin_korr.glb"),
+        ("pr_tsf_korr", "models/pr_npc_meilin_korr.glb"),
     ] {
         if !out.contains_key(key) {
             let full = pack_dir.join(rel);

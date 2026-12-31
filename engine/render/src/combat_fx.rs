@@ -2201,7 +2201,7 @@ impl Scene {
                 }
                 (z, n, m as i32)
             }
-            None => (pos.z, Vec3::Z, 0),
+            None => (pos.z, Vec3::Z, 4),
         }
     }
 
@@ -2398,26 +2398,30 @@ impl Scene {
         let time_s = self.time;
         match surface_kind {
             crate::footstep_fx::SurfaceKind::Sand => {
-                let (e_fp, e_dust) = two_emitters_mut(&mut self.emitters, rig.sand_footprints, rig.sand_dust);
-                crate::footstep_fx::emit_sand_or_dirt_step(
-                    &mut self.combat_fx.surface_footsteps,
-                    &mut e_fp.emitter,
-                    &mut e_dust.emitter,
-                    &plant,
-                    speed,
-                    true,
-                );
+                if ground_normal.z >= 0.84 {
+                    let (e_fp, e_dust) = two_emitters_mut(&mut self.emitters, rig.sand_footprints, rig.sand_dust);
+                    crate::footstep_fx::emit_sand_or_dirt_step(
+                        &mut self.combat_fx.surface_footsteps,
+                        &mut e_fp.emitter,
+                        &mut e_dust.emitter,
+                        &plant,
+                        speed,
+                        true,
+                    );
+                }
             }
             crate::footstep_fx::SurfaceKind::Dirt => {
-                let (e_fp, e_dust) = two_emitters_mut(&mut self.emitters, rig.dirt_footprints, rig.sand_dust);
-                crate::footstep_fx::emit_sand_or_dirt_step(
-                    &mut self.combat_fx.surface_footsteps,
-                    &mut e_fp.emitter,
-                    &mut e_dust.emitter,
-                    &plant,
-                    speed,
-                    false,
-                );
+                if ground_normal.z >= 0.84 {
+                    let (e_fp, e_dust) = two_emitters_mut(&mut self.emitters, rig.dirt_footprints, rig.sand_dust);
+                    crate::footstep_fx::emit_sand_or_dirt_step(
+                        &mut self.combat_fx.surface_footsteps,
+                        &mut e_fp.emitter,
+                        &mut e_dust.emitter,
+                        &plant,
+                        speed,
+                        false,
+                    );
+                }
             }
             crate::footstep_fx::SurfaceKind::Snow => {
                 let (e_fp, e_puff) = two_emitters_mut(&mut self.emitters, rig.snow_footprints, rig.snow_puffs);

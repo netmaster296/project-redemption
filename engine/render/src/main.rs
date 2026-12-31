@@ -3268,6 +3268,7 @@ fn play(res: &mut Resources, area: &mut Area, scene: &mut Scene, spawn: Spawn, c
                 }
                 if area.name.eq_ignore_ascii_case("201tel") || area.name.eq_ignore_ascii_case("202tel") {
                     tsl_sim::citadel_hangar_shop::append_vehicle_yard_walkmesh(&mut wm);
+                    tsl_sim::citadel_offgrid_rooms::append_offgrid_rooms_walkmesh(&mut wm);
                 }
             }
             if area.name.eq_ignore_ascii_case("261tel") {

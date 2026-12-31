@@ -1976,6 +1976,19 @@ impl TacticalCalloutKind {
         }
     }
 
+    /// Optional custom Wave 4D voice-acting WAV resref (`pack/override/pr_tel_vo_mrc0*.wav`)
+    /// for signature Telos Surface mercenary tactical callouts.
+    #[inline]
+    pub fn custom_vo_resref(self) -> Option<&'static str> {
+        match self {
+            Self::SentryAlarmHunt => Some("pr_tel_vo_mrc01"),
+            Self::FlankLeft => Some("pr_tel_vo_mrc02"),
+            Self::HoldTheRidge => Some("pr_tel_vo_mrc03"),
+            Self::LeaderNoQuarter => Some("pr_tel_vo_mrc04"),
+            _ => None,
+        }
+    }
+
     /// Concise combat callout text (for optional combat log / HUD bark).
     #[inline]
     pub fn bark_text(self) -> &'static str {
@@ -1995,8 +2008,18 @@ impl TacticalCalloutKind {
     }
 }
 
-/// Emits the authentic KOTOR II 3D SoundSet callout onto [`sound_calls`] for a mercenary.
+/// Emits the authentic KOTOR II 3D SoundSet (or custom Wave 4D VO bark) callout onto [`sound_calls`].
 pub fn emit_tactical_callout_audio(sim_id: u32, kind: TacticalCalloutKind, hp: i16) {
+    if hp > 0
+        && let Some(vo) = kind.custom_vo_resref()
+    {
+        sound_calls::push(sound_calls::Call::Bark {
+            over: Some(sim_id),
+            sound: vo.to_string(),
+            at: None,
+        });
+        return;
+    }
     sound_calls::push(sound_calls::Call::SoundSet {
         object: sim_id,
         entry: kind.soundset_entry(),

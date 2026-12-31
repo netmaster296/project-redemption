@@ -280,6 +280,11 @@ pub fn entry_voice(runner: &Runner, owner: u32, entry: u32) -> String {
     runner.server.dialogue.owned(owner).map_or_else(String::new, |d| voice_in(d, entry))
 }
 
+/// External runtime dialogue script callback registered by higher crates (`tsl-render`), matching
+/// `tsl_sim::dialogue::run_vm`'s return contract (`Some(Some(int))` for `StartingConditional`,
+/// `Some(None)` for handled void action script, `None` if unrecognized).
+pub type CustomDialogueScriptHook = fn(&mut Runner, &str, u32) -> Option<Option<i32>>;
+
 /// The server's conversations.
 #[derive(Default)]
 pub struct Dialogues {
@@ -358,6 +363,8 @@ pub struct Dialogues {
     pub stats: Stats,
     /// In-memory custom dialogues keyed by lowercased resref, checked before `resman` in [`load`].
     pub custom_dlgs: HashMap<String, Dlg>,
+    /// External custom dialogue script hooks checked inside [`run_vm`] (e.g. speeder & Tank Golem DLGs).
+    pub custom_script_hooks: Vec<CustomDialogueScriptHook>,
     /// What GetStartingEntry and the entry send met, for the line that says why a start ended (`unsent_reason`).
     pub start_trace: StartTrace,
     depth: u32,
@@ -455,6 +462,17 @@ impl Dialogues {
     /// Registers an in-memory custom dialogue for `resref` (case-insensitive), served before `resman`.
     pub fn register_custom_dlg(&mut self, resref: &str, dlg: Dlg) {
         self.custom_dlgs.insert(resref.to_ascii_lowercase(), dlg);
+    }
+
+    /// Registers an external custom dialogue script dispatcher (idempotent by function pointer).
+    pub fn register_script_hook(&mut self, hook: CustomDialogueScriptHook) {
+        if !self
+            .custom_script_hooks
+            .iter()
+            .any(|&h| std::ptr::fn_addr_eq(h, hook))
+        {
+            self.custom_script_hooks.push(hook);
+        }
     }
 
     fn problem(&mut self, text: String) {
@@ -656,6 +674,7 @@ pub fn run_vm(runner: &mut Runner, observer: &mut dyn Observer, name: &[u8], obj
         .or_else(|| crate::telos_ambush::run_custom_dialogue_script(runner, &name, object))
         .or_else(|| crate::telos_tsf_dispatch::run_custom_dialogue_script(runner, &name, object))
         .or_else(|| crate::citadel_hangar_shop::run_custom_dialogue_script(runner, &name, object))
+        .or_else(|| crate::citadel_offgrid_rooms::run_custom_dialogue_script(runner, &name, object))
         .or_else(|| crate::onderon_diplomat::run_custom_dialogue_script(runner, &name, object))
         .or_else(|| crate::polar_vision::run_custom_dialogue_script(runner, &name, object))
         .or_else(|| crate::torment_philosophy::run_custom_dialogue_script(runner, &name, object))
@@ -666,6 +685,15 @@ pub fn run_vm(runner: &mut Runner, observer: &mut dyn Observer, name: &[u8], obj
         .or_else(|| crate::telos_surface_politics::run_custom_dialogue_script(runner, &name, object))
         .or_else(|| crate::midgame_factions::run_custom_dialogue_script(runner, &name, object))
         .or_else(|| crate::resonance_cascades::run_custom_dialogue_script(runner, &name, object))
+        .or_else(|| {
+            let hooks = runner.server.dialogue.custom_script_hooks.clone();
+            for hook in hooks {
+                if let Some(res) = hook(runner, &name, object) {
+                    return Some(res);
+                }
+            }
+            None
+        })
     {
         if let Some(v) = custom {
             runner.server.dialogue.vm_result = (3, v as u32);
@@ -681,6 +709,7 @@ pub fn run_vm(runner: &mut Runner, observer: &mut dyn Observer, name: &[u8], obj
         || crate::telos_ambush::run_custom_object_script(runner, &name, object)
         || crate::telos_tsf_dispatch::run_custom_object_script(runner, &name, object)
         || crate::citadel_hangar_shop::run_custom_object_script(runner, &name, object)
+        || crate::citadel_offgrid_rooms::run_custom_object_script(runner, &name, object)
         || crate::onderon_diplomat::run_custom_object_script(runner, &name, object)
         || crate::polar_vision::run_custom_object_script(runner, &name, object)
         || crate::telos_surface_politics::run_custom_object_script(runner, &name, object)

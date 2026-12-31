@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 r"""
-Project Redemption — Telos Polar Plateau (`261tel`) PBR Snow/Ice/Cliff Texture Suite &
+Project Redemption -- Telos Polar Plateau (`261tel`) PBR Snow/Ice/Cliff Texture Suite &
 Overhauled Well-Hidden Polar Academy Entrance Door (`pr_tel_polar_door.glb`) +
 Glaciated Polar Escarpment Crag (`pr_tel_polar_glacier_crag.glb`).
 
@@ -236,7 +236,7 @@ def periodic_voronoi_facets(size: int, n_pts: int, seed: int, aniso_xy: tuple[fl
 
 def build_polar_snow_pbr(size: int = 1024) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """
-    `pr_tel_polar_snow`: Silky wind-swept Arctic sastrugi snowdrifts — broad overlapping organic
+    `pr_tel_polar_snow`: Silky wind-swept Arctic sastrugi snowdrifts -- broad overlapping organic
     snow dunes (ZERO diagonal corduroy stripes, ZERO thresholded puddles!), gentle glacier-blue
     leeward shadows, powdery snow crystal micro-grain, and sparse diamond glints.
     """
@@ -417,7 +417,7 @@ def build_polar_cliff_pbr(size: int = 1024) -> tuple[np.ndarray, np.ndarray, np.
     rock_g = (42.0 + 48.0 * facet_lit + 24.0 * macro_rock + 15.0 * blk_val_w + 15.0 * fine_grain) * (0.48 + 0.52 * ao)
     rock_b = (54.0 + 56.0 * facet_lit + 26.0 * macro_rock + 17.0 * blk_val_w + 17.0 * fine_grain) * (0.52 + 0.48 * ao)
 
-    # Sparse, natural wind-packed snow pockets (~16-22% coverage) clinging to broad cold ledges — ZERO zebra stripes!
+    # Sparse, natural wind-packed snow pockets (~16-22% coverage) clinging to broad cold ledges -- ZERO zebra stripes!
     snow_broad = periodic_fbm(size, 26326, 2.0, 14.0, 1.68)
     snow_detail = periodic_fbm(size, 26330, 8.0, 56.0, 1.38)
     ledge_pocket = smoothstep_np(0.28, 0.66, ny) * smoothstep_np(0.54, 0.80, snow_broad * 0.72 + snow_detail * 0.28)
@@ -442,7 +442,7 @@ def build_polar_cliff_pbr(size: int = 1024) -> tuple[np.ndarray, np.ndarray, np.
 def build_polar_jedi_door_pbr(size: int = 1024) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """
     `pr_tel_polar_jedi_door`: 100% toroidally seamless MONUMENTAL ancient Jedi/Republic temple
-    megalithic ashlar monolith slabs (ZERO uniform small subway bricks!) — varied architectural
+    megalithic ashlar monolith slabs (ZERO uniform small subway bricks!) -- varied architectural
     course heights (tall orthostat monoliths + stepped frieze band + plinth course), carved
     chamfered relief seams, subtle recessed Jedi geometric border channels, weathered granite
     mineral veining, and crisp frost rime tucked along horizontal architectural ledges.
@@ -454,9 +454,9 @@ def build_polar_jedi_door_pbr(size: int = 1024) -> tuple[np.ndarray, np.ndarray,
     frost_n = periodic_fbm(size, 26334, 4.0, 32.0, 1.52)
 
     # 100% Periodic monumental varied-height Jedi Sanctuary ashlar courses:
-    #   Course 0 (plinth slab):   v in [0.00, 0.28) — 1 wide monolith split at u=0.38
-    #   Course 1 (grand orthostat): v in [0.28, 0.78) — grand monoliths split at u=0.14, 0.66
-    #   Course 2 (carved frieze): v in [0.78, 1.00) — stepped frieze blocks split at u=0.44, 0.88
+    #   Course 0 (plinth slab):   v in [0.00, 0.28) -- 1 wide monolith split at u=0.38
+    #   Course 1 (grand orthostat): v in [0.28, 0.78) -- grand monoliths split at u=0.14, 0.66
+    #   Course 2 (carved frieze): v in [0.78, 1.00) -- stepped frieze blocks split at u=0.44, 0.88
     # Shifted away from v=0/u=0 borders by +0.06/+0.08 so wrap boundaries stay strictly periodic!
     vs = (yy + 0.06) % 1.0
     us = (xx + 0.08) % 1.0
@@ -674,7 +674,7 @@ def add_organic_snow_mound_arch(
     """
     Sculpts a sweeping, dramatically asymmetric wind-carved glacier snowdrift ridge curving over
     the recessed Polar Academy portal and tapering feather-thin (`0.02 m`) down into `hut1`'s
-    natural snowpack on ALL outer slopes — ZERO flat bread-loaf plateau, ZERO vertical side walls!
+    natural snowpack on ALL outer slopes -- ZERO flat bread-loaf plateau, ZERO vertical side walls!
     100% watertight manifold (distinct top/bottom grids stitched around all 4 boundaries).
     """
     sub = bmesh.new()
@@ -811,20 +811,20 @@ def add_jagged_alpine_spire(
     uv_scale: float = 0.20,
 ) -> None:
     """
-    Sharp, angular flat-faceted cleaved Arctic basalt arête ridge spire!
+    Sharp, angular flat-faceted cleaved Arctic basalt arete ridge spire!
     Uses low-polygon angular dihedral facets (6-8 sharp ridge edges, stepped cleaved basalt
-    shoulders, tilted knife-edge peak crest — ZERO rounded thumb-cones, ZERO flat rooftops!).
+    shoulders, tilted knife-edge peak crest -- ZERO rounded thumb-cones, ZERO flat rooftops!).
     Pair with `smooth=False` so every geological cleavage face catches crisp raking light!
     """
     sub = bmesh.new()
     cx, cy, cz = base_center
     rng = np.random.default_rng(seed)
-    # Irregular angular azimuths & sharp faceted arête ribs (breaks cylindrical uniformity!)
+    # Irregular angular azimuths & sharp faceted arete ribs (breaks cylindrical uniformity!)
     base_angles = np.linspace(0.0, math.tau, n_ang, endpoint=False)
     ang_jit = rng.uniform(-0.18, 0.18, size=n_ang)
     angles = base_angles + ang_jit
     rib_scales = rng.uniform(0.68, 1.34, size=n_ang)
-    # Two opposing dihedral ridge ribs protrude sharply like a real mountain arête knife-edge
+    # Two opposing dihedral ridge ribs protrude sharply like a real mountain arete knife-edge
     rib_scales[0] = max(rib_scales[0], 1.32)
     rib_scales[n_ang // 2] = max(rib_scales[n_ang // 2], 1.26)
 
@@ -1171,7 +1171,7 @@ def build_polar_door_scene(mats: dict[str, bpy.types.Material]) -> list[bpy.type
         # Sweeping northern flank wind-tail snowdrifts merging invisibly into the snow plateau (`Y -> +10.2`)
         add_sculpted_drift_wedge(bm_snow, (sx * 4.55, +6.65, 0.0), rx=3.10, ry=1.95, height=0.88, seed=sd + 17, uv_scale=0.20, yaw_rad=sx * 0.52)
 
-    # Cleaved northern/rear glacier bedrock spine (`Y = +2.85..+7.65`) — authentic craggy snow-drifted
+    # Cleaved northern/rear glacier bedrock spine (`Y = +2.85..+7.65`) -- authentic craggy snow-drifted
     # polar ridge from the north approach (`08a`), strictly clear of inner sanctum (`Y <= +1.70`)!
     add_jagged_alpine_spire(bm_cliff, (-0.35, +3.15, 0.0), rx=2.35, ry=1.05, height=2.72, seed=141, n_ang=8, n_z=7, ridge_lean=(-0.25, 0.30), uv_scale=0.22)
     add_jagged_alpine_spire(bm_cliff, (-2.15, +3.95, 0.0), rx=1.72, ry=1.18, height=2.48, seed=143, n_ang=7, n_z=7, ridge_lean=(0.20, 0.38), uv_scale=0.22)
@@ -1288,7 +1288,7 @@ def build_polar_door_scene(mats: dict[str, bpy.types.Material]) -> list[bpy.type
     # ------------------------------------------------------------------
     # C. Monumental Articulated Twin Interlocking Blast Door Leaves
     #    Positioned at Y=[+0.64, +0.96], 100% clear of walkable alcove Y=[-1.21, +0.42]!
-    #    Leaves slide ±1.34 m cleanly into left/right pockets when OPEN (`t=1`)!
+    #    Leaves slide +/-1.34 m cleanly into left/right pockets when OPEN (`t=1`)!
     # ------------------------------------------------------------------
     for side, bm_st, bm_mt, bm_br, bm_sn, bm_cd in [
         (-1.0, bm_leaf_l_stone, bm_leaf_l_steel, bm_leaf_l_bronze, bm_leaf_l_snow, bm_leaf_l_conduit),
@@ -1427,10 +1427,10 @@ def build_polar_door_scene(mats: dict[str, bpy.types.Material]) -> list[bpy.type
 def build_polar_glacier_crag_scene(mats: dict[str, bpy.types.Material]) -> list[bpy.types.Object]:
     """
     Dramatic 360-deg sharp flat-faceted cleaved Arctic basalt escarpment crag!
-    - Crisp angular cleaved mountain arête ridges (`smooth=False`, hard geological facet creases,
+    - Crisp angular cleaved mountain arete ridges (`smooth=False`, hard geological facet creases,
       ZERO smooth blobby cones or flat tabletop roofs!)
     - Pale frosted glacial ice veins wedged organically inside deep cliff clefts (asymmetric,
-      desaturated glacial cyan-white — ZERO toy blue spikes!)
+      desaturated glacial cyan-white -- ZERO toy blue spikes!)
     - Thin, concave wind-carved sastrugi snowdrift tongues sweeping through leeward gullies and
       feathering cleanly to `Z = 0` (ZERO puffy marshmallow pillows!).
     """
@@ -1438,7 +1438,7 @@ def build_polar_glacier_crag_scene(mats: dict[str, bpy.types.Material]) -> list[
     bm_ice = bmesh.new()
     bm_snow = bmesh.new()
 
-    # Sharp cleaved basalt arête peaks & stepped fracture buttresses (asymmetric, hard facets!)
+    # Sharp cleaved basalt arete peaks & stepped fracture buttresses (asymmetric, hard facets!)
     add_jagged_alpine_spire(bm_cliff, (0.00, 0.00, 0.0), rx=2.55, ry=2.05, height=7.40, seed=701, n_ang=7, n_z=7, ridge_lean=(0.62, 0.25), uv_scale=0.18)
     add_jagged_alpine_spire(bm_cliff, (-2.55, 0.42, 0.0), rx=2.00, ry=1.65, height=5.25, seed=703, n_ang=7, n_z=7, ridge_lean=(-0.68, 0.18), uv_scale=0.18)
     add_jagged_alpine_spire(bm_cliff, (+2.48, -0.35, 0.0), rx=1.88, ry=1.55, height=4.35, seed=705, n_ang=7, n_z=7, ridge_lean=(0.55, -0.22), uv_scale=0.18)

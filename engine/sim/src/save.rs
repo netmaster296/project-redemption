@@ -877,6 +877,7 @@ mod tests {
         crate::telos_tsf_dispatch::ensure_globals(runner);
         crate::citadel_orbital::ensure_globals(runner);
         crate::citadel_hangar_shop::ensure_globals(runner);
+        crate::citadel_offgrid_rooms::ensure_globals(runner);
         crate::midgame_factions::ensure_globals(runner);
         crate::resonance_cascades::ensure_globals(runner);
         crate::telos_palindrome::ensure_globals(runner);

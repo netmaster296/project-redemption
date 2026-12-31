@@ -13,6 +13,7 @@ pub mod env_overhaul;
 pub mod weapon_overhaul;
 pub mod nar_shaddaa;
 pub mod restoration_shields;
+pub mod polar_academy;
 pub mod swoop_driveby;
 pub mod player_speeder;
 pub mod force_wheel;

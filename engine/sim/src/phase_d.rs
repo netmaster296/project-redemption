@@ -1281,6 +1281,7 @@ pub fn drain_arcade_outcomes(runner: &mut Runner) {
                 let _ = crate::faction_bridge::poll_and_sync(runner);
                 let _ = crate::telos_tsf_dispatch::ensure_module_hooks(runner);
                 let _ = crate::citadel_hangar_shop::ensure_module_hooks(runner);
+                let _ = crate::citadel_offgrid_rooms::ensure_module_hooks(runner);
                 if res.succeeded
                     && let Some(dest) = res.docked_module
                 {
@@ -1360,7 +1361,9 @@ pub fn drain_arcade_outcomes(runner: &mut Runner) {
                                 load_retail_mod = Some("203TEL");
                             }
                         }
-                        _ => {}
+                        other => {
+                            load_retail_mod = crate::citadel_offgrid_rooms::dock_at_offgrid_module(runner, other);
+                        }
                     }
 
                     if let Some(dest_mod) = load_retail_mod {

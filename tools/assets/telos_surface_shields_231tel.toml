@@ -756,7 +756,7 @@ modules = ["231tel"]
 room = "231telsb"
 hide_nodes = []
 offset = [-105.767, 75.472, 92.5]
-yaw_deg = -88.57
+yaw_deg = -91.43
 
 [[room_replacements]]
 resref = "pr_tel_surf_shield_curtain"
@@ -765,7 +765,7 @@ modules = ["231tel"]
 room = "231telsb"
 hide_nodes = []
 offset = [-108.267, -24.528, 92.5]
-yaw_deg = -88.57
+yaw_deg = -91.43
 
 [[room_replacements]]
 resref = "pr_tel_surf_shield_curtain"
@@ -773,7 +773,7 @@ file = "models/pr_tel_surf_shield_curtain.glb"
 modules = ["231tel"]
 room = "231telsb"
 hide_nodes = []
-offset = [-109.517, -123.028, 108.0]
+offset = [-109.517, -123.028, 92.5]
 yaw_deg = -90.0
 
 [[room_replacements]]

@@ -267,7 +267,7 @@ pub fn face_blades(v: [Vec3; 3], normal: Vec3, settings: &GrassSettings) -> Vec<
         if normal.z < 0.45 {
             return Vec::new();
         }
-        // Rich coastal meadow density (~1.65x tuft count × 7 sculpted quads/tuft = dense lush
+        // Rich coastal meadow density (~1.65x tuft count x 7 sculpted quads/tuft = dense lush
         // carpet of individual blades without saturating CPU vertex upload budgets).
         let tuft_count = round_even((area * settings.density * 1.65) as f64).clamp(0, TELOS_MAX_TUFTS_PER_FACE);
         if tuft_count <= 0 {
@@ -366,7 +366,7 @@ impl Cell {
 }
 
 /// squared distance from the camera to a cell's bounds: vector_magnitude of
-/// `camera − centre`, less the radius (stored), 0 when inside, squared (stored).
+/// `camera - centre`, less the radius (stored), 0 when inside, squared (stored).
 pub fn distance2(camera: Vec3, centre: Vec3, radius: f32) -> f32 {
     use crate::particles::x87::{magnitude, sub};
     let mut d = magnitude(sub(camera.to_array(), centre.to_array())) - radius;
@@ -396,8 +396,8 @@ pub fn fade(camera: Vec3, centre: Vec3, radius: f32) -> f32 {
     fade_at(distance2(camera, centre, radius))
 }
 
-/// Module-aware grass cell distance fade: uses extended `32–68 m` draw distance on Telos Surface
-/// (`231tel`/`233tel`) when clean-room upgrades are active, keeping vanilla `15–30 m` everywhere else.
+/// Module-aware grass cell distance fade: uses extended `32-68 m` draw distance on Telos Surface
+/// (`231tel`/`233tel`) when clean-room upgrades are active, keeping vanilla `15-30 m` everywhere else.
 pub fn fade_for_module(module: &str, camera: Vec3, centre: Vec3, radius: f32) -> f32 {
     let d2 = distance2(camera, centre, radius);
     if !crate::planetary_lighting::vanilla_lighting_override_disabled()
@@ -750,7 +750,7 @@ mod tests {
     }
 
     /// in still air: the spring alone pulls the top-left corner toward above the
-    /// bottom-left by `dt × Grass_QuadSize` of the gap, the top-right follows; an upright blade
+    /// bottom-left by `dt x Grass_QuadSize` of the gap, the top-right follows; an upright blade
     /// stays put (the sum is 0); the frame time is held to 0.1.
     #[test]
     fn grass_springs_back_in_still_air() {
@@ -759,7 +759,7 @@ mod tests {
         wind.set_power(0);
         let mut corners = vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [1.4, 0.0, 1.0], [0.4, 0.0, 1.0], [5.0, 5.0, 0.0], [6.0, 5.0, 0.0], [6.0, 5.0, 1.0], [5.0, 5.0, 1.0]];
         sway(&mut corners, &wind, 0.05, 1.0);
-        // 0.05 × (0 − 0.4) + 0.4 on the stack; the top-right is the top-left plus the bottom's
+        // 0.05 x (0 - 0.4) + 0.4 on the stack; the top-right is the top-left plus the bottom's
         // width.
         let x = (0.05f32 as f64 * (-0.4f32) as f64 + 0.4f32 as f64) as f32;
         assert_eq!(corners[3], [x, 0.0, 1.0]);

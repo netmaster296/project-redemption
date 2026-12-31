@@ -1599,6 +1599,7 @@ impl Server {
             }
             if name.eq_ignore_ascii_case("201tel") || name.eq_ignore_ascii_case("202tel") {
                 crate::citadel_hangar_shop::append_vehicle_yard_walkmesh(&mut walkmesh);
+                crate::citadel_offgrid_rooms::append_offgrid_rooms_walkmesh(&mut walkmesh);
             }
             if name.eq_ignore_ascii_case("003ebo") {
                 crate::telos_ambush::append_exchange_cargo_walkmesh(&mut walkmesh);

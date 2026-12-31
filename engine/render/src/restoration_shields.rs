@@ -489,9 +489,10 @@ fn tile_fbm_2d(u: f32, v: f32, px: f32, py: f32, seed: u32) -> f32 {
     sum / norm.max(1e-6)
 }
 
-/// Synthesizes a turbulent, horizontally-tileable (`u` seamless for live wind scroll!) exterior
-/// Chaos Waste storm curtain texture -- either violent rust-red dust (`is_acid = false`) or
-/// sickly yellow-green sulfuric acid haze (`is_acid = true`), strictly faded to `alpha = 0` at top!
+/// Synthesizes a turbulent exterior Chaos Waste storm curtain texture -- either violent rust-red
+/// dust (`is_acid = false`) or sickly yellow-green sulfuric acid haze (`is_acid = true`), smoothly
+/// faded to `alpha = 0` at top, bottom, and BOTH horizontal ends (`u in 0..0.15, 0.85..1.0`) so
+/// curtains never exhibit a vertical knife-edge cutoff over open ocean or sky!
 fn build_chaos_storm_texture(name: &str, is_acid: bool) -> Rc<LoadedTexture> {
     const W: u32 = 256;
     const H: u32 = 128;
@@ -505,12 +506,16 @@ fn build_chaos_storm_texture(name: &str, is_acid: bool) -> Rc<LoadedTexture> {
         let bot_fade = bot_t * bot_t * (3.0 - 2.0 * bot_t);
         for x in 0..W as usize {
             let u = (x as f32 + 0.5) / (W as f32);
+            let left_t = (u / 0.15).clamp(0.0, 1.0);
+            let right_t = ((1.0 - u) / 0.15).clamp(0.0, 1.0);
+            let end_fade = (left_t * left_t * (3.0 - 2.0 * left_t))
+                * (right_t * right_t * (3.0 - 2.0 * right_t));
             let seed = if is_acid { 23941 } else { 23857 };
             let w1 = tile_fbm_2d(u, v, 5.0, 3.0, seed);
             let w2 = tile_fbm_2d((u + w1 * 0.18).rem_euclid(1.0), (v + w1 * 0.10).clamp(0.0, 0.999), 8.0, 4.0, seed + 17);
             let billow = ((w2 - 0.30) * 2.4).clamp(0.0, 1.0);
             let billow = billow * billow * (3.0 - 2.0 * billow);
-            let alpha = (billow * top_fade * bot_fade * if is_acid { 0.44 } else { 0.62 }).clamp(0.0, 0.66);
+            let alpha = (billow * top_fade * bot_fade * end_fade * if is_acid { 0.44 } else { 0.62 }).clamp(0.0, 0.66);
             let (r, g, b) = if is_acid {
                 (
                     (0.38 + 0.24 * w1),
@@ -1105,15 +1110,17 @@ fn apply_telos_surface_sky_and_shields_inner(
         let dust_tex = build_chaos_storm_texture("__pr_tel_surf_chaos_dust_proc", false);
         let acid_tex = build_chaos_storm_texture("__pr_tel_surf_chaos_acid_proc", true);
         let storm_walls: &[(&str, Vec3, Vec3, f32, f32, f32, bool)] = &[
-            // (tag, p0, p1, height, u_tiles, scroll_u, is_acid)
-            ("dust_west",  Vec3::new(132.0, -340.0, 108.0), Vec3::new(132.0, 420.0, 108.0),  235.0, 3.0,  0.024, false),
-            ("acid_west",  Vec3::new(82.0,  -260.0, 104.0), Vec3::new(82.0,  340.0, 104.0),  125.0, 2.5, -0.015, true),
-            ("dust_south", Vec3::new(85.0,  -24.0,  108.0), Vec3::new(635.0, -24.0, 108.0),  235.0, 3.0,  0.021, false),
-            ("acid_south", Vec3::new(120.0, -68.0,  104.0), Vec3::new(590.0, -68.0, 104.0),  120.0, 2.5, -0.013, true),
-            ("dust_east",  Vec3::new(632.0, -160.0, 108.0), Vec3::new(632.0, 520.0, 108.0),  235.0, 3.0, -0.023, false),
-            ("acid_east",  Vec3::new(678.0, -110.0, 104.0), Vec3::new(678.0, 430.0, 104.0),  120.0, 2.5,  0.014, true),
+            // (tag, p0, p1, height, u_tiles, pulse_hz, is_acid)
+            // Trimmed strictly behind the West/South/East Chaos Waste ridges (`u_tiles = 1.0` so
+            // horizontal `end_fade` dissolves cleanly at both curtain ends, never jutting over open ocean!).
+            ("dust_west",  Vec3::new(112.0, -320.0, 108.0), Vec3::new(112.0, 330.0, 108.0),  235.0, 1.0,  0.16, false),
+            ("acid_west",  Vec3::new(72.0,  -260.0, 104.0), Vec3::new(72.0,  310.0, 104.0),  125.0, 1.0,  0.14, true),
+            ("dust_south", Vec3::new(95.0,  -36.0,  108.0), Vec3::new(620.0, -36.0, 108.0),  235.0, 1.0,  0.16, false),
+            ("acid_south", Vec3::new(125.0, -76.0,  104.0), Vec3::new(585.0, -76.0, 104.0),  120.0, 1.0,  0.14, true),
+            ("dust_east",  Vec3::new(668.0, -160.0, 108.0), Vec3::new(668.0, 430.0, 108.0),  235.0, 1.0,  0.16, false),
+            ("acid_east",  Vec3::new(696.0, -110.0, 104.0), Vec3::new(696.0, 405.0, 104.0),  120.0, 1.0,  0.14, true),
         ];
-        for &(tag, p0, p1, h, u_tiles, scroll_u, is_acid) in storm_walls {
+        for &(tag, p0, p1, h, u_tiles, pulse_hz, is_acid) in storm_walls {
             let mid = (p0 + p1) * 0.5;
             let geom = build_vertical_wall_strip(p0 - mid, p1 - mid, h, 12, u_tiles);
             let name = format!("__pr_tel_surf_chaos_{tag}");
@@ -1126,9 +1133,9 @@ fn apply_telos_surface_sky_and_shields_inner(
                 alpha: if is_acid { 0.62 } else { 0.78 },
                 background: false,
                 two_sided: true,
-                uv_pulse_hz: if is_acid { 0.14 } else { 0.0 },
+                uv_pulse_hz: pulse_hz,
                 neon_emissive_boost: if is_acid { 0.68 } else { 0.64 },
-                linear_uv_scroll: Some([scroll_u, 0.0]),
+                linear_uv_scroll: None,
                 receive_sun_shadow: false,
                 ..Default::default()
             };

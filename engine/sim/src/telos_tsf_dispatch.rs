@@ -1758,6 +1758,15 @@ fn entry_node(text: &str, script: &str, replies: Vec<Link>) -> Node {
     }
 }
 
+fn entry_node_vo(text: &str, script: &str, vo_resref: &str, replies: Vec<Link>) -> Node {
+    let mut node = entry_node(text, script, replies);
+    node.no_vo = 0;
+    node.sound = res(vo_resref);
+    node.sound_exists = 1;
+    node.wait_flags = 2;
+    node
+}
+
 fn reply_node(text: &str, script: &str, entries: Vec<Link>) -> Node {
     let link_count = entries.len() as u32;
     Node {
@@ -1867,9 +1876,10 @@ pub fn build_tsf_hail_dlg(sponsor: TelosSponsor) -> Dlg {
 
     let entries = vec![
         // E0: Flagged stolen vessel hitting Citadel orbital sensor/transponder range
-        entry_node(
+        entry_node_vo(
             "[Static breaks across the Ebon Hawk's comm array, sharpening into a crisp, composed voice] Unidentified freighter ascending from Telos polar vector -- hold course. Citadel Orbital Control has your hull transponder flagged under TSF Impound Warrant 126-B: stolen vessel, last logged departing Docking Module 126 without clearance. Identify yourself before I scramble patrol cutters.",
             "",
+            "pr_tel_vo_kor01",
             vec![
                 rlink(0),
                 rlink(1),
@@ -1887,9 +1897,10 @@ pub fn build_tsf_hail_dlg(sponsor: TelosSponsor) -> Dlg {
         // E4: Undivided (Purple) reply -> sharp recognition + clears flag + sponsor authorization
         entry_node(&e4_text, S_ACT_HAIL_PURP, hub_links.clone()),
         // E5: Reply to "Why is the TSF informing me about the decisions of its citizens?"
-        entry_node(
+        entry_node_vo(
             "Because nothing drops through Telos's atmospheric shield grid without crossing my console first. Private bargains belong to citizens; descent vectors, transponder unlocks, and docking-bay flight plans belong to TSF Traffic Control. The minute a sponsor authorizes a shuttle voucher, it hits orbital dispatch before the fuel clamps are even off. I'm just saving you a wasted argument with customs.",
             S_ACT_ASK_CIT,
+            "pr_tel_vo_kor02",
             vec![rlink(6), rlink(7), rlink(8), rlink(9)],
         ),
         // E6: Reply to "Why didn't I hear this from Chodo Habat / Jana Lorso directly?"
@@ -1901,9 +1912,10 @@ pub fn build_tsf_hail_dlg(sponsor: TelosSponsor) -> Dlg {
             vec![rlink(5), rlink(6), rlink(8), rlink(9)],
         ),
         // E8: Warm departure close -> sets PR_TSF_HAIL_DONE=1, PR_CIT_TSF_OPEN=1, +250 XP, +3 PR_REP_TSF
-        entry_node(
+        entry_node_vo(
             "Transponder green, departure corridor clear. Keep your nose clean out there -- and if you want patrol work or shuttle hangar clearance, my desk is past the west service corridor in Entertainment 081. Citadel Dispatch out.",
             S_ACT_HAIL_WARM,
+            "pr_tel_vo_kor03",
             vec![],
         ),
         // E9: Curt departure close -> sets PR_TSF_HAIL_DONE=1, PR_CIT_TSF_OPEN=1, +250 XP
@@ -2061,9 +2073,10 @@ pub fn build_korr_office_dlg(status: TsfDispatchStatus) -> Dlg {
             vec![rlink(8), rlink(9)],
         ),
         // E4: Warrant #1 accepted confirmation
-        entry_node(
+        entry_node_vo(
             "Warrant One logged on your ID. Our Orbital Operations Terminal right across the deck has the transponder drift vectors, and the Shuttle Hangar through the north blast arch is cleared for your launch whenever you're ready.",
             S_ACT_PAT1_ACC,
+            "pr_tel_vo_kor04",
             vec![rlink(7)],
         ),
         // E5: Warrant #1 completion debrief
@@ -2085,9 +2098,10 @@ pub fn build_korr_office_dlg(status: TsfDispatchStatus) -> Dlg {
             vec![rlink(7)],
         ),
         // E8: Warrant #2 completion debrief
-        entry_node(
+        entry_node_vo(
             "Every spoofed transponder just went dark across the outer arc. That's the cleanest orbital grid Citadel has seen since the Mandalorian Wars ended. One thousand credits wired to your account, and Citadel Security owes you one. Whenever you fly out of this hangar, TSF lanes are yours.",
             S_ACT_PAT2_FIN,
+            "pr_tel_vo_kor06",
             vec![rlink(7)],
         ),
         // E9: All patrol warrants complete status
@@ -2097,9 +2111,10 @@ pub fn build_korr_office_dlg(status: TsfDispatchStatus) -> Dlg {
             vec![rlink(7)],
         ),
         // E10: Shuttle Hangar overview
-        entry_node(
+        entry_node_vo(
             "Through the north pressurized arch. We keep three patrol craft fueled on deck -- including our Aegis-IV interceptor cutter. Once you're flying your own orbital craft around the Citadel grid, you can dock and scramble directly through Entertainment 081 without touching the public transit cars.",
             "",
+            "pr_tel_vo_kor05",
             vec![rlink(7)],
         ),
         // E11: Alternate greeting if Exile caught biometric cross-check ([Intelligence 15])

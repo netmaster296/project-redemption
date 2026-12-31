@@ -503,7 +503,7 @@ fn size_movement_type_and_poison() {
     let Some(mut r) = arena() else { return };
     let player = r.server.party.creatures[0];
     // GetCreatureSize: the creature's size, 0 for no creature.
-    let size = |r: &mut Runner, o: u32| match tsl_sim::creature_stats::answer(r, "GetCreatureSize", &[Value::Object(o)]) {
+    let size = |r: &mut Runner, o: u32| match tsl_sim::creature_stats::answer(r, player, "GetCreatureSize", &[Value::Object(o)]) {
         Some(Answer::Push(v)) => int_of(&v),
         other => panic!("{other:?}"),
     };

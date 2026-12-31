@@ -418,6 +418,17 @@ impl PlaySim {
         // locking Atton toward the pilot console) and immediate entry conversations are preserved
         // on initial loads and save loads, matching module transitions (`server.rs`).
         sim.runner.server.dialogue.gui_feed = Some(Default::default());
+        // Register custom dialogue NWScript hooks for the Telos party speeder (`pr_baodur_spdr`)
+        // and Awakened Tank Golem / Kreia / Epiphany dialogues (`pr_tel_golem75`, `pr_tel_kreia_g`,
+        // `pr_tel_kreia_m`, `pr_tel_epi1..3`) so player choices execute real scripts with zero Escape exploits!
+        fn speeder_dlg_hook(r: &mut Runner, name: &str, _obj: u32) -> Option<Option<i32>> {
+            tsl_render::player_speeder::eval_speeder_dialogue_script(r, name)
+        }
+        fn golem_dlg_hook(r: &mut Runner, name: &str, _obj: u32) -> Option<Option<i32>> {
+            tsl_render::telos_tank_golem_narrative::run_golem_dialogue_script_vm(r, name)
+        }
+        sim.runner.server.dialogue.register_script_hook(speeder_dlg_hook);
+        sim.runner.server.dialogue.register_script_hook(golem_dlg_hook);
         tsl_sim::load::run_load(&mut sim.runner, 0, &mut sim.lenient);
         sim.ensure_peragus_disturbance(scene);
         sim.ensure_phase_a();
@@ -2901,6 +2912,7 @@ impl PlaySim {
                 || inst.placed.template.eq_ignore_ascii_case("pr_cit_aegis4")
                 || inst.placed.template.eq_ignore_ascii_case("pr_cit_viperk")
                 || inst.placed.template.eq_ignore_ascii_case("pr_cit_verdant7")
+                || tsl_sim::citadel_offgrid_rooms::is_vis_exempt_template(&inst.placed.template)
                 || p.object.tag.starts_with(b"pr_rift_")
                 || p.object.tag.starts_with(b"pr_tsf_")
                 || p.object.tag.starts_with(b"pr_m074_")
@@ -4032,11 +4044,28 @@ impl PlaySim {
                     .collect()
             })
             .unwrap_or_default();
+        let korr_tag_ids: HashSet<u32> = self
+            .runner
+            .server
+            .area
+            .as_ref()
+            .map(|area| {
+                self.instances
+                    .keys()
+                    .copied()
+                    .filter(|&id| {
+                        area.creature(ObjectId(id))
+                            .is_some_and(|c| c.data.object.tag.eq_ignore_ascii_case(b"pr_tsf_korr"))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         for (id, instance, stealth_mode, stealth_run, cloaked, hide, keep_visible_in_dialog, size, pos) in stealth_entries {
             scene.client_stealth(instance, stealth_mode, stealth_run);
             let in_custom_room = (is_207tel && pos[0] > 52.0)
                 || (is_202tel && pos[0] < -70.0 && pos[1] > 40.0)
                 || ((is_201tel || is_202tel) && pos[0] > 160.0 && pos[1] < -80.0)
+                || ((is_201tel || is_202tel) && tsl_sim::citadel_offgrid_rooms::is_pos_in_offgrid_room(pos))
                 || (is_261tel && pos[2] > 90.0)
                 || (is_003ebo && pos[0] < -80.0)
                 || is_swoop_paddock;
@@ -4045,6 +4074,10 @@ impl PlaySim {
                     && !inst.placed.template.eq_ignore_ascii_case("pr_261_shadow")
                 {
                     inst.placed.template = "pr_261_shadow".to_string();
+                } else if korr_tag_ids.contains(&id)
+                    && !inst.placed.template.eq_ignore_ascii_case("pr_npc_meilin_korr")
+                {
+                    inst.placed.template = "pr_npc_meilin_korr".to_string();
                 }
                 inst.force_visible = ((dialog_active && keep_visible_in_dialog) || in_custom_room) && !hide;
                 if inst.force_visible {

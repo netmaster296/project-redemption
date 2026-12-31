@@ -2446,7 +2446,11 @@ mod tests {
         server.party.creatures.push(pc_id.0);
         server.party.controlled = Some(pc_id.0);
         server.area = Some(area);
-        Runner::new(server, Definitions::parse("").unwrap())
+        let mut r = Runner::new(server, Definitions::parse("").unwrap());
+        // Orbital craft & off-grid Citadel docking happen after the Citadel droid rescue gate.
+        let _ = globals::add(&mut r.server.globals, b"203TEL_DroidInt_1", globals::KIND_NUMBER);
+        let _ = globals::set_value_number(&mut r.server.globals, b"203TEL_DroidInt_1", 4);
+        r
     }
 
     fn retail_game_dir() -> Option<PathBuf> {

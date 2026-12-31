@@ -1,18 +1,18 @@
 #!/usr/bin/env python3
 r"""
-Project Redemption — Telos IV Surface Restoration Zone (`231tel`) Botanical Flora Generator
+Project Redemption -- Telos IV Surface Restoration Zone (`231tel`) Botanical Flora Generator
 (`tools/assets/build_telos_surface_flora.py`, Blender 4.5 CPU `-t 4`, `odyssey_z_up = true`)
 
 Clean-room procedural 3D PBR flora & crisp individual-blade grass atlas for the sunlit
 Ithorian Surface Restoration Zone (`231tel`), contrasting lush miraculous emerald life
 against the blasted orbital-bombardment basalt cliffs and crystal turquoise coastal bay:
 
-  1. `pr_tel_surf_tree_01.glb`       — Windswept Coastal Canopy Ithorian Tree (`H ~ 7.4 m`)
-  2. `pr_tel_surf_tree_02.glb`       — Tall Terraced Ithorian Grove Tree (`H ~ 9.6 m`)
-  3. `pr_tel_surf_tree_03.glb`       — Gnarled Bluff-Edge Coastal Cypress / Banyan (`H ~ 5.8 m`)
-  4. `pr_tel_surf_fern_01.glb`       — Lush Coastal Sword-Fern Undergrowth Cluster (`H ~ 0.92 m`)
-  5. `pr_tel_surf_wildflower_01.glb` — Sunlit Coastal Wildflower & Sedge Clump (`H ~ 0.78 m`)
-  6. Optional `--grass-tex`          — 1024x1024 RGBA razor-crisp individual-blades-of-grass atlas
+  1. `pr_tel_surf_tree_01.glb`       -- Windswept Coastal Canopy Ithorian Tree (`H ~ 7.4 m`)
+  2. `pr_tel_surf_tree_02.glb`       -- Tall Terraced Ithorian Grove Tree (`H ~ 9.6 m`)
+  3. `pr_tel_surf_tree_03.glb`       -- Gnarled Bluff-Edge Coastal Cypress / Banyan (`H ~ 5.8 m`)
+  4. `pr_tel_surf_fern_01.glb`       -- Lush Coastal Sword-Fern Undergrowth Cluster (`H ~ 0.92 m`)
+  5. `pr_tel_surf_wildflower_01.glb` -- Sunlit Coastal Wildflower & Sedge Clump (`H ~ 0.78 m`)
+  6. Optional `--grass-tex`          -- 1024x1024 RGBA razor-crisp individual-blades-of-grass atlas
                                        (`pack/textures/pr_tel_surf_grass_atlas.png` + room-scoped
                                        `pack/textures/overrides/<room>__tel_grassfx.png`)
 
@@ -423,7 +423,7 @@ def _paint_blossom(
     """
     Renders a shaded, perspective-tilted organic botanical blossom (cupped coastal sun-poppy,
     tilted bell-orchid, or teardrop unopened bud) with overlapping shaded petals, recessed dark
-    throat, golden stamens, and attached green sepal calyx — zero flat clip-art star stamps!
+    throat, golden stamens, and attached green sepal calyx -- zero flat clip-art star stamps!
     """
     H, W = alpha.shape
     x_min, y_min, x_max, y_max = clip_rect if clip_rect else (2, 2, W - 2, H - 2)
@@ -542,7 +542,7 @@ def render_telos_surface_grass_atlas(
     gaps between individual blades, rich deep-emerald shadowed roots transitioning to sunlit jade &
     golden-emerald tips, 14-pass alpha-bleed RGB dilation (zero dark mip halos), and bloom-safe values.
 
-    Quadrants (upright PNG — `decode_override_png` flips vertically to GL bottom-up):
+    Quadrants (upright PNG -- `decode_override_png` flips vertically to GL bottom-up):
       - UR (x=512..1024, y=0..512):   Dense sunlit coastal emerald meadow blade fan (primary grass!)
       - LR (x=512..1024, y=512..1024): Graceful wind-swept fine coastal blade tuft (tall arching wisps!)
       - UL (x=0..512,   y=0..512):    Lush coastal meadow blades + baby serrated sword-fern shoots
@@ -1745,7 +1745,7 @@ def _build_3d_models(pack_dir: Path, only_stems: set[str] | None = None) -> None
         _merge_sub(bm, sub, recalc=False)
 
     # --------------------------------------------------------------------------
-    # 1. pr_tel_surf_tree_01.glb — Windswept Coastal Canopy Ithorian Tree (~7.4 m)
+    # 1. pr_tel_surf_tree_01.glb -- Windswept Coastal Canopy Ithorian Tree (~7.4 m)
     # --------------------------------------------------------------------------
     def build_tree_01(cache: SurfaceFloraMaterialCache) -> list[bpy.types.Object]:
         rng = random.Random(231001)
@@ -1854,7 +1854,7 @@ def _build_3d_models(pack_dir: Path, only_stems: set[str] | None = None) -> None
         ]
 
     # --------------------------------------------------------------------------
-    # 2. pr_tel_surf_tree_02.glb — Tall Terraced Ithorian Grove Tree (~9.6 m)
+    # 2. pr_tel_surf_tree_02.glb -- Tall Terraced Ithorian Grove Tree (~9.6 m)
     # --------------------------------------------------------------------------
     def build_tree_02(cache: SurfaceFloraMaterialCache) -> list[bpy.types.Object]:
         rng = random.Random(231002)
@@ -1963,7 +1963,7 @@ def _build_3d_models(pack_dir: Path, only_stems: set[str] | None = None) -> None
         ]
 
     # --------------------------------------------------------------------------
-    # 3. pr_tel_surf_tree_03.glb — Gnarled Bluff-Edge Coastal Cypress / Banyan (~5.8 m)
+    # 3. pr_tel_surf_tree_03.glb -- Gnarled Bluff-Edge Coastal Cypress / Banyan (~5.8 m)
     # --------------------------------------------------------------------------
     def build_tree_03(cache: SurfaceFloraMaterialCache) -> list[bpy.types.Object]:
         rng = random.Random(231003)
@@ -2079,7 +2079,7 @@ def _build_3d_models(pack_dir: Path, only_stems: set[str] | None = None) -> None
         ]
 
     # --------------------------------------------------------------------------
-    # 4. pr_tel_surf_fern_01.glb — Lush Coastal Sword-Fern Undergrowth Cluster
+    # 4. pr_tel_surf_fern_01.glb -- Lush Coastal Sword-Fern Undergrowth Cluster
     # --------------------------------------------------------------------------
     def build_fern_01(cache: SurfaceFloraMaterialCache) -> list[bpy.types.Object]:
         rng = random.Random(231004)
@@ -2197,7 +2197,7 @@ def _build_3d_models(pack_dir: Path, only_stems: set[str] | None = None) -> None
         ]
 
     # --------------------------------------------------------------------------
-    # 5. pr_tel_surf_wildflower_01.glb — Sunlit Coastal Wildflower & Sedge Clump
+    # 5. pr_tel_surf_wildflower_01.glb -- Sunlit Coastal Wildflower & Sedge Clump
     # --------------------------------------------------------------------------
     def build_wildflower_01(cache: SurfaceFloraMaterialCache) -> list[bpy.types.Object]:
         rng = random.Random(231005)
@@ -2250,12 +2250,12 @@ def _build_3d_models(pack_dir: Path, only_stems: set[str] | None = None) -> None
                 segs_u=2,
             )
 
-        # Inner blooming rosette core (7 tilted 28°-52° flower sprays rooted at center r=0..0.04 so
+        # Inner blooming rosette core (7 tilted 28 deg-52 deg flower sprays rooted at center r=0..0.04 so
         # BOTH overhead AND low player camera see a dense overflowing flower cushion!)
         for i in range(7):
             az = (i / 7.0) * math.tau + rng.uniform(-0.22, 0.22)
             horiz = Vector((math.cos(az), math.sin(az), 0.0))
-            # 32°-52° elevation tilt so petals face both sky AND player eye level!
+            # 32 deg-52 deg elevation tilt so petals face both sky AND player eye level!
             tilt_rad = math.radians(rng.uniform(34.0, 54.0))
             fdir = (horiz * math.cos(tilt_rad) + Vector((0.0, 0.0, math.sin(tilt_rad)))).normalized()
             orig = horiz * rng.uniform(0.00, 0.04) + Vector((0.0, 0.0, -0.01))
@@ -2275,7 +2275,7 @@ def _build_3d_models(pack_dir: Path, only_stems: set[str] | None = None) -> None
                 segs_u=2,
             )
 
-        # Outer multi-angle tilted wildflower ring (12 tilted 25°-48° sprays facing camera & sky!)
+        # Outer multi-angle tilted wildflower ring (12 tilted 25 deg-48 deg sprays facing camera & sky!)
         for i in range(12):
             az = (i / 12.0) * math.tau + rng.uniform(-0.18, 0.18) + 0.28
             horiz = Vector((math.cos(az), math.sin(az), 0.0))

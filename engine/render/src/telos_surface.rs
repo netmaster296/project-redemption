@@ -14,9 +14,9 @@
 //!      mineral glints, 9-tap PCF directional sun shadows, and wet coastal splash-zone rock +
 //!      underwater caustics wherever cliffs meet the ocean or inland creek.
 //!
-//! 2. **Super Mario Sunshine–Style Pure Oceanic Water + Seabed Caustics (`ocean_water_pipeline` &
+//! 2. **Super Mario Sunshine-Style Pure Oceanic Water + Seabed Caustics (`ocean_water_pipeline` &
 //!    `seabed_caustics_pipeline`):**
-//!    - Hooks `231telD.Box12` (`TEL_sand02` shallow coastal bay overlay, `Z ≈ 94.05..94.18`),
+//!    - Hooks `231telD.Box12` (`TEL_sand02` shallow coastal bay overlay, `Z ~ 94.05..94.18`),
 //!      `231telSB.Plane02new` (`TEL_water01` open deep ocean, `Z = 93.527`), and
 //!      `231telD.runningwater` (`dan_water03n` inland oasis creek, `Z = 94.04..96.10`).
 //!    - Seamless world-space depth gradient: crystal-clear translucent aqua shallows -> luminous
@@ -86,11 +86,11 @@ const RIPPLE_MAX_AGE_S: f32 = 3.6;
 pub enum TelosSurfaceRole {
     /// Not overridden by Telos Surface shaders (renders through standard `gpu.rs` pipeline).
     Standard,
-    /// `231telD.Box12` (`TEL_sand02`) — shallow coastal bay water overlay over wading sand.
+    /// `231telD.Box12` (`TEL_sand02`) -- shallow coastal bay water overlay over wading sand.
     OceanShallowBay,
-    /// `231telSB.Plane02new` (`TEL_water01`) — expansive deep offshore ocean surface.
+    /// `231telSB.Plane02new` (`TEL_water01`) -- expansive deep offshore ocean surface.
     OceanDeepOpen,
-    /// `231telD.runningwater` (`dan_water03n`) — rushing downhill inland oasis creek.
+    /// `231telD.runningwater` (`dan_water03n`) -- rushing downhill inland oasis creek.
     InlandCreek,
     /// `231telD.Box02` (`tel_sand05`), `Object12` (`tel_sand04`), `Object09`/`Object39` (`tel_sand01`).
     SeabedAndBeach,
@@ -214,7 +214,7 @@ fn strip_pr_override_prefix(tex_low: &str) -> &str {
 
 // ============================================================================
 // Public Lightweight Dynamic Water Ripple & Swoop Wake API
-// (Thread-safe global ring buffer — zero `&mut Gpu` needed by `@footsteps` or `@swoop-ai`!)
+// (Thread-safe global ring buffer -- zero `&mut Gpu` needed by `@footsteps` or `@swoop-ai`!)
 // ============================================================================
 
 #[derive(Clone, Copy, Debug)]
@@ -937,7 +937,9 @@ fn ocean_caustics_rgb(world_xy: vec2<f32>, t: f32) -> vec3<f32> {
 }
 
 // 5-octave coastal ocean Gerstner swell + capillary sparkle field: (height_z, dh_dx, dh_dy, crest).
-fn eval_ocean_waves(p: vec2<f32>, t: f32, depth01: f32) -> vec4<f32> {
+// `px_m` is the world-space pixel footprint in meters (`0.0` in vertex shaders) used to band-limit
+// each wave octave strictly below Nyquist so distant grazing ocean NEVER exhibits concentric moire!
+fn eval_ocean_waves(p: vec2<f32>, t: f32, depth01: f32, px_m: f32) -> vec4<f32> {
     var h = 0.0;
     var gx = 0.0;
     var gy = 0.0;
@@ -945,40 +947,46 @@ fn eval_ocean_waves(p: vec2<f32>, t: f32, depth01: f32) -> vec4<f32> {
     // Swells build gently moving offshore from shallow beach into open ocean!
     let swell_scale = 0.30 + 0.70 * smoothstep(0.0, 0.45, depth01);
 
+    let f0 = smoothstep(11.5 * 0.55, 11.5 * 0.18, px_m);
+    let f1 = smoothstep(6.2 * 0.55, 6.2 * 0.18, px_m);
+    let f2 = smoothstep(2.9 * 0.55, 2.9 * 0.18, px_m);
+    let f3 = smoothstep(1.35 * 0.55, 1.35 * 0.18, px_m);
+    let f4 = smoothstep(0.62 * 0.55, 0.62 * 0.18, px_m);
+
     // Wave 0: primary shoreward coastal roller (-Y toward beach from +Y bay, lambda ~ 11.5m)
     let d0 = vec2<f32>(0.24, -0.97);
     let ph0 = dot(p, d0) * 0.55 - t * 1.45;
-    let a0 = 0.072 * swell_scale;
+    let a0 = 0.072 * swell_scale * f0;
     h += a0 * sin(ph0);
     let s0 = a0 * 0.55 * cos(ph0);
     gx += d0.x * s0;
     gy += d0.y * s0;
-    crest += max(sin(ph0), 0.0) * 0.42;
+    crest += max(sin(ph0), 0.0) * 0.42 * f0;
 
     // Wave 1: oblique sunny cross-swell (lambda ~ 6.2m)
     let d1 = vec2<f32>(-0.62, -0.78);
     let ph1 = dot(p, d1) * 1.02 - t * 1.95 + 1.4;
-    let a1 = 0.044 * swell_scale;
+    let a1 = 0.044 * swell_scale * f1;
     h += a1 * sin(ph1);
     let s1 = a1 * 1.02 * cos(ph1);
     gx += d1.x * s1;
     gy += d1.y * s1;
-    crest += max(sin(ph1), 0.0) * 0.34;
+    crest += max(sin(ph1), 0.0) * 0.34 * f1;
 
     // Wave 2: lively wind-driven mid-chop (lambda ~ 2.9m)
     let d2 = vec2<f32>(0.86, -0.51);
     let ph2 = dot(p, d2) * 2.18 - t * 2.90 + 2.7;
-    let a2 = 0.022;
+    let a2 = 0.022 * f2;
     h += a2 * sin(ph2);
     let s2 = a2 * 2.18 * cos(ph2);
     gx += d2.x * s2;
     gy += d2.y * s2;
-    crest += max(sin(ph2), 0.0) * 0.24;
+    crest += max(sin(ph2), 0.0) * 0.24 * f2;
 
     // Wave 3: crisp sunlit sparkle wavelets (lambda ~ 1.35m)
     let d3 = vec2<f32>(-0.79, 0.61);
     let ph3 = dot(p, d3) * 4.65 - t * 4.25 + 0.9;
-    let a3 = 0.011;
+    let a3 = 0.011 * f3;
     h += a3 * sin(ph3);
     let s3 = a3 * 4.65 * cos(ph3);
     gx += d3.x * s3;
@@ -987,7 +995,7 @@ fn eval_ocean_waves(p: vec2<f32>, t: f32, depth01: f32) -> vec4<f32> {
     // Wave 4: shimmering capillary diamond micro-ripples (lambda ~ 0.62m)
     let d4 = vec2<f32>(0.39, 0.92);
     let ph4 = dot(p, d4) * 10.1 - t * 6.30 + 3.6;
-    let a4 = 0.0052;
+    let a4 = 0.0052 * f4;
     h += a4 * sin(ph4);
     let s4 = a4 * 10.1 * cos(ph4);
     gx += d4.x * s4;
@@ -1155,7 +1163,7 @@ fn vs_telos_ocean_shallow(v: VertexIn) -> SurfaceOut {
     let t = globals.misc.x;
     var world = draw.model * vec4<f32>(v.position, 1.0);
     let depth01 = coastal_bay_depth01(world.xy);
-    let wv = eval_ocean_waves(world.xy, t, depth01);
+    let wv = eval_ocean_waves(world.xy, t, depth01, 0.0);
     let dyn = eval_dynamic_ripples(world.xy);
     // Shallow bay overlay (`Box12`, Z=94.02..94.18) sits right over `Box02` seabed (`Z=94.02..94.13`):
     // apply small positive upward lift so waves NEVER dip beneath `Box02` or Z-fight!
@@ -1177,7 +1185,7 @@ fn vs_telos_ocean_deep(v: VertexIn) -> SurfaceOut {
     let t = globals.misc.x;
     var world = draw.model * vec4<f32>(v.position, 1.0);
     let depth01 = coastal_bay_depth01(world.xy);
-    let wv = eval_ocean_waves(world.xy, t, depth01);
+    let wv = eval_ocean_waves(world.xy, t, depth01, 0.0);
     let dyn = eval_dynamic_ripples(world.xy);
     // Lift `Plane02new` (`Z=93.527`) cleanly to `Z=94.090` (`+0.563 m`): true crystal-clear ankle-deep
     // shallows (`~6.7 cm` over `WOK mat 13` `Z=94.023`) while sitting strictly BELOW dry upper beach
@@ -1252,10 +1260,11 @@ fn vs_telos_creek(v: VertexIn) -> SurfaceOut {
 // ============================================================================
 
 fn shade_telos_ocean_water(in: SurfaceOut, is_shallow_overlay: bool) -> vec4<f32> {
-    // Hoist texture samples to uniform control flow before any discard/branch.
+    // Hoist texture samples and screen-space derivatives to uniform control flow BEFORE any discard/branch!
     let base_tex = textureSample(diffuse_tex, tex_sampler, in.uv0);
     let t = globals.misc.x;
     let p_xy = in.world_pos.xy;
+    let px_m = max(length(dpdx(p_xy)), length(dpdy(p_xy)));
     let shore_y = telos_bay_shore_y(p_xy.x);
     let shore_dist = p_xy.y - shore_y;
     let depth01 = coastal_bay_depth01(p_xy);
@@ -1269,7 +1278,7 @@ fn shade_telos_ocean_water(in: SurfaceOut, is_shallow_overlay: bool) -> vec4<f32
             discard;
         }
     }
-    // Realistic gentle coastal swash (`±1.35 m` along the curved beach contour — NEVER flooding
+    // Realistic gentle coastal swash (`+/-1.35 m` along the curved beach contour -- NEVER flooding
     // inland over dry beach sand!) with paper-thin alpha feather right at the wet-sand edge.
     let shore_swash = 0.90 * sin(t * 1.25 + p_xy.x * 0.11) + 0.45 * cos(t * 1.85 - p_xy.x * 0.19);
     let edge_dist = shore_dist - shore_swash * 0.65;
@@ -1282,16 +1291,17 @@ fn shade_telos_ocean_water(in: SurfaceOut, is_shallow_overlay: bool) -> vec4<f32
     let cam_sq = dot(to_cam, to_cam);
     let v = select(vec3<f32>(0.0, 0.0, 1.0), to_cam * inverseSqrt(cam_sq), cam_sq > 1e-10);
 
-    // Analytic 5-octave coastal Gerstner waves + micro-capillary shimmer + ALL 16 live ripples/wakes!
-    let wv = eval_ocean_waves(p_xy, t, depth01);
+    // Analytic 5-octave coastal Gerstner waves + band-limited micro-capillary shimmer + ALL 16 live ripples/wakes!
+    let wv = eval_ocean_waves(p_xy, t, depth01, px_m);
     let dyn = eval_dynamic_ripples(p_xy);
+    let cap_fade = (1.0 - smoothstep(35.0, 140.0, in.fog_distance)) * smoothstep(0.65, 0.16, px_m);
     let cap_p = p_xy * 2.25 + vec2<f32>(t * 0.42, -t * 0.58);
     let c0 = noise3(vec3<f32>(cap_p, t * 0.85));
     let c1 = noise3(vec3<f32>(cap_p + vec2<f32>(0.16, 0.0), t * 0.85));
     let c2 = noise3(vec3<f32>(cap_p + vec2<f32>(0.0, 0.16), t * 0.85));
     let amp = surf.water_params.y;
-    let gx = (wv.y * 1.65 + (c1 - c0) * 0.24) * amp + dyn.y * 1.45;
-    let gy = (wv.z * 1.65 + (c2 - c0) * 0.24) * amp + dyn.z * 1.45;
+    let gx = (wv.y * 1.65 + (c1 - c0) * 0.24 * cap_fade) * amp + dyn.y * 1.45;
+    let gy = (wv.z * 1.65 + (c2 - c0) * 0.24 * cap_fade) * amp + dyn.z * 1.45;
     let n = normalize(vec3<f32>(-gx, -gy, 1.0));
     let ndv = max(dot(n, v), 0.001);
 
@@ -1356,16 +1366,19 @@ fn shade_telos_ocean_water(in: SurfaceOut, is_shallow_overlay: bool) -> vec4<f32
     let ndl = max(dot(n, sun_dir), 0.0);
     let hdv = max(dot(h_vec, v), 0.0);
 
-    let w_rough = mix(0.024, 0.42, foam);
+    let dist_r = smoothstep(45.0, 260.0, in.fog_distance);
+    let w_rough = mix(mix(0.024, 0.18, dist_r), 0.42, foam);
     let a_w = w_rough * w_rough;
     let a2_w = max(a_w * a_w, 1e-5);
     let ggx_spec = ((ggx_ndf(ndh, a2_w) * smith_ggx(ndv, max(ndl, 0.01), w_rough) * fresnel_schlick(hdv, vec3<f32>(0.02)))
                  / max(4.0 * ndv * max(ndl, 0.01), 1e-4)) * ndl;
 
+    let sparkle_fade = (1.0 - smoothstep(30.0, 130.0, in.fog_distance)) * smoothstep(0.55, 0.14, px_m);
     let sp_n1 = noise3(vec3<f32>(p_xy * 3.8 + n.xy * 2.2, t * 2.4));
     let sp_n2 = noise3(vec3<f32>(p_xy * 8.4 - n.xy * 3.1, t * 3.6 + 4.3));
     let sparkle_gate = smoothstep(0.56, 0.90, sp_n1 * 0.55 + sp_n2 * 0.45);
-    let sun_glint = pow(ndh, 220.0) * 1.15 + pow(ndh, 520.0) * sparkle_gate * 3.40;
+    let sun_glint = pow(ndh, mix(220.0, 48.0, dist_r)) * mix(1.15, 0.42, dist_r)
+                  + pow(ndh, 520.0) * sparkle_gate * 3.40 * sparkle_fade;
     let spec_col = (sun_lin * 1.15 + vec3<f32>(0.26, 0.28, 0.24))
                  * ((ggx_spec * 0.48 + sun_glint * surf.ripple_meta.z) * (0.20 + 0.80 * sun_vis) * (1.0 - foam * 0.85));
 
@@ -1398,13 +1411,20 @@ fn shade_telos_ocean_water(in: SurfaceOut, is_shallow_overlay: bool) -> vec4<f32
     }
     rgb = apply_telos_fog(rgb, in.fog_distance);
 
+    // Outer-perimeter feather (`110 m` skirt along `Plane02new`'s retail bounds `X in [-168, 903.9]`,
+    // `Y <= 779.6`) dissolving the distant ocean cleanly into coastal horizon fog/sky with ZERO rectangular cutout!
+    let far_edge_fade = smoothstep(-168.0, -52.0, p_xy.x)
+                      * (1.0 - smoothstep(790.0, 903.0, p_xy.x))
+                      * (1.0 - smoothstep(665.0, 779.0, p_xy.y));
+    rgb = mix(globals.fog_colour.rgb, rgb, smoothstep(0.0, 0.65, far_edge_fade));
+
     // Crystal-clear transparency in the shallow wading bay (shows sunlit sand & chromatic caustics
     // straight underneath!), deepening smoothly BEFORE `Box02` seabed ends (`Y=348.6`) into rich
     // opaque turquoise/cerulean/sapphire so the dropoff past `Box02` is 100% invisible!
     let spec_luma = clamp(max(spec_col.r, max(spec_col.g, spec_col.b)), 0.0, 1.0);
     let seabed_cover = smoothstep(322.0, 345.0, p_xy.y);
     let base_alpha = max(0.18 + 0.74 * smoothstep(0.0, 0.44, depth01), 0.95 * seabed_cover);
-    let out_alpha = clamp((base_alpha + 0.44 * fres + 0.32 * spec_luma + foam * 0.78) * shore_vis, 0.0, 0.98);
+    let out_alpha = clamp((base_alpha + 0.44 * fres + 0.32 * spec_luma + foam * 0.78) * shore_vis * far_edge_fade, 0.0, 0.98);
     return vec4<f32>(rgb, out_alpha);
 }
 
@@ -1687,7 +1707,7 @@ fn fs_telos_seabed(in: SurfaceOut) -> @location(0) vec4<f32> {
     let deep_z_sub = smoothstep(0.45, 0.90, water_z - in.world_pos.z);
     let sub_mask = clamp(max(bay_sub, deep_z_sub), 0.0, 1.0);
     if (sub_mask > 0.005) {
-        let ow_c = eval_ocean_waves(p_xy, t, depth01);
+        let ow_c = eval_ocean_waves(p_xy, t, depth01, 0.0);
         let dyn_c = eval_dynamic_ripples(p_xy);
         let refr_xy = p_xy + (ow_c.yz * 0.72 + dyn_c.yz * 1.10);
         let caust_raw = ocean_caustics_rgb(refr_xy, t * 0.95);

@@ -506,6 +506,7 @@ impl Area {
             }
             if self.name.eq_ignore_ascii_case("201tel") || self.name.eq_ignore_ascii_case("202tel") {
                 tsl_sim::citadel_hangar_shop::append_vehicle_yard_walkmesh(&mut walkmesh);
+                tsl_sim::citadel_offgrid_rooms::append_offgrid_rooms_walkmesh(&mut walkmesh);
             }
         }
         if self.name.eq_ignore_ascii_case("261tel") {

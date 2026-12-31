@@ -270,10 +270,15 @@ pub fn module_lights(module: &str) -> Vec<PhaseALight> {
     let m = module.to_ascii_lowercase();
     match m.as_str() {
         "003ebo" => Vec::new(),
-        "201tel" => crate::citadel_hangar_shop::module_lights(&m),
+        "201tel" => {
+            let mut lights = crate::citadel_hangar_shop::module_lights(&m);
+            lights.extend(crate::citadel_offgrid_rooms::module_lights(&m));
+            lights
+        }
         "202tel" => {
             let mut lights = crate::telos_tsf_dispatch::module_lights(&m);
             lights.extend(crate::citadel_hangar_shop::module_lights(&m));
+            lights.extend(crate::citadel_offgrid_rooms::module_lights(&m));
             lights
         }
         "207tel" => vec![
@@ -2850,6 +2855,7 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
     let surf_pol_added = crate::telos_surface_politics::ensure_module_hooks(runner);
     let tsf_disp_added = crate::telos_tsf_dispatch::ensure_module_hooks(runner);
     let shop_added = crate::citadel_hangar_shop::ensure_module_hooks(runner);
+    let offgrid_added = crate::citadel_offgrid_rooms::ensure_module_hooks(runner);
     let mid_fac_added = crate::midgame_factions::ensure_module_hooks(runner);
     let res_cas_added = crate::resonance_cascades::ensure_module_hooks(runner);
     let pal_added = crate::telos_palindrome::ensure_module_hooks(runner);
@@ -2861,6 +2867,7 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
         + surf_pol_added
         + tsf_disp_added
         + shop_added
+        + offgrid_added
         + mid_fac_added
         + res_cas_added
         + pal_added;

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Project Redemption — Telos IV Surface (`231tel`) Blasted Basalt Cliffs PBR Textures & Hero Outcrops (V4)
+Project Redemption -- Telos IV Surface (`231tel`) Blasted Basalt Cliffs PBR Textures & Hero Outcrops (V4)
 (Blender 4.5 CPU + NumPy, 100% Clean-Room Procedural, `extras.odyssey_z_up = true`,
  0 inverted UVs, 0 red backfaces, 1024px embedded PBR maps, verified normal/AO/seam metrics)
 

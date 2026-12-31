@@ -221,6 +221,8 @@ enum PipelineKind {
     Normal,
     /// The same without depth writes (background geometry).
     NormalNoDepthWrite,
+    /// Two-sided alpha-blended translucent geometry without depth writes (exterior Chaos storm curtains).
+    NormalNoDepthWriteTwoSided,
     /// SRC_ALPHA, ONE without depth writes.
     Additive,
     /// ONE, ZERO with the alpha test.
@@ -758,6 +760,7 @@ impl Gpu {
             PipelineKind::PunchThrough,
             PipelineKind::PunchThroughTwoSided,
             PipelineKind::NormalNoDepthWrite,
+            PipelineKind::NormalNoDepthWriteTwoSided,
             PipelineKind::NormalTwoSided,
             PipelineKind::Additive,
             PipelineKind::AdditiveTwoSided,
@@ -1079,7 +1082,9 @@ fn build_mesh_pipeline(
         PipelineKind::Hologram => (Some(gl_blend(wgpu::BlendFactor::One, wgpu::BlendFactor::SrcAlpha)), false, wgpu::ColorWrites::ALL),
         PipelineKind::HologramSight => (Some(gl_blend(wgpu::BlendFactor::SrcAlpha, wgpu::BlendFactor::One)), false, wgpu::ColorWrites::ALL),
         PipelineKind::Normal | PipelineKind::NormalTwoSided => (Some(wgpu::BlendState::ALPHA_BLENDING), true, wgpu::ColorWrites::ALL),
-        PipelineKind::NormalNoDepthWrite => (Some(wgpu::BlendState::ALPHA_BLENDING), false, wgpu::ColorWrites::ALL),
+        PipelineKind::NormalNoDepthWrite | PipelineKind::NormalNoDepthWriteTwoSided => {
+            (Some(wgpu::BlendState::ALPHA_BLENDING), false, wgpu::ColorWrites::ALL)
+        }
         PipelineKind::Additive | PipelineKind::AdditiveTwoSided => (
             Some(wgpu::BlendState {
                 color: wgpu::BlendComponent {
@@ -1119,7 +1124,10 @@ fn build_mesh_pipeline(
             front_face: wgpu::FrontFace::Ccw,
             cull_mode: if matches!(
                 kind,
-                PipelineKind::NormalTwoSided | PipelineKind::AdditiveTwoSided | PipelineKind::PunchThroughTwoSided
+                PipelineKind::NormalTwoSided
+                    | PipelineKind::NormalNoDepthWriteTwoSided
+                    | PipelineKind::AdditiveTwoSided
+                    | PipelineKind::PunchThroughTwoSided
             ) {
                 None
             } else {
@@ -3208,7 +3216,16 @@ impl Gpu {
                         Blend::Additive => PipelineKind::Additive,
                         Blend::PunchThrough | Blend::Opaque if two_sided => PipelineKind::PunchThroughTwoSided,
                         Blend::PunchThrough | Blend::Opaque => PipelineKind::PunchThrough,
-                        Blend::Normal if stage == 0 || item.name.starts_with("pr_232_gas_plume_") => PipelineKind::NormalNoDepthWrite,
+                        Blend::Normal if item.name.starts_with("__pr_tel_surf_chaos_") => {
+                        PipelineKind::NormalNoDepthWriteTwoSided
+                    }
+                    Blend::Normal if stage == 0 || item.name.starts_with("pr_232_gas_plume_") => {
+                        if two_sided {
+                            PipelineKind::NormalNoDepthWriteTwoSided
+                        } else {
+                            PipelineKind::NormalNoDepthWrite
+                        }
+                    }
                         Blend::Normal if two_sided => PipelineKind::NormalTwoSided,
                         Blend::Normal => PipelineKind::Normal,
                     },
@@ -3610,7 +3627,16 @@ impl Gpu {
                     Blend::Additive => PipelineKind::Additive,
                     Blend::PunchThrough | Blend::Opaque if two_sided => PipelineKind::PunchThroughTwoSided,
                     Blend::PunchThrough | Blend::Opaque => PipelineKind::PunchThrough,
-                    Blend::Normal if stage == 0 || item.name.starts_with("pr_232_gas_plume_") => PipelineKind::NormalNoDepthWrite,
+                    Blend::Normal if item.name.starts_with("__pr_tel_surf_chaos_") => {
+                        PipelineKind::NormalNoDepthWriteTwoSided
+                    }
+                    Blend::Normal if stage == 0 || item.name.starts_with("pr_232_gas_plume_") => {
+                        if two_sided {
+                            PipelineKind::NormalNoDepthWriteTwoSided
+                        } else {
+                            PipelineKind::NormalNoDepthWrite
+                        }
+                    }
                     Blend::Normal if two_sided => PipelineKind::NormalTwoSided,
                     Blend::Normal => PipelineKind::Normal,
                     },

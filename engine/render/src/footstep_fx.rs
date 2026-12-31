@@ -9,7 +9,7 @@
 //!    - **Beach / Sand:** Alternating left/right depressed armored bootprint decals aligned
 //!      flush to sloped walkmesh triangles and rotated to creature facing heading, persisting
 //!      ~6.8 s with smooth alpha fade, plus speed-scaled sunlit sand-kick dust puffs.
-//!    - **Shallow Coastal Water:** Super Mario Sunshine–style staggered concentric expanding
+//!    - **Shallow Coastal Water:** Super Mario Sunshine-style staggered concentric expanding
 //!      turquoise/white water ripple rings + sunlit specular crest glint on the water plane,
 //!      sparkling arcing splash droplets + spray crown, and a 16-slot live `WaterRippleImpact`
 //!      ring buffer feeding `telos_surface.rs`'s GPU ocean ripple/caustic shader.
@@ -42,7 +42,7 @@ pub const TELOS_SURFACE_WATER_Z: f32 = 94.09;
 pub const MAX_DYNAMIC_WATER_RIPPLES: usize = 16;
 /// Lifetime (seconds) of a GPU water ripple impact record.
 pub const WATER_RIPPLE_IMPACT_LIFE_S: f32 = 1.95;
-/// Persistence duration (seconds) of depressed sand/dirt footprint decals (within 5–8 s).
+/// Persistence duration (seconds) of depressed sand/dirt footprint decals (within 5-8 s).
 pub const FOOTPRINT_LIFE_S: f32 = 6.8;
 /// Maximum simultaneous sand footprint decals (ring-buffered, zero perf regression).
 pub const MAX_SAND_FOOTPRINTS: usize = 96;
@@ -181,7 +181,7 @@ pub enum AreaFootstepBiome {
 /// and `261tel` polar snow disambiguation (`mat 9` outdoors at `X < 500.0` is `Snow`).
 /// Note: in `231tel`, dry beach (`mat 1`, `Z=93.99..94.24`) and shallow coastal bay water
 /// (`mat 13`, `Z=94.02..94.16`) overlap in Z, so walkmesh material ID ALWAYS governs the
-/// shoreline boundary — dry `mat 1` sand is never falsely promoted to water!
+/// shoreline boundary -- dry `mat 1` sand is never falsely promoted to water!
 /// Exact 13-knot Catmull-Rom `231telD` coastal bay shoreline Y(x) matching
 /// `telos_surface::telos_bay_shore_y` and `TELOS_SURFACE_WGSL::telos_bay_shore_y` 1:1 so
 /// shallow-water ripple rings ONLY fire inside visible translucent water (never on dry beach sand!).
@@ -209,14 +209,22 @@ pub fn classify_surface_material(
         return SurfaceKind::Sand;
     }
 
+    // Row 0 (`NotDefined` in retail `surfacemat.2da`, whose display Name is `"Dirt"`) must NEVER
+    // classify as beach sand or dirt decals!
+    if surface_row <= 0 {
+        return SurfaceKind::None;
+    }
+
     // 1. Check explicit `surfacemat.2da` Label / Name strings first (supports mods & custom rows).
     if let Some(table) = surfacemat
-        && surface_row >= 0
         && (surface_row as usize) < table.rows()
     {
         let r = surface_row as usize;
         let label = table.get(r, "label").unwrap_or("").trim().to_ascii_lowercase();
         let name = table.get(r, "name").unwrap_or("").trim().to_ascii_lowercase();
+        if label == "notdefined" {
+            return SurfaceKind::None;
+        }
         let has = |needle: &str| label.contains(needle) || name.contains(needle);
         if has("water") || has("puddle") || has("swamp") || label == "mud" {
             return SurfaceKind::ShallowWater;
@@ -279,16 +287,23 @@ pub fn classify_surface_material(
         }
         10 | 18 => SurfaceKind::Metal,
         14 => SurfaceKind::Leaves,
-        0 => SurfaceKind::Dirt,
         _ => SurfaceKind::None,
     }
 }
 
 fn classify_dirt_vs_sand(world_pos: [f32; 3], water_level_z: Option<f32>, is_telos_surface: bool) -> SurfaceKind {
-    // In `231tel` (Telos Surface Restoration Zone), `231telD` coastal beach sand (`mat 1`) sits at
-    // `Z = 93.99..94.24, Y = 282.5..314.8`, while `231telA` crash crater dirt sits up at `Z = 110..112.8`.
-    if is_telos_surface && (world_pos[2] < 100.0 || world_pos[1] > 280.0) {
-        return SurfaceKind::Sand;
+    // In `231tel` (Telos Surface Restoration Zone), retail `231telD` coastal beach sand (`mat 1`)
+    // exists strictly along the north bay shoreline (`X=299..426, Y=281.5..316.0, Z=93.6..94.7`).
+    // Returning early prevents `water_level_z` from misclassifying south-canyon cliffs (`Z ~ 94.1`) as sand!
+    if is_telos_surface {
+        return if (299.0..=426.0).contains(&world_pos[0])
+            && (281.5..=316.0).contains(&world_pos[1])
+            && (93.6..=94.7).contains(&world_pos[2])
+        {
+            SurfaceKind::Sand
+        } else {
+            SurfaceKind::Dirt
+        };
     }
     if let Some(wz) = water_level_z
         && (world_pos[2] - wz).abs() <= 1.25
@@ -699,7 +714,7 @@ pub fn compute_boot_plant(
     if fwd_xy.length_squared() < 0.25 {
         fwd_xy = Vec3::Y;
     }
-    // Right-handed +Z up: forward × +Z = right.
+    // Right-handed +Z up: forward x +Z = right.
     let right_xy = fwd_xy.cross(Vec3::Z).normalize_or(Vec3::X);
 
     // Slight forward stride reach scaled gently by speed (walk ~0.08m, run ~0.14m).
@@ -715,7 +730,7 @@ pub fn compute_boot_plant(
     let surface_pt = Vec3::new(creature_pos.x + offset_xy.x, creature_pos.y + offset_xy.y, ground_z + dz.clamp(-0.25, 0.25));
     let pos = surface_pt + n * FOOTPRINT_NORMAL_LIFT_M;
 
-    // Align quad's `+Z` onto `n`, then solve `slope_yaw` around `n` so quad's `+Y` (`up = n × right`)
+    // Align quad's `+Z` onto `n`, then solve `slope_yaw` around `n` so quad's `+Y` (`up = n x right`)
     // points along creature facing projected onto the slope!
     let slope_quat = Quat::from_rotation_arc(Vec3::Z, n);
     let fwd_slope = (fwd_xy - n * fwd_xy.dot(n)).normalize_or(fwd_xy);
@@ -1043,9 +1058,9 @@ pub fn emit_sand_or_dirt_step(
     // 2. Speed-scaled sunlit sand-kick dust puffs spawning near the heel/toe push-off.
     let speed_t = ((speed - 1.2) / 4.2).clamp(0.0, 1.0);
     let puff_count: usize = if is_sand {
-        2 + (speed_t * 3.0).round() as usize // walk: 2 puffs, run/sprint: 4–5 puffs
+        2 + (speed_t * 3.0).round() as usize // walk: 2 puffs, run/sprint: 4-5 puffs
     } else {
-        1 + (speed_t * 2.0).round() as usize // inland dirt: 1–3 subtler puffs
+        1 + (speed_t * 2.0).round() as usize // inland dirt: 1-3 subtler puffs
     };
     let heel_origin = plant.pos - plant.forward * 0.11 + plant.normal * 0.04;
     for _ in 0..puff_count {
@@ -1136,7 +1151,7 @@ pub fn emit_water_step(
     state.record_water_ripple_impact([plant.pos.x, plant.pos.y], water_surface_z, time_s, strength);
 
     // 4. Sparkling sunlit water-splash droplets arcing up and outward from the wading boot!
-    let drop_count: usize = 6 + (speed_t * 5.0).round() as usize; // walk: 6, run: 10–11
+    let drop_count: usize = 6 + (speed_t * 5.0).round() as usize; // walk: 6, run: 10-11
     for i in 0..drop_count {
         let base_ang = (i as f32 / drop_count as f32) * std::f32::consts::TAU;
         let ang = base_ang + (state.next_f32() - 0.5) * 0.55;
@@ -1180,7 +1195,7 @@ pub fn emit_water_step(
     }
 }
 
-/// Spawns 1–2 subtle sunlit grass/pollen motes on brisk running/sprinting strides across meadows.
+/// Spawns 1-2 subtle sunlit grass/pollen motes on brisk running/sprinting strides across meadows.
 pub fn emit_grass_sprint_motes(
     state: &mut FootstepSurfaceState,
     dust_emitter: &mut Emitter,
@@ -1709,7 +1724,7 @@ pub fn build_snow_puff_rgba() -> (u32, u32, Vec<u8>) {
     build_dust_atlas_with_palette([0.80, 0.89, 0.98], [0.98, 0.99, 1.00])
 }
 
-/// Generates a `256 x 256` RGBA8 Super Mario Sunshine–style concentric turquoise & luminous white
+/// Generates a `256 x 256` RGBA8 Super Mario Sunshine-style concentric turquoise & luminous white
 /// water ripple ring (transparent hollow center, razor-crisp sunlit liquid wave crest, Caribbean
 /// turquoise refraction band, delicate inner capillary echo ring, and strict zero-alpha outer margin).
 pub fn build_water_ripple_rgba() -> (u32, u32, Vec<u8>) {
@@ -2153,7 +2168,7 @@ mod tests {
         assert!((flat_left.pos.z - (94.10 + FOOTPRINT_NORMAL_LIFT_M)).abs() < 1e-4);
         assert!(flat_left.slope_yaw.abs() < 1e-4, "facing +Y on flat ground should have yaw ~0, got {}", flat_left.slope_yaw);
 
-        // Facing +X: right is -Y, quad +Y (up = Z × right) must align with +X!
+        // Facing +X: right is -Y, quad +Y (up = Z x right) must align with +X!
         let east = compute_boot_plant(pos, Vec3::X, 94.10, Vec3::Z, FootSide::Right, 3.0);
         let quad = crate::particles::axis_angle(east.normal, east.slope_yaw) * east.slope_quat;
         let q_right = quad * Vec3::X;

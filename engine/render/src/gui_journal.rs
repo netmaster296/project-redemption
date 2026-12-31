@@ -170,7 +170,9 @@ impl Journal {
                 let name = menu_data::parsed(&mut w.host, &raw_name, cx.player);
                 let text = menu_data::parsed(&mut w.host, &text, cx.player);
                 out.push(Quest { name, raw_name, text, done, when: (e.date, e.time), priority, planet, new: false });
-            } else if let Some((title, body, done, planet)) = tsl_sim::phase_a::custom_journal_entry(&e.plot_id, e.state) {
+            } else if let Some((title, body, done, planet)) = tsl_sim::phase_a::custom_journal_entry(&e.plot_id, e.state)
+                .or_else(|| tsl_render::telos_tank_golem_narrative::custom_journal_entry(&e.plot_id, e.state))
+            {
                 let raw_name = title.as_bytes().to_vec();
                 let name = menu_data::parsed(&mut w.host, &raw_name, cx.player);
                 let text = menu_data::parsed(&mut w.host, body.as_bytes(), cx.player);

@@ -24,20 +24,16 @@ use tsl_nwscript::vm::Value;
 use tsl_render::camera::Camera;
 use tsl_render::effects::FrameEffects;
 use tsl_render::faction_reputation::{
-    FactionId, FactionSnapshot, evaluate_resonances, snapshot_from_runner,
-    sync_runner_galactic_globals, sync_runner_telos_globals,
+    FactionSnapshot, evaluate_resonances, persist_active_resonances, snapshot_from_runner,
 };
 use tsl_render::follow::shake_ms;
 use tsl_render::planetary_lighting::vanilla_lighting_override_disabled;
 use tsl_render::player_speeder::{
-    GLOBAL_TELOS_SPEEDER_FLAGS, GLOBAL_TELOS_SPEEDER_STATE, PartySpeederState,
-    SPEEDER_FLAG_BAODUR_INFLUENCE, SPEEDER_FLAG_SCAVENGED_BROKEN, SpeederCombatAction,
-    SpeederCompanionSnap, SpeederCondition, SpeederDialogueContext, SpeederEvent,
-    SpeederHostileSnap, SpeederInteractKind, SpeederSimEvent, SpeederUpdateContext,
-    WreckSalvageSpot, apply_baodur_repair_influence, build_baodur_speeder_dlg,
-    detect_baodur_presence, effective_repair_skill, get_speeder_global,
-    is_telos_surface_speeder_module, set_speeder_global,
+    PartySpeederState, SpeederCombatAction, SpeederCompanionSnap, SpeederDialogueContext,
+    SpeederEvent, SpeederHostileSnap, SpeederInteractKind, SpeederSimEvent, SpeederUpdateContext,
+    WreckSalvageSpot, build_baodur_speeder_dlg, is_telos_surface_speeder_module,
 };
+use tsl_render::polar_academy::{self, PolarAcademyState};
 use tsl_render::scene::Scene;
 use tsl_render::sound_calls::{self, Call};
 use tsl_render::swoop_driveby::{
@@ -60,10 +56,11 @@ use tsl_render::telos_tank_boss::{
     TankBossAction, TankBossSimInput, TankDamageKind, TankPartyTarget, TelosTankBossState,
 };
 use tsl_render::telos_tank_golem_narrative::{
-    ExileNarrativeStats, GLOBAL_GOLEM_EARLY_FORCE_SIGHT, GLOBAL_GOLEM_STATE,
-    GLOBAL_KREIA_OUTSIDE_FSIGHT, GOLEM_STATE_CONFRONTATION_DONE, GOLEM_STATE_HONOR_COMBAT,
-    KREIA_EXT_AVAILABLE, TelosGolemNarrativeState, build_golem_cutscene_dlg,
-    build_kreia_confrontation_dlg,
+    DLG_EPIPHANY_BASE, DLG_EPIPHANY_KREIA, DLG_EPIPHANY_SURFACE, DLG_KREIA_EXT_MEDITATE,
+    DLG_KREIA_GOLEM_POST, DLG_TELOS_GOLEM_75, EpiphanySource, ExileNarrativeStats,
+    TelosGolemNarrativeState, build_epiphany_dlg, build_golem_cutscene_dlg,
+    build_kreia_confrontation_dlg, build_kreia_meditation_dlg, is_epiphany_claimed,
+    is_kreia_active_and_conscious, register_all_golem_narrative_dlgs,
 };
 use tsl_render::vfx::{On, Request as VfxRequest};
 use tsl_render::window::{
@@ -71,7 +68,6 @@ use tsl_render::window::{
     RedeemedSimHitEvent, TelosLiveHudContext,
 };
 use tsl_sim::area::Thing;
-use tsl_sim::disturbances::{GLOBAL_FORCE_SIGHT, grant_force_sight};
 use tsl_sim::script::Runner;
 use tsl_world::ObjectId;
 
@@ -140,10 +136,10 @@ pub struct TelosOverhaulRuntime {
     golem_narrative: TelosGolemNarrativeState,
     golem_cutscene_dlg_running: bool,
     golem_defeat_dlg_running: bool,
+    polar_academy: Option<PolarAcademyState>,
     bound_tank_sim_id: Option<u32>,
     faction_sync_accum_s: f32,
     faction_seeded: bool,
-    faction_seen_toasts: HashSet<(FactionId, String)>,
     last_in_dialog: bool,
     last_faction_snapshot: Option<FactionSnapshot>,
     prev_hp_by_sim_id: HashMap<u32, i32>,
@@ -181,10 +177,10 @@ impl TelosOverhaulRuntime {
             golem_narrative: TelosGolemNarrativeState::new(),
             golem_cutscene_dlg_running: false,
             golem_defeat_dlg_running: false,
+            polar_academy: None,
             bound_tank_sim_id: None,
             faction_sync_accum_s: 0.0,
             faction_seeded: false,
-            faction_seen_toasts: HashSet::new(),
             last_in_dialog: false,
             last_faction_snapshot: None,
             prev_hp_by_sim_id: HashMap::new(),
@@ -217,10 +213,11 @@ impl TelosOverhaulRuntime {
         self.tank_boss.reset();
         self.golem_cutscene_dlg_running = false;
         self.golem_defeat_dlg_running = false;
+        self.polar_academy = None;
         self.bound_tank_sim_id = None;
         self.faction_sync_accum_s = 0.0;
-        self.faction_seeded = false;
-        self.faction_seen_toasts.clear();
+        // Preserve `self.faction_seeded` across module transitions so previously seeded standings
+        // never re-suppress or re-spam after crossing area loads!
         self.last_in_dialog = false;
         self.prev_hp_by_sim_id.clear();
         self.prev_stunned_ids.clear();
@@ -346,11 +343,10 @@ impl TelosOverhaulRuntime {
                 true
             }
             SpeederInteractKind::FieldPatchDisabledSpeeder => {
-                let (baodur_in_party, _) = detect_baodur_presence(runner);
-                let repair_skill = effective_repair_skill(runner, pc_id);
+                let dctx = SpeederDialogueContext::from_runner(runner);
                 let ok = self
                     .party_speeder
-                    .field_repair_disabled(baodur_in_party, repair_skill);
+                    .field_repair_disabled(dctx.baodur_in_party, dctx.party_best_repair);
                 self.dispatch_speeder_outputs(runner, pc_id, scene, instance_of);
                 ok
             }
@@ -439,8 +435,13 @@ impl TelosOverhaulRuntime {
         if self.active_module != module {
             self.reset_for_module_leave(Some(scene));
             self.active_module = module.clone();
+            register_all_golem_narrative_dlgs(runner);
+            self.ensure_golem_epiphany_and_meditation_hooks(runner, &module);
             self.golem_narrative.sync_from_runner(runner);
             self.sync_factions_and_resonances(runner);
+            if polar_academy::is_polar_academy_module(&module) {
+                self.polar_academy = Some(polar_academy::apply_polar_academy_atmosphere(scene));
+            }
             if is_telos_surface_tactical_module(&module) {
                 self.swoop_driveby.init_for_module(&module, scene);
             }
@@ -453,6 +454,10 @@ impl TelosOverhaulRuntime {
                 self.party_speeder
                     .init_for_module(&module, Some(runner), scene, wm);
             }
+        }
+
+        if let Some(pa) = self.polar_academy.as_mut() {
+            polar_academy::update_polar_academy(pa, scene, dt.clamp(0.0, 0.1));
         }
 
         let in_dialog = runner.server.dialogue.gui_state != 0
@@ -468,31 +473,27 @@ impl TelosOverhaulRuntime {
             self.sync_factions_and_resonances(runner);
         }
 
-        // Complete pending native speeder repair dialogue cleanly on conversation exit.
+        // Sync speeder state strictly from persistent `PR_TEL_SPEEDER_ST`/`FL` globals mutated by
+        // actual `pr_spdr_*` dialogue scripts (Escape or "Leave" causes ZERO repair / ZERO Influence!).
         if dialog_just_closed && self.speeder_dlg_running {
             self.speeder_dlg_running = false;
-            self.finalize_speeder_dialogue_outcome(runner, pc_id, scene, instance_of);
+            self.party_speeder.sync_from_runner(runner);
+            self.dispatch_speeder_outputs(runner, pc_id, scene, instance_of);
         }
 
         // Resume `232tel` Tank Droid boss cleanly into Honor-Awakened combat once 75% cutscene closes.
+        // Early Force Sight is ONLY granted if the player clicked `[Intelligence 16]` firing `pr_glm_fsight`
+        // (pressing Escape returns `early_sight == false` with ZERO free Force Sight!).
         if dialog_just_closed && self.golem_cutscene_dlg_running {
             self.golem_cutscene_dlg_running = false;
-            let stats = ExileNarrativeStats::from_runner(runner);
-            let early_sight = stats.passes_early_force_sight();
+            let early_sight = self.golem_narrative.finalize_golem_cutscene_exit(runner);
             if early_sight {
-                grant_force_sight(runner);
-                set_telos_global_num(runner, GLOBAL_GOLEM_EARLY_FORCE_SIGHT, 1);
-                set_telos_global_num(runner, GLOBAL_FORCE_SIGHT, 1);
-                set_telos_global_num(runner, GLOBAL_KREIA_OUTSIDE_FSIGHT, KREIA_EXT_AVAILABLE);
                 self.pending_notices.push(TelosHudNotice {
                     text: "FORCE SIGHT AWAKENED [INT 16]".to_string(),
                     color: [0.68, 0.48, 1.0],
                     duration_s: 4.0,
                 });
             }
-            set_telos_global_num(runner, GLOBAL_GOLEM_STATE, GOLEM_STATE_HONOR_COMBAT);
-            let _ = self.golem_narrative.abort_active_dialogue(Some(runner));
-            self.golem_narrative.sync_from_runner(runner);
             let resume_actions = self
                 .tank_boss
                 .resume_from_awakened_cutscene(early_sight, scene);
@@ -500,9 +501,7 @@ impl TelosOverhaulRuntime {
         }
         if dialog_just_closed && self.golem_defeat_dlg_running {
             self.golem_defeat_dlg_running = false;
-            set_telos_global_num(runner, GLOBAL_GOLEM_STATE, GOLEM_STATE_CONFRONTATION_DONE);
-            let _ = self.golem_narrative.abort_active_dialogue(Some(runner));
-            self.golem_narrative.sync_from_runner(runner);
+            self.golem_narrative.finalize_kreia_confrontation_exit(runner);
         }
         self.golem_narrative.step_vision(dt.clamp(0.0, 0.1));
 
@@ -1803,12 +1802,12 @@ impl TelosOverhaulRuntime {
                     runner
                         .server
                         .dialogue
-                        .register_custom_dlg("pr_tel_golem75", dlg);
+                        .register_custom_dlg(DLG_TELOS_GOLEM_75, dlg);
                     let _ = runner.engine_call(
                         "ActionStartConversation",
                         &[
                             Value::Object(pc_id),
-                            Value::String("pr_tel_golem75".into()),
+                            Value::String(DLG_TELOS_GOLEM_75.into()),
                             Value::Int(0),
                             Value::Int(0),
                             Value::Int(1),
@@ -1835,12 +1834,12 @@ impl TelosOverhaulRuntime {
                     runner
                         .server
                         .dialogue
-                        .register_custom_dlg("pr_tel_kreia_g", dlg);
+                        .register_custom_dlg(DLG_KREIA_GOLEM_POST, dlg);
                     let _ = runner.engine_call(
                         "ActionStartConversation",
                         &[
                             Value::Object(pc_id),
-                            Value::String("pr_tel_kreia_g".into()),
+                            Value::String(DLG_KREIA_GOLEM_POST.into()),
                             Value::Int(0),
                             Value::Int(0),
                             Value::Int(1),
@@ -2138,118 +2137,174 @@ impl TelosOverhaulRuntime {
         }
     }
 
-    fn finalize_speeder_dialogue_outcome(
-        &mut self,
-        runner: &mut Runner,
-        pc_id: u32,
-        scene: &mut Scene,
-        instance_of: &impl Fn(u32) -> Option<usize>,
-    ) {
-        let dctx = SpeederDialogueContext::from_runner(runner);
-        match self.party_speeder.condition() {
-            SpeederCondition::Broken => {
-                if dctx.can_scavenge_broken() || dctx.has_repair_parts() {
-                    self.party_speeder.mark_scavenged(false);
-                    set_speeder_global(
-                        runner,
-                        GLOBAL_TELOS_SPEEDER_STATE,
-                        SpeederCondition::Scavenged.to_global_state(),
-                    );
-                    let fl = get_speeder_global(runner, GLOBAL_TELOS_SPEEDER_FLAGS);
-                    set_speeder_global(
-                        runner,
-                        GLOBAL_TELOS_SPEEDER_FLAGS,
-                        fl | SPEEDER_FLAG_SCAVENGED_BROKEN,
-                    );
-                }
-                if dctx.baodur_in_party || dctx.baodur_on_comlink || dctx.can_solo_juryrig() {
-                    let tuned = dctx.can_baodur_collab_influence();
-                    if tuned {
-                        let fl = get_speeder_global(runner, GLOBAL_TELOS_SPEEDER_FLAGS);
-                        if (fl & SPEEDER_FLAG_BAODUR_INFLUENCE) == 0 {
-                            apply_baodur_repair_influence(runner, 8);
-                            set_speeder_global(
-                                runner,
-                                GLOBAL_TELOS_SPEEDER_FLAGS,
-                                fl | SPEEDER_FLAG_BAODUR_INFLUENCE,
-                            );
-                        }
-                    }
-                    self.party_speeder.complete_field_repair(tuned);
-                    set_speeder_global(
-                        runner,
-                        GLOBAL_TELOS_SPEEDER_STATE,
-                        SpeederCondition::Operational.to_global_state(),
-                    );
-                }
-            }
-            SpeederCondition::Scavenged => {
-                if dctx.baodur_in_party || dctx.baodur_on_comlink || dctx.can_solo_juryrig() {
-                    let tuned = dctx.can_baodur_collab_influence();
-                    if tuned {
-                        let fl = get_speeder_global(runner, GLOBAL_TELOS_SPEEDER_FLAGS);
-                        if (fl & SPEEDER_FLAG_BAODUR_INFLUENCE) == 0 {
-                            apply_baodur_repair_influence(runner, 8);
-                            set_speeder_global(
-                                runner,
-                                GLOBAL_TELOS_SPEEDER_FLAGS,
-                                fl | SPEEDER_FLAG_BAODUR_INFLUENCE,
-                            );
-                        }
-                    }
-                    self.party_speeder.complete_field_repair(tuned);
-                    set_speeder_global(
-                        runner,
-                        GLOBAL_TELOS_SPEEDER_STATE,
-                        SpeederCondition::Operational.to_global_state(),
-                    );
-                }
-            }
-            _ => {}
-        }
-        self.dispatch_speeder_outputs(runner, pc_id, scene, instance_of);
-    }
-
     fn sync_factions_and_resonances(&mut self, runner: &mut Runner) {
-        let rep_telos = sync_runner_telos_globals(runner);
-        let rep_gal = sync_runner_galactic_globals(runner);
+        // Strictly gated behind Citadel Restoration Droid delivery (`PR_REP_UNLOCKED != 0 ||
+        // 203TEL_DroidInt_1 >= 4`): ZERO firing on Peragus, Harbinger, or pre-rescue Citadel!
+        if !tsl_sim::faction_bridge::is_reputation_active(runner) {
+            return;
+        }
+        // Single authoritative retail ledger sync -> emits White/Black Flag popups cleanly with
+        // zero double-writer race against `faction_reputation.rs`!
+        let _ = tsl_sim::faction_bridge::poll_and_sync(runner);
         let snap = snapshot_from_runner(runner);
-        let _resonances = evaluate_resonances(&snap);
+        let resonances = evaluate_resonances(&snap);
+        let newly_active = persist_active_resonances(&mut runner.server.globals, &resonances);
         let seeded = self.faction_seeded;
         self.faction_seeded = true;
-        for toast in rep_telos.toasts.into_iter().chain(rep_gal.toasts.into_iter()) {
-            let key = (toast.faction, toast.reason.clone());
-            if !self.faction_seen_toasts.insert(key) || !seeded {
-                continue;
+        if seeded {
+            for res_id in newly_active {
+                let title = resonances
+                    .iter()
+                    .find(|r| r.def.id == res_id)
+                    .map_or("FORCE ECHO", |r| r.def.title);
+                self.pending_notices.push(TelosHudNotice {
+                    text: format!("RESONANCE: {title}"),
+                    color: [0.74, 0.54, 1.0],
+                    duration_s: 3.6,
+                });
             }
-            let color = if toast.delta >= 0 {
-                [0.42, 0.94, 0.80]
-            } else {
-                [1.0, 0.44, 0.34]
-            };
-            let sign = if toast.delta >= 0 { "+" } else { "" };
-            self.pending_notices.push(TelosHudNotice {
-                text: format!(
-                    "{} {}{} ({})",
-                    toast.faction.short_label(),
-                    sign,
-                    toast.delta,
-                    toast.standing.label()
-                ),
-                color,
-                duration_s: 3.2,
-            });
         }
         self.last_faction_snapshot = Some(snap);
     }
+
+    /// Spawns lightweight, walkmesh-clamped interactive Telos `+INT` epiphany nodes (`pr_tel_epi1..3`)
+    /// and outside-Ebon-Hawk Kreia Force Sight meditation hook (`pr_tel_kreia_m`) so every Golem
+    /// narrative dialogue is 100% reachable live in-game with zero dead code.
+    fn ensure_golem_epiphany_and_meditation_hooks(&self, runner: &mut Runner, module: &str) {
+        let stats = ExileNarrativeStats::from_runner(runner);
+        // Refresh dynamic epiphany & meditation DLGs for the player's current stats/skills.
+        for (resref, src) in [
+            (DLG_EPIPHANY_SURFACE, EpiphanySource::SurfaceHarmonicArrays),
+            (DLG_EPIPHANY_BASE, EpiphanySource::MilitaryBaseAnomalyLogs),
+            (DLG_EPIPHANY_KREIA, EpiphanySource::KreiaDialecticOfScars),
+        ] {
+            runner
+                .server
+                .dialogue
+                .register_custom_dlg(resref, build_epiphany_dlg(src, &stats));
+        }
+        if self
+            .golem_narrative
+            .can_offer_kreia_outside_meditation(module, Some(runner))
+            && is_kreia_active_and_conscious(runner)
+        {
+            runner
+                .server
+                .dialogue
+                .register_custom_dlg(DLG_KREIA_EXT_MEDITATE, build_kreia_meditation_dlg(&stats));
+            spawn_telos_narrative_placeable(
+                runner,
+                b"pr_kreia_med",
+                "Quiet Reflection: Kreia's Lesson",
+                DLG_KREIA_EXT_MEDITATE,
+                34,
+                None,
+            );
+        }
+
+        let spec: Option<(&[u8], &str, &str, EpiphanySource, [f32; 3])> = match module {
+            "231tel" => Some((
+                b"pr_epi_surf",
+                "Ithorian Harmonic Relay",
+                DLG_EPIPHANY_SURFACE,
+                EpiphanySource::SurfaceHarmonicArrays,
+                [238.5, 267.5, 111.2],
+            )),
+            "232tel" => Some((
+                b"pr_epi_base",
+                "Sublevel Telemetry Console",
+                DLG_EPIPHANY_BASE,
+                EpiphanySource::MilitaryBaseAnomalyLogs,
+                [100.0, 118.0, 6.88],
+            )),
+            "233tel" => Some((
+                b"pr_epi_kreia",
+                "Scorched Ridge Overlook",
+                DLG_EPIPHANY_KREIA,
+                EpiphanySource::KreiaDialecticOfScars,
+                [196.0, 212.0, 99.0],
+            )),
+            _ => None,
+        };
+        if let Some((tag, display_name, dlg, src, hint_pos)) = spec
+            && !is_epiphany_claimed(runner, src)
+        {
+            spawn_telos_narrative_placeable(runner, tag, display_name, dlg, 34, Some(hint_pos));
+        }
+    }
 }
 
-fn set_telos_global_num(runner: &mut Runner, name: &str, value: u8) {
-    let g = &mut runner.server.globals;
-    if globals::find(g, name.as_bytes()).is_none() {
-        let _ = globals::add(g, name.as_bytes(), globals::KIND_NUMBER);
+fn spawn_telos_narrative_placeable(
+    runner: &mut Runner,
+    tag: &[u8],
+    display_name: &str,
+    dlg_resref: &str,
+    appearance: u32,
+    hint_pos: Option<[f32; 3]>,
+) {
+    let pos = {
+        let Some(area) = runner.server.area.as_ref() else {
+            return;
+        };
+        let already = area.list.iter().any(|&oid| {
+            matches!(
+                area.get(oid),
+                Some(Thing::Placeable(p)) if p.object.tag.eq_ignore_ascii_case(tag)
+            )
+        });
+        if already {
+            return;
+        }
+        let pc_pos = runner
+            .server
+            .party
+            .creatures
+            .first()
+            .and_then(|&cid| area.creature(ObjectId(cid)))
+            .map(|c| c.data.object.position())
+            .unwrap_or([0.0, 0.0, 0.0]);
+        let raw_pos = hint_pos.unwrap_or([pc_pos[0] + 1.8, pc_pos[1] + 1.2, pc_pos[2]]);
+        match tsl_walkmesh::compute_height(
+            &area.walkmesh,
+            [raw_pos[0], raw_pos[1], raw_pos[2] + 1.5],
+            true,
+            None,
+        ) {
+            Ok((gz, found)) if found.room.is_some() => [raw_pos[0], raw_pos[1], gz],
+            _ => raw_pos,
+        }
+    };
+    let id = runner.server.ids.allocate(false);
+    let mut pl = tsl_world::Placeable::new(id);
+    pl.object.tag = tag.to_vec();
+    let mut tmpl = [0u8; 16];
+    let tn = tag.len().min(16);
+    tmpl[..tn].copy_from_slice(&tag[..tn]);
+    pl.template = tmpl;
+    pl.appearance = appearance;
+    pl.useable = 1;
+    pl.is_static = 0;
+    pl.has_inventory = 0;
+    pl.object.plot = 1;
+    pl.object.max_hp = 500;
+    pl.object.current_hp = 500;
+    let mut conv = [0u8; 16];
+    let cn = dlg_resref.len().min(16);
+    conv[..cn].copy_from_slice(&dlg_resref.as_bytes()[..cn]);
+    pl.conversation = conv;
+    pl.object.set_position(pos.map(f32::to_bits), false);
+    pl.loc_name = tsl_world::loc::Loc {
+        strref: u32::MAX,
+        strings: vec![(0, display_name.as_bytes().to_vec())],
+        fetched: false,
+    };
+    runner.server.module.tags.add(&pl.object.tag, id.0);
+    if let Some(area) = runner.server.area.as_mut() {
+        pl.object.area = area.header.id;
+        let resman = &runner.server.resman;
+        let read_file = |name: &str, ty: tsl_formats::ResType| resman.read(name, ty).ok().flatten();
+        area.place_placeable(pl, &runner.server.rules, &read_file);
     }
-    let _ = globals::set_value_number(g, name.as_bytes(), value);
 }
 
 fn creature_is_hostile(runner: &Runner, cid: u32, pc_id: u32, faction: u32) -> bool {

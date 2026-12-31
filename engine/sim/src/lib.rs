@@ -45,6 +45,7 @@ pub mod phase_c;
 pub mod phase_d;
 pub mod citadel_orbital;
 pub mod citadel_hangar_shop;
+pub mod citadel_offgrid_rooms;
 pub mod resonance_cascades;
 pub mod telos_ambush;
 pub mod telos_tsf_dispatch;

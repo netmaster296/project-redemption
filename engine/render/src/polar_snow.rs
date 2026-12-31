@@ -24,7 +24,7 @@
 //!      - 16 faceted levitating glacial ice shards silently orbiting against gravity
 //!      - 12 ascending anti-gravity crystalline snow motes spiraling upward through the blizzard
 //!      - 3 gossamer radially-feathered silver-blue Force-echo shimmer rings pulsing quietly from
-//!        beneath the glacier crust (restrained atmospheric opacity — NEVER gaudy neon!)
+//!        beneath the glacier crust (restrained atmospheric opacity -- NEVER gaudy neon!)
 //!      - Proximity-gated, long-cooldown haunting low-frequency Force resonance audio cues using
 //!        verified retail `sounds.bif` resrefs (`as_ot_tombvox_03`, `amb_cavewind_01..03`).
 
@@ -1136,7 +1136,7 @@ pub fn apply_polar_plateau_ground_patch(scene: &mut Scene, area: &crate::area::A
         .unwrap_or((None, Vec3::splat(0.86), Vec3::splat(0.76)));
 
     // Build an 8x8 subdivided 15.6m x 15.6m terrain patch centered at `[-14.0, -45.0, 18.109]`
-    // spanning `X=[-21.8, -6.2], Y=[-52.8, -37.2]` — strictly sealing `hut1`'s exact `15m x 15m`
+    // spanning `X=[-21.8, -6.2], Y=[-52.8, -37.2]` -- strictly sealing `hut1`'s exact `15m x 15m`
     // cutout (`X=[-21.50,-6.50], Y=[-52.50,-37.50]`) without extending out over the sloping south
     // approach (`Y < -53`), and matching `261teld.grund`'s bright lightmapped snow albedo 1:1!
     const N: usize = 8;
@@ -1326,14 +1326,14 @@ pub fn eval_polar_snow_surface(
 
     // Per-class upward threshold, height bias, flake breakup floor, and maximum opacity cap.
     let (up_lo, up_hi, region_weight, max_cov, flake_floor) = if class_code < 1.5 {
-        // Class 1: Humanoid Body — crisp powdery dusting on shoulders/collar/cloak, subtle boot-cuff snow.
+        // Class 1: Humanoid Body -- crisp powdery dusting on shoulders/collar/cloak, subtle boot-cuff snow.
         let shoulder_bias = smoothstep_cpu(0.88, 1.38, height_above_feet);
         let boot_cuff = (1.0 - smoothstep_cpu(0.05, 0.20, height_above_feet)) * 0.38;
         let w = (0.18 + 1.05 * shoulder_bias + boot_cuff).clamp(0.0, 1.20);
         (0.38, 0.82, w, 0.58, 0.22)
     } else if class_code < 2.5 {
         // Class 2: Attached Head & Hair (`headhook`, ~0.22 m scale, +Y face, +Z crown/hair).
-        // Powdery white snow flecks scattered ON visible dark hair strands — strictly sparing face/eyes!
+        // Powdery white snow flecks scattered ON visible dark hair strands -- strictly sparing face/eyes!
         let crown_hair = smoothstep_cpu(0.032, 0.095, local_pos.z);
         let back_hair = 1.0 - smoothstep_cpu(0.005, 0.058, local_pos.y);
         let front_face_guard =
@@ -1345,7 +1345,7 @@ pub fn eval_polar_snow_surface(
         let top_cap = 0.55 + 0.65 * smoothstep_cpu(-0.02, 0.06, local_pos.z);
         (0.30, 0.74, top_cap, 0.68, 0.36)
     } else if class_code < 4.5 {
-        // Class 4: HK-50 Assassination Droid — sharp bright packed-snow ridges on head dome, optical
+        // Class 4: HK-50 Assassination Droid -- sharp bright packed-snow ridges on head dome, optical
         // brow, collar plates & broad shoulder pauldrons (`z >= 1.10 m`), wind-scoured metal below!
         let upper_chassis = smoothstep_cpu(0.84, 1.44, height_above_feet);
         let w = 0.42 + 0.94 * upper_chassis;

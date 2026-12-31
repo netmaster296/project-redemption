@@ -234,7 +234,7 @@ fn polar_snow_eval_mask(
     var max_cov = 0.58;
     var flake_floor = 0.22;
     if (cls < 1.5) {
-        // Class 1: Humanoid Body — crisp powdery snow flecks on shoulders/collar/cloak, subtle boot-cuff dusting.
+        // Class 1: Humanoid Body -- crisp powdery snow flecks on shoulders/collar/cloak, subtle boot-cuff dusting.
         let shoulder_bias = smoothstep(0.88, 1.38, height_rel);
         let boot_cuff = (1.0 - smoothstep(0.05, 0.20, height_rel)) * 0.38;
         region_w = clamp(0.18 + 1.05 * shoulder_bias + boot_cuff, 0.0, 1.20);
@@ -243,7 +243,7 @@ fn polar_snow_eval_mask(
         max_cov = 0.58;
         flake_floor = 0.22;
     } else if (cls < 2.5) {
-        // Class 2: Head & Hair (`headhook`) — powdery white flecks ON visible dark hair strands; face spared!
+        // Class 2: Head & Hair (`headhook`) -- powdery white flecks ON visible dark hair strands; face spared!
         let crown_hair = smoothstep(0.032, 0.095, local_pos.z);
         let back_hair = 1.0 - smoothstep(0.005, 0.058, local_pos.y);
         let front_face_guard =
@@ -263,7 +263,7 @@ fn polar_snow_eval_mask(
         max_cov = 0.68;
         flake_floor = 0.36;
     } else if (cls < 4.5) {
-        // Class 4: HK-50 Assassination Droids — sharp bright packed-snow ridges on dome, brow & pauldrons!
+        // Class 4: HK-50 Assassination Droids -- sharp bright packed-snow ridges on dome, brow & pauldrons!
         let upper_chassis = smoothstep(0.84, 1.44, height_rel);
         region_w = 0.42 + 0.94 * upper_chassis;
         up_lo = 0.30;

@@ -545,7 +545,9 @@ impl crate::scene::Scene {
                 }
                 // A wielded saber is a Gob of its own in the engine (an attached instance here): its
                 // model's class sends it to the saber list, drawn after the particles.
-                if crate::gobhits::class_word(&inst.model) & CLASS_SABER != 0 {
+                if crate::gobhits::class_word(&inst.model) & CLASS_SABER != 0
+                    || item.name.starts_with("__pr_tel_surf_chaos_")
+                {
                     return (SABER_STAGE, 1, item.instance as u32, item.instance as u32, preorder, k);
                 }
                 let root = self.gob_root(item.instance);
