@@ -875,11 +875,38 @@ impl TelosOverhaulRuntime {
         }
         self.cached_finisher_prompt = self.swoop_driveby.active_finisher_prompt(exile_pos);
 
+        // 8c. Forward live player parry/deflect & evade states against active mercenary stagger
+        //     telegraphs so Perfect Parries trigger the 1.4 s `ForceInterrupted` punish window live!
+        if !in_dialog
+            && (self.player_flags.is_perfect_parry
+                || self.player_flags.is_deflecting
+                || self.player_flags.is_evading)
+        {
+            let merc_teles = self.merc_ctrl.active_stagger_telegraphs();
+            for tele in merc_teles {
+                if tele.target_sim_id != pc_id {
+                    continue;
+                }
+                if tele.parryable
+                    && (self.player_flags.is_perfect_parry || self.player_flags.is_deflecting)
+                {
+                    let _ = self.merc_ctrl.notify_parry_against_merc(
+                        tele.attacker_sim_id,
+                        self.player_flags.is_perfect_parry,
+                    );
+                } else if tele.dodgeable && self.player_flags.is_evading {
+                    let _ = self
+                        .merc_ctrl
+                        .notify_target_dodged_threat(pc_id, Some(tele.threat_id));
+                }
+            }
+        }
+
         // 9. Dispatch authoritative Swoop sim sync events, resolved twin-laser party hits,
         //    and unified Merc + Swoop skill-expression stagger cues / cross-controller cooldowns!
         self.dispatch_swoop_sim_events(runner, scene);
         self.dispatch_swoop_party_hits(runner, pc_id, scene);
-        self.dispatch_telos_stagger_threats(runner, pc_id, scene);
+        self.dispatch_telos_stagger_threats(&tick_res.stagger_threats, runner, pc_id, scene);
 
         // 10. Sync enemy swoop wrecks -> Party Utility Speeder (`player_speeder.rs`) and tick live!
         if self.party_speeder.is_enabled() {
@@ -1278,15 +1305,23 @@ impl TelosOverhaulRuntime {
         }
     }
 
-    /// Drains `TelosMercTacticsController` + `SwoopDrivebyState` stagger threats each tick,
-    /// presenting readable audio/HUD telegraph cues and bridging failed-save anti-stunlock
-    /// immunity (`>= 3.5 s`) bidirectionally across both controllers (never arming cooldown on
-    /// resisted, parried, or dodged threats per Entry #52).
-    fn dispatch_telos_stagger_threats(&mut self, runner: &Runner, pc_id: u32, scene: &mut Scene) {
-        let merc_threats = self.merc_ctrl.drain_stagger_threats();
+    /// Dispatches `tick_res.stagger_threats` + post-tick `TelosMercTacticsController` +
+    /// `SwoopDrivebyState` stagger threats each tick, presenting readable audio/HUD telegraph
+    /// cues and bridging failed-save anti-stunlock immunity (`>= 3.5 s`) bidirectionally across
+    /// both controllers (never arming cooldown on resisted, parried, or dodged threats per Entry #52).
+    fn dispatch_telos_stagger_threats(
+        &mut self,
+        merc_tick_threats: &[TelosStaggerThreat],
+        runner: &Runner,
+        pc_id: u32,
+        scene: &mut Scene,
+    ) {
+        let merc_extra = self.merc_ctrl.drain_stagger_threats();
         let swoop_threats = self.swoop_driveby.drain_stagger_threats();
-        for (from_swoop, threat) in merc_threats
-            .into_iter()
+        for (from_swoop, threat) in merc_tick_threats
+            .iter()
+            .copied()
+            .chain(merc_extra)
             .map(|t| (false, t))
             .chain(swoop_threats.into_iter().map(|t| (true, t)))
         {
@@ -1356,10 +1391,10 @@ impl TelosOverhaulRuntime {
                         )
                     })
                     .unwrap_or((4, 4, 4));
-                let roll_seed = threat
-                    .threat_id
+                let time_bits = u64::from(scene.time.to_bits());
+                let roll_seed = (threat.threat_id ^ time_bits ^ (time_bits << 17))
                     .wrapping_mul(6364136223846793005)
-                    .wrapping_add(u64::from(scene.time.to_bits()));
+                    .wrapping_add(1442695040888963407);
                 let d20_roll = ((roll_seed >> 32) % 20) as u8 + 1;
 
                 let (_save_kind, staggered) = if from_swoop {
