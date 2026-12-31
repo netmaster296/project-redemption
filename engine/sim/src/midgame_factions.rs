@@ -133,10 +133,10 @@ pub const JRL_MID_OND: &str = "pr_mf_ond";
 pub const JRL_MID_DAN: &str = "pr_mf_dan";
 
 /// `planetary.2da` row indices for Journal planet headers.
-const PLANET_DANTOOINE: i32 = 1;
-const PLANET_DXUN: i32 = 2;
-const PLANET_NAR_SHADDAA: i32 = 6;
-const PLANET_ONDERON: i32 = 7;
+const PLANET_DANTOOINE: i32 = crate::disturbances::PLANET_DANTOOINE;
+const PLANET_DXUN: i32 = crate::disturbances::PLANET_DXUN;
+const PLANET_NAR_SHADDAA: i32 = crate::disturbances::PLANET_NAR_SHADDAA;
+const PLANET_ONDERON: i32 = crate::disturbances::PLANET_ONDERON;
 
 // --- Entity Tags & Dialogue ResRefs (All <= 16 Lowercase ASCII Bytes) -------------------------------
 
