@@ -204,7 +204,8 @@ impl Session {
         let res = savegame::write(&self.game, self.source.as_deref(), &out, play, server, Some(&self.module), Some((request, screen)), savegame::NAME);
         let is_autosave = request.number == crate::saveslots::AUTOSAVE
             && request.folder.eq_ignore_ascii_case(&crate::saveslots::game_folder(crate::saveslots::AUTOSAVE));
-        if res.is_ok() && (!is_autosave || self.source.is_none()) {
+        let is_hot_reload = tsl_render::hot_reload::is_hot_reload_slot(request.number, &request.folder);
+        if res.is_ok() && ((!is_autosave && !is_hot_reload) || self.source.is_none()) {
             self.source = Some(out);
         }
         res

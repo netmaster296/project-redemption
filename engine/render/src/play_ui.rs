@@ -933,8 +933,14 @@ impl PlayUi {
     /// What savenfo.res takes from the game's state: the area's name, the party's
     /// portraits (the leader first), the seconds played, the cheat flag.
     fn save_request(&mut self, folder: String, number: u32, name: String) -> SaveRequest {
+        self.build_save_request(folder, number, name, true)
+    }
+
+    fn build_save_request(&mut self, folder: String, number: u32, name: String, track_last: bool) -> SaveRequest {
         self.sync_area_map_to_server();
-        self.last_save_folder = Some(folder.clone());
+        if track_last {
+            self.last_save_folder = Some(folder.clone());
+        }
         let area_name = String::from_utf8_lossy(&crate::menu_data::loc_text(&self.world.host, &self.sim.runner.server.area_header.name)).into_owned();
         let portraits = crate::menu_data::party(&self.sim.runner).into_iter().map(|id| crate::menu_data::portrait(&self.sim.runner, id)).collect();
         SaveRequest { folder, number, name, area_name, portraits, played: self.played_seconds(), cheat: 0 }
@@ -8914,6 +8920,33 @@ impl Overlay for PlayUi {
     /// install's own quicksave has them.
     fn quicksave(&mut self) -> Option<SaveRequest> {
         Some(self.save_request(crate::saveslots::game_folder(0), 0, String::new()))
+    }
+
+    fn hot_reload_save_request(&mut self) -> Result<SaveRequest, &'static str> {
+        if self.death_captures() {
+            return Err("game over screen active");
+        }
+        if self.minigame_on() {
+            return Err("minigame active");
+        }
+        if self.loading_up() || self.loading_waiting() {
+            return Err("loading screen active");
+        }
+        if self.movies_pending() {
+            return Err("cutscene movie pending");
+        }
+        let dialog_running = self.in_conversation()
+            || self.sim.runner.server.dialogue.gui_state != 0
+            || !self.sim.runner.server.dialogue.dialogs.is_empty();
+        if dialog_running {
+            return Err("dialogue or cutscene active");
+        }
+        Ok(self.build_save_request(
+            tsl_render::hot_reload::slot_folder(),
+            tsl_render::hot_reload::HOT_RELOAD_SLOT_NUMBER,
+            tsl_render::hot_reload::HOT_RELOAD_SLOT_NAME.to_string(),
+            false,
+        ))
     }
 
     fn autosave_request(&mut self, module: &str) -> Option<SaveRequest> {

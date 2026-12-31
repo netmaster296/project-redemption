@@ -200,7 +200,7 @@ pub fn list_numbered_at(saves: &Path, saving: bool, now: Option<u64>) -> (Vec<Sl
         }
     }
     if saving {
-        slots.retain(|s| s.number > AUTOSAVE);
+        slots.retain(|s| s.number > AUTOSAVE && !tsl_render::hot_reload::is_hot_reload_slot(s.number, &s.folder));
     }
     let (new_number, next_free) = next_numbers(&slots);
     sort_newest_first(&mut slots);
@@ -355,6 +355,30 @@ mod tests {
     fn tokens_are_substituted() {
         let text = substitute(b"<CUSTOM0> : <CUSTOM1>\n<CUSTOM2>", &["5".into(), "Name".into(), "Oct 17".into()]);
         assert_eq!(text, b"5 : Name\nOct 17");
+    }
+
+    #[test]
+    fn hot_reload_slot_99_is_isolated_from_save_menu_numbering() {
+        let root = std::env::temp_dir().join(format!("pr-saveslots-hotreload-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for name in [
+            "000000 - QUICKSAVE",
+            "000001 - AUTOSAVE",
+            "000002 - Game1",
+            "000003 - Game2",
+            "000099 - PR_HOTRELOAD",
+        ] {
+            let d = root.join(name);
+            std::fs::create_dir_all(&d).unwrap();
+            std::fs::write(d.join("SAVEGAME.sav"), b"stub").unwrap();
+        }
+        let (save_slots, new_number, next_free) = list_numbered_at(&root, true, None);
+        assert_eq!(save_slots.len(), 2, "Save menu lists only manual slots 2 and 3");
+        assert!(save_slots.iter().all(|s| !tsl_render::hot_reload::is_hot_reload_slot(s.number, &s.folder)));
+        assert_eq!((new_number, next_free), (4, 4), "hot-reload slot 99 must not shift manual numbering to 100");
+        let (load_slots, _, _) = list_numbered_at(&root, false, None);
+        assert_eq!(load_slots.len(), 5, "Load menu still sees all valid slots");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
 

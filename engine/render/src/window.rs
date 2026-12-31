@@ -3596,6 +3596,16 @@ pub struct Viewer {
     last_step_ui_sim_ms: f32,
     last_step_play_ms: f32,
     last_step_scene_ms: f32,
+    /// Graceful live hot-reload resume context populated by `main.rs` for interactive gameplay.
+    pub hot_reload_ctx: Option<crate::hot_reload::ResumeContext>,
+    /// True while a native save write is in flight (prevents mid-save hot-reload interruption).
+    save_in_progress: bool,
+    /// Wall-clock timestamp of the most recent `.pr_hot_reload_request` sentinel check.
+    hot_reload_last_poll: Instant,
+    /// First time the active `.pr_hot_reload_request` was observed (for transient retry deadline).
+    hot_reload_first_seen: Option<Instant>,
+    /// Set once a hot-reload snapshot is verified and `.pr_hot_reload_ready` is written.
+    hot_reload_exit: bool,
 }
 
 impl Viewer {
@@ -3924,6 +3934,11 @@ impl Viewer {
             last_step_ui_sim_ms: 0.0,
             last_step_play_ms: 0.0,
             last_step_scene_ms: 0.0,
+            hot_reload_ctx: None,
+            save_in_progress: false,
+            hot_reload_last_poll: Instant::now(),
+            hot_reload_first_seen: None,
+            hot_reload_exit: false,
         }
     }
 
@@ -5075,7 +5090,9 @@ impl Viewer {
         }
         let server = self.overlay.as_ref().and_then(|o| o.server());
         let (Some(write), Some(play)) = (self.save_slot.as_mut(), self.play.as_ref()) else { return };
+        self.save_in_progress = true;
         let result = shot.and_then(|tga| write(&request, play, server, tga));
+        self.save_in_progress = false;
         let mut ev = crate::perf_telemetry::take_last_save_stage_timings().unwrap_or_default();
         ev.mode = "autosave".into();
         if ev.module.is_empty() {
@@ -5266,7 +5283,9 @@ impl Viewer {
         }
         let server = self.overlay.as_ref().and_then(|o| o.server());
         let (Some(write), Some(play)) = (self.save_slot.as_mut(), self.play.as_ref()) else { return };
+        self.save_in_progress = true;
         let result = shot.and_then(|tga| write(&request, play, server, tga));
+        self.save_in_progress = false;
         let mut ev = crate::perf_telemetry::take_last_save_stage_timings().unwrap_or_default();
         ev.mode = if request.number == 0 { "quicksave".into() } else { "manual".into() };
         if ev.module.is_empty() {
@@ -5287,6 +5306,214 @@ impl Viewer {
         if let Some(o) = self.overlay.as_mut() {
             o.loading(crate::overlay::Loading::Hide);
             o.saved(&result);
+        }
+    }
+
+    /// Polls for `.pr_hot_reload_request` every `0.5 s` (or `0.25 s` while retrying a transient
+    /// unsavable moment). On a verified save into isolated slot `000099 - PR_HOTRELOAD`, deletes
+    /// `.pr_hot_reload_request`, atomically writes `.pr_hot_reload_ready`, and returns `true` so
+    /// the event loop exits cleanly (`0`).
+    fn poll_hot_reload(&mut self) -> bool {
+        if self.hot_reload_exit {
+            return true;
+        }
+        let interval = if self.hot_reload_first_seen.is_some() {
+            crate::hot_reload::RETRY_INTERVAL
+        } else {
+            crate::hot_reload::POLL_INTERVAL
+        };
+        if self.hot_reload_last_poll.elapsed() < interval {
+            return false;
+        }
+        self.hot_reload_last_poll = Instant::now();
+
+        let Some(req_path) = crate::hot_reload::find_request() else {
+            self.hot_reload_first_seen = None;
+            return false;
+        };
+        let sentinel_dir = req_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(std::path::Path::to_path_buf)
+            .unwrap_or_else(|| std::path::PathBuf::from("."));
+
+        // Permanent unsavable session (e.g. walkmesh-only viewer without --scripts or save_slot).
+        if self.hot_reload_ctx.is_none()
+            || self.save_slot.is_none()
+            || self.play.is_none()
+            || self.overlay.is_none()
+        {
+            let reason = "active session has no saveable gameplay state";
+            eprintln!("hot-reload: deferred ({reason})");
+            let payload = crate::hot_reload::ReadyPayload::Deferred { reason: reason.to_string() };
+            crate::hot_reload::remove_request(&req_path);
+            let _ = crate::hot_reload::write_ready(&sentinel_dir, &payload);
+            self.hot_reload_first_seen = None;
+            return false;
+        }
+
+        let first_seen = *self.hot_reload_first_seen.get_or_insert_with(Instant::now);
+
+        let transient_block: Option<&'static str> = if self.save_in_progress {
+            Some("active save write in progress")
+        } else if self.takeover.is_some() {
+            Some("movie or cutscene takeover playing")
+        } else if self.arcade.is_active() {
+            Some("3D arcade minigame in progress")
+        } else if self.pending_travel.is_some() {
+            Some("module transition pending")
+        } else if self.loading_waiting() || self.overlay.as_deref().is_some_and(|o| o.loading_up()) {
+            Some("loading screen active")
+        } else if self.overlay.as_deref().is_some_and(|o| o.movies_pending()) {
+            Some("cutscene movie pending")
+        } else if self.leave_to_menu {
+            Some("returning to main menu")
+        } else {
+            None
+        };
+
+        if let Some(reason) = transient_block {
+            if first_seen.elapsed() >= crate::hot_reload::RETRY_TIMEOUT {
+                eprintln!("hot-reload: deferred after retry timeout ({reason})");
+                let payload = crate::hot_reload::ReadyPayload::Deferred { reason: reason.to_string() };
+                crate::hot_reload::remove_request(&req_path);
+                let _ = crate::hot_reload::write_ready(&sentinel_dir, &payload);
+                self.hot_reload_first_seen = None;
+            }
+            return false;
+        }
+
+        // Flush live Redeemed Action Combat vitals, enemy HP, and Force Wheel bindings into tsl-sim
+        // before snapshotting so mid-combat state survives reboot intact.
+        if let (Some(pt), Some(o)) = (self.playtest.as_mut(), self.overlay.as_mut()) {
+            if pt.is_live_enabled() {
+                if let Some((sim_id, hp, fp)) = pt.take_sim_vitals_sync() {
+                    o.sync_pc_vitals(sim_id, hp, fp);
+                }
+                for (eid, ehp) in pt.take_sim_enemy_hp_sync() {
+                    o.sync_enemy_hp(eid, ehp);
+                }
+            }
+            o.sync_force_wheel_globals(false, pt.as_mut());
+        }
+
+        let request = match self.overlay.as_mut().expect("overlay checked").hot_reload_save_request() {
+            Ok(req) => req,
+            Err(reason) => {
+                if first_seen.elapsed() >= crate::hot_reload::RETRY_TIMEOUT {
+                    eprintln!("hot-reload: deferred after retry timeout ({reason})");
+                    let payload = crate::hot_reload::ReadyPayload::Deferred { reason: reason.to_string() };
+                    crate::hot_reload::remove_request(&req_path);
+                    let _ = crate::hot_reload::write_ready(&sentinel_dir, &payload);
+                    self.hot_reload_first_seen = None;
+                }
+                return false;
+            }
+        };
+
+        let ctx = self.hot_reload_ctx.as_ref().expect("hot_reload_ctx checked").clone();
+        let save_dir = ctx.saves_dir.join(&request.folder);
+
+        let t_total = Instant::now();
+        let t_shot = Instant::now();
+        let shot = if let Some(a) = self.active.as_mut()
+            && !self.minimized
+            && !a.gpu.is_device_lost()
+            && a.config.width > 0
+            && a.config.height > 0
+        {
+            let mut options = self.options.clone();
+            options.width = a.config.width;
+            options.height = a.config.height;
+            a.gpu
+                .render_rgba(&self.scene, &self.camera, &options, &mut |_, _, _, _| {})
+                .map(|rgba| crate::snapshot::screen_tga(&rgba, options.width as usize, options.height as usize))
+        } else {
+            Ok(crate::snapshot::screen_tga(&vec![0u8; 64 * 64 * 4], 64, 64))
+        };
+        let screenshot_ms = t_shot.elapsed().as_secs_f32() * 1000.0;
+
+        let show_bar = !self.minimized && self.active.is_some();
+        if show_bar {
+            if let Some(o) = self.overlay.as_mut() {
+                o.loading(crate::overlay::Loading::Show { module: "", saving: true });
+                o.loading(crate::overlay::Loading::Bar(crate::overlay::SAVE_BAR_START));
+            }
+            self.present_loading_sync();
+        }
+        if let Some(o) = self.overlay.as_mut() {
+            o.sync_before_save();
+        }
+
+        let server = self.overlay.as_ref().and_then(|o| o.server());
+        self.save_in_progress = true;
+        let write_result = match (self.save_slot.as_mut(), self.play.as_ref()) {
+            (Some(write), Some(play)) => shot.and_then(|tga| write(&request, play, server, tga)),
+            _ => Err("save slot unavailable".to_string()),
+        };
+        self.save_in_progress = false;
+
+        let verified = write_result.and_then(|line| {
+            crate::hot_reload::verify_saved_slot(&save_dir)?;
+            Ok(line)
+        });
+
+        let mut ev = crate::perf_telemetry::take_last_save_stage_timings().unwrap_or_default();
+        ev.mode = "hot_reload".into();
+        if ev.module.is_empty() {
+            ev.module = self.scene.area_module.clone();
+        }
+        ev.ok = verified.is_ok();
+        ev.screenshot_ms = screenshot_ms;
+        ev.total_ms = t_total.elapsed().as_secs_f32() * 1000.0;
+        self.telemetry.record_save(ev);
+
+        match verified {
+            Ok(line) => {
+                if show_bar {
+                    if let Some(o) = self.overlay.as_mut() {
+                        o.loading(crate::overlay::Loading::Bar(crate::overlay::SAVE_BAR_END));
+                    }
+                    self.present_loading_sync();
+                }
+                println!("hot-reload: {line}");
+                crate::texture_upgrade::flush_disk_cache_writes();
+                self.telemetry.flush_and_shutdown();
+                let window_size = self
+                    .active
+                    .as_ref()
+                    .filter(|a| !self.minimized && a.config.width > 0 && a.config.height > 0)
+                    .map_or((self.options.width, self.options.height), |a| (a.config.width, a.config.height));
+                let redeemed_live = self.playtest.as_ref().map(|pt| pt.is_live_enabled());
+                let payload = ctx.build_save_payload(&save_dir, window_size, redeemed_live);
+                crate::hot_reload::remove_request(&req_path);
+                if let Err(e) = crate::hot_reload::write_ready(&sentinel_dir, &payload) {
+                    eprintln!("hot-reload: failed to write ready receipt: {e}");
+                    if show_bar && let Some(o) = self.overlay.as_mut() {
+                        o.loading(crate::overlay::Loading::Hide);
+                    }
+                    self.hot_reload_first_seen = None;
+                    return false;
+                }
+                self.hot_reload_first_seen = None;
+                self.hot_reload_exit = true;
+                true
+            }
+            Err(err) => {
+                eprintln!("hot-reload: save attempt failed: {err}");
+                if show_bar && let Some(o) = self.overlay.as_mut() {
+                    o.loading(crate::overlay::Loading::Hide);
+                }
+                if first_seen.elapsed() >= crate::hot_reload::RETRY_TIMEOUT {
+                    let payload = crate::hot_reload::ReadyPayload::Deferred {
+                        reason: format!("save failed: {err}"),
+                    };
+                    crate::hot_reload::remove_request(&req_path);
+                    let _ = crate::hot_reload::write_ready(&sentinel_dir, &payload);
+                    self.hot_reload_first_seen = None;
+                }
+                false
+            }
         }
     }
 
@@ -5563,7 +5790,9 @@ impl Viewer {
                     }
                     let server = self.overlay.as_ref().and_then(|o| o.server());
                     if let (Some(write), Some(play)) = (self.save_slot.as_mut(), self.play.as_ref()) {
+                        self.save_in_progress = true;
                         let res = shot.and_then(|tga| write(&req, play, server, tga));
+                        self.save_in_progress = false;
                         autosave_ms = t_auto.elapsed().as_secs_f32() * 1000.0;
                         let mut ev = crate::perf_telemetry::take_last_save_stage_timings().unwrap_or_default();
                         ev.mode = "transition_autosave".into();
@@ -5903,7 +6132,9 @@ impl Viewer {
                     }
                     match (&self.save_game, &self.play) {
                         (Some(save), Some(play)) => {
+                            self.save_in_progress = true;
                             let res = save(play, self.overlay.as_ref().and_then(|o| o.server()));
+                            self.save_in_progress = false;
                             let mut ev = crate::perf_telemetry::take_last_save_stage_timings().unwrap_or_default();
                             ev.mode = "quicksave".into();
                             if ev.module.is_empty() {
@@ -6197,7 +6428,7 @@ impl ApplicationHandler for Viewer {
                 let t_redraw_start = Instant::now();
                 self.step();
                 self.requests();
-                if self.leave_to_menu {
+                if self.leave_to_menu || self.poll_hot_reload() {
                     event_loop.exit();
                     return;
                 }
@@ -6376,6 +6607,10 @@ impl ApplicationHandler for Viewer {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        if self.poll_hot_reload() {
+            event_loop.exit();
+            return;
+        }
         if let (Some(cursor), Some(a)) = (self.cursor_pending.take(), &self.active) {
             use crate::overlay::WindowCursor;
             // The cursor is held in the window only while the overlay asks for it (a minigame).

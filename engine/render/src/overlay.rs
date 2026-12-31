@@ -406,6 +406,11 @@ pub trait Overlay {
     fn quicksave(&mut self) -> Option<SaveRequest> {
         None
     }
+    /// Graceful live hot-reload save request into dedicated isolated slot `000099 - PR_HOTRELOAD`.
+    /// Returns `Err(reason)` during unsavable moments (dialogue/cutscene, minigame, loading, game over).
+    fn hot_reload_save_request(&mut self) -> Result<SaveRequest, &'static str> {
+        Err("hot-reload save unsupported by overlay")
+    }
     /// Automatic transition autosave (`000001 - AUTOSAVE`, slot 1) when entering `module`,
     /// gated by `modulesave.2da` (`AutoSaveOnEnter`) and `Options -> Gameplay -> AutoSave`.
     fn autosave_request(&mut self, _module: &str) -> Option<SaveRequest> {
