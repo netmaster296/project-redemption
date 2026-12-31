@@ -1392,6 +1392,67 @@ mod tests {
         assert_eq!(aura.tier, 3);
         assert!(aura.stacks_with_battle_meditation);
         assert_eq!(combined_battle_meditation_bonus(4, aura), 7);
+
+        // 4. Verify `tsl_rules::effect_small::plan_undivided_prestige_mastery` over real `RulesView`
+        //    (`SmallWorld`) emits ONLY the single Prestige +3 action (zero Base +3 CHA double-count!).
+        let tables = tsl_world::tables::RuleTables::load(|_| None);
+        for (runner_ref, pc_id, expected_ability, moves_force) in [
+            (&mut r_ed, pc_ed, 3i32, false),
+            (&mut r_eh, pc_eh, 4i32, true),
+            (&mut r_em, pc_em, 5i32, true),
+        ] {
+            let mut carrier = tsl_world::effects::GameEffect::new(99, 0);
+            carrier.kind = tsl_rules::effect_small::TYPE_PLAYER_CLASS;
+            carrier.set_num_integers(2);
+            if let Some(Thing::Creature(c)) = runner_ref.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(pc_id)) {
+                let mut eff = tsl_world::effects::Effect::of(carrier);
+                eff.key = 99;
+                c.data.effects.push(eff);
+            }
+            let arch = active_undivided_prestige(&runner_ref.server);
+            let cr = runner_ref.creature_of(pc_id).unwrap();
+            let align = cr.data.stats.good_evil as i16;
+            let eff_key = cr.data.effects.last().unwrap().key;
+            let mut rs = crate::creature_stats::rules_server(runner_ref);
+            // Non-client creature (`rs.player != pc_id`) must emit 0 Prestige Mastery actions.
+            let view_non_client = tsl_world::rules_view::RulesView::new(&tables, vec![&cr.data], rs.clone());
+            let non_client_plan = tsl_rules::effect_small::plan_undivided_prestige_mastery(
+                &view_non_client,
+                Some(ObjectId(pc_id)),
+                Some((ObjectId(pc_id), eff_key)),
+                align,
+                2,
+                arch,
+            )
+            .expect("non-client plan");
+            assert!(non_client_plan.actions.is_empty(), "non-client must receive 0 actions");
+
+            // Client player (`rs.player == pc_id`) emits ONLY the single Prestige +3 action!
+            rs.player = pc_id;
+            let view = tsl_world::rules_view::RulesView::new(&tables, vec![&cr.data], rs);
+            let plan = tsl_rules::effect_small::plan_undivided_prestige_mastery(
+                &view,
+                Some(ObjectId(pc_id)),
+                Some((ObjectId(pc_id), eff_key)),
+                align,
+                2,
+                arch,
+            )
+            .expect("real RulesView SmallWorld plan");
+            assert_eq!(plan.ret, 0);
+            assert_eq!(plan.actions.len(), 1, "must apply ONLY single Prestige +3, never Base +3 CHA");
+            match &plan.actions[0] {
+                tsl_rules::effect_small::Action::Apply(spec) if !moves_force => {
+                    assert_eq!(spec.kind, tsl_rules::effect_small::TYPE_ABILITY_INCREASE);
+                    assert_eq!(spec.ints, vec![(0, expected_ability), (1, 3)]);
+                }
+                tsl_rules::effect_small::Action::ApplyMovingForce(spec) if moves_force => {
+                    assert_eq!(spec.kind, tsl_rules::effect_small::TYPE_ABILITY_INCREASE);
+                    assert_eq!(spec.ints, vec![(0, expected_ability), (1, 3)]);
+                }
+                other => panic!("unexpected Undivided Prestige Mastery action: {other:?}"),
+            }
+        }
     }
 
     #[test]

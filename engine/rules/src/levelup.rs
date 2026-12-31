@@ -29,8 +29,9 @@ pub const UNDIVIDED_PRESTIGE_ALIGN_MAX: i16 = 70;
 pub const UNDIVIDED_MASTERY_ALIGN_MIN: i16 = 35;
 pub const UNDIVIDED_MASTERY_ALIGN_MAX: i16 = 65;
 
-/// Custom animation clip identifier shared by Echo Duelist crit stagger and heavy enemy staggers.
-pub const ECHO_STAGGER_ANIM_NAME: &str = "echo_stagger";
+/// Custom animation clip identifier shared by Echo Duelist crit stagger and heavy enemy staggers
+/// (aligned 1:1 with Lane A's `rk_echo_stagger` clip in `pack/s_redeemed_combat.mdl`).
+pub const ECHO_STAGGER_ANIM_NAME: &str = "rk_echo_stagger";
 /// Force Points recovered by an Echo Duelist on critical hit or melee parry.
 pub const ECHO_DUELIST_CRIT_PARRY_FP: i16 = 8;
 /// Polarity Cadence Force DC bonus granted to an Echo Manipulator when alternating polarities.
@@ -2403,7 +2404,7 @@ mod tests {
         assert_eq!(undivided_mastery_bonus(75, 2, 40, Some(UndividedPrestigeArchetype::EchoManipulator)).total_stat_points(), 0);
 
         // 2. Echo Duelist: +8 FP crit/parry + save-gated Echo Stagger on crits.
-        assert_eq!(ECHO_STAGGER_ANIM_NAME, "echo_stagger");
+        assert_eq!(ECHO_STAGGER_ANIM_NAME, "rk_echo_stagger");
         assert_eq!(echo_duelist_fp_gain(Some(UndividedPrestigeArchetype::EchoDuelist), true), 8);
         assert_eq!(echo_duelist_fp_gain(Some(UndividedPrestigeArchetype::EchoDuelist), false), 0);
         assert_eq!(echo_duelist_fp_gain(Some(UndividedPrestigeArchetype::EchoHistorian), true), 0);
