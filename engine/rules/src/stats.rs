@@ -237,17 +237,91 @@ pub fn base_save_of<W: World + ?Sized>(w: &W, s: W::Stats, save: Save) -> Answer
 
 // --- abilities -----------------------------------------------------------------------------------
 
+/// Canonical Project Redemption Undivided (Purple) Balance Zone bounds on KOTOR II's `0..=100`
+/// alignment scale (`good_evil`).
+pub const BALANCE_ZONE_MIN: u16 = 30;
+pub const BALANCE_ZONE_MAX: u16 = 70;
+/// Comfortable 31-point band around center `50` required for Undivided Mastery (`+3 CHA`).
+pub const BALANCE_MASTERY_MIN: u16 = 35;
+pub const BALANCE_MASTERY_MAX: u16 = 65;
+/// Minimum combined `G_PC_Light_Total + G_PC_Dark_Total` to awaken Baseline Equilibrium early
+/// inside `30..=70` even before earning an explicit `PR_UNDIVIDED_PTS` choice.
+pub const BALANCE_BASELINE_MIN_ALIGN_TOTAL: u16 = 6;
+
+/// Canonical Undivided (Purple) Balance buff tier for the Exile PC:
+/// - `None`: `0` (outside the Balance Zone `30..=70`, or not yet awakened)
+/// - `Baseline`: `+1 CHA` (`30..=70`, active via `undivided_tier >= 1` or `>= 6` total LS/DS pts)
+/// - `Mastery`: `+3 CHA` total (replaces `+1`, never stacks to `+4`; `35..=65` with `undivided_tier >= 2`,
+///   matching vanilla Base Jedi Light/Dark Side Mastery `+3` 1:1)
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum BalanceBuffTier {
+    None,
+    Baseline,
+    Mastery,
+}
+
+impl BalanceBuffTier {
+    /// Exact Charisma score bonus granted by this Balance tier (`0`, `1`, or `3`).
+    /// Grants ONLY Charisma -- zero Saves, zero Defense, zero WIS/INT, zero Max FP,
+    /// and zero custom Force-cost overrides.
+    #[inline]
+    pub const fn charisma_bonus(self) -> u8 {
+        match self {
+            BalanceBuffTier::None => 0,
+            BalanceBuffTier::Baseline => 1,
+            BalanceBuffTier::Mastery => 3,
+        }
+    }
+}
+
+/// Evaluates the Exile's active [`BalanceBuffTier`] from `good_evil` (`0..=100`),
+/// `undivided_tier` (`0..=2`), and `G_PC_Light_Total` / `G_PC_Dark_Total`.
+#[inline]
+pub const fn balance_buff_tier_for(
+    good_evil: u16,
+    undivided_tier: u8,
+    light_total: u8,
+    dark_total: u8,
+) -> BalanceBuffTier {
+    if undivided_tier >= 2
+        && good_evil >= BALANCE_MASTERY_MIN
+        && good_evil <= BALANCE_MASTERY_MAX
+    {
+        return BalanceBuffTier::Mastery;
+    }
+    if good_evil >= BALANCE_ZONE_MIN
+        && good_evil <= BALANCE_ZONE_MAX
+        && (undivided_tier >= 1
+            || (light_total as u16) + (dark_total as u16) >= BALANCE_BASELINE_MIN_ALIGN_TOTAL)
+    {
+        return BalanceBuffTier::Baseline;
+    }
+    BalanceBuffTier::None
+}
+
 pub fn ability_bonus<W: World + ?Sized>(w: &W, s: W::Stats, ability: Ability) -> Answer<u8> {
     let creature = w.stats_creature(s).need()?;
     Ok(effect_bonus(w, creature, None, Bonus::Ability(ability.index()))? as u8)
 }
 
-/// An ability score: base + effects + race, at least 3.
-pub fn ability_score<W: World + ?Sized>(w: &W, s: W::Stats, ability: Ability) -> Answer<u8> {
+/// An ability score from base + effects + race alone (excluding dynamic Undivided Balance CHA),
+/// at least 3. Used when updating the creature's cached effect/base ability modifier so dynamic
+/// alignment state never leaves stale cached modifiers after leaving the Balance Zone.
+pub fn ability_score_base_and_effects<W: World + ?Sized>(w: &W, s: W::Stats, ability: Ability) -> Answer<u8> {
     let adjustment = w.race_adjustment(w.race(s), ability)? as i32;
     let base = w.ability_base(s, ability) as i32;
     let effects = ability_bonus(w, s, ability)? as i8 as i32;
     let score = base + effects + adjustment;
+    Ok(if score <= 3 { 3 } else { score as u8 })
+}
+
+/// An ability score: base + effects + race (+ active Undivided Balance CHA bonus), at least 3.
+pub fn ability_score<W: World + ?Sized>(w: &W, s: W::Stats, ability: Ability) -> Answer<u8> {
+    let adjustment = w.race_adjustment(w.race(s), ability)? as i32;
+    let base = w.ability_base(s, ability) as i32;
+    let effects = ability_bonus(w, s, ability)? as i8 as i32;
+    let balance = if ability == Ability::Cha { w.balance_charisma_bonus(s) } else { 0 };
+    let score = base + effects + adjustment + balance;
     Ok(if score <= 3 { 3 } else { score as u8 })
 }
 
@@ -660,5 +734,42 @@ mod tests {
         assert_eq!(force_body_cost(20, 1), (8, 8));
         assert_eq!(force_body_cost(20, 2), (6, 6));
         assert_eq!(force_body_cost(20, 99), (20, 0));
+    }
+
+    #[test]
+    fn balance_buff_tier_grants_exact_cha_only_thresholds() {
+        // Fresh character with < 6 total alignment points and undivided_tier == 0: no buff.
+        assert_eq!(balance_buff_tier_for(50, 0, 0, 0), BalanceBuffTier::None);
+        assert_eq!(balance_buff_tier_for(50, 0, 3, 2), BalanceBuffTier::None);
+        assert_eq!(BalanceBuffTier::None.charisma_bonus(), 0);
+
+        // Baseline Equilibrium (+1 CHA): 30..=70 via >= 6 total LS/DS points OR undivided_tier >= 1.
+        for ge in [30u16, 35, 50, 65, 70] {
+            let early = balance_buff_tier_for(ge, 0, 4, 2);
+            assert_eq!(early, BalanceBuffTier::Baseline, "ge={ge} with 6 total pts -> Baseline");
+            assert_eq!(early.charisma_bonus(), 1);
+            let tier1 = balance_buff_tier_for(ge, 1, 0, 0);
+            assert_eq!(tier1, BalanceBuffTier::Baseline, "ge={ge} with undivided_tier=1 -> Baseline");
+            assert_eq!(tier1.charisma_bonus(), 1);
+        }
+
+        // Undivided Mastery (+3 CHA total, replaces +1, never stacks to +4): 35..=65 with undivided_tier >= 2.
+        for ge in [35u16, 45, 50, 55, 65] {
+            let mastery = balance_buff_tier_for(ge, 2, 30, 30);
+            assert_eq!(mastery, BalanceBuffTier::Mastery, "ge={ge} with undivided_tier=2 -> Mastery");
+            assert_eq!(mastery.charisma_bonus(), 3);
+        }
+
+        // Between 30..=34 and 66..=70 with undivided_tier == 2: gracefully falls back to Baseline (+1 CHA).
+        for ge in [30u16, 34, 66, 70] {
+            let tier = balance_buff_tier_for(ge, 2, 30, 30);
+            assert_eq!(tier, BalanceBuffTier::Baseline, "ge={ge} outside 35..=65 falls back to Baseline");
+            assert_eq!(tier.charisma_bonus(), 1);
+        }
+
+        // Outside 30..=70 (pure Light > 70 or pure Dark < 30): strictly None (0 CHA), even at tier 2.
+        for ge in [0u16, 15, 29, 71, 85, 100] {
+            assert_eq!(balance_buff_tier_for(ge, 2, 50, 50), BalanceBuffTier::None, "ge={ge} must yield None");
+        }
     }
 }

@@ -1360,6 +1360,7 @@ fn server_rules_context(server: &tsl_sim::server::Server) -> tsl_world::rules_vi
             seconds_per_day: server.clock.day_seconds,
         },
         npc_factions: Some(server.factions.count),
+        balance_cha_bonus: tsl_sim::undivided::active_exile_balance_cha_bonus(server),
         ..Default::default()
     }
 }
@@ -2379,6 +2380,12 @@ impl SimPartySnapshot {
                     .is_some_and(|c| c.data.object.current_hit_points() > 0)
             });
 
+        let mut abilities = pc.stats.abilities;
+        let bal_cha = tsl_sim::undivided::balance_buff_tier(server, pc_id).charisma_bonus();
+        if bal_cha > 0 {
+            abilities[5] = abilities[5].saturating_add(bal_cha);
+        }
+
         Some(SimPartySnapshot {
             pc_id,
             pc_tag,
@@ -2405,7 +2412,7 @@ impl SimPartySnapshot {
             pc_ac,
             closed_door_boxes,
             solid_placeable_obstacles,
-            abilities: pc.stats.abilities,
+            abilities,
             level,
             classes,
             feats,

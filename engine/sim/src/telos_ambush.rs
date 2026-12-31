@@ -1259,8 +1259,7 @@ fn finalize_undivided_tribunal(runner: &mut Runner, owner: u32) {
 
         if lawgiver {
             set_global(runner, GLOBAL_TSF_AMBUSH, AMBUSH_UNDIVIDED_LAWGIVER);
-            let next_und = get_global(runner, GLOBAL_UNDIVIDED_PTS).saturating_add(2);
-            set_global(runner, GLOBAL_UNDIVIDED_PTS, next_und);
+            crate::disturbances::award_undivided_alignment(runner, 2);
             adjust_pc_gold(runner, 2200 + manifest_bonus);
             award_xp(runner, owner, 1800);
             shift_economy(runner, 18, 18, -22, -6);
@@ -1272,8 +1271,7 @@ fn finalize_undivided_tribunal(runner: &mut Runner, owner: u32) {
             );
         } else {
             set_global(runner, GLOBAL_TSF_AMBUSH, AMBUSH_UNDIVIDED_FLAWED);
-            let next_und = get_global(runner, GLOBAL_UNDIVIDED_PTS).saturating_add(1);
-            set_global(runner, GLOBAL_UNDIVIDED_PTS, next_und);
+            crate::disturbances::award_undivided_alignment(runner, 1);
             adjust_pc_gold(runner, 1500 + manifest_bonus);
             award_xp(runner, owner, 1200);
             shift_economy(runner, 10, 10, -16, -2);

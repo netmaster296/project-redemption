@@ -79,6 +79,9 @@ pub struct RulesServer {
     /// Project Redemption Tactical Savant (`PR_INT_COMBAT > 0`): adds positive Intelligence
     /// modifier to party Attack Roll, Damage, and Defense (`ceil(INT_mod / 2)`) in Classic Combat.
     pub tactical_int_combat: bool,
+    /// Project Redemption Undivided Balance Charisma buff (`Some((exile_id, cha_bonus))` where
+    /// `cha_bonus` is `1` for Baseline Equilibrium or `3` for Undivided Mastery; `None` inactive).
+    pub balance_cha_bonus: Option<(u32, u8)>,
 }
 
 impl Default for RulesServer {
@@ -109,6 +112,7 @@ impl Default for RulesServer {
             sanctuary: Vec::new(),
             npc_factions: None,
             tactical_int_combat: false,
+            balance_cha_bonus: None,
         }
     }
 }
@@ -567,7 +571,19 @@ impl CreatureStats for RulesView<'_> {
         self.c(s).stats.abilities[read_order(ability)]
     }
     fn ability_modifier(&self, s: ObjectId, ability: Ability) -> i8 {
-        self.c(s).stats.rules.ability_modifiers[ability.index() as usize]
+        let cached = self.c(s).stats.rules.ability_modifiers[ability.index() as usize];
+        if ability == Ability::Cha && self.balance_charisma_bonus(s) != 0 {
+            if let Ok(score) = tsl_rules::stats::ability_score(self, s, Ability::Cha) {
+                return tsl_rules::tables::stat_modifier(score) as i8;
+            }
+        }
+        cached
+    }
+    fn balance_charisma_bonus(&self, s: ObjectId) -> i32 {
+        match self.server.balance_cha_bonus {
+            Some((id, bonus)) if id == s.0 => i32::from(bonus),
+            _ => 0,
+        }
     }
     fn ac_part(&self, s: ObjectId, part: AcPart) -> i8 {
         let st = &self.c(s).stats;

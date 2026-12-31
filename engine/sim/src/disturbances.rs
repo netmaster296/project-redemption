@@ -391,7 +391,9 @@ fn shift_exile_alignment(runner: &mut Runner, owner: u32, align_const: i32, amou
 }
 
 /// Awards Project Redemption Undivided Force alignment points:
-/// - Keeps the Exile's 0..=100 Light/Dark alignment meter strictly unchanged (no LS/DS tilt).
+/// - Pulls the Exile's `0..=100` Light/Dark `good_evil` closer to center `50` via
+///   [`crate::undivided::pull_alignment_toward_center`] (never overshooting `50`), updating
+///   `G_PC_Align_Val` and refreshing party companion alignments when `good_evil` changes.
 /// - Increments `PR_UNDIVIDED_PTS` and balanced `G_PC_Light_Total`/`G_PC_Dark_Total` (clamped at 127).
 /// - Queues `SUMMARY_EVENT_UNDIVIDED` (`6`) so `statussummary_p` shows the purple Force medallion
 ///   (`pr_iundiv`) with `"Undivided Points Gained"`.
@@ -413,6 +415,31 @@ pub fn award_undivided_alignment(runner: &mut Runner, amount: u8) {
     let cur_d = get_global(runner, "G_PC_Dark_Total");
     set_global(runner, "G_PC_Light_Total", cur_l.saturating_add(half_hi).min(TOTAL_CAP));
     set_global(runner, "G_PC_Dark_Total", cur_d.saturating_add(half_lo).min(TOTAL_CAP));
+
+    if let Some(exile) = exile_pc(runner) {
+        let shifted = if let Some(Thing::Creature(c)) = runner
+            .server
+            .area
+            .as_mut()
+            .and_then(|a| a.objects.get_mut(&ObjectId(exile)))
+        {
+            let before = c.data.stats.good_evil;
+            let after = crate::undivided::pull_alignment_toward_center(before, amount);
+            c.data.stats.good_evil = after;
+            (before != after).then_some(after)
+        } else {
+            None
+        };
+        if let Some(after) = shifted {
+            globals::set_value_number(&mut runner.server.globals, b"G_PC_Align_Val", after.min(100) as u8);
+            let companions: Vec<u32> = (0..12)
+                .filter_map(|npc| runner.server.party.creature_of_npc(npc))
+                .collect();
+            for comp in companions {
+                crate::party_world::refresh_companion_alignment(runner, comp);
+            }
+        }
+    }
 
     runner
         .server
@@ -909,13 +936,9 @@ pub fn run_custom_script(runner: &mut Runner, name: &str, owner: u32) -> Option<
                 None,
             );
             if resolved {
-                let pts = crate::undivided::get_global(&runner.server, crate::phase_a::GLOBAL_UNDIVIDED_PTS);
-                crate::undivided::set_global(
-                    &mut runner.server,
-                    crate::phase_a::GLOBAL_UNDIVIDED_PTS,
-                    pts.saturating_add(1),
-                );
-                println!("disturbances: Peragus Hangar boss left to its fate -> PR_UNDIVIDED_PTS = {}", pts.saturating_add(1));
+                award_undivided_alignment(runner, 1);
+                let pts = get_global(runner, GLOBAL_UNDIVIDED_PTS);
+                println!("disturbances: Peragus Hangar boss left to its fate -> PR_UNDIVIDED_PTS = {pts}");
             }
             Some(None)
         }
@@ -5037,8 +5060,25 @@ mod tests {
             "holotable walkmesh must leave clear aisle at x=32.2"
         );
 
-        // Verify Undivided alignment points keep 0-100 alignment strictly unchanged (e.g. 100 stays 100!)
+        // Verify Undivided alignment points pull 0-100 alignment toward center 50 (never overshooting!)
         // while granting total alignment points + queueing the purple Undivided summary notice (event 6)!
+        for (start_ge, amt, expected_ge) in [(68u16, 2u8, 60u16), (26, 2, 34), (52, 2, 50), (50, 2, 50)] {
+            if let Some(Thing::Creature(c)) = runner
+                .server
+                .area
+                .as_mut()
+                .and_then(|a| a.objects.get_mut(&ObjectId(exile)))
+            {
+                c.data.stats.good_evil = start_ge;
+            }
+            award_undivided_alignment(&mut runner, amt);
+            assert_eq!(
+                runner.creature_of(exile).unwrap().data.stats.good_evil,
+                expected_ge,
+                "Undivided +{amt} from good_evil={start_ge} must pull toward center 50 -> {expected_ge}"
+            );
+        }
+        set_global(&mut runner, GLOBAL_UNDIVIDED_PTS, 0);
         if let Some(Thing::Creature(c)) = runner
             .server
             .area
@@ -5051,7 +5091,11 @@ mod tests {
         let d0 = get_global(&runner, "G_PC_Dark_Total");
         runner.server.summary_events.clear();
         award_undivided_alignment(&mut runner, ALIGN_SHIFT_AMOUNT as u8);
-        assert_eq!(runner.creature_of(exile).unwrap().data.stats.good_evil, 100, "100 alignment stays 100 after Undivided points");
+        assert_eq!(
+            runner.creature_of(exile).unwrap().data.stats.good_evil,
+            50,
+            "100 alignment with +15 Undivided points pulls smoothly to center 50 without overshooting"
+        );
         assert_eq!(get_global(&runner, GLOBAL_UNDIVIDED_PTS), ALIGN_SHIFT_AMOUNT as u8);
         assert_eq!(
             (get_global(&runner, "G_PC_Light_Total") - l0) + (get_global(&runner, "G_PC_Dark_Total") - d0),

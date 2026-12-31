@@ -851,12 +851,7 @@ pub fn apply_boarding_result(runner: &mut Runner, res: &BoardingResult) {
     adjust_alignment(runner, true, res.light_delta);
     adjust_alignment(runner, false, res.dark_delta);
     if res.undivided_points > 0 {
-        let cur = get_sim_global(runner, tsl_sim::phase_a::GLOBAL_UNDIVIDED_PTS);
-        set_sim_global(
-            runner,
-            tsl_sim::phase_a::GLOBAL_UNDIVIDED_PTS,
-            cur.saturating_add(res.undivided_points),
-        );
+        tsl_sim::disturbances::award_undivided_alignment(runner, res.undivided_points);
     }
     shift_economy(runner, res.econ_shift);
     let code = match res.outcome {
@@ -886,12 +881,7 @@ pub fn apply_ending_outcome(
     adjust_alignment(runner, true, outcome.light_delta);
     adjust_alignment(runner, false, outcome.dark_delta);
     if outcome.undivided_delta > 0 {
-        let cur = get_sim_global(runner, tsl_sim::phase_a::GLOBAL_UNDIVIDED_PTS);
-        set_sim_global(
-            runner,
-            tsl_sim::phase_a::GLOBAL_UNDIVIDED_PTS,
-            cur.saturating_add(outcome.undivided_delta),
-        );
+        tsl_sim::disturbances::award_undivided_alignment(runner, outcome.undivided_delta);
     }
     shift_economy(runner, outcome.econ_shift);
     if mission == StarfighterMission::ExchangeShadowFleet && outcome.resolution_code != 3 {

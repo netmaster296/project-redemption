@@ -85,6 +85,8 @@ pub(crate) fn rules_server(runner: &Runner) -> RulesServer {
         npc_factions: Some(s.factions.count),
         // Co-op: the creatures guests drive count as players at a round's end.
         extra_players: s.coop_players.clone(),
+        // Undivided Balance Charisma buff (+1 Baseline / +3 Mastery) when the Exile is balanced.
+        balance_cha_bonus: crate::undivided::active_exile_balance_cha_bonus(s),
         ..RulesServer::default()
     }
 }
@@ -282,5 +284,195 @@ mod tests {
             answer(&runner, id, "GetAbilityModifier", &[Value::Int(99), Value::Object(id)]),
             Some(HostAnswer::Push(vec![Value::Int(0)])),
         );
+    }
+
+    #[test]
+    fn undivided_balance_buff_boosts_only_exile_charisma_score_mod_and_natural_fp_cost() {
+        let mut server = Server::blank_for_test();
+        let force_adjust = {
+            let mut t = Vec::new();
+            t.extend_from_slice(b"2DA V2.b\n");
+            t.extend_from_slice(b"label\tGoodCost\tEvilCost\t\0");
+            t.extend_from_slice(&11u32.to_le_bytes());
+            t.extend_from_slice(b"0\t1\t2\t3\t4\t5\t6\t7\t8\t9\t10\t");
+            let mut data = Vec::new();
+            let mut offs: Vec<u16> = Vec::new();
+            for row in 0..=10 {
+                let good = if row < 5 { "1.50" } else { "1.00" };
+                let evil = if row > 5 { "1.50" } else { "1.00" };
+                for s in [format!("r{row}"), good.to_string(), evil.to_string()] {
+                    offs.push(data.len() as u16);
+                    data.extend_from_slice(s.as_bytes());
+                    data.push(0);
+                }
+            }
+            for o in offs {
+                t.extend_from_slice(&o.to_le_bytes());
+            }
+            t.extend_from_slice(&(data.len() as u16).to_le_bytes());
+            t.extend_from_slice(&data);
+            t
+        };
+        let mut tables = tsl_world::tables::RuleTables::load(|name| {
+            name.eq_ignore_ascii_case("forceadjust").then(|| force_adjust.clone())
+        });
+        tables.spells.push(tsl_world::tables::SpellDef {
+            force_cost: 20,
+            side: b'E' as i8,
+            user_type: 1,
+            ..Default::default()
+        });
+        server.rules.rule_tables = Some(tables);
+
+        let exile_id = 0x8000_0010u32;
+        let atton_id = 0x8000_0011u32;
+        let mut pc = Creature::new(ObjectId(exile_id));
+        pc.object.tag = b"exile".to_vec();
+        pc.player_created = 1;
+        pc.party_member = 1;
+        pc.stats.is_pc = 1;
+        pc.stats.race = 6;
+        // GFF abilities order: [STR, DEX, INT, WIS, CON, CHA]
+        pc.stats.abilities = [12, 12, 14, 14, 12, 11];
+        // Rules ability_modifiers order: [STR, DEX, CON, INT, WIS, CHA]
+        pc.stats.rules.class_count = 0;
+        pc.stats.rules.ability_modifiers = [1, 1, 1, 2, 2, 0];
+        pc.stats.good_evil = 62;
+
+        let mut atton = Creature::new(ObjectId(atton_id));
+        atton.object.tag = b"atton".to_vec();
+        atton.party_member = 1;
+        atton.stats.race = 6;
+        atton.stats.abilities = [12, 14, 12, 10, 12, 11];
+        atton.stats.rules.class_count = 0;
+        atton.stats.rules.ability_modifiers = [1, 2, 1, 1, 0, 0];
+        atton.stats.good_evil = 50;
+
+        let masks = tsl_walkmesh::MaterialMasks { walkable: 0, walk_check: 0, line_of_sight: 0, all: 0 };
+        let walkmesh = tsl_walkmesh::Area::new(
+            &tsl_formats::lyt::Layout::default(),
+            tsl_walkmesh::SurfaceMaterials::from_masks(masks),
+            |_| Ok(None),
+        )
+        .unwrap();
+        let mut area = Area::new(tsl_world::Area::new(ObjectId(1)), walkmesh);
+        for (id, cr) in [(exile_id, pc), (atton_id, atton)] {
+            area.list.push(ObjectId(id));
+            area.objects.insert(
+                ObjectId(id),
+                Thing::Creature(Box::new(crate::area::Creature {
+                    data: cr,
+                    pathfind: tsl_walkmesh::Walker::new(id, 0.4, 0.4, 1.8),
+                })),
+            );
+        }
+        server.area = Some(area);
+        server.party.creatures = vec![exile_id, atton_id];
+        server.party.npcs = vec![-1, 0];
+
+        let mut runner = Runner::new(
+            server,
+            tsl_nwscript::nss::Definitions {
+                functions: Vec::new(),
+                constants: Vec::new(),
+                engine_types: Vec::new(),
+            },
+        );
+
+        let eval_stats = |r: &Runner, who: u32| {
+            let tables = r.server.rules.rule_tables.as_ref().unwrap();
+            let creatures: Vec<&Creature> = r
+                .server
+                .area
+                .as_ref()
+                .unwrap()
+                .objects
+                .values()
+                .filter_map(|t| if let Thing::Creature(c) = t { Some(&c.data) } else { None })
+                .collect();
+            let view = RulesView::new(tables, creatures, rules_server(r));
+            let o = ObjectId(who);
+            use tsl_rules::CreatureStats as _;
+            let scores = [
+                tsl_rules::stats::ability_score(&view, o, tsl_rules::Ability::Str).unwrap(),
+                tsl_rules::stats::ability_score(&view, o, tsl_rules::Ability::Dex).unwrap(),
+                tsl_rules::stats::ability_score(&view, o, tsl_rules::Ability::Con).unwrap(),
+                tsl_rules::stats::ability_score(&view, o, tsl_rules::Ability::Int).unwrap(),
+                tsl_rules::stats::ability_score(&view, o, tsl_rules::Ability::Wis).unwrap(),
+                tsl_rules::stats::ability_score(&view, o, tsl_rules::Ability::Cha).unwrap(),
+            ];
+            let cha_mod = view.ability_modifier(o, tsl_rules::Ability::Cha);
+            let fp_cost = tsl_rules::stats::force_point_cost(
+                &view,
+                0,
+                r.creature_of(who).unwrap().data.stats.good_evil as i32,
+                true,
+                0,
+                0,
+                cha_mod,
+            )
+            .unwrap();
+            let fort = tsl_rules::stats::fort_save(&view, o, false).unwrap();
+            let refl = tsl_rules::stats::reflex_save(&view, o, false).unwrap();
+            let will = tsl_rules::stats::will_save(&view, o, false).unwrap();
+            let ac = tsl_rules::creature::armor_class(&view, o).unwrap();
+            (scores, cha_mod, fp_cost, [fort, refl, will], ac)
+        };
+
+        // 0 pts: Baseline inactive -> CHA 11 (+0), Evil power at good_evil=62 costs 20 * 1.50 = 30 FP.
+        let (s0, cm0, fp0, saves0, ac0) = eval_stats(&runner, exile_id);
+        assert_eq!(s0, [12, 12, 12, 14, 14, 11]);
+        assert_eq!(cm0, 0);
+        assert_eq!(fp0, 30);
+
+        // Baseline Equilibrium (+1 CHA): 6 total alignment points inside 30..=70.
+        // CHA 11 -> 12 (+1 mod), naturally reducing Evil power cost from 30 -> 29 FP!
+        // Saves, AC, STR, DEX, CON, INT, WIS remain 100% unchanged!
+        crate::undivided::set_global(&mut runner.server, "G_PC_Light_Total", 4);
+        crate::undivided::set_global(&mut runner.server, "G_PC_Dark_Total", 2);
+        let (s1, cm1, fp1, saves1, ac1) = eval_stats(&runner, exile_id);
+        assert_eq!(s1, [12, 12, 12, 14, 14, 12], "Baseline grants ONLY +1 CHA");
+        assert_eq!(cm1, 1);
+        assert_eq!(fp1, 29, "higher CHA naturally discounts cross-alignment Force power cost");
+        assert_eq!(saves1, saves0, "zero save bonuses");
+        assert_eq!(ac1, ac0, "zero defense bonuses");
+        assert_eq!(
+            answer(&runner, exile_id, "GetAbilityModifier", &[Value::Int(5), Value::Object(exile_id)]),
+            Some(HostAnswer::Push(vec![Value::Int(1)]))
+        );
+
+        // Undivided Mastery (+3 CHA total, replaces +1, never stacks to +4): undivided_tier == 2 in 35..=65.
+        // CHA 11 -> 14 (+2 mod), naturally cutting Evil power cost from 30 -> 27 FP (KOTOR II f32 truncation)!
+        crate::undivided::set_global(&mut runner.server, crate::phase_a::GLOBAL_UNDIVIDED_PTS, 3);
+        let (s2, cm2, fp2, saves2, ac2) = eval_stats(&runner, exile_id);
+        assert_eq!(s2, [12, 12, 12, 14, 14, 14], "Mastery grants +3 CHA total (11 -> 14), never +4");
+        assert_eq!(cm2, 2);
+        assert_eq!(fp2, 27);
+        assert_eq!(saves2, saves0);
+        assert_eq!(ac2, ac0);
+
+        // Even base CHA 13 -> Mastery 16 (+3 mod) naturally cuts cross-alignment FP cost further
+        // (1.5 - 3 * 0.05 = 1.35 -> 20 * 1.35 = 27, and base 12 -> 15 (+2 mod) stays exact)!
+        if let Some(Thing::Creature(c)) = runner.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(exile_id)) {
+            c.data.stats.abilities[5] = 12;
+            c.data.stats.rules.ability_modifiers[5] = 1;
+        }
+        let (s2b, cm2b, fp2b, _, _) = eval_stats(&runner, exile_id);
+        assert_eq!(s2b[5], 15);
+        assert_eq!(cm2b, 2);
+        assert_eq!(fp2b, 27);
+
+        // Atton NEVER receives the Balance CHA buff even when Exile has Mastery.
+        let (sa, cma, _, _, _) = eval_stats(&runner, atton_id);
+        assert_eq!(sa[5], 11);
+        assert_eq!(cma, 0);
+
+        // Drifting Exile outside 30..=70 immediately drops the Balance CHA buff back to base.
+        if let Some(Thing::Creature(c)) = runner.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(exile_id)) {
+            c.data.stats.good_evil = 75;
+        }
+        let (s_out, cm_out, _, _, _) = eval_stats(&runner, exile_id);
+        assert_eq!(s_out[5], 12);
+        assert_eq!(cm_out, 1);
     }
 }

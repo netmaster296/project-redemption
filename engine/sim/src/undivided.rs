@@ -61,12 +61,14 @@ const S_VIS_UND_END: &str = "pr_vis_und_end";
 /// Royal amethyst smoke color for Visas's Ravager (`851nih46`) Undivided meditation.
 pub const VISAS_PURPLE_SMOKE_RGB: [f32; 3] = [0.64, 0.24, 0.94];
 
-/// Canonical Balance Zone alignment bounds (`good_evil` on KOTOR II's `0..=100` scale).
-/// Matches `undivided_tier`'s balanced neutral zone (`30..=70`, spanning KOTOR II's `41..=60`
-/// neutral center and gentle Light/Dark tilts up to 30 / 70) so Force Sight aligns seamlessly
-/// with the Character Sheet's `"UNDIVIDED BALANCE"` zone.
-pub const BALANCE_ZONE_MIN: u16 = 30;
-pub const BALANCE_ZONE_MAX: u16 = 70;
+/// Canonical Balance Zone and Undivided Balance Buff constants & types re-exported from `tsl-rules`.
+pub use tsl_rules::stats::{
+    BALANCE_BASELINE_MIN_ALIGN_TOTAL, BALANCE_MASTERY_MAX, BALANCE_MASTERY_MIN, BALANCE_ZONE_MAX,
+    BALANCE_ZONE_MIN, BalanceBuffTier, balance_buff_tier_for,
+};
+
+/// Center alignment value on KOTOR II's `0..=100` Light/Dark scale (`good_evil`).
+pub const ALIGNMENT_CENTER: u16 = 50;
 
 /// Total alignment experience at which Balance Zone Force Sight purple reaches peak saturation
 /// and full glow intensity (`alpha = 1.0`, matching vanilla 100 LS / 0 DS peak luminosity).
@@ -75,6 +77,28 @@ pub const FORCE_SIGHT_PURPLE_FULL_POINTS: u32 = 100;
 /// Weight applied to each `PR_UNDIVIDED_PTS` choice so pure Undivided decisions grow the purple
 /// Force Sight aura smoothly alongside `G_PC_Light_Total + G_PC_Dark_Total`.
 pub const FORCE_SIGHT_UNDIVIDED_PT_WEIGHT: u32 = 8;
+
+/// Pulls `good_evil` (`0..=100`, center `50`) closer to center `50` whenever `amount` Undivided
+/// (Purple) points are awarded, using `pull = (amount as u16).saturating_mul(4).max(3)` and
+/// never overshooting `50`:
+/// - `amount == 0`: unchanged
+/// - `good_evil > 50`: decreases toward `50` (clamped at `>= 50`)
+/// - `good_evil < 50`: increases toward `50` (clamped at `<= 50`)
+/// - `good_evil == 50`: stays `50`
+#[inline]
+pub fn pull_alignment_toward_center(good_evil: u16, amount: u8) -> u16 {
+    if amount == 0 {
+        return good_evil;
+    }
+    let pull = u16::from(amount).saturating_mul(4).max(3);
+    if good_evil > ALIGNMENT_CENTER {
+        good_evil.saturating_sub(pull).max(ALIGNMENT_CENTER)
+    } else if good_evil < ALIGNMENT_CENTER {
+        good_evil.saturating_add(pull).min(ALIGNMENT_CENTER)
+    } else {
+        ALIGNMENT_CENTER
+    }
+}
 
 /// Returns `true` when `good_evil` (`0..=100`) lies inside the canonical Balance Zone (`30..=70`).
 #[inline]
@@ -132,17 +156,32 @@ pub fn balance_zone_purple_colour(total_points: u32) -> [f32; 4] {
     [r, g, b, a]
 }
 
+/// Subtle muted twilight-violet Force Sight undertone for Atton Rand when his `good_evil` lies
+/// in the morally-grey/conflicted range (`30..=70`). Clearly fainter (`alpha` capped to
+/// `0.06..=0.22`) and less saturated (`[0.54, 0.42, 0.66]`) than a balanced Exile's
+/// [`balance_zone_purple_colour`] (`alpha` `0.10..=1.00`), reflecting Atton's conflicted grey
+/// nature and Force-bond bleed without granting him true Undivided Balance status.
+pub fn atton_subtle_purple_colour(total_points: u32) -> [f32; 4] {
+    let t = (total_points as f32 / FORCE_SIGHT_PURPLE_FULL_POINTS as f32).clamp(0.0, 1.0);
+    let a = 0.06 + (0.22 - 0.06) * t;
+    [0.54, 0.42, 0.66, a]
+}
+
 /// Returns the Balance Zone progressive purple Force Sight highlight colour `[r, g, b, a]` for
 /// `creature_id`, or `None` when vanilla KOTOR II alignment colours (`alignment_colour(good_evil)`)
 /// apply untouched:
 /// - Droids (`race == 5`): always `None` (never Force Sight highlighted).
 /// - **Exile:** Whenever `good_evil` is in the Balance Zone (`30..=70`), ALWAYS returns progressive
-///   purple scaled by [`total_alignment_points`] — even at `0` total points! Outside `30..=70`
+///   purple scaled by [`total_alignment_points`] -- even at `0` total points! Outside `30..=70`
 ///   (pure Light Side `> 70` or pure Dark Side `< 30`), returns `None` (vanilla blue / red).
 /// - **Force-bonded Visas Marr:** When Visas is in the party (or `undivided_tier >= 1`) and BOTH
 ///   Visas and the Exile are in the Balance Zone (`30..=70`), shares the Exile's progressive purple
 ///   aura; outside `30..=70`, returns `None` (vanilla blue / red).
-/// - **All other NPCs** (Kreia, Atton, Bao-Dur, neutral citizens, enemies): always `None`.
+/// - **Atton Rand:** When Atton is in the morally-grey/conflicted range (`30..=70`), returns a
+///   subtle muted twilight-violet undertone ([`atton_subtle_purple_colour`], `alpha` `0.06..=0.22`,
+///   strictly below a balanced Exile's intensity while `undivided_tier` remains `0`). Pushed fully
+///   Light (`> 70`) or Dark (`< 30`), returns `None` (vanilla blue / red).
+/// - **All other NPCs** (Kreia, Bao-Dur, neutral citizens, enemies): always `None`.
 pub fn force_sight_override_colour(server: &Server, creature_id: u32) -> Option<[f32; 4]> {
     let area = server.area.as_ref()?;
     let cr = area.creature(ObjectId(creature_id))?;
@@ -173,7 +212,69 @@ pub fn force_sight_override_colour(server: &Server, creature_id: u32) -> Option<
         }
     }
 
+    if cr.data.object.tag.eq_ignore_ascii_case(b"atton") && in_balance_zone(ge) {
+        return Some(atton_subtle_purple_colour(total_alignment_points(server)));
+    }
+
     None
+}
+
+/// Evaluates the live Undivided Balance buff tier for `creature_id`:
+/// - Applies strictly to the Exile PC (never droids, Atton, or other NPCs).
+/// - `BalanceBuffTier::Mastery` (`+3 CHA` total, replaces `+1`): `undivided_tier >= 2` inside `35..=65`.
+/// - `BalanceBuffTier::Baseline` (`+1 CHA`): inside `30..=70` AND (`undivided_tier >= 1` OR
+///   `G_PC_Light_Total + G_PC_Dark_Total >= 6`).
+/// - `BalanceBuffTier::None` (`0`): outside `30..=70` or not yet qualified.
+pub fn balance_buff_tier(server: &Server, creature_id: u32) -> BalanceBuffTier {
+    let Some(area) = server.area.as_ref() else {
+        return BalanceBuffTier::None;
+    };
+    let Some(cr) = area.creature(ObjectId(creature_id)) else {
+        return BalanceBuffTier::None;
+    };
+    if cr.data.stats.race == 5 {
+        return BalanceBuffTier::None;
+    }
+    let pc_id = exile_id(server);
+    let is_exile = pc_id == Some(creature_id)
+        || cr.data.player_created != 0
+        || (cr.data.stats.is_pc != 0 && server.party.npc_of_creature(creature_id).is_none());
+    if !is_exile {
+        return BalanceBuffTier::None;
+    }
+    let ge = cr.data.stats.good_evil;
+    let tier = undivided_tier(server, creature_id);
+    let ls_tot = get_global(server, "G_PC_Light_Total");
+    let ds_tot = get_global(server, "G_PC_Dark_Total");
+    balance_buff_tier_for(ge, tier, ls_tot, ds_tot)
+}
+
+/// Returns `Some((exile_id, cha_bonus))` (`1` Baseline or `3` Mastery) when the Exile's
+/// Undivided Balance Charisma buff is active, or `None` when inactive.
+pub fn active_exile_balance_cha_bonus(server: &Server) -> Option<(u32, u8)> {
+    let id = exile_id(server)?;
+    let bonus = balance_buff_tier(server, id).charisma_bonus();
+    (bonus > 0).then_some((id, bonus))
+}
+
+/// Pure-ASCII Character Sheet `LBL_FORCEMASTERY` label for active Undivided Balance / Mastery.
+pub fn balance_mastery_label(
+    buff: BalanceBuffTier,
+    und_tier: u8,
+    good_evil: u16,
+) -> Option<&'static str> {
+    match buff {
+        BalanceBuffTier::Mastery => Some("UNDIVIDED MASTERY (+3 CHA)"),
+        BalanceBuffTier::Baseline => Some("UNDIVIDED BALANCE (+1 CHA)"),
+        BalanceBuffTier::None if und_tier >= 1 && in_balance_zone(good_evil) => Some(
+            if und_tier >= 2 {
+                "UNDIVIDED MASTERY"
+            } else {
+                "UNDIVIDED BALANCE"
+            },
+        ),
+        BalanceBuffTier::None => None,
+    }
 }
 
 fn ensure_number_global(server: &mut Server, name: &str) {
@@ -217,6 +318,9 @@ pub fn undivided_tier(server: &Server, creature_id: u32) -> u8 {
         return 0;
     };
     let tag = &cr.data.object.tag;
+    if tag.eq_ignore_ascii_case(b"atton") {
+        return 0;
+    }
     let is_pc = pc_id == Some(creature_id) || cr.data.stats.is_pc != 0;
     let is_visas = tag.eq_ignore_ascii_case(b"visasmarr");
 
@@ -441,8 +545,7 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
             Some(None)
         }
         S_UND_KRE_PTS => {
-            let next = get_global(&runner.server, GLOBAL_UNDIVIDED_PTS).saturating_add(1);
-            set_global(&mut runner.server, GLOBAL_UNDIVIDED_PTS, next);
+            crate::disturbances::award_undivided_alignment(runner, 1);
             adjust_kreia_influence(runner, 4);
             award_xp(runner, owner, 500);
             Some(None)
@@ -475,8 +578,7 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
             runner.server.cutscene.room_emitter_tint = None;
             let mask = get_global(&runner.server, GLOBAL_UND_REAC_MASK);
             set_global(&mut runner.server, GLOBAL_UND_REAC_MASK, mask | REAC_VISAS_MEDIT_BIT);
-            let next = get_global(&runner.server, GLOBAL_UNDIVIDED_PTS).saturating_add(1);
-            set_global(&mut runner.server, GLOBAL_UNDIVIDED_PTS, next);
+            crate::disturbances::award_undivided_alignment(runner, 1);
             // Grant +50 bonus Max Force Points to Visas and Exile (matching vanilla meditation reward).
             if let Some(area) = runner.server.area.as_mut() {
                 for thing in area.objects.values_mut() {
@@ -959,12 +1061,23 @@ mod tests {
         assert!(c_high[2] > c_high[0] && c_high[0] > c_high[1], "peak purple must stay true royal amethyst (B>R>G)");
 
         // 4. Switching controlled party leader to Kreia (Kreia looking at Exile in Force Sight!):
-        //    Exile & Force-bonded balanced Visas stay purple; Kreia, Atton, and droid T3-M4 stay vanilla (None).
+        //    Exile & Force-bonded balanced Visas stay vivid purple; Atton shows subtle twilight-violet
+        //    strictly below Exile's balanced intensity (while remaining undivided_tier == 0);
+        //    Kreia and droid T3-M4 stay vanilla (None).
         s.party.controlled = Some(kreia);
         assert_eq!(force_sight_override_colour(&s, exile), Some(c_high));
         assert_eq!(force_sight_override_colour(&s, visas), Some(c_high));
+        let c_atton = force_sight_override_colour(&s, atton)
+            .expect("Atton in grey range (30..=70) must show subtle twilight-violet undertone");
+        assert!(c_atton[2] > c_atton[0] && c_atton[0] > c_atton[1], "Atton undertone must be muted violet (B>R>G), got {c_atton:?}");
+        assert!(
+            (0.06..=0.22).contains(&c_atton[3]) && c_atton[3] < c_high[3],
+            "Atton alpha must stay capped in 0.06..=0.22 and below Exile: atton={} exile={}",
+            c_atton[3],
+            c_high[3]
+        );
+        assert_eq!(undivided_tier(&s, atton), 0, "Atton must remain undivided_tier == 0");
         assert_eq!(force_sight_override_colour(&s, kreia), None, "Kreia must keep vanilla Force Sight colour");
-        assert_eq!(force_sight_override_colour(&s, atton), None, "Atton must keep vanilla Force Sight colour");
         assert_eq!(force_sight_override_colour(&s, t3m4), None, "Droid T3-M4 must never get purple override");
 
         // 5. Pure Light Side (>70) or Pure Dark Side (<30) preserves vanilla blue / red 100% untouched.
@@ -993,5 +1106,155 @@ mod tests {
                 "Visas outside Balance Zone (good_evil={visas_ge}) must preserve vanilla blue/red"
             );
         }
+    }
+
+    #[test]
+    fn pull_alignment_toward_center_draws_towards_50_without_overshoot() {
+        assert_eq!(pull_alignment_toward_center(68, 2), 60);
+        assert_eq!(pull_alignment_toward_center(26, 2), 34);
+        assert_eq!(pull_alignment_toward_center(52, 2), 50);
+        assert_eq!(pull_alignment_toward_center(48, 2), 50);
+        assert_eq!(pull_alignment_toward_center(50, 2), 50);
+        assert_eq!(pull_alignment_toward_center(100, 15), 50);
+        assert_eq!(pull_alignment_toward_center(0, 15), 50);
+        assert_eq!(pull_alignment_toward_center(68, 0), 68);
+        assert_eq!(pull_alignment_toward_center(26, 0), 26);
+        assert_eq!(pull_alignment_toward_center(56, 1), 52);
+        assert_eq!(pull_alignment_toward_center(44, 1), 48);
+    }
+
+    #[test]
+    fn atton_gets_subtle_purple_below_exile_and_stays_tier_zero() {
+        let (mut s, exile, _kreia, _visas, atton, _t3m4) = test_server_with_party();
+
+        // Across 0, 25, 50, and 100 total alignment points, Atton's muted violet stays strictly
+        // fainter (alpha 0.06..=0.22) and less saturated (B-G) than a balanced Exile.
+        for (ls, ds, und) in [(0u8, 0u8, 0u8), (12, 13, 0), (25, 25, 0), (50, 50, 3)] {
+            set_global(&mut s, "G_PC_Light_Total", ls);
+            set_global(&mut s, "G_PC_Dark_Total", ds);
+            set_global(&mut s, GLOBAL_UNDIVIDED_PTS, und);
+
+            let ex_col = force_sight_override_colour(&s, exile).expect("balanced Exile purple");
+            let at_col = force_sight_override_colour(&s, atton).expect("grey Atton subtle purple");
+            assert!(at_col[2] > at_col[0] && at_col[0] > at_col[1], "Atton must be purple hue: {at_col:?}");
+            assert!((0.06..=0.22).contains(&at_col[3]), "Atton alpha out of subtle range: {}", at_col[3]);
+            assert!(
+                at_col[3] < ex_col[3],
+                "Atton alpha ({}) must stay strictly below Exile ({}) at ({ls},{ds},{und})",
+                at_col[3],
+                ex_col[3]
+            );
+            assert!(
+                (at_col[2] - at_col[1]) < (ex_col[2] - ex_col[1]),
+                "Atton saturation must stay strictly below Exile"
+            );
+            assert_eq!(undivided_tier(&s, atton), 0, "Atton must NEVER enter Undivided tier >= 1");
+            assert_eq!(balance_buff_tier(&s, atton), BalanceBuffTier::None, "Atton must NEVER get Balance buff");
+        }
+
+        // Atton inside grey edge bounds (30 and 70) stays subtle purple.
+        for grey_ge in [BALANCE_ZONE_MIN, 45, 50, 60, BALANCE_ZONE_MAX] {
+            if let Some(Thing::Creature(c)) = s.area.as_mut().unwrap().objects.get_mut(&ObjectId(atton)) {
+                c.data.stats.good_evil = grey_ge;
+            }
+            assert!(
+                force_sight_override_colour(&s, atton).is_some(),
+                "Atton at good_evil={grey_ge} must show subtle twilight-violet"
+            );
+        }
+
+        // Atton pushed fully Light (>70) or fully Dark (<30) reverts to vanilla blue/red (None).
+        for extreme_ge in [0u16, 15, 29, 71, 85, 100] {
+            if let Some(Thing::Creature(c)) = s.area.as_mut().unwrap().objects.get_mut(&ObjectId(atton)) {
+                c.data.stats.good_evil = extreme_ge;
+            }
+            assert_eq!(
+                force_sight_override_colour(&s, atton),
+                None,
+                "Atton outside 30..=70 (good_evil={extreme_ge}) must revert to vanilla Force Sight"
+            );
+        }
+    }
+
+    #[test]
+    fn balance_buff_tier_server_applies_only_to_exile_with_exact_cha_bonuses() {
+        let (mut s, exile, kreia, visas, atton, t3m4) = test_server_with_party();
+
+        // Fresh Exile (0 pts): None.
+        assert_eq!(balance_buff_tier(&s, exile), BalanceBuffTier::None);
+        assert_eq!(active_exile_balance_cha_bonus(&s), None);
+
+        // Early 6 combined LS/DS points inside 30..=70: Baseline (+1 CHA).
+        set_global(&mut s, "G_PC_Light_Total", 4);
+        set_global(&mut s, "G_PC_Dark_Total", 2);
+        assert_eq!(balance_buff_tier(&s, exile), BalanceBuffTier::Baseline);
+        assert_eq!(active_exile_balance_cha_bonus(&s), Some((exile, 1)));
+        assert_eq!(
+            balance_mastery_label(BalanceBuffTier::Baseline, 0, 50),
+            Some("UNDIVIDED BALANCE (+1 CHA)")
+        );
+
+        // Undivided tier 2 inside 35..=65: Mastery (+3 CHA total, replaces +1).
+        set_global(&mut s, GLOBAL_UNDIVIDED_PTS, 3);
+        assert_eq!(balance_buff_tier(&s, exile), BalanceBuffTier::Mastery);
+        assert_eq!(active_exile_balance_cha_bonus(&s), Some((exile, 3)));
+        assert_eq!(
+            balance_mastery_label(BalanceBuffTier::Mastery, 2, 50),
+            Some("UNDIVIDED MASTERY (+3 CHA)")
+        );
+
+        // Companions and droids NEVER receive the Exile Balance CHA buff.
+        for npc in [kreia, visas, atton, t3m4] {
+            assert_eq!(balance_buff_tier(&s, npc), BalanceBuffTier::None);
+        }
+
+        // Shifting Exile to 68 (outside 35..=65, inside 30..=70) steps down cleanly to Baseline (+1 CHA).
+        if let Some(Thing::Creature(c)) = s.area.as_mut().unwrap().objects.get_mut(&ObjectId(exile)) {
+            c.data.stats.good_evil = 68;
+        }
+        assert_eq!(balance_buff_tier(&s, exile), BalanceBuffTier::Baseline);
+        assert_eq!(active_exile_balance_cha_bonus(&s), Some((exile, 1)));
+
+        // Shifting Exile to 75 (outside 30..=70) removes the buff completely.
+        if let Some(Thing::Creature(c)) = s.area.as_mut().unwrap().objects.get_mut(&ObjectId(exile)) {
+            c.data.stats.good_evil = 75;
+        }
+        assert_eq!(balance_buff_tier(&s, exile), BalanceBuffTier::None);
+        assert_eq!(active_exile_balance_cha_bonus(&s), None);
+        assert_eq!(balance_mastery_label(BalanceBuffTier::None, 2, 75), None);
+    }
+
+    #[test]
+    fn kreia_and_visas_undivided_scripts_pull_alignment_toward_center() {
+        let (s, exile, _kreia, visas, _atton, _t3m4) = test_server_with_party();
+        let mut runner = Runner::new(
+            s,
+            tsl_nwscript::nss::Definitions {
+                functions: Vec::new(),
+                constants: Vec::new(),
+                engine_types: Vec::new(),
+            },
+        );
+        if let Some(Thing::Creature(c)) = runner.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(exile)) {
+            c.data.stats.good_evil = 64;
+        }
+        assert_eq!(run_custom_dialogue_script(&mut runner, S_UND_KRE_PTS, exile), Some(None));
+        assert_eq!(
+            runner.creature_of(exile).unwrap().data.stats.good_evil,
+            60,
+            "S_UND_KRE_PTS (+1 purple) must pull 64 -> 60 toward center 50"
+        );
+        assert_eq!(get_global(&runner.server, GLOBAL_UNDIVIDED_PTS), 1);
+
+        if let Some(Thing::Creature(c)) = runner.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(exile)) {
+            c.data.stats.good_evil = 36;
+        }
+        assert_eq!(run_custom_dialogue_script(&mut runner, S_VIS_UND_END, visas), Some(None));
+        assert_eq!(
+            runner.creature_of(exile).unwrap().data.stats.good_evil,
+            40,
+            "S_VIS_UND_END (+1 purple) must pull 36 -> 40 toward center 50"
+        );
+        assert_eq!(get_global(&runner.server, GLOBAL_UNDIVIDED_PTS), 2);
     }
 }

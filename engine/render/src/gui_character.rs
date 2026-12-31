@@ -120,12 +120,12 @@ impl Character {
             None
         };
         let und_tier = tsl_sim::undivided::undivided_tier(&cx.runner.server, id);
-        if und_tier >= 1 {
-            let label = if und_tier >= 2 {
-                "UNDIVIDED MASTERY"
-            } else {
-                "UNDIVIDED BALANCE"
-            };
+        let bal_buff = tsl_sim::undivided::balance_buff_tier(&cx.runner.server, id);
+        if let Some(label) = tsl_sim::undivided::balance_mastery_label(
+            bal_buff,
+            und_tier,
+            sheet.good_evil.clamp(0, 100) as u16,
+        ) {
             gui_menu::set_text(w, p, "LBL_FORCEMASTERY", label.as_bytes())?;
             gui_menu::set_color(w, p, "LBL_FORCEMASTERY", [0.78, 0.46, 1.0])?;
             gui_menu::set_visible(w, p, "LBL_FORCEMASTERY", true)?;
