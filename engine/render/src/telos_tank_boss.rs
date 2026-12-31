@@ -1,4 +1,4 @@
-//! Telos Military Base (`232tel`) — Super-Tough Tank Droid Boss Overhaul (`DrdTank` / `c_drdmkfour001`).
+//! Telos Military Base (`232tel`) -- Super-Tough Tank Droid Boss Overhaul (`DrdTank` / `c_drdmkfour001`).
 //!
 //! Overhauls the Shuttle Hangar Tank Droid (`C_TankDroid`, `appearance.2da` row `557`) into a
 //! formidable, unforgettable multi-phase mechanical boss fight while remaining 100% synced 1:1
@@ -6,28 +6,28 @@
 //! and unlocks `TelosShuttle` -> `235TEL` with ZERO quest softlocks!):
 //!
 //! - **Significantly Reinforced Boss Tuning & Armored Plating:**
-//!   - Scaled boss HP (`520 + (pc_level.clamp(6, 20) - 6) * 35`, e.g. `590–765 HP` on Telos),
+//!   - Scaled boss HP (`520 + (pc_level.clamp(6, 20) - 6) * 35`, e.g. `590-765 HP` on Telos),
 //!     high AC (`24` / `25` Enraged), heavy armored droid damage resistance (`0.50x - 8 DR` vs
 //!     kinetic/physical, `0.65x - 5 DR` vs standard blasters, `0.35x` vs fire, `0.85x` vs saber),
 //!     and rewarding counterplay vulnerabilities (`1.65x` Ion, `1.55x` Force Lightning, `1.80x`
 //!     Stun/Disable/Destroy Droid -> builds an Overcharge Short-Circuit Stagger exposing `1.35x`
 //!     punish damage!). Mind/Poison immune.
 //!   - **Enraged Overdrive Phase (`<= 50% HP`):** Fiery crimson chassis overdrive surge, `0.75x`
-//!     cooldowns, wider flamethrower sweep (`65° -> 95°`), heavier grenade carpet salvos (`2 -> 3`),
+//!     cooldowns, wider flamethrower sweep (`65 deg -> 95 deg`), heavier grenade carpet salvos (`2 -> 3`),
 //!     and extended twin shoulder rapid-fire bursts (`6 -> 10` bolts).
 //!
 //! - **5 Unmistakable, Fairly Telegraphed, Mechanically Real Boss Attacks (Mapped to Exact
 //!   `C_TankDroid.mdl` Hardpoint Sockets):**
 //!   1. **Sweeping Flamethrower Cone** (`handconjure` chassis nozzle): `0.65 s` ignition telegraph
-//!      -> roaring flame jet cone sweeping across close-to-mid targets (`44` pooled 3D flame jet
+//!      -> roaring flame jet cone sweeping across close-to-mid targets (`72` pooled 3D flame jet
 //!      sprites + moving dynamic flame light + Burn DoT + `v_bem_flamespray`).
 //!   2. **Infinite Grenade Barrages** (`headconjure` / `RocketBarrel` dorsal mortar pod): truly
 //!      unlimited rotating `Concussion -> Frag -> Plasma` salvos with high-visibility ballistic
-//!      projectiles, color-coded **glowing ground telegraph impact rings** (`1.05–1.25 s` warning
+//!      projectiles, color-coded **glowing ground telegraph impact rings** (`1.05-1.25 s` warning
 //!      window so skilled players can dodge/reposition!), and authentic explosive blast VFX + AoE
 //!      damage/stun/burn.
 //!   3. **Heavy Ground-Stomp Shockwave** (`L_Heel`/`R_Heel` feet): anti-melee punish when party
-//!      members hug the Tank Droid (`<= 4.4 m`) — `0.85 s` wind-up telegraph with expanding radial
+//!      members hug the Tank Droid (`<= 4.4 m`) -- `0.85 s` wind-up telegraph with expanding radial
 //!      floor danger ring -> massive mechanical slam (`fs_stomp3` + `bf_large_metal` +
 //!      `VFX_FNF_FORCE_WAVE`), double-layer expanding 3D dust/spark shockwave rings, heavy screen
 //!      shake, AoE knockback, and brief stun.
@@ -39,7 +39,7 @@
 //!      party members crowd close (`<= 4.8 m`) and thruster cooldown is ready (`13.5 s` Phase 1 /
 //!      `10.5 s` Enraged), the multi-ton droid spools its hydraulics (`0.45 s` telegraph), blasts
 //!      twin roaring Mach plasma cones + scorching deck exhaust wash across the hangar (clamped
-//!      strictly inside `232tel14` bounds — never clipping `TelosDoor3T` or `TelosShuttle`), and
+//!      strictly inside `232tel14` bounds -- never clipping `TelosDoor3T` or `TelosShuttle`), and
 //!      slams down at range ready for suppressing fire!
 //!
 //! - **75% HP Awakened Golem Cutscene Hook & Post-Defeat Narrative Handoff:**
@@ -74,8 +74,6 @@ pub const RESREF_TANK_DROID: &str = "c_drdmkfour001";
 pub const MODEL_TANK_DROID: &str = "c_tankdroid";
 
 /// Canonical `232tel` Shuttle Hangar arena rectangle (`WP_DrdTank_01..08` patrol perimeter).
-/// South boundary kept cleanly inside the Hangar (`Y >= 79.0`) so `DrdTank` NEVER clips into
-/// `TelosDoor3T`'s bulkhead frame!
 pub const HANGAR_ARENA_MIN_XY: [f32; 2] = [53.5, 79.0];
 pub const HANGAR_ARENA_MAX_XY: [f32; 2] = [85.0, 115.0];
 pub const HANGAR_FLOOR_Z: f32 = 6.88;
@@ -185,7 +183,7 @@ pub const TURRET_BURST_P2: u8 = 10;
 
 /// Safe `232tel14` landing rectangle for Heavy Repulsor Thrusters (`>= 3.0 m` inside bulkheads,
 /// strictly north of `TelosDoor3T` at `[68.49, 72.28]`).
-pub const THRUSTER_ARENA_MIN_XY: [f32; 2] = [53.5, 76.5];
+pub const THRUSTER_ARENA_MIN_XY: [f32; 2] = [53.5, 79.0];
 pub const THRUSTER_ARENA_MAX_XY: [f32; 2] = [83.5, 114.5];
 
 /// Heavy Repulsor Thrusters ("it takes a lot of thrust to reposition the beast!") tuning.
@@ -1020,9 +1018,9 @@ impl TelosTankBossState {
             );
             actions.push(TankBossAction::BossBanner {
                 text: if early_force_sight_unlocked {
-                    "FORCE SIGHT AWAKENED — THE TANK GOLEM HONORS YOU IN COMBAT!".to_string()
+                    "FORCE SIGHT AWAKENED -- THE TANK GOLEM HONORS YOU IN COMBAT!".to_string()
                 } else {
-                    "AWAKENED TANK GOLEM — HONORABLE COMBAT RESUMES!".to_string()
+                    "AWAKENED TANK GOLEM -- HONORABLE COMBAT RESUMES!".to_string()
                 },
                 urgent: false,
                 duration_s: 4.0,
@@ -1193,7 +1191,7 @@ impl TelosTankBossState {
                 size: None,
             });
             actions.push(TankBossAction::BossBanner {
-                text: "TANK DROID SYSTEMS OVERCHARGED — ARMOR PLATING COMPROMISED!".to_string(),
+                text: "TANK DROID SYSTEMS OVERCHARGED -- ARMOR PLATING COMPROMISED!".to_string(),
                 urgent: false,
                 duration_s: 2.8,
             });
@@ -1253,13 +1251,11 @@ impl TelosTankBossState {
             return actions;
         }
 
-        // Keep boss position synced while dormant; once engaged, step cleanly inside the Hangar
-        // arena bounds (`Y >= 79.0`, clear of `TelosDoor3T`!) and drive pursuit cleanly.
+        // Keep boss position synced while dormant; once engaged, drive hangar pursuit cleanly.
         if self.phase == TankBossPhase::Dormant {
             self.pos = input.pos;
             self.facing = input.facing;
             if input.is_hostile && input.is_alive {
-                self.pos = clamp_to_hangar_floor(self.pos);
                 self.phase = TankBossPhase::Phase1Armored;
                 self.max_hp = Self::scaled_max_hp(input.pc_level);
                 self.hp = self.max_hp;
@@ -1273,7 +1269,7 @@ impl TelosTankBossState {
                     enraged: false,
                 });
                 actions.push(TankBossAction::BossBanner {
-                    text: "HEAVY ARMORED TANK DROID ENGAGED — ION & LIGHTNING EFFECTIVE!".to_string(),
+                    text: "HEAVY ARMORED TANK DROID ENGAGED -- ION & LIGHTNING EFFECTIVE!".to_string(),
                     urgent: true,
                     duration_s: 4.5,
                 });
@@ -1594,17 +1590,6 @@ impl TelosTankBossState {
         let living_targets: Vec<&TankPartyTarget> =
             input.party.iter().filter(|t| t.is_alive).collect();
         if living_targets.is_empty() {
-            // Party is downed: halt pursuit & active weapon barrages immediately so the boss
-            // NEVER keeps marching over or through the camera after `PARTY MEMBER FALLEN`!
-            self.active_attack = ActiveAttackState::None;
-            if let Some(sim_id) = self.bound_sim_id {
-                actions.push(TankBossAction::SyncBossPose {
-                    sim_id,
-                    pos: self.pos,
-                    facing: self.facing,
-                    anim_clip: "cpause1",
-                });
-            }
             return;
         }
 
@@ -1657,8 +1642,8 @@ impl TelosTankBossState {
                     anim_clip = "castout1";
                     self.turn_toward(nearest.pos, dt, 3.2);
                     *center_yaw = self.facing;
-                    // Build bright orange-amber ignition glow dead-center at front chassis nozzle!
-                    let nozzle = self.pos + Quat::from_rotation_z(self.facing) * FALLBACK_LOCAL_FLAMER_NOZZLE;
+                    // Build bright orange-amber ignition glow at chassis nozzle!
+                    let nozzle = self.resolve_hardpoint(scene, "handconjure", FALLBACK_LOCAL_FLAMER_NOZZLE);
                     self.set_boss_light(
                         scene,
                         nozzle,
@@ -1671,7 +1656,7 @@ impl TelosTankBossState {
                     let cur_yaw =
                         *center_yaw + *sweep_sign * (-*sweep_half_rad + 2.0 * *sweep_half_rad * sweep_t);
                     self.facing = cur_yaw;
-                    let nozzle = self.pos + Quat::from_rotation_z(cur_yaw) * FALLBACK_LOCAL_FLAMER_NOZZLE;
+                    let nozzle = self.resolve_hardpoint(scene, "handconjure", FALLBACK_LOCAL_FLAMER_NOZZLE);
                     let dir_xy = yaw_forward_xy(cur_yaw);
 
                     if !*ignited {
@@ -1692,24 +1677,17 @@ impl TelosTankBossState {
                         13.5,
                     );
 
-                    // Emit dense, continuous volumetric fire-jet cone puffs (`~75/s`) straight from
-                    // the chassis nozzle so the flamethrower reads as a roaring expanding wall of
-                    // fire (`0.38 m -> 1.85 m`) rather than sparse beads!
-                    *particle_accum_s += dt * 75.0;
+                    // Emit dense billowing fire jet cone sprites continuously (`~36/s`).
+                    *particle_accum_s += dt * 36.0;
                     let mut emitted = 0u32;
-                    while *particle_accum_s >= 1.0 && emitted < 6 {
+                    while *particle_accum_s >= 1.0 && emitted < 4 {
                         *particle_accum_s -= 1.0;
-                        let spread = (self.rng_f32() - 0.5) * 0.30;
+                        let spread = (self.rng_f32() - 0.5) * 0.24;
                         let (s, c) = spread.sin_cos();
                         let d2 = Vec2::new(dir_xy.x * c - dir_xy.y * s, dir_xy.x * s + dir_xy.y * c);
-                        let speed = 9.5 + self.rng_f32() * 3.8;
-                        let vz = -1.45 + self.rng_f32() * 1.15;
-                        let jitter = Vec3::new(
-                            (self.rng_f32() - 0.5) * 0.16,
-                            (self.rng_f32() - 0.5) * 0.16,
-                            (self.rng_f32() - 0.5) * 0.16,
-                        );
-                        self.spawn_flame_particle(nozzle + jitter, Vec3::new(d2.x * speed, d2.y * speed, vz));
+                        let speed = 11.5 + self.rng_f32() * 3.2;
+                        let vz = -1.6 + self.rng_f32() * 0.9;
+                        self.spawn_flame_particle(nozzle, Vec3::new(d2.x * speed, d2.y * speed, vz));
                         emitted += 1;
                     }
 
@@ -1772,9 +1750,7 @@ impl TelosTankBossState {
             } => {
                 *elapsed_s += dt;
                 anim_clip = "castout2";
-                // Keep the barrage locked to `target_center` (set to live party coordinates at
-                // barrage start) so players who spot the glowing ground rings can fairly dodge!
-                self.turn_toward(*target_center, dt, 4.4);
+                self.turn_toward(*target_center, dt, 3.6);
 
                 if *salvo_remaining > 0 && *elapsed_s >= *next_launch_s {
                     let pod_origin = self.resolve_hardpoint(
@@ -1785,21 +1761,19 @@ impl TelosTankBossState {
                     let kind = self.next_grenade_kind;
                     self.next_grenade_kind = kind.next();
 
+                    // First grenade targets the live threat directly; subsequent salvo grenades
+                    // bracket/lead nearby party positions inside hangar bounds!
                     let salvo_idx = self.grenades_fired_total;
                     let base_target = if *salvo_remaining == 1 && living_targets.len() > 1 {
                         living_targets[(salvo_idx as usize) % living_targets.len()].pos
                     } else {
                         *target_center
                     };
-                    // First grenade of every salvo targets live player coordinates dead-center;
-                    // follow-up grenades bracket tightly (`<= 1.6 m`) inside the Hangar arena!
-                    let is_first_of_salvo = (*salvo_remaining >= 3 && self.is_enraged())
-                        || (*salvo_remaining >= 2 && !self.is_enraged());
-                    let scatter = if is_first_of_salvo {
+                    let scatter = if salvo_idx % 3 == 0 {
                         Vec2::ZERO
                     } else {
                         let a = (salvo_idx as f32) * 2.15;
-                        Vec2::new(a.cos() * 1.5, a.sin() * 1.5)
+                        Vec2::new(a.cos() * 2.4, a.sin() * 2.4)
                     };
                     let land_pos = clamp_to_hangar_floor(
                         base_target + Vec3::new(scatter.x, scatter.y, 0.0),
@@ -2074,7 +2048,7 @@ impl TelosTankBossState {
                             duration_s: 0.75,
                         });
                         actions.push(TankBossAction::BossBanner {
-                            text: "TANK DROID REPULSOR THRUSTERS IGNITED — STAND CLEAR OF EXHAUST WASH!"
+                            text: "TANK DROID REPULSOR THRUSTERS IGNITED -- STAND CLEAR OF EXHAUST WASH!"
                                 .to_string(),
                             urgent: false,
                             duration_s: 2.4,
@@ -2367,7 +2341,7 @@ impl TelosTankBossState {
             });
         }
 
-        // Priority 1B: Heavy Repulsor Thrusters — fire massive dorsal/ventral thrusters to blast
+        // Priority 1B: Heavy Repulsor Thrusters -- fire massive dorsal/ventral thrusters to blast
         // clear across the Shuttle Hangar when melee threats crowd in and thrusters are ready!
         if nearest_dist <= THRUSTER_TRIGGER_RANGE_M
             && self.cd_thrusters <= 0.0
@@ -2525,7 +2499,7 @@ impl TelosTankBossState {
             duration_s: 0.55,
         });
         actions.push(TankBossAction::BossBanner {
-            text: "TANK DROID OVERDRIVE ENGAGED — WEAPONS SYSTEMS AT MAXIMUM OUTPUT!".to_string(),
+            text: "TANK DROID OVERDRIVE ENGAGED -- WEAPONS SYSTEMS AT MAXIMUM OUTPUT!".to_string(),
             urgent: true,
             duration_s: 4.5,
         });
@@ -2638,7 +2612,7 @@ impl TelosTankBossState {
                 duration_s: 0.85,
             });
             actions.push(TankBossAction::BossBanner {
-                text: "TANK DROID DESTROYED — SHUTTLE HANGAR CLEAR!".to_string(),
+                text: "TANK DROID DESTROYED -- SHUTTLE HANGAR CLEAR!".to_string(),
                 urgent: false,
                 duration_s: 4.5,
             });
@@ -2687,8 +2661,8 @@ impl TelosTankBossState {
             return;
         };
         let roll = self.rng_f32() * TAU;
-        let max_age = 0.65 + self.rng_f32() * 0.28;
-        let scale = 0.62 + self.rng_f32() * 0.34;
+        let max_age = 0.55 + self.rng_f32() * 0.28;
+        let scale = 0.55 + self.rng_f32() * 0.35;
         self.flames[slot] = FlameParticle {
             active: true,
             pos: origin,
@@ -2705,7 +2679,7 @@ impl TelosTankBossState {
             return;
         };
         let dist = (target_pos - start_pos).truncate().length();
-        // Guaranteed `1.05..1.25 s` ballistic flight -> fair `~1.0–1.3 s` ground ring warning!
+        // Guaranteed `1.05..1.25 s` ballistic flight -> fair `~1.0-1.3 s` ground ring warning!
         let flight_s = (1.05 + (dist / 24.0) * 0.20).clamp(GRENADE_FLIGHT_MIN_S, GRENADE_FLIGHT_MAX_S);
         let vx = (target_pos.x - start_pos.x) / flight_s;
         let vy = (target_pos.y - start_pos.y) / flight_s;
@@ -2764,7 +2738,7 @@ impl TelosTankBossState {
             let f = yaw_forward_xy(self.facing);
             dir = Vec3::new(f.x, f.y, 0.0);
         }
-        // Subtle twin-turret rapid-fire spread (`±2.2°`).
+        // Subtle twin-turret rapid-fire spread (`+/-2.2 deg`).
         let spread = (self.rng_f32() - 0.5) * 0.076;
         let (s, c) = spread.sin_cos();
         dir = Vec3::new(dir.x * c - dir.y * s, dir.x * s + dir.y * c, dir.z).normalize_or_zero();
@@ -2845,8 +2819,8 @@ impl TelosTankBossState {
             f.vel *= 1.0 - (dt * 1.15).min(0.4);
             f.roll_rad += 2.2 * dt;
 
-            let scale = f.base_scale * (0.58 + 2.45 * t01);
-            let alpha = ((1.0 - t01).powf(0.80) * 0.94).clamp(0.0, 0.96);
+            let scale = f.base_scale * (0.75 + 2.35 * t01);
+            let alpha = ((1.0 - t01).powf(0.85) * 0.92).clamp(0.0, 0.95);
             // Hot white-yellow nozzle core -> incandescent orange -> deep crimson tip!
             let color = if t01 < 0.35 {
                 Vec3::new(1.0, 0.94, 0.55).lerp(Vec3::new(1.0, 0.48, 0.06), t01 / 0.35)
@@ -3461,7 +3435,7 @@ pub fn clamp_to_hangar_floor(p: Vec3) -> Vec3 {
     Vec3::new(x, y, HANGAR_FLOOR_Z)
 }
 
-/// Stricter thruster landing clamp inside `232tel14` (`X=[53.5..83.5], Y=[76.5..114.5]`) keeping
+/// Stricter thruster landing clamp inside `232tel14` (`X=[53.5..83.5], Y=[79.0..114.5]`) keeping
 /// `>= 3.0 m` inside hangar bulkheads, strictly north of `TelosDoor3T`, and `>= 7.4 m` clear of
 /// `TelosShuttle`.
 pub fn clamp_thruster_landing(p: Vec3) -> Vec3 {
@@ -4378,8 +4352,8 @@ mod tests {
         }
 
         // Edge case 2: Backed against TelosDoor3T (y=72.28) -> must bank laterally inside hangar!
-        let near_door = Vec3::new(68.5, 76.8, HANGAR_FLOOR_Z);
-        let pushing_south = [target(10, Vec3::new(68.5, 79.5, HANGAR_FLOOR_Z), false, false)];
+        let near_door = Vec3::new(68.5, 79.3, HANGAR_FLOOR_Z);
+        let pushing_south = [target(10, Vec3::new(68.5, 82.0, HANGAR_FLOOR_Z), false, false)];
         let bank_dest =
             TelosTankBossState::select_thruster_escape_destination(near_door, &pushing_south)
                 .expect("must find lateral bank escape north of TelosDoor3T");
@@ -4502,5 +4476,16 @@ mod tests {
                 ..
             }
         )));
+    }
+
+    #[test]
+    fn telos_tank_boss_source_is_pure_ascii() {
+        assert!(
+            include_str!("telos_tank_boss.rs").is_ascii(),
+            "telos_tank_boss.rs must contain strictly pure ASCII bytes for KOTOR II bitmap fonts"
+        );
+        assert_eq!(HANGAR_ARENA_MIN_XY, [53.5, 79.0]);
+        assert_eq!(THRUSTER_ARENA_MIN_XY, [53.5, 79.0]);
+        assert_eq!(FLAME_PARTICLE_POOL_SIZE, 72);
     }
 }
