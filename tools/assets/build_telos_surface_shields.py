@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Project Redemption — Telos IV Surface (`231tel`) Colossal Ithorian Atmospheric Restoration Shields
+Project Redemption -- Telos IV Surface (`231tel`) Colossal Ithorian Atmospheric Restoration Shields
 Clean-room Blender 4.5 + NumPy generator for:
   1. `pack/models/pr_tel_surf_shield_pylon.glb`   (22.38 x 22.38 x 111.91 m monumental 1024px weathered Ithorian pylon)
   2. `pack/models/pr_tel_surf_shield_ray.glb`     (120.00 x 120.00 x 340.00 m 360-deg volumetric soaring atmospheric beam)
@@ -58,7 +58,7 @@ from build_env_pbr_lib import (  # noqa: E402
 
 def _true_hex_edge_dist(u: np.ndarray, v: np.ndarray, cols: int, rows: int) -> np.ndarray:
     """Exact seamless periodic regular-hexagon distance-to-border in [0, 1] (0 = hex border, 1 = cell center).
-    On a physical mesh of width W and height H, pick `rows ≈ round(cols * (H / W) / sqrt(3))` so
+    On a physical mesh of width W and height H, pick `rows ~ round(cols * (H / W) / sqrt(3))` so
     every hexagon is geometrically equilateral on the rendered 3D surface!"""
     # Rectangular tile period is (1.0, sqrt(3)) in hex-space -> scales (cols, rows) tile seamlessly!
     px = u * float(cols)
@@ -85,7 +85,7 @@ def _true_hex_edge_dist(u: np.ndarray, v: np.ndarray, cols: int, rows: int) -> n
 
 
 # ---------------------------------------------------------------------------
-# Procedural Texture Generators (512–1024 px, Zero Flat Colors, Bloom-Safe)
+# Procedural Texture Generators (512-1024 px, Zero Flat Colors, Bloom-Safe)
 # ---------------------------------------------------------------------------
 
 class ShieldMaterialCache:
@@ -114,7 +114,7 @@ class ShieldMaterialCache:
         # -------------------------------------------------------------------
         # 1. Weathered 1024px Coastal Ithorian/Republic Brushed Titanium-Durasteel Hull
         #    (Sleek monumental Star Wars bulkhead plates, crisp beveled seams & rivets,
-        #     recessed inspection hatches, coastal salt-spray drip streaks & vent scorching —
+        #     recessed inspection hatches, coastal salt-spray drip streaks & vent scorching --
         #     ZERO pixel-static sparkle and ZERO brick-bond masonry!)
         # -------------------------------------------------------------------
         S = 1024
@@ -616,6 +616,74 @@ class ShieldMaterialCache:
             double_sided=True,
             extras={"uv_scroll": [0.0, 0.0], "pulse_hz": 0.48, "emissive_boost": 0.70},
         )
+
+        # -------------------------------------------------------------------
+        # 11. Exterior Chaos Waste Scorched Obsidian & Rust-Red Dust Badlands (1024x1024)
+        #     ZERO vegetation! Orbitally annihilated dead basalt slag + iron-oxide red dust!
+        # -------------------------------------------------------------------
+        nc_a = fbm(S, S, 23801, octaves=6)
+        nc_b = fbm(S, S, 23813, octaves=7)
+        nc_strata = np.sin((yy * 7.0 + nc_a * 2.2) * math.tau) * 0.5 + 0.5
+        nc_crack = np.abs(fbm(S, S, 23827, octaves=6) - 0.50)
+        cracks_cw = np.clip(1.0 - nc_crack / 0.025, 0.0, 1.0)
+        # Wind-blown Martian/Telosian rust-red iron-oxide dust pooling in crater valleys & ledges
+        red_dust = np.clip((nc_a - 0.34) * 2.4 + (1.0 - nc_strata) * 0.32, 0.0, 1.0) * (1.0 - cracks_cw * 0.7)
+        char_ridge = np.clip((nc_b - 0.52) * 3.0, 0.0, 1.0)
+
+        h_cw = np.clip(
+            0.52 + 0.24 * nc_a + 0.16 * nc_b + 0.10 * nc_strata - 0.48 * cracks_cw - 0.08 * red_dust,
+            0.02,
+            0.98,
+        )
+        # Dark scorched obsidian rock (`0.09..0.24`) contrasted sharply against dead rust-red dust (`0.48, 0.21, 0.12`)
+        cw_obs = np.clip(0.11 + 0.14 * nc_b + 0.08 * nc_strata - 0.09 * cracks_cw - 0.04 * char_ridge, 0.03, 0.34)
+        cw_r = np.clip(cw_obs * 1.15 * (1.0 - red_dust * 0.85) + (0.44 + 0.18 * nc_b) * (red_dust * 0.85), 0.04, 0.66)
+        cw_g = np.clip(cw_obs * 0.96 * (1.0 - red_dust * 0.85) + (0.18 + 0.09 * nc_b) * (red_dust * 0.85), 0.03, 0.36)
+        cw_b = np.clip(cw_obs * 0.92 * (1.0 - red_dust * 0.85) + (0.11 + 0.05 * nc_a) * (red_dust * 0.85), 0.02, 0.28)
+        cw_orm = np.stack([
+            np.clip(0.94 - 0.52 * cracks_cw - 0.20 * (1.0 - nc_a), 0.22, 1.0),
+            np.clip(0.76 + 0.18 * red_dust - 0.24 * char_ridge, 0.42, 0.96),
+            np.clip(0.06 + 0.12 * char_ridge * (1.0 - red_dust), 0.02, 0.24),
+        ], axis=-1).astype(np.float32)
+        self._specs["chaos_slag"] = dict(
+            albedo=np.stack([cw_r, cw_g, cw_b], axis=-1).astype(np.float32),
+            normal=height_to_normal(h_cw, strength=22.0),
+            orm=cw_orm,
+        )
+
+        # -------------------------------------------------------------------
+        # 12. Toxic Sulfuric Yellow-Amber Acid Basin Crust (512x512, bloom-safe <= 0.72)
+        #     Dark vitrified slag crust around glowing murky yellow-sulfur acid fissures
+        #     (unmistakably toxic sulfuric acid, NEVER green grass/moss!)
+        # -------------------------------------------------------------------
+        S5 = 512
+        ya, xa = np.mgrid[0:S5, 0:S5].astype(np.float32) / S5
+        na1 = fbm(S5, S5, 23901, octaves=5)
+        na2 = fbm(S5, S5, 23911, octaves=6)
+        acid_vein = np.clip(1.0 - np.abs(na2 - 0.50) / 0.080, 0.0, 1.0)
+        acid_pool = np.clip((na1 - 0.34) * 2.4, 0.0, 1.0)
+        h_ac = np.clip(0.48 + 0.16 * na1 + 0.12 * na2 - 0.28 * acid_vein, 0.04, 0.96)
+        # Dark charred mineral crust + murky toxic yellow-amber-chartreuse sulfur pools
+        ac_r = np.clip(0.11 + 0.44 * acid_pool + 0.18 * acid_vein, 0.05, 0.70)
+        ac_g = np.clip(0.11 + 0.40 * acid_pool + 0.18 * acid_vein, 0.05, 0.68)
+        ac_b = np.clip(0.04 + 0.05 * acid_pool + 0.03 * na2, 0.02, 0.14)
+        ac_orm = np.stack([
+            np.clip(0.92 - 0.28 * (1.0 - acid_pool), 0.45, 1.0),
+            np.clip(0.20 + 0.48 * (1.0 - acid_pool), 0.14, 0.80),
+            np.full((S5, S5), 0.04, dtype=np.float32),
+        ], axis=-1).astype(np.float32)
+        self._specs["chaos_acid"] = dict(
+            albedo=np.stack([ac_r, ac_g, ac_b], axis=-1).astype(np.float32),
+            normal=height_to_normal(h_ac, strength=12.0),
+            orm=ac_orm,
+            emissive_same_as_albedo=True,
+            emissive_strength=0.58,
+            extras={"uv_scroll": [0.008, 0.005], "pulse_hz": 0.28, "emissive_boost": 0.60},
+        )
+        cw_std = float(np.std(self._specs["chaos_slag"]["albedo"] * 255.0))
+        cw_nz = float(np.min(self._specs["chaos_slag"]["normal"][:, :, 2]) * 255.0)
+        print(f"    [PBR] chaos_slag | 1024x1024 | alb_std={cw_std:5.1f} | norm_minZ={cw_nz:5.1f}")
+        assert cw_std >= 18.0 and cw_nz <= 165.0, f"chaos_slag stats out of spec: std={cw_std}, minZ={cw_nz}"
 
 
 # ---------------------------------------------------------------------------
@@ -1406,7 +1474,7 @@ def build_shield_pylon(cache: ShieldMaterialCache) -> list[bpy.types.Object]:
     ]
     objs = [o for o in objs if o is not None]
     # Scale uniformly to true colossal 1:1 231tel world scale (`112.0 m` tall, `~22.5 m` base span ->
-    # towers majestically above the 122–153 m blasted cliff rims & 400 m offshore coastal bay!)
+    # towers majestically above the 122-153 m blasted cliff rims & 400 m offshore coastal bay!)
     pylon_xy_scale = 1.52
     pylon_z_scale = 1.80
     for o in objs:
@@ -1562,6 +1630,166 @@ def build_shield_curtain(cache: ShieldMaterialCache) -> list[bpy.types.Object]:
 
 
 # ---------------------------------------------------------------------------
+# 4. Exterior Dead Chaos Waste Badlands Sector (`540 x 260 x 88 m`)
+#    Orbitally annihilated Telos IV wasteland STRICTLY beyond the Restoration
+#    Shield walls: ZERO vegetation, jagged scorched obsidian ridges, craters,
+#    rust-red iron-oxide slag plateaus, and sunken toxic yellow-green acid basins!
+# ---------------------------------------------------------------------------
+
+def build_chaos_waste_sector(cache: ShieldMaterialCache) -> list[bpy.types.Object]:
+    """Continuous organic blasted volcanic badlands & terraced obsidian mesas with sunken
+    sulfuric acid crater basins -- ZERO rectangular diorama slab, ZERO bolted-on hat cones,
+    ZERO hollow underside, ZERO red backfaces, ZERO vegetation!"""
+    bm_rock = bmesh.new()
+    bm_acid = bmesh.new()
+
+    span_x = 540.0
+    span_y = 260.0
+    nx, ny = 72, 40
+
+    def _organic_mask(ux: float, uy: float) -> float:
+        """Organic warped elliptical-crescent footprint tapering cleanly to Z = 0 on all sides."""
+        ang = math.atan2(uy, ux)
+        lobe = (
+            1.0
+            + 0.13 * math.sin(ang * 3.0 + 0.6)
+            + 0.08 * math.cos(ang * 5.0 - 0.4)
+            + 0.05 * math.sin(ang * 7.0 + 1.2)
+        )
+        r_ell = math.hypot(ux / 0.96, (uy - 0.05 * (ux * ux - 0.4)) / 0.90) / lobe
+        t = max(0.0, min(1.0, (0.98 - r_ell) / 0.30))
+        return t * t * (3.0 - 2.0 * t)
+
+    def _waste_height(x: float, y: float) -> float:
+        ux = x / (span_x * 0.5)
+        uy = y / (span_y * 0.5)
+        mask = _organic_mask(ux, uy)
+        if mask <= 1e-4:
+            return 0.0
+
+        # Asymmetric rising blasted badlands massif toward outer horizon (+uy)
+        back_rise = 10.0 + 44.0 * max(0.0, (uy + 0.60) / 1.60) ** 1.35
+
+        # Stratified flat-topped terraced volcanic mesas + cleaved fault canyons
+        w1 = math.sin(x * 0.015 + math.cos(y * 0.022) * 1.6)
+        w2 = math.cos(x * 0.029 - y * 0.026 + 0.8)
+        w3 = math.sin(x * 0.061 + y * 0.051 - 0.5)
+        raw_mesa = 26.0 * (0.5 + 0.5 * w1) + 17.0 * abs(w2) ** 0.78 + 7.5 * (0.5 + 0.5 * w3)
+        step_h = 13.5
+        q = raw_mesa / step_h
+        frac = q - math.floor(q)
+        terraced = (math.floor(q) + (frac * frac * (3.0 - 2.0 * frac)) ** 1.65) * step_h
+
+        # Continuous sculpted asymmetric volcanic escarpment mesas built directly into the heightfield!
+        m_west = 58.0 * math.exp(-(((x + 148.0) / 68.0) ** 2 + ((y - 34.0) / 40.0) ** 2))
+        m_mid = 84.0 * math.exp(-(((x - 16.0) / 76.0) ** 2 + ((y - 44.0) / 44.0) ** 2)) * (0.82 + 0.18 * math.cos(x * 0.055 + y * 0.04))
+        m_east = 66.0 * math.exp(-(((x - 158.0) / 66.0) ** 2 + ((y - 28.0) / 40.0) ** 2))
+        # Cleave dramatic flat-slanted tectonic table caps into the peaks (natural canyon mesas!)
+        massif = min(74.0, m_west + m_mid + m_east) + 9.0 * abs(math.sin(x * 0.042 - y * 0.036))
+
+        # 3 blasted orbital-bombardment impact craters holding murky yellow-amber sulfuric acid basins
+        crater_specs = [
+            (-128.0, -24.0, 50.0, 18.0, 11.0),
+            (+36.0,  -8.0,  58.0, 20.0, 12.5),
+            (+160.0, -24.0, 46.0, 16.0, 10.0),
+        ]
+        crater_delta = 0.0
+        for cx, cy, cr, depth, rim_h in crater_specs:
+            d = math.hypot(x - cx, y - cy) / cr
+            if d < 1.65:
+                if d < 0.80:
+                    t = d / 0.80
+                    crater_delta -= depth * (1.0 - t * t) ** 1.4
+                else:
+                    crater_delta += rim_h * math.exp(-((d - 1.00) / 0.24) ** 2)
+
+        return max(0.0, (back_rise + terraced + massif + crater_delta) * mask)
+
+    uv_layer = bm_rock.loops.layers.uv.verify()
+    z_arr = [[0.0] * (nx + 1) for _ in range(ny + 1)]
+    xy_arr: list[list[tuple[float, float]]] = [[(0.0, 0.0)] * (nx + 1) for _ in range(ny + 1)]
+    for iy in range(ny + 1):
+        y = (iy / ny - 0.5) * span_y
+        for ix in range(nx + 1):
+            x = (ix / nx - 0.5) * span_x
+            xy_arr[iy][ix] = (x, y)
+            if ix == 0 or ix == nx or iy == 0 or iy == ny:
+                z_arr[iy][ix] = 0.0
+            else:
+                z_arr[iy][ix] = _waste_height(x, y)
+
+    # Mark active non-flat quads & ground every outer-edge vertex strictly to Z=0.0 (zero hollow arch!)
+    active = [[False] * nx for _ in range(ny)]
+    for iy in range(ny):
+        for ix in range(nx):
+            if max(z_arr[iy][ix], z_arr[iy][ix + 1], z_arr[iy + 1][ix + 1], z_arr[iy + 1][ix]) > 0.25:
+                active[iy][ix] = True
+
+    verts: list[list[bmesh.types.BMVert | None]] = [[None] * (nx + 1) for _ in range(ny + 1)]
+    for iy in range(ny + 1):
+        for ix in range(nx + 1):
+            adj_active = 0
+            adj_total = 0
+            for dy in (-1, 0):
+                for dx in (-1, 0):
+                    qy, qx = iy + dy, ix + dx
+                    if 0 <= qy < ny and 0 <= qx < nx:
+                        adj_total += 1
+                        if active[qy][qx]:
+                            adj_active += 1
+            if adj_active == 0:
+                continue
+            x, y = xy_arr[iy][ix]
+            # Ground boundary vertices flush to Z = 0.0 -> watertight zero-gap skirt from every angle!
+            z = 0.0 if adj_active < adj_total else z_arr[iy][ix]
+            verts[iy][ix] = bm_rock.verts.new((x, y, z))
+
+    for iy in range(ny):
+        for ix in range(nx):
+            if not active[iy][ix]:
+                continue
+            v00 = verts[iy][ix]
+            v10 = verts[iy][ix + 1]
+            v11 = verts[iy + 1][ix + 1]
+            v01 = verts[iy + 1][ix]
+            f = bm_rock.faces.new((v00, v10, v11, v01))
+            for lp in f.loops:
+                lp[uv_layer].uv = (lp.vert.co.x * 0.022, lp.vert.co.y * 0.022)
+
+    # Sunken murky yellow-amber sulfuric acid basins nestled inside the 3 orbital impact craters
+    acid_uv = bm_acid.loops.layers.uv.verify()
+    for cx, cy, cr, _, _ in [
+        (-128.0, -24.0, 50.0, 18.0, 11.0),
+        (+36.0,  -8.0,  58.0, 20.0, 12.5),
+        (+160.0, -24.0, 46.0, 16.0, 10.0),
+    ]:
+        pool_r = cr * 0.56
+        z_pool = _waste_height(cx, cy) + 4.2
+        segs = 20
+        ctr = bm_acid.verts.new((cx, cy, z_pool))
+        ring = []
+        for k in range(segs):
+            ang = (k / segs) * math.tau
+            jag = 0.84 + 0.24 * math.sin(ang * 3.0 + cx * 0.04)
+            ring.append(bm_acid.verts.new((cx + math.cos(ang) * pool_r * jag, cy + math.sin(ang) * pool_r * jag, z_pool)))
+        for k in range(segs):
+            kn = (k + 1) % segs
+            f = bm_acid.faces.new((ctr, ring[k], ring[kn]))
+            for lp in f.loops:
+                lp[acid_uv].uv = ((lp.vert.co.x - cx) * 0.032 + 0.5, (lp.vert.co.y - cy) * 0.032 + 0.5)
+
+    for f in bm_rock.faces:
+        if f.normal.z < 0.0:
+            f.normal_flip()
+
+    objs = [
+        _finalize_obj("pr_chaos_waste_badlands", bm_rock, cache.get("chaos_slag"), smooth=False, recalc_normals=False),
+        _finalize_obj("pr_chaos_waste_acid_pools", bm_acid, cache.get("chaos_acid"), smooth=True, recalc_normals=False),
+    ]
+    return [o for o in objs if o is not None]
+
+
+# ---------------------------------------------------------------------------
 # Entry Point
 # ---------------------------------------------------------------------------
 
@@ -1588,6 +1816,7 @@ def main() -> None:
         ("pylon", "pr_tel_surf_shield_pylon", build_shield_pylon, 0.0),
         ("ray", "pr_tel_surf_shield_ray", build_shield_ray, 0.0),
         ("curtain", "pr_tel_surf_shield_curtain", build_shield_curtain, 0.0),
+        ("waste", "pr_tel_surf_chaos_waste", build_chaos_waste_sector, 0.0),
     ]
 
     with tempfile.TemporaryDirectory(prefix="pr_tel_shields_") as tmp_str:
