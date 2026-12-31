@@ -659,6 +659,18 @@ pub fn run_vm(runner: &mut Runner, observer: &mut dyn Observer, name: &[u8], obj
         runner.server.dialogue.notes.push(Note::Script { name, object, ran: 1, result: custom });
         return 1;
     }
+    if crate::disturbances::run_custom_object_script(runner, &name, object, observer)
+        || crate::phase_a::run_custom_object_script(runner, &name, object)
+        || crate::phase_b::run_custom_object_script(runner, &name, object)
+        || crate::phase_c::run_custom_object_script(runner, &name, object)
+        || crate::phase_d::run_custom_object_script(runner, &name, object)
+        || crate::telos_ambush::run_custom_object_script(runner, &name, object)
+        || crate::onderon_diplomat::run_custom_object_script(runner, &name, object)
+        || crate::polar_vision::run_custom_object_script(runner, &name, object)
+    {
+        runner.server.dialogue.notes.push(Note::Script { name, object, ran: 1, result: None });
+        return 1;
+    }
     let Some(ncs) = runner.scripts.get(&runner.server, &name) else {
         *runner.stats.missing_scripts.entry(name.clone()).or_default() += 1;
         runner.server.dialogue.notes.push(Note::Script { name, object, ran: 0, result: None });

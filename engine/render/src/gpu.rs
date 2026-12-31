@@ -2460,7 +2460,14 @@ impl Gpu {
                 if !item.is_object || item.grass.is_some() {
                     return None;
                 }
-                let (texture, bump, blending) = scene.vfx.shell_of(item.instance)?;
+                let (texture, bump, blending) = scene.vfx.shell_of(item.instance).or_else(|| {
+                    let top = scene.top_instance(item.instance);
+                    if top != item.instance && !scene.is_saber_instance(item.instance) {
+                        scene.vfx.shell_of(top)
+                    } else {
+                        None
+                    }
+                })?;
                 Some((d, texture.clone(), bump, blending))
             })
             .collect();
@@ -2497,6 +2504,8 @@ impl Gpu {
                     || item.grass.is_some()
                     || item.material.blending == Blend::Additive
                     || item.material.alpha < 0.99
+                    || inst.gob.alpha < 0.99
+                    || inst.gob.material.alpha < 0.99
                     || item.material.water_alpha < 0.99
                     || scene.gob_flags.hologram(item.instance)
                 {
@@ -4140,19 +4149,19 @@ fn draw_uniform<'a>(scene: &'a Scene, frame_lights: &crate::scene::FrameLights<'
         Some(_) => 2.0,
         None => 0.0,
     };
-    let alpha_ref = if item.grass.is_some() {
-        crate::grass::ALPHA_TEST
-    } else if m.blending == Blend::PunchThrough {
-        scene.alpha_test
-    } else if m.blending == Blend::Opaque || m.envmap.is_some() {
-        -1.0
-    } else {
-        0.0
-    };
     // Grass: the cell's distance fade is the material diffuse alpha.
     let alpha = match item.grass {
         Some((centre, radius)) => crate::grass::fade(camera, centre, radius),
         None => gob_alpha,
+    };
+    let alpha_ref = if item.grass.is_some() {
+        crate::grass::ALPHA_TEST
+    } else if m.blending == Blend::PunchThrough {
+        if alpha < 0.99 { scene.alpha_test * alpha } else { scene.alpha_test }
+    } else if m.blending == Blend::Opaque || m.envmap.is_some() {
+        -1.0
+    } else {
+        0.0
     };
     // ProceduralAnimateHierarchy's steps (src/uv_anim.rs), or linear marquee scroll when set.
     let uv = if let Some([su, sv]) = m.linear_uv_scroll {
@@ -4228,7 +4237,7 @@ fn draw_uniform<'a>(scene: &'a Scene, frame_lights: &crate::scene::FrameLights<'
     // on the reference), each fogging by hand: GL_FOG off, the scene's fog colour as env[1], the program's fog factor.
     // TSL_SKIN_VP=0 draws them as tri-mesh parts (the draw before, for comparing).
     let mut skin_fog = None;
-    if item.skin.is_some() && scene.gob_flags.nv2x && !force_sight && !fragment.hologram && skin_vp_on() {
+    if item.skin.is_some() && scene.gob_flags.nv2x && !force_sight && !fragment.hologram && alpha >= 0.99 && skin_vp_on() {
         let (eff_fog_colour, eff_fog_near, eff_fog_far, fog_on) = effective_fog(lighting, options, camera);
         let reference = crate::skin_vp::reference_fragment(m.envmap.as_ref().map(|t| t.texture.cube), fog_on, eff_fog_near, eff_fog_far);
         if let Some(mode) = reference.mode {
@@ -4244,7 +4253,20 @@ fn draw_uniform<'a>(scene: &'a Scene, frame_lights: &crate::scene::FrameLights<'
     }
     // Vanilla fp_holo / fp_holo_sight (ARB_fragment_program) has no ARB_fog_linear option and is unfogged.
     let fogged = fogged && skin_fog.is_none() && !fragment.hologram && space_mode == 0;
+    // Faded/stealthed objects (`SetAlpha` < 1.0, e.g. Stealth Mode 0.35) must switch from
+    // `REPLACE` (`PipelineKind::PunchThrough`) to `SRC_ALPHA, ONE_MINUS_SRC_ALPHA` (`PipelineKind::Normal`)
+    // while keeping `blend = 2.0` on opaque/punch-through materials so `shader.wgsl` writes
+    // `draw.diffuse.a` directly (ignoring reflectivity/bump alpha masks in `tex.a`).
+    let faded_object = item.is_object
+        && item.grass.is_none()
+        && alpha < 0.99
+        && m.blending != Blend::Additive
+        && fragment.blend.is_none();
+    if faded_object {
+        fragment.blend = Some(crate::fragment_view::BlendFunc::SrcAlphaOneMinusSrcAlpha);
+    }
     let blend = match m.blending {
+        Blend::PunchThrough | Blend::Opaque if faded_object => 2.0,
         // A blend the draw sets in place of the material's leaves the alpha alone.
         _ if fragment.blend.is_some() => 0.0,
         Blend::Normal => 0.0,
@@ -4916,6 +4938,119 @@ mod hologram_oral_tests {
         assert!(
             (center[2] as i32 - center[0] as i32) < 15,
             "pr_261_shadow MUST have zero royal-blue bloom cast (B - R < 15), got {center:?}"
+        );
+    }
+
+    #[test]
+    fn stealthed_opaque_character_renders_translucent_over_bright_backdrop() {
+        use super::{FogMode, Gpu, Options};
+        use crate::area::{ObjectKind, Placed};
+        use crate::camera::Camera;
+        use crate::scene::{Blend, DrawItem, Geometry, Material, Scene};
+        use glam::Vec3;
+        use std::rc::Rc;
+
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
+        let Ok(mut gpu) = pollster::block_on(Gpu::new(&instance, None, 1)) else {
+            return;
+        };
+        let mut scene = Scene::blank();
+        scene.area_module = "231tel".to_string();
+        scene.lighting.dyn_ambient = [1.0, 1.0, 1.0];
+
+        let ascii = "newmodel p_attonbb\nclassification character\nbeginmodelgeom p_attonbb\nnode dummy p_attonbb\nparent NULL\nendnode\nendmodelgeom p_attonbb\ndonemodel p_attonbb\n";
+        let model = Rc::new(tsl_formats::mdl::Model::parse_ascii(ascii.as_bytes()).expect("mdl"));
+
+        let placed = Placed {
+            kind: ObjectKind::Creature,
+            object: None,
+            model: "p_attonbb".into(),
+            position: [0.0, 4.0, 0.0],
+            facing: 0.0,
+            head: None,
+            head_texture: None,
+            texture: None,
+            tweak_colour: None,
+            animation: None,
+            template: "p_attonbb".into(),
+            weapons: Vec::new(),
+            client: None,
+        };
+        let idx = scene.add_instance_for_test(Rc::clone(&model), placed.clone(), None, false);
+        let head_idx = scene.add_instance_for_test(Rc::clone(&model), placed.clone(), Some((idx, 0)), false);
+        let gear_idx = scene.add_instance_for_test(model, placed, Some((head_idx, 0)), false);
+        let xf = glam::Mat4::from_translation(Vec3::new(0.0, 4.0, 0.0));
+        scene.instances[idx].base = xf;
+        scene.instances[idx].world[0] = xf;
+        scene.instances[idx].force_visible = true;
+        scene.set_stealth_visual(idx, true, false, None);
+        assert!(
+            (scene.instances[idx].gob.alpha - 0.35).abs() < 1e-4
+                && (scene.instances[head_idx].gob.alpha - 0.35).abs() < 1e-4
+                && (scene.instances[gear_idx].gob.alpha - 0.35).abs() < 1e-4,
+            "set_stealth_visual MUST fade body, attached head, AND grandchild headgear to 0.35 alpha"
+        );
+        scene.items.push(DrawItem {
+            instance: idx,
+            node: 0,
+            name: "p_attonbb_body".into(),
+            geometry: Rc::new(Geometry {
+                positions: vec![[-1.5, 0.0, -1.5], [1.5, 0.0, -1.5], [1.5, 0.0, 1.5], [-1.5, 0.0, 1.5]],
+                normals: vec![[0.0, -1.0, 0.0]; 4],
+                uv0: vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+                uv1: vec![[0.0, 0.0]; 4],
+                indices: vec![0, 1, 2, 0, 2, 3],
+            }),
+            skin: None,
+            material: Material {
+                blending: Blend::Opaque,
+                diffuse: Vec3::new(0.05, 0.05, 0.05),
+                ambient: Vec3::new(0.05, 0.05, 0.05),
+                self_illum: Vec3::ZERO,
+                two_sided: true,
+                ..Default::default()
+            },
+            is_object: true,
+            tweak: None,
+            affected_by_fog: false,
+            grass: None,
+            dangly: None,
+            is_skybox_bg: false,
+        });
+
+        let cam = Camera::looking_at(Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 4.0, 0.0));
+        let opts = Options {
+            width: 32,
+            height: 32,
+            samples: 1,
+            fog: FogMode::Off,
+            gamma: 1.0,
+            clear: [0.95, 0.95, 0.95],
+            glow: false,
+            soft_shadows: false,
+        };
+        gpu.load_scene(&scene);
+        let rgba_stealth = gpu.render_rgba(&scene, &cam, &opts, &mut |_, _, _, _| {}).expect("stealth render");
+        let off = (16 * 32 + 16) * 4;
+        let stealth_luma = rgba_stealth[off];
+        assert!(
+            stealth_luma > 120 && stealth_luma < 230,
+            "Stealthed Blend::Opaque character (alpha=0.35) MUST alpha-blend over bright backdrop (got luma={stealth_luma})"
+        );
+
+        // Unstealthed (`alpha=1.0`) must remain solidly dark over the same bright backdrop.
+        scene.set_stealth_visual(idx, false, false, None);
+        assert!(
+            (scene.instances[idx].gob.alpha - 1.0).abs() < 1e-4
+                && (scene.instances[head_idx].gob.alpha - 1.0).abs() < 1e-4
+                && (scene.instances[gear_idx].gob.alpha - 1.0).abs() < 1e-4,
+            "Unstealthing MUST restore 1.0 alpha on body, head, and headgear"
+        );
+        let rgba_solid = gpu.render_rgba(&scene, &cam, &opts, &mut |_, _, _, _| {}).expect("solid render");
+        let solid_luma = rgba_solid[off];
+        assert!(
+            solid_luma < 50,
+            "Unstealthed Blend::Opaque character (alpha=1.0) MUST render solidly opaque (got luma={solid_luma})"
         );
     }
 }

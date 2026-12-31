@@ -539,7 +539,7 @@ pub fn patch_visas_meditation_dlg(vanilla: &Dlg) -> Dlg {
     );
     let e_u3 = entry_node(
         "VisasMarr",
-        "In stillness between light and shadow, Katarr is at rest — and this body is a prison no longer.",
+        "In stillness between light and shadow, Katarr is at rest -- and this body is a prison no longer.",
         S_VIS_UND_END,
         vec![],
     );
@@ -577,14 +577,14 @@ pub fn build_kreia_undivided_dlg() -> Dlg {
         // E1: Kreia's signature thesis adapted for the Undivided path
         entry_node(
             "kreia",
-            "From such small acts—from such critical points—the universe and its masses may be moved. Cast too fiercely into the Light, and you breed weakness and dependence; plunge too recklessly into the Dark, and you become a slave to your own passions.",
+            "From such small acts -- from such critical points -- the universe and its masses may be moved. Cast too fiercely into the Light, and you breed weakness and dependence; plunge too recklessly into the Dark, and you become a slave to your own passions.",
             "",
             vec![rlink(1)],
         ),
         // E2: Recognition of the Purple / Undivided stillness
         entry_node(
             "kreia",
-            "Yet you have stood upon the narrow ridge between them, refusing to yield your will to either echo. Even the Force bends strangely around you now—neither golden nor crimson, but a quiet violet stillness.",
+            "Yet you have stood upon the narrow ridge between them, refusing to yield your will to either echo. Even the Force bends strangely around you now -- neither golden nor crimson, but a quiet violet stillness.",
             "",
             vec![rlink(2), rlink(3), rlink(4)],
         ),
@@ -619,7 +619,7 @@ pub fn build_kreia_undivided_dlg() -> Dlg {
             vec![rlink(3)],
         ),
         reply_node(
-            "Balance isn't indifference, Kreia—it's acting with clear eyes instead of blind dogma or rage.",
+            "Balance isn't indifference, Kreia -- it's acting with clear eyes instead of blind dogma or rage.",
             "",
             vec![rlink(4)],
         ),
@@ -638,35 +638,35 @@ pub fn build_party_undivided_dlg() -> Dlg {
         // E0: Atton
         entry_node(
             "atton",
-            "Whoa—hold on a second. Did you just... no, seriously, look at yourself. Usually when Jedi go off the deep end they either start glowing like a Corellian sunlamp or looking like they haven't slept since the Mandalorian Wars. You? It's like violet static before a storm. Kinda unnerving... in a good way.",
+            "Whoa -- hold on a second. Did you just... no, seriously, look at yourself. Usually when Jedi go off the deep end they either start glowing like a Corellian sunlamp or looking like they haven't slept since the Mandalorian Wars. You? It's like violet static before a storm. Kinda unnerving... in a good way.",
             "",
             vec![rlink(0), rlink(1)],
         ),
         // E1: Bao-Dur
         entry_node(
             "baodur",
-            "General... my sensors aren't reading anything wrong with your vitals, yet the air around you feels completely still. Like the eye of an ion storm on Malachor, without the screaming. Neither light nor shadow—just whole.",
+            "General... my sensors aren't reading anything wrong with your vitals, yet the air around you feels completely still. Like the eye of an ion storm on Malachor, without the screaming. Neither light nor shadow -- just whole.",
             "",
             vec![rlink(0), rlink(1)],
         ),
         // E2: Handmaiden
         entry_node(
             "handmaiden",
-            "My sisters taught that any path outside the Light leads inevitably to rot and corruption. Yet I watch you move, and there is no taint in you—only a centered violet calm I have never seen in Atris's records.",
+            "My sisters taught that any path outside the Light leads inevitably to rot and corruption. Yet I watch you move, and there is no taint in you -- only a centered violet calm I have never seen in Atris's records.",
             "",
             vec![rlink(0), rlink(1)],
         ),
         // E3: Visas Marr
         entry_node(
             "visasmarr",
-            "Through the Force, most beings burn stark white or jagged crimson. When I look upon you now, I see neither flame—only deep twilight amethyst, unshaken by fear or desire. It is... quiet.",
+            "Through the Force, most beings burn stark white or jagged crimson. When I look upon you now, I see neither flame -- only deep twilight amethyst, unshaken by fear or desire. It is... quiet.",
             "",
             vec![rlink(0), rlink(1)],
         ),
         // E4: Mira
         entry_node(
             "mira",
-            "Hey, don't look now, but you're giving off a weird purple sheen—not the blinding Jedi halo and not the Sith-creepiness either. Whatever you're doing with the Force, at least it doesn't make you preach at me.",
+            "Hey, don't look now, but you're giving off a weird purple sheen -- not the blinding Jedi halo and not the Sith-creepiness either. Whatever you're doing with the Force, at least it doesn't make you preach at me.",
             "",
             vec![rlink(0), rlink(1)],
         ),
@@ -687,7 +687,7 @@ pub fn build_party_undivided_dlg() -> Dlg {
     ];
     let replies = vec![
         reply_node("I feel clearer than I have since before Malachor. Neither pulled by anger nor blinded by rigid rules.", "", vec![rlink(6)]),
-        reply_node("Don't worry about the color of the aura—just stay sharp.", "", vec![rlink(6)]),
+        reply_node("Don't worry about the color of the aura -- just stay sharp.", "", vec![rlink(6)]),
     ];
     let starts = vec![
         link(0, S_UND_HAS_ATT),

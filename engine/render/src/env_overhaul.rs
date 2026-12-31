@@ -86,6 +86,9 @@ pub struct RoomReplacement {
     pub hide_nodes: Vec<String>,
     pub offset: [f32; 3],
     pub yaw_deg: f32,
+    /// Optional solid GLB-local oriented obstacle boxes `[cx, cy, hx, hy, local_yaw_deg, z_min, z_max]`
+    /// registered as non-saved synthetic walkmesh colliders in `SimArea::extra_colliders`.
+    pub colliders: Vec<[f32; 7]>,
 }
 
 fn toml_f32(item: &toml_edit::Item) -> Option<f32> {
@@ -164,6 +167,21 @@ pub fn parse_room_replacements_toml(toml_text: &str, pack_dir: &Path) -> Vec<Roo
             })
             .unwrap_or([0.0, 0.0, 0.0]);
         let yaw_deg = table.get("yaw_deg").and_then(toml_f32).unwrap_or(0.0);
+        let mut colliders = Vec::new();
+        if let Some(arr) = table.get("colliders").and_then(|v| v.as_array()) {
+            for item in arr.iter() {
+                if let Some(b) = item.as_array()
+                    && b.len() == 7
+                {
+                    let vals: Option<Vec<f32>> = (0..7)
+                        .map(|k| b.get(k).and_then(|v| v.as_float().map(|f| f as f32).or_else(|| v.as_integer().map(|i| i as f32))))
+                        .collect();
+                    if let Some(v) = vals {
+                        colliders.push([v[0], v[1], v[2], v[3], v[4], v[5], v[6]]);
+                    }
+                }
+            }
+        }
         out.push(RoomReplacement {
             resref,
             file: full,
@@ -173,6 +191,7 @@ pub fn parse_room_replacements_toml(toml_text: &str, pack_dir: &Path) -> Vec<Roo
             hide_nodes,
             offset,
             yaw_deg,
+            colliders,
         });
     }
     out
@@ -299,6 +318,82 @@ pub fn apply_room_replacements_list(scene: &mut Scene, entries: &[RoomReplacemen
 pub fn apply_room_replacements(scene: &mut Scene) {
     let entries = load_room_replacements();
     apply_room_replacements_list(scene, &entries);
+}
+
+/// Computes world-space oriented obstacle boxes `(center_xyz, half_extents_xyz, yaw_rad)` for all
+/// active `[[room_replacements]]` entries matching `scene` that declare `colliders = [...]`.
+pub fn room_replacement_world_colliders(
+    scene: &Scene,
+    entries: &[RoomReplacement],
+) -> Vec<([f32; 3], [f32; 3], f32)> {
+    if entries.is_empty()
+        || vanilla_lighting_override_disabled()
+        || crate::texture_upgrade::is_r4_excluded_module(&scene.area_module)
+    {
+        return Vec::new();
+    }
+    let scene_mod = scene.area_module.trim().to_ascii_lowercase();
+    let rooms: Vec<(String, [f32; 3], f32)> = scene
+        .instances
+        .iter()
+        .filter(|inst| {
+            inst.placed.kind == ObjectKind::Room
+                && !inst.hidden
+                && !inst.model.name.starts_with("__pr_")
+        })
+        .map(|inst| {
+            (
+                inst.model.name.trim().to_ascii_lowercase(),
+                inst.placed.position,
+                inst.placed.facing,
+            )
+        })
+        .collect();
+    let mut out = Vec::new();
+    for entry in entries {
+        if entry.colliders.is_empty() {
+            continue;
+        }
+        if !entry.modules.is_empty() && !entry.modules.iter().any(|m| m == &scene_mod) {
+            continue;
+        }
+        for (room_low, room_pos, room_facing) in &rooms {
+            if let Some(ref exact) = entry.room
+                && room_low != exact
+            {
+                continue;
+            }
+            if let Some(ref suffix) = entry.room_suffix
+                && !room_low.ends_with(suffix)
+            {
+                continue;
+            }
+            let room_q = glam::Quat::from_rotation_z(*room_facing);
+            let anchor_pos = Vec3::from(*room_pos) + room_q * Vec3::from(entry.offset);
+            let anchor_yaw = *room_facing + entry.yaw_deg.to_radians();
+            let anchor_q = glam::Quat::from_rotation_z(anchor_yaw);
+            for &[cx, cy, hx, hy, local_yaw_deg, z_min, z_max] in &entry.colliders {
+                let z_lo = z_min.min(z_max);
+                let z_hi = z_min.max(z_max);
+                let hz = ((z_hi - z_lo) * 0.5).max(0.05);
+                let local_c = Vec3::new(cx, cy, (z_lo + z_hi) * 0.5);
+                let world_c = anchor_pos + anchor_q * local_c;
+                let world_yaw = anchor_yaw + local_yaw_deg.to_radians();
+                out.push((
+                    world_c.to_array(),
+                    [hx.abs().max(0.05), hy.abs().max(0.05), hz],
+                    world_yaw,
+                ));
+            }
+        }
+    }
+    out
+}
+
+/// Loads `pack/env_models.toml` `[[room_replacements]]` and returns all world-space colliders for `scene`.
+pub fn load_room_replacement_colliders_for_scene(scene: &Scene) -> Vec<([f32; 3], [f32; 3], f32)> {
+    let entries = load_room_replacements();
+    room_replacement_world_colliders(scene, &entries)
 }
 
 /// Parses `env_models.toml` (`[models]` and `[nar_models]`) relative to `pack_dir`, filtering out
@@ -1576,5 +1671,96 @@ hide_nodes = ["EHawk", "Object11"]
         assert_eq!(corrected_telos_fountain_bench_facing("204tel", "plc_chair2", [-46.95, -50.43, 0.0], 0.0), None);
         assert_eq!(corrected_telos_fountain_bench_facing("203tel", "plc_bench", [-46.95, -50.43, 0.0], 0.0), None);
         assert!(corrected_telos_fountain_bench_facing("221tel", "__vanilla_guard_plc_bench", [-46.95, -50.43, 0.0], 0.0).is_some());
+    }
+
+    #[test]
+    fn room_replacements_colliders_parse_and_transform_into_world_space() {
+        let dir = std::env::temp_dir().join(format!("pr_env_colliders_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("models")).unwrap();
+        std::fs::write(dir.join("models/test_planter.glb"), b"glTF").unwrap();
+
+        let toml = r#"
+[[room_replacements]]
+resref = "pr_test_planter"
+file = "models/test_planter.glb"
+room = "204tele"
+modules = ["204tel"]
+offset = [10.0, -5.0, 0.0]
+yaw_deg = 90.0
+colliders = [
+  [1.0, 0.0, 0.5, 0.25, 0.0, 0.0, 1.2]
+]
+"#;
+        let parsed = parse_room_replacements_toml(toml, &dir);
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].colliders.len(), 1);
+
+        let mut scene = Scene::blank();
+        scene.area_module = "204tel".to_string();
+        let room_mdl = Rc::new(tsl_formats::mdl::Model {
+            game: tsl_formats::mdl::Game::Kotor2,
+            function_pointers: tsl_formats::mdl::Game::KOTOR2_MODEL,
+            name: "204tele".to_string(),
+            classification: 0x01,
+            subclassification: 0,
+            unknown: 0,
+            affected_by_fog: true,
+            node_count: 1,
+            child_model_count: 0,
+            bounding_box: [[-50.0; 3], [50.0; 3]],
+            radius: 50.0,
+            animation_scale: 1.0,
+            supermodel: None,
+            head_root: None,
+            mdx_offset: 0,
+            mdx_size: 0,
+            names: vec!["204tele".to_string()],
+            nodes: vec![tsl_formats::mdl::Node {
+                flags: tsl_formats::mdl::NODE_HEADER,
+                supernode: 0,
+                name_index: 0,
+                name: "204tele".to_string(),
+                parent: None,
+                children: Vec::new(),
+                position: [0.0; 3],
+                orientation: [1.0, 0.0, 0.0, 0.0],
+                controllers: Vec::new(),
+                part: tsl_formats::mdl::Part::None,
+            }],
+            animations: Vec::new(),
+        });
+        scene.add_instance_for_test(
+            room_mdl,
+            Placed {
+                kind: ObjectKind::Room,
+                object: None,
+                model: "204tele".to_string(),
+                position: [2.0, 3.0, 1.0],
+                facing: 0.0,
+                head: None,
+                head_texture: None,
+                texture: None,
+                tweak_colour: None,
+                animation: None,
+                weapons: Vec::new(),
+                client: None,
+                template: String::new(),
+            },
+            None,
+            false,
+        );
+
+        let world = room_replacement_world_colliders(&scene, &parsed);
+        assert_eq!(world.len(), 1);
+        let (wc, wh, wyaw) = world[0];
+        // Local (1, 0, 0.6) rotated by yaw_deg=90 -> (0, 1, 0.6), plus room (2, 3, 1) + offset (10, -5, 0) = (12, -1, 1.6)!
+        assert!((wc[0] - 12.0).abs() < 1e-4, "world cx: {wc:?}");
+        assert!((wc[1] - (-1.0)).abs() < 1e-4, "world cy: {wc:?}");
+        assert!((wc[2] - 1.6).abs() < 1e-4, "world cz: {wc:?}");
+        assert!((wh[0] - 0.5).abs() < 1e-4 && (wh[1] - 0.25).abs() < 1e-4 && (wh[2] - 0.6).abs() < 1e-4, "world half: {wh:?}");
+        assert!((wyaw - std::f32::consts::FRAC_PI_2).abs() < 1e-4, "world yaw: {wyaw}");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -469,9 +469,10 @@ impl PartySelection {
                     gui_menu::set_visible(w, &self.p, t, true)?;
                 }
                 // LBL_3D (a CSWGui3DSceneView): the member in charrec_light, dressed and posed as OnEnter's
-                // and Setup3DScene(view, 0, server, 1) do (gui_scene.rs `Member::Party`).
+                // and Setup3DScene(view, 0, server, 1) do (gui_scene.rs `Member::Party`), preserving Undivided aura.
+                let und_tier = tsl_sim::undivided::undivided_tier(&cx.runner.server, c.object.id.0);
                 if !cx.tables.views_off
-                    && let Some(line) = crate::gui_scene::show_member(w, &self.p, "LBL_3D", &c, crate::gui_scene::Member::Party)?
+                    && let Some(line) = crate::gui_scene::show_member_undivided(w, &self.p, "LBL_3D", &c, crate::gui_scene::Member::Party, und_tier)?
                 {
                     cx.log.push(format!("party: 3D view of {}: {line}", String::from_utf8_lossy(&c.object.tag)));
                 }

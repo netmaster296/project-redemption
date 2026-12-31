@@ -114,6 +114,33 @@ def height_to_normal(height: np.ndarray, strength: float = 2.4) -> np.ndarray:
     ).astype(np.float32)
 
 
+def dilate_cutout_rgb(rgb: np.ndarray, alpha: np.ndarray, passes: int = 12) -> np.ndarray:
+    """Alpha-bleed RGB dilation into transparent pixels so mipmaps & bilinear filtering have zero dark halos."""
+    cur = rgb.astype(np.float32, copy=True)
+    thresh = 16 if alpha.dtype == np.uint8 else 0.06
+    valid = alpha > thresh
+    for _ in range(passes):
+        if np.all(valid):
+            break
+        acc = np.zeros_like(cur)
+        cnt = np.zeros(alpha.shape, dtype=np.float32)
+        for dy in (-1, 0, 1):
+            for dx in (-1, 0, 1):
+                if dx == 0 and dy == 0:
+                    continue
+                nv = np.roll(np.roll(valid, dy, axis=0), dx, axis=1)
+                nr = np.roll(np.roll(cur, dy, axis=0), dx, axis=1)
+                m = nv & (~valid)
+                acc += nr * m[:, :, None]
+                cnt += m
+        fill = cnt > 0
+        if not np.any(fill):
+            break
+        cur[fill] = acc[fill] / cnt[fill, None]
+        valid = valid | fill
+    return cur
+
+
 def _draw_seg(
     canvas: np.ndarray,
     xx: np.ndarray,
@@ -226,6 +253,7 @@ def make_pbr_mat(
     double_sided: bool = False,
     extras: dict | None = None,
     emissive_same_as_albedo: bool = False,
+    alpha_cutoff: float = 0.45,
 ) -> bpy.types.Material:
     if name in bpy.data.materials:
         bpy.data.materials.remove(bpy.data.materials[name])
@@ -242,13 +270,31 @@ def make_pbr_mat(
     tex_base = nt.nodes.new("ShaderNodeTexImage")
     tex_base.image = _load_packed_png(f"{name}_base", albedo, tmp_dir, non_color=False)
     nt.links.new(tex_base.outputs["Color"], bsdf.inputs["Base Color"])
-    if alpha_mode == "BLEND":
-        mat.blend_method = "BLEND"
+
+    mode_norm = "MASK" if str(alpha_mode).upper() in ("MASK", "CLIP") else str(alpha_mode).upper()
+    if mode_norm == "BLEND":
         nt.links.new(tex_base.outputs["Alpha"], bsdf.inputs["Alpha"])
-    elif alpha_mode == "CLIP":
-        mat.blend_method = "CLIP"
-        mat.alpha_threshold = 0.45
+        try:
+            if hasattr(mat, "blend_method"):
+                mat.blend_method = "BLEND"
+        except Exception:
+            pass
+    elif mode_norm == "MASK":
+        # Linking Alpha ensures Blender 4.5 glTF export preserves the full 8-bit RGBA alpha channel;
+        # `_patch_odyssey_z_up_and_extras` then guarantees exact `alphaMode="MASK"` + `alphaCutoff`!
         nt.links.new(tex_base.outputs["Alpha"], bsdf.inputs["Alpha"])
+        try:
+            if hasattr(mat, "blend_method"):
+                mat.blend_method = "CLIP"
+            if hasattr(mat, "alpha_threshold"):
+                mat.alpha_threshold = float(alpha_cutoff)
+        except Exception:
+            pass
+
+    # Record deterministic glTF material flags for post-export JSON patching (stripped from extras).
+    mat["_pr_alpha_mode"] = mode_norm
+    mat["_pr_alpha_cutoff"] = float(alpha_cutoff)
+    mat["_pr_double_sided"] = bool(double_sided)
 
     if orm is not None:
         tex_orm = nt.nodes.new("ShaderNodeTexImage")
@@ -1463,6 +1509,81 @@ def add_quad_panel(
         loop[uv_layer].uv = uv
 
 
+def add_curved_foliage_card(
+    bm: bmesh.types.BMesh,
+    origin: Vector,
+    direction: Vector,
+    up_hint: Vector,
+    length: float,
+    width: float,
+    arch_up: float = 0.24,
+    droop_tip: float = 0.30,
+    camber: float = 0.14,
+    roll_deg: float = 0.0,
+    segs_v: int = 3,
+    segs_u: int = 2,
+    uv_rect: tuple[float, float, float, float] = (0.0, 0.0, 1.0, 1.0),
+) -> None:
+    """
+    Appends a curved, subtly cupped/arched double-sided alpha-cutout botanical card (`segs_v * segs_u * 2` tris).
+    Guarantees dorsal `+up` face normals and strictly positive 2D UV winding area (`0%` inverted UVs!).
+    Use `make_mesh_obj(..., smooth=True, recalc=False)` on the parent BMesh so card orientations stay intact.
+    """
+    fwd = direction.normalized()
+    right = fwd.cross(up_hint)
+    if right.length < 1e-4:
+        right = fwd.cross(Vector((1.0, 0.0, 0.0)))
+    right.normalize()
+    up = right.cross(fwd).normalized()
+
+    if abs(roll_deg) > 1e-4:
+        rr = math.radians(roll_deg)
+        cr, sr = math.cos(rr), math.sin(rr)
+        r2 = right * cr + up * sr
+        u2 = -right * sr + up * cr
+        right, up = r2, u2
+
+    u0, v0, u1, v1 = uv_rect
+    uv_layer = bm.loops.layers.uv.verify()
+    grid: list[list[bmesh.types.BMVert]] = []
+    uv_grid: list[list[tuple[float, float]]] = []
+
+    for iv in range(segs_v + 1):
+        tv = iv / segs_v
+        along = length * tv
+        arch_z = length * (arch_up * math.sin(tv * math.pi * 0.92) - droop_tip * (tv ** 1.85))
+        cup_env = math.sin(tv * math.pi * 0.85 + 0.15)
+        row_v: list[bmesh.types.BMVert] = []
+        row_uv: list[tuple[float, float]] = []
+        for iu in range(segs_u + 1):
+            tu = iu / segs_u
+            s = (tu - 0.5) * 2.0
+            lat = s * (width * 0.5)
+            cup_z = -camber * width * (s * s) * cup_env
+            p = origin + fwd * along + right * lat + up * (arch_z + cup_z)
+            row_v.append(bm.verts.new(p))
+            row_uv.append((u0 + tu * (u1 - u0), v0 + tv * (v1 - v0)))
+        grid.append(row_v)
+        uv_grid.append(row_uv)
+
+    for iv in range(segs_v):
+        for iu in range(segs_u):
+            f = bm.faces.new((
+                grid[iv][iu],
+                grid[iv][iu + 1],
+                grid[iv + 1][iu + 1],
+                grid[iv + 1][iu],
+            ))
+            uvs = (
+                uv_grid[iv][iu],
+                uv_grid[iv][iu + 1],
+                uv_grid[iv + 1][iu + 1],
+                uv_grid[iv + 1][iu],
+            )
+            for lp, uv in zip(f.loops, uvs):
+                lp[uv_layer].uv = uv
+
+
 def add_louver_vent(
     bm_frame: bmesh.types.BMesh,
     bm_slats: bmesh.types.BMesh,
@@ -1554,6 +1675,7 @@ def _patch_odyssey_z_up_and_extras(
     glb_path: Path,
     mat_extras: dict[str, dict],
     node_extras: dict[str, dict] | None = None,
+    mat_gltf_props: dict[str, dict] | None = None,
 ) -> None:
     raw = glb_path.read_bytes()
     assert raw[:4] == b"glTF"
@@ -1567,12 +1689,34 @@ def _patch_odyssey_z_up_and_extras(
     if g.get("scenes"):
         g["scenes"][0].setdefault("extras", {})["odyssey_z_up"] = True
 
-    # Propagate optional `uv_scroll` / `pulse_hz` / `emissive_boost` extras onto glTF materials
+    # Propagate optional `uv_scroll` / `pulse_hz` / `emissive_boost` extras AND deterministic
+    # glTF 2.0 `alphaMode` / `alphaCutoff` / `doubleSided` material properties (Blender 4.5 fix!).
     for m in g.get("materials", []):
         mname = m.get("name", "")
+        if "extras" in m and isinstance(m["extras"], dict):
+            for internal_k in ("_pr_alpha_mode", "_pr_alpha_cutoff", "_pr_double_sided"):
+                m["extras"].pop(internal_k, None)
+            if not m["extras"]:
+                del m["extras"]
         if mname in mat_extras:
             ex = m.setdefault("extras", {})
             ex.update(mat_extras[mname])
+        if mat_gltf_props and mname in mat_gltf_props:
+            props = mat_gltf_props[mname]
+            am = props.get("alphaMode")
+            if am == "MASK":
+                m["alphaMode"] = "MASK"
+                m["alphaCutoff"] = round(float(props.get("alphaCutoff", 0.45)), 4)
+            elif am == "BLEND":
+                m["alphaMode"] = "BLEND"
+                m.pop("alphaCutoff", None)
+            elif am == "OPAQUE":
+                m.pop("alphaMode", None)
+                m.pop("alphaCutoff", None)
+            if props.get("doubleSided") is True:
+                m["doubleSided"] = True
+            elif props.get("doubleSided") is False:
+                m.pop("doubleSided", None)
 
     # Propagate deterministic `pr_lid` extras (`pr_lid`, `hinge_axis`, `open_deg`, `open_offset`) onto glTF nodes
     if node_extras:
@@ -1602,6 +1746,7 @@ def export_odyssey_glb(
 ) -> tuple[tuple[float, float, float], tuple[float, float, float]]:
     bmin, bmax = _align_min_z(objs, target_min_z=target_min_z)
     mat_extras: dict[str, dict] = {}
+    mat_gltf_props: dict[str, dict] = {}
     node_extras: dict[str, dict] = {}
     for obj in objs:
         # Collect pr_lid / hinge node extras deterministically
@@ -1636,6 +1781,18 @@ def export_odyssey_glb(
                         ex[k] = float(val)
             if ex:
                 mat_extras[mat.name] = ex
+            # Collect deterministic alphaMode / alphaCutoff / doubleSided properties
+            gp: dict = {}
+            if "_pr_alpha_mode" in mat:
+                gp["alphaMode"] = str(mat["_pr_alpha_mode"])
+            if "_pr_alpha_cutoff" in mat:
+                gp["alphaCutoff"] = float(mat["_pr_alpha_cutoff"])
+            if "_pr_double_sided" in mat:
+                gp["doubleSided"] = bool(mat["_pr_double_sided"])
+            elif not mat.use_backface_culling:
+                gp["doubleSided"] = True
+            if gp:
+                mat_gltf_props[mat.name] = gp
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     bpy.ops.object.select_all(action="DESELECT")
@@ -1655,7 +1812,12 @@ def export_odyssey_glb(
         export_materials="EXPORT",
         export_image_format="AUTO",
     )
-    _patch_odyssey_z_up_and_extras(out_path, mat_extras, node_extras=node_extras)
+    _patch_odyssey_z_up_and_extras(
+        out_path,
+        mat_extras,
+        node_extras=node_extras,
+        mat_gltf_props=mat_gltf_props,
+    )
     return bmin, bmax
 
 

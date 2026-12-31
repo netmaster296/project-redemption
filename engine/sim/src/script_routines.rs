@@ -434,20 +434,102 @@ impl Routines for Env<'_> {
                     self.runner.queue_mut(creature).add(tsl_nwscript::commands::actions::kind::MOVE_TO_POINT, tsl_nwscript::commands::actions::GROUP_NEW, params);
                 }
             }
-            Call::CutsceneAttack { creature, target, .. } => {
+            Call::CutsceneAttack { creature, target, a, b, c } => {
                 if self.perform && self.runner.creature_of(creature).is_some() {
-                    // Choreographed cutscene attack: face target and enter ready/combat stance.
-                    if let Some(tpos) = self.runner.thing(target).map(|t| t.object().position())
+                    // Choreographed cutscene attack (`CutsceneAttack(oTarget, nAnimation, nAttackResult, nDamage)`):
+                    // face target, queue attack animation, fire ranged blaster projectile when using
+                    // a ranged weapon/animation (e.g. T1-N1's `b5a1` row 217 rampage in `209tel`),
+                    // and apply scripted hit damage through the authentic damage + death pipeline.
+                    let mut attacker_pos = None;
+                    let target_pos = self.runner.thing(target).map(|t| t.object().position());
+                    if let Some(tpos) = target_pos
                         && let Some(area) = self.runner.server.area.as_mut()
-                        && let Some(Thing::Creature(c)) = area.objects.get_mut(&ObjectId(creature))
+                        && let Some(Thing::Creature(cr)) = area.objects.get_mut(&ObjectId(creature))
                     {
-                        let cur = c.data.object.position();
+                        let cur = cr.data.object.position();
+                        attacker_pos = Some(cur);
                         let dx = tpos[0] - cur[0];
                         let dy = tpos[1] - cur[1];
                         if dx * dx + dy * dy > 1e-4 {
                             let len = (dx * dx + dy * dy).sqrt();
-                            c.data.object.set_orientation([dx / len, dy / len, 0.0].map(f32::to_bits));
+                            cr.data.object.set_orientation([dx / len, dy / len, 0.0].map(f32::to_bits));
                         }
+                    } else if let Some(cr) = self.runner.creature_of(creature) {
+                        attacker_pos = Some(cr.data.object.position());
+                    }
+
+                    // 1. Trigger attacker's fire-and-forget attack animation (`animations.2da` row `a`, e.g. 217 `b5a1`).
+                    if a > 0 {
+                        self.runner.server.client_attacks.push((creature, a, 700));
+                        let excess = self.runner.server.client_attacks.len().saturating_sub(256);
+                        self.runner.server.client_attacks.drain(..excess);
+                    }
+
+                    // 2. Determine ranged weapon/blaster animation & ammunition type for visible bolt + SFX.
+                    let mut equipped_ranged: Option<u8> = None;
+                    let mut has_melee_weapon = false;
+                    if let Some(cr) = self.runner.creature_of(creature)
+                        && let Some(tables) = self.runner.server.rules.rule_tables.as_ref()
+                    {
+                        // Check Right Hand (`0x10`) first, then any equipped ranged slot.
+                        for &prefer_right in &[true, false] {
+                            for (slot, item) in &cr.data.equipment {
+                                if prefer_right && *slot != 0x10 {
+                                    continue;
+                                }
+                                if let Some(def) = tables.base_items.get(item.base_item as usize) {
+                                    if def.ranged != 0 {
+                                        let ammo = if def.ammunition_type > 0 && def.ammunition_type != 0xff {
+                                            def.ammunition_type
+                                        } else {
+                                            1 // Blaster (red bolt `w_laserfire_r`)
+                                        };
+                                        equipped_ranged = Some(ammo);
+                                        break;
+                                    } else if *slot == 0x10 {
+                                        has_melee_weapon = true;
+                                    }
+                                }
+                            }
+                            if equipped_ranged.is_some() {
+                                break;
+                            }
+                        }
+                    }
+                    // `animations.2da` blaster attack rows: `b5a1..3` (217..219), `b6a1..3` (231..233),
+                    // `b7a1..3` (245..247), `b8a1..3` (259..261), `b9a1..3` (273..275), `b10a1..3` (287..289).
+                    let anim_is_ranged = matches!(
+                        a,
+                        217..=219 | 231..=233 | 245..=247 | 259..=261 | 273..=275 | 287..=289
+                    );
+                    if let (Some(cur), Some(tpos)) = (attacker_pos, target_pos) {
+                        let dist = ((tpos[0] - cur[0]).powi(2) + (tpos[1] - cur[1]).powi(2) + (tpos[2] - cur[2]).powi(2)).sqrt();
+                        let ammo = equipped_ranged.or_else(|| {
+                            (anim_is_ranged || (!has_melee_weapon && dist > 2.5)).then_some(1u8)
+                        });
+                        if let Some(ammunition) = ammo {
+                            let travel = ((dist / 25.0) * 1000.0).clamp(120.0, 900.0) as u32;
+                            let result = if b <= 0 { 1u8 } else { b.clamp(1, 10) as u8 };
+                            self.runner.server.client_combat.shots.push(crate::client_combat::ClientShot {
+                                attacker: creature,
+                                target,
+                                origin: [cur[0], cur[1], cur[2] + 0.9],
+                                point: [tpos[0], tpos[1], tpos[2] + 1.0],
+                                travel,
+                                result,
+                                hand: 0,
+                                ammunition,
+                                sniper: false,
+                                onward: 0,
+                            });
+                            let excess = self.runner.server.client_combat.shots.len().saturating_sub(256);
+                            self.runner.server.client_combat.shots.drain(..excess);
+                        }
+                    }
+
+                    // 3. Apply scripted hit damage (`1` Hit, `2` Critical, `3` Automatic Hit, `7` Special Hit).
+                    if matches!(b, 1 | 2 | 3 | 7) && c > 0 && self.runner.creature_of(target).is_some() {
+                        let _ = crate::combat::apply_redeemed_damage(self.runner, creature, target, c);
                     }
                 }
             }
@@ -1069,4 +1151,170 @@ fn give_or_take(runner: &mut Runner, me: u32, give: bool, a: &[Value]) -> Answer
         }
     }
     Answer::Push(Vec::new())
+}
+
+#[cfg(test)]
+mod cutscene_attack_tests {
+    use super::*;
+
+    fn mini_2da(cols: &[&str], rows: &[&[&str]]) -> Vec<u8> {
+        let mut t = Vec::new();
+        t.extend_from_slice(b"2DA V2.b\n");
+        for c in cols {
+            t.extend_from_slice(c.as_bytes());
+            t.push(b'\t');
+        }
+        t.push(0);
+        t.extend_from_slice(&(rows.len() as u32).to_le_bytes());
+        for i in 0..rows.len() {
+            t.extend_from_slice(i.to_string().as_bytes());
+            t.push(b'\t');
+        }
+        let mut data = Vec::new();
+        let mut offsets = Vec::new();
+        for row in rows {
+            for cell in *row {
+                offsets.push(data.len() as u16);
+                data.extend_from_slice(cell.as_bytes());
+                data.push(0);
+            }
+        }
+        for o in offsets {
+            t.extend_from_slice(&o.to_le_bytes());
+        }
+        t.extend_from_slice(&(data.len() as u16).to_le_bytes());
+        t.extend_from_slice(&data);
+        t
+    }
+
+    fn make_cutscene_runner() -> (Runner, u32, u32) {
+        let mut runner = Runner::new(
+            crate::server::Server::blank_for_test(),
+            tsl_nwscript::nss::Definitions {
+                functions: Vec::new(),
+                constants: Vec::new(),
+                engine_types: Vec::new(),
+            },
+        );
+        runner.server.rules.rule_tables = Some(tsl_world::tables::RuleTables::load(|name| {
+            if name.eq_ignore_ascii_case("appearance") {
+                Some(mini_2da(&["label", "DestroyObjectDelay"], &[&["Human", "3.0"]]))
+            } else if name.eq_ignore_ascii_case("removefxondeath") {
+                Some(mini_2da(&["EffectType"], &[&["999"]]))
+            } else {
+                None
+            }
+        }));
+        let masks = tsl_walkmesh::MaterialMasks { walkable: 0, walk_check: 0, line_of_sight: 0, all: 0 };
+        let walkmesh = tsl_walkmesh::Area::new(
+            &tsl_formats::lyt::Layout::default(),
+            tsl_walkmesh::SurfaceMaterials::from_masks(masks),
+            |_| Ok(None),
+        )
+        .unwrap();
+        let mut area = crate::area::Area::new(tsl_world::Area::new(ObjectId(1)), walkmesh);
+
+        let t1n1 = 0x8000_3101u32;
+        let guard = 0x8000_3102u32;
+
+        let mut droid = tsl_world::Creature::new(ObjectId(t1n1));
+        droid.object.area = ObjectId(1);
+        droid.object.tag = b"203_t1n1".to_vec();
+        droid.object.set_position([0.0f32, 0.0, 0.0].map(f32::to_bits), false);
+        droid.object.max_hp = 8;
+        droid.object.current_hp = 8;
+        droid.effect_fields.ai_state = 0x84;
+        area.list.push(ObjectId(t1n1));
+        area.objects.insert(
+            ObjectId(t1n1),
+            Thing::Creature(Box::new(crate::area::Creature {
+                data: droid,
+                pathfind: tsl_walkmesh::Walker::new(t1n1, 0.4, 0.4, 1.0),
+            })),
+        );
+
+        let mut duck = tsl_world::Creature::new(ObjectId(guard));
+        duck.object.area = ObjectId(1);
+        duck.object.tag = b"dead_duck_1".to_vec();
+        duck.object.set_position([5.0f32, 0.0, 0.0].map(f32::to_bits), false);
+        duck.object.max_hp = 10;
+        duck.object.current_hp = 10;
+        duck.effect_fields.ai_state = 0x84;
+        area.list.push(ObjectId(guard));
+        area.objects.insert(
+            ObjectId(guard),
+            Thing::Creature(Box::new(crate::area::Creature {
+                data: duck,
+                pathfind: tsl_walkmesh::Walker::new(guard, 0.4, 0.4, 1.8),
+            })),
+        );
+
+        runner.server.area = Some(area);
+        runner.server.state_mut(t1n1);
+        runner.server.state_mut(guard);
+        (runner, t1n1, guard)
+    }
+
+    #[test]
+    fn cutscene_attack_blaster_shot_damages_and_kills_target_while_respecting_miss_and_plot() {
+        let (mut runner, t1n1, guard) = make_cutscene_runner();
+
+        // 1. Miss (result = 4) launches a blaster bolt & animation without reducing HP.
+        let mut quiet = crate::script::Quiet;
+        let _ = answer(
+            &mut runner,
+            &mut quiet,
+            t1n1,
+            "CutsceneAttack",
+            &[Value::Object(guard), Value::Int(217), Value::Int(4), Value::Int(1000)],
+        );
+        assert_eq!(runner.server.client_attacks.last(), Some(&(t1n1, 217, 700)));
+        assert_eq!(runner.server.client_combat.shots.len(), 1);
+        assert_eq!(runner.server.client_combat.shots[0].ammunition, 1);
+        assert_eq!(runner.server.client_combat.shots[0].result, 4);
+        assert_eq!(runner.creature_of(guard).unwrap().data.object.current_hp as i32, 10);
+
+        // 2. Plot-flagged target takes a visible shot without losing HP.
+        if let Some(Thing::Creature(c)) = runner.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(guard)) {
+            c.data.object.plot = 1;
+        }
+        let _ = answer(
+            &mut runner,
+            &mut quiet,
+            t1n1,
+            "CutsceneAttack",
+            &[Value::Object(guard), Value::Int(217), Value::Int(1), Value::Int(1000)],
+        );
+        assert_eq!(runner.creature_of(guard).unwrap().data.object.current_hp as i32, 10);
+
+        // 3. Normal guard (`plot = 0`): T1-N1's `CutsceneAttack(dead_duck_1, 217, 1, 1000)` fires red
+        //    blaster bolt, deals lethal damage, and leaves the guard dead on the floor.
+        if let Some(Thing::Creature(c)) = runner.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(guard)) {
+            c.data.object.plot = 0;
+        }
+        let _ = answer(
+            &mut runner,
+            &mut quiet,
+            t1n1,
+            "CutsceneAttack",
+            &[Value::Object(guard), Value::Int(217), Value::Int(1), Value::Int(1000)],
+        );
+        let shot = runner.server.client_combat.shots.last().expect("blaster bolt recorded");
+        assert_eq!((shot.attacker, shot.target, shot.ammunition, shot.result), (t1n1, guard, 1, 1));
+        let dead = runner.creature_of(guard).unwrap();
+        assert!(
+            (dead.data.object.current_hp as i32) <= 0,
+            "lethal CutsceneAttack must drop victim HP <= 0 (got {})",
+            dead.data.object.current_hp as i32
+        );
+        assert_eq!(
+            dead.data.effect_fields.ai_state, 0,
+            "lethal CutsceneAttack must transition victim through death effect (ai_state = 0)"
+        );
+        assert!(
+            matches!(dead.data.ambient_animation, 3 | 4),
+            "victim must enter dead ambient collapse state (got {})",
+            dead.data.ambient_animation
+        );
+    }
 }

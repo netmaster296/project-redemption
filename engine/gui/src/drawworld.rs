@@ -333,8 +333,9 @@ impl<'h> DrawWorld<'h> {
         self.wi32(at + s::Y, g.position.1)?;
         self.wi32(at + s::W, g.size.0)?;
         self.wi32(at + s::H, g.size.1)?;
-        let text = self.scratch(g.text.len() as u32 + 1)?;
-        self.write(text, &g.text)?;
+        let sanitized = sanitize_kotor_font_bytes(&g.text);
+        let text = self.scratch(sanitized.len() as u32 + 1)?;
+        self.write(text, &sanitized)?;
         self.w32(at + s::TEXT, text)?;
         for (i, name) in g.fonts.iter().enumerate() {
             let h = self.handle(name)?;
@@ -918,4 +919,41 @@ mod tests {
             assert_eq!((g.widths.len(), g.lengths.len()), (expected, expected), "{count}");
         }
     }
+
+    #[test]
+    fn kotor_font_sanitizer_converts_utf8_dashes_quotes_and_ellipsis_to_ascii() {
+        let raw = "[Bout 1 \u{2014} Bare-Handed] \u{201C}Let\u{2019}s go\u{2026}\u{201D} (A\u{2013}B)".as_bytes();
+        let clean = sanitize_kotor_font_bytes(raw);
+        assert_eq!(clean, b"[Bout 1 - Bare-Handed] \"Let's go...\" (A-B)");
+        // Retail single-byte CP-1252 bytes and plain ASCII stay untouched.
+        assert_eq!(sanitize_kotor_font_bytes(b"Plain ASCII 123"), b"Plain ASCII 123");
+    }
+}
+
+/// Replaces multi-byte UTF-8 typographic punctuation (`—`, `–`, `’`, `‘`, `“`, `”`, `…`, NBSP)
+/// with clean 8-bit ASCII so KOTOR II's legacy 1-byte `dialogfont16x16` bitmap font never draws
+/// garbled bytes (`xx` / `â€"`). Retail ASCII and non-UTF-8 CP-1252 strings pass through intact.
+fn sanitize_kotor_font_bytes(raw: &[u8]) -> Vec<u8> {
+    if raw.is_ascii() {
+        return raw.to_vec();
+    }
+    let Ok(s) = std::str::from_utf8(raw) else {
+        return raw.to_vec();
+    };
+    let mut out = Vec::with_capacity(raw.len());
+    for ch in s.chars() {
+        match ch {
+            '\u{2014}' | '\u{2013}' | '\u{2212}' => out.push(b'-'),
+            '\u{2018}' | '\u{2019}' => out.push(b'\''),
+            '\u{201C}' | '\u{201D}' => out.push(b'"'),
+            '\u{2026}' => out.extend_from_slice(b"..."),
+            '\u{00A0}' => out.push(b' '),
+            c if c.is_ascii() => out.push(c as u8),
+            c => {
+                let mut buf = [0u8; 4];
+                out.extend_from_slice(c.encode_utf8(&mut buf).as_bytes());
+            }
+        }
+    }
+    out
 }

@@ -780,6 +780,7 @@ pub fn two_hand_hilt_lock_target_weight(
         || c.starts_with("rk_evade")
         || c.starts_with("rk_ua_")
         || c.starts_with("rk_dw_")
+        || c.starts_with("rk_dwm_")
         || c.starts_with("rk_blaster_")
         || c.starts_with("rk_gf_")
         || c.starts_with("rk_gunkata_")
@@ -812,6 +813,7 @@ pub fn two_hand_hilt_lock_target_weight(
                 | "rk_run_saber"
                 | "rk_run_unarmed"
                 | "rk_dw_run"
+                | "rk_dwm_run"
                 | "rk_st_run"
                 | "rk_stance_unarmed"
                 | "rk_stance_unarmed_style"

@@ -1058,13 +1058,229 @@ BED_WEST = [
 ]
 
 
+# ==============================================================================
+# PART 2A: 1024x1024 ALPHA-CUTOUT BOTANICAL LEAFLET CARD GENERATORS (`MASK`)
+# ==============================================================================
+
+def _paint_card_leaflet(
+    rgb: np.ndarray,
+    alpha: np.ndarray,
+    hbuf: np.ndarray,
+    ao_buf: np.ndarray,
+    rough_buf: np.ndarray,
+    x0: float,
+    y0: float,
+    length: float,
+    angle_rad: float,
+    bend: float,
+    half_w_max: float,
+    col_base: tuple[float, float, float],
+    col_tip: tuple[float, float, float],
+    col_vein: tuple[float, float, float],
+    z_layer: float,
+    shape_power: float = 0.72,
+    serration: float = 0.08,
+    serr_freq: float = 10.0,
+    rough_base: float = 0.78,
+    tip_weath: tuple[float, float, float] | None = None,
+) -> None:
+    """High-resolution analytical botanical leaflet / pinna / bract painter (float32 0..1 RGB)."""
+    H, W = alpha.shape
+    dx = math.sin(angle_rad) * length
+    dy = -math.cos(angle_rad) * length
+    px = -dy * bend
+    py = dx * bend
+    n_seg = 12
+    ts = np.linspace(0.0, 1.0, n_seg + 1, dtype=np.float32)
+    cx = x0 + dx * ts + px * (ts * ts)
+    cy = y0 + dy * ts + py * (ts * ts)
+
+    pad = half_w_max + 6.0
+    bx0 = max(2, int(math.floor(float(cx.min()) - pad)))
+    bx1 = min(W - 2, int(math.ceil(float(cx.max()) + pad)))
+    by0 = max(2, int(math.floor(float(cy.min()) - pad)))
+    by1 = min(H - 2, int(math.ceil(float(cy.max()) + pad)))
+    if bx1 <= bx0 or by1 <= by0:
+        return
+
+    yy, xx = np.meshgrid(
+        np.arange(by0, by1, dtype=np.float32),
+        np.arange(bx0, bx1, dtype=np.float32),
+        indexing="ij",
+    )
+    best_d2 = np.full(xx.shape, 1e9, dtype=np.float32)
+    best_t = np.zeros(xx.shape, dtype=np.float32)
+    best_side = np.zeros(xx.shape, dtype=np.float32)
+    for i in range(n_seg):
+        ax, ay = float(cx[i]), float(cy[i])
+        sx, sy = float(cx[i + 1]) - ax, float(cy[i + 1]) - ay
+        l2 = sx * sx + sy * sy + 1e-6
+        u = np.clip(((xx - ax) * sx + (yy - ay) * sy) / l2, 0.0, 1.0)
+        ex = xx - (ax + sx * u)
+        ey = yy - (ay + sy * u)
+        d2 = ex * ex + ey * ey
+        better = d2 < best_d2
+        best_d2 = np.where(better, d2, best_d2)
+        best_t = np.where(better, float(ts[i]) + u * float(ts[i + 1] - ts[i]), best_t)
+        best_side = np.where(better, np.sign(ex * sy - ey * sx), best_side)
+
+    dist = np.sqrt(best_d2)
+    env = np.sin(np.clip(best_t, 0.0, 1.0) ** shape_power * math.pi * 0.94 + 0.14)
+    tip_taper = np.clip((1.0 - best_t) * 3.0, 0.0, 1.0) ** 0.58
+    serr = 1.0 + serration * np.sin(best_t * math.tau * serr_freq) * np.clip(best_t * 3.5, 0.0, 1.0) * np.clip((1.0 - best_t) * 3.5, 0.0, 1.0)
+    hw = np.maximum(0.8, half_w_max * env * tip_taper * serr)
+
+    inside = dist <= hw + 1.2
+    if not np.any(inside):
+        return
+
+    cov = np.clip((hw - dist) / 1.4 + 0.5, 0.0, 1.0)
+    a_u8 = np.clip(cov * 255.0, 0.0, 255.0).astype(np.uint8)
+    u_lat = np.clip(dist / np.maximum(hw, 0.5), 0.0, 1.0)
+
+    midrib = np.exp(-((u_lat * 6.8) ** 2)) * (1.0 - best_t * 0.35)
+    lat_phase = (best_t * 11.0 - u_lat * 2.4) % 1.0
+    lat_vein = np.exp(-(((lat_phase - 0.5) * 14.0) ** 2)) * (1.0 - u_lat * 0.80) * np.clip(best_t * 3.0, 0.0, 1.0)
+    vein = np.clip(midrib * 0.90 + lat_vein * 0.48, 0.0, 1.0)
+
+    fold = 0.91 + 0.11 * best_side * (1.0 - u_lat * 0.45)
+    root_sh = 0.78 + 0.26 * np.clip(best_t * 1.4, 0.0, 1.0)
+    grad = np.clip(best_t ** 0.85, 0.0, 1.0)
+
+    c0 = np.array(col_base, dtype=np.float32)
+    c1 = np.array(col_tip, dtype=np.float32)
+    cv = np.array(col_vein, dtype=np.float32)
+    l_rgb = (c0[None, None, :] * (1.0 - grad[:, :, None]) + c1[None, None, :] * grad[:, :, None]) * (fold * root_sh)[:, :, None]
+    l_rgb = l_rgb * (1.0 - vein[:, :, None] * 0.40) + cv[None, None, :] * (vein[:, :, None] * 0.40)
+    if tip_weath is not None:
+        tw_m = np.clip((best_t - 0.74) * 3.6, 0.0, 1.0) * (0.45 + 0.55 * u_lat) * 0.36
+        cw = np.array(tip_weath, dtype=np.float32)
+        l_rgb = l_rgb * (1.0 - tw_m[:, :, None]) + cw[None, None, :] * tw_m[:, :, None]
+
+    l_h = z_layer + 0.065 * (1.0 - u_lat * u_lat) + 0.05 * vein + 0.025 * best_t
+    l_ao = np.clip(0.74 + 0.24 * best_t - 0.08 * (1.0 - u_lat), 0.52, 1.0)
+    l_rough = np.clip(rough_base + 0.06 * (1.0 - best_t) - 0.05 * vein, 0.64, 0.90)
+
+    cur_a = alpha[by0:by1, bx0:bx1]
+    cur_h = hbuf[by0:by1, bx0:bx1]
+    write_m = inside & ((l_h >= cur_h - 0.015) | (cur_a < 128))
+    if not np.any(write_m):
+        return
+    eff = np.where(cur_a < 16, np.where(write_m, 1.0, 0.0), np.where(write_m, cov, 0.0))
+    rgb[by0:by1, bx0:bx1] = rgb[by0:by1, bx0:bx1] * (1.0 - eff[:, :, None]) + l_rgb * eff[:, :, None]
+    alpha[by0:by1, bx0:bx1] = np.maximum(cur_a, np.where(write_m, a_u8, 0)).astype(np.uint8)
+    hbuf[by0:by1, bx0:bx1] = np.where(write_m & (a_u8 > 96), l_h, cur_h)
+    ao_buf[by0:by1, bx0:bx1] = np.where(write_m & (a_u8 > 96), l_ao, ao_buf[by0:by1, bx0:bx1])
+    rough_buf[by0:by1, bx0:bx1] = np.where(write_m & (a_u8 > 96), l_rough, rough_buf[by0:by1, bx0:bx1])
+
+
+def _finalize_mask_card(
+    rgb: np.ndarray,
+    alpha: np.ndarray,
+    hbuf: np.ndarray,
+    ao_buf: np.ndarray,
+    rough_buf: np.ndarray,
+    seed: int,
+    rough_default: float = 0.78,
+    normal_strength: float = 3.4,
+    alpha_cutoff: float = 0.45,
+) -> dict:
+    """Applies organic micro-grain, 14-pass RGB alpha-bleed dilation, crisp veined normal & matte ORM."""
+    from build_env_pbr_lib import dilate_cutout_rgb as _dilate, fbm, height_to_normal
+
+    S = alpha.shape[0]
+    grain = fbm(S, S, seed, 4) - 0.5
+    rgb = np.clip(rgb + grain[:, :, None] * 0.04, 0.02, 0.68)
+
+    nrm_raw = height_to_normal(np.clip(hbuf, 0.0, 1.0), strength=normal_strength)
+    nrm_dil = _dilate(nrm_raw, alpha, passes=4)
+    near_n = alpha > 8
+    for _ in range(3):
+        near_n = (
+            near_n
+            | np.roll(near_n, 1, axis=0) | np.roll(near_n, -1, axis=0)
+            | np.roll(near_n, 1, axis=1) | np.roll(near_n, -1, axis=1)
+        )
+    flat_n = np.array([0.5, 0.5, 1.0], dtype=np.float32)
+    nrm = np.where(near_n[:, :, None], nrm_dil, flat_n[None, None, :])
+
+    rgb_dil = _dilate(rgb, alpha, passes=14)
+    alb = np.dstack([np.clip(rgb_dil * 255.0, 0, 255).astype(np.uint8), alpha])
+
+    orm = np.zeros((S, S, 3), dtype=np.uint8)
+    orm[:, :, 0] = np.clip(np.where(near_n, ao_buf, 0.85) * 255.0, 0, 255).astype(np.uint8)
+    orm[:, :, 1] = np.clip(np.where(near_n, rough_buf, rough_default) * 255.0, 0, 255).astype(np.uint8)
+    orm[:, :, 2] = 0
+    return dict(
+        albedo=alb,
+        normal=np.clip(nrm * 255.0, 0, 255).astype(np.uint8),
+        orm=orm,
+        alpha_mode="MASK",
+        alpha_cutoff=alpha_cutoff,
+        double_sided=True,
+    )
+
+
+# Canonical 204tel.lyt door positions (ALL 13 doors!) & Ithorian Compound NPC spawns for hard clearance assertions
+DOORS_204TEL: list[tuple[str, float, float]] = [
+    ("Door_02", -72.2820,  -0.6925),
+    ("Door_14", -43.7635, -20.1431),
+    ("Door_04", -61.2435, +16.7274),
+    ("Door_05", -44.4172, +16.7274),
+    ("Door_03", -71.4278, +16.7274),
+    ("Door_13", -61.2435,  +7.9548),
+    ("Door_25", -43.7498, -37.6294),
+    ("Door_26", -64.4983, -37.6294),
+    ("Door_27", -77.1292, -37.6294),
+    ("Door_29", -60.6311, -51.4141),
+    ("Door_30", -26.0703, -41.6716),
+    ("Door_28", -68.5702, -24.4818),
+    ("Door_24", -22.1228, -37.6294),
+]
+
+CREATURES_204TEL_ITH: list[tuple[str, float, float]] = [
+    ("c_ithorian001_a", -41.24, -53.21),
+    ("c_ithorian001_b", -35.27, -55.51),
+    ("c_ithorian001_c", -37.72, -42.20),
+    ("c_ithorian001_d", -51.23, -42.60),
+    ("c_ithorian001_e", -49.36, -56.87),
+    ("c_ithorian002",   -59.96, -23.80),
+    ("c_ithorian003",   -43.64, -27.54),
+    ("203_moza",        -63.32, -25.82),
+    ("ith_plant",       -22.44, -23.75),
+]
+
+
+def _point_to_obb_dist_2d(
+    px: float,
+    py: float,
+    cx: float,
+    cy: float,
+    hx: float,
+    hy: float,
+    yaw_deg: float,
+) -> float:
+    dx, dy = px - cx, py - cy
+    rad = math.radians(-yaw_deg)
+    c, s = math.cos(rad), math.sin(rad)
+    lx = dx * c - dy * s
+    ly = dx * s + dy * c
+    ox = max(0.0, abs(lx) - hx)
+    oy = max(0.0, abs(ly) - hy)
+    return math.hypot(ox, oy)
+
+
 def build_all_models(pack_dir: Path) -> None:
     import bmesh
     import bpy
-    from mathutils import Vector
+    from mathutils import Euler, Matrix, Vector
 
     from build_env_pbr_lib import (
         _merge_sub,
+        add_beveled_box,
+        add_curved_foliage_card,
+        add_cylinder,
+        add_tube_between,
         auto_box_uv,
         brushed_noise,
         clear_scene,
@@ -1077,7 +1293,10 @@ def build_all_models(pack_dir: Path) -> None:
     )
 
     class DxunFloraMaterialCache:
-        """Compact 256x256 clean-room matte organic Dxun/Onderon & Ithorian architectural PBR materials."""
+        """
+        1024px alpha-cutout (`MASK` + `doubleSided`) Dxun/Onderon botanical leaflet atlases
+        AND 512px clean freshly-constructed 3951 BBY Telos Citadel Station Ithorian hardware PBR materials.
+        """
 
         def __init__(self, tmp_dir: Path):
             self.tmp_dir = tmp_dir
@@ -1093,126 +1312,505 @@ def build_all_models(pack_dir: Path) -> None:
                 self._mats[key] = make_pbr_mat(f"pr_dxun_{key}", self.tmp_dir, **self._specs[key])
             return self._mats[key]
 
-        def _make_leaf(
-            self,
-            seed: int,
-            deep_rgb: tuple[float, float, float],
-            tip_rgb: tuple[float, float, float],
-            vein_rgb: tuple[float, float, float],
-            rough: float = 0.76,
-            serrated: bool = False,
-        ) -> dict:
-            S = 256
-            yy, xx = np.mgrid[0:S, 0:S].astype(np.float32) / S
-            n1 = fbm(S, S, seed, 4)
-            n2 = fbm(S, S, seed + 17, 4)
-            u_dist = np.abs(xx - 0.5)
-            midrib = np.exp(-((u_dist * 32.0) ** 2))
-            freq = 22.0 if serrated else 12.0
-            lat_phase = (yy * freq - u_dist * (12.0 if serrated else 8.0)) % 1.0
-            lat_vein = np.exp(-(((lat_phase - 0.5) * 14.0) ** 2)) * np.clip(1.0 - u_dist * 1.9, 0.0, 1.0)
-            veins = np.clip(midrib * 0.88 + lat_vein * (0.62 if serrated else 0.45), 0.0, 1.0)
-            tip_grad = np.clip(yy * 0.78 + 0.22 * n1, 0.0, 1.0)
-            h = np.clip(0.45 + 0.26 * veins + 0.08 * n2, 0.05, 0.96)
+        def _make_pinnate_fern_card(self, seed: int) -> dict:
+            """1024x1024 RGBA pinnate Dxun jungle fern card with 30 distinct serrated pinnae (individual leaflets!)."""
+            S = 1024
+            rng = random.Random(seed)
+            rgb = np.zeros((S, S, 3), dtype=np.float32)
+            alpha = np.zeros((S, S), dtype=np.uint8)
+            hbuf = np.zeros((S, S), dtype=np.float32)
+            ao_buf = np.full((S, S), 0.85, dtype=np.float32)
+            rough_buf = np.full((S, S), 0.78, dtype=np.float32)
 
-            alb = np.zeros((S, S, 4), dtype=np.float32)
-            for c in range(3):
-                base = deep_rgb[c] * (1.0 - tip_grad) + tip_rgb[c] * tip_grad
-                base *= 0.86 + 0.26 * n2
-                col = base * (1.0 - veins * 0.40) + vein_rgb[c] * (veins * 0.40)
-                alb[:, :, c] = np.clip(col, 0.03, 0.68)
-            alb[:, :, 3] = 1.0
-
-            orm = np.zeros((S, S, 4), dtype=np.float32)
-            orm[:, :, 0] = np.clip(0.84 + 0.14 * tip_grad - 0.18 * (1.0 - n1), 0.48, 1.0)
-            orm[:, :, 1] = np.clip(rough + 0.10 * (1.0 - tip_grad) - 0.06 * veins, 0.64, 0.92)
-            orm[:, :, 2] = 0.0
-            orm[:, :, 3] = 1.0
-            return dict(
-                albedo=np.clip(alb * 255.0, 0, 255).astype(np.uint8),
-                normal=height_to_normal(h, strength=2.8),
-                orm=np.clip(orm * 255.0, 0, 255).astype(np.uint8),
+            # Graceful curved central rachis from bottom-center (512, 1018) to tip (512+sway, 42)
+            x0, y0 = 512.0, 1018.0
+            flen = 972.0
+            ang = 0.03
+            bend = -0.055
+            _paint_card_leaflet(
+                rgb, alpha, hbuf, ao_buf, rough_buf,
+                x0, y0, flen, ang, bend, half_w_max=10.5,
+                col_base=(0.06, 0.14, 0.05), col_tip=(0.14, 0.25, 0.09), col_vein=(0.24, 0.35, 0.14),
+                z_layer=0.28, shape_power=0.45, serration=0.0, rough_base=0.84,
             )
 
+            dx = math.sin(ang) * flen
+            dy = -math.cos(ang) * flen
+            px, py = -dy * bend, dx * bend
+
+            n_pairs = 15  # 30 individual lateral pinnae + 1 terminal pinna = 31 distinct leaflets!
+            for i in range(n_pairs):
+                t = 0.08 + (i / (n_pairs - 1)) * 0.85
+                sx = x0 + dx * t + px * (t * t)
+                sy = y0 + dy * t + py * (t * t)
+                tx = dx + 2.0 * px * t
+                ty = dy + 2.0 * py * t
+                tang = math.atan2(tx, -ty)
+
+                # Classic sword-fern silhouette: fullest around t=0.28..0.44, gracefully tapering to tip
+                env = math.sin((t ** 0.68) * math.pi) * (1.02 - 0.18 * t)
+                plen = max(68.0, 395.0 * env)
+                phw = max(13.0, 29.0 * (0.45 + 0.55 * env))
+
+                for side in (-1.0, 1.0):
+                    # Subtle alternating offset along rachis for authentic botanical rhythm
+                    off_t = 0.010 * (1.0 if side > 0 else -1.0)
+                    px0 = sx + tx * off_t
+                    py0 = sy + ty * off_t
+                    pang = tang + side * (1.08 - 0.34 * t) + rng.uniform(-0.04, 0.04)
+                    # Chlorophyll variation leaf-to-leaf
+                    jit = 1.0 + rng.uniform(-0.10, 0.10)
+                    cb = (0.055 * jit, 0.165 * jit, 0.055 * jit)
+                    ct = ((0.14 + 0.08 * t) * jit, (0.29 + 0.09 * t) * jit, (0.095 + 0.03 * t) * jit)
+                    cv = (0.28, 0.42, 0.17)
+                    _paint_card_leaflet(
+                        rgb, alpha, hbuf, ao_buf, rough_buf,
+                        px0, py0, plen * rng.uniform(0.94, 1.05), pang, bend=side * 0.15,
+                        half_w_max=phw,
+                        col_base=cb, col_tip=ct, col_vein=cv,
+                        z_layer=0.38 + i * 0.025 + (0.008 if side > 0 else 0.0),
+                        shape_power=0.66, serration=0.14, serr_freq=8.5, rough_base=0.77,
+                        tip_weath=(0.28, 0.33, 0.12),
+                    )
+            # Terminal apical pinna
+            tip_x = x0 + dx * 0.94 + px * (0.94 ** 2)
+            tip_y = y0 + dy * 0.94 + py * (0.94 ** 2)
+            _paint_card_leaflet(
+                rgb, alpha, hbuf, ao_buf, rough_buf,
+                tip_x, tip_y, 76.0, ang, bend=0.05, half_w_max=16.0,
+                col_base=(0.12, 0.26, 0.09), col_tip=(0.22, 0.38, 0.13), col_vein=(0.34, 0.48, 0.20),
+                z_layer=0.82, shape_power=0.70, serration=0.08, rough_base=0.75,
+            )
+            return _finalize_mask_card(rgb, alpha, hbuf, ao_buf, rough_buf, seed + 17, rough_default=0.78)
+
+        def _make_rainforest_palm_card(self, seed: int) -> dict:
+            """1024x1024 RGBA Onderonian split tropical rainforest palm / broadleaf frond (18 bold split leaflets!)."""
+            S = 1024
+            rng = random.Random(seed)
+            rgb = np.zeros((S, S, 3), dtype=np.float32)
+            alpha = np.zeros((S, S), dtype=np.uint8)
+            hbuf = np.zeros((S, S), dtype=np.float32)
+            ao_buf = np.full((S, S), 0.85, dtype=np.float32)
+            rough_buf = np.full((S, S), 0.72, dtype=np.float32)
+
+            x0, y0 = 512.0, 1018.0
+            flen = 930.0
+            ang = -0.02
+            bend = 0.04
+            # Slender sturdy tropical petiole + rachis
+            _paint_card_leaflet(
+                rgb, alpha, hbuf, ao_buf, rough_buf,
+                x0, y0, flen * 0.92, ang, bend, half_w_max=13.5,
+                col_base=(0.07, 0.15, 0.06), col_tip=(0.18, 0.29, 0.10), col_vein=(0.32, 0.44, 0.17),
+                z_layer=0.30, shape_power=0.40, serration=0.0, rough_base=0.76,
+            )
+            dx, dy = math.sin(ang) * flen, -math.cos(ang) * flen
+            px, py = -dy * bend, dx * bend
+
+            n_pairs = 9  # 18 sweeping split tropical rainforest leaflets + forked crown!
+            for i in range(n_pairs):
+                t = 0.16 + (i / (n_pairs - 1)) * 0.74
+                sx = x0 + dx * t + px * (t * t)
+                sy = y0 + dy * t + py * (t * t)
+                tx = dx + 2.0 * px * t
+                ty = dy + 2.0 * py * t
+                tang = math.atan2(tx, -ty)
+
+                env = math.sin(((t - 0.06) ** 0.72) * math.pi * 0.95)
+                slen = max(135.0, 415.0 * (0.45 + 0.55 * env))
+                shw = max(24.0, 48.0 * (0.55 + 0.45 * env))
+
+                for side in (-1.0, 1.0):
+                    pang = tang + side * (0.98 - 0.46 * t) + rng.uniform(-0.04, 0.04)
+                    jit = 1.0 + rng.uniform(-0.09, 0.09)
+                    cb = (0.06 * jit, 0.17 * jit, 0.06 * jit)
+                    ct = ((0.20 + 0.07 * t) * jit, (0.34 + 0.06 * t) * jit, (0.11 + 0.02 * t) * jit)
+                    cv = (0.36, 0.48, 0.20)
+                    _paint_card_leaflet(
+                        rgb, alpha, hbuf, ao_buf, rough_buf,
+                        sx, sy, slen * rng.uniform(0.94, 1.05), pang, bend=side * 0.18,
+                        half_w_max=shw,
+                        col_base=cb, col_tip=ct, col_vein=cv,
+                        z_layer=0.38 + i * 0.04 + (0.012 if side > 0 else 0.0),
+                        shape_power=0.72, serration=0.04, serr_freq=5.0, rough_base=0.72,
+                        tip_weath=(0.30, 0.36, 0.13),
+                    )
+            # Forked apical twin crown blades
+            tip_x = x0 + dx * 0.90 + px * (0.90 ** 2)
+            tip_y = y0 + dy * 0.90 + py * (0.90 ** 2)
+            for side in (-1.0, 1.0):
+                _paint_card_leaflet(
+                    rgb, alpha, hbuf, ao_buf, rough_buf,
+                    tip_x, tip_y, 130.0, ang + side * 0.22, bend=side * 0.08, half_w_max=28.0,
+                    col_base=(0.15, 0.28, 0.09), col_tip=(0.27, 0.40, 0.14), col_vein=(0.40, 0.50, 0.22),
+                    z_layer=0.84, shape_power=0.72, serration=0.03, rough_base=0.71,
+                )
+            return _finalize_mask_card(rgb, alpha, hbuf, ao_buf, rough_buf, seed + 23, rough_default=0.72)
+
+        def _make_vine_sprig_card(self, seed: int) -> dict:
+            """1024x1024 RGBA trailing Dxun rainforest vine sprig with 20 alternating serrated heart-pointed leaflets."""
+            S = 1024
+            rng = random.Random(seed)
+            rgb = np.zeros((S, S, 3), dtype=np.float32)
+            alpha = np.zeros((S, S), dtype=np.uint8)
+            hbuf = np.zeros((S, S), dtype=np.float32)
+            ao_buf = np.full((S, S), 0.85, dtype=np.float32)
+            rough_buf = np.full((S, S), 0.74, dtype=np.float32)
+
+            # Sinuous central vine runner from bottom-center (512, 1018) to top (512, 46)
+            n_st = 22
+            ts = np.linspace(0.0, 1.0, n_st, dtype=np.float32)
+            vx = 512.0 + np.sin(ts * math.tau * 1.45) * 68.0
+            vy = 1016.0 - ts * 955.0
+            for k in range(n_st - 1):
+                sx, sy = float(vx[k]), float(vy[k])
+                ex, ey = float(vx[k + 1]), float(vy[k + 1])
+                seg_l = math.hypot(ex - sx, ey - sy)
+                seg_a = math.atan2(ex - sx, -(ey - sy))
+                _paint_card_leaflet(
+                    rgb, alpha, hbuf, ao_buf, rough_buf,
+                    sx, sy, seg_l + 6.0, seg_a, bend=0.0, half_w_max=7.0 - 3.5 * float(ts[k]),
+                    col_base=(0.14, 0.20, 0.08), col_tip=(0.16, 0.24, 0.10), col_vein=(0.24, 0.32, 0.14),
+                    z_layer=0.28, shape_power=0.35, serration=0.0, rough_base=0.84,
+                )
+
+            # 20 alternating vine leaflets branching out left & right on short petioles
+            for idx in range(20):
+                t = 0.06 + (idx / 19.0) * 0.88
+                px0 = 512.0 + math.sin(t * math.tau * 1.45) * 68.0
+                py0 = 1016.0 - t * 955.0
+                side = 1.0 if idx % 2 == 0 else -1.0
+                l_ang = side * rng.uniform(0.72, 1.25) + rng.uniform(-0.14, 0.14)
+                # Taper leaf size gently toward trailing tip
+                scale_t = 1.08 - 0.44 * t
+                l_len = rng.uniform(145.0, 205.0) * scale_t
+                l_hw = rng.uniform(42.0, 58.0) * scale_t
+                # Short petiole stem
+                _paint_card_leaflet(
+                    rgb, alpha, hbuf, ao_buf, rough_buf,
+                    px0, py0, 34.0 * scale_t, l_ang, bend=0.0, half_w_max=3.5,
+                    col_base=(0.14, 0.22, 0.09), col_tip=(0.18, 0.28, 0.11), col_vein=(0.24, 0.34, 0.14),
+                    z_layer=0.32, shape_power=0.4, serration=0.0, rough_base=0.82,
+                )
+                bx = px0 + math.sin(l_ang) * (24.0 * scale_t)
+                by = py0 - math.cos(l_ang) * (24.0 * scale_t)
+                jit = 1.0 + rng.uniform(-0.12, 0.12)
+                _paint_card_leaflet(
+                    rgb, alpha, hbuf, ao_buf, rough_buf,
+                    bx, by, l_len, l_ang, bend=side * rng.uniform(0.08, 0.18),
+                    half_w_max=l_hw,
+                    col_base=(0.065 * jit, 0.185 * jit, 0.065 * jit),
+                    col_tip=(0.19 * jit, 0.35 * jit, 0.12 * jit),
+                    col_vein=(0.34, 0.48, 0.20),
+                    z_layer=0.38 + idx * 0.025,
+                    shape_power=0.84, serration=0.10, serr_freq=7.0, rough_base=0.73,
+                    tip_weath=(0.28, 0.34, 0.13),
+                )
+            return _finalize_mask_card(rgb, alpha, hbuf, ao_buf, rough_buf, seed + 31, rough_default=0.74)
+
+        def _make_grass_sedge_card(self, seed: int) -> dict:
+            """1024x1024 RGBA airy Dxun grass & sedge understory tuft (20 slender curved blades + 4 tiny fern shoots)."""
+            S = 1024
+            rng = random.Random(seed)
+            rgb = np.zeros((S, S, 3), dtype=np.float32)
+            alpha = np.zeros((S, S), dtype=np.uint8)
+            hbuf = np.zeros((S, S), dtype=np.float32)
+            ao_buf = np.full((S, S), 0.85, dtype=np.float32)
+            rough_buf = np.full((S, S), 0.78, dtype=np.float32)
+
+            # 20 slender gracefully arching sedge & grass blades fanning from bottom base
+            for i in range(20):
+                frac = (i + 0.5) / 20.0
+                bx = 165.0 + frac * 694.0 + rng.uniform(-16.0, 16.0)
+                rel = (bx - 512.0) / 360.0
+                env = 0.70 + 0.34 * max(0.0, 1.0 - rel * rel)
+                blen = rng.uniform(440.0, 910.0) * env
+                ang = rel * 0.48 + rng.uniform(-0.18, 0.18)
+                jit = 1.0 + rng.uniform(-0.12, 0.12)
+                _paint_card_leaflet(
+                    rgb, alpha, hbuf, ao_buf, rough_buf,
+                    bx, 1018.0, blen, ang, bend=ang * 0.45 + rng.uniform(-0.12, 0.12),
+                    half_w_max=rng.uniform(14.0, 22.0),
+                    col_base=(0.05 * jit, 0.15 * jit, 0.05 * jit),
+                    col_tip=(0.18 * jit, 0.33 * jit, 0.10 * jit),
+                    col_vein=(0.30, 0.44, 0.17),
+                    z_layer=0.24 + (i % 5) * 0.08,
+                    shape_power=0.58, serration=0.0, rough_base=0.79,
+                    tip_weath=(0.30, 0.34, 0.12),
+                )
+
+            # 4 tiny delicate baby pinnate Dxun fern shoots nestled in the understory base
+            for fi, (fx, flen, fang) in enumerate([
+                (295.0, 440.0, -0.34),
+                (445.0, 520.0, -0.10),
+                (590.0, 505.0, +0.14),
+                (735.0, 420.0, +0.36),
+            ]):
+                fbend = fang * 0.35
+                dx, dy = math.sin(fang) * flen, -math.cos(fang) * flen
+                px, py = -dy * fbend, dx * fbend
+                _paint_card_leaflet(
+                    rgb, alpha, hbuf, ao_buf, rough_buf,
+                    fx, 1018.0, flen, fang, fbend, half_w_max=5.5,
+                    col_base=(0.07, 0.16, 0.06), col_tip=(0.16, 0.28, 0.10), col_vein=(0.26, 0.38, 0.15),
+                    z_layer=0.66, shape_power=0.45, serration=0.0, rough_base=0.80,
+                )
+                for pi in range(7):
+                    t = 0.20 + (pi / 6.0) * 0.72
+                    sx = fx + dx * t + px * (t * t)
+                    sy = 1018.0 + dy * t + py * (t * t)
+                    tang = math.atan2(dx + 2.0 * px * t, -(dy + 2.0 * py * t))
+                    penv = math.sin(t * math.pi)
+                    for side in (-1.0, 1.0):
+                        _paint_card_leaflet(
+                            rgb, alpha, hbuf, ao_buf, rough_buf,
+                            sx, sy, max(36.0, 118.0 * penv), tang + side * (1.0 - 0.28 * t),
+                            bend=side * 0.14, half_w_max=max(9.0, 16.0 * penv),
+                            col_base=(0.07, 0.19, 0.06), col_tip=(0.21, 0.37, 0.12), col_vein=(0.34, 0.48, 0.20),
+                            z_layer=0.70 + pi * 0.02, shape_power=0.68, serration=0.10, rough_base=0.76,
+                        )
+            return _finalize_mask_card(rgb, alpha, hbuf, ao_buf, rough_buf, seed + 41, rough_default=0.78)
+
+        def _make_bromeliad_card(self, seed: int) -> dict:
+            """1024x1024 RGBA Onderon Iziz crimson-amber bromeliad & orchid floral bract spray (bloom-safe!)."""
+            S = 1024
+            rng = random.Random(seed)
+            rgb = np.zeros((S, S, 3), dtype=np.float32)
+            alpha = np.zeros((S, S), dtype=np.uint8)
+            hbuf = np.zeros((S, S), dtype=np.float32)
+            ao_buf = np.full((S, S), 0.85, dtype=np.float32)
+            rough_buf = np.full((S, S), 0.72, dtype=np.float32)
+
+            # 6 recurved dark-emerald basal rosette sword leaves cradling the stalk
+            for bx, blen, bang, bhw in [
+                (485.0, 490.0, -0.78, 42.0),
+                (540.0, 495.0, +0.76, 42.0),
+                (495.0, 560.0, -0.46, 46.0),
+                (530.0, 555.0, +0.44, 46.0),
+                (505.0, 420.0, -1.04, 36.0),
+                (520.0, 425.0, +1.02, 36.0),
+            ]:
+                _paint_card_leaflet(
+                    rgb, alpha, hbuf, ao_buf, rough_buf,
+                    bx, 1016.0, blen, bang, bend=math.copysign(0.24, bang), half_w_max=bhw,
+                    col_base=(0.05, 0.14, 0.05), col_tip=(0.14, 0.28, 0.09), col_vein=(0.26, 0.39, 0.15),
+                    z_layer=0.25, shape_power=0.68, serration=0.04, rough_base=0.76,
+                )
+
+            # Central floral scape stalk
+            _paint_card_leaflet(
+                rgb, alpha, hbuf, ao_buf, rough_buf,
+                512.0, 1016.0, 820.0, 0.0, 0.02, half_w_max=16.0,
+                col_base=(0.08, 0.16, 0.06), col_tip=(0.30, 0.12, 0.08), col_vein=(0.44, 0.22, 0.10),
+                z_layer=0.38, shape_power=0.45, serration=0.0, rough_base=0.78,
+            )
+
+            # 12 layered tapered Onderon crimson-to-warm-amber floral bracts rising up the inflorescence!
+            for k in range(6):
+                ty = 650.0 - k * 96.0
+                blen = 275.0 - k * 24.0
+                bhw = 48.0 - k * 4.2
+                for side in (-1.0, 1.0):
+                    bang = side * (0.64 - k * 0.065) + rng.uniform(-0.04, 0.04)
+                    _paint_card_leaflet(
+                        rgb, alpha, hbuf, ao_buf, rough_buf,
+                        512.0 + side * 8.0, ty, blen, bang, bend=side * 0.16, half_w_max=bhw,
+                        col_base=(0.34, 0.08, 0.08),
+                        col_tip=(0.60, 0.35, 0.13),
+                        col_vein=(0.65, 0.46, 0.18),
+                        z_layer=0.46 + k * 0.06 + (0.015 if side > 0 else 0.0),
+                        shape_power=0.72, serration=0.03, rough_base=0.71,
+                    )
+            # Crown terminal golden-crimson spear bract
+            _paint_card_leaflet(
+                rgb, alpha, hbuf, ao_buf, rough_buf,
+                512.0, 195.0, 155.0, 0.0, 0.03, half_w_max=34.0,
+                col_base=(0.42, 0.12, 0.09), col_tip=(0.64, 0.44, 0.16), col_vein=(0.67, 0.54, 0.22),
+                z_layer=0.86, shape_power=0.72, serration=0.02, rough_base=0.70,
+            )
+            return _finalize_mask_card(rgb, alpha, hbuf, ao_buf, rough_buf, seed + 53, rough_default=0.72)
+
         def _make_soil_moss(self, seed: int) -> dict:
-            """Rich dense velvety Dxun bryophyte moss & damp dark humus mat (high-frequency organic detail)."""
-            S = 256
-            n_macro = fbm(S, S, seed, 4)
+            """512x512 rich damp dark volcanic Dxun humus & velvety emerald bryophyte moss carpet."""
+            S = 512
+            n_macro = fbm(S, S, seed, 5)
             n_mid = fbm(S, S, seed + 23, 5)
             rng = np.random.default_rng(seed + 59)
             n_micro = rng.random((S, S)).astype(np.float32)
-            # Plush verdant moss carpet covering ~72% with dark damp peat pockets
             moss_m = np.clip((n_macro * 0.55 + n_mid * 0.45 - 0.34) * 3.2, 0.0, 1.0)
             h = np.clip(0.30 + 0.24 * n_mid + 0.18 * moss_m + 0.14 * n_micro, 0.05, 0.96)
-            alb = np.zeros((S, S, 4), dtype=np.float32)
-            soil_rgb = (0.11, 0.09, 0.06)
-            moss_deep = (0.06, 0.18, 0.07)
-            moss_bright = (0.12, 0.28, 0.10)
+            alb = np.zeros((S, S, 3), dtype=np.float32)
+            soil_rgb = (0.10, 0.08, 0.055)
+            moss_deep = (0.055, 0.17, 0.065)
+            moss_bright = (0.115, 0.27, 0.095)
             for c in range(3):
                 mcol = moss_deep[c] * (1.0 - n_micro * 0.55) + moss_bright[c] * (n_micro * 0.55)
                 col = (soil_rgb[c] * (1.0 - moss_m) + mcol * moss_m) * (0.78 + 0.36 * n_mid)
-                alb[:, :, c] = np.clip(col, 0.02, 0.44)
-            alb[:, :, 3] = 1.0
-            orm = np.zeros((S, S, 4), dtype=np.float32)
+                alb[:, :, c] = np.clip(col, 0.02, 0.42)
+            orm = np.zeros((S, S, 3), dtype=np.float32)
             orm[:, :, 0] = np.clip(0.62 + 0.32 * n_mid, 0.34, 1.0)
-            orm[:, :, 1] = np.clip(0.88 + 0.07 * (1.0 - n_micro), 0.80, 0.96)
+            orm[:, :, 1] = np.clip(0.86 + 0.08 * (1.0 - n_micro), 0.78, 0.96)
             orm[:, :, 2] = 0.0
-            orm[:, :, 3] = 1.0
             return dict(
                 albedo=np.clip(alb * 255.0, 0, 255).astype(np.uint8),
                 normal=height_to_normal(h, strength=4.2),
                 orm=np.clip(orm * 255.0, 0, 255).astype(np.uint8),
             )
 
-        def _make_ith_housing(self, seed: int) -> dict:
-            """Warm architectural travertine-stone & dark weathered Republic bronze planter/trellis housing."""
+        def _make_sapling_bark(self, seed: int) -> dict:
+            """256x256 warm furrowed & ringed Onderonian palm-sapling / Bafforr young bark."""
             S = 256
             yy, xx = np.mgrid[0:S, 0:S].astype(np.float32) / S
-            br = brushed_noise(S, S, seed, horiz=True)
-            n = fbm(S, S, seed + 11, 4)
-            trim = ((yy < 0.22) | (yy > 0.78)).astype(np.float32)
-            seam = (np.abs(yy - 0.22) < 0.018) | (np.abs(yy - 0.78) < 0.018)
-            h = np.clip(0.55 + 0.09 * br + 0.07 * trim - 0.30 * seam, 0.05, 0.98)
-            alb = np.zeros((S, S, 4), dtype=np.float32)
-            # Grounded warm stone-putty & dark oxidized bronze (harmonizes with 204tel stone/metal, zero stark white!)
-            stone = (0.37, 0.36, 0.32)
-            bronze = (0.24, 0.19, 0.14)
+            n1 = fbm(S, S, seed, 4)
+            rings = 0.5 + 0.5 * np.sin(yy * math.tau * 16.0 + n1 * 2.5)
+            fibers = brushed_noise(S, S, seed + 13, horiz=False)
+            h = np.clip(0.50 + 0.20 * rings + 0.14 * fibers, 0.05, 0.96)
+            alb = np.zeros((S, S, 3), dtype=np.float32)
+            base = (0.30, 0.22, 0.15)
+            ring_c = (0.20, 0.15, 0.10)
             for c in range(3):
-                col = (stone[c] * (1.0 - trim) + bronze[c] * trim) * (0.84 + 0.24 * br + 0.12 * (n - 0.5))
-                col *= np.where(seam, 0.52, 1.0)
-                alb[:, :, c] = np.clip(col, 0.04, 0.56)
-            alb[:, :, 3] = 1.0
-            orm = np.zeros((S, S, 4), dtype=np.float32)
-            orm[:, :, 0] = np.where(seam, 0.42, 0.90)
-            orm[:, :, 1] = np.clip(0.62 * (1.0 - trim) + 0.40 * trim + 0.10 * (1.0 - br), 0.28, 0.80)
-            orm[:, :, 2] = np.clip(0.10 * (1.0 - trim) + 0.72 * trim, 0.06, 0.80)
-            orm[:, :, 3] = 1.0
+                col = (ring_c[c] * (1.0 - rings) + base[c] * rings) * (0.84 + 0.28 * fibers)
+                alb[:, :, c] = np.clip(col, 0.04, 0.52)
+            orm = np.zeros((S, S, 3), dtype=np.float32)
+            orm[:, :, 0] = np.clip(0.70 + 0.26 * rings, 0.45, 1.0)
+            orm[:, :, 1] = np.clip(0.84 + 0.10 * (1.0 - rings), 0.74, 0.95)
+            orm[:, :, 2] = 0.0
             return dict(
                 albedo=np.clip(alb * 255.0, 0, 255).astype(np.uint8),
-                normal=height_to_normal(h, strength=2.6),
+                normal=height_to_normal(h, strength=3.4),
+                orm=np.clip(orm * 255.0, 0, 255).astype(np.uint8),
+            )
+
+        def _make_ith_travertine(self, seed: int) -> dict:
+            """
+            512x512 Clean, freshly constructed 3951 BBY Citadel Station honed Republic travertine-limestone!
+            Brand-new post-war station finish: crisp honed mineral grain, subtle horizontal sedimentary
+            veining, architectural panel seam bevels, and subtle organic moisture darkening ONLY along
+            the very top soil-contact lip (ZERO cracks, ZERO grime, ZERO rust!).
+            """
+            S = 512
+            yy, xx = np.mgrid[0:S, 0:S].astype(np.float32) / S
+            n_grain = fbm(S, S, seed, 5)
+            n_vein = brushed_noise(S, S, seed + 11, horiz=True)
+            n_fine = fbm(S, S, seed + 29, 4)
+
+            # Subtle clean architectural panel joint lines + subtle horizontal sedimentary travertine veining
+            seam_x = (np.abs((xx * 2.0) % 1.0 - 0.5) > 0.492).astype(np.float32)
+            seam_y = ((np.abs(yy - 0.14) < 0.006) | (np.abs(yy - 0.86) < 0.006)).astype(np.float32)
+            seams = np.maximum(seam_x, seam_y)
+
+            # Gentle organic damp-soil/mist hydration darkening ONLY near the very top planter lip (yy < 0.12)
+            damp_lip = np.clip((0.12 - yy) / 0.12, 0.0, 1.0) * (0.55 + 0.45 * n_grain) * 0.48
+            vein_band = 0.5 + 0.5 * np.sin(yy * math.tau * 7.0 + n_vein * 3.8)
+
+            h = np.clip(0.56 + 0.06 * n_vein + 0.05 * n_grain + 0.03 * vein_band - 0.32 * seams, 0.05, 0.96)
+
+            # Grounded warm Republic honed limestone-travertine (clean, refined, bloom-safe <= 0.58!)
+            stone_light = (0.49, 0.47, 0.43)
+            stone_vein = (0.41, 0.39, 0.35)
+            alb = np.zeros((S, S, 3), dtype=np.float32)
+            for c in range(3):
+                col = stone_vein[c] * (1.0 - vein_band * 0.65) + stone_light[c] * (vein_band * 0.65)
+                col *= (0.91 + 0.14 * n_grain + 0.06 * (n_fine - 0.5))
+                col *= (1.0 - 0.24 * damp_lip)
+                col *= (1.0 - 0.36 * seams)
+                alb[:, :, c] = np.clip(col, 0.06, 0.58)
+
+            orm = np.zeros((S, S, 3), dtype=np.float32)
+            orm[:, :, 0] = np.clip(0.96 - 0.42 * seams - 0.08 * damp_lip, 0.45, 1.0)
+            # Clean honed architectural stone (0.62-0.76), slightly satin where misted near planter rim (0.42-0.52)
+            orm[:, :, 1] = np.clip(0.66 + 0.10 * (1.0 - n_vein) - 0.22 * damp_lip + 0.10 * seams, 0.38, 0.84)
+            orm[:, :, 2] = 0.0  # Honed architectural stone — non-metallic!
+            return dict(
+                albedo=np.clip(alb * 255.0, 0, 255).astype(np.uint8),
+                normal=height_to_normal(h, strength=2.2),
+                orm=np.clip(orm * 255.0, 0, 255).astype(np.uint8),
+            )
+
+        def _make_ith_bronze(self, seed: int) -> dict:
+            """512x512 Clean freshly brushed satin anodized Republic-bronze trim, clamping rails & brackets."""
+            S = 512
+            yy, xx = np.mgrid[0:S, 0:S].astype(np.float32) / S
+            br = brushed_noise(S, S, seed, horiz=True)
+            n = fbm(S, S, seed + 19, 4)
+            # Precision architectural edge chamfers & subtle recessed fastener dimples
+            lx, ly = (xx * 4.0) % 1.0, (yy * 4.0) % 1.0
+            rivet = np.clip(1.0 - np.sqrt((lx - 0.5) ** 2 + (ly - 0.5) ** 2) / 0.075, 0.0, 1.0) * ((np.abs(yy - 0.5) < 0.35).astype(np.float32))
+            h = np.clip(0.52 + 0.12 * br + 0.05 * n + 0.18 * rivet, 0.05, 0.98)
+
+            # Warm freshly anodized Republic champagne-bronze (satin sheen, bloom-safe!)
+            alb = np.zeros((S, S, 3), dtype=np.float32)
+            alb[:, :, 0] = np.clip(0.45 + 0.10 * br + 0.04 * rivet - 0.04 * (1.0 - n), 0.10, 0.62)
+            alb[:, :, 1] = np.clip(0.36 + 0.08 * br + 0.03 * rivet - 0.03 * (1.0 - n), 0.08, 0.52)
+            alb[:, :, 2] = np.clip(0.24 + 0.06 * br + 0.02 * rivet - 0.02 * (1.0 - n), 0.06, 0.38)
+
+            orm = np.zeros((S, S, 3), dtype=np.float32)
+            orm[:, :, 0] = np.clip(0.92 + 0.08 * n, 0.68, 1.0)
+            orm[:, :, 1] = np.clip(0.28 + 0.12 * (1.0 - br), 0.22, 0.44)
+            orm[:, :, 2] = np.full((S, S), 0.85, dtype=np.float32)
+            return dict(
+                albedo=np.clip(alb * 255.0, 0, 255).astype(np.uint8),
+                normal=height_to_normal(h, strength=2.0),
+                orm=np.clip(orm * 255.0, 0, 255).astype(np.uint8),
+            )
+
+        def _make_ith_plinth(self, seed: int) -> dict:
+            """256x256 Clean matte dark anodized architectural charcoal-bronze toe-kick plinth & recessed housing."""
+            S = 256
+            br = brushed_noise(S, S, seed, horiz=True)
+            n = fbm(S, S, seed + 7, 4)
+            h = np.clip(0.50 + 0.10 * br + 0.06 * n, 0.05, 0.96)
+            alb = np.zeros((S, S, 3), dtype=np.float32)
+            alb[:, :, 0] = np.clip(0.14 + 0.04 * br, 0.06, 0.24)
+            alb[:, :, 1] = np.clip(0.15 + 0.04 * br, 0.06, 0.25)
+            alb[:, :, 2] = np.clip(0.165 + 0.04 * br, 0.07, 0.27)
+            orm = np.zeros((S, S, 3), dtype=np.float32)
+            orm[:, :, 0] = np.clip(0.86 + 0.10 * n, 0.60, 1.0)
+            orm[:, :, 1] = np.clip(0.44 + 0.12 * (1.0 - br), 0.34, 0.60)
+            orm[:, :, 2] = np.full((S, S), 0.72, dtype=np.float32)
+            return dict(
+                albedo=np.clip(alb * 255.0, 0, 255).astype(np.uint8),
+                normal=height_to_normal(h, strength=1.6),
+                orm=np.clip(orm * 255.0, 0, 255).astype(np.uint8),
+            )
+
+        def _make_ith_pipe(self, seed: int) -> dict:
+            """256x256 Clean freshly brushed satin copper-titanium irrigation lines, manifold collars & power conduits."""
+            S = 256
+            br = brushed_noise(S, S, seed, horiz=False)
+            n = fbm(S, S, seed + 17, 4)
+            h = np.clip(0.52 + 0.10 * br + 0.04 * n, 0.05, 0.96)
+            alb = np.zeros((S, S, 3), dtype=np.float32)
+            alb[:, :, 0] = np.clip(0.56 + 0.08 * br, 0.25, 0.66)
+            alb[:, :, 1] = np.clip(0.45 + 0.07 * br, 0.20, 0.56)
+            alb[:, :, 2] = np.clip(0.36 + 0.06 * br, 0.16, 0.46)
+            orm = np.zeros((S, S, 3), dtype=np.float32)
+            orm[:, :, 0] = np.clip(0.92 + 0.08 * n, 0.70, 1.0)
+            orm[:, :, 1] = np.clip(0.24 + 0.10 * (1.0 - br), 0.18, 0.38)
+            orm[:, :, 2] = np.full((S, S), 0.88, dtype=np.float32)
+            return dict(
+                albedo=np.clip(alb * 255.0, 0, 255).astype(np.uint8),
+                normal=height_to_normal(h, strength=1.6),
                 orm=np.clip(orm * 255.0, 0, 255).astype(np.uint8),
             )
 
         def _make_grow_louver(self) -> dict:
-            """Recessed warm-daylight botanical grow-lamp strip behind dark metallic louvers (bloom-safe!)."""
-            S = 128
+            """256x256 Precision architectural bronze louvers over warm-daylight botanical grow-lamp diffuser."""
+            S = 256
             yy, xx = np.mgrid[0:S, 0:S].astype(np.float32) / S
-            # Dark horizontal structural louvers framing soft warm-sage hydroponic light slots
-            louver = (np.sin(xx * math.tau * 10.0) > 0.35) | (yy < 0.22) | (yy > 0.78)
-            alb = np.zeros((S, S, 4), dtype=np.float32)
+            louver = (np.sin(xx * math.tau * 12.0) > 0.34) | (yy < 0.18) | (yy > 0.82)
+            alb = np.zeros((S, S, 3), dtype=np.float32)
             em = np.zeros((S, S, 3), dtype=np.float32)
-            alb[:, :, 0] = np.where(louver, 0.16, 0.56)
-            alb[:, :, 1] = np.where(louver, 0.18, 0.62)
-            alb[:, :, 2] = np.where(louver, 0.19, 0.48)
-            alb[:, :, 3] = 1.0
-            em[:, :, 0] = np.where(louver, 0.0, 0.48)
-            em[:, :, 1] = np.where(louver, 0.0, 0.56)
-            em[:, :, 2] = np.where(louver, 0.0, 0.40)
-            orm = np.zeros((S, S, 4), dtype=np.float32)
-            orm[:, :, 0] = 0.90
-            orm[:, :, 1] = np.where(louver, 0.42, 0.35)
-            orm[:, :, 2] = np.where(louver, 0.78, 0.0)
-            orm[:, :, 3] = 1.0
+            alb[:, :, 0] = np.where(louver, 0.24, 0.58)
+            alb[:, :, 1] = np.where(louver, 0.20, 0.64)
+            alb[:, :, 2] = np.where(louver, 0.16, 0.50)
+            em[:, :, 0] = np.where(louver, 0.0, 0.50)
+            em[:, :, 1] = np.where(louver, 0.0, 0.58)
+            em[:, :, 2] = np.where(louver, 0.0, 0.42)
+            orm = np.zeros((S, S, 3), dtype=np.float32)
+            orm[:, :, 0] = 0.92
+            orm[:, :, 1] = np.where(louver, 0.34, 0.32)
+            orm[:, :, 2] = np.where(louver, 0.82, 0.0)
             return dict(
                 albedo=np.clip(alb * 255.0, 0, 255).astype(np.uint8),
                 orm=np.clip(orm * 255.0, 0, 255).astype(np.uint8),
@@ -1221,154 +1819,24 @@ def build_all_models(pack_dir: Path) -> None:
             )
 
         def _build_specs(self) -> None:
-            # 1. Deep velvety mossy-emerald Dxun pinnate jungle ferns & hanging vines (warm rainforest hue!)
-            self._specs["fern"] = self._make_leaf(
-                seed=801, deep_rgb=(0.05, 0.14, 0.05), tip_rgb=(0.14, 0.29, 0.10),
-                vein_rgb=(0.26, 0.40, 0.16), rough=0.80, serrated=True,
-            )
-            # 2. Broad Onderonian rainforest elephant-ear / palm-bract fronds (deep emerald -> warm olive-gold tips)
-            self._specs["broadleaf"] = self._make_leaf(
-                seed=811, deep_rgb=(0.06, 0.16, 0.06), tip_rgb=(0.22, 0.33, 0.11),
-                vein_rgb=(0.35, 0.44, 0.18), rough=0.74, serrated=False,
-            )
-            # 3. Onderon Iziz crimson-amber bromeliad & royal orchid bracts (natural botanical, bloom-safe!)
-            self._specs["bromeliad"] = self._make_leaf(
-                seed=821, deep_rgb=(0.30, 0.08, 0.09), tip_rgb=(0.56, 0.32, 0.12),
-                vein_rgb=(0.64, 0.44, 0.18), rough=0.72, serrated=False,
-            )
-            # 4. Damp dark Dxun volcanic humus & velvety moss cushions
+            # 5 crisp 1024x1024 alpha-cutout (`MASK`, `doubleSided=True`) botanical leaflet cards
+            self._specs["fern"] = self._make_pinnate_fern_card(seed=801)
+            self._specs["broadleaf"] = self._make_rainforest_palm_card(seed=811)
+            self._specs["vine"] = self._make_vine_sprig_card(seed=817)
+            self._specs["grass_sedge"] = self._make_grass_sedge_card(seed=823)
+            self._specs["bromeliad"] = self._make_bromeliad_card(seed=829)
+            # Clean fresh Citadel Station architectural hardware & organic substrate materials
             self._specs["soil_moss"] = self._make_soil_moss(seed=831)
-            # 5. Ithorian compound travertine-stone & dark anodized bronze planter/trellis housing
-            self._specs["ith_housing"] = self._make_ith_housing(seed=841)
-            # 6. Recessed louvered botanical grow-light bar
+            self._specs["sapling_bark"] = self._make_sapling_bark(seed=839)
+            self._specs["ith_travertine"] = self._make_ith_travertine(seed=841)
+            self._specs["ith_bronze"] = self._make_ith_bronze(seed=847)
+            self._specs["ith_plinth"] = self._make_ith_plinth(seed=853)
+            self._specs["ith_pipe"] = self._make_ith_pipe(seed=859)
             self._specs["grow_louver"] = self._make_grow_louver()
 
     # ------------------------------------------------------------------
-    # Lean Closed-Manifold 3D Botanical Geometry Primitives
+    # Lean Curved Alpha-Cutout Botanical Cards & Multi-Part Citadel Hardware
     # ------------------------------------------------------------------
-
-    def add_arched_frond(
-        bm: bmesh.types.BMesh,
-        origin: Vector,
-        direction: Vector,
-        up_hint: Vector,
-        length: float,
-        width: float,
-        arch_up: float = 0.28,
-        droop_tip: float = 0.30,
-        thickness: float = 0.014,
-    ) -> None:
-        """
-        Closed-manifold 2-station arched 3D botanical frond (16 tris, 0 red backfaces, 0 inverted UVs!).
-        Rises gracefully from origin -> broad arched mid-frond -> drooping tapered outer tip.
-        """
-        fwd = direction.normalized()
-        right = fwd.cross(up_hint)
-        if right.length < 1e-4:
-            right = fwd.cross(Vector((1.0, 0.0, 0.0)))
-        right.normalize()
-        up = right.cross(fwd).normalized()
-
-        p0 = origin
-        p1 = origin + fwd * (length * 0.38) + up * (length * arch_up)
-        p2 = origin + fwd * (length * 0.74) + up * (length * (arch_up * 0.72))
-        p3 = origin + fwd * length + up * (length * (arch_up * 0.25 - droop_tip))
-
-        w1 = width * 0.46
-        w2 = width * 0.38
-        t1 = thickness * 0.65
-        t2 = thickness * 0.45
-
-        sub = bmesh.new()
-        uv_layer = sub.loops.layers.uv.verify()
-
-        v0 = sub.verts.new(p0)
-        v1l = sub.verts.new(p1 - right * w1 - up * (w1 * 0.14))
-        v1r = sub.verts.new(p1 + right * w1 - up * (w1 * 0.14))
-        v1t = sub.verts.new(p1 + up * t1)
-        v1b = sub.verts.new(p1 - up * t1)
-
-        v2l = sub.verts.new(p2 - right * w2 - up * (w2 * 0.16))
-        v2r = sub.verts.new(p2 + right * w2 - up * (w2 * 0.16))
-        v2t = sub.verts.new(p2 + up * t2)
-        v2b = sub.verts.new(p2 - up * t2)
-
-        v3 = sub.verts.new(p3)
-
-        faces_uv = [
-            # Base -> station 1 (top + bottom)
-            ((v0, v1r, v1t), ((0.5, 0.0), (1.0, 0.38), (0.5, 0.38))),
-            ((v0, v1t, v1l), ((0.5, 0.0), (0.5, 0.38), (0.0, 0.38))),
-            ((v0, v1b, v1r), ((0.5, 0.0), (0.5, 0.38), (1.0, 0.38))),
-            ((v0, v1l, v1b), ((0.5, 0.0), (0.0, 0.38), (0.5, 0.38))),
-            # Station 1 -> station 2 (top + bottom quads -> 8 tris)
-            ((v1t, v1r, v2r, v2t), ((0.5, 0.38), (1.0, 0.38), (1.0, 0.74), (0.5, 0.74))),
-            ((v1l, v1t, v2t, v2l), ((0.0, 0.38), (0.5, 0.38), (0.5, 0.74), (0.0, 0.74))),
-            ((v1r, v1b, v2b, v2r), ((1.0, 0.38), (0.5, 0.38), (0.5, 0.74), (1.0, 0.74))),
-            ((v1b, v1l, v2l, v2b), ((0.5, 0.38), (0.0, 0.38), (0.0, 0.74), (0.5, 0.74))),
-            # Station 2 -> tip (top + bottom)
-            ((v2t, v2r, v3), ((0.5, 0.74), (1.0, 0.74), (0.5, 1.0))),
-            ((v2l, v2t, v3), ((0.0, 0.74), (0.5, 0.74), (0.5, 1.0))),
-            ((v2r, v2b, v3), ((1.0, 0.74), (0.5, 0.74), (0.5, 1.0))),
-            ((v2b, v2l, v3), ((0.5, 0.74), (0.0, 0.74), (0.5, 1.0))),
-        ]
-        for verts_f, uvs_f in faces_uv:
-            f = sub.faces.new(verts_f)
-            for lp, uv in zip(f.loops, uvs_f):
-                lp[uv_layer].uv = uv
-        bmesh.ops.recalc_face_normals(sub, faces=sub.faces)
-        ensure_positive_uvs(sub)
-        _merge_sub(bm, sub, recalc=False)
-
-    def add_lean_blade(
-        bm: bmesh.types.BMesh,
-        origin: Vector,
-        direction: Vector,
-        up_hint: Vector,
-        length: float,
-        width: float,
-        arch_up: float = 0.24,
-        droop_tip: float = 0.28,
-        thickness: float = 0.012,
-    ) -> None:
-        """Ultra-lean closed-manifold 1-station arched botanical blade (8 tris, 0 red backfaces, 0 inverted UVs!)."""
-        fwd = direction.normalized()
-        right = fwd.cross(up_hint)
-        if right.length < 1e-4:
-            right = fwd.cross(Vector((1.0, 0.0, 0.0)))
-        right.normalize()
-        up = right.cross(fwd).normalized()
-
-        p0 = origin
-        p1 = origin + fwd * (length * 0.46) + up * (length * arch_up)
-        p2 = origin + fwd * length + up * (length * (arch_up * 0.35 - droop_tip))
-        w1 = width * 0.48
-        t1 = thickness * 0.60
-
-        sub = bmesh.new()
-        uv_layer = sub.loops.layers.uv.verify()
-        v0 = sub.verts.new(p0)
-        vl = sub.verts.new(p1 - right * w1 - up * (w1 * 0.12))
-        vr = sub.verts.new(p1 + right * w1 - up * (w1 * 0.12))
-        vt = sub.verts.new(p1 + up * t1)
-        vb = sub.verts.new(p1 - up * t1)
-        v2 = sub.verts.new(p2)
-        for verts_f, uvs_f in [
-            ((v0, vr, vt), ((0.5, 0.0), (1.0, 0.46), (0.5, 0.46))),
-            ((v0, vt, vl), ((0.5, 0.0), (0.5, 0.46), (0.0, 0.46))),
-            ((vt, vr, v2), ((0.5, 0.46), (1.0, 0.46), (0.5, 1.0))),
-            ((vl, vt, v2), ((0.0, 0.46), (0.5, 0.46), (0.5, 1.0))),
-            ((v0, vb, vr), ((0.5, 0.0), (0.5, 0.46), (1.0, 0.46))),
-            ((v0, vl, vb), ((0.5, 0.0), (0.0, 0.46), (0.5, 0.46))),
-            ((vb, v2, vr), ((0.5, 0.46), (0.5, 1.0), (1.0, 0.46))),
-            ((vl, v2, vb), ((0.0, 0.46), (0.5, 1.0), (0.5, 0.46))),
-        ]:
-            f = sub.faces.new(verts_f)
-            for lp, uv in zip(f.loops, uvs_f):
-                lp[uv_layer].uv = uv
-        bmesh.ops.recalc_face_normals(sub, faces=sub.faces)
-        ensure_positive_uvs(sub)
-        _merge_sub(bm, sub, recalc=False)
 
     def add_moss_hummock(bm: bmesh.types.BMesh, center: Vector, rx: float, ry: float, rz: float) -> None:
         """Ultra-lean 24-tri organic moss pillow grounding fern roots into soil."""
@@ -1385,56 +1853,220 @@ def build_all_models(pack_dir: Path) -> None:
         ensure_positive_uvs(sub)
         _merge_sub(bm, sub, recalc=False)
 
-    def add_box(bm: bmesh.types.BMesh, center: Vector, size: Vector, yaw_rad: float = 0.0) -> None:
-        """Clean closed-manifold chamfered-ready box rotated by yaw_rad around Z."""
-        from mathutils import Matrix
-
+    def add_box(
+        bm: bmesh.types.BMesh,
+        center: Vector,
+        size: Vector,
+        yaw_rad: float = 0.0,
+        uv_scale: float = 0.85,
+    ) -> None:
+        """Clean closed-manifold architectural box rotated by yaw_rad around Z."""
         sub = bmesh.new()
         bmesh.ops.create_cube(sub, size=1.0)
         mat = Matrix.Translation(center) @ Matrix.Rotation(yaw_rad, 4, "Z") @ Matrix.Diagonal((size.x, size.y, size.z, 1.0))
         bmesh.ops.transform(sub, matrix=mat, verts=sub.verts)
-        auto_box_uv(sub, scale=0.8)
+        auto_box_uv(sub, scale=uv_scale)
         bmesh.ops.recalc_face_normals(sub, faces=sub.faces)
         ensure_positive_uvs(sub)
         _merge_sub(bm, sub, recalc=False)
 
+    def add_bevel_part(
+        bm: bmesh.types.BMesh,
+        center: Vector,
+        size: tuple[float, float, float],
+        bevel: float = 0.014,
+        yaw_rad: float = 0.0,
+        segs: int = 1,
+        uv_scale: float = 0.85,
+    ) -> None:
+        add_beveled_box(
+            bm,
+            (center.x, center.y, center.z),
+            size,
+            bevel=bevel,
+            segs=segs,
+            rot_xyz=(0.0, 0.0, yaw_rad),
+            uv_scale=uv_scale,
+        )
+
+    def add_grass_sedge_tuft(
+        bm_grass: bmesh.types.BMesh,
+        pos: Vector,
+        scale: float,
+        rng: random.Random,
+        n_cards: int = 3,
+    ) -> None:
+        """
+        Airy 3D star/fan tuft of curved alpha-cutout Dxun grass & baby fern shoot cards
+        (8 tris per card -> 24 tris for ~60 individual slender curved grass blades!).
+        """
+        base_yaw = rng.uniform(0.0, math.tau)
+        for i in range(n_cards):
+            ang = base_yaw + (i / n_cards) * math.tau + rng.uniform(-0.22, 0.22)
+            bdir = Vector((math.cos(ang) * 0.28, math.sin(ang) * 0.28, 0.96)).normalized()
+            jitter = Vector((rng.uniform(-0.06, 0.06), rng.uniform(-0.06, 0.06), -0.02))
+            add_curved_foliage_card(
+                bm_grass,
+                origin=pos + jitter,
+                direction=bdir,
+                up_hint=Vector((math.cos(ang), math.sin(ang), 0.12)),
+                length=rng.uniform(0.42, 0.62) * scale,
+                width=rng.uniform(0.40, 0.56) * scale,
+                arch_up=0.14,
+                droop_tip=0.22,
+                camber=0.18,
+                roll_deg=rng.uniform(-14.0, 14.0),
+                segs_v=2,
+                segs_u=2,
+            )
+
     def add_dxun_fern_cluster(
         bm_fern: bmesh.types.BMesh,
+        bm_grass: bmesh.types.BMesh,
         bm_moss: bmesh.types.BMesh,
         pos: Vector,
         yaw_deg: float,
         scale: float,
         rng: random.Random,
-        n_fronds: int = 8,
+        n_fronds: int = 7,
+        segs_v: int = 3,
+        add_moss: bool = True,
+        front_n: Vector | None = None,
     ) -> None:
-        """Sculpts a graceful, slender-frond arching Dxun jungle fern rosette (~140 tris total)."""
-        root = pos + Vector((0.0, 0.0, -0.04))
-        add_moss_hummock(bm_moss, pos + Vector((0.0, 0.0, 0.02)), 0.22 * scale, 0.20 * scale, 0.09 * scale)
+        """Graceful arching Dxun pinnate jungle fern rosette (30 crisp individual pinnae per curved card!)."""
+        root = pos + Vector((0.0, 0.0, -0.03))
+        if add_moss:
+            add_moss_hummock(bm_moss, pos + Vector((0.0, 0.0, 0.02)), 0.22 * scale, 0.20 * scale, 0.085 * scale)
         base_yaw = math.radians(yaw_deg)
         for i in range(n_fronds):
             ang = base_yaw + (i / n_fronds) * math.tau + rng.uniform(-0.20, 0.20)
             is_inner = (i % 3 == 0)
-            elev = rng.uniform(0.52, 0.78) if is_inner else rng.uniform(0.22, 0.44)
+            elev = rng.uniform(0.48, 0.72) if is_inner else rng.uniform(0.18, 0.40)
             bdir = Vector((math.cos(ang), math.sin(ang), elev)).normalized()
-            fl = (0.48 if is_inner else 0.66) * scale * rng.uniform(0.88, 1.12)
-            # Slender graceful fern frond silhouette (never clunky diamonds!)
-            fw = (0.14 if is_inner else 0.18) * scale * rng.uniform(0.88, 1.12)
-            add_arched_frond(
+            if front_n is not None and bdir.dot(front_n) < -0.10:
+                bdir = (bdir - front_n * (bdir.dot(front_n) - 0.12)).normalized()
+            fl = (0.56 if is_inner else 0.78) * scale * rng.uniform(0.88, 1.12)
+            fw = (0.34 if is_inner else 0.46) * scale * rng.uniform(0.88, 1.12)
+            add_curved_foliage_card(
                 bm_fern,
+                origin=root + Vector((math.cos(ang) * 0.04, math.sin(ang) * 0.04, 0.04)),
+                direction=bdir,
+                up_hint=Vector((0.0, 0.0, 1.0)),
+                length=fl,
+                width=fw,
+                arch_up=0.34 if is_inner else 0.28,
+                droop_tip=0.28 if is_inner else 0.48,
+                camber=0.14,
+                roll_deg=rng.uniform(-16.0, 16.0),
+                segs_v=segs_v,
+                segs_u=2 if segs_v >= 3 else 1,
+            )
+        # Tuck airy understory grass/sedge card around root base
+        add_grass_sedge_tuft(bm_grass, pos + Vector((0.0, 0.0, 0.01)), scale * 0.82, rng, n_cards=1)
+
+    def add_onderon_broadleaf_cluster(
+        bm_broad: bmesh.types.BMesh,
+        bm_grass: bmesh.types.BMesh,
+        bm_moss: bmesh.types.BMesh,
+        pos: Vector,
+        yaw_deg: float,
+        scale: float,
+        rng: random.Random,
+        n_leaves: int = 5,
+        segs_v: int = 3,
+        add_moss: bool = True,
+        front_n: Vector | None = None,
+    ) -> None:
+        """Lush Onderonian split-palm tropical rainforest plant (18 crisp split leaflets per curved card!)."""
+        root = pos + Vector((0.0, 0.0, -0.03))
+        if add_moss:
+            add_moss_hummock(bm_moss, pos + Vector((0.0, 0.0, 0.02)), 0.22 * scale, 0.20 * scale, 0.085 * scale)
+        base_yaw = math.radians(yaw_deg)
+        for i in range(n_leaves):
+            ang = base_yaw + (i / n_leaves) * math.tau + rng.uniform(-0.24, 0.24)
+            elev = rng.uniform(0.28, 0.62)
+            bdir = Vector((math.cos(ang), math.sin(ang), elev)).normalized()
+            if front_n is not None and bdir.dot(front_n) < -0.10:
+                bdir = (bdir - front_n * (bdir.dot(front_n) - 0.12)).normalized()
+            fl = rng.uniform(0.64, 0.86) * scale
+            fw = rng.uniform(0.48, 0.64) * scale
+            add_curved_foliage_card(
+                bm_broad,
                 origin=root + Vector((math.cos(ang) * 0.04, math.sin(ang) * 0.04, 0.05)),
                 direction=bdir,
                 up_hint=Vector((0.0, 0.0, 1.0)),
                 length=fl,
                 width=fw,
-                arch_up=0.38 if is_inner else 0.30,
-                droop_tip=0.26 if is_inner else 0.44,
+                arch_up=0.30,
+                droop_tip=0.38,
+                camber=0.16,
+                roll_deg=rng.uniform(-18.0, 18.0),
+                segs_v=segs_v,
+                segs_u=2 if segs_v >= 3 else 1,
             )
+        add_grass_sedge_tuft(bm_grass, pos + Vector((0.0, 0.0, 0.01)), scale * 0.86, rng, n_cards=2 if add_moss else 1)
+
+    def add_onderon_bromeliad_cluster(
+        bm_fern: bmesh.types.BMesh,
+        bm_brom: bmesh.types.BMesh,
+        bm_grass: bmesh.types.BMesh,
+        bm_moss: bmesh.types.BMesh,
+        pos: Vector,
+        yaw_deg: float,
+        scale: float,
+        rng: random.Random,
+        segs_v: int = 2,
+        add_moss: bool = True,
+        front_n: Vector | None = None,
+    ) -> None:
+        """Compact Onderon jungle bromeliad: curved pinnate fern base + crossed 3D crimson-amber bract spire."""
+        root = pos + Vector((0.0, 0.0, -0.02))
+        if add_moss:
+            add_moss_hummock(bm_moss, pos + Vector((0.0, 0.0, 0.015)), 0.20 * scale, 0.20 * scale, 0.075 * scale)
+        base_yaw = math.radians(yaw_deg)
+        for i in range(4):
+            ang = base_yaw + (i / 4.0) * math.tau + rng.uniform(-0.18, 0.18)
+            bdir = Vector((math.cos(ang), math.sin(ang), rng.uniform(0.18, 0.34))).normalized()
+            if front_n is not None and bdir.dot(front_n) < -0.10:
+                bdir = (bdir - front_n * (bdir.dot(front_n) - 0.12)).normalized()
+            add_curved_foliage_card(
+                bm_fern,
+                origin=root + Vector((0.0, 0.0, 0.04)),
+                direction=bdir,
+                up_hint=Vector((0.0, 0.0, 1.0)),
+                length=0.58 * scale * rng.uniform(0.9, 1.1),
+                width=0.34 * scale,
+                arch_up=0.26,
+                droop_tip=0.40,
+                camber=0.14,
+                segs_v=segs_v,
+                segs_u=1,
+            )
+        # 2 orthogonal crossed curved bromeliad inflorescence cards for crisp 360-degree volume!
+        for k in range(2):
+            ang = base_yaw + k * (math.pi * 0.5) + rng.uniform(-0.12, 0.12)
+            up_h = Vector((math.cos(ang), math.sin(ang), 0.10)).normalized()
+            add_curved_foliage_card(
+                bm_brom,
+                origin=root + Vector((0.0, 0.0, 0.04)),
+                direction=Vector((math.cos(ang) * 0.14, math.sin(ang) * 0.14, 0.99)).normalized(),
+                up_hint=up_h,
+                length=0.54 * scale,
+                width=0.42 * scale,
+                arch_up=0.10,
+                droop_tip=0.12,
+                camber=0.12,
+                segs_v=2,
+                segs_u=1,
+            )
+        if add_moss:
+            add_grass_sedge_tuft(bm_grass, pos + Vector((0.0, 0.0, 0.01)), scale * 0.72, rng, n_cards=1)
 
     def add_curved_stem(bm: bmesh.types.BMesh, pts: list[Vector], radii: list[float], segs: int = 6) -> None:
-        """Ultra-lean closed-manifold organic tapered curved stem (~36 tris)."""
+        """Clean closed-manifold organic tapered curved ringed palm-sapling trunk."""
         sub = bmesh.new()
         rings = []
-        for idx, (p, r) in enumerate(zip(pts, radii)):
+        for p, r in zip(pts, radii):
             ring = []
             for s in range(segs):
                 a = (s / segs) * math.tau
@@ -1450,182 +2082,71 @@ def build_all_models(pack_dir: Path) -> None:
             ns = (s + 1) % segs
             sub.faces.new((rings[0][ns], rings[0][s], vb))
             sub.faces.new((rings[-1][s], rings[-1][ns], vt))
-        auto_box_uv(sub, scale=1.6)
+        auto_box_uv(sub, scale=1.8)
         bmesh.ops.recalc_face_normals(sub, faces=sub.faces)
         ensure_positive_uvs(sub)
         _merge_sub(bm, sub, recalc=False)
 
     def add_onderon_sapling(
-        bm_house: bmesh.types.BMesh,
+        bm_bark: bmesh.types.BMesh,
         bm_fern: bmesh.types.BMesh,
         bm_broad: bmesh.types.BMesh,
+        bm_grass: bmesh.types.BMesh,
         bm_brom: bmesh.types.BMesh,
         bm_soil: bmesh.types.BMesh,
         pos: Vector,
         height: float,
         rng: random.Random,
+        front_n: Vector | None = None,
     ) -> None:
         """
-        Sculptural miniature Onderonian rainforest palm-sapling (`H = 1.0–1.6m`, ~230 tris!)
-        for indoor Ithorian terraforming test beds: gracefully curved tapered organic stem +
-        lush basal fern ring + lush crown of sweeping rainforest palm fronds!
+        Sculptural miniature Onderonian rainforest palm-sapling (`H = 0.95-1.35m`) for indoor
+        Ithorian terraforming test beds: curved ringed woody stem + crown of 6 sweeping
+        alpha-cutout split tropical palm fronds + basal fern skirt (zero wall poke-through!).
         """
         lean_ang = rng.uniform(0.0, math.tau)
         ld = Vector((math.cos(lean_ang), math.sin(lean_ang), 0.0))
+        if front_n is not None:
+            # Lean gently away from any back wall into the open room!
+            ld = (front_n * 0.85 + ld * 0.35).normalized()
         stem_pts = [
             pos + Vector((0.0, 0.0, -0.04)),
             pos + ld * 0.05 + Vector((0.0, 0.0, height * 0.34)),
-            pos + ld * 0.11 + Vector((0.0, 0.0, height * 0.66)),
-            pos + ld * 0.08 + Vector((0.0, 0.0, height * 0.90)),
+            pos + ld * 0.12 + Vector((0.0, 0.0, height * 0.66)),
+            pos + ld * 0.16 + Vector((0.0, 0.0, height * 0.90)),
         ]
-        add_curved_stem(bm_soil, stem_pts, [0.068, 0.050, 0.036, 0.022], segs=6)
-        add_moss_hummock(bm_soil, pos + Vector((0.0, 0.0, 0.03)), 0.28, 0.26, 0.11)
-        # Crown of 8 sweeping palm/broadleaf fronds radiating gracefully from curved stem apex
+        add_curved_stem(bm_bark, stem_pts, [0.062, 0.046, 0.034, 0.022], segs=6)
         crown = stem_pts[-1]
-        for i in range(8):
-            ang = (i / 8.0) * math.tau + rng.uniform(-0.18, 0.18)
-            elev = rng.uniform(0.36, 0.68) if i % 2 == 0 else rng.uniform(0.14, 0.34)
+        for i in range(6):
+            ang = (i / 6.0) * math.tau + rng.uniform(-0.18, 0.18)
+            elev = rng.uniform(0.30, 0.58) if i % 2 == 0 else rng.uniform(0.10, 0.28)
             bdir = Vector((math.cos(ang), math.sin(ang), elev)).normalized()
+            if front_n is not None and bdir.dot(front_n) < 0.05:
+                # Redirect back-pointing fronds gracefully forward/sideways so ZERO tips poke through living wall!
+                bdir = (bdir - front_n * (bdir.dot(front_n) - 0.18)).normalized()
             tgt = bm_broad if i % 2 == 0 else bm_fern
-            add_arched_frond(
-                tgt, origin=crown, direction=bdir, up_hint=Vector((0.0, 0.0, 1.0)),
-                length=rng.uniform(0.60, 0.86), width=rng.uniform(0.17, 0.25),
-                arch_up=0.34, droop_tip=0.46, thickness=0.015,
-            )
-        # Basal fern/grass skirt around sapling foot
-        add_dxun_fern_cluster(bm_fern, bm_soil, pos, rng.uniform(0, 360), 0.80, rng, n_fronds=5)
-        # 2 subtle crimson-amber Onderon orchid bracts tucked at crown
-        for k in range(2):
-            ang = rng.uniform(0, math.tau)
-            add_arched_frond(
-                bm_brom, origin=crown + Vector((0.0, 0.0, 0.04)),
-                direction=Vector((math.cos(ang) * 0.55, math.sin(ang) * 0.55, 0.82)).normalized(),
-                up_hint=Vector((0.0, 0.0, 1.0)), length=0.28, width=0.11, arch_up=0.20, droop_tip=0.18,
-            )
-
-    def add_onderon_broadleaf_cluster(
-        bm_broad: bmesh.types.BMesh,
-        bm_moss: bmesh.types.BMesh,
-        pos: Vector,
-        yaw_deg: float,
-        scale: float,
-        rng: random.Random,
-        n_leaves: int = 5,
-    ) -> None:
-        """Sculpts an unmistakable Onderonian broad-leaved tropical rainforest plant (~104 tris total)."""
-        root = pos + Vector((0.0, 0.0, -0.04))
-        add_moss_hummock(bm_moss, pos + Vector((0.0, 0.0, 0.02)), 0.22 * scale, 0.20 * scale, 0.09 * scale)
-        base_yaw = math.radians(yaw_deg)
-        for i in range(n_leaves):
-            ang = base_yaw + (i / n_leaves) * math.tau + rng.uniform(-0.25, 0.25)
-            elev = rng.uniform(0.32, 0.68)
-            bdir = Vector((math.cos(ang), math.sin(ang), elev)).normalized()
-            fl = rng.uniform(0.56, 0.76) * scale
-            fw = rng.uniform(0.30, 0.40) * scale
-            add_arched_frond(
-                bm_broad,
-                origin=root + Vector((math.cos(ang) * 0.05, math.sin(ang) * 0.05, 0.06)),
+            add_curved_foliage_card(
+                tgt,
+                origin=crown,
                 direction=bdir,
                 up_hint=Vector((0.0, 0.0, 1.0)),
-                length=fl,
-                width=fw,
+                length=rng.uniform(0.64, 0.84),
+                width=rng.uniform(0.46, 0.60),
                 arch_up=0.32,
-                droop_tip=0.30,
-                thickness=0.018,
+                droop_tip=0.46,
+                camber=0.16,
+                roll_deg=rng.uniform(-14.0, 14.0),
+                segs_v=2,
+                segs_u=2,
             )
-
-    def add_onderon_bromeliad_cluster(
-        bm_fern: bmesh.types.BMesh,
-        bm_brom: bmesh.types.BMesh,
-        bm_moss: bmesh.types.BMesh,
-        pos: Vector,
-        yaw_deg: float,
-        scale: float,
-        rng: random.Random,
-    ) -> None:
-        """Sculpts a compact Onderon jungle bromeliad: deep jade sword rosette + crimson-amber central bract spire (~136 tris)."""
-        root = pos + Vector((0.0, 0.0, -0.03))
-        add_moss_hummock(bm_moss, pos + Vector((0.0, 0.0, 0.015)), 0.20 * scale, 0.20 * scale, 0.08 * scale)
-        base_yaw = math.radians(yaw_deg)
-        # 5 outer dark-emerald recurved sword leaves
-        for i in range(5):
-            ang = base_yaw + (i / 5.0) * math.tau + rng.uniform(-0.18, 0.18)
-            bdir = Vector((math.cos(ang), math.sin(ang), rng.uniform(0.20, 0.36))).normalized()
-            add_arched_frond(
-                bm_fern,
-                origin=root + Vector((0.0, 0.0, 0.05)),
-                direction=bdir,
-                up_hint=Vector((0.0, 0.0, 1.0)),
-                length=0.52 * scale * rng.uniform(0.9, 1.1),
-                width=0.18 * scale,
-                arch_up=0.26,
-                droop_tip=0.36,
-            )
-        # 4 upright warm crimson-amber Onderonian floral bracts crowning the center
-        for i in range(4):
-            ang = base_yaw + (i / 4.0) * math.tau + 0.35
-            bdir = Vector((math.cos(ang) * 0.45, math.sin(ang) * 0.45, 0.90)).normalized()
-            add_arched_frond(
-                bm_brom,
-                origin=root + Vector((0.0, 0.0, 0.10)),
-                direction=bdir,
-                up_hint=Vector((math.cos(ang), math.sin(ang), 0.1)),
-                length=0.34 * scale,
-                width=0.13 * scale,
-                arch_up=0.16,
-                droop_tip=0.12,
-                thickness=0.015,
-            )
-
-    def add_hanging_vine_curtain(
-        bm_fern: bmesh.types.BMesh,
-        bm_broad: bmesh.types.BMesh,
-        bm_brom: bmesh.types.BMesh,
-        wall_center: Vector,
-        normal_out: Vector,
-        width: float,
-        z_top: float,
-        z_bot: float,
-        rng: random.Random,
-        n_strands: int = 7,
-    ) -> None:
-        """Cascading vertical Dxunian vine-and-fern curtain hanging down a hydroponic trellis wall."""
-        nrm = normal_out.normalized()
-        tang = Vector((-nrm.y, nrm.x, 0.0)).normalized()
-        for si in range(n_strands):
-            u = ((si + 0.5) / n_strands - 0.5) * (width * 0.88)
-            strand_len = (z_top - z_bot) * rng.uniform(0.55, 0.96)
-            n_leaves = max(3, int(strand_len / 0.52))
-            for li in range(n_leaves):
-                frac = li / max(1, n_leaves - 1)
-                lz = z_top - 0.12 - frac * strand_len
-                sway = math.sin(frac * 4.5 + si * 1.3) * 0.08
-                p = wall_center + tang * (u + sway) + nrm * (0.14 + 0.05 * math.sin(frac * 3.1))
-                p.z = lz
-                # Fan leaves outward and slightly downward from the trellis
-                side = 1.0 if (li + si) % 2 == 0 else -1.0
-                ldir = (nrm * 0.72 + tang * (side * 0.45) + Vector((0.0, 0.0, -0.52))).normalized()
-                target = bm_broad if (li % 3 == 0) else bm_fern
-                add_arched_frond(
-                    target, origin=p, direction=ldir, up_hint=Vector((0.0, 0.0, 1.0)),
-                    length=rng.uniform(0.32, 0.48), width=rng.uniform(0.14, 0.22),
-                    arch_up=0.14, droop_tip=0.35, thickness=0.012,
-                )
-            # Occasional subtle Onderon orchid/bract accent near upper trough
-            if si % 3 == 1:
-                p_b = wall_center + tang * u + nrm * 0.18
-                p_b.z = z_top - 0.18
-                add_arched_frond(
-                    bm_brom, origin=p_b, direction=(nrm * 0.85 + Vector((0.0, 0.0, 0.35))).normalized(),
-                    up_hint=Vector((0.0, 0.0, 1.0)), length=0.26, width=0.11, arch_up=0.15, droop_tip=0.18,
-                )
+        add_dxun_fern_cluster(
+            bm_fern, bm_grass, bm_soil, pos, rng.uniform(0, 360), 0.78, rng,
+            n_fronds=4, segs_v=2, add_moss=False, front_n=front_n,
+        )
 
     def add_ith_terraforming_planter_bed(
-        bm_house: bmesh.types.BMesh,
-        bm_soil: bmesh.types.BMesh,
-        bm_fern: bmesh.types.BMesh,
-        bm_broad: bmesh.types.BMesh,
-        bm_brom: bmesh.types.BMesh,
+        hw: dict[str, bmesh.types.BMesh],
+        fol: dict[str, bmesh.types.BMesh],
         center: Vector,
         length: float,
         depth: float,
@@ -1634,67 +2155,181 @@ def build_all_models(pack_dir: Path) -> None:
         rng: random.Random,
         n_clusters: int = 5,
         add_saplings: int = 0,
+        front_sign: float = 1.0,
+        colliders_out: list[list[float]] | None = None,
+        collider_z_max: float | None = None,
+        has_back_wall: bool = False,
     ) -> None:
         """
-        Builds a lush, overflowing 3951 BBY Ithorian Terraforming Soil-Test Planter Trough:
-        warm travertine & bronze stepped containment box + undulating mossy Dxun soil carpet +
-        dense layered Dxun ferns, upright tropical grass tufts, broadleaf shoots, optional tall
-        Onderonian rainforest saplings & subtle crimson-amber bromeliads!
+        Compound multi-part freshly constructed 3951 BBY Citadel Station Ithorian Terraforming
+        Planter Trough (15+ layered architectural sub-meshes!):
+          - Dark anodized recessed toe-kick plinth
+          - Satin anodized Republic-bronze base molding trim
+          - Beveled honed travertine-limestone containment body + overhanging coping collar
+          - 4-bar satin bronze perimeter clamping rim frame
+          - Corner bronze L-bracket vertical clamping pilasters + mid-bay ribs & fastener caps
+          - Recessed room-facing drainage trough + slatted bronze grate rails
+          - External satin copper-titanium horizontal irrigation supply manifold pipe + feed risers + valve collars
+          - Mounded volcanic Dxun humus & plush moss bed + curved alpha-cutout ferns, grass, palms, trailing vines & saplings!
         """
-        yaw_r = math.radians(yaw_deg)
-        # Main stepped planter shell (base plinth + upper rim lip)
-        add_box(bm_house, center + Vector((0.0, 0.0, height * 0.44)), Vector((length, depth, height * 0.88)), yaw_r)
-        add_box(bm_house, center + Vector((0.0, 0.0, height * 0.93)), Vector((length + 0.06, depth + 0.06, height * 0.14)), yaw_r)
-        # Mounded rich mossy Dxun soil bed filling top of trough + pillowy moss hummocks
-        add_box(bm_soil, center + Vector((0.0, 0.0, height * 0.96)), Vector((length - 0.12, depth - 0.12, 0.12)), yaw_r)
+        bm_trav = hw["trav"]
+        bm_bronze = hw["bronze"]
+        bm_plinth = hw["plinth"]
+        bm_pipe = hw["pipe"]
+        bm_soil = hw["soil"]
+        bm_bark = hw["bark"]
 
+        bm_fern = fol["fern"]
+        bm_broad = fol["broad"]
+        bm_vine = fol["vine"]
+        bm_grass = fol["grass"]
+        bm_brom = fol["brom"]
+
+        yaw_r = math.radians(yaw_deg)
         tang = Vector((math.cos(yaw_r), math.sin(yaw_r), 0.0))
         perp = Vector((-math.sin(yaw_r), math.cos(yaw_r), 0.0))
-        # Dense low-poly upright Dxun grass-blade carpet spanning the bed between hero ferns (8-tri closed blades!)
-        n_grass = max(4, int(length * 2.0))
+        front_n = perp * front_sign  # Room-facing normal!
+
+        # 1. Dark anodized recessed floor toe-kick plinth (Z = 0.00..0.068m)
+        add_box(bm_plinth, center + Vector((0.0, 0.0, 0.034)), Vector((length - 0.07, depth - 0.07, 0.068)), yaw_r)
+        # 2. Satin anodized bronze base molding trim rail (Z = 0.064..0.094m)
+        add_box(bm_bronze, center + Vector((0.0, 0.0, 0.079)), Vector((length + 0.015, depth + 0.015, 0.030)), yaw_r)
+        # 3. Beveled stepped honed travertine-limestone main containment body (Z = 0.092..height-0.062m)
+        body_h = max(0.14, height - 0.154)
+        body_cz = 0.092 + body_h * 0.5
+        add_bevel_part(bm_trav, center + Vector((0.0, 0.0, body_cz)), (length, depth, body_h), bevel=0.015, yaw_rad=yaw_r, segs=1)
+        # 4. Upper overhanging honed travertine coping collar (Z = height-0.064..height-0.016m)
+        add_box(bm_trav, center + Vector((0.0, 0.0, height - 0.040)), Vector((length + 0.055, depth + 0.055, 0.048)), yaw_r)
+        # 5. Four-bar satin bronze perimeter clamping rim frame framing recessed soil cavity!
+        rim_z = height - 0.004
+        for s_side in (-1.0, 1.0):
+            rc = center + perp * (s_side * (depth * 0.5 + 0.004)) + Vector((0.0, 0.0, rim_z))
+            add_box(bm_bronze, rc, Vector((length + 0.072, 0.056, 0.026)), yaw_r)
+        for u_side in (-1.0, 1.0):
+            rc = center + tang * (u_side * (length * 0.5 + 0.004)) + Vector((0.0, 0.0, rim_z))
+            add_box(bm_bronze, rc, Vector((0.056, depth + 0.072, 0.026)), yaw_r)
+
+        # 6. Four corner vertical bronze L-bracket clamping pilasters + mid-bay structural clamping ribs!
+        n_ribs = max(2, int(round(length / 1.55)) + 1)
+        for ri in range(n_ribs):
+            u = ((ri / (n_ribs - 1)) - 0.5) * (length - 0.03) if n_ribs > 1 else 0.0
+            is_end = (ri == 0 or ri == n_ribs - 1)
+            rib_w = 0.068 if is_end else 0.048
+            # Front-face structural bracket pilaster
+            pc_f = center + tang * u + front_n * (depth * 0.5 + 0.012) + Vector((0.0, 0.0, body_cz))
+            add_box(bm_bronze, pc_f, Vector((rib_w, 0.032, body_h + 0.022)), yaw_r)
+            # Corner wrap on ends
+            if is_end:
+                pc_e = center + tang * (math.copysign(length * 0.5 + 0.010, u)) + Vector((0.0, 0.0, body_cz))
+                add_box(bm_bronze, pc_e, Vector((0.028, depth + 0.024, body_h + 0.016)), yaw_r)
+
+        # 7. Recessed front dark drainage trough + 2 slatted bronze drainage grate rails near lower front apron!
+        grate_len = max(0.60, length - 0.36)
+        grate_base = center + front_n * (depth * 0.5 + 0.010) + Vector((0.0, 0.0, 0.132))
+        add_box(bm_plinth, grate_base, Vector((grate_len, 0.022, 0.048)), yaw_r)
+        for gi in (-0.5, 0.5):
+            add_box(
+                bm_bronze,
+                grate_base + front_n * 0.012 + Vector((0.0, 0.0, gi * 0.020)),
+                Vector((grate_len - 0.04, 0.012, 0.009)),
+                yaw_r,
+            )
+
+        # 8. External satin copper-titanium horizontal irrigation supply manifold pipe + feed risers + valve collars!
+        pipe_z = height - 0.112
+        pipe_span = max(0.50, length - 0.32)
+        p_left = center - tang * (pipe_span * 0.5) + front_n * (depth * 0.5 + 0.030) + Vector((0.0, 0.0, pipe_z))
+        p_right = center + tang * (pipe_span * 0.5) + front_n * (depth * 0.5 + 0.030) + Vector((0.0, 0.0, pipe_z))
+        add_tube_between(bm_pipe, tuple(p_left), tuple(p_right), radius=0.015, segs=6)
+        # Twin vertical supply drop risers into floor plinth
+        for end_p in (p_left, p_right):
+            p_bot = Vector((end_p.x, end_p.y, 0.045))
+            add_tube_between(bm_pipe, tuple(p_bot), tuple(end_p), radius=0.014, segs=6)
+        # Crisp octagonal bronze manifold valve collar blocks along the horizontal pipe
+        n_valves = max(2, int(round(length / 1.7)))
+        for vi in range(n_valves):
+            frac = (vi + 0.5) / n_valves - 0.5
+            vp = center + tang * (frac * pipe_span) + front_n * (depth * 0.5 + 0.030) + Vector((0.0, 0.0, pipe_z))
+            add_box(bm_bronze, vp, Vector((0.060, 0.046, 0.046)), yaw_r)
+
+        # 9. Mounded rich volcanic Dxun humus & velvety moss soil carpet filling interior trough!
+        add_box(bm_soil, center + Vector((0.0, 0.0, height - 0.012)), Vector((length - 0.10, depth - 0.10, 0.070)), yaw_r)
+
+        # 10. Lush Layered Alpha-Cutout Planting (grass tufts, pinnate ferns, split palms, trailing vines, bromeliads & saplings!)
+        wall_guard_n = front_n if has_back_wall else None
+        fwd_shift = front_n * (0.16 if has_back_wall else 0.0)
+        n_grass = max(2, int(round(length * 0.90)))
         for gi in range(n_grass):
-            u = ((gi + 0.5) / n_grass - 0.5) * (length - 0.35)
-            v = rng.uniform(-depth * 0.24, depth * 0.24)
-            gp = center + tang * u + perp * v + Vector((0.0, 0.0, height + 0.01))
-            for k in range(2):
-                ang = rng.uniform(0, math.tau)
-                add_lean_blade(
-                    bm_fern if k == 0 else bm_broad,
-                    origin=gp,
-                    direction=Vector((math.cos(ang) * 0.55, math.sin(ang) * 0.55, 0.85)).normalized(),
-                    up_hint=Vector((0.0, 0.0, 1.0)),
-                    length=rng.uniform(0.34, 0.54),
-                    width=rng.uniform(0.09, 0.14),
-                    arch_up=0.26,
-                    droop_tip=0.32,
+            u = ((gi + 0.5) / n_grass - 0.5) * (length - 0.36)
+            v = rng.uniform(-depth * 0.18, depth * 0.18)
+            gp = center + tang * u + perp * v + fwd_shift * 0.5 + Vector((0.0, 0.0, height + 0.01))
+            add_grass_sedge_tuft(bm_grass, gp, rng.uniform(0.78, 0.98), rng, n_cards=1)
+
+        for i in range(n_clusters):
+            u = ((i + 0.5) / n_clusters - 0.5) * (length - 0.52)
+            v = rng.uniform(-depth * 0.12, depth * 0.12)
+            p = center + tang * u + perp * v + fwd_shift + Vector((0.0, 0.0, height + 0.015))
+            sc = rng.uniform(0.88, 1.08)
+            if i % 4 == 2:
+                add_onderon_bromeliad_cluster(
+                    bm_fern, bm_brom, bm_grass, bm_soil, p, rng.uniform(0, 360), sc * 0.92, rng,
+                    segs_v=2, add_moss=False, front_n=wall_guard_n,
+                )
+            elif i % 2 == 1:
+                add_onderon_broadleaf_cluster(
+                    bm_broad, bm_grass, bm_soil, p, rng.uniform(0, 360), sc, rng,
+                    n_leaves=4, segs_v=2, add_moss=False, front_n=wall_guard_n,
+                )
+            else:
+                add_dxun_fern_cluster(
+                    bm_fern, bm_grass, bm_soil, p, rng.uniform(0, 360), sc, rng,
+                    n_fronds=5, segs_v=2, add_moss=False, front_n=wall_guard_n,
                 )
 
-        # Hero ferns, Onderon broadleaves & crimson-amber bromeliads
-        for i in range(n_clusters):
-            u = ((i + 0.5) / n_clusters - 0.5) * (length - 0.55)
-            v = rng.uniform(-depth * 0.16, depth * 0.16)
-            p = center + tang * u + perp * v + Vector((0.0, 0.0, height + 0.02))
-            sc = rng.uniform(0.84, 1.08)
-            if i % 4 == 2:
-                add_onderon_bromeliad_cluster(bm_fern, bm_brom, bm_soil, p, rng.uniform(0, 360), sc * 0.95, rng)
-            elif i % 2 == 1:
-                add_onderon_broadleaf_cluster(bm_broad, bm_soil, p, rng.uniform(0, 360), sc, rng, n_leaves=5)
-            else:
-                add_dxun_fern_cluster(bm_fern, bm_soil, p, rng.uniform(0, 360), sc, rng, n_fronds=6)
+        # Delicate trailing Dxun vine sprigs draping softly over the room-facing bronze coping rim!
+        n_vines = max(2, int(round(length * 0.70)))
+        for vi in range(n_vines):
+            u = ((vi + 0.5) / n_vines - 0.5) * (length - 0.45) + rng.uniform(-0.10, 0.10)
+            vp = center + tang * u + front_n * (depth * 0.46) + Vector((0.0, 0.0, height + 0.015))
+            vdir = (front_n * 0.52 + tang * rng.uniform(-0.22, 0.22) + Vector((0.0, 0.0, -0.82))).normalized()
+            drop_l = min(height - 0.06, rng.uniform(0.30, 0.40))
+            add_curved_foliage_card(
+                bm_vine,
+                origin=vp,
+                direction=vdir,
+                up_hint=front_n,
+                length=drop_l,
+                width=rng.uniform(0.26, 0.36),
+                arch_up=0.14,
+                droop_tip=0.18,
+                camber=0.12,
+                segs_v=2,
+                segs_u=1,
+            )
 
-        # Optional sculptural Onderonian rainforest saplings giving vertical botanical drama!
         for si in range(add_saplings):
-            u = ((si + 0.5) / add_saplings - 0.5) * (length * 0.62)
-            sp = center + tang * u + Vector((0.0, 0.0, height + 0.02))
-            add_onderon_sapling(bm_house, bm_fern, bm_broad, bm_brom, bm_soil, sp, rng.uniform(0.85, 1.25), rng)
+            u = ((si + 0.5) / add_saplings - 0.5) * (length * 0.58)
+            sp = center + tang * u + fwd_shift + Vector((0.0, 0.0, height + 0.015))
+            add_onderon_sapling(
+                bm_bark, bm_fern, bm_broad, bm_grass, bm_brom, bm_soil, sp,
+                rng.uniform(0.88, 1.24), rng, front_n=wall_guard_n,
+            )
+
+        if colliders_out is not None:
+            z_top_col = float(collider_z_max) if collider_z_max is not None else float(height + 0.55)
+            colliders_out.append([
+                round(float(center.x), 3),
+                round(float(center.y), 3),
+                round(float(length * 0.5 + 0.04), 3),
+                round(float(depth * 0.5 + 0.04), 3),
+                round(float(yaw_deg), 2),
+                0.0,
+                round(z_top_col, 2),
+            ])
 
     def add_ith_hydroponic_wall(
-        bm_house: bmesh.types.BMesh,
-        bm_soil: bmesh.types.BMesh,
-        bm_fern: bmesh.types.BMesh,
-        bm_broad: bmesh.types.BMesh,
-        bm_brom: bmesh.types.BMesh,
-        bm_lamp: bmesh.types.BMesh,
+        hw: dict[str, bmesh.types.BMesh],
+        fol: dict[str, bmesh.types.BMesh],
         wall_center: Vector,
         normal_out: Vector,
         width: float,
@@ -1702,93 +2337,198 @@ def build_all_models(pack_dir: Path) -> None:
         z_top: float,
         rng: random.Random,
         n_tiers: int = 3,
+        colliders_out: list[list[float]] | None = None,
+        register_collider: bool = True,
     ) -> None:
         """
-        True Living Vertical Hydroponic Wall / Bio-Trellis (ZERO bare wall gaps, ZERO floating leaves!):
-        Full recessed velvety dark-moss hydroponic bio-mat backing panel framed in warm travertine &
-        bronze rails, stepped soil troughs overflowing with dense arching Dxun ferns, upright grass
-        shoots, broadleaf rosettes, crimson-amber Onderon bracts, and recessed louvered grow lamps!
+        Compound multi-part brand-new 3951 BBY Citadel Station Living Hydroponic Grow Wall (15+ sub-meshes!):
+          - Dark anodized recessed structural backing chassis + grounding base sill plinth
+          - Full recessed living velvety moss & peat hydroponic bio-mat panel
+          - Outer beveled travertine architectural side pilasters + satin bronze clamping rails
+          - Stepped horizontal hydroponic troughs (travertine fascia + bronze lip rail + dark drip liner + moss bed)
+          - External vertical copper-titanium irrigation riser pipes + tier manifold valve collars + power conduit pipe
+          - Upper cantilevered grow-light hood (beveled travertine canopy + twin bronze cantilevered gusset arms +
+            dark reflector recess + precision-louvered warm-daylight grow-lamp diffuser!)
+          - Lush curved alpha-cutout pinnate ferns, split tropical palms, trailing vine curtains & bromeliads!
         """
+        bm_trav = hw["trav"]
+        bm_bronze = hw["bronze"]
+        bm_plinth = hw["plinth"]
+        bm_pipe = hw["pipe"]
+        bm_soil = hw["soil"]
+        bm_lamp = hw["lamp"]
+
+        bm_fern = fol["fern"]
+        bm_broad = fol["broad"]
+        bm_vine = fol["vine"]
+        bm_brom = fol["brom"]
+
         nrm = normal_out.normalized()
         tang = Vector((-nrm.y, nrm.x, 0.0)).normalized()
         yaw_r = math.atan2(tang.y, tang.x)
         h_span = z_top - z_bot
+        is_wide = width >= 2.0
 
-        # 1. FULL RECESSED LIVING MOSS & PEAT BIO-MAT BACKING PANEL (smooth velvety mat, ZERO blocky wall bowls!)
-        back_c = wall_center + nrm * 0.045
+        # 1. Dark anodized structural backing chassis & grounding base plinth
+        chassis_c = wall_center + nrm * 0.024
+        chassis_c.z = z_bot + h_span * 0.5
+        add_box(bm_plinth, chassis_c, Vector((width + 0.02, 0.048, h_span)), yaw_r)
+
+        sill_c = wall_center + nrm * 0.125
+        sill_c.z = z_bot + 0.045
+        add_box(bm_plinth, sill_c, Vector((width + 0.05, 0.23, 0.09)), yaw_r)
+        add_box(bm_bronze, sill_c + Vector((0.0, 0.0, 0.056)), Vector((width + 0.07, 0.25, 0.026)), yaw_r)
+
+        # 2. Full recessed living moss & peat hydroponic bio-mat backing panel
+        back_c = wall_center + nrm * 0.068
         back_c.z = z_bot + h_span * 0.5
-        add_box(bm_soil, back_c, Vector((width - 0.08, 0.08, h_span - 0.10)), yaw_r)
+        add_box(bm_soil, back_c, Vector((width - 0.14, 0.052, h_span - 0.16)), yaw_r)
 
-        # 2. Outer architectural bronze/stone stanchions + bottom sill + top louvered grow hood
-        for u_frac in (-0.49, 0.49):
-            st = wall_center + tang * (u_frac * width) + nrm * 0.08
-            st.z = z_bot + h_span * 0.5
-            add_box(bm_house, st, Vector((0.10, 0.16, h_span)), yaw_r)
+        # 3. Outer honed travertine side pilasters + satin bronze outer clamping rails
+        for u_sgn in (-1.0, 1.0):
+            pil_c = wall_center + tang * (u_sgn * (width * 0.5 - 0.045)) + nrm * 0.105
+            pil_c.z = z_bot + h_span * 0.5
+            if is_wide:
+                add_bevel_part(bm_trav, pil_c, (0.11, 0.18, h_span - 0.04), bevel=0.012, yaw_rad=yaw_r, segs=1)
+            else:
+                add_box(bm_trav, pil_c, Vector((0.10, 0.17, h_span - 0.04)), yaw_r)
+            # Outer satin bronze clamping rail framing the pilaster face
+            rail_c = pil_c + nrm * 0.095
+            add_box(bm_bronze, rail_c, Vector((0.045, 0.028, h_span - 0.08)), yaw_r)
 
-        # Clean grounding bottom rail so the panel never visually floats
-        sill = wall_center + nrm * 0.11
-        sill.z = z_bot + 0.055
-        add_box(bm_house, sill, Vector((width + 0.04, 0.22, 0.11)), yaw_r)
+        # 4. External vertical copper-titanium irrigation riser pipes + power conduit pipe!
+        pipe_sides = (-1.0, 1.0) if is_wide else (1.0,)
+        for u_sgn in pipe_sides:
+            px_base = wall_center + tang * (u_sgn * (width * 0.5 + 0.022)) + nrm * 0.135
+            p_b = Vector((px_base.x, px_base.y, z_bot + 0.06))
+            p_t = Vector((px_base.x, px_base.y, z_top - 0.10))
+            add_tube_between(bm_pipe, tuple(p_b), tuple(p_t), radius=0.015, segs=6)
+        # Power conduit pipe running up right outer edge into upper grow-light hood
+        pwr_base = wall_center + tang * (width * 0.5 + 0.050) + nrm * 0.095
+        add_tube_between(
+            bm_pipe,
+            (pwr_base.x, pwr_base.y, z_bot + 0.08),
+            (pwr_base.x, pwr_base.y, z_top - 0.08),
+            radius=0.012,
+            segs=6,
+        )
 
-        hood = wall_center + nrm * 0.20
-        hood.z = z_top - 0.07
-        add_box(bm_house, hood, Vector((width + 0.08, 0.38, 0.14)), yaw_r)
-        lamp = wall_center + nrm * 0.24
-        lamp.z = z_top - 0.15
-        add_box(bm_lamp, lamp, Vector((width * 0.88, 0.14, 0.04)), yaw_r)
+        # 5. Upper cantilevered grow-light hood canopy + twin cantilevered bronze mounting arms + louvered lamp!
+        hood_c = wall_center + nrm * 0.23
+        hood_c.z = z_top - 0.068
+        add_bevel_part(bm_trav, hood_c, (width + 0.10, 0.42, 0.125), bevel=0.014, yaw_rad=yaw_r, segs=1)
+        # Front bronze fascia lip on hood
+        add_box(bm_bronze, hood_c + nrm * 0.215, Vector((width + 0.11, 0.026, 0.052)), yaw_r)
+        # Twin cantilevered satin bronze side mounting gusset arms
+        for u_sgn in (-1.0, 1.0):
+            arm_c = wall_center + tang * (u_sgn * (width * 0.5 - 0.03)) + nrm * 0.235
+            arm_c.z = z_top - 0.155
+            add_box(bm_bronze, arm_c, Vector((0.052, 0.34, 0.055)), yaw_r)
+        # Dark recessed reflector trough + warm-daylight precision-louvered grow-lamp diffuser
+        refl_c = wall_center + nrm * 0.26
+        refl_c.z = z_top - 0.135
+        add_box(bm_plinth, refl_c, Vector((width * 0.90, 0.20, 0.026)), yaw_r)
+        lamp_c = wall_center + nrm * 0.265
+        lamp_c.z = z_top - 0.152
+        add_box(bm_lamp, lamp_c, Vector((width * 0.86, 0.15, 0.024)), yaw_r)
 
-        # 3. Stepped horizontal hydroponic troughs spanning full height up to z_top - 0.42 (NO bare top gap!)
+        # 6. Stepped horizontal hydroponic troughs + tier valve collars + lush alpha-cutout vertical foliage!
         for ti in range(n_tiers):
             frac = ti / max(1, n_tiers - 1) if n_tiers > 1 else 0.0
-            tz = z_bot + 0.16 + frac * (h_span - 0.74)
-            t_depth = 0.30 - ti * 0.022
-            tc = wall_center + nrm * (t_depth * 0.5 + 0.06)
+            tz = z_bot + 0.20 + frac * (h_span - 0.78)
+            t_depth = 0.29 - ti * 0.020
+            tc = wall_center + nrm * (t_depth * 0.5 + 0.075)
             tc.z = tz
-            add_box(bm_house, tc, Vector((width - 0.08, t_depth, 0.12)), yaw_r)
-            add_box(bm_soil, tc + Vector((0.0, 0.0, 0.052)), Vector((width - 0.18, t_depth - 0.06, 0.055)), yaw_r)
+            # Travertine trough body + satin bronze front retaining rail + dark drip lip + moss substrate
+            add_box(bm_trav, tc, Vector((width - 0.14, t_depth, 0.115)), yaw_r)
+            add_box(bm_bronze, tc + nrm * (t_depth * 0.5 + 0.008) + Vector((0.0, 0.0, 0.044)), Vector((width - 0.12, 0.024, 0.028)), yaw_r)
+            add_box(bm_plinth, tc + nrm * (t_depth * 0.5 + 0.006) + Vector((0.0, 0.0, -0.052)), Vector((width - 0.16, 0.020, 0.018)), yaw_r)
+            add_box(bm_soil, tc + Vector((0.0, 0.0, 0.054)), Vector((width - 0.20, t_depth - 0.05, 0.046)), yaw_r)
 
-            # Organic staggered arching frond clusters kept strictly inside stanchion width
-            n_plants = max(3, int(width / 0.48))
-            inner_span = max(0.30, width - 0.54)
+            # Irrigation manifold valve collar blocks on vertical risers feeding this tier!
+            for u_sgn in pipe_sides:
+                vc = wall_center + tang * (u_sgn * (width * 0.5 + 0.022)) + nrm * 0.135
+                vc.z = tz
+                add_box(bm_bronze, vc, Vector((0.048, 0.048, 0.052)), yaw_r)
+
+            # Lush vertically-abundant curved alpha-cutout fern, tropical palm & trailing vine clusters!
+            n_plants = max(2, int(width / 0.72))
+            inner_span = max(0.28, width - 0.54)
             for pi in range(n_plants):
                 u = ((pi + 0.5) / n_plants - 0.5) * inner_span + rng.uniform(-0.07, 0.07)
                 u = max(-inner_span * 0.5, min(inner_span * 0.5, u))
-                p = wall_center + tang * u + nrm * (t_depth * 0.50 + 0.08)
+                p = wall_center + tang * u + nrm * (t_depth * 0.52 + 0.09)
                 p.z = tz + 0.055
-                # 4 graceful outward-arching fern/broadleaf fronds (natural tropical cascade, never stiff vertical kites!)
-                for fi in range(4):
-                    lat = (fi - 1.5) * 0.34 + rng.uniform(-0.14, 0.14)
-                    z_up = rng.uniform(0.18, 0.54)
-                    fdir = (nrm * rng.uniform(0.72, 0.96) + tang * lat + Vector((0.0, 0.0, z_up))).normalized()
+                for fi in range(3):
+                    lat = (fi - 1.0) * 0.44 + rng.uniform(-0.14, 0.14)
+                    # Mix tall upward-fanning crown fronds (fi==1) with sweeping outward fronds!
+                    z_up = rng.uniform(0.55, 0.85) if fi == 1 else rng.uniform(0.18, 0.46)
+                    fdir = (nrm * rng.uniform(0.62, 0.92) + tang * lat + Vector((0.0, 0.0, z_up))).normalized()
                     tgt = bm_broad if (pi + fi + ti) % 3 == 1 else bm_fern
-                    add_lean_blade(
-                        tgt, origin=p + tang * rng.uniform(-0.04, 0.04), direction=fdir,
+                    add_curved_foliage_card(
+                        tgt,
+                        origin=p + tang * rng.uniform(-0.04, 0.04),
+                        direction=fdir,
                         up_hint=Vector((0.0, 0.0, 1.0)),
-                        length=rng.uniform(0.36, 0.56), width=rng.uniform(0.10, 0.16),
-                        arch_up=0.34, droop_tip=0.46,
+                        length=rng.uniform(0.50, 0.72),
+                        width=rng.uniform(0.34, 0.48),
+                        arch_up=0.26,
+                        droop_tip=0.40,
+                        camber=0.14,
+                        roll_deg=rng.uniform(-20.0, 20.0),
+                        segs_v=2,
+                        segs_u=1,
                     )
-                # Cascading trailing vine fronds ONLY on upper tiers (or clamped strictly above z_bot + 0.08!)
-                max_drop = (tz - z_bot) - 0.12
+                # Cascading trailing vine sprigs clamped strictly above z_bot + 0.08!
+                max_drop = (tz - z_bot) - 0.10
                 if max_drop >= 0.28:
-                    p_lip = wall_center + tang * (u + rng.uniform(-0.06, 0.06)) + nrm * (t_depth + 0.03)
-                    p_lip.z = tz + 0.02
-                    drop_len = min(max_drop, rng.uniform(0.36, 0.56))
-                    add_lean_blade(
-                        bm_fern, origin=p_lip,
-                        direction=(nrm * 0.44 + tang * rng.uniform(-0.34, 0.34) + Vector((0.0, 0.0, -0.84))).normalized(),
-                        up_hint=nrm, length=drop_len, width=rng.uniform(0.10, 0.15),
-                        arch_up=0.14, droop_tip=0.22,
+                    p_lip = wall_center + tang * (u + rng.uniform(-0.05, 0.05)) + nrm * (t_depth + 0.05)
+                    p_lip.z = tz + 0.03
+                    drop_len = min(max_drop, rng.uniform(0.46, 0.68))
+                    add_curved_foliage_card(
+                        bm_vine,
+                        origin=p_lip,
+                        direction=(nrm * 0.36 + tang * rng.uniform(-0.24, 0.24) + Vector((0.0, 0.0, -0.90))).normalized(),
+                        up_hint=nrm,
+                        length=drop_len,
+                        width=rng.uniform(0.28, 0.40),
+                        arch_up=0.12,
+                        droop_tip=0.20,
+                        camber=0.12,
+                        segs_v=2,
+                        segs_u=1,
                     )
-                # Restrained Onderon crimson-amber floral bract accents tucked naturally into alternating pockets
                 if (pi + ti) % 4 == 1:
-                    add_lean_blade(
-                        bm_brom, origin=p + Vector((0.0, 0.0, 0.05)),
-                        direction=(nrm * 0.78 + tang * rng.uniform(-0.24, 0.24) + Vector((0.0, 0.0, 0.46))).normalized(),
-                        up_hint=Vector((0.0, 0.0, 1.0)), length=0.26, width=0.10, arch_up=0.22, droop_tip=0.22,
+                    add_curved_foliage_card(
+                        bm_brom,
+                        origin=p + Vector((0.0, 0.0, 0.04)),
+                        direction=(nrm * 0.68 + tang * rng.uniform(-0.22, 0.22) + Vector((0.0, 0.0, 0.66))).normalized(),
+                        up_hint=Vector((0.0, 0.0, 1.0)),
+                        length=0.42,
+                        width=0.30,
+                        arch_up=0.14,
+                        droop_tip=0.14,
+                        camber=0.12,
+                        segs_v=2,
+                        segs_u=1,
                     )
 
+        # Register collider ONLY for floor-grounded or waist-high standalone walls (NEVER elevated Z > 1.0m panels!)
+        if colliders_out is not None and register_collider and z_bot <= 0.70:
+            col_depth = 0.40
+            col_c = wall_center + nrm * (col_depth * 0.5)
+            colliders_out.append([
+                round(float(col_c.x), 3),
+                round(float(col_c.y), 3),
+                round(float(width * 0.5 + 0.06), 3),
+                round(float(col_depth * 0.5 + 0.02), 3),
+                round(float(math.degrees(yaw_r)), 2),
+                0.0,
+                round(float(z_top), 2),
+            ])
+
     # ------------------------------------------------------------------
-    # Build the 5 Exterior Atrium Planter-Bed GLBs
+    # Build the 5 Exterior Atrium Planter-Bed GLBs (Alpha-Cutout Leaflets!)
     # ------------------------------------------------------------------
 
     def build_exterior_bed(
@@ -1799,29 +2539,80 @@ def build_all_models(pack_dir: Path) -> None:
         rng = random.Random(seed)
         bm_fern = bmesh.new()
         bm_broad = bmesh.new()
+        bm_grass = bmesh.new()
         bm_brom = bmesh.new()
         bm_moss = bmesh.new()
 
         for dx, dy, dz, yaw, sc, kind in placements:
             pos = Vector((dx, dy, dz))
             if kind == "fern":
-                add_dxun_fern_cluster(bm_fern, bm_moss, pos, yaw, sc, rng, n_fronds=7)
+                add_dxun_fern_cluster(bm_fern, bm_grass, bm_moss, pos, yaw, sc, rng, n_fronds=7, segs_v=3)
             elif kind == "broadleaf":
-                add_onderon_broadleaf_cluster(bm_broad, bm_moss, pos, yaw, sc, rng, n_leaves=5)
+                add_onderon_broadleaf_cluster(bm_broad, bm_grass, bm_moss, pos, yaw, sc, rng, n_leaves=5, segs_v=3)
             else:
-                add_onderon_bromeliad_cluster(bm_fern, bm_brom, bm_moss, pos, yaw, sc, rng)
+                add_onderon_bromeliad_cluster(bm_fern, bm_brom, bm_grass, bm_moss, pos, yaw, sc, rng, segs_v=2)
 
         objs = []
-        for name, bm, mat_k in [
-            ("dxun_fern", bm_fern, "fern"),
-            ("ond_broadleaf", bm_broad, "broadleaf"),
-            ("ond_bromeliad", bm_brom, "bromeliad"),
-            ("dxun_moss", bm_moss, "soil_moss"),
+        for name, bm, mat_k, sm, rc in [
+            ("dxun_fern", bm_fern, "fern", True, False),
+            ("ond_broadleaf", bm_broad, "broadleaf", True, False),
+            ("dxun_grass_sedge", bm_grass, "grass_sedge", True, False),
+            ("ond_bromeliad", bm_brom, "bromeliad", True, False),
+            ("dxun_moss", bm_moss, "soil_moss", True, True),
         ]:
-            obj = make_mesh_obj(name, bm, cache.get(mat_k), smooth=False)
+            obj = make_mesh_obj(name, bm, cache.get(mat_k), smooth=sm, recalc=rc)
             if obj is not None:
                 objs.append(obj)
         return objs
+
+    def _new_ith_bms() -> tuple[dict[str, bmesh.types.BMesh], dict[str, bmesh.types.BMesh]]:
+        hw = {
+            "trav": bmesh.new(),
+            "bronze": bmesh.new(),
+            "plinth": bmesh.new(),
+            "pipe": bmesh.new(),
+            "soil": bmesh.new(),
+            "bark": bmesh.new(),
+            "lamp": bmesh.new(),
+        }
+        fol = {
+            "fern": bmesh.new(),
+            "broad": bmesh.new(),
+            "vine": bmesh.new(),
+            "grass": bmesh.new(),
+            "brom": bmesh.new(),
+        }
+        return hw, fol
+
+    def _finalize_ith_objs(
+        prefix: str,
+        hw: dict[str, bmesh.types.BMesh],
+        fol: dict[str, bmesh.types.BMesh],
+        cache: DxunFloraMaterialCache,
+    ) -> list[bpy.types.Object]:
+        spec = [
+            (f"{prefix}_travertine", hw["trav"], "ith_travertine", False, True),
+            (f"{prefix}_bronze", hw["bronze"], "ith_bronze", False, True),
+            (f"{prefix}_plinth", hw["plinth"], "ith_plinth", False, True),
+            (f"{prefix}_pipes", hw["pipe"], "ith_pipe", True, True),
+            (f"{prefix}_soil", hw["soil"], "soil_moss", False, True),
+            (f"{prefix}_sapling_bark", hw["bark"], "sapling_bark", True, True),
+            (f"{prefix}_lamp", hw["lamp"], "grow_louver", False, True),
+            (f"{prefix}_fern", fol["fern"], "fern", True, False),
+            (f"{prefix}_broadleaf", fol["broad"], "broadleaf", True, False),
+            (f"{prefix}_vine", fol["vine"], "vine", True, False),
+            (f"{prefix}_grass", fol["grass"], "grass_sedge", True, False),
+            (f"{prefix}_bromeliad", fol["brom"], "bromeliad", True, False),
+        ]
+        out: list[bpy.types.Object] = []
+        for nm, bm, mk, sm, rc in spec:
+            obj = make_mesh_obj(nm, bm, cache.get(mk), smooth=sm, recalc=rc)
+            if obj is not None:
+                out.append(obj)
+        return out
+
+    # Registry of emitted colliders + anchors for hard 204tel doorway/NPC safety verification!
+    ith_collider_registry: dict[str, tuple[tuple[float, float], list[list[float]]]] = {}
 
     # ------------------------------------------------------------------
     # Build the 4 `204tel` Ithorian Compound Terraforming GLBs
@@ -1837,36 +2628,30 @@ def build_all_models(pack_dir: Path) -> None:
         def W(x: float, y: float, z: float = 0.0) -> Vector:
             return Vector((x - ax, y - ay, z))
 
-        bm_house, bm_soil = bmesh.new(), bmesh.new()
-        bm_fern, bm_broad, bm_brom, bm_lamp = bmesh.new(), bmesh.new(), bmesh.new(), bmesh.new()
+        hw, fol = _new_ith_bms()
+        cols: list[list[float]] = []
 
         # 1. Hero Vertical Hydroponic Living Wall grounded cleanly to floor behind receptionist (Y=-28.56, +Y)
         add_ith_hydroponic_wall(
-            bm_house, bm_soil, bm_fern, bm_broad, bm_brom, bm_lamp,
+            hw, fol,
             wall_center=W(-43.64, -28.56, 0.0), normal_out=Vector((0.0, 1.0, 0.0)),
             width=5.40, z_bot=0.00, z_top=3.20, rng=rng, n_tiers=4,
+            colliders_out=cols, register_collider=True,
         )
-        # 2. West & East side-wall terraced terraforming soil-test beds (leaving 10m+ wide central corridor!)
+        # 2. West & East side-wall terraced terraforming soil-test beds (front_sign=-1 faces room interior!)
         add_ith_terraforming_planter_bed(
-            bm_house, bm_soil, bm_fern, bm_broad, bm_brom,
-            center=W(-49.65, -28.50, 0.0), length=4.80, depth=0.78, height=0.42, yaw_deg=90.0, rng=rng, n_clusters=5, add_saplings=1,
+            hw, fol,
+            center=W(-49.65, -28.50, 0.0), length=4.80, depth=0.78, height=0.42, yaw_deg=90.0, rng=rng,
+            n_clusters=5, add_saplings=1, front_sign=-1.0, colliders_out=cols,
         )
         add_ith_terraforming_planter_bed(
-            bm_house, bm_soil, bm_fern, bm_broad, bm_brom,
-            center=W(-37.12, -28.50, 0.0), length=4.80, depth=0.78, height=0.42, yaw_deg=-90.0, rng=rng, n_clusters=5, add_saplings=1,
+            hw, fol,
+            center=W(-37.12, -28.50, 0.0), length=4.80, depth=0.78, height=0.42, yaw_deg=-90.0, rng=rng,
+            n_clusters=5, add_saplings=1, front_sign=-1.0, colliders_out=cols,
         )
 
-        return [
-            o for o in [
-                make_mesh_obj("ith_rec_housing", bm_house, cache.get("ith_housing"), smooth=False),
-                make_mesh_obj("ith_rec_soil", bm_soil, cache.get("soil_moss"), smooth=False),
-                make_mesh_obj("ith_rec_fern", bm_fern, cache.get("fern"), smooth=False),
-                make_mesh_obj("ith_rec_broad", bm_broad, cache.get("broadleaf"), smooth=False),
-                make_mesh_obj("ith_rec_brom", bm_brom, cache.get("bromeliad"), smooth=False),
-                make_mesh_obj("ith_rec_lamp", bm_lamp, cache.get("grow_louver"), smooth=False),
-            ]
-            if o is not None
-        ]
+        ith_collider_registry["pr_tel_ith_reception_garden"] = ((ax, ay), cols)
+        return _finalize_ith_objs("ith_rec", hw, fol, cache)
 
     def build_ith_court_gardens(cache: DxunFloraMaterialCache) -> list[bpy.types.Object]:
         """204tele Main Fountain Court (anchor = world (-43.61, -51.03, 0.0), room_local = (+5.9143, +29.6240, 0.0))."""
@@ -1875,26 +2660,29 @@ def build_all_models(pack_dir: Path) -> None:
         def W(x: float, y: float, z: float = 0.0) -> Vector:
             return Vector((x - ax, y - ay, z))
 
-        bm_house, bm_soil = bmesh.new(), bmesh.new()
-        bm_fern, bm_broad, bm_brom, bm_lamp = bmesh.new(), bmesh.new(), bmesh.new(), bmesh.new()
+        hw, fol = _new_ith_bms()
+        cols: list[list[float]] = []
 
         # 1. Four Panoramic South Bay-Window Terraforming Soil Test Beds (strictly seated flush at Z=0.0, height=0.44m!)
-        #    Add miniature Onderonian rainforest saplings framing the outer flanks of the windows!
         add_ith_terraforming_planter_bed(
-            bm_house, bm_soil, bm_fern, bm_broad, bm_brom,
-            center=W(-46.90, -64.18, 0.0), length=4.80, depth=0.90, height=0.44, yaw_deg=0.0, rng=rng, n_clusters=5, add_saplings=1,
+            hw, fol,
+            center=W(-46.90, -64.18, 0.0), length=4.80, depth=0.90, height=0.44, yaw_deg=0.0, rng=rng,
+            n_clusters=5, add_saplings=1, front_sign=1.0, colliders_out=cols,
         )
         add_ith_terraforming_planter_bed(
-            bm_house, bm_soil, bm_fern, bm_broad, bm_brom,
-            center=W(-39.10, -64.22, 0.0), length=4.60, depth=0.84, height=0.44, yaw_deg=0.0, rng=rng, n_clusters=5, add_saplings=1,
+            hw, fol,
+            center=W(-39.10, -64.22, 0.0), length=4.60, depth=0.84, height=0.44, yaw_deg=0.0, rng=rng,
+            n_clusters=5, add_saplings=1, front_sign=1.0, colliders_out=cols,
         )
         add_ith_terraforming_planter_bed(
-            bm_house, bm_soil, bm_fern, bm_broad, bm_brom,
-            center=W(-54.45, -60.55, 0.0), length=4.40, depth=0.84, height=0.44, yaw_deg=-51.1, rng=rng, n_clusters=5, add_saplings=1,
+            hw, fol,
+            center=W(-54.45, -60.55, 0.0), length=4.40, depth=0.84, height=0.44, yaw_deg=-51.1, rng=rng,
+            n_clusters=5, add_saplings=1, front_sign=1.0, colliders_out=cols,
         )
         add_ith_terraforming_planter_bed(
-            bm_house, bm_soil, bm_fern, bm_broad, bm_brom,
-            center=W(-31.70, -60.55, 0.0), length=4.40, depth=0.84, height=0.44, yaw_deg=+51.1, rng=rng, n_clusters=5, add_saplings=1,
+            hw, fol,
+            center=W(-31.70, -60.55, 0.0), length=4.40, depth=0.84, height=0.44, yaw_deg=+51.1, rng=rng,
+            n_clusters=5, add_saplings=1, front_sign=1.0, colliders_out=cols,
         )
 
         # 2. Three Window-Pier Vertical Living Moss & Vine Trellises grounded cleanly to floor (z_bot=0.0!)
@@ -1904,66 +2692,69 @@ def build_all_models(pack_dir: Path) -> None:
             (-34.95, -63.85, -0.42, 0.91),
         ]:
             add_ith_hydroponic_wall(
-                bm_house, bm_soil, bm_fern, bm_broad, bm_brom, bm_lamp,
+                hw, fol,
                 wall_center=W(px, py, 0.0), normal_out=Vector((nx, ny, 0.0)),
                 width=1.20, z_bot=0.00, z_top=3.35, rng=rng, n_tiers=4,
+                colliders_out=cols, register_collider=True,
             )
 
-        # 3. West Blank Wall Terraforming Test Station (visible in court_wide! X=-59.22, Y=-43.7, +X normal)
+        # 3. West Blank Wall Terraforming Test Station (West solid wall Y=-50..-40, Door_29 is at -60.63,-51.41)
         add_ith_terraforming_planter_bed(
-            bm_house, bm_soil, bm_fern, bm_broad, bm_brom,
-            center=W(-58.70, -43.70, 0.0), length=4.60, depth=0.96, height=0.42, yaw_deg=90.0, rng=rng, n_clusters=5, add_saplings=2,
+            hw, fol,
+            center=W(-58.70, -43.70, 0.0), length=4.60, depth=0.96, height=0.42, yaw_deg=90.0, rng=rng,
+            n_clusters=5, add_saplings=2, front_sign=-1.0, colliders_out=cols, collider_z_max=3.45, has_back_wall=True,
         )
         add_ith_hydroponic_wall(
-            bm_house, bm_soil, bm_fern, bm_broad, bm_brom, bm_lamp,
+            hw, fol,
             wall_center=W(-59.20, -43.70, 0.0), normal_out=Vector((1.0, 0.0, 0.0)),
             width=4.20, z_bot=0.40, z_top=3.45, rng=rng, n_tiers=4,
+            colliders_out=cols, register_collider=False,
         )
 
-        # 4. East Blank Wall Terraforming Test Station (mirroring west wall! X=-27.40, Y=-43.7, -X normal)
+        # 4. East Blank Wall Terraforming Test Station — FIXED!
+        #    204tele is asymmetric: East Door_30 is at (-26.07, -41.67), corridor spans Y=-43.5..-40.0!
+        #    Placed SOUTH along solid East wall (Y=-54..-44.5) at Y=-49.50, length=4.40 (Y=-51.70..-47.30),
+        #    flush against X=-27.42 with >5.7 m clearance from Door_30!
         add_ith_terraforming_planter_bed(
-            bm_house, bm_soil, bm_fern, bm_broad, bm_brom,
-            center=W(-27.94, -43.70, 0.0), length=4.60, depth=0.96, height=0.42, yaw_deg=-90.0, rng=rng, n_clusters=5, add_saplings=2,
+            hw, fol,
+            center=W(-27.94, -49.50, 0.0), length=4.40, depth=0.96, height=0.42, yaw_deg=-90.0, rng=rng,
+            n_clusters=5, add_saplings=2, front_sign=-1.0, colliders_out=cols, collider_z_max=3.45, has_back_wall=True,
         )
         add_ith_hydroponic_wall(
-            bm_house, bm_soil, bm_fern, bm_broad, bm_brom, bm_lamp,
-            wall_center=W(-27.42, -43.70, 0.0), normal_out=Vector((-1.0, 0.0, 0.0)),
-            width=4.20, z_bot=0.40, z_top=3.45, rng=rng, n_tiers=4,
+            hw, fol,
+            wall_center=W(-27.42, -49.50, 0.0), normal_out=Vector((-1.0, 0.0, 0.0)),
+            width=4.00, z_bot=0.40, z_top=3.45, rng=rng, n_tiers=4,
+            colliders_out=cols, register_collider=False,
         )
 
-        # 5. Twin North-Wall Entrance Botanical Beds + Living Walls flanking Door_Ith_01 (-43.75, -37.63)
+        # 5. Twin North-Wall Entrance Botanical Beds + Living Walls flanking Door_25 (-43.75, -37.63)
         for nx_c in (-48.10, -39.30):
             add_ith_terraforming_planter_bed(
-                bm_house, bm_soil, bm_fern, bm_broad, bm_brom,
-                center=W(nx_c, -39.35, 0.0), length=3.20, depth=0.84, height=0.40, yaw_deg=180.0, rng=rng, n_clusters=4, add_saplings=1,
+                hw, fol,
+                center=W(nx_c, -39.35, 0.0), length=3.20, depth=0.84, height=0.40, yaw_deg=180.0, rng=rng,
+                n_clusters=4, add_saplings=1, front_sign=1.0, colliders_out=cols, collider_z_max=3.30, has_back_wall=True,
             )
             add_ith_hydroponic_wall(
-                bm_house, bm_soil, bm_fern, bm_broad, bm_brom, bm_lamp,
+                hw, fol,
                 wall_center=W(nx_c, -38.88, 0.0), normal_out=Vector((0.0, -1.0, 0.0)),
                 width=2.90, z_bot=0.38, z_top=3.30, rng=rng, n_tiers=4,
+                colliders_out=cols, register_collider=False,
             )
 
-        # 6. Two Lush Outer Corner Botanical Specimen Planters w/ tall saplings (far SW & SE walls!)
+        # 6. Two Lush Outer Corner Botanical Specimen Planters w/ saplings (far SW & SE walls!)
         add_ith_terraforming_planter_bed(
-            bm_house, bm_soil, bm_fern, bm_broad, bm_brom,
-            center=W(-56.90, -55.80, 0.0), length=2.40, depth=0.86, height=0.40, yaw_deg=-72.0, rng=rng, n_clusters=3, add_saplings=1,
+            hw, fol,
+            center=W(-56.90, -55.80, 0.0), length=2.40, depth=0.86, height=0.40, yaw_deg=-72.0, rng=rng,
+            n_clusters=3, add_saplings=1, front_sign=1.0, colliders_out=cols,
         )
         add_ith_terraforming_planter_bed(
-            bm_house, bm_soil, bm_fern, bm_broad, bm_brom,
-            center=W(-29.10, -55.40, 0.0), length=2.40, depth=0.86, height=0.40, yaw_deg=+72.0, rng=rng, n_clusters=3, add_saplings=1,
+            hw, fol,
+            center=W(-29.10, -55.40, 0.0), length=2.40, depth=0.86, height=0.40, yaw_deg=+72.0, rng=rng,
+            n_clusters=3, add_saplings=1, front_sign=1.0, colliders_out=cols,
         )
 
-        return [
-            o for o in [
-                make_mesh_obj("ith_crt_housing", bm_house, cache.get("ith_housing"), smooth=False),
-                make_mesh_obj("ith_crt_soil", bm_soil, cache.get("soil_moss"), smooth=False),
-                make_mesh_obj("ith_crt_fern", bm_fern, cache.get("fern"), smooth=False),
-                make_mesh_obj("ith_crt_broad", bm_broad, cache.get("broadleaf"), smooth=False),
-                make_mesh_obj("ith_crt_brom", bm_brom, cache.get("bromeliad"), smooth=False),
-                make_mesh_obj("ith_crt_lamp", bm_lamp, cache.get("grow_louver"), smooth=False),
-            ]
-            if o is not None
-        ]
+        ith_collider_registry["pr_tel_ith_court_gardens"] = ((ax, ay), cols)
+        return _finalize_ith_objs("ith_crt", hw, fol, cache)
 
     def build_ith_chodo_sanctuary(cache: DxunFloraMaterialCache) -> list[bpy.types.Object]:
         """204tele Chodo Habat's Sanctuary (anchor = world (-60.0, -28.0, 0.0), room_local = (-10.4757, +52.6540, 0.0))."""
@@ -1972,52 +2763,48 @@ def build_all_models(pack_dir: Path) -> None:
         def W(x: float, y: float, z: float = 0.0) -> Vector:
             return Vector((x - ax, y - ay, z))
 
-        bm_house, bm_soil = bmesh.new(), bmesh.new()
-        bm_fern, bm_broad, bm_brom, bm_lamp = bmesh.new(), bmesh.new(), bmesh.new(), bmesh.new()
+        hw, fol = _new_ith_bms()
+        cols: list[list[float]] = []
 
         # 1. Twin Vertical Living Botanical Panels cleanly centered BETWEEN the pillars (-61.8,-58.4)
         #    and the vertical blue wall light strips (-64.4,-55.7) — ZERO light-strip overlap!
         for bx in (-63.10, -57.05):
             add_ith_terraforming_planter_bed(
-                bm_house, bm_soil, bm_fern, bm_broad, bm_brom,
-                center=W(bx, -21.70, 0.0), length=1.75, depth=0.72, height=0.36, yaw_deg=180.0, rng=rng, n_clusters=3,
+                hw, fol,
+                center=W(bx, -21.70, 0.0), length=1.75, depth=0.72, height=0.36, yaw_deg=180.0, rng=rng,
+                n_clusters=3, front_sign=1.0, colliders_out=cols, collider_z_max=2.95, has_back_wall=True,
             )
             add_ith_hydroponic_wall(
-                bm_house, bm_soil, bm_fern, bm_broad, bm_brom, bm_lamp,
+                hw, fol,
                 wall_center=W(bx, -21.28, 0.0), normal_out=Vector((0.0, -1.0, 0.0)),
                 width=1.65, z_bot=0.34, z_top=2.95, rng=rng, n_tiers=4,
+                colliders_out=cols, register_collider=False,
             )
 
         # 2. East Wall Curated Onderon/Dxun Terraforming Specimen Bed (X=-52.82, Y=-31.5..-25.5, -X normal)
         add_ith_terraforming_planter_bed(
-            bm_house, bm_soil, bm_fern, bm_broad, bm_brom,
-            center=W(-53.28, -28.60, 0.0), length=4.80, depth=0.82, height=0.38, yaw_deg=-90.0, rng=rng, n_clusters=5, add_saplings=1,
+            hw, fol,
+            center=W(-53.28, -28.60, 0.0), length=4.80, depth=0.82, height=0.38, yaw_deg=-90.0, rng=rng,
+            n_clusters=5, add_saplings=1, front_sign=-1.0, colliders_out=cols, collider_z_max=2.95, has_back_wall=True,
         )
         add_ith_hydroponic_wall(
-            bm_house, bm_soil, bm_fern, bm_broad, bm_brom, bm_lamp,
+            hw, fol,
             wall_center=W(-52.84, -28.60, 0.0), normal_out=Vector((-1.0, 0.0, 0.0)),
             width=4.40, z_bot=0.36, z_top=2.95, rng=rng, n_tiers=4,
+            colliders_out=cols, register_collider=False,
         )
 
         # 3. West Wall Upper Living Moss & Fern Panel cleanly ABOVE the two west plc_bench benches
-        #    (benches sit at Z=0..0.95m at X=-67.28, Y=-32.21 & -30.50 -> mount panel Z=1.28..2.95m, ZERO collision!)
+        #    (benches sit at Z=0..0.95m -> mount panel Z=1.28..2.95m; register_collider=False -> NO floor collider!)
         add_ith_hydroponic_wall(
-            bm_house, bm_soil, bm_fern, bm_broad, bm_brom, bm_lamp,
+            hw, fol,
             wall_center=W(-67.55, -31.35, 0.0), normal_out=Vector((1.0, 0.0, 0.0)),
             width=3.20, z_bot=1.28, z_top=2.95, rng=rng, n_tiers=2,
+            colliders_out=cols, register_collider=False,
         )
 
-        return [
-            o for o in [
-                make_mesh_obj("ith_cho_housing", bm_house, cache.get("ith_housing"), smooth=False),
-                make_mesh_obj("ith_cho_soil", bm_soil, cache.get("soil_moss"), smooth=False),
-                make_mesh_obj("ith_cho_fern", bm_fern, cache.get("fern"), smooth=False),
-                make_mesh_obj("ith_cho_broad", bm_broad, cache.get("broadleaf"), smooth=False),
-                make_mesh_obj("ith_cho_brom", bm_brom, cache.get("bromeliad"), smooth=False),
-                make_mesh_obj("ith_cho_lamp", bm_lamp, cache.get("grow_louver"), smooth=False),
-            ]
-            if o is not None
-        ]
+        ith_collider_registry["pr_tel_ith_chodo_sanctuary"] = ((ax, ay), cols)
+        return _finalize_ith_objs("ith_cho", hw, fol, cache)
 
     def build_ith_vivarium_lab(cache: DxunFloraMaterialCache) -> list[bpy.types.Object]:
         """204tele Vivarium Bio-Lab (anchor = world (-27.0, -28.0, 0.0), room_local = (+22.5243, +52.6540, 0.0))."""
@@ -2026,22 +2813,24 @@ def build_all_models(pack_dir: Path) -> None:
         def W(x: float, y: float, z: float = 0.0) -> Vector:
             return Vector((x - ax, y - ay, z))
 
-        bm_house, bm_soil = bmesh.new(), bmesh.new()
-        bm_fern, bm_broad, bm_brom, bm_lamp = bmesh.new(), bmesh.new(), bmesh.new(), bmesh.new()
+        hw, fol = _new_ith_bms()
+        cols: list[list[float]] = []
 
         # 1. North Lab Wall Full-Height Hydroponic Grow-Wall Rack (behind existing soil test mats! Y=-21.18, -Y)
         add_ith_hydroponic_wall(
-            bm_house, bm_soil, bm_fern, bm_broad, bm_brom, bm_lamp,
+            hw, fol,
             wall_center=W(-28.40, -21.20, 0.0), normal_out=Vector((0.0, -1.0, 0.0)),
             width=6.20, z_bot=0.55, z_top=2.95, rng=rng, n_tiers=3,
+            colliders_out=cols, register_collider=True,
         )
         # 2. West Lab Wall Hydroponic Grow-Wall Rack (behind existing west test mats! X=-33.65, +X)
         add_ith_hydroponic_wall(
-            bm_house, bm_soil, bm_fern, bm_broad, bm_brom, bm_lamp,
+            hw, fol,
             wall_center=W(-33.62, -28.60, 0.0), normal_out=Vector((1.0, 0.0, 0.0)),
             width=6.20, z_bot=0.55, z_top=2.95, rng=rng, n_tiers=3,
+            colliders_out=cols, register_collider=True,
         )
-        # 3. Rich Dxun Fern & Moss Terraforming Specimen Clusters nestled along the existing north/west test mats
+        # 3. Rich Dxun Fern & Moss Terraforming Specimen Clusters nestled along existing north/west test mats
         for sx, sy, kind, sc in [
             (-31.80, -23.10, "fern", 0.88),
             (-29.10, -22.20, "broadleaf", 0.86),
@@ -2053,29 +2842,21 @@ def build_all_models(pack_dir: Path) -> None:
         ]:
             p = W(sx, sy, 0.03)
             if kind == "fern":
-                add_dxun_fern_cluster(bm_fern, bm_soil, p, rng.uniform(0, 360), sc, rng, n_fronds=6)
+                add_dxun_fern_cluster(fol["fern"], fol["grass"], hw["soil"], p, rng.uniform(0, 360), sc, rng, n_fronds=5, segs_v=2)
             elif kind == "broadleaf":
-                add_onderon_broadleaf_cluster(bm_broad, bm_soil, p, rng.uniform(0, 360), sc, rng, n_leaves=4)
+                add_onderon_broadleaf_cluster(fol["broad"], fol["grass"], hw["soil"], p, rng.uniform(0, 360), sc, rng, n_leaves=4, segs_v=2)
             else:
-                add_onderon_bromeliad_cluster(bm_fern, bm_brom, bm_soil, p, rng.uniform(0, 360), sc, rng)
+                add_onderon_bromeliad_cluster(fol["fern"], fol["brom"], fol["grass"], hw["soil"], p, rng.uniform(0, 360), sc, rng, segs_v=2)
 
-        # 4. East Wall Soil-Sample Bench Planter (south of WP_party_2 (-20.31, -30.63) & north of door!)
+        # 4. East Wall Soil-Sample Bench Planter (south of WP_party_2 (-20.31, -30.63) & >3.2m north of Door_24!)
         add_ith_terraforming_planter_bed(
-            bm_house, bm_soil, bm_fern, bm_broad, bm_brom,
-            center=W(-19.52, -33.80, 0.0), length=3.00, depth=0.68, height=0.40, yaw_deg=-90.0, rng=rng, n_clusters=4,
+            hw, fol,
+            center=W(-19.52, -33.80, 0.0), length=3.00, depth=0.68, height=0.40, yaw_deg=-90.0, rng=rng,
+            n_clusters=4, front_sign=-1.0, colliders_out=cols,
         )
 
-        return [
-            o for o in [
-                make_mesh_obj("ith_viv_housing", bm_house, cache.get("ith_housing"), smooth=False),
-                make_mesh_obj("ith_viv_soil", bm_soil, cache.get("soil_moss"), smooth=False),
-                make_mesh_obj("ith_viv_fern", bm_fern, cache.get("fern"), smooth=False),
-                make_mesh_obj("ith_viv_broad", bm_broad, cache.get("broadleaf"), smooth=False),
-                make_mesh_obj("ith_viv_brom", bm_brom, cache.get("bromeliad"), smooth=False),
-                make_mesh_obj("ith_viv_lamp", bm_lamp, cache.get("grow_louver"), smooth=False),
-            ]
-            if o is not None
-        ]
+        ith_collider_registry["pr_tel_ith_vivarium_lab"] = ((ax, ay), cols)
+        return _finalize_ith_objs("ith_viv", hw, fol, cache)
 
     models_dir = pack_dir / "models"
     models_dir.mkdir(parents=True, exist_ok=True)
@@ -2097,17 +2878,48 @@ def build_all_models(pack_dir: Path) -> None:
             clear_scene()
             cache.reset_for_scene()
             objs = fn(cache)
-            tris = sum(len(o.data.polygons) for o in objs)
-            # Triangulated estimate (quads count as 2 tris)
             tri_est = sum(sum(max(1, len(p.vertices) - 2) for p in o.data.polygons) for o in objs)
             out_path = models_dir / fname
             bmin, bmax = export_odyssey_glb(objs, out_path, target_min_z=min_z)
             sz = tuple(bmax[i] - bmin[i] for i in range(3))
             kb = out_path.stat().st_size / 1024.0
             print(
-                f"  [GLB] {fname:32s} | {kb:6.1f} KB | prims={len(objs)} | tris={tri_est:5d} | "
+                f"  [GLB] {fname:32s} | {kb:6.1f} KB | prims={len(objs):2d} | tris={tri_est:5d} | "
                 f"size=({sz[0]:.2f},{sz[1]:.2f},{sz[2]:.2f}) Z=[{bmin[2]:+.2f},{bmax[2]:+.2f}]"
             )
+
+    # ------------------------------------------------------------------
+    # HARD 204tel DOORWAY & NPC COLLIDER CLEARANCE ASSERTION + TOML DUMP
+    # ------------------------------------------------------------------
+    print("\n=== 204tel Doorway (>=2.20m) & NPC (>=0.45m) Clearance Verification ===")
+    global_min_door = (1e9, "", "", -1)
+    global_min_npc = (1e9, "", "", -1)
+    for resref, ((ax, ay), cols) in ith_collider_registry.items():
+        for idx, c in enumerate(cols):
+            cx_w, cy_w = c[0] + ax, c[1] + ay
+            hx, hy, yaw_d = c[2], c[3], c[4]
+            for dname, dx, dy in DOORS_204TEL:
+                d = _point_to_obb_dist_2d(dx, dy, cx_w, cy_w, hx, hy, yaw_d)
+                if d < global_min_door[0]:
+                    global_min_door = (d, resref, dname, idx)
+                assert d >= 2.20, (
+                    f"DOOR CLEARANCE VIOLATION! {resref}[{idx}] @ world ({cx_w:.2f},{cy_w:.2f}) "
+                    f"is only {d:.2f} m from {dname} ({dx:.2f},{dy:.2f}) (< 2.20 m)!"
+                )
+            for cname, nx, ny in CREATURES_204TEL_ITH:
+                d = _point_to_obb_dist_2d(nx, ny, cx_w, cy_w, hx, hy, yaw_d)
+                if d < global_min_npc[0]:
+                    global_min_npc = (d, resref, cname, idx)
+                assert d >= 0.45, (
+                    f"NPC CLEARANCE VIOLATION! {resref}[{idx}] @ world ({cx_w:.2f},{cy_w:.2f}) "
+                    f"is only {d:.2f} m from {cname} ({nx:.2f},{ny:.2f}) (< 0.45 m)!"
+                )
+        print(f"  [PASS] {resref:30s} | {len(cols):2d} colliders verified")
+        print(f"         colliders = {cols}")
+    print(
+        f"  [SUMMARY] Min door clearance = {global_min_door[0]:.2f} m ({global_min_door[1]}[{global_min_door[3]}] <-> {global_min_door[2]}) | "
+        f"Min NPC clearance = {global_min_npc[0]:.2f} m ({global_min_npc[1]}[{global_min_npc[3]}] <-> {global_min_npc[2]})"
+    )
 
 
 def main() -> None:

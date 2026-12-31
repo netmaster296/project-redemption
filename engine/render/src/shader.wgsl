@@ -607,7 +607,7 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @locatio
             app_rgb = mix(globals.fog_colour.rgb, app_rgb, f);
         }
         if (draw.extra.w > 1.5) {
-            alpha = 1.0;
+            alpha = draw.diffuse.a;
         }
         return vec4<f32>(clamp(app_rgb, vec3<f32>(0.0), vec3<f32>(1.0)), alpha);
     }
@@ -755,7 +755,7 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @locatio
     rgb = apply_creature_trauma(clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0)), tex.rgb, in.local_pos);
     rgb = fog(rgb, in.fog_distance);
     if (draw.extra.w > 1.5) {
-        alpha = 1.0;
+        alpha = draw.diffuse.a;
     }
     return vec4<f32>(rgb, alpha);
 }

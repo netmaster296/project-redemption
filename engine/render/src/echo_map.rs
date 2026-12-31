@@ -746,6 +746,22 @@ impl MalachorPart {
     }
 }
 
+/// Base loudness calibration for Malachor V Force Echo cinematics (`malachor_pt1.wav` /
+/// `malachor_pt2.wav` are mastered at -13.5 LUFS, ~8 dB louder than KOTOR II's -21.6 LUFS
+/// `bridge_malachor_loop.wav` and `prioritygroups.2da` `STREAMS_MUSIC = 64/127`).
+/// Combined with the player's `Movie Volume` and `Music Volume` sliders (`0.0..=1.0`), this puts
+/// playback right in the comfortable -20..-22 LUFS range matching KOTOR II gameplay.
+pub const MALACHOR_CINEMA_BASE_GAIN: f32 = 0.50;
+
+/// Computes linear stereo gain for `MalachorEchoTakeover` honoring the player's movie, music,
+/// and master volume settings (`0.0..=1.0` each).
+pub fn malachor_cinema_gain(movie: f32, music: f32, master: f32) -> f32 {
+    let mv = movie.clamp(0.0, 1.0);
+    let mu = music.clamp(0.0, 1.0);
+    let ma = master.clamp(0.0, 1.0);
+    (mv * mu * ma * MALACHOR_CINEMA_BASE_GAIN).clamp(0.0, 0.72)
+}
+
 struct CinemaAudio {
     mixer: Arc<Mutex<Mixer>>,
     _output: tsl_audio::output::Output,
@@ -754,25 +770,26 @@ struct CinemaAudio {
 }
 
 impl CinemaAudio {
-    fn open_pcm(pcm: Arc<tsl_audio::decode::Pcm>, label: &str) -> Option<CinemaAudio> {
+    fn open_pcm(pcm: Arc<tsl_audio::decode::Pcm>, label: &str, gain: f32) -> Option<CinemaAudio> {
         if std::env::var_os("TSL_AUDIO_NULL").is_some_and(|v| v == "1") {
             return None;
         }
+        let g = gain.clamp(0.0, 1.0);
         let rate = pcm.rate;
         let mixer = Arc::new(Mutex::new(Mixer::new(48000)));
         let output = tsl_audio::output::open(mixer.clone()).ok()?;
-        let voice = mixer.lock().unwrap_or_else(|e| e.into_inner()).start(pcm, rate, false, (0.92, 0.92));
-        println!("malachor cinema: synced audio {label} ({rate} Hz)");
+        let voice = mixer.lock().unwrap_or_else(|e| e.into_inner()).start(pcm, rate, false, (g, g));
+        println!("malachor cinema: synced audio {label} ({rate} Hz, gain {g:.2})");
         Some(CinemaAudio { mixer, _output: output, voice, paused_ms: 0 })
     }
 
-    fn open(wav_path: &std::path::Path) -> Option<CinemaAudio> {
+    fn open(wav_path: &std::path::Path, gain: f32) -> Option<CinemaAudio> {
         if std::env::var_os("TSL_AUDIO_NULL").is_some_and(|v| v == "1") {
             return None;
         }
         let bytes = std::fs::read(wav_path).ok()?;
         let pcm = Arc::new(tsl_audio::decode::decode(&bytes).ok()?);
-        Self::open_pcm(pcm, &wav_path.display().to_string())
+        Self::open_pcm(pcm, &wav_path.display().to_string(), gain)
     }
 
     fn pause(&mut self) {
@@ -788,7 +805,7 @@ impl CinemaAudio {
     }
 }
 
-const CINEMA_PREFETCH_WINDOW: usize = 20;
+const CINEMA_PREFETCH_WINDOW: usize = 48;
 
 struct PrefetchState {
     /// Current playback frame index; workers keep `[cursor .. cursor + CINEMA_PREFETCH_WINDOW]` decoded!
@@ -823,8 +840,8 @@ impl FramePrefetcher {
             Condvar::new(),
         ));
         let worker_count = std::thread::available_parallelism()
-            .map(|n| (n.get() / 4).clamp(2, 4))
-            .unwrap_or(3)
+            .map(|n| (n.get() / 2).clamp(4, 8))
+            .unwrap_or(4)
             .min(total_frames.max(1));
         let mut workers = Vec::with_capacity(worker_count);
         for wid in 0..worker_count {
@@ -913,6 +930,25 @@ impl FramePrefetcher {
             .map(|(_, _, px)| px)
     }
 
+    /// Waits briefly for the initial `min_ready` frames to finish background PNG decoding before
+    /// starting the playback clock & audio stream so frame 0 launches at full 30 fps with zero hitch.
+    fn wait_initial(&self, min_ready: usize, max_wait: std::time::Duration) {
+        let (lock, cvar) = &*self.shared;
+        let deadline = Instant::now() + max_wait;
+        let mut st = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let want = min_ready.min(st.total_frames);
+        while !st.stop && st.ready.len() + st.failed.len() < want {
+            let Some(rem) = deadline.checked_duration_since(Instant::now()) else {
+                break;
+            };
+            let (next, res) = cvar.wait_timeout(st, rem).unwrap_or_else(|e| e.into_inner());
+            st = next;
+            if res.timed_out() {
+                break;
+            }
+        }
+    }
+
     fn shutdown(&mut self) {
         {
             let (lock, cvar) = &*self.shared;
@@ -951,17 +987,23 @@ pub struct MalachorEchoTakeover {
     fps: f64,
     total_frames: usize,
     wav_path: Option<PathBuf>,
+    audio_gain: f32,
     audio_preload: Option<std::thread::JoinHandle<Option<Arc<tsl_audio::decode::Pcm>>>>,
     audio_started: bool,
     audio: Option<CinemaAudio>,
     gfx: Option<Gfx>,
     frame_size: (u32, u32),
     last_frame_idx: usize,
+    uploaded_frame_idx: usize,
     rgba: Vec<u8>,
 }
 
 impl MalachorEchoTakeover {
     pub fn new(part: MalachorPart) -> MalachorEchoTakeover {
+        Self::new_with_gain(part, malachor_cinema_gain(0.85, 0.85, 1.0))
+    }
+
+    pub fn new_with_gain(part: MalachorPart, audio_gain: f32) -> MalachorEchoTakeover {
         let frames_dir = discover_part_frames_dir(part);
         let (fps, total_frames) = detect_part_cadence(part, frames_dir.as_deref());
         let frame_size = frames_dir
@@ -1016,12 +1058,14 @@ impl MalachorEchoTakeover {
             fps,
             total_frames,
             wav_path,
+            audio_gain: audio_gain.clamp(0.0, 1.0),
             audio_preload,
             audio_started: false,
             audio: None,
             gfx: None,
             frame_size,
             last_frame_idx: usize::MAX,
+            uploaded_frame_idx: usize::MAX,
             rgba,
         }
     }
@@ -1068,13 +1112,18 @@ impl Takeover for MalachorEchoTakeover {
     fn step(&mut self) -> bool {
         if !self.audio_started && !self.cancelled {
             self.audio_started = true;
+            // Warm the first 6 frames in background (typically <40 ms on 4-8 cores) before
+            // starting audio and frame-0 timer so playback starts silky smooth without catch-up drops.
+            if let Some(ref pre) = self.prefetcher {
+                pre.wait_initial(6, std::time::Duration::from_millis(250));
+            }
             // Start cinematic audio strictly AFTER Viewer has flushed Sound::flush_takeover_calls,
             // guaranteeing 0 ms of background music bleed before frame 0!
             let preloaded_pcm = self.audio_preload.take().and_then(|h| h.join().ok()).flatten();
             self.audio = match (preloaded_pcm, self.wav_path.as_deref()) {
-                (Some(pcm), Some(path)) => CinemaAudio::open_pcm(pcm, &path.display().to_string()),
-                (Some(pcm), None) => CinemaAudio::open_pcm(pcm, "preloaded"),
-                (None, Some(path)) => CinemaAudio::open(path),
+                (Some(pcm), Some(path)) => CinemaAudio::open_pcm(pcm, &path.display().to_string(), self.audio_gain),
+                (Some(pcm), None) => CinemaAudio::open_pcm(pcm, "preloaded", self.audio_gain),
+                (None, Some(path)) => CinemaAudio::open(path, self.audio_gain),
                 (None, None) => None,
             };
             self.start = Instant::now();
@@ -1133,10 +1182,17 @@ impl Takeover for MalachorEchoTakeover {
         let max_idx = self.total_frames.saturating_sub(1);
         let frame_idx = ((self.elapsed() * self.fps).floor() as usize).min(max_idx);
         self.update_frame(frame_idx);
+        let fresh_gfx = self.gfx.is_none();
         let gfx = self
             .gfx
             .get_or_insert_with(|| Gfx::new(device.clone(), queue.clone(), format, self.frame_size));
-        gfx.upload(&self.rgba);
+        // Only upload the 2.78 MB RGBA frame to the GPU when the 30 fps movie frame actually
+        // advances (prevents multi-GB/s PCIe upload storms & PNG decoder starvation on high-refresh
+        // / unlocked Mailbox swapchains!).
+        if fresh_gfx || self.uploaded_frame_idx != frame_idx {
+            gfx.upload(&self.rgba);
+            self.uploaded_frame_idx = frame_idx;
+        }
         gfx.draw(target, size);
     }
 
@@ -1429,5 +1485,18 @@ mod tests {
         }
         pre.shutdown();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn malachor_cinema_gain_scales_with_movie_music_and_master_volumes() {
+        // Default 85/85/100 stays safely below clipping (~0.36..0.44 instead of loud 0.92).
+        let def = malachor_cinema_gain(0.85, 0.85, 1.0);
+        assert!(def > 0.25 && def < 0.50, "default cinema gain should sit in -20..-22 LUFS band, got {def}");
+        assert_eq!(malachor_cinema_gain(0.0, 0.85, 1.0), 0.0, "muted movie slider must mute cinema");
+        assert_eq!(malachor_cinema_gain(0.85, 0.85, 0.0), 0.0, "muted master slider must mute cinema");
+        assert!(
+            malachor_cinema_gain(0.85, 0.0, 1.0) < def,
+            "lowering music slider must lower Malachor score gain"
+        );
     }
 }

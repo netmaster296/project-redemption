@@ -33,6 +33,8 @@ from pathlib import Path
 
 import bmesh
 import bpy
+import numpy as np
+from mathutils import Euler, Matrix, Vector
 
 # Allow direct import of sibling modules when run via `blender -b --python ...`
 _ASSETS_DIR = str(Path(__file__).resolve().parent)
@@ -41,6 +43,7 @@ if _ASSETS_DIR not in sys.path:
 
 from build_env_pbr_lib import (  # noqa: E402
     StarWarsMaterialCache,
+    _draw_seg,
     add_beveled_box,
     add_clasp_latch,
     add_curved_shell_arc,
@@ -56,19 +59,314 @@ from build_env_pbr_lib import (  # noqa: E402
     add_tapered_box,
     add_torus_ring,
     add_tube_between,
+    brushed_noise,
+    ensure_positive_uvs,
+    fbm,
+    height_to_normal,
     make_hinged_lid_obj,
     make_mesh_obj,
+    make_pbr_mat,
     rect_pts_2d,
+    render_aurebesh_text,
     run_prop_batch,
 )
 
 
+def _add_uv_quad_panel(
+    bm: bmesh.types.BMesh,
+    center: tuple[float, float, float],
+    width: float,
+    height: float,
+    rot_xyz: tuple[float, float, float] = (0.0, 0.0, 0.0),
+    uv_rect: tuple[float, float, float, float] = (0.0, 0.0, 1.0, 1.0),
+) -> None:
+    """Single quad facing -Y at rot_xyz=(0,0,0), strictly positive UV area in `uv_rect=(u0,v0,u1,v1)`."""
+    uv_layer = bm.loops.layers.uv.verify()
+    hw, hh = width * 0.5, height * 0.5
+    u0, v0, u1, v1 = uv_rect
+    m = Matrix.Translation(Vector(center)) @ Euler(rot_xyz, "XYZ").to_matrix().to_4x4()
+    pts = [Vector((-hw, 0.0, -hh)), Vector((hw, 0.0, -hh)), Vector((hw, 0.0, hh)), Vector((-hw, 0.0, hh))]
+    verts = [bm.verts.new(m @ p) for p in pts]
+    face = bm.faces.new(verts)
+    for loop, uv in zip(face.loops, [(u0, v0), (u1, v0), (u1, v1), (u0, v1)]):
+        loop[uv_layer].uv = uv
+
+
+def _make_uv_clean_obj(
+    name: str,
+    bm: bmesh.types.BMesh,
+    mat: bpy.types.Material,
+    smooth: bool = False,
+    recalc: bool = True,
+) -> bpy.types.Object:
+    """Triangulates and enforces strictly positive UV winding (0% inverted UV tris in meshscope)."""
+    if recalc and len(bm.faces) > 2:
+        bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    bmesh.ops.triangulate(bm, faces=bm.faces)
+    ensure_positive_uvs(bm)
+    mesh = bpy.data.meshes.new(name)
+    bm.to_mesh(mesh)
+    bm.free()
+    if smooth:
+        mesh.polygons.foreach_set("use_smooth", [True] * len(mesh.polygons))
+    mesh.materials.append(mat)
+    obj = bpy.data.objects.new(name, mesh)
+    bpy.context.scene.collection.objects.link(obj)
+    return obj
+
+
+def _make_comp_3screen_materials(tmp_dir: Path) -> dict[str, bpy.types.Material]:
+    """
+    Clean newly-installed Citadel/Republic brushed hardware + 1536x512 3-panel procedural
+    Star Wars 3951 BBY emissive UI atlas (bloom-safe emissive):
+      - Left   (U in [0.000, 0.333]): Aurebesh corporate ledger / Restoration Zone manifest (amber+cyan)
+      - Center (U in [0.333, 0.667]): Wireframe orbital tactical Telos IV + Citadel Station schematic
+      - Right  (U in [0.667, 1.000]): Subspace frequency spectrum, power-conduit bus & security bar graphs
+    """
+    mats: dict[str, bpy.types.Material] = {}
+
+    # --- Clean Newly-Installed Citadel Hardware PBR Finishes ---
+    def _clean_metal(mname: str, rgb: tuple[float, float, float], seed: int, metal: float, rough: float) -> bpy.types.Material:
+        S = 512
+        yy, xx = np.mgrid[0:S, 0:S].astype(np.float32) / S
+        br = brushed_noise(S, S, seed, horiz=True)
+        n_f = fbm(S, S, seed + 13, 4)
+        seam_x = ((np.abs((xx * 2.0) % 1.0 - 0.5) > 0.491) | (np.abs(xx - 0.5) < 0.004)).astype(np.float32)
+        seam_y = ((np.abs((yy * 2.0) % 1.0 - 0.5) > 0.491) | (np.abs(yy - 0.25) < 0.003) | (np.abs(yy - 0.75) < 0.003)).astype(np.float32)
+        seams = np.maximum(seam_x, seam_y)
+        lx, ly = (xx * 2.0) % 1.0, (yy * 2.0) % 1.0
+        rivets = np.zeros((S, S), dtype=np.float32)
+        for rx in (0.045, 0.955):
+            for ry in (0.045, 0.955):
+                rivets = np.maximum(rivets, np.clip(1.0 - np.hypot(lx - rx, ly - ry) / 0.014, 0.0, 1.0))
+        h = np.clip(0.55 + 0.09 * br + 0.04 * n_f - 0.40 * seams + 0.18 * rivets, 0.0, 1.0)
+        mod = 0.90 + 0.14 * br + 0.05 * n_f - 0.22 * seams - 0.06 * rivets
+        albedo = np.clip(np.stack([rgb[0] * mod, rgb[1] * mod, rgb[2] * mod], axis=-1), 0.02, 0.90).astype(np.float32)
+        orm = np.stack([
+            np.clip(0.98 - 0.42 * seams - 0.12 * rivets, 0.42, 1.0),
+            np.clip(rough + 0.12 * (1.0 - br) + 0.18 * seams, 0.14, 0.78),
+            np.clip(metal - 0.20 * seams, 0.20, 0.96),
+        ], axis=-1).astype(np.float32)
+        return make_pbr_mat(mname, tmp_dir, albedo, normal=height_to_normal(h, 2.2), orm=orm)
+
+    mats["steel"] = _clean_metal("pr_sw_comp_citadel_steel", (0.50, 0.54, 0.58), 6101, 0.80, 0.28)
+    mats["dark"] = _clean_metal("pr_sw_comp_citadel_dark", (0.17, 0.19, 0.23), 6102, 0.74, 0.34)
+    mats["brass"] = _clean_metal("pr_sw_comp_citadel_brass", (0.72, 0.58, 0.30), 6103, 0.88, 0.24)
+
+    # --- 1536x512 3-Screen Star Wars 3951 BBY Emissive UI Atlas ---
+    H, TW = 512, 512
+    atlas = np.zeros((H, TW * 3, 3), dtype=np.float32)
+    yy, xx = np.mgrid[0:H, 0:TW].astype(np.float32)
+    u = xx / TW
+    v = 1.0 - (yy / H)  # v=0 bottom, v=1 top (upright!)
+    scan = 0.90 + 0.10 * np.sin(v * 110.0 * math.tau)
+    vig = np.clip(1.0 - 0.45 * ((u - 0.5) ** 2 + (v - 0.5) ** 2), 0.62, 1.0)
+    border = (
+        (((np.abs(u - 0.03) < 0.008) | (np.abs(u - 0.97) < 0.008)) & (v > 0.035) & (v < 0.965))
+        | (((np.abs(v - 0.035) < 0.009) | (np.abs(v - 0.965) < 0.009)) & (u > 0.03) & (u < 0.97))
+    ).astype(np.float32)
+    # Corner calibration L-ticks
+    corners = (
+        (((u < 0.11) | (u > 0.89)) & ((np.abs(v - 0.035) < 0.015) | (np.abs(v - 0.965) < 0.015)))
+        | (((v < 0.12) | (v > 0.88)) & ((np.abs(u - 0.03) < 0.014) | (np.abs(u - 0.97) < 0.014)))
+    ).astype(np.float32)
+
+    # ===== PANEL 1 (LEFT): Aurebesh Corporate Ledger / Restoration Zone Manifest (Amber + Cyan) =====
+    p1_r = np.full((H, TW), 0.045, dtype=np.float32)
+    p1_g = np.full((H, TW), 0.038, dtype=np.float32)
+    p1_b = np.full((H, TW), 0.025, dtype=np.float32)
+    hdr1 = ((v > 0.82) & (v < 0.93) & (u > 0.05) & (u < 0.95)).astype(np.float32)
+    t_hdr1 = render_aurebesh_text(H, TW, "CZERKA LEDGER", 0.07, 0.78, 0.835, 0.915, stroke=0.0075)
+    # Column rules & horizontal row rules
+    col_rule = ((np.abs(u - 0.14) < 0.004) | (np.abs(u - 0.62) < 0.004)) & (v > 0.16) & (v < 0.80)
+    row_rules = np.zeros((H, TW), dtype=np.float32)
+    amber_pills = np.zeros((H, TW), dtype=np.float32)
+    cyan_pills = np.zeros((H, TW), dtype=np.float32)
+    data_bars = np.zeros((H, TW), dtype=np.float32)
+    ledger_txt = np.zeros((H, TW), dtype=np.float32)
+    rows_spec = [
+        ("RESTORE ZN", 0.70, True,  0.84),
+        ("ORE QUOTA",  0.58, False, 0.62),
+        ("CRED LOG",   0.46, True,  0.92),
+        ("FUEL CELL",  0.34, False, 0.48),
+        ("SHIP MAN",   0.22, True,  0.76),
+    ]
+    for label, ry, is_amb, fill_w in rows_spec:
+        row_rules = np.maximum(row_rules, ((np.abs(v - (ry - 0.03)) < 0.003) & (u > 0.055) & (u < 0.945)).astype(np.float32))
+        pill = ((u > 0.065) & (u < 0.12) & (v > ry + 0.005) & (v < ry + 0.065)).astype(np.float32)
+        if is_amb:
+            amber_pills = np.maximum(amber_pills, pill)
+        else:
+            cyan_pills = np.maximum(cyan_pills, pill)
+        ledger_txt = np.maximum(ledger_txt, render_aurebesh_text(H, TW, label, 0.16, 0.59, ry, ry + 0.072, stroke=0.0062))
+        bx1 = 0.65 + fill_w * 0.27
+        bar = ((u > 0.65) & (u < bx1) & (v > ry + 0.015) & (v < ry + 0.055)).astype(np.float32)
+        bar_segs = (((u * 40.0) % 1.0) < 0.74).astype(np.float32)
+        data_bars = np.maximum(data_bars, bar * bar_segs)
+    # Footer checksum strip
+    ftr1 = ((v > 0.06) & (v < 0.13) & (u > 0.055) & (u < 0.945)).astype(np.float32)
+    t_ftr1 = render_aurebesh_text(H, TW, "SECTOR 082 OK", 0.08, 0.76, 0.07, 0.12, stroke=0.0055)
+    p1 = np.stack([
+        p1_r + 0.58 * border + 0.72 * corners + 0.74 * hdr1 * (1.0 - 0.82 * t_hdr1) + 0.78 * amber_pills + 0.16 * cyan_pills + 0.74 * ledger_txt + 0.68 * data_bars + 0.16 * ftr1 + 0.65 * t_ftr1 + 0.24 * col_rule + 0.18 * row_rules,
+        p1_g + 0.40 * border + 0.52 * corners + 0.48 * hdr1 * (1.0 - 0.82 * t_hdr1) + 0.50 * amber_pills + 0.68 * cyan_pills + 0.58 * ledger_txt + 0.46 * data_bars + 0.12 * ftr1 + 0.52 * t_ftr1 + 0.18 * col_rule + 0.14 * row_rules,
+        p1_b + 0.12 * border + 0.16 * corners + 0.10 * hdr1 * (1.0 - 0.82 * t_hdr1) + 0.10 * amber_pills + 0.74 * cyan_pills + 0.22 * ledger_txt + 0.14 * data_bars + 0.10 * ftr1 + 0.18 * t_ftr1 + 0.10 * col_rule + 0.08 * row_rules,
+    ], axis=-1) * (scan * vig)[:, :, None]
+    atlas[:, 0:TW, :] = np.clip(p1, 0.0, 0.86)
+
+    # ===== PANEL 2 (CENTER): Wireframe Orbital Tactical Projection of Telos IV & Citadel Station =====
+    p2_r = np.full((H, TW), 0.018, dtype=np.float32)
+    p2_g = np.full((H, TW), 0.065, dtype=np.float32)
+    p2_b = np.full((H, TW), 0.135, dtype=np.float32)
+    # Fine tactical polar & cartesian grid
+    grid2 = (
+        ((np.abs((u * 12.0) % 1.0 - 0.5) > 0.475) | (np.abs((v * 12.0) % 1.0 - 0.5) > 0.475))
+        & (u > 0.05) & (u < 0.95) & (v > 0.13) & (v < 0.84)
+    ).astype(np.float32) * 0.14
+    hdr2 = ((v > 0.85) & (v < 0.94) & (u > 0.05) & (u < 0.95)).astype(np.float32)
+    t_hdr2 = render_aurebesh_text(H, TW, "TELOS IV ORBIT", 0.11, 0.89, 0.862, 0.93, stroke=0.0068)
+    t_ftr2 = render_aurebesh_text(H, TW, "CITADEL GRID", 0.20, 0.80, 0.055, 0.115, stroke=0.0060)
+
+    # Planet Telos IV 3D wireframe sphere centered at (0.50, 0.49), radius R=0.23, tilted 18 deg!
+    cx, cy, R = 0.50, 0.49, 0.225
+    ang_t = math.radians(18.0)
+    du, dv = u - cx, v - cy
+    tu = du * math.cos(ang_t) + dv * math.sin(ang_t)
+    tv = -du * math.sin(ang_t) + dv * math.cos(ang_t)
+    dist = np.hypot(du, dv)
+    in_sphere = dist <= R
+    # Sphere limb & soft atmospheric glow
+    limb = np.exp(-((dist - R) / 0.0065) ** 2)
+    atmo = np.clip(1.0 - np.abs(dist - R) / 0.045, 0.0, 1.0) * 0.22
+    # Wireframe latitude circles & meridian ellipses inside tilted sphere
+    wire = np.zeros((H, TW), dtype=np.float32)
+    for lat_f in (-0.72, -0.42, -0.14, 0.14, 0.42, 0.72):
+        wire = np.maximum(wire, np.exp(-((tv - lat_f * R) / 0.0045) ** 2) * in_sphere)
+    # Meridians: x_proj = sqrt(R^2 - tv^2) * sin(lon)
+    r_slice = np.sqrt(np.maximum(R * R - tv * tv, 1e-6))
+    for lon_deg in (-65, -35, 0, 35, 65):
+        s_lon = math.sin(math.radians(lon_deg))
+        wire = np.maximum(wire, np.exp(-((tu - r_slice * s_lon) / 0.0045) ** 2) * in_sphere)
+    # Soft emerald-cyan restoration zone patch on Telos northern hemisphere
+    rest_patch = (in_sphere & (tv > 0.04) & (tv < 0.15) & (tu > -0.11) & (tu < 0.08)).astype(np.float32) * 0.28
+
+    # Tilted elliptical Citadel Station orbital ring around Telos IV!
+    ring_ang = math.radians(-22.0)
+    ru = du * math.cos(ring_ang) + dv * math.sin(ring_ang)
+    rv = -du * math.sin(ring_ang) + dv * math.cos(ring_ang)
+    ell = np.hypot(ru / 0.365, rv / 0.125)
+    # Front arc passes over planet; back arc occluded behind planet!
+    front_arc = (rv <= 0.0) | (~in_sphere)
+    orbit_ring = np.exp(-((ell - 1.0) / 0.022) ** 2) * front_arc
+    # Outer tactical targeting ring & 4 cardinal tick marks
+    targ_ring = np.exp(-((dist - 0.315) / 0.0045) ** 2) * (((np.arctan2(dv, du) * 8.0 / math.pi) % 1.0) < 0.65)
+    cross = (
+        ((np.abs(du) < 0.003) & (np.abs(dv) > 0.26) & (np.abs(dv) < 0.35))
+        | ((np.abs(dv) < 0.003) & (np.abs(du) > 0.26) & (np.abs(du) < 0.35))
+    ).astype(np.float32)
+    # 6 Citadel Station orbital module beacon nodes along the orbital ellipse (amber highlights!)
+    beacons = np.zeros((H, TW), dtype=np.float32)
+    for k in range(6):
+        ba = k * (math.tau / 6.0) + 0.35
+        bx_r, by_r = 0.365 * math.cos(ba), 0.125 * math.sin(ba)
+        if by_r > 0.0 and math.hypot(bx_r, by_r) < R:
+            continue
+        bx = cx + bx_r * math.cos(-ring_ang) + by_r * math.sin(-ring_ang)
+        by = cy - bx_r * math.sin(-ring_ang) + by_r * math.cos(-ring_ang)
+        beacons = np.maximum(beacons, np.exp(-((u - bx) ** 2 + (v - by) ** 2) / (0.013 ** 2)))
+    # Side vertical telemetry scale ticks on far left & right flanks
+    side_bars = (
+        (((u > 0.065) & (u < 0.105)) | ((u > 0.895) & (u < 0.935)))
+        & (v > 0.22) & (v < 0.76)
+        & (((v * 26.0) % 1.0) < 0.45)
+    ).astype(np.float32) * 0.65
+
+    cy_sig = np.clip(border * 0.7 + corners * 0.85 + limb + wire * 0.78 + targ_ring * 0.65 + cross * 0.75 + side_bars + t_ftr2 * 0.85, 0.0, 1.0)
+    p2 = np.stack([
+        p2_r + grid2 * 0.15 + 0.12 * hdr2 * (1.0 - 0.80 * t_hdr2) + 0.18 * cy_sig + 0.78 * beacons + 0.58 * orbit_ring + 0.08 * atmo + 0.08 * rest_patch,
+        p2_g + grid2 * 0.55 + 0.58 * hdr2 * (1.0 - 0.80 * t_hdr2) + 0.72 * cy_sig + 0.56 * beacons + 0.72 * orbit_ring + 0.48 * atmo + 0.55 * rest_patch,
+        p2_b + grid2 * 0.80 + 0.74 * hdr2 * (1.0 - 0.80 * t_hdr2) + 0.82 * cy_sig + 0.14 * beacons + 0.68 * orbit_ring + 0.68 * atmo + 0.34 * rest_patch,
+    ], axis=-1) * (scan * vig)[:, :, None]
+    atlas[:, TW : 2 * TW, :] = np.clip(p2, 0.0, 0.86)
+
+    # ===== PANEL 3 (RIGHT): Subspace Frequency Spectrum, Power-Conduit Schematic & Security Bar Graphs =====
+    p3_r = np.full((H, TW), 0.018, dtype=np.float32)
+    p3_g = np.full((H, TW), 0.070, dtype=np.float32)
+    p3_b = np.full((H, TW), 0.085, dtype=np.float32)
+    hdr3 = ((v > 0.82) & (v < 0.93) & (u > 0.05) & (u < 0.95)).astype(np.float32)
+    t_hdr3 = render_aurebesh_text(H, TW, "SUBSPACE PWR", 0.08, 0.88, 0.835, 0.915, stroke=0.0072)
+    # Section divider lines at v=0.58 and v=0.36
+    div3 = (((np.abs(v - 0.58) < 0.004) | (np.abs(v - 0.35) < 0.004)) & (u > 0.05) & (u < 0.95)).astype(np.float32)
+
+    # Upper zone (v=0.60..0.79): Subspace oscilloscope frequency spectrum (cyan carrier + amber harmonic)
+    in_osc = (u > 0.06) & (u < 0.94) & (v > 0.59) & (v < 0.80)
+    osc_grid = in_osc & ((np.abs((u * 14.0) % 1.0 - 0.5) > 0.47) | (np.abs((v * 20.0) % 1.0 - 0.5) > 0.46))
+    wy1 = 0.695 + 0.068 * np.sin(u * 22.0) * np.exp(-((u - 0.50) * 2.1) ** 2) + 0.022 * np.sin(u * 64.0)
+    wy2 = 0.695 + 0.044 * np.cos(u * 34.0 + 0.8) * np.exp(-((u - 0.48) * 1.9) ** 2)
+    wave_cy = np.exp(-((v - wy1) / 0.0085) ** 2) * in_osc
+    wave_am = np.exp(-((v - wy2) / 0.0065) ** 2) * in_osc * 0.85
+
+    # Middle zone (v=0.37..0.56): Power-conduit bus schematic with glowing relay nodes!
+    conduit = np.zeros((H, TW), dtype=np.float32)
+    for (ax, ay), (bx, by) in [
+        ((0.09, 0.52), (0.38, 0.52)), ((0.38, 0.52), (0.48, 0.46)), ((0.48, 0.46), (0.91, 0.46)),
+        ((0.09, 0.41), (0.58, 0.41)), ((0.58, 0.41), (0.68, 0.46)),
+        ((0.28, 0.52), (0.28, 0.41)), ((0.76, 0.53), (0.76, 0.40)), ((0.64, 0.53), (0.91, 0.53)),
+    ]:
+        _draw_seg(conduit, u, v, (ax, ay), (bx, by), half_w=0.0065)
+    nodes_cy = np.zeros((H, TW), dtype=np.float32)
+    nodes_am = np.zeros((H, TW), dtype=np.float32)
+    for nx, ny, is_a in [(0.14, 0.52, False), (0.28, 0.465, True), (0.48, 0.46, False), (0.68, 0.46, True), (0.76, 0.53, False), (0.86, 0.46, False)]:
+        blob = np.exp(-((u - nx) ** 2 + (v - ny) ** 2) / (0.017 ** 2))
+        if is_a:
+            nodes_am = np.maximum(nodes_am, blob)
+        else:
+            nodes_cy = np.maximum(nodes_cy, blob)
+
+    # Lower zone (v=0.06..0.33): 12-column security sector bar graph equalizer!
+    bar_vals = [0.62, 0.84, 0.52, 0.94, 0.76, 0.46, 0.88, 0.68, 0.92, 0.56, 0.78, 0.42]
+    bars_em = np.zeros((H, TW), dtype=np.float32)
+    bars_pk = np.zeros((H, TW), dtype=np.float32)
+    for bi, bh in enumerate(bar_vals):
+        bx0 = 0.075 + bi * 0.072
+        bx1 = bx0 + 0.050
+        top_v = 0.07 + bh * 0.23
+        seg_mask = (((v * 48.0) % 1.0) < 0.72).astype(np.float32)
+        m_bar = ((u > bx0) & (u < bx1) & (v > 0.07) & (v < top_v - 0.022)).astype(np.float32) * seg_mask
+        m_pk = ((u > bx0) & (u < bx1) & (v >= top_v - 0.022) & (v < top_v)).astype(np.float32)
+        bars_em = np.maximum(bars_em, m_bar)
+        bars_pk = np.maximum(bars_pk, m_pk)
+
+    p3 = np.stack([
+        p3_r + 0.14 * border + 0.22 * corners + 0.12 * hdr3 * (1.0 - 0.82 * t_hdr3) + 0.16 * wave_cy + 0.80 * wave_am + 0.20 * conduit + 0.16 * nodes_cy + 0.82 * nodes_am + 0.16 * bars_em + 0.82 * bars_pk + 0.12 * div3,
+        p3_g + 0.62 * border + 0.72 * corners + 0.68 * hdr3 * (1.0 - 0.82 * t_hdr3) + 0.78 * wave_cy + 0.54 * wave_am + 0.68 * conduit + 0.78 * nodes_cy + 0.54 * nodes_am + 0.74 * bars_em + 0.54 * bars_pk + 0.42 * div3 + 0.12 * osc_grid,
+        p3_b + 0.56 * border + 0.68 * corners + 0.58 * hdr3 * (1.0 - 0.82 * t_hdr3) + 0.80 * wave_cy + 0.12 * wave_am + 0.52 * conduit + 0.72 * nodes_cy + 0.12 * nodes_am + 0.56 * bars_em + 0.12 * bars_pk + 0.42 * div3 + 0.16 * osc_grid,
+    ], axis=-1) * (scan * vig)[:, :, None]
+    atlas[:, 2 * TW : 3 * TW, :] = np.clip(p3, 0.0, 0.86)
+
+    emissive = np.clip(atlas * 0.74, 0.0, 0.66).astype(np.float32)
+    mats["screens"] = make_pbr_mat(
+        "pr_sw_comp_3screen_atlas",
+        tmp_dir,
+        atlas,
+        emissive=emissive,
+        emissive_strength=0.95,
+        metallic=0.06,
+        roughness=0.14,
+        double_sided=False,
+        extras={"pulse_hz": 0.35, "emissive_boost": 1.0},
+    )
+    return mats
+
+
 # ---------------------------------------------------------------------------
-# 1. pr_env_comp_pnl.glb — Old Republic T-Shaped Tactical Computer Console
+# 1. pr_env_comp_pnl.glb — Old Republic 3-Screen Tactical Computer Console
 #    Vanilla plc_comppnl: X=[-0.84,0.85], Y=[-0.02,0.38], Z=[0,1.44], front -Y
+#    3 UNMISTAKABLY DISTINCT Star Wars 3951 BBY UI screens on a 1536x512 atlas,
+#    newly-installed Citadel Station brushed titanium finish, 0% inverted UVs!
 # ---------------------------------------------------------------------------
 
 def build_env_comp_pnl(c: StarWarsMaterialCache) -> list[bpy.types.Object]:
+    cm = _make_comp_3screen_materials(c.tmp_dir)
     bm_ds, bm_dk, bm_br, bm_rb = bmesh.new(), bmesh.new(), bmesh.new(), bmesh.new()
     bm_scr, bm_cy, bm_am = bmesh.new(), bmesh.new(), bmesh.new()
 
@@ -86,33 +384,38 @@ def build_env_comp_pnl(c: StarWarsMaterialCache) -> list[bpy.types.Object]:
         add_cylinder(bm_dk, (cx, 0.355, 0.52), 0.024, 0.024, 0.88, segs=12)
 
     # Sweeping Old Republic T-wing upper console deck (X=[-0.83,0.83], Z=0.92..1.44)
-    # Center hooded tactical monitor bay angled back ~16 deg so screen faces -Y/+Z
+    # Center hooded tactical monitor bay angled back ~13 deg so screen faces -Y/+Z
     tilt = -0.22
     add_beveled_box(bm_dk, (0.0, 0.20, 1.18), (0.74, 0.28, 0.46), bevel=0.022, rot_xyz=(tilt, 0.0, 0.0))
     # Protective overhanging top & side glare hood shrouding the main screen
     add_beveled_box(bm_ds, (0.0, 0.13, 1.405), (0.78, 0.32, 0.055), bevel=0.012, rot_xyz=(tilt, 0.0, 0.0))
     for sx in (-0.365, 0.365):
         add_beveled_box(bm_ds, (sx, 0.145, 1.19), (0.05, 0.30, 0.44), bevel=0.010, rot_xyz=(tilt, 0.0, 0.0))
-    add_quad_panel(bm_scr, (0.0, 0.058, 1.198), 0.62, 0.34, rot_xyz=(tilt, 0.0, 0.0))
+    # CENTER SCREEN (Panel 2: Wireframe Telos IV Orbital Tactical Projection!)
+    _add_uv_quad_panel(
+        bm_scr, (0.0, 0.056, 1.198), 0.62, 0.34,
+        rot_xyz=(tilt, 0.0, 0.0), uv_rect=(1.0 / 3.0 + 0.004, 0.008, 2.0 / 3.0 - 0.004, 0.992),
+    )
 
-    # Sweeping tapered lateral telemetry wings (matching iconic KOTOR II plc_comppnl silhouette!)
+    # Sweeping tapered lateral telemetry wings — Left = Ledger/Manifest, Right = Subspace/Power/Bars!
+    wing_uvs = {
+        -1.0: (0.004, 0.008, 1.0 / 3.0 - 0.004, 0.992),           # Left wing: Aurebesh Ledger
+        +1.0: (2.0 / 3.0 + 0.004, 0.008, 1.0 - 0.004, 0.992),     # Right wing: Subspace + Power + Bars
+    }
     for sign in (-1.0, 1.0):
-        # Tapered wing body extending from |X|=0.36 to 0.83
         add_tapered_box(
             bm_ds, (sign * 0.59, 0.22, 1.19),
             (0.46, 0.24), (0.42, 0.20), 0.32,
             bevel=0.016, rot_xyz=(tilt, 0.0, -sign * 0.10),
         )
-        # Wing armor bezel & recessed auxiliary diagnostic readout screen
         add_beveled_box(
             bm_dk, (sign * 0.57, 0.125, 1.21),
-            (0.34, 0.05, 0.22), bevel=0.008, rot_xyz=(tilt, 0.0, -sign * 0.10),
+            (0.36, 0.05, 0.24), bevel=0.008, rot_xyz=(tilt, 0.0, -sign * 0.10),
         )
-        add_quad_panel(
-            bm_scr, (sign * 0.568, 0.097, 1.215),
-            0.27, 0.16, rot_xyz=(tilt, 0.0, -sign * 0.10),
+        _add_uv_quad_panel(
+            bm_scr, (sign * 0.568, 0.095, 1.215),
+            0.29, 0.18, rot_xyz=(tilt, 0.0, -sign * 0.10), uv_rect=wing_uvs[sign],
         )
-        # Wing end-cap cooling fins & brass tie-collar
         add_beveled_box(
             bm_dk, (sign * 0.81, 0.24, 1.19),
             (0.045, 0.20, 0.26), bevel=0.008, rot_xyz=(tilt, 0.0, -sign * 0.10),
@@ -125,24 +428,22 @@ def build_env_comp_pnl(c: StarWarsMaterialCache) -> list[bpy.types.Object]:
     # Sloped physical keypad / data-input ledge protruding cleanly to Y=-0.02
     add_beveled_box(bm_dk, (0.0, 0.065, 0.935), (0.76, 0.17, 0.055), bevel=0.010, rot_xyz=(-0.48, 0.0, 0.0))
     add_beveled_box(bm_rb, (0.0, 0.035, 0.955), (0.64, 0.11, 0.016), bevel=0.003, segs=1, rot_xyz=(-0.48, 0.0, 0.0))
-    # Sculpted tactile Star Wars keypad rows (recessed micro-keys, restrained accent LEDs)
     for row_i, (ky, kz) in enumerate([(0.055, 0.975), (0.015, 0.955)]):
         for col_i in range(-4, 5):
             kx = col_i * 0.068
             target_bm = bm_cy if (row_i == 0 and col_i in (-3, -2, 2)) else (bm_am if (row_i == 0 and col_i == 3) else bm_ds)
             add_beveled_box(target_bm, (kx, ky, kz), (0.046, 0.024, 0.016), bevel=0.003, segs=1, rot_xyz=(-0.48, 0.0, 0.0))
-    # Subtle header status indicator pips along upper bezel
     for lx, lbm in [(-0.26, bm_cy), (-0.21, bm_cy), (-0.16, bm_am), (0.21, bm_cy), (0.26, bm_am)]:
         add_beveled_box(lbm, (lx, 0.01, 1.39), (0.032, 0.018, 0.014), bevel=0.002, segs=1, rot_xyz=(tilt, 0.0, 0.0))
 
     return [
-        make_mesh_obj("comp_ds", bm_ds, c.get("durasteel")),
-        make_mesh_obj("comp_dk", bm_dk, c.get("dark_chassis")),
-        make_mesh_obj("comp_br", bm_br, c.get("aged_brass")),
-        make_mesh_obj("comp_rb", bm_rb, c.get("rubber_trim")),
-        make_mesh_obj("comp_scr", bm_scr, c.get("comp_screen")),
-        make_mesh_obj("comp_cy", bm_cy, c.get("led_cyan")),
-        make_mesh_obj("comp_am", bm_am, c.get("led_amber")),
+        _make_uv_clean_obj("comp_ds", bm_ds, cm["steel"]),
+        _make_uv_clean_obj("comp_dk", bm_dk, cm["dark"]),
+        _make_uv_clean_obj("comp_br", bm_br, cm["brass"]),
+        _make_uv_clean_obj("comp_rb", bm_rb, c.get("rubber_trim")),
+        _make_uv_clean_obj("comp_scr", bm_scr, cm["screens"], recalc=False),
+        _make_uv_clean_obj("comp_cy", bm_cy, c.get("led_cyan")),
+        _make_uv_clean_obj("comp_am", bm_am, c.get("led_amber")),
     ]
 
 

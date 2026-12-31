@@ -3899,6 +3899,14 @@ impl RedeemedPbrGpu {
             };
             let template_ptr = Arc::as_ptr(&gpu_inst.template) as usize;
             let is_nar = gpu_inst.resref.starts_with("pr_nar_");
+            let top_idx = scene.top_instance(inst_idx);
+            let gob_alpha = inst
+                .gob
+                .alpha
+                .min(inst.gob.material.alpha)
+                .min(scene.instances.get(top_idx).map_or(1.0, |t| t.gob.alpha.min(t.gob.material.alpha)))
+                .clamp(0.0, 1.0);
+            let gob_faded = gob_alpha < 0.99;
 
             for (p_idx, prim) in gpu_inst.template.primitives.iter().enumerate() {
                 if !prim.skinned && gpu_inst.state.node_is_hidden(prim.node_idx) {
@@ -3910,7 +3918,7 @@ impl RedeemedPbrGpu {
                     .get(prim.material_idx)
                     .copied()
                     .unwrap_or(DEFAULT_MATERIAL_META);
-                let is_blend = meta.alpha_mode == GlbAlphaMode::Blend;
+                let is_blend = meta.alpha_mode == GlbAlphaMode::Blend || gob_faded;
                 if !in_camera && is_blend {
                     continue;
                 }
@@ -3925,6 +3933,14 @@ impl RedeemedPbrGpu {
                     base_color[1] *= tf[1];
                     base_color[2] *= tf[2];
                 }
+                if gob_faded {
+                    base_color[3] *= gob_alpha;
+                }
+                let eff_alpha_cutoff = if meta.alpha_mode == GlbAlphaMode::Mask && gob_faded {
+                    meta.alpha_cutoff * gob_alpha
+                } else {
+                    meta.alpha_cutoff
+                };
                 let uv_scroll_pulse = if is_nar && meta.uv_scroll_pulse == [0.0, 0.0, 0.0, 1.0] {
                     resolve_nar_uv_scroll_pulse(&gpu_inst.resref, meta.emissive_factor, meta.alpha_mode)
                 } else {
@@ -3938,7 +3954,7 @@ impl RedeemedPbrGpu {
                         meta.emissive_factor[0],
                         meta.emissive_factor[1],
                         meta.emissive_factor[2],
-                        meta.alpha_cutoff,
+                        eff_alpha_cutoff,
                     ],
                     pbr_params: [
                         meta.metallic_factor,

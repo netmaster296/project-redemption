@@ -49,6 +49,7 @@ pub mod resonance_cascades;
 pub mod telos_ambush;
 pub mod telos_tsf_dispatch;
 pub mod onderon_diplomat;
+pub mod ithorian_attack;
 pub mod polar_vision;
 pub mod torment_philosophy;
 pub mod telos_palindrome;
