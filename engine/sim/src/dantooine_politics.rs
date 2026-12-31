@@ -40,7 +40,7 @@ use tsl_world::ObjectId;
 
 use crate::area::Thing;
 use crate::barks::Said;
-use crate::disturbances::{award_undivided_alignment, exile_pc};
+use crate::disturbances::{PLANET_DANTOOINE, award_undivided_alignment, exile_pc};
 use crate::faction_bridge::{self, FactionId, adjust_rep_with_notice, is_goto_unlocked};
 use crate::script::Runner;
 use crate::torment_philosophy::{exile_effective_intelligence, exile_effective_wisdom};
@@ -85,8 +85,6 @@ pub const DAN_CYCLES_INT_DC: u8 = 16;
 
 /// Custom Journal plot tag (`<= 16` lowercase ASCII bytes).
 pub const JRL_DAN_POLITICS: &str = "pr_dan_pol";
-/// `planetary.2da` row `1` = Dantooine.
-const PLANET_DANTOOINE: i32 = 1;
 
 // --- Entity Tags, Templates, Dialogue & Script ResRefs (All <= 16 Lowercase ASCII Bytes) ------------
 
@@ -2101,11 +2099,13 @@ mod tests {
             );
         }
 
-        // 3. Journal entries pure ASCII and zero leaked IDs.
+        // 3. Journal entries pure ASCII, planetary.2da row 0 (Dantooine), and zero leaked IDs.
+        assert_eq!(PLANET_DANTOOINE, 0);
         for state in [10, 20, 30] {
             let (title, body, _done, planet) =
                 custom_journal_entry(JRL_DAN_POLITICS, state).expect("journal entry");
             assert_eq!(planet, PLANET_DANTOOINE);
+            assert_eq!(planet, 0);
             assert!(title.is_ascii() && body.is_ascii());
             assert!(!body.contains("PR_") && !body.contains("601dan") && !body.contains("605dan"));
         }
