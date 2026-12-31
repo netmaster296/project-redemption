@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Project Redemption — Bespoke 4K Radiant Coastal Telos IV Surface Sky Dome (`231tel` / `233tel`)
+Project Redemption -- Bespoke 4K Radiant Coastal Telos IV Surface Sky Dome (`231tel` / `233tel`)
 Clean-room procedural 3D spherical atmosphere generator -> `pack/textures/pr_tel_surf_sky.png`
 plus a 6-panel 3D perspective viewport preview sheet for visual QA.
 
@@ -18,7 +18,7 @@ Coordinate convention (exact 1:1 match with `engine/render/src/env_overhaul.rs::
     216/255 G/B bloom threshold) so the golden corona and crepuscular sunbeams stay vivid and
     incandescent instead of desaturating into grey!
 
-Strictly writes ONLY `pr_tel_surf_sky.png` (and optional preview PNG) — NEVER touches `201tel..209tel`
+Strictly writes ONLY `pr_tel_surf_sky.png` (and optional preview PNG) -- NEVER touches `201tel..209tel`
 Citadel Station skies or `pr_sky_telos_citadel.png`.
 
 Usage:
@@ -364,7 +364,7 @@ def build_telos_surface_sky(
     sy_l = dx * s_up[0] + dy * s_up[1] + dz * s_up[2]
     s_ang = np.arctan2(sy_l, sx_l)
 
-    # 4a. Rich warm honey-gold atmospheric aureole (tight, luminous, saturated gold — NOT grey-white!)
+    # 4a. Rich warm honey-gold atmospheric aureole (tight, luminous, saturated gold -- NOT grey-white!)
     aureole_wide = np.exp(-((ang_deg / 14.0) ** 1.65)) * 0.42
     aureole_tight = np.exp(-((ang_deg / 5.4) ** 1.85)) * 0.82
     # 4b. Crisp warm golden crepuscular rays radiating delicately around the sun
@@ -404,65 +404,161 @@ def build_telos_surface_sky(
     core_t = np.clip(disc_core * above_hor, 0.0, 1.0)
 
     # -----------------------------------------------------------------------
-    # 5. FAINT DISTANT RESTORATION ZONE SHIELD GLOW COLUMNS ON FAR HORIZON
+    # 5. INFINITE-HORIZON RESTORATION SHIELD WALLS & VIOLENT CHAOS WASTE DIVIDE!
+    #    Inside / Overhead & Northern Coastal Bay (az 28..136 deg): radiant golden
+    #    sun, pure deep sapphire sky, sparkling ocean -- an Ithorian paradise!
+    #    Beyond the Shield Perimeter (West, South, East & Far NW/NE flanks):
+    #    desolate dead red-dust & scorched-obsidian Chaos Waste, swirling rust-red
+    #    dust storms, sickly yellow-green acid haze, and distant receding shield
+    #    curtains marching to infinity along the horizon -- sharply DIVIDED from
+    #    the calm sunlit Restoration Zone!
     # -----------------------------------------------------------------------
     phi_deg = np.degrees(phi)
-    for sh_az, sh_w, sh_h, sh_str in [
-        (18.0, 1.25, 12.5, 0.12),
-        (128.0, 1.35, 13.5, 0.14),
-        (206.0, 1.20, 11.5, 0.12),
-        (308.0, 1.30, 12.0, 0.11),
-    ]:
+    p1d = phi[0]
+
+    # Open sunlit turquoise ocean bay window centered on NNE/N (`az ~ 28..140 deg`),
+    # keeping the ENTIRE coastal ocean below the golden ENE sun 100% pure sparkling turquoise sea!
+    # Strictly restrict the dead Chaos Waste badlands, red dust storm & acid haze to exterior land
+    # sectors (`az ~ 146..360` and `0..24` -- West, South-West, South, South-East, East)!
+    ocean_daz = np.abs(((np.degrees(p1d) - 84.0 + 180.0) % 360.0) - 180.0)
+    ocean_arc = _smoothstep(64.0, 48.0, ocean_daz)
+    waste_mask_1d = np.clip(1.0 - ocean_arc, 0.0, 1.0)
+    waste_mask = waste_mask_1d[None, :]
+
+    # 5a. Violent turbulent rust-red dust storm bank churning outside the shields (`elev 0..17 deg`)
+    #     Visibly sheared off into a sharp atmospheric divide wall by the Restoration Shields!
+    R_w = 14.0
+    dz_w = np.maximum(dz, 0.012)
+    t_w = np.minimum(np.sqrt((R_w * dz_w) ** 2 + 2.0 * R_w * 0.65 + 0.42) - R_w * dz_w, 8.0)
+    wx_p = dx * t_w * 1.45
+    wy_p = dy * t_w * 1.45
+    wz_p = (dz * t_w + 0.5) * 1.85
+    # Shear turbulence sideways so the exterior red dust storm looks genuinely violent & roiling!
+    w_warp = fbm_3d(wx_p * 0.75 + 2.1, wy_p * 0.75 - 3.4, wz_p * 0.85, 23881, octaves=3) - 0.5
+    dust_turb = fbm_3d(wx_p + w_warp * 0.95, wy_p - w_warp * 0.85, wz_p * 1.15, 23893, octaves=5)
+    dust_billow = np.clip((dust_turb - 0.30) * 2.6, 0.0, 1.0)
+    dust_billow = dust_billow * dust_billow * (3.0 - 2.0 * dust_billow)
+    # Sharp upper cap at ~15..19 deg (held down & separated from the serene sapphire Restoration dome!)
+    storm_ceiling = 15.8 + 4.8 * fbm_1d_periodic(p1d + 0.7, 9, 23899, octaves=4)[None, :]
+    dust_elev_env = _smoothstep(-1.5, 2.0, elev_deg) * _smoothstep(storm_ceiling + 3.5, storm_ceiling - 5.8, elev_deg)
+    # Keep solar disc rift clean so the gorgeous coastal sun blazes unclouded!
+    dust_alpha = np.clip(dust_billow * dust_elev_env * waste_mask * _smoothstep(10.0, 26.0, ang_deg) * 0.82, 0.0, 0.82)
+    # Dark turbulent rust-crimson / burnt-ochre storm shadows lit along upper edges by warm dust scatter
+    dust_dark = np.array([0.22, 0.075, 0.050], dtype=np.float32)
+    dust_mid = np.array([0.52, 0.19, 0.100], dtype=np.float32)
+    dust_crest = np.array([0.64, 0.29, 0.135], dtype=np.float32)
+    crest_t = _smoothstep(3.0, 14.0, elev_deg) * np.clip(dust_turb * 1.2, 0.0, 1.0)
+    dust_rgb = (
+        dust_dark * (1.0 - dust_billow[:, :, None])
+        + dust_mid * dust_billow[:, :, None]
+        + (dust_crest - dust_mid) * (crest_t * 0.55)[:, :, None]
+    )
+    img = img * (1.0 - dust_alpha[:, :, None]) + dust_rgb * dust_alpha[:, :, None]
+
+    # 5b. Sickly yellow-amber sulfuric acid-mist haze pooling along lower wasteland craters (`elev 0..7.5 deg`)
+    acid_n = fbm_3d(wx_p * 1.3 + 5.2, wy_p * 1.3 - 1.8, wz_p * 1.1, 23917, octaves=4)
+    acid_band = (
+        np.clip((acid_n - 0.42) * 3.0, 0.0, 1.0)
+        * _smoothstep(-1.0, 1.4, elev_deg)
+        * _smoothstep(8.4, 1.8, elev_deg)
+        * waste_mask
+        * 0.48
+    )
+    img = img * (1.0 - acid_band[:, :, None] * 0.58) + np.array([0.48, 0.50, 0.10], dtype=np.float32) * (acid_band * 0.72)[:, :, None]
+
+    # 5c. Crisp luminous Cyan-Emerald Atmospheric Shield Divide Glow + Infinite Perspective Shield Columns
+    #     Stretching away to the horizon along SW (248..268), NW (142..162), NE (12..28), SE (296..314)
+    #     so the continent-spanning shield walls visually march on to infinity!
+    shield_divide_glow = (
+        np.exp(-(((elev_deg - 15.2) / 4.2) ** 2))
+        * waste_mask
+        * _smoothstep(10.0, 24.0, ang_deg)
+        * 0.18
+    )
+    img += np.array([0.14, 0.56, 0.62], dtype=np.float32) * shield_divide_glow[:, :, None]
+
+    horizon_shield_runs = [
+        # (az_deg, width_deg, height_deg, strength) -- perspective-receding infinite shield rays to horizon!
+        (144.0, 1.30, 18.5, 0.28),
+        (151.5, 0.95, 14.8, 0.22),
+        (157.5, 0.72, 11.8, 0.17),
+        (162.0, 0.55, 9.2,  0.13),
+        (250.0, 1.25, 18.0, 0.26),
+        (257.5, 0.92, 14.2, 0.20),
+        (263.0, 0.68, 10.8, 0.15),
+        (267.5, 0.50, 8.4,  0.11),
+        (296.0, 1.20, 17.0, 0.25),
+        (303.5, 0.88, 13.4, 0.19),
+        (309.5, 0.64, 10.2, 0.14),
+        (24.0,  1.25, 17.5, 0.25),
+        (17.5,  0.90, 13.6, 0.19),
+        (12.0,  0.65, 10.4, 0.14),
+        (7.5,   0.48, 8.2,  0.11),
+    ]
+    for sh_az, sh_w, sh_h, sh_str in horizon_shield_runs:
         daz_s = ((phi_deg - sh_az + 180.0) % 360.0) - 180.0
         beam = (
             np.exp(-((daz_s / sh_w) ** 2))
-            * _smoothstep(0.0, 2.0, elev_deg)
-            * _smoothstep(sh_h, 2.0, elev_deg)
+            * _smoothstep(0.0, 2.2, elev_deg)
+            * _smoothstep(sh_h, 2.2, elev_deg)
         )
-        img += np.array([0.16, 0.66, 0.74], dtype=np.float32) * (beam * sh_str)[:, :, None]
+        img += np.array([0.16, 0.64, 0.72], dtype=np.float32) * (beam * sh_str)[:, :, None]
 
     # -----------------------------------------------------------------------
-    # 6. CRISP DISTANT TELOS COASTAL HORIZON (OPEN OCEAN N/NE + SCARRED/EMERALD BLUFFS S/W)
+    # 6. DEAD BARREN CHAOS WASTE HORIZON RIDGES (ZERO VEGETATION!) + CRYSTAL NORTH SEA
+    #    Jagged scorched-obsidian craters & rust-red dead mesas strictly across W/S/E;
+    #    pure sparkling sunlit turquoise coastal ocean across the open northern bay (`az 28..140`)!
     # -----------------------------------------------------------------------
-    p1d = phi[0]
-    # Keep northern ocean bay (az 20..145 deg, centered on N=90) clean open sea horizon!
-    ocean_arc = _smoothstep(0.15, 0.72, np.sin(p1d))
-    land_mask = 1.0 - ocean_arc * 0.92
-    far_ridge = (0.15 + 3.6 * land_mask) * (0.35 + 0.65 * fbm_1d_periodic(p1d, 7, 2341, octaves=5))
-    near_bluff = (0.05 + 2.0 * land_mask) * (0.30 + 0.70 * fbm_1d_periodic(p1d + 1.4, 12, 2347, octaves=5))
+    crag_a = fbm_1d_periodic(p1d, 11, 2341, octaves=5)
+    crag_b = fbm_1d_periodic(p1d + 1.4, 17, 2347, octaves=5)
+    # Sharpen jagged volcanic ridges so the Chaos Waste skyline reads as cleaved mesas, not flat hills!
+    far_ridge = (5.2 * waste_mask_1d) * (0.20 + 0.80 * (crag_a ** 1.35))
+    near_bluff = (3.1 * waste_mask_1d) * (0.18 + 0.82 * (crag_b ** 1.45))
 
     def _comp_ridge(canvas: np.ndarray, h_1d: np.ndarray, base_c, haze_c, lit_c, h_mix: float, soft_deg: float) -> np.ndarray:
         h_2d = h_1d[None, :]
-        mask = _smoothstep(h_2d + soft_deg, h_2d - soft_deg, elev_deg) * _smoothstep(-0.3, 0.4, h_2d)
+        # Taper ridges smoothly at the coastal shoreline (-2.6..0.2 deg) so barren headlands meet
+        # the horizon cleanly instead of projecting a dark vertical wall below sea level!
+        mask = (
+            _smoothstep(h_2d + soft_deg, h_2d - soft_deg, elev_deg)
+            * _smoothstep(0.15, 0.70, h_2d)
+            * _smoothstep(-2.6, 0.25, elev_deg)
+        )
         rel_h = np.clip((h_2d - elev_deg) / np.maximum(h_2d + 5.0, 1.0), 0.0, 1.0)
         step_px = max(1, W // 768)
         dh = (np.roll(h_1d, -step_px) - np.roll(h_1d, step_px)) / (2.0 * step_px * 360.0 / W)
         tx = -np.sin(p1d)
         ty = np.cos(p1d)
         sun_az = tx * float(sun[0]) + ty * float(sun[1])
-        sun_face = np.clip(dh * sun_az * 2.0 + 0.38, 0.0, 1.0)
+        sun_face = np.clip(dh * sun_az * 2.0 + 0.36, 0.0, 1.0)
         crest = _smoothstep(0.45, 0.0, rel_h)
         bc = np.array(base_c, dtype=np.float32)
         hc = np.array(haze_c, dtype=np.float32)
         lc = np.array(lit_c, dtype=np.float32)
-        col = bc[None, None, :] * (1.0 - (sun_face[None, :] * crest * 0.46)[:, :, None]) + lc[None, None, :] * (sun_face[None, :] * crest * 0.46)[:, :, None]
-        lh = np.clip(h_mix + (1.0 - h_mix) * _smoothstep(0.0, -4.5, elev_deg) * 0.88, 0.0, 1.0)
+        col = bc[None, None, :] * (1.0 - (sun_face[None, :] * crest * 0.50)[:, :, None]) + lc[None, None, :] * (sun_face[None, :] * crest * 0.50)[:, :, None]
+        lh = np.clip(h_mix + (1.0 - h_mix) * _smoothstep(0.2, -2.4, elev_deg) * 0.85, 0.0, 1.0)
         col = col * (1.0 - lh[:, :, None]) + hc[None, None, :] * lh[:, :, None]
         return canvas * (1.0 - mask[:, :, None]) + col * mask[:, :, None]
 
-    img = _comp_ridge(img, far_ridge, (0.18, 0.28, 0.36), (0.48, 0.64, 0.72), (0.56, 0.60, 0.52), 0.56, 0.14)
-    img = _comp_ridge(img, near_bluff, (0.11, 0.20, 0.22), (0.38, 0.54, 0.64), (0.34, 0.46, 0.32), 0.38, 0.10)
+    # Far scorched red-dust mesas & dead obsidian craters (ZERO green vegetation!)
+    img = _comp_ridge(img, far_ridge, (0.14, 0.075, 0.065), (0.44, 0.21, 0.13), (0.52, 0.24, 0.14), 0.50, 0.14)
+    img = _comp_ridge(img, near_bluff, (0.09, 0.055, 0.055), (0.32, 0.16, 0.11), (0.36, 0.17, 0.11), 0.34, 0.10)
 
-    # Smooth sunlit coastal sea mist below horizon (zero harsh dark sea band step!) + golden solar water shimmer
-    sea_t = _smoothstep(0.2, -3.5, elev_deg) * _smoothstep(-11.0, -3.5, elev_deg) * ocean_arc[None, :]
-    sea_glint = (np.maximum(sun_az_2d, 0.0) ** 16.0) * _smoothstep(0.2, -2.5, elev_deg) * _smoothstep(-9.0, -2.2, elev_deg)
-    sea_base = np.array([0.28, 0.54, 0.66], dtype=np.float32)
-    img = img * (1.0 - sea_t[:, :, None] * 0.35) + sea_base * (sea_t * 0.35)[:, :, None]
-    img += np.array([0.52, 0.42, 0.18], dtype=np.float32) * (sea_glint * 0.58)[:, :, None]
+    # Pure crystal turquoise coastal sea + golden solar water shimmer across the ENTIRE northern ocean arc!
+    sea_t = _smoothstep(0.2, -2.8, elev_deg) * _smoothstep(-12.5, -2.8, elev_deg) * ocean_arc[None, :]
+    sea_glint = (np.maximum(sun_az_2d, 0.0) ** 16.0) * _smoothstep(0.2, -2.2, elev_deg) * _smoothstep(-10.0, -2.2, elev_deg) * ocean_arc[None, :]
+    sea_base = np.array([0.24, 0.52, 0.66], dtype=np.float32)
+    img = img * (1.0 - sea_t[:, :, None] * 0.62) + sea_base * (sea_t * 0.62)[:, :, None]
+    img += np.array([0.56, 0.45, 0.18], dtype=np.float32) * (sea_glint * 0.62)[:, :, None]
 
-    # Seamless sub-horizon fog skirt matching `231tel` coastal fog color
-    fog_t = _smoothstep(-3.0, -12.5, elev_deg)
-    img = img * (1.0 - fog_t[:, :, None]) + np.array(fog_rgb, dtype=np.float32) * fog_t[:, :, None]
+    # Seamless sub-horizon fog skirt: gentle wide azimuth transition from northern azure coastal mist
+    # to dusty exterior wasteland haze so there is ZERO harsh vertical edge below sea level!
+    fog_t = _smoothstep(-1.4, -10.5, elev_deg)
+    waste_sub_w = (1.0 - _smoothstep(82.0, 40.0, ocean_daz))[None, :]
+    fog_ocean = np.array(fog_rgb, dtype=np.float32)
+    fog_waste = np.array([0.40, 0.25, 0.20], dtype=np.float32)
+    sub_fog = fog_ocean[None, None, :] * (1.0 - waste_sub_w[:, :, None] * 0.58) + fog_waste[None, None, :] * (waste_sub_w[:, :, None] * 0.58)
+    img = img * (1.0 - fog_t[:, :, None]) + sub_fog * fog_t[:, :, None]
 
     # -----------------------------------------------------------------------
     # 7. CHROMATICITY-PRESERVING MAX-CHANNEL SHOULDER + FINAL BLAZING SOLAR CORE

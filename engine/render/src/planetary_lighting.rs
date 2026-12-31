@@ -102,8 +102,8 @@ pub struct PlanetaryLightingCatalog {
 }
 
 /// Radiant golden coastal sunlight direction for Telos IV Surface (`231tel` / `233tel`).
-/// Azimuth 52° (NNE-E, shining directly over `231tel`'s turquoise bay & offshore Restoration
-/// Shield arc while raking across the blasted western basalt cliffs), elevation 26.0° (visible
+/// Azimuth 52 deg (NNE-E, shining directly over `231tel`'s turquoise bay & offshore Restoration
+/// Shield arc while raking across the blasted western basalt cliffs), elevation 26.0 deg (visible
 /// in 3rd-person coastal vistas and casting crisp sculpted shadows). Synchronized 1:1 with
 /// `tools/assets/build_telos_surface_sky.py` (`pack/textures/pr_tel_surf_sky.png`).
 pub const TELOS_231_SUN_DIRECTION: [f32; 3] = [0.5535, 0.7085, 0.4384];
@@ -134,8 +134,8 @@ pub fn telos_surface_231tel_override() -> ModuleLightingOverride {
         shadow_bias: 0.00032,
         shadow_ortho_half: 115.0,
         fog_on: Some(true),
-        fog_near: Some(135.0),
-        fog_far: Some(920.0),
+        fog_near: Some(175.0),
+        fog_far: Some(1520.0),
         fog_colour: Some(TELOS_231_FOG_COLOUR),
         default_env_map: Some("cm_telbeach".to_string()),
         sky_dome: Some("telos_orbital".to_string()),

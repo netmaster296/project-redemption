@@ -1,4 +1,5 @@
-# Project Redemption — Telos IV Surface (`231tel`) Colossal Atmospheric Restoration Shields
+# Project Redemption -- Telos IV Surface (`231tel`) Colossal Horizon-Extending Atmospheric
+# Restoration Shields & Exterior Dead Chaos Waste Badlands
 # Declarative `[[room_replacements]]` manifest fragment for merging into `pack/env_models.toml`.
 #
 # All coordinates verified against `@scout`'s ground-truth `231tel.lyt` / `231tel.wok` extraction:
@@ -9,19 +10,24 @@
 #
 # Scale & Clearance Verification:
 #   - `pr_tel_surf_shield_pylon.glb`   : 22.38 x 22.38 x 111.91 m (radius 11.19 m, crown well at Z_local ~85 m)
-#   - `pr_tel_surf_shield_ray.glb`     : 120.00 x 120.00 x 340.00 m 360-deg volumetric soaring atmospheric sky-beam
+#   - `pr_tel_surf_shield_ray.glb`     : 120.00 x 120.00 x 340.00 m 360-deg volumetric soaring sky-beam (alpha=0 by 0.72H)
 #   - `pr_tel_surf_shield_curtain.glb` : 98.00 x 19.55 x 235.00 m sweeping true-hex atmospheric curtain
+#   - `pr_tel_surf_chaos_waste.glb`    : 540.00 x 234.00 x 164.23 m dead scorched-obsidian & red-dust badlands w/ acid pools
 #   - West cliff pylons sit at world X = 200.5 (outermost base X <= 211.7 -> >= 3.3 m clear of walkable X >= 215.0!).
-#   - Offshore northern bay arc pylons sit at world Y = 401..735 over open ocean (Z_water = 93.53, base sunk at Z = 91.0).
-#   - Distant eastern framing pylons sit behind east cliffs at X = 560..565 (>> 66 m beyond walkable X <= 493.3!).
-#   - Zero playable pathways, crash plateau, ramps, mercenary camps, or beach zones are obstructed.
+#   - South rim pylons sit at world Y = 42..48 (outermost base Y <= 59.2 -> >= 54 m clear of walkable Y >= 113.5!).
+#   - Offshore northern bay arc & continental horizon arms sit over open ocean / distant exterior (`Z = 91.0`).
+#   - Distant eastern framing pylons sit behind east cliffs at X = 555..585 (>= 50 m clear of walkable X <= 493.3!),
+#     including intermediate `East_01b` (`[562.5, 545.0, 91.0]`) closing the `E1 -> E2` span with 0.0 m gap!
+#   - Exterior 3D Chaos Waste sectors sit strictly OUTSIDE the shield walls (West X <= 165, South Y <= 9, East X >= 601).
+#   - Zero playable pathways, crash plateau, ramps, mercenary camps, creek, or beach zones are obstructed.
 
 # ==============================================================================
 # 1. WEST PERIMETER COLOSSAL SHIELD PYLONS & SKY RAYS (`231telWE`)
 #    Replaces low-poly vanilla West_01..04 towers (`Object06/10/11/14`, `Object25..36`)
+#    plus extends straight South-West toward the horizon!
 # ==============================================================================
 
-# West_01 — South-West Cliff Escarpment (world [200.5, 47.1, 118.0] -> top Z=230 m, ray -> Z=543 m)
+# West_01 -- South-West Cliff Escarpment (world [200.5, 47.1, 118.0])
 [[room_replacements]]
 resref = "pr_tel_surf_shield_pylon"
 file = "models/pr_tel_surf_shield_pylon.glb"
@@ -40,7 +46,7 @@ hide_nodes = []
 offset = [-87.407, -330.471, 203.0]
 yaw_deg = 90.0
 
-# West_02 — Mid-West Blasted Cliff Ridge (world [200.5, 136.2, 118.0] -> top Z=230 m, ray -> Z=543 m)
+# West_02 -- Mid-West Blasted Cliff Ridge (world [200.5, 136.2, 118.0])
 [[room_replacements]]
 resref = "pr_tel_surf_shield_pylon"
 file = "models/pr_tel_surf_shield_pylon.glb"
@@ -59,7 +65,7 @@ hide_nodes = []
 offset = [-87.407, -241.371, 203.0]
 yaw_deg = 90.0
 
-# West_03 — HERO Crash Plateau Perimeter Spire (world [200.5, 225.9, 107.5] -> top Z=219.5 m, ray -> Z=532.5 m)
+# West_03 -- HERO Crash Plateau Perimeter Spire (world [200.5, 225.9, 107.5])
 [[room_replacements]]
 resref = "pr_tel_surf_shield_pylon"
 file = "models/pr_tel_surf_shield_pylon.glb"
@@ -78,7 +84,7 @@ hide_nodes = []
 offset = [-87.407, -151.671, 192.5]
 yaw_deg = 90.0
 
-# West_04 — North-West Coastal Headland Spire (world [200.5, 312.3, 107.5] -> top Z=219.5 m, ray -> Z=532.5 m)
+# West_04 -- North-West Coastal Headland Spire (world [200.5, 312.3, 107.5])
 [[room_replacements]]
 resref = "pr_tel_surf_shield_pylon"
 file = "models/pr_tel_surf_shield_pylon.glb"
@@ -97,12 +103,85 @@ hide_nodes = []
 offset = [-87.407, -65.271, 192.5]
 yaw_deg = 78.0
 
+# West_S1..S4 -- Receding South-West Continental Horizon Shield Line (`X = 200.5, Y = -46..-340`)
+[[room_replacements]]
+resref = "pr_tel_surf_shield_pylon"
+file = "models/pr_tel_surf_shield_pylon.glb"
+modules = ["231tel"]
+room = "231telwe"
+hide_nodes = []
+offset = [-87.407, -423.571, 118.0]
+yaw_deg = 90.0
+
+[[room_replacements]]
+resref = "pr_tel_surf_shield_ray"
+file = "models/pr_tel_surf_shield_ray.glb"
+modules = ["231tel"]
+room = "231telwe"
+hide_nodes = []
+offset = [-87.407, -423.571, 203.0]
+yaw_deg = 90.0
+
+[[room_replacements]]
+resref = "pr_tel_surf_shield_pylon"
+file = "models/pr_tel_surf_shield_pylon.glb"
+modules = ["231tel"]
+room = "231telwe"
+hide_nodes = []
+offset = [-87.407, -519.571, 118.0]
+yaw_deg = 90.0
+
+[[room_replacements]]
+resref = "pr_tel_surf_shield_ray"
+file = "models/pr_tel_surf_shield_ray.glb"
+modules = ["231tel"]
+room = "231telwe"
+hide_nodes = []
+offset = [-87.407, -519.571, 203.0]
+yaw_deg = 90.0
+
+[[room_replacements]]
+resref = "pr_tel_surf_shield_pylon"
+file = "models/pr_tel_surf_shield_pylon.glb"
+modules = ["231tel"]
+room = "231telwe"
+hide_nodes = []
+offset = [-87.407, -619.571, 118.0]
+yaw_deg = 90.0
+
+[[room_replacements]]
+resref = "pr_tel_surf_shield_ray"
+file = "models/pr_tel_surf_shield_ray.glb"
+modules = ["231tel"]
+room = "231telwe"
+hide_nodes = []
+offset = [-87.407, -619.571, 203.0]
+yaw_deg = 90.0
+
+[[room_replacements]]
+resref = "pr_tel_surf_shield_pylon"
+file = "models/pr_tel_surf_shield_pylon.glb"
+modules = ["231tel"]
+room = "231telwe"
+hide_nodes = []
+offset = [-87.407, -717.571, 118.0]
+yaw_deg = 90.0
+
+[[room_replacements]]
+resref = "pr_tel_surf_shield_ray"
+file = "models/pr_tel_surf_shield_ray.glb"
+modules = ["231tel"]
+room = "231telwe"
+hide_nodes = []
+offset = [-87.407, -717.571, 203.0]
+yaw_deg = 90.0
+
 # ==============================================================================
-# 2. OFFSHORE NORTHERN BAY ARC COLOSSAL PYLONS & SKY RAYS (`231telD`)
+# 2. OFFSHORE NORTHERN BAY ARC & FAR NW/NE CONTINENTAL ARMS (`231telD`)
 #    Replaces tiny forced-perspective vanilla offshore towers (`Object37/38/40/86/87`)
 # ==============================================================================
 
-# North_01 — Offshore NW Bay Entry (world [231.0, 401.1, 91.0] -> top Z=203 m, ray -> Z=516 m)
+# North_01 -- Offshore NW Bay Entry (world [231.0, 401.1, 91.0])
 [[room_replacements]]
 resref = "pr_tel_surf_shield_pylon"
 file = "models/pr_tel_surf_shield_pylon.glb"
@@ -121,7 +200,7 @@ hide_nodes = []
 offset = [-132.725, 245.335, 176.0]
 yaw_deg = 62.0
 
-# North_02 — Offshore NNW Bay Arc (world [254.1, 478.0, 91.0])
+# North_02 -- Offshore NNW Bay Arc (world [254.1, 478.0, 91.0])
 [[room_replacements]]
 resref = "pr_tel_surf_shield_pylon"
 file = "models/pr_tel_surf_shield_pylon.glb"
@@ -140,7 +219,7 @@ hide_nodes = []
 offset = [-109.625, 322.235, 176.0]
 yaw_deg = 48.0
 
-# North_03 — Offshore North-West Ocean Pillar (world [290.0, 558.0, 91.0])
+# North_03 -- Offshore North-West Ocean Pillar (world [290.0, 558.0, 91.0])
 [[room_replacements]]
 resref = "pr_tel_surf_shield_pylon"
 file = "models/pr_tel_surf_shield_pylon.glb"
@@ -159,7 +238,7 @@ hide_nodes = []
 offset = [-73.725, 402.235, 176.0]
 yaw_deg = 32.0
 
-# North_04 — HERO Center-North Ocean Crown Spire (world [340.0, 642.0, 91.0])
+# North_04 -- HERO Center-North Ocean Crown Spire (world [340.0, 642.0, 91.0])
 [[room_replacements]]
 resref = "pr_tel_surf_shield_pylon"
 file = "models/pr_tel_surf_shield_pylon.glb"
@@ -178,7 +257,7 @@ hide_nodes = []
 offset = [-23.725, 486.235, 176.0]
 yaw_deg = 16.0
 
-# North_05 — Offshore North-East Sunlit Ocean Spire (world [406.0, 718.0, 91.0])
+# North_05 -- Offshore North-East Sunlit Ocean Spire (world [406.0, 718.0, 91.0])
 [[room_replacements]]
 resref = "pr_tel_surf_shield_pylon"
 file = "models/pr_tel_surf_shield_pylon.glb"
@@ -197,7 +276,7 @@ hide_nodes = []
 offset = [42.275, 562.235, 176.0]
 yaw_deg = -4.0
 
-# North_06 — Far North-East Horizon Framing Spire (world [494.0, 735.0, 91.0])
+# North_06 -- Far North-East Horizon Framing Spire (world [494.0, 735.0, 91.0])
 [[room_replacements]]
 resref = "pr_tel_surf_shield_pylon"
 file = "models/pr_tel_surf_shield_pylon.glb"
@@ -216,11 +295,140 @@ hide_nodes = []
 offset = [130.275, 579.235, 176.0]
 yaw_deg = -26.0
 
+# Far_NW1..NW2 -- Continental Shield Arm Receding North-West to Horizon (world [152,470], [72,540])
+[[room_replacements]]
+resref = "pr_tel_surf_shield_pylon"
+file = "models/pr_tel_surf_shield_pylon.glb"
+modules = ["231tel"]
+room = "231teld"
+hide_nodes = []
+offset = [-211.725, 314.235, 91.0]
+yaw_deg = 54.0
+
+[[room_replacements]]
+resref = "pr_tel_surf_shield_ray"
+file = "models/pr_tel_surf_shield_ray.glb"
+modules = ["231tel"]
+room = "231teld"
+hide_nodes = []
+offset = [-211.725, 314.235, 176.0]
+yaw_deg = 54.0
+
+[[room_replacements]]
+resref = "pr_tel_surf_shield_pylon"
+file = "models/pr_tel_surf_shield_pylon.glb"
+modules = ["231tel"]
+room = "231teld"
+hide_nodes = []
+offset = [-291.725, 384.235, 91.0]
+yaw_deg = 48.0
+
+[[room_replacements]]
+resref = "pr_tel_surf_shield_ray"
+file = "models/pr_tel_surf_shield_ray.glb"
+modules = ["231tel"]
+room = "231teld"
+hide_nodes = []
+offset = [-291.725, 384.235, 176.0]
+yaw_deg = 48.0
+
+# Far_NE1..NE2 -- Continental Shield Arm Receding North-East to Horizon (world [638,718], [720,782])
+[[room_replacements]]
+resref = "pr_tel_surf_shield_pylon"
+file = "models/pr_tel_surf_shield_pylon.glb"
+modules = ["231tel"]
+room = "231teld"
+hide_nodes = []
+offset = [274.275, 562.235, 91.0]
+yaw_deg = -38.0
+
+[[room_replacements]]
+resref = "pr_tel_surf_shield_ray"
+file = "models/pr_tel_surf_shield_ray.glb"
+modules = ["231tel"]
+room = "231teld"
+hide_nodes = []
+offset = [274.275, 562.235, 176.0]
+yaw_deg = -38.0
+
+[[room_replacements]]
+resref = "pr_tel_surf_shield_pylon"
+file = "models/pr_tel_surf_shield_pylon.glb"
+modules = ["231tel"]
+room = "231teld"
+hide_nodes = []
+offset = [356.275, 626.235, 91.0]
+yaw_deg = -32.0
+
+[[room_replacements]]
+resref = "pr_tel_surf_shield_ray"
+file = "models/pr_tel_surf_shield_ray.glb"
+modules = ["231tel"]
+room = "231teld"
+hide_nodes = []
+offset = [356.275, 626.235, 176.0]
+yaw_deg = -32.0
+
+# South_01..03 -- Southern Rim Containment Wall behind 231telD south ridge (world Y = 42..48, >54m clear of walkable Y>=113.5)
+[[room_replacements]]
+resref = "pr_tel_surf_shield_pylon"
+file = "models/pr_tel_surf_shield_pylon.glb"
+modules = ["231tel"]
+room = "231teld"
+hide_nodes = []
+offset = [-71.725, -113.765, 118.0]
+yaw_deg = 0.0
+
+[[room_replacements]]
+resref = "pr_tel_surf_shield_ray"
+file = "models/pr_tel_surf_shield_ray.glb"
+modules = ["231tel"]
+room = "231teld"
+hide_nodes = []
+offset = [-71.725, -113.765, 203.0]
+yaw_deg = 0.0
+
+[[room_replacements]]
+resref = "pr_tel_surf_shield_pylon"
+file = "models/pr_tel_surf_shield_pylon.glb"
+modules = ["231tel"]
+room = "231teld"
+hide_nodes = []
+offset = [24.275, -113.765, 118.0]
+yaw_deg = 0.0
+
+[[room_replacements]]
+resref = "pr_tel_surf_shield_ray"
+file = "models/pr_tel_surf_shield_ray.glb"
+modules = ["231tel"]
+room = "231teld"
+hide_nodes = []
+offset = [24.275, -113.765, 203.0]
+yaw_deg = 0.0
+
+[[room_replacements]]
+resref = "pr_tel_surf_shield_pylon"
+file = "models/pr_tel_surf_shield_pylon.glb"
+modules = ["231tel"]
+room = "231teld"
+hide_nodes = []
+offset = [118.275, -107.765, 118.0]
+yaw_deg = -18.0
+
+[[room_replacements]]
+resref = "pr_tel_surf_shield_ray"
+file = "models/pr_tel_surf_shield_ray.glb"
+modules = ["231tel"]
+room = "231teld"
+hide_nodes = []
+offset = [118.275, -107.765, 203.0]
+yaw_deg = -18.0
+
 # ==============================================================================
-# 3. DISTANT EASTERN CLIFF-RIM FRAMING PYLONS & SKY RAYS (`231telEA`)
+# 3. EASTERN CLIFF-RIM & SOUTH-EAST HORIZON FRAMING PYLONS & RAYS (`231telEA`)
 # ==============================================================================
 
-# East_01 — Offshore East Headland Spire (world [565.0, 645.0, 91.0])
+# East_01 -- Offshore East Headland Spire (world [565.0, 645.0, 91.0])
 [[room_replacements]]
 resref = "pr_tel_surf_shield_pylon"
 file = "models/pr_tel_surf_shield_pylon.glb"
@@ -239,7 +447,26 @@ hide_nodes = []
 offset = [-13.395, 290.181, 176.0]
 yaw_deg = -58.0
 
-# East_02 — Far East Offshore Spire Behind Czerka Approach (world [560.0, 445.0, 91.0], seated on ocean seabed)
+# East_01b -- Mid-East Bay Spire closing E1 -> E2 span with 0.0 m gap (world [562.5, 545.0, 91.0])
+[[room_replacements]]
+resref = "pr_tel_surf_shield_pylon"
+file = "models/pr_tel_surf_shield_pylon.glb"
+modules = ["231tel"]
+room = "231telea"
+hide_nodes = []
+offset = [-15.895, 190.181, 91.0]
+yaw_deg = -88.5
+
+[[room_replacements]]
+resref = "pr_tel_surf_shield_ray"
+file = "models/pr_tel_surf_shield_ray.glb"
+modules = ["231tel"]
+room = "231telea"
+hide_nodes = []
+offset = [-15.895, 190.181, 176.0]
+yaw_deg = -88.5
+
+# East_02 -- Far East Bay Spire (world [560.0, 445.0, 91.0], seated on seabed)
 [[room_replacements]]
 resref = "pr_tel_surf_shield_pylon"
 file = "models/pr_tel_surf_shield_pylon.glb"
@@ -258,13 +485,104 @@ hide_nodes = []
 offset = [-18.395, 90.181, 176.0]
 yaw_deg = -88.0
 
+# East_03..05 & East_S1..S2 -- Closing East Cliff Perimeter & Extending South-East to Horizon!
+[[room_replacements]]
+resref = "pr_tel_surf_shield_pylon"
+file = "models/pr_tel_surf_shield_pylon.glb"
+modules = ["231tel"]
+room = "231telea"
+hide_nodes = []
+offset = [-18.395, -6.819, 116.0]
+yaw_deg = -90.0
+
+[[room_replacements]]
+resref = "pr_tel_surf_shield_ray"
+file = "models/pr_tel_surf_shield_ray.glb"
+modules = ["231tel"]
+room = "231telea"
+hide_nodes = []
+offset = [-18.395, -6.819, 201.0]
+yaw_deg = -90.0
+
+[[room_replacements]]
+resref = "pr_tel_surf_shield_pylon"
+file = "models/pr_tel_surf_shield_pylon.glb"
+modules = ["231tel"]
+room = "231telea"
+hide_nodes = []
+offset = [-18.395, -104.819, 116.0]
+yaw_deg = -90.0
+
+[[room_replacements]]
+resref = "pr_tel_surf_shield_ray"
+file = "models/pr_tel_surf_shield_ray.glb"
+modules = ["231tel"]
+room = "231telea"
+hide_nodes = []
+offset = [-18.395, -104.819, 201.0]
+yaw_deg = -90.0
+
+[[room_replacements]]
+resref = "pr_tel_surf_shield_pylon"
+file = "models/pr_tel_surf_shield_pylon.glb"
+modules = ["231tel"]
+room = "231telea"
+hide_nodes = []
+offset = [-23.395, -204.819, 118.0]
+yaw_deg = -96.0
+
+[[room_replacements]]
+resref = "pr_tel_surf_shield_ray"
+file = "models/pr_tel_surf_shield_ray.glb"
+modules = ["231tel"]
+room = "231telea"
+hide_nodes = []
+offset = [-23.395, -204.819, 203.0]
+yaw_deg = -96.0
+
+[[room_replacements]]
+resref = "pr_tel_surf_shield_pylon"
+file = "models/pr_tel_surf_shield_pylon.glb"
+modules = ["231tel"]
+room = "231telea"
+hide_nodes = []
+offset = [-20.395, -298.819, 118.0]
+yaw_deg = -94.0
+
+[[room_replacements]]
+resref = "pr_tel_surf_shield_ray"
+file = "models/pr_tel_surf_shield_ray.glb"
+modules = ["231tel"]
+room = "231telea"
+hide_nodes = []
+offset = [-20.395, -298.819, 203.0]
+yaw_deg = -94.0
+
+[[room_replacements]]
+resref = "pr_tel_surf_shield_pylon"
+file = "models/pr_tel_surf_shield_pylon.glb"
+modules = ["231tel"]
+room = "231telea"
+hide_nodes = []
+offset = [6.605, -394.819, 118.0]
+yaw_deg = -105.7
+
+[[room_replacements]]
+resref = "pr_tel_surf_shield_ray"
+file = "models/pr_tel_surf_shield_ray.glb"
+modules = ["231tel"]
+room = "231telea"
+hide_nodes = []
+offset = [6.605, -394.819, 203.0]
+yaw_deg = -105.7
+
 # ==============================================================================
 # 4. SWEEPING 98 x 235 m TRANSLUCENT HEX-LATTICE ATMOSPHERIC SHIELD CURTAINS
-#    Bridges every perimeter pylon cleanly (`231telSB` lyt=[669.517, 519.528, 0.0]);
-#    replaces low-res 28-tri vanilla `wall` & `wall01` with shimmering 235 m curtains!
+#    Bridges EVERY perimeter pylon 360 deg around `231tel` + continental horizon arms!
+#    (`231telSB` lyt=[669.517, 519.528, 0.0]; hides vanilla 28-tri `wall`/`wall01`)
 # ==============================================================================
 
-# Span W1 -> W2 (world mid [200.50, 91.65, 116.0])
+# West Core Wall: W1 -> W2 -> W3 -> W4
 [[room_replacements]]
 resref = "pr_tel_surf_shield_curtain"
 file = "models/pr_tel_surf_shield_curtain.glb"
@@ -274,7 +592,6 @@ hide_nodes = ["wall", "wall01"]
 offset = [-469.017, -427.878, 116.0]
 yaw_deg = 90.0
 
-# Span W2 -> W3 (world mid [200.50, 181.05, 110.0])
 [[room_replacements]]
 resref = "pr_tel_surf_shield_curtain"
 file = "models/pr_tel_surf_shield_curtain.glb"
@@ -284,7 +601,6 @@ hide_nodes = []
 offset = [-469.017, -338.478, 110.0]
 yaw_deg = 90.0
 
-# Span W3 -> W4 (world mid [200.50, 269.10, 106.0] — frames Crash Plateau west horizon!)
 [[room_replacements]]
 resref = "pr_tel_surf_shield_curtain"
 file = "models/pr_tel_surf_shield_curtain.glb"
@@ -294,7 +610,44 @@ hide_nodes = []
 offset = [-469.017, -250.428, 106.0]
 yaw_deg = 90.0
 
-# Span W4 -> N1 (world mid [215.75, 356.70, 93.0])
+# Far South-West Horizon Wall: W1 -> WS1 -> WS2 -> WS3 -> WS4
+[[room_replacements]]
+resref = "pr_tel_surf_shield_curtain"
+file = "models/pr_tel_surf_shield_curtain.glb"
+modules = ["231tel"]
+room = "231telsb"
+hide_nodes = []
+offset = [-469.017, -518.978, 116.0]
+yaw_deg = 90.0
+
+[[room_replacements]]
+resref = "pr_tel_surf_shield_curtain"
+file = "models/pr_tel_surf_shield_curtain.glb"
+modules = ["231tel"]
+room = "231telsb"
+hide_nodes = []
+offset = [-469.017, -613.528, 116.0]
+yaw_deg = 90.0
+
+[[room_replacements]]
+resref = "pr_tel_surf_shield_curtain"
+file = "models/pr_tel_surf_shield_curtain.glb"
+modules = ["231tel"]
+room = "231telsb"
+hide_nodes = []
+offset = [-469.017, -711.528, 116.0]
+yaw_deg = 90.0
+
+[[room_replacements]]
+resref = "pr_tel_surf_shield_curtain"
+file = "models/pr_tel_surf_shield_curtain.glb"
+modules = ["231tel"]
+room = "231telsb"
+hide_nodes = []
+offset = [-469.017, -810.528, 116.0]
+yaw_deg = 90.0
+
+# Offshore Northern Bay Arc: W4 -> N1 -> N2 -> N3 -> N4 -> N5 -> N6 -> E1
 [[room_replacements]]
 resref = "pr_tel_surf_shield_curtain"
 file = "models/pr_tel_surf_shield_curtain.glb"
@@ -304,7 +657,6 @@ hide_nodes = []
 offset = [-453.767, -162.828, 93.0]
 yaw_deg = 71.05
 
-# Span N1 -> N2 (world mid [242.55, 439.55, 92.5])
 [[room_replacements]]
 resref = "pr_tel_surf_shield_curtain"
 file = "models/pr_tel_surf_shield_curtain.glb"
@@ -314,7 +666,6 @@ hide_nodes = []
 offset = [-426.967, -79.978, 92.5]
 yaw_deg = 73.28
 
-# Span N2 -> N3 (world mid [272.05, 518.00, 92.5])
 [[room_replacements]]
 resref = "pr_tel_surf_shield_curtain"
 file = "models/pr_tel_surf_shield_curtain.glb"
@@ -324,7 +675,6 @@ hide_nodes = []
 offset = [-397.467, -1.528, 92.5]
 yaw_deg = 65.83
 
-# Span N3 -> N4 (world mid [315.00, 600.00, 92.5])
 [[room_replacements]]
 resref = "pr_tel_surf_shield_curtain"
 file = "models/pr_tel_surf_shield_curtain.glb"
@@ -334,7 +684,6 @@ hide_nodes = []
 offset = [-354.517, 80.472, 92.5]
 yaw_deg = 59.24
 
-# Span N4 -> N5 (world mid [373.00, 680.00, 92.5])
 [[room_replacements]]
 resref = "pr_tel_surf_shield_curtain"
 file = "models/pr_tel_surf_shield_curtain.glb"
@@ -344,7 +693,6 @@ hide_nodes = []
 offset = [-296.517, 160.472, 92.5]
 yaw_deg = 49.03
 
-# Span N5 -> N6 (world mid [450.00, 726.50, 92.5])
 [[room_replacements]]
 resref = "pr_tel_surf_shield_curtain"
 file = "models/pr_tel_surf_shield_curtain.glb"
@@ -354,7 +702,6 @@ hide_nodes = []
 offset = [-219.517, 206.972, 92.5]
 yaw_deg = 10.93
 
-# Span N6 -> E1 (world mid [529.50, 690.00, 92.5])
 [[room_replacements]]
 resref = "pr_tel_surf_shield_curtain"
 file = "models/pr_tel_surf_shield_curtain.glb"
@@ -363,3 +710,177 @@ room = "231telsb"
 hide_nodes = []
 offset = [-140.017, 170.472, 92.5]
 yaw_deg = -51.73
+
+# Far NW & NE Continental Horizon Arm Curtains: N1 -> FNW1 -> FNW2 and E1 -> FNE1 -> FNE2
+[[room_replacements]]
+resref = "pr_tel_surf_shield_curtain"
+file = "models/pr_tel_surf_shield_curtain.glb"
+modules = ["231tel"]
+room = "231telsb"
+hide_nodes = []
+offset = [-478.017, -83.978, 92.5]
+yaw_deg = 138.90
+
+[[room_replacements]]
+resref = "pr_tel_surf_shield_curtain"
+file = "models/pr_tel_surf_shield_curtain.glb"
+modules = ["231tel"]
+room = "231telsb"
+hide_nodes = []
+offset = [-557.517, -14.528, 92.5]
+yaw_deg = 138.81
+
+[[room_replacements]]
+resref = "pr_tel_surf_shield_curtain"
+file = "models/pr_tel_surf_shield_curtain.glb"
+modules = ["231tel"]
+room = "231telsb"
+hide_nodes = []
+offset = [-68.017, 161.972, 92.5]
+yaw_deg = 45.00
+
+[[room_replacements]]
+resref = "pr_tel_surf_shield_curtain"
+file = "models/pr_tel_surf_shield_curtain.glb"
+modules = ["231tel"]
+room = "231telsb"
+hide_nodes = []
+offset = [9.483, 230.472, 92.5]
+yaw_deg = 37.97
+
+# Eastern Wall Closing to South-East: E1 -> E1b -> E2 -> E3 -> E4 -> E5 -> ES1 -> ES2 (0.0 m gap!)
+[[room_replacements]]
+resref = "pr_tel_surf_shield_curtain"
+file = "models/pr_tel_surf_shield_curtain.glb"
+modules = ["231tel"]
+room = "231telsb"
+hide_nodes = []
+offset = [-105.767, 75.472, 92.5]
+yaw_deg = -88.57
+
+[[room_replacements]]
+resref = "pr_tel_surf_shield_curtain"
+file = "models/pr_tel_surf_shield_curtain.glb"
+modules = ["231tel"]
+room = "231telsb"
+hide_nodes = []
+offset = [-108.267, -24.528, 92.5]
+yaw_deg = -88.57
+
+[[room_replacements]]
+resref = "pr_tel_surf_shield_curtain"
+file = "models/pr_tel_surf_shield_curtain.glb"
+modules = ["231tel"]
+room = "231telsb"
+hide_nodes = []
+offset = [-109.517, -123.028, 108.0]
+yaw_deg = -90.0
+
+[[room_replacements]]
+resref = "pr_tel_surf_shield_curtain"
+file = "models/pr_tel_surf_shield_curtain.glb"
+modules = ["231tel"]
+room = "231telsb"
+hide_nodes = []
+offset = [-109.517, -220.528, 114.0]
+yaw_deg = -90.0
+
+[[room_replacements]]
+resref = "pr_tel_surf_shield_curtain"
+file = "models/pr_tel_surf_shield_curtain.glb"
+modules = ["231tel"]
+room = "231telsb"
+hide_nodes = []
+offset = [-112.017, -319.528, 116.0]
+yaw_deg = -92.86
+
+[[room_replacements]]
+resref = "pr_tel_surf_shield_curtain"
+file = "models/pr_tel_surf_shield_curtain.glb"
+modules = ["231tel"]
+room = "231telsb"
+hide_nodes = []
+offset = [-113.017, -416.528, 116.0]
+yaw_deg = -88.17
+
+[[room_replacements]]
+resref = "pr_tel_surf_shield_curtain"
+file = "models/pr_tel_surf_shield_curtain.glb"
+modules = ["231tel"]
+room = "231telsb"
+hide_nodes = []
+offset = [-98.017, -511.528, 116.0]
+yaw_deg = -74.29
+
+# Southern Rim Wall: W1 -> S1 -> S2 -> S3 -> ES1
+[[room_replacements]]
+resref = "pr_tel_surf_shield_curtain"
+file = "models/pr_tel_surf_shield_curtain.glb"
+modules = ["231tel"]
+room = "231telsb"
+hide_nodes = []
+offset = [-423.267, -474.978, 116.0]
+yaw_deg = -3.19
+
+[[room_replacements]]
+resref = "pr_tel_surf_shield_curtain"
+file = "models/pr_tel_surf_shield_curtain.glb"
+modules = ["231tel"]
+room = "231telsb"
+hide_nodes = []
+offset = [-329.517, -477.528, 116.0]
+yaw_deg = 0.0
+
+[[room_replacements]]
+resref = "pr_tel_surf_shield_curtain"
+file = "models/pr_tel_surf_shield_curtain.glb"
+modules = ["231tel"]
+room = "231telsb"
+hide_nodes = []
+offset = [-234.517, -474.528, 116.0]
+yaw_deg = 3.65
+
+[[room_replacements]]
+resref = "pr_tel_surf_shield_curtain"
+file = "models/pr_tel_surf_shield_curtain.glb"
+modules = ["231tel"]
+room = "231telsb"
+hide_nodes = []
+offset = [-149.517, -467.528, 116.0]
+yaw_deg = 6.01
+
+# ==============================================================================
+# 5. EXTERIOR DEAD CHAOS WASTE BADLANDS STRICTLY BEYOND THE SHIELDS (`231telSB`)
+#    Orbitally annihilated red-dust & scorched-obsidian craters + toxic acid basins
+#    with ZERO vegetation! Strictly outside West (X<=165), South (Y<=-1), East (X>=601)!
+# ==============================================================================
+
+# West Chaos Waste Badlands (world center [48.0, 95.0, 102.0], X in [-69..+165], Y in [-175..+365])
+[[room_replacements]]
+resref = "pr_tel_surf_chaos_waste"
+file = "models/pr_tel_surf_chaos_waste.glb"
+modules = ["231tel"]
+room = "231telsb"
+hide_nodes = []
+offset = [-621.517, -424.528, 102.0]
+yaw_deg = 90.0
+
+# South Chaos Waste Badlands (world center [355.0, -118.0, 102.0], X in [+85..+625], Y in [-235..-1])
+[[room_replacements]]
+resref = "pr_tel_surf_chaos_waste"
+file = "models/pr_tel_surf_chaos_waste.glb"
+modules = ["231tel"]
+room = "231telsb"
+hide_nodes = []
+offset = [-314.517, -637.528, 102.0]
+yaw_deg = 180.0
+
+# East Chaos Waste Badlands (world center [718.0, 195.0, 102.0], X in [+601..+835], Y in [-75..+465])
+[[room_replacements]]
+resref = "pr_tel_surf_chaos_waste"
+file = "models/pr_tel_surf_chaos_waste.glb"
+modules = ["231tel"]
+room = "231telsb"
+hide_nodes = []
+offset = [48.483, -324.528, 102.0]
+yaw_deg = -90.0
