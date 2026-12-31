@@ -7,13 +7,14 @@
 //! modules once the Exile acquires a personal shuttle or runabout:
 //!
 //! - **Canon Core Spine (Public Rapid Transit):**
-//!   - Residential Module 082 (`203tel` / `204tel`): elevator descends to shuttle pad;
-//!     public rapid transit connects ONLY to Entertainment Module 081.
-//!   - Entertainment Module 081 (`202tel`): central bidirectional transfer hub
-//!     (`082 <-> 081 <-> 126`) and **TSF HQ Shuttle Hangar** (unlocked via
-//!     `PR_TSF_HAIL_DONE` / `PR_CIT_TSF_OPEN`).
-//!   - Docking Module 126 (`201tel` / `208tel` / `209tel`): main starport docks,
-//!     Ithorian/Czerka surface-descent shuttle pads, and commercial freight slips.
+//!   - Residential Module 082 (`203tel` / `204tel` + sub-areas `208tel` Bumani Exchange
+//!     and `209tel` Czerka Offices): elevator descends to shuttle pad; public rapid
+//!     transit connects ONLY to Entertainment Module 081.
+//!   - Entertainment Module 081 (`202tel` + sub-areas `207tel` Cantina / `211tel` Swoop):
+//!     central bidirectional transfer hub (`082 <-> 081 <-> 126`) and **TSF HQ Shuttle
+//!     Hangar** (unlocked via `PR_TSF_HAIL_DONE` / `PR_CIT_TSF_OPEN`).
+//!   - Docking Module 126 (`201tel`): main starport docks, Bay 2 Ithorian and Bay 3
+//!     Czerka surface-descent shuttle pads (`201shu.dlg`), and commercial freight slips.
 //! - **Five Discoverable Outer Orbital Modules (Personal Vehicle Required):**
 //!   1. Module 074 -- Outer Trade Concourse & Vehicle Yard (dealer, upgrade bay, trade hub)
 //!   2. Module 099 -- Undercity Salvage & Black-Market Slip (Exchange drop-off / illicit tuner)
@@ -238,14 +239,14 @@ pub fn vec3_normalize(v: [f32; 3]) -> [f32; 3] {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum CitadelModuleId {
-    /// Residential Module 082 (`203tel` / `204tel`): elevator descends to shuttle pad;
-    /// public rapid transit connects ONLY to Entertainment 081.
+    /// Residential Module 082 (`203tel` / `204tel`, plus `208tel` Exchange & `209tel` Czerka):
+    /// elevator descends to shuttle pad; public rapid transit connects ONLY to Entertainment 081.
     Residential082 = 0,
-    /// Entertainment Module 081 (`202tel`): central bidirectional transit hub
-    /// (`082 <-> 081 <-> 126`) + TSF HQ Shuttle Hangar.
+    /// Entertainment Module 081 (`202tel`, plus `207tel` Cantina & `211tel` Swoop): central
+    /// bidirectional transit hub (`082 <-> 081 <-> 126`) + TSF HQ Shuttle Hangar.
     Entertainment081 = 1,
-    /// Docking Module 126 (`201tel` / `208tel` / `209tel`): main starport docks,
-    /// Ithorian/Czerka surface-descent shuttle pads, commercial freight slips.
+    /// Docking Module 126 (`201tel`): main starport docks, Ithorian/Czerka surface-descent
+    /// shuttle pads (`201shu.dlg`), commercial freight slips.
     Docking126 = 2,
     /// Module 074 -- Outer Trade Concourse & Vehicle Yard (personal vehicle dealer,
     /// upgrade bay, Republic/Exchange trade prosperity hub).
@@ -340,9 +341,9 @@ impl CitadelModuleId {
     /// its parent Citadel orbital module.
     pub fn from_game_module(resref: &str) -> Option<Self> {
         match resref.trim().to_ascii_lowercase().as_str() {
-            "203tel" | "204tel" => Some(Self::Residential082),
+            "203tel" | "204tel" | "208tel" | "209tel" => Some(Self::Residential082),
             "202tel" | "207tel" | "211tel" => Some(Self::Entertainment081),
-            "201tel" | "208tel" | "209tel" => Some(Self::Docking126),
+            "201tel" => Some(Self::Docking126),
             _ => None,
         }
     }
@@ -449,7 +450,7 @@ pub const CITADEL_MODULES: [CitadelModuleSpec; 8] = [
         name: "Residential Module 082",
         short_label: "RES 082",
         primary_area_resref: "203tel",
-        associated_areas: &["203tel", "204tel"],
+        associated_areas: &["203tel", "204tel", "208tel", "209tel"],
         world_pos: [-1180.0, 40.0, -320.0],
         hull_radius_m: 118.0,
         discovery_radius_m: 500.0,
@@ -497,7 +498,7 @@ pub const CITADEL_MODULES: [CitadelModuleSpec; 8] = [
         name: "Docking Module 126",
         short_label: "DCK 126",
         primary_area_resref: "201tel",
-        associated_areas: &["201tel", "208tel", "209tel"],
+        associated_areas: &["201tel"],
         world_pos: [1160.0, -25.0, -280.0],
         hull_radius_m: 142.0,
         discovery_radius_m: 540.0,
@@ -1181,7 +1182,7 @@ pub const VEHICLE_CATALOG: [VehicleSpec; 6] = [
         manufacturer: "Corellian Engineering Corp.",
         name: "Corellian CX-9 Interceptor Runabout",
         callsign_tag: "CEC-CX9",
-        role: "Old Republic Orbital Muscle Car",
+        role: "High-Thrust Corellian Interceptor",
         price_credits: 3400,
         standing_gate: VehicleStandingGate::Open,
         base_cruise_mps: 168.0,
@@ -1210,7 +1211,7 @@ pub const VEHICLE_CATALOG: [VehicleSpec; 6] = [
             engine_nozzles: &[[-1.25, 0.14, 4.15], [1.25, 0.14, 4.15]],
             weapon_hardpoints: &[[-0.78, -0.34, -4.1], [0.78, -0.34, -4.1]],
         },
-        lore_blurb: "3951 BBY Corellian hot-rod runabout built for orbital lane weaving: exposed twin ion-manifold cowls, swept bronze-crimson prow, and neck-snapping thrust.",
+        lore_blurb: "3951 BBY Corellian high-thrust interceptor built for aggressive orbital lane running: exposed twin ion-manifold cowls, swept bronze-crimson prow, and neck-snapping sublight burn.",
     },
     VehicleSpec {
         id: OrbitalVehicleId::TsfAegisIv,
@@ -2360,6 +2361,33 @@ mod tests {
             assert!(public_transit_neighbors(outer).is_empty());
             assert_eq!(public_transit_route(CitadelModuleId::Entertainment081, outer), None);
         }
+        // Canon sub-area mapping: 208tel (Bumani Exchange) and 209tel (Czerka Offices) branch off
+        // 203tel Residential 082 East, while 201tel is Docking Module 126.
+        assert_eq!(
+            CitadelModuleId::from_game_module("208tel"),
+            Some(CitadelModuleId::Residential082)
+        );
+        assert_eq!(
+            CitadelModuleId::from_game_module("209tel"),
+            Some(CitadelModuleId::Residential082)
+        );
+        assert_eq!(
+            CitadelModuleId::from_game_module("201tel"),
+            Some(CitadelModuleId::Docking126)
+        );
+        assert!(
+            CitadelModuleId::Residential082
+                .spec()
+                .associated_areas
+                .contains(&"208tel")
+        );
+        assert!(
+            CitadelModuleId::Residential082
+                .spec()
+                .associated_areas
+                .contains(&"209tel")
+        );
+        assert_eq!(CitadelModuleId::Docking126.spec().associated_areas, &["201tel"]);
     }
 
     #[test]

@@ -945,7 +945,7 @@ impl CitadelFlightState {
         self.selected_hostile = Some(active[(cur + 1) % active.len()]);
     }
 
-    /// Attempts to engage docking clamps at the nearest reachable module's approach bay (`[E]`).
+    /// Attempts to engage docking clamps at the nearest reachable module's approach bay (`[F]` / `[Enter]`).
     pub fn try_dock_now(&mut self) -> Option<CitadelModuleId> {
         let m = self.docking_candidate?;
         let spec = m.spec();
@@ -1094,7 +1094,8 @@ impl CitadelFlightState {
         self.step_gridded_traffic(dt);
 
         // --- 4. Module Sensor Discovery & Docking Approach Detection ---
-        self.step_discovery_and_docking(just_pressed(KeyCode::KeyE) || just_pressed(KeyCode::Enter));
+        // Use [F] / [Enter] so [Q]/[E] roll/yaw controls never prematurely snap the craft docked.
+        self.step_discovery_and_docking(just_pressed(KeyCode::KeyF) || just_pressed(KeyCode::Enter));
 
         // --- 5. Mission Combat, TSF Sensor Checkpoints & Escort Convoy ---
         self.step_checkpoints_and_missions(dt);
@@ -2511,7 +2512,7 @@ impl CitadelFlightState {
             let pcol = if safe { emerald } else { gold };
             draw_citadel_panel(&mut hud, 410.0, 488.0, 460.0, 44.0, pcol);
             let txt = if safe {
-                format!("[E] DOCK AT {} (CLAMPS READY)", spec.short_label)
+                format!("[F] DOCK AT {} (CLAMPS READY)", spec.short_label)
             } else {
                 format!(
                     "APPROACHING {} -- SLOW TO <{:.0} KM/H [H] HOVER",
@@ -2729,7 +2730,7 @@ impl CitadelFlightState {
             690.0,
             1.15,
             [0.82, 0.90, 0.96, 1.0],
-            "WASD/QE 6-DOF | SHIFT BOOST | CTRL BRAKE | H HOVER | E DOCK | LMB/RMB FIRE/ION | C ECM | Z FA | N NAV",
+            "WASD/QE 6-DOF | SHIFT BOOST | CTRL BRAKE | H HOVER | F DOCK | LMB/RMB FIRE/ION | C ECM | Z FA | N NAV",
         );
 
         hud
@@ -2913,8 +2914,15 @@ mod tests {
         assert!(fl.orbital_state.is_discovered(CitadelModuleId::IthorianRelay118));
         assert_eq!(fl.docking_candidate, Some(CitadelModuleId::IthorianRelay118));
 
-        // Press [E] to engage docking clamps!
+        // Tapping [E] (roll/yaw alignment) must NOT prematurely snap the craft docked!
         keys.insert(KeyCode::KeyE);
+        fl.step(1.0 / 30.0, &keys, false, false);
+        assert_eq!(fl.phase, CitadelFlightPhase::Active);
+        assert_eq!(fl.docked_destination, None);
+
+        // Press [F] to engage docking clamps cleanly!
+        keys.clear();
+        keys.insert(KeyCode::KeyF);
         fl.step(1.0 / 30.0, &keys, false, false);
         assert_eq!(fl.phase, CitadelFlightPhase::Docked);
         assert_eq!(fl.docked_destination, Some(CitadelModuleId::IthorianRelay118));
