@@ -1,4 +1,4 @@
-//! Project Redemption — Expansion Phase D Simulation Layer:
+//! Project Redemption -- Expansion Phase D Simulation Layer:
 //!
 //! 1. **#9 Galactic NASCAR-Style Swoop Racing Circuit & Part Customization Garage (`PR_SWOOP_*`)**
 //!    (`202tel`, `601dan`, `502ond`, `301nar`):
@@ -102,7 +102,7 @@ pub const GLOBAL_SPACE_DISCOVERED: &str = "PR_SPC_DISC";
 pub const GLOBAL_SPACE_DISCOVERED_HI: &str = "PR_SPC_DISC2";
 /// `1` once Galactic Economy & Republic Stability baseline globals have been initialized.
 pub const GLOBAL_ECON_INIT: &str = "PR_ECON_INIT";
-/// Republic Economic Stability Index (`0..=100`, starts at `38` — directly drives G0-T0's goal of stabilizing the Republic!).
+/// Republic Economic Stability Index (`0..=100`, starts at `38` -- directly drives G0-T0's goal of stabilizing the Republic!).
 pub const GLOBAL_REP_STABILITY: &str = "PR_REP_STAB";
 /// Galactic Faction Economic Superiority scores (`0..=100`): Republic, Exchange, Hutt Cartel, Mandalorians.
 pub const GLOBAL_ECON_REPUBLIC: &str = "PR_ECON_REP";
@@ -115,7 +115,7 @@ pub const GLOBAL_GOTO_STAB_TIER: &str = "PR_G0T0_STAB";
 pub const GLOBAL_ECON_UNLOCKED: &str = "PR_ECON_UNLOCKED";
 /// `1` once Mandalore / Kelborn has unlocked the Dxun Mandalorian live-fire space trials.
 pub const GLOBAL_MANDO_TRIALS: &str = "PR_MANDO_TRIALS";
-/// `1` once the Exile reaches the Onderon Iziz civil-war arc (`502ond`–`505ond` / `510ond`).
+/// `1` once the Exile reaches the Onderon Iziz civil-war arc (`502ond`-`505ond` / `510ond`).
 pub const GLOBAL_OND_ARC: &str = "PR_OND_ARC";
 
 /// Vanilla KOTOR II `PARTYTABLE.res` companion slot indices (`0..=11`).
@@ -269,7 +269,7 @@ pub const S_HN_SPC_ECON: &str = "pr_hn_spc_ec";
 /// - `Master`: Unlocks per planet after beating its #1 Champion! Unlocks Gear 6 Overdrive,
 ///   moving crimson plasma sweeper barriers, full-width jump hurdles, hotter core pressure, and
 ///   a one-time Master Class Purse + Obsidian-Gold Champion livery unlock.
-/// - `Apex`: Ultimate No-Limits Galactic Legend Gauntlet — unlocks once Champion on all 3 core
+/// - `Apex`: Ultimate No-Limits Galactic Legend Gauntlet -- unlocks once Champion on all 3 core
 ///   circuits (Telos, Onderon, Nar Shaddaa) OR after clearing any Master Class! 850-950+ KM/H
 ///   Gear 6 hyper-speed, fast sweeping plasma walls, and Phantom Legend par times.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -448,7 +448,7 @@ impl SwoopTrack {
     }
 
     /// One-time XP reward for clearing `Standard`, `Master`, or `Apex` on this track.
-    /// Kept modest (`75`–`100 XP`) so swoop credit purses remain the headline reward.
+    /// Kept modest (`75`-`100 XP`) so swoop credit purses remain the headline reward.
     pub fn league_xp(self, league: SwoopLeague) -> i32 {
         match league {
             SwoopLeague::Standard => 75,
@@ -523,7 +523,7 @@ impl SwoopBuild {
     }
 }
 
-/// Playable 3D Ace Combat 8 × KOTOR II multi-faction space-combat sorties & galactic sidequests.
+/// Playable 3D Ace Combat 8 x KOTOR II multi-faction space-combat sorties & galactic sidequests.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StarfighterMission {
     PeragusDebris,
@@ -534,7 +534,7 @@ pub enum StarfighterMission {
     DxunMandalorianRaid,
     /// Sidequest Contract: Nal Hutta Cartel Luxury Yacht Heist (`Vaksai`, `Minstrel` Gilded Yacht, `Chelandion` Cruiser!)
     NalHuttaYachtHeist,
-    /// Sidequest Contract: Nar Shaddaa Shadow Fleet — G0-T0's *Vision* Raid (`Exchange` Enforcers, `Lethisk`, *Vision* Stealth Yacht!)
+    /// Sidequest Contract: Nar Shaddaa Shadow Fleet -- G0-T0's *Vision* Raid (`Exchange` Enforcers, `Lethisk`, *Vision* Stealth Yacht!)
     ExchangeShadowFleet,
     /// Sidequest Contract: Corellian Trade Spine Republic Heavy Fleet Escort (`Swiftsure` Heavy Battleship, `Foray`, commerce convoy!)
     RepublicConvoyEscort,
@@ -912,7 +912,7 @@ pub const SPW_BIT_ION_PULSE: u8 = 1 << 1;
 pub const COST_SPW_QAAM: u32 = 900;
 pub const COST_SPW_ION_PULSE: u32 = 1100;
 
-/// Persistent 3951 BBY Ebon Hawk Ordnance Bay & Ace Combat 8–Inspired Ship Parts Upgrade state.
+/// Persistent 3951 BBY Ebon Hawk Ordnance Bay & Ace Combat 8-Inspired Ship Parts Upgrade state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SpaceLoadout {
     /// Standard agile anti-starfighter homing warheads (CM-3 Concussion Missiles; free auto-rearm!).
@@ -1486,7 +1486,7 @@ const PLC_APP_SWOOP_MON_1: u32 = 351;    // PLC_SwpMon01 (swoop track timing mon
 const PLC_APP_SWOOP_MON_2: u32 = 352;    // PLC_SwpMon02 (swoop track status monitor!)
 const FACTION_STANDARD_NEUTRAL: u32 = 5;
 const APP_RIXX_VORN: u16 = 48; // Twi'lek_Male_01_C (alien!)
-// Verified KOTOR II Alien appearances (`appearance.2da`) — 100% ALL ALIENS at the swoop races!
+// Verified KOTOR II Alien appearances (`appearance.2da`) -- 100% ALL ALIENS at the swoop races!
 const APP_QUARREN: u16 = 537;       // Alien_Quarren_01 (`N_Quarren`)
 const APP_SULLUSTAN: u16 = 601;     // Alien_Sullustan (`N_Sullustan`)
 const APP_ITHORIAN_1: u16 = 72;     // Alien_Ithorian_01 (`C_Ithorian`)
@@ -1838,7 +1838,7 @@ pub fn is_late_game_enclave_reached(runner: &Runner) -> bool {
         || get_global(runner, "852NIH_Nihilus_Dead") > 0
 }
 
-/// Returns `true` once the Exile has entered or completed the Onderon Civil War arc (`502ond`–`505ond`).
+/// Returns `true` once the Exile has entered or completed the Onderon Civil War arc (`502ond`-`505ond`).
 pub fn is_onderon_civil_war_reached(runner: &Runner) -> bool {
     get_global(runner, GLOBAL_OND_ARC) > 0
         || get_global(runner, "505OND_Dead_Enemies") > 0
@@ -1877,7 +1877,7 @@ pub fn is_mission_lore_eligible(runner: &Runner, mission: StarfighterMission) ->
         | StarfighterMission::ExchangeShadowFleet
         | StarfighterMission::RepublicConvoyEscort
         | StarfighterMission::NarShaddaaConvoy => is_galactic_economy_unlocked(runner),
-        // Onderon orbital blockade: only during/after the Onderon Civil War arc (`502ond`–`505ond`).
+        // Onderon orbital blockade: only during/after the Onderon Civil War arc (`502ond`-`505ond`).
         StarfighterMission::OnderonBlockade => is_onderon_civil_war_reached(runner),
         // True Sith Centurion Dreadnought (Unknown Rim): strictly late-game Enclave/Masters + space ops!
         StarfighterMission::UnknownRegionsVanguard => {
@@ -2051,7 +2051,7 @@ pub fn discover_missions_for_module(runner: &mut Runner, module: &str) -> usize 
             StarfighterMission::OnderonBlockade,
             StarfighterMission::DxunMandalorianRaid,
         ],
-        // Dxun Mandalorian Camp (`403dxn` — requires Mandalore recruited or trials unlocked!).
+        // Dxun Mandalorian Camp (`403dxn` -- requires Mandalore recruited or trials unlocked!).
         "403dxn" => &[StarfighterMission::DxunMandalorianRaid],
         // Late-game Unknown Rim vanguard (requires Jedi Enclave / 3+ Masters / all Disturbances + space ops!).
         "601dan" | "605dan" | "701kor" | "702kor" => &[StarfighterMission::UnknownRegionsVanguard],
@@ -2852,7 +2852,7 @@ pub fn record_starfighter_outcome_with_ambush(
                 exile,
             );
         }
-        // Special Named Ace Pilot Unique Loot Drop — granted once on first mission clear to prevent item duplication!
+        // Special Named Ace Pilot Unique Loot Drop -- granted once on first mission clear to prevent item duplication!
         if ace_killed && first_clear {
             let ace_gear: [&str; 2] = match mission {
                 StarfighterMission::OnderonBlockade => ["a_gloves_20", "u_a_over_20"],
@@ -2930,8 +2930,8 @@ pub fn record_starfighter_outcome_with_ambush(
             SpaceTurretSegment::DxunApproach421 => {
                 // Match retail `a_dxun_cs(3)` so Onderon orbital combat flows DIRECTLY out of our
                 // cinema fade-to-black into the existing retail cinematics:
-                //   1. `OndScn03.bik` — Ebon Hawk escapes Onderon orbit & dives for Dxun!
-                //   2. `OndMov03.bik` — Ebon Hawk swoops low over Dxun jungle & lands!
+                //   1. `OndScn03.bik` -- Ebon Hawk escapes Onderon orbit & dives for Dxun!
+                //   2. `OndMov03.bik` -- Ebon Hawk swoops low over Dxun jungle & lands!
                 // Then `003EBO` loads with Dxun jungle exterior (`003EBO_BACKGROUND = 4`,
                 // `003EBO_RETURN_DEST = 4`, `401DXN_STARTED = 3` so `attond` does NOT replay)
                 // and launches canonical post-landing `ond_rece.dlg`!
@@ -4412,7 +4412,7 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
     }
     match module.as_str() {
         "003ebo" => {
-            // Keep the Ebon Hawk interior 100% clean of custom terminals — purge any legacy
+            // Keep the Ebon Hawk interior 100% clean of custom terminals -- purge any legacy
             // saved Aegis-9 Flight Deck Console on load while preserving all space-combat transitions.
             purge_legacy_hallway_objects(runner, &[TAG_FLIGHT_DECK, TPL_FLIGHT_DECK.as_bytes()]);
         }
@@ -4429,7 +4429,7 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
             ]);
         }
         "601dan" => {
-            // Keep the Dantooine Ebon Hawk Landing Pad 100% clean — purge any legacy saved
+            // Keep the Dantooine Ebon Hawk Landing Pad 100% clean -- purge any legacy saved
             // swoop terminals / bikes / HoloNet kiosks automatically on load!
             purge_legacy_hallway_objects(runner, &[
                 TAG_SWOOP_KIOSK,
@@ -4685,7 +4685,7 @@ pub fn build_swoop_garage_dlg() -> Dlg {
             "",
             vec![rlink(3), rlink(4), rlink(5), rlink(6), rlink(13)],
         ),
-        // E3: Swoop Garage — Chassis & Mechanical Part Upgrades!
+        // E3: Swoop Garage -- Chassis & Mechanical Part Upgrades!
         voiced_entry(
             "Pull up the tuning bay! Swap out your ion thrusters, gyros, repulsor vanes, or fresh racing livery. Every bolt you upgrade shows right up on the telemetry when you hit turn one!",
             "pr_swp_gar",
@@ -4717,7 +4717,7 @@ pub fn build_swoop_garage_dlg() -> Dlg {
         // E6: Master Class Selector (Gear 6, Moving Plasma Sweeper Gates, Phantom Ace!)
         voiced_entry(
             "Welcome to the Master Class Overdrive Gauntlet! Gear Six unlocked, moving crimson plasma sweepers live on the lanes, and the Phantom Ace is setting blistering par times. Pick your circuit!",
-            "pr_swp_go",
+            "pr_pd_vo_swp06",
             "",
             vec![
                 link(21, S_SWP_MSTR_TEL),
@@ -4730,7 +4730,7 @@ pub fn build_swoop_garage_dlg() -> Dlg {
         // E7: Apex Overdrive Selector (No-Limits 900+ KM/H Legend Gauntlet!)
         voiced_entry(
             "No speed limiters, no mercy -- Apex Overdrive! Nine hundred kilometers an hour through banked tunnels packed with high-speed plasma walls. Show the galaxy what a true Swoop Legend looks like!",
-            "pr_swp_chmp",
+            "pr_pd_vo_swp07",
             "",
             vec![rlink(25), rlink(26), rlink(27), rlink(28), rlink(13)],
         ),
@@ -4773,7 +4773,7 @@ pub fn build_swoop_garage_dlg() -> Dlg {
     wrap_dlg(vec![link(0, S_SWP_IS_CHMP), rlink(1)], entries, replies)
 }
 
-/// Parked Ebon Hawk Swoop Bike (`pr_swp_bike`) — inspect the custom prototype accelerator or race!
+/// Parked Ebon Hawk Swoop Bike (`pr_swp_bike`) -- inspect the custom prototype accelerator or race!
 pub fn build_swoop_bike_dlg() -> Dlg {
     let entries = vec![
         voiced_entry(
@@ -5062,7 +5062,7 @@ pub fn build_racer1_dlg(
     )
 }
 
-/// Telos #2 Hot-Headed Rival (`Krex-Dorr`, Duros) — intense back-and-forth rivalry with Champion Syla'na;
+/// Telos #2 Hot-Headed Rival (`Krex-Dorr`, Duros) -- intense back-and-forth rivalry with Champion Syla'na;
 /// gets genuinely offended when you bump him out of 2nd place!
 pub fn build_telos_rival2_dlg() -> Dlg {
     let entries = vec![
@@ -5080,7 +5080,7 @@ pub fn build_telos_rival2_dlg() -> Dlg {
             "",
             vec![rlink(2), rlink(3), rlink(4)],
         ),
-        // E2: Before you beat 0:41.00 — heated rivalry banter
+        // E2: Before you beat 0:41.00 -- heated rivalry banter
         voiced_entry(
             "Don't get in my way, rookie. I clocked 0:41.00 on this skyway, and I'm about to knock Syla'na right off her throne. She thinks a slick drift line and a wink buys her this track -- wait till next heat, I'm taking #1 back!",
             "avo_durogrets1",
@@ -5116,20 +5116,20 @@ pub fn build_telos_rival2_dlg() -> Dlg {
     )
 }
 
-/// Telos #1 Swoop Champion (`Syla'na`, sleek black-leather Twi'lek `Twilek_Assasin_02`) —
+/// Telos #1 Swoop Champion (`Syla'na`, sleek black-leather Twi'lek `Twilek_Assasin_02`) --
 /// hot rivalry with #2 Krex-Dorr; when you beat her `0:38.00` record, she turns sultry and flirty
 /// (for BOTH male AND female Exile!) using authentic retail `AVO_TwilFSedu*` seductive Twi'lek VO,
 /// and our Exile's ONLY reply is deadpan `"I have to go."` (leads strictly nowhere!).
 pub fn build_telos_champ_dlg() -> Dlg {
     let entries = vec![
-        // E0: Defeated by FEMALE Exile — still gets sultry & flirty!
+        // E0: Defeated by FEMALE Exile -- still gets sultry & flirty!
         voiced_entry(
             "Nice racing, gorgeous -- don't hold back on my account, maybe you can take me out for a ride next?",
             "avo_twilfsedul1",
             "",
             vec![rlink(0)],
         ),
-        // E1: Defeated by MALE Exile — exact sultry flirty line!
+        // E1: Defeated by MALE Exile -- exact sultry flirty line!
         voiced_entry(
             "Nice racing, handsome, maybe you can take me out for a ride next?",
             "avo_twilfsedum1",
@@ -5159,7 +5159,7 @@ pub fn build_telos_champ_dlg() -> Dlg {
         ),
     ];
     let replies = vec![
-        // R0: The ONLY reply after defeating her — deadpan, leads nowhere!
+        // R0: The ONLY reply after defeating her -- deadpan, leads nowhere!
         reply_node("I have to go.", "", vec![]),
         reply_node("You and Krex-Dorr trade first place back and forth a lot?", "", vec![rlink(4)]),
         reply_node("Watch the timing board -- I'm coming for 0:38.00.", "", vec![]),
@@ -5265,77 +5265,77 @@ pub fn build_flight_deck_dlg_for_econ(loadout: SpaceLoadout, econ: GalacticEcono
         // Entry 5: AC8 Secondary Special Weapons Vendor Bay
         voiced_entry(
             &spw_summary,
-            "pr_spc_hi",
+            "pr_pd_vo_flt05",
             "",
             vec![rlink(7), rlink(8), rlink(13)],
         ),
         // Entry 6: AC8 Starship Parts Upgrade Bay
         voiced_entry(
             &upg_summary,
-            "pr_spc_hi",
+            "pr_pd_vo_flt06",
             "",
             vec![rlink(9), rlink(10), rlink(11), rlink(12), rlink(13)],
         ),
         // Entry 7: Upgrade installation confirmation
         voiced_entry(
             "Hardware installed and flight-tested, General. All Ebon Hawk systems green.",
-            "pr_spc_win",
+            "pr_pd_vo_flt07",
             "",
             vec![rlink(5), rlink(6), rlink(13), rlink(4)],
         ),
         // Entry 8: Galactic Sidequest Contracts Board (Telos TSF / Mandalorian / Hutt Cartel / Exchange / Republic!)
         voiced_entry(
             "Outer Rim Bounty & Sidequest Holo-Board online, General. Five live multi-faction contracts active -- discover contracts on Telos, Nar Shaddaa, Onderon, Dxun, and Dantooine to unlock them directly on the Galaxy Map!",
-            "pr_spc_hi",
+            "pr_pd_vo_flt08",
             "",
             vec![rlink(21), rlink(15), rlink(16), rlink(17), rlink(18), rlink(13)],
         ),
         // Entry 9: Dxun Mandalorian Raid launch
         voiced_entry(
             "Vector locked: Dxun High Orbit! Neo-Crusader Davaab fighters, Basilisk war droids, a Jehavey'ir frigate, and a Kandosii dreadnought await live-fire combat drills!",
-            "pr_spc_ond",
+            "pr_pd_vo_flt09",
             S_SPC_GO_DXN,
             vec![rlink(4)],
         ),
         // Entry 10: Nal Hutta Cartel Yacht Heist launch
         voiced_entry(
             "Vector locked: Hutt Space! A gilded Minstrel-class Hutt pleasure yacht is slipping past customs under Chelandion heavy cruiser escort. Watch for Cartel interceptors!",
-            "pr_spc_nar",
+            "pr_pd_vo_flt10",
             S_SPC_GO_HUT,
             vec![rlink(4)],
         ),
         // Entry 11: Exchange Shadow Fleet launch
         voiced_entry(
             "Vector locked: Nar Shaddaa Shadow Sector! G0-T0's stealth-plated Vision command yacht and obsidian-gold Exchange Enforcers just dropped cloak. Engage at will!",
-            "pr_spc_nar",
+            "pr_pd_vo_flt11",
             S_SPC_GO_EXC,
             vec![rlink(4)],
         ),
         // Entry 12: Republic Heavy Fleet Clash launch
         voiced_entry(
             "Vector locked: Corellian Trade Spine! A Republic Swiftsure heavy battleship and commercial tanker convoy are under ambush by Sith and Exchange raiders. Move to intercept!",
-            "pr_spc_unk",
+            "pr_pd_vo_flt12",
             S_SPC_GO_REP,
             vec![rlink(4)],
         ),
-        // Entry 13: G0-T0 Galactic Economy & Republic Stabilization Briefing (authentic G0-T0 VO!)
+        // Entry 13: G0-T0 Galactic Economy & Republic Stabilization Briefing (Rule 10: muted canonical NPC)
         voiced_entry(
             &goto_brief,
-            "303303g0t0001",
+            "",
             "",
             vec![rlink(20), rlink(13), rlink(4)],
         ),
-        // Entry 14: G0-T0 Dividend Claim & Deep-Space Contract Upload confirmation
+        // Entry 14: G0-T0 Dividend Claim & Deep-Space Contract Upload confirmation (Rule 10: muted canonical NPC)
         voiced_entry(
             "Acknowledged. Accounts reconciled and frontier space-lane anomalies uploaded to the Ebon Hawk's Galaxy Map. Keep the Republic's trade corridors intact -- profit requires order.",
-            "003g0t0hk47001",
+            "",
             S_SPC_G0T0_CLM,
             vec![rlink(13), rlink(4)],
         ),
         // Entry 15: Telos Asteroid Belt TSF Exchange Ambush launch!
         voiced_entry(
             "Vector locked: Telos Outer Asteroid Belt! TSF intelligence confirms two armed Exchange supply frigates hauling illegal contraband under fighter escort. Disarm their turrets and missile launchers for TSF arrest, plunder the cargo, let enemies flee, or spare fleeing fighters and board the frigate for Force-Sight justice!",
-            "pr_spc_per",
+            "pr_pd_vo_flt15",
             S_SPC_GO_TEL,
             vec![rlink(4)],
         ),
@@ -5426,13 +5426,13 @@ fn build_goto_econ_intro_dlg() -> Dlg {
     let entries = vec![
         voiced_entry(
             "My calculations confirm the Republic's hyperlane economy is hemorrhaging toward total collapse. If you intend to preserve this fragile government -- or profit from its survival -- I have linked my economic stabilization telemetry to your Ebon Hawk Galaxy Map.",
-            "303303g0t0001",
+            "",
             S_SPC_G0T0_INTRO,
             vec![rlink(0), rlink(1)],
         ),
         voiced_entry(
             "Simple. Clear Exchange raiders, Hutt blockade runners, and Sith patrols along key trade corridors marked on your Galaxy Map. As Republic Stability climbs, planetary vendors discount parts and I authorize substantial stabilization dividends.",
-            "003g0t0hk47001",
+            "",
             "",
             vec![rlink(1)],
         ),
@@ -5449,7 +5449,7 @@ fn build_mando_trial_intro_dlg() -> Dlg {
     let entries = vec![
         voiced_entry(
             "Your freighter survived Peragus and Telos, General, but Neo-Crusader pilots do not take reputations on faith. I have transmitted orbital war-exercise vectors over Dxun to your Galaxy Map -- fly against my Davaab wings and prove the Ebon Hawk still has teeth.",
-            "pr_spc_ond",
+            "",
             S_SPC_MANDO_INTRO,
             vec![rlink(0)],
         ),
@@ -5508,9 +5508,20 @@ mod tests {
         ] {
             assert!(dlg.ok && dlg.stage == Stage::Done, "{name}");
             for (i, e) in dlg.entries.iter().enumerate() {
-                assert_eq!(e.no_vo, 0, "{name} E{i} voiced");
+                let is_muted_canonical = matches!(
+                    (name, i),
+                    ("pr_flight_deck", 13 | 14) | ("pr_g0t0_econ", 0 | 1) | ("pr_mndo_trl", 0)
+                );
                 let vo = res_text(&e.sound);
-                assert!(!vo.is_empty() && vo.len() <= 16);
+                if is_muted_canonical {
+                    assert_eq!(e.no_vo, 1, "{name} E{i} canonical NPC must be muted (no_vo = 1)");
+                    assert_eq!(e.sound_exists, 0, "{name} E{i} canonical NPC sound_exists = 0");
+                    assert!(vo.is_empty(), "{name} E{i} canonical NPC must have empty sound, got {vo}");
+                } else {
+                    assert_eq!(e.no_vo, 0, "{name} E{i} voiced");
+                    assert_eq!(e.sound_exists, 1, "{name} E{i} sound_exists");
+                    assert!(!vo.is_empty() && vo.len() <= 16);
+                }
                 let txt = String::from_utf8_lossy(&e.text.as_ref().unwrap().strings[0].1);
                 assert!(txt.is_ascii(), "{name} E{i} ASCII");
             }
@@ -6334,5 +6345,78 @@ mod tests {
             (floor_z - crate::telos_tsf_dispatch::TSF_WING_Z).abs() < 0.05,
             "TSF Shuttle Hangar return Z must match TSF_WING_Z, got {floor_z:?}"
         );
+    }
+
+    #[test]
+    fn phase_d_rule10_muted_canonical_npcs_and_bespoke_vo_assets_are_valid() {
+        let garage = build_swoop_garage_dlg();
+        let deck = build_flight_deck_dlg();
+        let goto_intro = build_goto_econ_intro_dlg();
+        let mando_intro = build_mando_trial_intro_dlg();
+
+        // 1. All 5 canonical G0-T0 / Mandalore nodes MUST be strictly muted (zero voice cloning,
+        // zero mismatched retail VO).
+        let muted: [(&str, &Node); 5] = [
+            ("pr_flight_deck::E13", &deck.entries[13]),
+            ("pr_flight_deck::E14", &deck.entries[14]),
+            ("pr_g0t0_econ::E0", &goto_intro.entries[0]),
+            ("pr_g0t0_econ::E1", &goto_intro.entries[1]),
+            ("pr_mndo_trl::E0", &mando_intro.entries[0]),
+        ];
+        for (label, node) in muted {
+            assert_eq!(res_text(&node.sound), "", "{label}: canonical NPC sound must be empty");
+            assert_eq!(node.no_vo, 1, "{label}: no_vo must be 1");
+            assert_eq!(node.sound_exists, 0, "{label}: sound_exists must be 0");
+            assert_eq!(node.wait_flags, 0, "{label}: wait_flags must be 0");
+        }
+
+        // 2. All 11 bespoke Swoop Garage & Aegis-9 Flight Deck nodes MUST map uniquely to valid
+        // 48 kHz mono PCM16 WAV + binary LIP V1.0 files in pack/override/.
+        let expected: [(&str, &Node, &str); 11] = [
+            ("pr_swp_garage::E6", &garage.entries[6], "pr_pd_vo_swp06"),
+            ("pr_swp_garage::E7", &garage.entries[7], "pr_pd_vo_swp07"),
+            ("pr_flight_deck::E5", &deck.entries[5], "pr_pd_vo_flt05"),
+            ("pr_flight_deck::E6", &deck.entries[6], "pr_pd_vo_flt06"),
+            ("pr_flight_deck::E7", &deck.entries[7], "pr_pd_vo_flt07"),
+            ("pr_flight_deck::E8", &deck.entries[8], "pr_pd_vo_flt08"),
+            ("pr_flight_deck::E9", &deck.entries[9], "pr_pd_vo_flt09"),
+            ("pr_flight_deck::E10", &deck.entries[10], "pr_pd_vo_flt10"),
+            ("pr_flight_deck::E11", &deck.entries[11], "pr_pd_vo_flt11"),
+            ("pr_flight_deck::E12", &deck.entries[12], "pr_pd_vo_flt12"),
+            ("pr_flight_deck::E15", &deck.entries[15], "pr_pd_vo_flt15"),
+        ];
+
+        let override_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("pack")
+            .join("override");
+
+        let mut seen = std::collections::HashSet::new();
+        for (label, node, resref) in expected {
+            assert!(resref.len() <= 16 && resref.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'));
+            assert!(seen.insert(resref), "duplicate bespoke resref {resref}");
+            assert_eq!(res_text(&node.sound), resref, "{label}: expected bespoke VO {resref}");
+            assert_eq!(node.no_vo, 0, "{label}: no_vo must be 0");
+            assert_eq!(node.sound_exists, 1, "{label}: sound_exists must be 1");
+            assert_eq!(node.wait_flags, 2, "{label}: wait_flags must be 2");
+
+            let wav_path = override_dir.join(format!("{resref}.wav"));
+            let lip_path = override_dir.join(format!("{resref}.lip"));
+            let wav = std::fs::read(&wav_path)
+                .unwrap_or_else(|e| panic!("{label}: missing {}: {e}", wav_path.display()));
+            assert!(wav.len() > 44 && &wav[0..4] == b"RIFF" && &wav[8..12] == b"WAVE", "{label}: invalid WAV header");
+            assert_eq!(u16::from_le_bytes([wav[20], wav[21]]), 1, "{label}: must be PCM");
+            assert_eq!(u16::from_le_bytes([wav[22], wav[23]]), 1, "{label}: must be mono");
+            assert_eq!(u32::from_le_bytes([wav[24], wav[25], wav[26], wav[27]]), 48_000, "{label}: must be 48 kHz");
+            assert_eq!(u16::from_le_bytes([wav[34], wav[35]]), 16, "{label}: must be 16-bit PCM");
+
+            let lip_bytes = std::fs::read(&lip_path)
+                .unwrap_or_else(|e| panic!("{label}: missing {}: {e}", lip_path.display()));
+            let lip = tsl_formats::lip::Lip::parse(&lip_bytes)
+                .unwrap_or_else(|e| panic!("{label}: invalid LIP V1.0: {e}"));
+            assert!(lip.length > 0.5 && lip.keys.len() >= 4, "{label}: degenerate LIP");
+            assert!(lip.curve(0.0).is_some(), "{label}: Lip::curve(0.0) failed");
+        }
     }
 }
