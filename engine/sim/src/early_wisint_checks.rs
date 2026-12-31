@@ -158,7 +158,7 @@ pub const EARLY_CHECKS: &[EarlyCheckSpec] = &[
         cond_script: "pr_ew_c0",
         act_script: "pr_ew_a0",
         xp_reward: 125,
-        exile_opening: "[Wisdom 12] The silence in this facility is wrong. Miners died here, yes, yet the air carries the same hollow pull I felt when I severed myself from the Force. Your voice crossed the kolto tank along that fracture.",
+        exile_opening: "[Wisdom 12] The silence in this facility is wrong. Miners died here, yes, yet the air carries the same hollow pull I felt when the Force went silent in me. Your voice crossed the kolto tank along that fracture.",
         npc_counter_1: "Sharp perception, for one who just climbed out of a kolto tank. Yes -- this station is deafened by something older than the corpses in its halls, and it answered when I reached for you.",
         exile_press: "Then Peragus is not just a mining accident. Someone hunted me into an echo that was already waiting, and you felt it before I even woke.",
         npc_concession_2: "Perhaps. An echo does not ask permission before it calls back the stone that cast it. Remember how this stillness feels when we leave this rock -- you will hear it again across the Outer Rim.",
@@ -177,18 +177,18 @@ pub const EARLY_CHECKS: &[EarlyCheckSpec] = &[
         cond_script: "pr_ew_c1",
         act_script: "pr_ew_a1",
         xp_reward: 125,
-        exile_opening: "[Intelligence 12] Walk through the sequence with me. Sedative overdoses in medbay, communications cut before any distress call cleared the drift, a docked freighter stripped of logs, and one prisoner left alive watching the corridor. That is not a mining accident -- it is a funnel.",
-        npc_counter_1: "Whoa, slow down. You think somebody wired an entire fuel depot to blow just to herd one groggy Jedi down a hallway? That is a lot of dead miners for a welcome mat.",
-        exile_press: "Not to blow the depot -- to isolate whoever woke up in medbay. Every lock failure and quiet camera along this deck left only one path open, and you were sitting right across from it.",
+        exile_opening: "[Intelligence 12] Walk through the sequence with me. Dead miners in the morgue and medbay, mining droids turned lethal along the halls, communications locked down on this deck, and one unharmed prisoner left sitting in a force cage watching the only corridor out. That is not a mining accident -- it is a funnel.",
+        npc_counter_1: "Whoa, slow down. You think somebody staged an entire mining disaster just to herd one groggy Jedi down a hallway? That is a lot of dead miners for a welcome mat.",
+        exile_press: "Not a disaster -- containment. Every locked bulkhead and hostile mining droid along this deck left only one path open, and you were sitting right across from it.",
         npc_concession_2: "Great. Just what I needed -- another war story where the civilians die first and the survivors get to figure out whose crosshairs they walked into. Watch your back out there, because whoever set this board did not leave me in that cage by accident either.",
     },
-    // Slot 2 (0x04): 151har / navcom (Harbinger Navicomputer E2 VAN/RCM, sr=77783) -- INT 13
+    // Slot 2 (0x04): 151har / navcom (Harbinger Navicomputer E10 & E2 VAN/RCM, sr=77780/77783) -- INT 13
     EarlyCheckSpec {
         slot: 2,
         id: "harbinger_navcom_drift_vector",
         module: "151har",
         dlg_resref: "navcom",
-        target_strrefs: &[77783],
+        target_strrefs: &[77780, 77783],
         stat: CheckStat::Intelligence,
         min_score: 13,
         sets_cycle_a_bit0: true,
@@ -258,13 +258,14 @@ pub const EARLY_CHECKS: &[EarlyCheckSpec] = &[
         exile_press: "It runs on Republic restoration credits leaking through every bulkhead before they ever reach the surface. You are not cheating a working economy; you are skimming the overflow from a broken subsidy pipeline.",
         npc_concession_2: "Hah! If the Senate auditors in the Core had half your head for numbers, half of Citadel Station would be out of business by morning. Just remember -- around here, the people who pretend there is only one ledger are the first ones to go broke.",
     },
-    // Slot 6 (0x40): 207tel / 207luxa (Luxa, Cantina Hubs E0/E92 VAN/RCM, sr=81807/81806) -- WIS 14
+    // Slot 6 (0x40): 207tel / 207luxa (Luxa, Post-Offer Cantina Hubs E92/E91 VAN/RCM, sr=81806/81805) -- WIS 14
+    // Strictly skips pre-offer E0 (sr=81807) where Luxa has not introduced herself or offered the Slusk deal!
     EarlyCheckSpec {
         slot: 6,
         id: "citadel_luxa_borrowed_smile",
         module: "207tel",
         dlg_resref: "207luxa",
-        target_strrefs: &[81807, 81806],
+        target_strrefs: &[81806, 81805],
         stat: CheckStat::Wisdom,
         min_score: 14,
         sets_cycle_a_bit0: false,
@@ -878,8 +879,8 @@ pub fn patch_dialogue_if_needed(resref: &str, vanilla: &Dlg) -> Option<Dlg> {
         }
 
         // Group hubs that share identical original reply links (e.g., 152har/medcon E4 & E9) so
-        // they share one injected chain, while hubs with distinct menus (e.g., 207luxa E0 & E92)
-        // each get their own Beat-2 continuation back to that hub's exact original links!
+        // they share one injected chain, while hubs with distinct menus (e.g., 151har/navcom E10 & E2
+        // or 207luxa E92 & E91) each get their own Beat-2 continuation back to that hub's exact original links!
         let mut groups: Vec<(Vec<usize>, Vec<Link>)> = Vec::new();
         for (hub_idx, orig_links) in matched_hubs {
             let sig = link_signature(&orig_links);
@@ -1117,6 +1118,9 @@ mod tests {
                 );
                 let lower = text.to_ascii_lowercase();
                 assert!(!lower.contains("g0-t0") && !lower.contains("goto"), "no G0-T0 spoilers");
+                assert!(!lower.contains("severed myself"), "no Act III Dantooine self-severing spoiler on Peragus");
+                assert!(!lower.contains("stripped of logs"), "no unvisited freighter log claim on 101per");
+                assert!(!lower.contains("sedative"), "no ungated medbay sedative claim on 101atton E12");
                 assert!(!lower.contains("pr_"), "no raw PR_* identifiers in prose");
                 for mod_id in ["101per", "151har", "152har", "202tel", "207tel", "209tel"] {
                     assert!(!lower.contains(mod_id), "no raw module id {mod_id} in prose");
@@ -1299,7 +1303,26 @@ mod tests {
                         spec.id
                     );
                 }
-                assert!(matched_count >= 1, "[{label}] {} matched zero hubs", spec.id);
+                assert_eq!(
+                    matched_count,
+                    spec.target_strrefs.len(),
+                    "[{label}] {} must match every target StrRef (incl. navcom E10+E2 and 207luxa E91+E92)",
+                    spec.id
+                );
+
+                // Specifically verify pre-offer 207luxa E0 (sr=81807) is NEVER patched!
+                if spec.dlg_resref == "207luxa" {
+                    let e0_idx = base
+                        .entries
+                        .iter()
+                        .position(|e| e.text.as_ref().is_some_and(|lt| lt.strref == 81807))
+                        .expect("207luxa pre-offer E0 sr=81807 exists");
+                    assert_eq!(
+                        patched.entries[e0_idx].links.len(),
+                        base.entries[e0_idx].links.len(),
+                        "[{label}] 207luxa pre-offer E0 (sr=81807) must stay untouched"
+                    );
+                }
             }
         }
 
