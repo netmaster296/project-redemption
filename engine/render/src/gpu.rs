@@ -3373,7 +3373,8 @@ impl Gpu {
         let mut shadows_drawn = shadow_counts.is_none();
         let mut pbr_drawn = self.redeemed_pbr.is_none();
         let mut telos_water_drawn = telos_water_draws.is_empty();
-        let mut holos_drawn = holo_draws.is_empty();
+        let pbr_has_holos = self.redeemed_pbr.as_ref().is_some_and(|p| p.has_hologram_draws());
+        let mut holos_drawn = holo_draws.is_empty() && !pbr_has_holos;
         let mut particles_drawn = false;
         for (segment, &(first, end, last)) in segments.iter().enumerate() {
             if segment == 1 {
@@ -3587,6 +3588,9 @@ impl Gpu {
                             }
                         }
                         idx = end;
+                    }
+                    if let Some(pbr) = &self.redeemed_pbr {
+                        pbr.draw_holograms(&mut pass, &self.globals_group, self.frame_fx.force_sight);
                     }
                 }
                 // Particles once the Gobs are down

@@ -2434,6 +2434,37 @@ struct GlbInstanceGpu {
     last_skin_hash: u64,
 }
 
+/// `PbrDrawUniform.hemi_sky.w` bit 0: scene fog enabled.
+pub(crate) const PBR_FLAG_FOG: u32 = 1 << 0;
+/// `PbrDrawUniform.hemi_sky.w` bit 1: Prototype Mining Furnace Boss emissive HDR overdrive.
+pub(crate) const PBR_FLAG_FURNACE: u32 = 1 << 1;
+/// `PbrDrawUniform.hemi_sky.w` bit 5: Force Sight `GobSight` highlight active.
+pub(crate) const PBR_FLAG_FORCE_SIGHT: u32 = 1 << 5;
+/// `PbrDrawUniform.hemi_sky.w` bit 6: Native KOTOR II Cyan Scanline Fresnel Hologram mode.
+pub(crate) const PBR_FLAG_HOLOGRAM: u32 = 1 << 6;
+
+/// Packs `PbrDrawUniform.hemi_sky.w` bitflags cleanly with zero bit collisions across fog (0),
+/// furnace (1), water (2..3), weapon resonance (4), Force Sight (5), and hologram mode (6).
+#[inline]
+pub(crate) fn pack_pbr_hemi_flags(
+    fog_on: bool,
+    material_pulse_bit: u32,
+    sight_active: bool,
+    hologram: bool,
+) -> f32 {
+    let mut bits = material_pulse_bit;
+    if fog_on {
+        bits |= PBR_FLAG_FOG;
+    }
+    if sight_active {
+        bits |= PBR_FLAG_FORCE_SIGHT;
+    }
+    if hologram {
+        bits |= PBR_FLAG_HOLOGRAM;
+    }
+    bits as f32
+}
+
 #[derive(Clone, Copy)]
 struct PendingPbrDraw {
     instance_idx: usize,
@@ -2442,6 +2473,18 @@ struct PendingPbrDraw {
     template_ptr: usize,
     blend: bool,
     alpha_mask: bool,
+    double_sided: bool,
+}
+
+#[derive(Clone, Copy)]
+struct PendingHologramPbrDraw {
+    root_dist_mm: u32,
+    root_instance: usize,
+    instance_idx: usize,
+    prim_idx: usize,
+    uniform_slot: u32,
+    template_ptr: usize,
+    skip_depth_prepass: bool,
     double_sided: bool,
 }
 
@@ -2473,6 +2516,10 @@ pub struct RedeemedPbrGpu {
     /// Lazily compiled PBR pipelines keyed by `(blend, double_sided)` — only variants actually
     /// used by loaded templates are compiled, in parallel via `std::thread::scope`.
     pbr_pipelines: HashMap<(bool, bool), wgpu::RenderPipeline>,
+    /// Lazily compiled Pass 1 hologram depth pre-pass pipelines keyed by `double_sided`.
+    hologram_depth_pipelines: HashMap<bool, wgpu::RenderPipeline>,
+    /// Lazily compiled Pass 2 hologram color pipelines keyed by `(force_sight, double_sided)`.
+    hologram_color_pipelines: HashMap<(bool, bool), wgpu::RenderPipeline>,
     shadow_opaque: Option<wgpu::RenderPipeline>,
     shadow_mask: Option<wgpu::RenderPipeline>,
     shadow_globals_layout: wgpu::BindGroupLayout,
@@ -2503,6 +2550,7 @@ pub struct RedeemedPbrGpu {
     /// Reusable scratch string avoiding `Vec<String>` allocations during template key lookup.
     match_scratch: String,
     draw_list: Vec<PendingPbrDraw>,
+    hologram_draw_list: Vec<PendingHologramPbrDraw>,
     shadow_draw_list: Vec<PendingPbrDraw>,
     uniform_bytes: Vec<u8>,
     last_scene_time: Option<f32>,
@@ -2563,6 +2611,138 @@ fn build_pbr_pipeline(
         depth_stencil: Some(wgpu::DepthStencilState {
             format: DEPTH_FORMAT,
             depth_write_enabled: !blend,
+            depth_compare: wgpu::CompareFunction::LessEqual,
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: wgpu::MultisampleState { count: samples, mask: !0, alpha_to_coverage_enabled: false },
+        multiview: None,
+        cache: None,
+    })
+}
+
+fn build_pbr_hologram_depth_pipeline(
+    device: &wgpu::Device,
+    pipeline_layout: &wgpu::PipelineLayout,
+    shader: &wgpu::ShaderModule,
+    samples: u32,
+    double_sided: bool,
+) -> wgpu::RenderPipeline {
+    let vertex_layout = wgpu::VertexBufferLayout {
+        array_stride: size_of::<PbrVertex>() as u64,
+        step_mode: wgpu::VertexStepMode::Vertex,
+        attributes: &wgpu::vertex_attr_array![
+            0 => Float32x3,
+            1 => Float32x3,
+            2 => Float32x4,
+            3 => Float32x2
+        ],
+    };
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("redeemed_pbr_hologram_depth"),
+        layout: Some(pipeline_layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vs_pbr"),
+            compilation_options: Default::default(),
+            buffers: std::slice::from_ref(&vertex_layout),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some("fs_pbr_hologram_depth"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: COLOUR_FORMAT,
+                blend: None,
+                write_mask: wgpu::ColorWrites::empty(),
+            })],
+        }),
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            front_face: wgpu::FrontFace::Ccw,
+            cull_mode: if double_sided { None } else { Some(wgpu::Face::Back) },
+            ..Default::default()
+        },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: DEPTH_FORMAT,
+            depth_write_enabled: true,
+            depth_compare: wgpu::CompareFunction::LessEqual,
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: wgpu::MultisampleState { count: samples, mask: !0, alpha_to_coverage_enabled: false },
+        multiview: None,
+        cache: None,
+    })
+}
+
+fn build_pbr_hologram_color_pipeline(
+    device: &wgpu::Device,
+    pipeline_layout: &wgpu::PipelineLayout,
+    shader: &wgpu::ShaderModule,
+    samples: u32,
+    force_sight: bool,
+    double_sided: bool,
+) -> wgpu::RenderPipeline {
+    let vertex_layout = wgpu::VertexBufferLayout {
+        array_stride: size_of::<PbrVertex>() as u64,
+        step_mode: wgpu::VertexStepMode::Vertex,
+        attributes: &wgpu::vertex_attr_array![
+            0 => Float32x3,
+            1 => Float32x3,
+            2 => Float32x4,
+            3 => Float32x2
+        ],
+    };
+    let color_blend = if force_sight {
+        wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::SrcAlpha,
+            dst_factor: wgpu::BlendFactor::One,
+            operation: wgpu::BlendOperation::Add,
+        }
+    } else {
+        wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::One,
+            dst_factor: wgpu::BlendFactor::SrcAlpha,
+            operation: wgpu::BlendOperation::Add,
+        }
+    };
+    let blend = wgpu::BlendState {
+        color: color_blend,
+        alpha: wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::Zero,
+            dst_factor: wgpu::BlendFactor::One,
+            operation: wgpu::BlendOperation::Add,
+        },
+    };
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(if force_sight { "redeemed_pbr_hologram_sight" } else { "redeemed_pbr_hologram" }),
+        layout: Some(pipeline_layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vs_pbr"),
+            compilation_options: Default::default(),
+            buffers: std::slice::from_ref(&vertex_layout),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some("fs_pbr"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: COLOUR_FORMAT,
+                blend: Some(blend),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            front_face: wgpu::FrontFace::Ccw,
+            cull_mode: if double_sided { None } else { Some(wgpu::Face::Back) },
+            ..Default::default()
+        },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: DEPTH_FORMAT,
+            depth_write_enabled: false,
             depth_compare: wgpu::CompareFunction::LessEqual,
             stencil: Default::default(),
             bias: Default::default(),
@@ -2769,6 +2949,8 @@ impl RedeemedPbrGpu {
             shadow_mask_layout,
             samples,
             pbr_pipelines: HashMap::with_capacity(4),
+            hologram_depth_pipelines: HashMap::with_capacity(2),
+            hologram_color_pipelines: HashMap::with_capacity(4),
             shadow_opaque: None,
             shadow_mask: None,
             shadow_globals_layout,
@@ -2792,6 +2974,7 @@ impl RedeemedPbrGpu {
             cached_lights: Vec::with_capacity(64),
             match_scratch: String::with_capacity(64),
             draw_list: Vec::with_capacity(64),
+            hologram_draw_list: Vec::with_capacity(16),
             shadow_draw_list: Vec::with_capacity(64),
             uniform_bytes: Vec::with_capacity((draw_capacity * PBR_DRAW_STRIDE) as usize),
             last_scene_time: None,
@@ -2894,6 +3077,80 @@ impl RedeemedPbrGpu {
         }
     }
 
+    /// Lazily compiles missing Pass 1 depth pre-pass and Pass 2 color hologram PBR pipelines in parallel.
+    fn ensure_hologram_pipelines(
+        &mut self,
+        device: &wgpu::Device,
+        depth_keys: &[bool],
+        color_keys: &[(bool, bool)],
+    ) {
+        let mut missing_depth: Vec<bool> = Vec::new();
+        for &ds in depth_keys {
+            if !self.hologram_depth_pipelines.contains_key(&ds) && !missing_depth.contains(&ds) {
+                missing_depth.push(ds);
+            }
+        }
+        let mut missing_color: Vec<(bool, bool)> = Vec::new();
+        for &k in color_keys {
+            if !self.hologram_color_pipelines.contains_key(&k) && !missing_color.contains(&k) {
+                missing_color.push(k);
+            }
+        }
+        let total = missing_depth.len() + missing_color.len();
+        if total == 0 {
+            return;
+        }
+        let pipeline_layout = &self.pipeline_layout;
+        let shader = &self.shader;
+        let samples = self.samples;
+        if total == 1 {
+            if let Some(&ds) = missing_depth.first() {
+                let p = build_pbr_hologram_depth_pipeline(device, pipeline_layout, shader, samples, ds);
+                self.hologram_depth_pipelines.insert(ds, p);
+            } else if let Some(&(fs, ds)) = missing_color.first() {
+                let p = build_pbr_hologram_color_pipeline(device, pipeline_layout, shader, samples, fs, ds);
+                self.hologram_color_pipelines.insert((fs, ds), p);
+            }
+            return;
+        }
+        let (built_depth, built_color) = std::thread::scope(|s| {
+            let depth_handles: Vec<_> = missing_depth
+                .iter()
+                .map(|&ds| {
+                    s.spawn(move || {
+                        (ds, build_pbr_hologram_depth_pipeline(device, pipeline_layout, shader, samples, ds))
+                    })
+                })
+                .collect();
+            let color_handles: Vec<_> = missing_color
+                .iter()
+                .map(|&(fs, ds)| {
+                    s.spawn(move || {
+                        (
+                            (fs, ds),
+                            build_pbr_hologram_color_pipeline(device, pipeline_layout, shader, samples, fs, ds),
+                        )
+                    })
+                })
+                .collect();
+            let d_out: Vec<_> = depth_handles
+                .into_iter()
+                .map(|h| h.join().expect("pbr hologram depth pipeline worker"))
+                .collect();
+            let c_out: Vec<_> = color_handles
+                .into_iter()
+                .map(|h| h.join().expect("pbr hologram color pipeline worker"))
+                .collect();
+            (d_out, c_out)
+        });
+        for (ds, p) in built_depth {
+            self.hologram_depth_pipelines.insert(ds, p);
+        }
+        for (k, p) in built_color {
+            self.hologram_color_pipelines.insert(k, p);
+        }
+    }
+
     /// Pre-compiles the 3 PBR pipeline variants actually used by `pack/models/*.glb`
     /// (`opaque_culled`, `opaque_twosided`, `blend_twosided`) + `shadow_opaque` in parallel
     /// (invoked from background GPU startup so FXC overlaps with CPU `Area::load` + `Scene::build`).
@@ -2918,6 +3175,7 @@ impl RedeemedPbrGpu {
         self.frame_vis.clear();
         self.frame_root_world.clear();
         self.draw_list.clear();
+        self.hologram_draw_list.clear();
         self.shadow_draw_list.clear();
         self.last_scene_time = None;
         self.cached_unique_templates = 0;
@@ -3322,7 +3580,6 @@ impl RedeemedPbrGpu {
         let inst = scene.instances.get(instance_idx)?;
         if let Some((parent_idx, _)) = inst.attach {
             if inst.placed.kind == crate::area::ObjectKind::Creature
-                && !scene.gob_flags.hologram(parent_idx)
                 && let Some(parent_key) = self.matched_resref(scene, parent_idx)
                 && self.templates.get(&parent_key).is_some_and(|t| t.asset.includes_head)
             {
@@ -3352,16 +3609,12 @@ impl RedeemedPbrGpu {
     /// parent body GLB declares `extras.includes_head == true` (zero-seam unified full-body+head GLB!).
     #[inline]
     pub fn handles_instance(&self, scene: &Scene, instance_idx: usize) -> bool {
-        if scene.gob_flags.hologram(instance_idx) {
-            return false;
-        }
         if self.matched_resref(scene, instance_idx).is_some() {
             return true;
         }
         if let Some(inst) = scene.instances.get(instance_idx)
             && inst.placed.kind == crate::area::ObjectKind::Creature
             && let Some((parent_idx, _)) = inst.attach
-            && !scene.gob_flags.hologram(parent_idx)
             && let Some(parent_key) = self.matched_resref(scene, parent_idx)
             && self.templates.get(&parent_key).is_some_and(|t| t.asset.includes_head)
         {
@@ -3378,7 +3631,6 @@ impl RedeemedPbrGpu {
         let inst = scene.instances.get(instance_idx)?;
         if let Some((parent_idx, _)) = inst.attach {
             if inst.placed.kind == crate::area::ObjectKind::Creature
-                && !scene.gob_flags.hologram(parent_idx)
                 && let Some(parent_key) = self.lookup_instance_atom(scene, parent_idx)
                 && self.templates.get(parent_key.as_ref()).is_some_and(|t| t.asset.includes_head)
             {
@@ -3452,9 +3704,6 @@ impl RedeemedPbrGpu {
         }
         self.frame_matched.resize(n, None);
         for i in 0..n {
-            if scene.gob_flags.hologram(i) {
-                continue;
-            }
             if let Some(atom) = self.lookup_instance_atom(scene, i) {
                 out[i] = true;
                 self.frame_matched[i] = Some(atom);
@@ -3463,7 +3712,7 @@ impl RedeemedPbrGpu {
         // Second pass: mark attached vanilla `headhook` Creature children hidden when their
         // parent body GLB declares `extras.includes_head == true`.
         for i in 0..n {
-            if out[i] || scene.gob_flags.hologram(i) {
+            if out[i] {
                 continue;
             }
             let inst = &scene.instances[i];
@@ -3484,6 +3733,7 @@ impl RedeemedPbrGpu {
         self.frame_vis.clear();
         self.frame_root_world.clear();
         self.draw_list.clear();
+        self.hologram_draw_list.clear();
         self.shadow_draw_list.clear();
         self.last_scene_time = None;
         self.last_stats = PbrFrameStats::default();
@@ -3606,6 +3856,7 @@ impl RedeemedPbrGpu {
         let mut stats = PbrFrameStats::default();
         self.last_frame_pso_compiles = 0;
         self.draw_list.clear();
+        self.hologram_draw_list.clear();
         self.shadow_draw_list.clear();
         if self.templates.is_empty() {
             self.last_stats = stats;
@@ -3659,13 +3910,14 @@ impl RedeemedPbrGpu {
             let force_vis = inst.force_visible || top_inst.is_some_and(|t| t.force_visible);
             let top_visible = force_vis || top_inst.is_some_and(|t| t.sight.visible);
             let root_out_of_place = inst.out_of_place || top_inst.is_some_and(|t| t.out_of_place);
+            let is_hologram = scene.gob_flags.hologram(inst_idx) || scene.gob_flags.hologram(top_idx);
 
             let Some(template) = self.templates.get(resref_atom.as_ref()).cloned() else {
                 continue;
             };
             let root_world = resolve_instance_root_world(scene, inst_idx);
             let (in_camera, in_shadow) = if root_out_of_place {
-                (top_visible, sun_frustum.is_some())
+                (top_visible, !is_hologram && sun_frustum.is_some())
             } else {
                 let pad = if template.has_skinned { 0.85 } else { 0.15 };
                 let (wc, wr, wz_min, wz_max) = crate::gpu::Frustum::transform_bounds_sphere(
@@ -3687,11 +3939,12 @@ impl RedeemedPbrGpu {
                 };
                 let vis_ok = top_visible && room_vis_ok;
                 let cam_ok = vis_ok && camera_frustum.intersects_sphere(wc, wr);
-                let mut sh_ok = sun_frustum.is_some_and(|sf| {
-                    (!interior_shadow || room_vis_ok)
-                        && sf.intersects_sphere(wc, wr)
-                        && (!interior_shadow || wz_min <= interior_clip_z + 0.15)
-                });
+                let mut sh_ok = !is_hologram
+                    && sun_frustum.is_some_and(|sf| {
+                        (!interior_shadow || room_vis_ok)
+                            && sf.intersects_sphere(wc, wr)
+                            && (!interior_shadow || wz_min <= interior_clip_z + 0.15)
+                    });
                 // Steep interior overhead fixtures (~65-75 deg) cast shadows horizontally by at
                 // most ~0.45 * prop height; skip distant off-camera static placeables whose
                 // shadows cannot project into the camera frustum (cuts 204tel's 510 PBR shadow
@@ -3853,7 +4106,7 @@ impl RedeemedPbrGpu {
         // Pre-linearize all active lights ONCE per frame (instead of per-instance powf(1.8)!).
         fill_cached_pbr_lights(scene, &mut self.cached_lights);
 
-        let fog_bit = if scene.lighting.fog_on && options.fog != FogMode::Off { 1u32 } else { 0u32 };
+        let fog_on = scene.lighting.fog_on && options.fog != FogMode::Off;
         let base_amb = Vec3::from(scene.lighting.dyn_ambient).max(Vec3::splat(0.14));
         let amb_lin = kotor_colour_to_linear(base_amb);
         let hemi_sky = amb_lin * Vec3::new(1.10, 1.12, 1.15);
@@ -3870,8 +4123,10 @@ impl RedeemedPbrGpu {
                 continue;
             };
             let inst = &scene.instances[inst_idx];
+            let top_idx = scene.top_instance(inst_idx);
+            let is_hologram = scene.gob_flags.hologram(inst_idx) || scene.gob_flags.hologram(top_idx);
             let root_world = self.frame_root_world[inst_idx];
-            let (gpu_lights, light_count) = if in_camera {
+            let (gpu_lights, light_count) = if in_camera && !is_hologram {
                 let torso_center = root_world.w_axis.truncate() + Vec3::Z * 1.0;
                 let t_lights = std::time::Instant::now();
                 let res = collect_pbr_lights_cached(&self.cached_lights, torso_center);
@@ -3903,7 +4158,6 @@ impl RedeemedPbrGpu {
             };
             let template_ptr = Arc::as_ptr(&gpu_inst.template) as usize;
             let is_nar = gpu_inst.resref.starts_with("pr_nar_");
-            let top_idx = scene.top_instance(inst_idx);
             let gob_alpha = inst
                 .gob
                 .alpha
@@ -3918,9 +4172,19 @@ impl RedeemedPbrGpu {
                     .then(|| scene.gob_flags.sight(top_idx))
                     .flatten()
             });
-            let (sight_highlight, sight_flag_bit) = match inst_sight.and_then(|s| s.pulsed_highlight(sight_time_ms)) {
-                Some(col) => (col, 32u32),
-                None => ([0.0; 4], 0u32),
+            let (sight_highlight, sight_active) = match inst_sight.and_then(|s| s.pulsed_highlight(sight_time_ms)) {
+                Some(col) => (col, true),
+                None => ([0.0; 4], false),
+            };
+            let root_dist_mm = if is_hologram && has_camera_pos {
+                let root_pos = scene
+                    .instances
+                    .get(top_idx)
+                    .and_then(|t| t.world.first())
+                    .map_or(root_world.w_axis.truncate(), |m| m.w_axis.truncate());
+                (root_pos.distance(camera_pos).clamp(0.0, 1_000_000.0) * 1000.0) as u32
+            } else {
+                0
             };
 
             for (p_idx, prim) in gpu_inst.template.primitives.iter().enumerate() {
@@ -3934,7 +4198,7 @@ impl RedeemedPbrGpu {
                     .copied()
                     .unwrap_or(DEFAULT_MATERIAL_META);
                 let is_blend = meta.alpha_mode == GlbAlphaMode::Blend || gob_faded;
-                if !in_camera && is_blend {
+                if !in_camera && (is_blend || is_hologram) {
                     continue;
                 }
                 let model_mat = if prim.skinned {
@@ -3961,7 +4225,7 @@ impl RedeemedPbrGpu {
                 } else {
                     meta.uv_scroll_pulse
                 };
-                let hemi_flags = (fog_bit | meta.pulse_bit | sight_flag_bit) as f32;
+                let hemi_flags = pack_pbr_hemi_flags(fog_on, meta.pulse_bit, sight_active, is_hologram);
                 let uniform = PbrDrawUniform {
                     model: model_mat.to_cols_array_2d(),
                     base_color,
@@ -3999,25 +4263,42 @@ impl RedeemedPbrGpu {
                 let dst_off = slot as usize * PBR_DRAW_STRIDE as usize;
                 self.uniform_bytes[dst_off..dst_off + size_of::<PbrDrawUniform>()]
                     .copy_from_slice(bytemuck::bytes_of(&uniform));
-                let draw_rec = PendingPbrDraw {
-                    instance_idx: inst_idx,
-                    prim_idx: p_idx,
-                    uniform_slot: slot,
-                    template_ptr,
-                    blend: is_blend,
-                    alpha_mask: meta.alpha_mode == GlbAlphaMode::Mask,
-                    double_sided: meta.double_sided,
-                };
                 let tris = (prim.index_count / 3) as usize;
-                if in_camera {
-                    self.draw_list.push(draw_rec);
-                    stats.draws += 1;
-                    stats.tris += tris;
-                }
-                if in_shadow && !is_blend {
-                    self.shadow_draw_list.push(draw_rec);
-                    stats.shadow_draws += 1;
-                    stats.shadow_tris += tris;
+                if is_hologram {
+                    if in_camera {
+                        self.hologram_draw_list.push(PendingHologramPbrDraw {
+                            root_dist_mm,
+                            root_instance: top_idx,
+                            instance_idx: inst_idx,
+                            prim_idx: p_idx,
+                            uniform_slot: slot,
+                            template_ptr,
+                            skip_depth_prepass: meta.alpha_mode == GlbAlphaMode::Blend,
+                            double_sided: meta.double_sided,
+                        });
+                        stats.draws += 1;
+                        stats.tris += tris;
+                    }
+                } else {
+                    let draw_rec = PendingPbrDraw {
+                        instance_idx: inst_idx,
+                        prim_idx: p_idx,
+                        uniform_slot: slot,
+                        template_ptr,
+                        blend: is_blend,
+                        alpha_mask: meta.alpha_mode == GlbAlphaMode::Mask,
+                        double_sided: meta.double_sided,
+                    };
+                    if in_camera {
+                        self.draw_list.push(draw_rec);
+                        stats.draws += 1;
+                        stats.tris += tris;
+                    }
+                    if in_shadow && !is_blend {
+                        self.shadow_draw_list.push(draw_rec);
+                        stats.shadow_draws += 1;
+                        stats.shadow_tris += tris;
+                    }
                 }
                 slot += 1;
             }
@@ -4025,9 +4306,21 @@ impl RedeemedPbrGpu {
         stats.lights_ms = lights_ns as f64 / 1e6;
         self.last_stats = stats;
 
-        // Sort main draws by (blend, double_sided, template_ptr, prim_idx) and shadow draws by
-        // (alpha_mask, template_ptr, prim_idx) to minimize pipeline, texture, and VB/IB binds!
+        // Sort main draws by (blend, double_sided, template_ptr, prim_idx), hologram draws back-to-front
+        // grouped by `root_instance` with `Blend` overlays (`skip_depth_prepass == true`) strictly AFTER
+        // opaque/mask primitives under non-commutative `ONE, SRC_ALPHA`, and shadow draws by
+        // (alpha_mask, template_ptr, prim_idx).
         self.draw_list.sort_unstable_by_key(|d| (d.blend, d.double_sided, d.template_ptr, d.prim_idx));
+        self.hologram_draw_list.sort_unstable_by_key(|d| {
+            (
+                std::cmp::Reverse(d.root_dist_mm),
+                d.root_instance,
+                d.skip_depth_prepass,
+                d.double_sided,
+                d.template_ptr,
+                d.prim_idx,
+            )
+        });
         self.shadow_draw_list.sort_unstable_by_key(|d| (d.alpha_mask, d.template_ptr, d.prim_idx));
         let upload_bytes = (slot as u64 * PBR_DRAW_STRIDE) as usize;
         if upload_bytes > 0 {
@@ -4066,6 +4359,34 @@ impl RedeemedPbrGpu {
                 + usize::from(self.shadow_opaque.is_some())
                 + usize::from(self.shadow_mask.is_some());
             self.last_frame_pso_compiles = after.saturating_sub(before) as u16;
+        }
+        if !self.hologram_draw_list.is_empty() {
+            let mut missing_holo_depth: Vec<bool> = Vec::new();
+            let mut missing_holo_color: Vec<(bool, bool)> = Vec::new();
+            for d in &self.hologram_draw_list {
+                if !d.skip_depth_prepass
+                    && !self.hologram_depth_pipelines.contains_key(&d.double_sided)
+                    && !missing_holo_depth.contains(&d.double_sided)
+                {
+                    missing_holo_depth.push(d.double_sided);
+                }
+                for fs in [false, true] {
+                    let key = (fs, d.double_sided);
+                    if !self.hologram_color_pipelines.contains_key(&key)
+                        && !missing_holo_color.contains(&key)
+                    {
+                        missing_holo_color.push(key);
+                    }
+                }
+            }
+            if !missing_holo_depth.is_empty() || !missing_holo_color.is_empty() {
+                let before = self.hologram_depth_pipelines.len() + self.hologram_color_pipelines.len();
+                self.ensure_hologram_pipelines(device, &missing_holo_depth, &missing_holo_color);
+                let after = self.hologram_depth_pipelines.len() + self.hologram_color_pipelines.len();
+                self.last_frame_pso_compiles = self
+                    .last_frame_pso_compiles
+                    .saturating_add(after.saturating_sub(before) as u16);
+            }
         }
     }
 
@@ -4206,6 +4527,157 @@ impl RedeemedPbrGpu {
                 last_ib_ptr = ib_ptr;
             }
             pass.draw_indexed(0..prim.index_count, 0, 0..1);
+        }
+    }
+
+    /// Returns `true` when at least one camera-visible Hologram PBR primitive is staged this frame.
+    #[inline]
+    pub fn has_hologram_draws(&self) -> bool {
+        !self.hologram_draw_list.is_empty()
+    }
+
+    /// Draws all staged camera-visible Hologram PBR instances in the post-opaque hologram slot:
+    /// per hologram character root, Pass 1 writes depth-only (`ColorWrites::empty()`,
+    /// `depth_write_enabled = true`, alpha-mask cutout preserved) so interior limbs/backfaces
+    /// never double-blend, followed immediately by Pass 2 cyan scanline Fresnel blending
+    /// (`ONE, SRC_ALPHA`, or `SRC_ALPHA, ONE` in Force Sight, `depth_write_enabled = false`).
+    pub fn draw_holograms<'a>(
+        &'a self,
+        pass: &mut wgpu::RenderPass<'a>,
+        globals_group: &'a wgpu::BindGroup,
+        force_sight: bool,
+    ) {
+        if self.hologram_draw_list.is_empty() {
+            return;
+        }
+        pass.set_bind_group(0, globals_group, &[]);
+        let mut idx = 0usize;
+        while idx < self.hologram_draw_list.len() {
+            let root = self.hologram_draw_list[idx].root_instance;
+            let mut end = idx + 1;
+            while end < self.hologram_draw_list.len()
+                && self.hologram_draw_list[end].root_instance == root
+            {
+                end += 1;
+            }
+            let slice = &self.hologram_draw_list[idx..end];
+
+            // Pass 1: Depth-only pre-pass (`ColorWrites::empty()`, `depth_write_enabled = true`).
+            let mut last_ds: Option<bool> = None;
+            let mut last_mat_ptr: usize = 0;
+            let mut last_vb_ptr: usize = 0;
+            let mut last_ib_ptr: usize = 0;
+            for d in slice {
+                if d.skip_depth_prepass {
+                    continue;
+                }
+                let Some(gpu_inst) = self.instances.get(&d.instance_idx) else {
+                    continue;
+                };
+                let prim = &gpu_inst.template.primitives[d.prim_idx];
+                if prim.index_count == 0 {
+                    continue;
+                }
+                let vb = if prim.skinned {
+                    match &gpu_inst.vertex_buffers[d.prim_idx] {
+                        Some(b) => b,
+                        None => continue,
+                    }
+                } else {
+                    match &prim.static_vertex_buffer {
+                        Some(b) => b,
+                        None => continue,
+                    }
+                };
+                if last_ds != Some(d.double_sided) {
+                    let Some(pipe) = self.hologram_depth_pipelines.get(&d.double_sided) else {
+                        continue;
+                    };
+                    pass.set_pipeline(pipe);
+                    last_ds = Some(d.double_sided);
+                }
+                let mat_group = &gpu_inst.template.material_groups
+                    [prim.material_idx.min(gpu_inst.template.material_groups.len() - 1)];
+                let mat_ptr = mat_group as *const wgpu::BindGroup as usize;
+                pass.set_bind_group(
+                    1,
+                    &self.draw_group,
+                    &[(d.uniform_slot as u64 * PBR_DRAW_STRIDE) as u32],
+                );
+                if mat_ptr != last_mat_ptr {
+                    pass.set_bind_group(2, mat_group, &[]);
+                    last_mat_ptr = mat_ptr;
+                }
+                let vb_ptr = vb as *const wgpu::Buffer as usize;
+                if vb_ptr != last_vb_ptr {
+                    pass.set_vertex_buffer(0, vb.slice(..));
+                    last_vb_ptr = vb_ptr;
+                }
+                let ib_ptr = &prim.index_buffer as *const wgpu::Buffer as usize;
+                if ib_ptr != last_ib_ptr {
+                    pass.set_index_buffer(prim.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                    last_ib_ptr = ib_ptr;
+                }
+                pass.draw_indexed(0..prim.index_count, 0, 0..1);
+            }
+
+            // Pass 2: Cyan hologram color pass (`depth_write_enabled = false`, `LessEqual`).
+            let mut last_color_ds: Option<bool> = None;
+            last_mat_ptr = 0;
+            last_vb_ptr = 0;
+            last_ib_ptr = 0;
+            for d in slice {
+                let Some(gpu_inst) = self.instances.get(&d.instance_idx) else {
+                    continue;
+                };
+                let prim = &gpu_inst.template.primitives[d.prim_idx];
+                if prim.index_count == 0 {
+                    continue;
+                }
+                let vb = if prim.skinned {
+                    match &gpu_inst.vertex_buffers[d.prim_idx] {
+                        Some(b) => b,
+                        None => continue,
+                    }
+                } else {
+                    match &prim.static_vertex_buffer {
+                        Some(b) => b,
+                        None => continue,
+                    }
+                };
+                if last_color_ds != Some(d.double_sided) {
+                    let Some(pipe) = self.hologram_color_pipelines.get(&(force_sight, d.double_sided)) else {
+                        continue;
+                    };
+                    pass.set_pipeline(pipe);
+                    last_color_ds = Some(d.double_sided);
+                }
+                let mat_group = &gpu_inst.template.material_groups
+                    [prim.material_idx.min(gpu_inst.template.material_groups.len() - 1)];
+                let mat_ptr = mat_group as *const wgpu::BindGroup as usize;
+                pass.set_bind_group(
+                    1,
+                    &self.draw_group,
+                    &[(d.uniform_slot as u64 * PBR_DRAW_STRIDE) as u32],
+                );
+                if mat_ptr != last_mat_ptr {
+                    pass.set_bind_group(2, mat_group, &[]);
+                    last_mat_ptr = mat_ptr;
+                }
+                let vb_ptr = vb as *const wgpu::Buffer as usize;
+                if vb_ptr != last_vb_ptr {
+                    pass.set_vertex_buffer(0, vb.slice(..));
+                    last_vb_ptr = vb_ptr;
+                }
+                let ib_ptr = &prim.index_buffer as *const wgpu::Buffer as usize;
+                if ib_ptr != last_ib_ptr {
+                    pass.set_index_buffer(prim.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                    last_ib_ptr = ib_ptr;
+                }
+                pass.draw_indexed(0..prim.index_count, 0, 0..1);
+            }
+
+            idx = end;
         }
     }
 
@@ -4432,7 +4904,7 @@ fn precompute_material_meta(mat: &GlbMaterial, const_rgba: &[Option<[u8; 4]>]) -
     let skin_sss = material_skin_sss_weight(&mat.name);
     let mat_lower = mat.name.to_ascii_lowercase();
     let furnace_bit = if mat_lower.contains("furnace") || mat_lower.contains("magma") || mat_lower.contains("lava") {
-        2u32
+        PBR_FLAG_FURNACE
     } else {
         0u32
     };
@@ -7400,6 +7872,770 @@ donemodel pr_fs_van_head
         );
 
         let _ = std::fs::remove_file(&tmp);
+    }
+
+    /// Builds a synthetic PBR GLB with configurable `includes_head` and either 1 or 2 overlapping
+    /// quads (`y = 0.0` front, optional `y = 0.25` back) to test Pass 1 depth pre-pass zero bleed-through.
+    fn build_synthetic_hologram_quad_glb(includes_head: bool, two_overlapping_layers: bool) -> Vec<u8> {
+        let mut bin: Vec<u8> = Vec::new();
+        let mut push_bin = |data: &[u8]| -> (usize, usize) {
+            pad4(&mut bin, 0);
+            let off = bin.len();
+            bin.extend_from_slice(data);
+            (off, data.len())
+        };
+        let mut positions: Vec<[f32; 3]> = vec![
+            [-0.45, 0.0, 0.15],
+            [0.45, 0.0, 0.15],
+            [0.45, 0.0, 1.35],
+            [-0.45, 0.0, 1.35],
+        ];
+        let mut normals: Vec<[f32; 3]> = vec![[0.0, -1.0, 0.0]; 4];
+        let mut uvs: Vec<[f32; 2]> = vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+        let mut indices: Vec<u16> = vec![0, 1, 2, 0, 2, 3];
+        if two_overlapping_layers {
+            // Back layer placed 0.25m behind front layer; if Pass 1 depth pre-pass were missing,
+            // both layers would blend additively and visibly double the cyan output!
+            positions.extend_from_slice(&[
+                [-0.45, 0.25, 0.15],
+                [0.45, 0.25, 0.15],
+                [0.45, 0.25, 1.35],
+                [-0.45, 0.25, 1.35],
+            ]);
+            normals.extend_from_slice(&[[0.0, -1.0, 0.0]; 4]);
+            uvs.extend_from_slice(&[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]]);
+            // Emit back layer first so even painter order would double-blend without Pass 1 depth pre-pass!
+            indices = vec![4, 5, 6, 4, 6, 7, 0, 1, 2, 0, 2, 3];
+        }
+        let albedo_png = encode_png_2x2(&[
+            175, 175, 175, 255, 175, 175, 175, 255, 175, 175, 175, 255, 175, 175, 175, 255,
+        ]);
+        let v_count = positions.len();
+        let i_count = indices.len();
+        let max_y = if two_overlapping_layers { 0.25 } else { 0.0 };
+        let (bv_pos_off, bv_pos_len) = push_bin(bytemuck::cast_slice(&positions));
+        let (bv_nrm_off, bv_nrm_len) = push_bin(bytemuck::cast_slice(&normals));
+        let (bv_uv_off, bv_uv_len) = push_bin(bytemuck::cast_slice(&uvs));
+        let (bv_idx_off, bv_idx_len) = push_bin(bytemuck::cast_slice(&indices));
+        let (bv_img_off, bv_img_len) = push_bin(&albedo_png);
+        pad4(&mut bin, 0);
+
+        let inc_head_str = if includes_head { "true" } else { "false" };
+        let json = format!(
+            r#"{{
+              "asset": {{"version": "2.0", "extras": {{"odyssey_z_up": true, "includes_head": {inc_head_str}}}}},
+              "scene": 0,
+              "scenes": [{{"nodes": [0]}}],
+              "nodes": [{{"name": "holo_quad", "mesh": 0}}],
+              "meshes": [{{
+                "name": "holo_mesh",
+                "primitives": [{{
+                  "attributes": {{"POSITION": 0, "NORMAL": 1, "TEXCOORD_0": 2}},
+                  "indices": 3,
+                  "material": 0
+                }}]
+              }}],
+              "materials": [{{
+                "name": "holo_mat",
+                "pbrMetallicRoughness": {{
+                  "baseColorFactor": [1.0, 1.0, 1.0, 1.0],
+                  "metallicFactor": 0.0,
+                  "roughnessFactor": 0.70,
+                  "baseColorTexture": {{"index": 0}}
+                }},
+                "alphaMode": "OPAQUE",
+                "doubleSided": true
+              }}],
+              "textures": [{{"source": 0}}],
+              "images": [{{"bufferView": 4, "mimeType": "image/png"}}],
+              "buffers": [{{"byteLength": {bin_len}}}],
+              "bufferViews": [
+                {{"buffer": 0, "byteOffset": {bv_pos_off}, "byteLength": {bv_pos_len}}},
+                {{"buffer": 0, "byteOffset": {bv_nrm_off}, "byteLength": {bv_nrm_len}}},
+                {{"buffer": 0, "byteOffset": {bv_uv_off}, "byteLength": {bv_uv_len}}},
+                {{"buffer": 0, "byteOffset": {bv_idx_off}, "byteLength": {bv_idx_len}}},
+                {{"buffer": 0, "byteOffset": {bv_img_off}, "byteLength": {bv_img_len}}}
+              ],
+              "accessors": [
+                {{"bufferView": 0, "componentType": 5126, "count": {v_count}, "type": "VEC3", "min": [-0.45, 0.0, 0.15], "max": [0.45, {max_y}, 1.35]}},
+                {{"bufferView": 1, "componentType": 5126, "count": {v_count}, "type": "VEC3"}},
+                {{"bufferView": 2, "componentType": 5126, "count": {v_count}, "type": "VEC2"}},
+                {{"bufferView": 3, "componentType": 5123, "count": {i_count}, "type": "SCALAR"}}
+              ]
+            }}"#,
+            bin_len = bin.len(),
+        );
+        let mut json_bytes = json.into_bytes();
+        pad4(&mut json_bytes, b' ');
+        let total = 12 + 8 + json_bytes.len() + 8 + bin.len();
+        let mut out = Vec::with_capacity(total);
+        out.extend_from_slice(&GLB_MAGIC.to_le_bytes());
+        out.extend_from_slice(&GLB_VERSION_2.to_le_bytes());
+        out.extend_from_slice(&(total as u32).to_le_bytes());
+        out.extend_from_slice(&(json_bytes.len() as u32).to_le_bytes());
+        out.extend_from_slice(&CHUNK_JSON.to_le_bytes());
+        out.extend_from_slice(&json_bytes);
+        out.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+        out.extend_from_slice(&CHUNK_BIN.to_le_bytes());
+        out.extend_from_slice(&bin);
+        out
+    }
+
+    #[test]
+    fn pbr_hologram_flag_bit_packing_has_zero_collisions_and_exact_wgsl_roundtrip() {
+        let weapon_bit = crate::weapon_overhaul::VIBRO_RESONANCE_FLAG;
+        let reserved_water = (1u32 << 2) | (1u32 << 3);
+        let existing_mask = PBR_FLAG_FOG | PBR_FLAG_FURNACE | reserved_water | weapon_bit | PBR_FLAG_FORCE_SIGHT;
+
+        assert_eq!(PBR_FLAG_FOG, 1);
+        assert_eq!(PBR_FLAG_FURNACE, 2);
+        assert_eq!(weapon_bit, 16);
+        assert_eq!(PBR_FLAG_FORCE_SIGHT, 32);
+        assert_eq!(PBR_FLAG_HOLOGRAM, 64);
+        assert_eq!(
+            PBR_FLAG_HOLOGRAM & existing_mask,
+            0,
+            "PBR_FLAG_HOLOGRAM (bit 6 = 64u) must have zero bit collisions with existing hemi_sky.w flags"
+        );
+
+        // Exhaustively verify every combination of fog, furnace, weapon, Force Sight, and hologram
+        // round-trips identically through WGSL's `u32(max(draw.hemi_sky.w, 0.0) + 0.5)` decode.
+        for fog in [false, true] {
+            for pulse in [0u32, PBR_FLAG_FURNACE, weapon_bit, PBR_FLAG_FURNACE | weapon_bit] {
+                for sight in [false, true] {
+                    for holo in [false, true] {
+                        let packed = pack_pbr_hemi_flags(fog, pulse, sight, holo);
+                        let unpacked = (packed.max(0.0) + 0.5) as u32;
+                        assert_eq!((unpacked & PBR_FLAG_FOG) != 0, fog);
+                        assert_eq!((unpacked & PBR_FLAG_FURNACE) != 0, (pulse & PBR_FLAG_FURNACE) != 0);
+                        assert_eq!((unpacked & weapon_bit) != 0, (pulse & weapon_bit) != 0);
+                        assert_eq!((unpacked & PBR_FLAG_FORCE_SIGHT) != 0, sight);
+                        assert_eq!((unpacked & PBR_FLAG_HOLOGRAM) != 0, holo);
+                    }
+                }
+            }
+        }
+    }
+
+    fn test_pbr_globals_layout(device: &wgpu::Device) -> wgpu::BindGroupLayout {
+        device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("test_holo_globals"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
+                    count: None,
+                },
+            ],
+        })
+    }
+
+    #[test]
+    fn hologram_pbr_handles_instance_and_hides_attached_headhook_when_includes_head() {
+        use crate::area::{ObjectKind, Placed};
+
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
+        let Ok(gpu) = pollster::block_on(crate::gpu::Gpu::new(&instance, None, 1)) else {
+            return;
+        };
+
+        let tmp = std::env::temp_dir().join(format!(
+            "pr_holo_includes_head_{}.glb",
+            std::process::id()
+        ));
+        std::fs::write(&tmp, build_synthetic_hologram_quad_glb(true, false)).expect("write test glb");
+
+        let globals_layout = test_pbr_globals_layout(&gpu.device);
+        let mut pbr = RedeemedPbrGpu::new(&gpu.device, &gpu.queue, &globals_layout, 1);
+        let mut overrides = HashMap::new();
+        overrides.insert("pr_tsf_korr".to_string(), tmp.clone());
+        pbr.load_overrides(&gpu.device, &gpu.queue, &overrides);
+
+        let body_ascii = "newmodel pfbam\nbeginmodelgeom pfbam\nnode dummy pfbam\nparent NULL\nendnode\nnode dummy headhook\nparent pfbam\nposition 0.0 0.0 1.45\nendnode\nendmodelgeom pfbam\ndonemodel pfbam\n";
+        let head_ascii = "newmodel pfhb01\nbeginmodelgeom pfhb01\nnode dummy pfhb01\nparent NULL\nendnode\nendmodelgeom pfhb01\ndonemodel pfhb01\n";
+        let body_model = Rc::new(tsl_formats::mdl::Model::parse_ascii(body_ascii.as_bytes()).expect("body mdl"));
+        let head_model = Rc::new(tsl_formats::mdl::Model::parse_ascii(head_ascii.as_bytes()).expect("head mdl"));
+
+        let mut scene = Scene::blank();
+        let make_placed = |template: &str, model: &str| Placed {
+            kind: ObjectKind::Creature,
+            object: None,
+            model: model.into(),
+            position: [0.0; 3],
+            facing: 0.0,
+            head: Some("pfhb01".into()),
+            head_texture: None,
+            texture: None,
+            tweak_colour: None,
+            animation: None,
+            template: template.into(),
+            weapons: Vec::new(),
+            client: None,
+        };
+        let korr_body = scene.add_instance_for_test(body_model.clone(), make_placed("pr_tsf_korr", "pfbam"), None, false);
+        let korr_head = scene.add_instance_for_test(
+            head_model.clone(),
+            make_placed("pr_tsf_korr", "pfhb01"),
+            Some((korr_body, 1)),
+            false,
+        );
+        let van_holo = scene.add_instance_for_test(body_model, make_placed("vanilla_holo", "pfbam"), None, false);
+        scene.gob_flags.hologram = vec![true, true, true];
+
+        assert_eq!(
+            pbr.matched_resref(&scene, korr_body),
+            Some("pr_tsf_korr".to_string()),
+            "hologram PBR body must match its GLB override"
+        );
+        assert_eq!(
+            pbr.matched_resref(&scene, korr_head),
+            None,
+            "attached headhook child of includes_head hologram must NOT clone parent body GLB"
+        );
+        assert!(
+            pbr.handles_instance(&scene, korr_body),
+            "handles_instance must return true for hologram PBR body"
+        );
+        assert!(
+            pbr.handles_instance(&scene, korr_head),
+            "handles_instance must hide attached vanilla headhook when hologram parent GLB has includes_head=true"
+        );
+        assert!(
+            !pbr.handles_instance(&scene, van_holo),
+            "non-overridden vanilla hologram must remain handled by vanilla renderer"
+        );
+
+        let mut handled = Vec::new();
+        pbr.collect_handled_instances(&scene, &mut handled);
+        assert_eq!(handled, vec![true, true, false]);
+        assert_eq!(pbr.frame_matched[korr_body].as_deref(), Some("pr_tsf_korr"));
+        assert_eq!(pbr.frame_matched[korr_head], None);
+        assert_eq!(pbr.frame_matched[van_holo], None);
+
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn hologram_pbr_routes_to_hologram_pass_excludes_shadows_and_validates_wgsl_pipelines() {
+        use crate::area::{ObjectKind, Placed};
+        use crate::gpu::{FogMode, Frustum, Options};
+
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
+        let Ok(gpu) = pollster::block_on(crate::gpu::Gpu::new(&instance, None, 1)) else {
+            return;
+        };
+
+        gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
+
+        let tmp = std::env::temp_dir().join(format!(
+            "pr_holo_routing_{}.glb",
+            std::process::id()
+        ));
+        std::fs::write(&tmp, build_synthetic_hologram_quad_glb(true, false)).expect("write test glb");
+
+        let globals_layout = test_pbr_globals_layout(&gpu.device);
+        let mut pbr = RedeemedPbrGpu::new(&gpu.device, &gpu.queue, &globals_layout, 1);
+        let mut overrides = HashMap::new();
+        overrides.insert("pr_tsf_korr".to_string(), tmp.clone());
+        overrides.insert("pr_solid_npc".to_string(), tmp.clone());
+        pbr.load_overrides(&gpu.device, &gpu.queue, &overrides);
+
+        // Compile ALL hologram depth + color pipeline variants (culled/double-sided x normal/Force Sight)
+        // under the validation error scope to prove WGSL naga + wgpu layout parity!
+        pbr.ensure_hologram_pipelines(
+            &gpu.device,
+            &[false, true],
+            &[(false, false), (false, true), (true, false), (true, true)],
+        );
+        assert_eq!(pbr.hologram_depth_pipelines.len(), 2);
+        assert_eq!(pbr.hologram_color_pipelines.len(), 4);
+
+        let body_ascii = "newmodel pfbam\nbeginmodelgeom pfbam\nnode dummy pfbam\nparent NULL\nendnode\nendmodelgeom pfbam\ndonemodel pfbam\n";
+        let body_model = Rc::new(tsl_formats::mdl::Model::parse_ascii(body_ascii.as_bytes()).expect("body mdl"));
+
+        let mut scene = Scene::blank();
+        let make_placed = |template: &str, pos: [f32; 3]| Placed {
+            kind: ObjectKind::Creature,
+            object: None,
+            model: "pfbam".into(),
+            position: pos,
+            facing: 0.0,
+            head: None,
+            head_texture: None,
+            texture: None,
+            tweak_colour: None,
+            animation: None,
+            template: template.into(),
+            weapons: Vec::new(),
+            client: None,
+        };
+        let holo_idx = scene.add_instance_for_test(body_model.clone(), make_placed("pr_tsf_korr", [0.0, 0.0, 0.0]), None, false);
+        let solid_idx = scene.add_instance_for_test(body_model, make_placed("pr_solid_npc", [1.0, 0.0, 0.0]), None, false);
+        scene.instances[holo_idx].force_visible = true;
+        scene.instances[solid_idx].force_visible = true;
+        scene.gob_flags.hologram = vec![true, false];
+        scene.update(0.25);
+
+        let vp = Mat4::perspective_rh(60f32.to_radians(), 1.0, 0.1, 100.0)
+            * Mat4::look_at_rh(Vec3::new(0.5, -4.0, 0.8), Vec3::new(0.5, 0.0, 0.8), Vec3::Z);
+        let frustum = Frustum::from_view_proj(vp);
+        let opts = Options {
+            width: 128,
+            height: 128,
+            samples: 1,
+            fog: FogMode::Off,
+            gamma: 1.0,
+            clear: [0.0, 0.0, 0.0],
+            glow: false,
+            soft_shadows: false,
+        };
+
+        let mut handled = Vec::new();
+        pbr.collect_handled_instances(&scene, &mut handled);
+        pbr.prepare_frame(&gpu.device, &gpu.queue, &scene, &opts, &frustum, Some(&frustum), 0.0, false);
+
+        assert!(pbr.has_hologram_draws(), "hologram PBR instance must stage hologram draws");
+        assert_eq!(pbr.hologram_draw_list.len(), 1, "only hologram instance should be in hologram_draw_list");
+        assert_eq!(pbr.hologram_draw_list[0].instance_idx, holo_idx);
+        assert!(
+            pbr.draw_list.iter().all(|d| d.instance_idx != holo_idx),
+            "hologram PBR instance must NEVER be routed into opaque/normal draw_list"
+        );
+        assert!(
+            pbr.shadow_draw_list.iter().all(|d| d.instance_idx != holo_idx),
+            "hologram PBR instance must NEVER be routed into shadow_draw_list"
+        );
+        assert!(
+            pbr.draw_list.iter().any(|d| d.instance_idx == solid_idx),
+            "normal PBR instance must still route into draw_list"
+        );
+        assert!(
+            pbr.shadow_draw_list.iter().any(|d| d.instance_idx == solid_idx),
+            "normal PBR instance must still cast shadows"
+        );
+
+        // Verify uploaded PbrDrawUniform sets bit 6 (`PBR_FLAG_HOLOGRAM`) ONLY on the hologram slot!
+        let holo_slot = pbr.hologram_draw_list[0].uniform_slot as usize * PBR_DRAW_STRIDE as usize;
+        let holo_u: &PbrDrawUniform =
+            bytemuck::from_bytes(&pbr.uniform_bytes[holo_slot..holo_slot + size_of::<PbrDrawUniform>()]);
+        let holo_flags = (holo_u.hemi_sky[3].max(0.0) + 0.5) as u32;
+        assert_ne!(holo_flags & PBR_FLAG_HOLOGRAM, 0, "hologram uniform must set PBR_FLAG_HOLOGRAM (64u)");
+
+        let solid_slot = pbr.draw_list[0].uniform_slot as usize * PBR_DRAW_STRIDE as usize;
+        let solid_u: &PbrDrawUniform =
+            bytemuck::from_bytes(&pbr.uniform_bytes[solid_slot..solid_slot + size_of::<PbrDrawUniform>()]);
+        let solid_flags = (solid_u.hemi_sky[3].max(0.0) + 0.5) as u32;
+        assert_eq!(solid_flags & PBR_FLAG_HOLOGRAM, 0, "solid PBR uniform must NOT set PBR_FLAG_HOLOGRAM");
+
+        let val_err = pollster::block_on(gpu.device.pop_error_scope());
+        assert!(val_err.is_none(), "expected zero WGSL/wgpu validation errors, got: {val_err:?}");
+
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    #[test]
+    fn hologram_pbr_renders_translucent_cyan_scanlines_zero_bleedthrough_and_force_sight() {
+        use crate::area::{ObjectKind, Placed};
+        use crate::camera::Camera;
+        use crate::gpu::{FogMode, Gpu, Options};
+        use crate::part_draw::GobSight;
+
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
+        let Ok(mut gpu) = pollster::block_on(Gpu::new(&instance, None, 1)) else {
+            return;
+        };
+
+        let tmp_single = std::env::temp_dir().join(format!(
+            "pr_holo_render_single_{}.glb",
+            std::process::id()
+        ));
+        let tmp_double = std::env::temp_dir().join(format!(
+            "pr_holo_render_double_{}.glb",
+            std::process::id()
+        ));
+        std::fs::write(&tmp_single, build_synthetic_hologram_quad_glb(true, false)).expect("write single glb");
+        std::fs::write(&tmp_double, build_synthetic_hologram_quad_glb(true, true)).expect("write double glb");
+
+        let body_ascii = "newmodel pr_holo_body\nbeginmodelgeom pr_holo_body\nnode dummy pr_holo_body\nparent NULL\nendnode\nendmodelgeom pr_holo_body\ndonemodel pr_holo_body\n";
+        let body_model = Rc::new(tsl_formats::mdl::Model::parse_ascii(body_ascii.as_bytes()).expect("body mdl"));
+
+        let mut scene = Scene::blank();
+        scene.time = 0.0;
+        let placed = Placed {
+            kind: ObjectKind::Creature,
+            object: None,
+            model: "pr_holo_body".into(),
+            position: [0.0, 0.0, 0.0],
+            facing: 0.0,
+            head: None,
+            head_texture: None,
+            texture: None,
+            tweak_colour: None,
+            animation: None,
+            template: "pr_holo_body".into(),
+            weapons: Vec::new(),
+            client: None,
+        };
+        let body_idx = scene.add_instance_for_test(body_model, placed, None, false);
+        scene.instances[body_idx].force_visible = true;
+        scene.gob_flags.hologram = vec![true];
+        scene.update(scene.time);
+
+        let cam = Camera::looking_at(Vec3::new(0.0, -2.6, 0.75), Vec3::new(0.0, 0.0, 0.75));
+        let make_opts = |clear: [f32; 3]| Options {
+            width: 128,
+            height: 160,
+            samples: 1,
+            fog: FogMode::Off,
+            gamma: 1.0,
+            clear,
+            glow: false,
+            soft_shadows: false,
+        };
+        let sample_box = |rgba: &[u8], x0: u32, x1: u32, y0: u32, y1: u32| -> [f32; 3] {
+            let (mut r, mut g, mut b, mut n) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let i = ((y * 128 + x) * 4) as usize;
+                    r += rgba[i] as f32 / 255.0;
+                    g += rgba[i + 1] as f32 / 255.0;
+                    b += rgba[i + 2] as f32 / 255.0;
+                    n += 1.0;
+                }
+            }
+            [r / n, g / n, b / n]
+        };
+
+        // 1. Single-layer hologram over pitch-black vs warm cockpit background.
+        let mut overrides = HashMap::new();
+        overrides.insert("pr_holo_body".to_string(), tmp_single.clone());
+        gpu.set_redeemed_models(&overrides);
+        gpu.load_scene(&scene);
+        gpu.frame_effects_mut().force_sight = false;
+
+        let rgba_black_t0 = gpu
+            .render_rgba(&scene, &cam, &make_opts([0.0, 0.0, 0.0]), &mut |_, _, _, _| {})
+            .expect("render black t0");
+        let rgba_cockpit = gpu
+            .render_rgba(&scene, &cam, &make_opts([0.28, 0.12, 0.08]), &mut |_, _, _, _| {})
+            .expect("render cockpit");
+
+        let black_avg = sample_box(&rgba_black_t0, 48, 80, 52, 108);
+        let cockpit_avg = sample_box(&rgba_cockpit, 48, 80, 52, 108);
+
+        // Unmistakable holographic cyan over black (B > G > R) and bloom-safe peak <= 0.72!
+        assert!(
+            black_avg[2] > black_avg[1] && black_avg[1] > black_avg[0] * 2.2 && black_avg[2] > 0.35,
+            "hologram over black must be crisp cyan (B > G >> R), got {black_avg:?}"
+        );
+        let mut max_chan_over_black = 0.0f32;
+        for y in 52..108 {
+            for x in 48..80 {
+                let i = ((y * 128 + x) * 4) as usize;
+                for c in 0..3 {
+                    max_chan_over_black = max_chan_over_black.max(rgba_black_t0[i + c] as f32 / 255.0);
+                }
+            }
+        }
+        assert!(
+            max_chan_over_black <= 0.72,
+            "hologram emission over black must stay bloom-safe <= 0.72, peak was {max_chan_over_black:.3}"
+        );
+
+        // True ONE, SRC_ALPHA background transmittance (24%..48%): warm cockpit softly shows
+        // through without washing out the hologram, and framebuffer alpha stays preserved (255).
+        assert!(
+            cockpit_avg[0] > black_avg[0] + 0.06 && cockpit_avg[0] < black_avg[0] + 0.16,
+            "warm cockpit background must softly show through translucent hologram (24%..48% trans): black={black_avg:?} cockpit={cockpit_avg:?}"
+        );
+        let center_px = ((80 * 128 + 64) * 4) as usize;
+        assert_eq!(
+            rgba_cockpit[center_px + 3],
+            255,
+            "alpha blend (Zero, One) must preserve opaque framebuffer alpha"
+        );
+
+        // Verify medium ([0.45, 0.45, 0.45]) and bright ([0.75, 0.72, 0.68]) backgrounds stay
+        // unclipped (peak face center < 0.98) while preserving vertical scanline contrast (> 0.05)!
+        for (label, bg) in [
+            ("medium", [0.45f32, 0.45, 0.45]),
+            ("bright", [0.75f32, 0.72, 0.68]),
+        ] {
+            let rgba_bg = gpu
+                .render_rgba(&scene, &cam, &make_opts(bg), &mut |_, _, _, _| {})
+                .expect("render over lit bg");
+            let avg_bg = sample_box(&rgba_bg, 48, 80, 52, 108);
+            assert!(
+                avg_bg[2] > avg_bg[1] && avg_bg[1] > avg_bg[0],
+                "hologram over {label} bg must retain clear cyan hue (B > G > R), got {avg_bg:?}"
+            );
+            let mut peak_center = 0.0f32;
+            let mut min_b = 1.0f32;
+            let mut max_b = 0.0f32;
+            for y in 54..106 {
+                let row_b = sample_box(&rgba_bg, 56, 72, y, y + 1)[2];
+                min_b = min_b.min(row_b);
+                max_b = max_b.max(row_b);
+                for x in 56..72 {
+                    let i = ((y * 128 + x) * 4) as usize;
+                    for c in 0..3 {
+                        peak_center = peak_center.max(rgba_bg[i + c] as f32 / 255.0);
+                    }
+                }
+            }
+            assert!(
+                peak_center < 0.98,
+                "hologram over {label} bg must not clip face center to 1.00 (peak={peak_center:.3})"
+            );
+            assert!(
+                max_b - min_b > 0.05,
+                "hologram over {label} bg must preserve vertical scanline contrast > 0.05 (min={min_b:.3}, max={max_b:.3})"
+            );
+        }
+
+        // Scanline vertical modulation + time animation check!
+        let mut min_row_b = 1.0f32;
+        let mut max_row_b = 0.0f32;
+        let mut rows_t0 = Vec::new();
+        for y in 54..106 {
+            let b = sample_box(&rgba_black_t0, 56, 72, y, y + 1)[2];
+            min_row_b = min_row_b.min(b);
+            max_row_b = max_row_b.max(b);
+            rows_t0.push(b);
+        }
+        assert!(
+            max_row_b - min_row_b > 0.08,
+            "horizontal scanlines must create visible vertical luminance bands (min={min_row_b:.3}, max={max_row_b:.3})"
+        );
+
+        scene.time = 0.30;
+        let rgba_black_t1 = gpu
+            .render_rgba(&scene, &cam, &make_opts([0.0, 0.0, 0.0]), &mut |_, _, _, _| {})
+            .expect("render black t1");
+        let mut max_time_delta = 0.0f32;
+        for (idx, y) in (54..106).enumerate() {
+            let b1 = sample_box(&rgba_black_t1, 56, 72, y, y + 1)[2];
+            max_time_delta = max_time_delta.max((b1 - rows_t0[idx]).abs());
+        }
+        assert!(
+            max_time_delta > 0.05,
+            "scanlines must animate smoothly with globals.misc.x (max delta={max_time_delta:.3})"
+        );
+
+        // 2. Two-layer overlapping hologram quad: Pass 1 depth pre-pass prevents back-layer bleed-through!
+        scene.time = 0.0;
+        overrides.insert("pr_holo_body".to_string(), tmp_double.clone());
+        gpu.set_redeemed_models(&overrides);
+        gpu.load_scene(&scene);
+        let rgba_double_black = gpu
+            .render_rgba(&scene, &cam, &make_opts([0.0, 0.0, 0.0]), &mut |_, _, _, _| {})
+            .expect("render double black");
+        let double_avg = sample_box(&rgba_double_black, 48, 80, 52, 108);
+        for c in 0..3 {
+            assert!(
+                (double_avg[c] - black_avg[c]).abs() < 0.015,
+                "Pass 1 depth pre-pass must prevent back-layer double-blending! single={black_avg:?} double={double_avg:?}"
+            );
+        }
+
+        // 3. Force Sight (`globals.misc.z > 0.5`) smoothly applies Force Sight highlight (`SRC_ALPHA, ONE`)!
+        scene.time = 0.512;
+        gpu.frame_effects_mut().force_sight = true;
+        scene.gob_flags.sight = vec![Some(GobSight::creature(0, 6))];
+        let rgba_fs_ds = gpu
+            .render_rgba(&scene, &cam, &make_opts([0.02, 0.02, 0.02]), &mut |_, _, _, _| {})
+            .expect("render force sight dark side");
+        let fs_ds = sample_box(&rgba_fs_ds, 48, 80, 52, 108);
+        assert!(
+            fs_ds[0] > 0.30 && fs_ds[0] > fs_ds[1] * 3.0 && fs_ds[0] > fs_ds[2] * 3.0,
+            "dark-side hologram in Force Sight must glow red, got {fs_ds:?}"
+        );
+
+        scene.gob_flags.sight = vec![Some(GobSight::creature(50, 5))];
+        let rgba_fs_droid = gpu
+            .render_rgba(&scene, &cam, &make_opts([0.02, 0.02, 0.02]), &mut |_, _, _, _| {})
+            .expect("render force sight droid");
+        let fs_droid = sample_box(&rgba_fs_droid, 48, 80, 52, 108);
+        assert!(
+            fs_droid[0] > 0.15
+                && (fs_droid[0] - fs_droid[1]).abs() < 0.02
+                && (fs_droid[1] - fs_droid[2]).abs() < 0.02,
+            "non-highlighted hologram in Force Sight must render monochrome, got {fs_droid:?}"
+        );
+
+        let _ = std::fs::remove_file(&tmp_single);
+        let _ = std::fs::remove_file(&tmp_double);
+    }
+
+    #[test]
+    fn hologram_pbr_skinned_meilin_korr_glb_renders_with_zero_shadows_and_zero_validation_errors() {
+        use crate::area::{ObjectKind, Placed};
+        use crate::camera::Camera;
+        use crate::gpu::{FogMode, Frustum, Gpu, Options};
+
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
+        let Ok(mut gpu) = pollster::block_on(Gpu::new(&instance, None, 1)) else {
+            return;
+        };
+
+        gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
+
+        // 1. Always verify a skinned PBR GLB routes exclusively to hologram pass (zero shadows, zero opaque).
+        let tmp_skinned = std::env::temp_dir().join(format!(
+            "pr_holo_skinned_{}.glb",
+            std::process::id()
+        ));
+        std::fs::write(&tmp_skinned, build_synthetic_tier3_glb(true)).expect("write skinned glb");
+
+        let body_ascii = "newmodel pfbam\nbeginmodelgeom pfbam\nnode dummy pfbam\nparent NULL\nendnode\nnode dummy rootdummy\nparent pfbam\nendnode\nnode dummy torso_g\nparent rootdummy\nposition 0.0 0.0 1.0\nendnode\nnode dummy headhook\nparent torso_g\nposition 0.0 0.0 0.45\nendnode\nendmodelgeom pfbam\ndonemodel pfbam\n";
+        let head_ascii = "newmodel pfhb01\nbeginmodelgeom pfhb01\nnode dummy pfhb01\nparent NULL\nendnode\nendmodelgeom pfhb01\ndonemodel pfhb01\n";
+        let body_model = Rc::new(tsl_formats::mdl::Model::parse_ascii(body_ascii.as_bytes()).expect("body mdl"));
+        let head_model = Rc::new(tsl_formats::mdl::Model::parse_ascii(head_ascii.as_bytes()).expect("head mdl"));
+
+        let mut scene = Scene::blank();
+        scene.time = 0.4;
+        let placed_body = Placed {
+            kind: ObjectKind::Creature,
+            object: None,
+            model: "pfbam".into(),
+            position: [0.0, 0.0, 0.0],
+            facing: 0.0,
+            head: Some("pfhb01".into()),
+            head_texture: None,
+            texture: None,
+            tweak_colour: None,
+            animation: None,
+            template: "pr_tsf_korr".into(),
+            weapons: Vec::new(),
+            client: None,
+        };
+        let placed_head = Placed {
+            kind: ObjectKind::Creature,
+            object: None,
+            model: "pfhb01".into(),
+            position: [0.0, 0.0, 0.0],
+            facing: 0.0,
+            head: None,
+            head_texture: None,
+            texture: None,
+            tweak_colour: None,
+            animation: None,
+            template: "pr_tsf_korr".into(),
+            weapons: Vec::new(),
+            client: None,
+        };
+        let body_idx = scene.add_instance_for_test(body_model, placed_body, None, false);
+        let head_idx = scene.add_instance_for_test(head_model, placed_head, Some((body_idx, 3)), false);
+        scene.instances[body_idx].force_visible = true;
+        scene.instances[head_idx].force_visible = true;
+        scene.gob_flags.hologram = vec![true, true];
+        scene.update(scene.time);
+
+        let globals_layout = test_pbr_globals_layout(&gpu.device);
+        let mut pbr = RedeemedPbrGpu::new(&gpu.device, &gpu.queue, &globals_layout, 1);
+        let mut overrides = HashMap::new();
+        overrides.insert("pr_tsf_korr".to_string(), tmp_skinned.clone());
+        pbr.load_overrides(&gpu.device, &gpu.queue, &overrides);
+
+        let vp = Mat4::perspective_rh(60f32.to_radians(), 1.0, 0.1, 100.0)
+            * Mat4::look_at_rh(Vec3::new(0.0, -3.2, 0.9), Vec3::new(0.0, 0.0, 0.9), Vec3::Z);
+        let frustum = Frustum::from_view_proj(vp);
+        let opts = Options {
+            width: 128,
+            height: 160,
+            samples: 1,
+            fog: FogMode::Off,
+            gamma: 1.0,
+            clear: [0.0, 0.0, 0.0],
+            glow: false,
+            soft_shadows: false,
+        };
+
+        let mut handled = Vec::new();
+        pbr.collect_handled_instances(&scene, &mut handled);
+        assert!(handled[body_idx]);
+        pbr.prepare_frame(&gpu.device, &gpu.queue, &scene, &opts, &frustum, Some(&frustum), 0.0, false);
+        assert!(pbr.has_hologram_draws(), "skinned hologram PBR must stage hologram draws");
+        assert!(pbr.draw_list.is_empty(), "skinned hologram PBR must not draw in opaque pass");
+        assert!(pbr.shadow_draw_list.is_empty(), "skinned hologram PBR must cast zero shadows");
+        assert_eq!(pbr.last_stats.shadow_draws, 0);
+
+        // 2. Also validate real `pack/models/pr_npc_meilin_korr.glb` (includes_head + alpha-mask hair/lashes)!
+        if let Some(pack_dir) = discover_test_pack_dir() {
+            let korr_glb = pack_dir.join("models").join("pr_npc_meilin_korr.glb");
+            if korr_glb.is_file() {
+                let mut korr_ov = HashMap::new();
+                korr_ov.insert("pr_tsf_korr".to_string(), korr_glb);
+                pbr.load_overrides(&gpu.device, &gpu.queue, &korr_ov);
+                pbr.collect_handled_instances(&scene, &mut handled);
+                assert_eq!(
+                    handled,
+                    vec![true, true],
+                    "pr_npc_meilin_korr.glb (includes_head=true) must handle hologram body AND hide attached headhook"
+                );
+                pbr.prepare_frame(&gpu.device, &gpu.queue, &scene, &opts, &frustum, Some(&frustum), 0.0, false);
+                assert!(
+                    pbr.hologram_draw_list.len() >= 6,
+                    "expected all Mei-Lin Korr primitives in hologram_draw_list, got {}",
+                    pbr.hologram_draw_list.len()
+                );
+                assert!(pbr.draw_list.is_empty());
+                assert!(pbr.shadow_draw_list.is_empty());
+                assert!(
+                    pbr.hologram_depth_pipelines.contains_key(&false)
+                        && pbr.hologram_depth_pipelines.contains_key(&true),
+                    "Mei-Lin Korr must compile both culled and double-sided hologram depth pre-pass pipelines"
+                );
+
+                // Full offscreen render of `pr_npc_meilin_korr.glb` as a cyan hologram!
+                gpu.set_redeemed_models(&korr_ov);
+                gpu.load_scene(&scene);
+                let cam = Camera::looking_at(Vec3::new(0.0, -2.4, 1.05), Vec3::new(0.0, 0.0, 1.05));
+                let rgba = gpu.render_rgba(&scene, &cam, &opts, &mut |_, _, _, _| {}).expect("render Mei-Lin hologram");
+                let mut cyan_pixels = 0usize;
+                for px in rgba.chunks_exact(4) {
+                    if px[2] > 60 && px[2] > px[1] && px[1] > px[0] {
+                        cyan_pixels += 1;
+                    }
+                }
+                assert!(
+                    cyan_pixels > 50,
+                    "expected visible cyan hologram silhouette for pr_npc_meilin_korr.glb, got {cyan_pixels} cyan px"
+                );
+            }
+        }
+
+        let val_err = pollster::block_on(gpu.device.pop_error_scope());
+        assert!(val_err.is_none(), "expected zero WGSL/wgpu validation errors, got: {val_err:?}");
+
+        let _ = std::fs::remove_file(&tmp_skinned);
     }
 }
 
