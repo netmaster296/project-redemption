@@ -28,7 +28,7 @@ use tsl_sim::disturbances::{
 use tsl_sim::galaxy;
 use tsl_sim::phase_d::{self, GalacticEconomy, StarfighterMission};
 
-use crate::echo_map::{EchoMapOverlay, EchoNode, polarity_rgb};
+use crate::echo_map::{EchoMapOverlay, EchoNode, ResonanceOverlayState, polarity_rgb};
 use crate::gui::ResHost;
 use crate::gui_menu::{self, Act, Ctx, Message, Panel, Screen};
 use crate::menu_data::Tables;
@@ -94,6 +94,8 @@ pub struct Galaxy {
     selected_override: Option<i32>,
     /// Cached galactic Echo telemetry computed when the map opens with Force Sight.
     echo_state: Option<GalaxyEchoState>,
+    /// Live Force Sight Resonance Cascades snapshot from `tsl_sim::resonance_cascades`.
+    resonance_state: ResonanceOverlayState,
     /// Set when Accept triggers the Malachor V Force Echo flashback + interactive bridge cutscene.
     malachor_echo_requested: bool,
     /// Vanilla `BTN_ACCEPT` text captured on construction so non-Echo selections restore it cleanly.
@@ -239,6 +241,7 @@ impl Galaxy {
             requested_planet: None,
             selected_override: None,
             echo_state: None,
+            resonance_state: ResonanceOverlayState::default(),
             malachor_echo_requested: false,
             default_accept_text,
             default_name_color,
@@ -367,10 +370,22 @@ impl Galaxy {
     }
 
     fn build_echo_overlay(&self, w: &mut MemWorld<ResHost>, selected: i32) -> Option<EchoMapOverlay> {
-        if !self.force_sight_owned {
+        let has_resonance = !self.classic_vanilla_only && self.resonance_state.has_any_nodes();
+        if !self.force_sight_owned && !has_resonance {
             return None;
         }
-        let state = self.echo_state.clone()?;
+        let state = self.echo_state.clone().unwrap_or_else(|| GalaxyEchoState {
+            origin_planet: PLANET_MALACHOR_V,
+            origin_year_bby: 3960,
+            origin_magnitude: 0.0,
+            malachor_state: 0,
+            malachor_polarity: tsl_sim::disturbances::EchoPolarity::DissonantVoid,
+            peragus_state: 0,
+            disturbances_resolved: 0,
+            completed_worlds: 0,
+            origins: Vec::new(),
+            planets: Vec::new(),
+        });
         let display_label = self.p.get("3D_PlanetDisplay")?;
         let disp = w.rext(display_label + control::EXTENT).ok()?;
         if disp.width <= 0 || disp.height <= 0 {
@@ -404,12 +419,37 @@ impl Galaxy {
                 interference_sources: echo.interference_sources,
             });
         }
+        // Populate retail planet button anchors even in pre-Force-Sight Dormant mode so Dormant rings
+        // lock pixel-exactly onto each world inside `3D_PlanetDisplay`.
+        if nodes.is_empty() && has_resonance {
+            for (planet_idx, row) in self.rows.iter().enumerate() {
+                if row.button == 0 {
+                    continue;
+                }
+                if let Ok(be) = w.rext(row.button + control::EXTENT) {
+                    let cx = be.left as f32 + be.width as f32 * 0.5;
+                    let cy = be.top as f32 + be.height as f32 * 0.5;
+                    nodes.push(EchoNode {
+                        planet: planet_idx as i32,
+                        u: ((cx - disp.left as f32) / disp.width as f32).clamp(0.02, 0.98),
+                        v: ((cy - disp.top as f32) / disp.height as f32).clamp(0.02, 0.98),
+                        intensity: 0.0,
+                        polarity: tsl_sim::disturbances::EchoPolarity::DissonantVoid,
+                        interactive: false,
+                        flashpoint: false,
+                        interference_sources: 0,
+                    });
+                }
+            }
+        }
         Some(EchoMapOverlay {
             label: display_label,
-            active: self.force_sight_active,
+            active: self.force_sight_owned && self.force_sight_active,
+            force_sight_owned: self.force_sight_owned,
             state,
             selected_planet: selected,
             nodes,
+            resonance: self.resonance_state.clone(),
         })
     }
 
@@ -566,7 +606,7 @@ impl Galaxy {
         gui_menu::set_text(w, &self.p, "BTN_ACCEPT", &self.default_accept_text)?;
         gui_menu::set_text(w, &self.p, "LBL_PLANETNAME", title.as_bytes())?;
         gui_menu::set_text(w, &self.p, "LBL_DESC", desc.as_bytes())?;
-        if self.force_sight_owned {
+        if self.force_sight_owned || (!self.classic_vanilla_only && self.resonance_state.has_any_nodes()) {
             let overlay = self.build_echo_overlay(w, -1);
             crate::gui_scene::set_galaxy_echo(w, overlay);
         }
@@ -715,7 +755,7 @@ impl Galaxy {
         } else {
             gui_menu::set_color(w, &self.p, "LBL_PLANETNAME", self.default_name_color)?;
             gui_menu::set_text(w, &self.p, "BTN_ACCEPT", &self.default_accept_text)?;
-            if self.force_sight_owned {
+            if self.force_sight_owned || (!self.classic_vanilla_only && self.resonance_state.has_any_nodes()) {
                 let overlay = self.build_echo_overlay(w, planet);
                 crate::gui_scene::set_galaxy_echo(w, overlay);
             }
@@ -1114,8 +1154,13 @@ impl Screen for Galaxy {
     fn opened(&mut self, w: &mut MemWorld<ResHost>, cx: &mut Ctx) -> Res<()> {
         self.classic_vanilla_only = cx.runner.server.classic_vanilla_only;
         self.malachor_echo_requested = false;
-        self.force_sight_owned = disturbances::has_force_sight(cx.runner);
+        self.force_sight_owned = tsl_sim::resonance_cascades::has_active_force_sight(cx.runner);
         self.malachor_unlocked = self.force_sight_owned && disturbances::has_malachor_echo_unlocked(cx.runner);
+        self.resonance_state = if self.classic_vanilla_only {
+            ResonanceOverlayState::default()
+        } else {
+            ResonanceOverlayState::from_runner(cx.runner)
+        };
         let requested = self.requested_planet.take();
         if self.force_sight_owned && requested == Some(PLANET_MALACHOR_V) && self.malachor_unlocked {
             self.force_sight_active = true;
@@ -1125,7 +1170,9 @@ impl Screen for Galaxy {
             self.echo_state = Some(disturbances::galaxy_echo_state(cx.runner));
         } else {
             self.echo_state = None;
-            crate::gui_scene::set_galaxy_echo(w, None);
+            if self.classic_vanilla_only || !self.resonance_state.has_any_nodes() {
+                crate::gui_scene::set_galaxy_echo(w, None);
+            }
         }
         self.selected_override = None;
 
@@ -1174,8 +1221,8 @@ impl Screen for Galaxy {
             }
         }
         self.set_active(w, selected, true)?;
-        // Install Echo overlay BEFORE show_model registers 3D_PlanetDisplay so frame 0 renders with Force Sight (or pill).
-        if self.force_sight_owned {
+        // Install Echo overlay BEFORE show_model registers 3D_PlanetDisplay so frame 0 renders with Force Sight / Dormant rings.
+        if self.force_sight_owned || (!self.classic_vanilla_only && self.resonance_state.has_any_nodes()) {
             let overlay = self.build_echo_overlay(w, selected);
             crate::gui_scene::set_galaxy_echo(w, overlay);
         }
