@@ -4057,8 +4057,42 @@ impl PlaySim {
                     .keys()
                     .copied()
                     .filter(|&id| {
-                        area.creature(ObjectId(id))
-                            .is_some_and(|c| c.data.object.tag.eq_ignore_ascii_case(b"pr_tsf_korr"))
+                        area.creature(ObjectId(id)).is_some_and(|c| {
+                            c.data.object.tag.eq_ignore_ascii_case(b"pr_tsf_korr")
+                                || c.data.object.tag.eq_ignore_ascii_case(b"pr_tsf_holo")
+                        })
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        // Gate Brianna (`handmaiden`/`p_handmaiden`) and Mikal (`disciple`/`p_disciple`) custom
+        // full-body PBR overrides strictly to their default appearance rows (`454` for Brianna
+        // unarmored or in her signature BodyVariation-2 Handmaiden Robe, and `451` unarmored for
+        // Mikal) so player-equipped armor, Jedi robes, dark-side robes (`669`), and Brianna's
+        // sparring outfit (`453`) are never overwritten (Entry #52).
+        let companion_pbr_targets: HashMap<u32, &'static str> = self
+            .runner
+            .server
+            .area
+            .as_ref()
+            .map(|area| {
+                self.instances
+                    .keys()
+                    .copied()
+                    .filter_map(|id| {
+                        let c = area.creature(ObjectId(id))?;
+                        let chest_body_variation = c
+                            .data
+                            .equipment
+                            .iter()
+                            .find(|(slot, _)| *slot == 2)
+                            .map(|(_, item)| item.body_variation);
+                        let target = companion_pbr_template_for_creature(
+                            &c.data.object.tag,
+                            c.data.stats.appearance_type,
+                            chest_body_variation,
+                        )?;
+                        Some((id, target))
                     })
                     .collect()
             })
@@ -4083,6 +4117,11 @@ impl PlaySim {
                     && !inst.placed.template.eq_ignore_ascii_case("pr_npc_meilin_korr")
                 {
                     inst.placed.template = "pr_npc_meilin_korr".to_string();
+                    template_changed = true;
+                } else if let Some(&target_tpl) = companion_pbr_targets.get(&id)
+                    && !inst.placed.template.eq_ignore_ascii_case(target_tpl)
+                {
+                    inst.placed.template = target_tpl.to_string();
                     template_changed = true;
                 }
                 inst.force_visible = ((dialog_active && keep_visible_in_dialog) || in_custom_room) && !hide;
@@ -4565,6 +4604,38 @@ impl Drop for PlaySim {
                 l.stats.sent, l.stats.sent_bytes, l.stats.refused, l.stats.to_client, l.overflowed
             );
         }
+    }
+}
+
+/// Resolves the scene template override for Wave 5 hero companions (Brianna / Mikal),
+/// strictly gating full-body PBR GLBs to each companion's canonical default appearance so
+/// player-equipped armor, Jedi robes, dark-side robes (`669`), and Brianna's sparring outfit
+/// (`453`) always yield cleanly back to retail dressing (`RedeemedPbrGpu` ignores `"handmaiden"`
+/// and `"disciple"` on `ObjectKind::Creature` while honoring `"pr_npc_*"`).
+pub(crate) fn companion_pbr_template_for_creature(
+    tag: &[u8],
+    appearance_type: u16,
+    chest_body_variation: Option<u8>,
+) -> Option<&'static str> {
+    let trimmed = tag.split(|&b| b == 0).next().unwrap_or(tag);
+    if trimmed.eq_ignore_ascii_case(b"handmaiden")
+        || trimmed.eq_ignore_ascii_case(b"p_handmaiden")
+    {
+        if appearance_type == 454 && matches!(chest_body_variation, None | Some(2)) {
+            Some("pr_npc_brianna")
+        } else {
+            Some("handmaiden")
+        }
+    } else if trimmed.eq_ignore_ascii_case(b"disciple")
+        || trimmed.eq_ignore_ascii_case(b"p_disciple")
+    {
+        if appearance_type == 451 && chest_body_variation.is_none() {
+            Some("pr_npc_mikal")
+        } else {
+            Some("disciple")
+        }
+    } else {
+        None
     }
 }
 
@@ -7667,5 +7738,66 @@ mod tests {
                 path.display()
             );
         }
+    }
+
+    #[test]
+    fn companion_pbr_template_for_creature_guards_armor_and_sparring() {
+        // Brianna: default Echani appearance (454) unarmored or in her signature BodyVariation-2
+        // Handmaiden's Robe uses pr_npc_brianna; sparring (453), dark-side robe (669), armored
+        // (638), or any non-Handmaiden armor yields back to vanilla "handmaiden".
+        assert_eq!(
+            companion_pbr_template_for_creature(b"handmaiden", 454, None),
+            Some("pr_npc_brianna")
+        );
+        assert_eq!(
+            companion_pbr_template_for_creature(b"P_Handmaiden\0", 454, Some(2)),
+            Some("pr_npc_brianna")
+        );
+        assert_eq!(
+            companion_pbr_template_for_creature(b"handmaiden", 453, None),
+            Some("handmaiden")
+        );
+        assert_eq!(
+            companion_pbr_template_for_creature(b"handmaiden", 638, Some(4)),
+            Some("handmaiden")
+        );
+        assert_eq!(
+            companion_pbr_template_for_creature(b"handmaiden", 669, Some(2)),
+            Some("handmaiden")
+        );
+        assert_eq!(
+            companion_pbr_template_for_creature(b"handmaiden", 454, Some(9)),
+            Some("handmaiden")
+        );
+
+        // Mikal: default unarmored Republic tunic (451, no chest armor) uses pr_npc_mikal;
+        // any equipped chest armor or altered appearance yields back to vanilla "disciple".
+        assert_eq!(
+            companion_pbr_template_for_creature(b"disciple", 451, None),
+            Some("pr_npc_mikal")
+        );
+        assert_eq!(
+            companion_pbr_template_for_creature(b"P_Disciple", 451, None),
+            Some("pr_npc_mikal")
+        );
+        assert_eq!(
+            companion_pbr_template_for_creature(b"disciple", 451, Some(3)),
+            Some("disciple")
+        );
+        assert_eq!(
+            companion_pbr_template_for_creature(b"disciple", 451, Some(9)),
+            Some("disciple")
+        );
+        assert_eq!(
+            companion_pbr_template_for_creature(b"disciple", 450, None),
+            Some("disciple")
+        );
+
+        // Unrelated creatures and Handmaiden Sisters are untouched.
+        assert_eq!(companion_pbr_template_for_creature(b"atton", 452, None), None);
+        assert_eq!(
+            companion_pbr_template_for_creature(b"handmaiden01", 454, None),
+            None
+        );
     }
 }

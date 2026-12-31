@@ -33,6 +33,11 @@ use tsl_render::player_speeder::{
     SpeederEvent, SpeederHostileSnap, SpeederInteractKind, SpeederSimEvent, SpeederUpdateContext,
     WreckSalvageSpot, build_baodur_speeder_dlg, is_telos_surface_speeder_module,
 };
+use tsl_render::dantooine_korriban_env::{self, DantooineKorribanEnvState};
+use tsl_render::dxun_onderon_env::{self, DxunOnderonEnvState};
+use tsl_render::malachor_emperor_env::{self, MalachorEmperorEnvState};
+use tsl_render::nar_shaddaa_env::{self, NarShaddaaEnvState};
+use tsl_render::peragus_atmosphere::{self, PeragusAtmosphereState};
 use tsl_render::polar_academy::{self, PolarAcademyState};
 use tsl_render::scene::Scene;
 use tsl_render::sound_calls::{self, Call};
@@ -47,8 +52,9 @@ use tsl_render::telos_base_deathtrap::{
 };
 use tsl_render::telos_merc_ai::{
     AreaWalkmeshAdapter, DroidMasterBuffOrder, ForceInterruptFlags, MercWeaponLoadout,
-    ParkedSwoopSlot, SentryDroidDirective, SwoopMountBridge, TelosMercConfig,
-    TelosMercTacticsController, apply_sim_tactical_directive, collect_sim_battlefield_with_locks,
+    ParkedSwoopSlot, SentryDroidDirective, SwoopMountBridge, TELOS_STAGGER_ANTI_STUNLOCK_COOLDOWN_S,
+    TelosMercConfig, TelosMercTacticsController, TelosStaggerThreat, TelosStaggerThreatPhase,
+    apply_sim_tactical_directive, collect_sim_battlefield_with_locks,
     is_telos_surface_tactical_module, telos_roster,
 };
 use tsl_render::telos_surface;
@@ -137,6 +143,11 @@ pub struct TelosOverhaulRuntime {
     golem_cutscene_dlg_running: bool,
     golem_defeat_dlg_running: bool,
     polar_academy: Option<PolarAcademyState>,
+    peragus_atmosphere: Option<PeragusAtmosphereState>,
+    nar_shaddaa_env: Option<NarShaddaaEnvState>,
+    dxun_onderon: Option<DxunOnderonEnvState>,
+    dantooine_korriban: Option<DantooineKorribanEnvState>,
+    malachor_emperor: Option<MalachorEmperorEnvState>,
     bound_tank_sim_id: Option<u32>,
     faction_sync_accum_s: f32,
     faction_seeded: bool,
@@ -179,6 +190,11 @@ impl TelosOverhaulRuntime {
             golem_cutscene_dlg_running: false,
             golem_defeat_dlg_running: false,
             polar_academy: None,
+            peragus_atmosphere: None,
+            nar_shaddaa_env: None,
+            dxun_onderon: None,
+            dantooine_korriban: None,
+            malachor_emperor: None,
             bound_tank_sim_id: None,
             faction_sync_accum_s: 0.0,
             faction_seeded: false,
@@ -220,6 +236,11 @@ impl TelosOverhaulRuntime {
         self.golem_cutscene_dlg_running = false;
         self.golem_defeat_dlg_running = false;
         self.polar_academy = None;
+        self.peragus_atmosphere = None;
+        self.nar_shaddaa_env = None;
+        self.dxun_onderon = None;
+        self.dantooine_korriban = None;
+        self.malachor_emperor = None;
         self.bound_tank_sim_id = None;
         self.faction_sync_accum_s = 0.0;
         // Preserve `self.faction_seeded` across module transitions so previously seeded standings
@@ -449,6 +470,23 @@ impl TelosOverhaulRuntime {
             if polar_academy::is_polar_academy_module(&module) {
                 self.polar_academy = Some(polar_academy::apply_polar_academy_atmosphere(scene));
             }
+            if peragus_atmosphere::is_peragus_harbinger_module(&module) {
+                self.peragus_atmosphere = Some(peragus_atmosphere::apply_peragus_atmosphere(scene));
+            }
+            if nar_shaddaa_env::is_nar_shaddaa_env_module(&module) {
+                self.nar_shaddaa_env = Some(nar_shaddaa_env::apply_nar_shaddaa_env(scene));
+            }
+            if dxun_onderon_env::is_dxun_onderon_env_module(&module) {
+                self.dxun_onderon = Some(dxun_onderon_env::apply_dxun_onderon_env(scene));
+            }
+            if dantooine_korriban_env::is_dantooine_korriban_module(&module) {
+                self.dantooine_korriban =
+                    Some(dantooine_korriban_env::apply_dantooine_korriban_env(scene));
+            }
+            if malachor_emperor_env::is_malachor_emperor_module(&module) {
+                self.malachor_emperor =
+                    Some(malachor_emperor_env::apply_malachor_emperor_env(scene));
+            }
             if is_telos_surface_tactical_module(&module) {
                 self.swoop_driveby.init_for_module(&module, scene);
             }
@@ -465,6 +503,23 @@ impl TelosOverhaulRuntime {
 
         if let Some(pa) = self.polar_academy.as_mut() {
             polar_academy::update_polar_academy(pa, scene, dt.clamp(0.0, 0.1));
+        }
+        if let Some(per) = self.peragus_atmosphere.as_mut() {
+            peragus_atmosphere::update_peragus_atmosphere(per, scene, dt.clamp(0.0, 0.1));
+        }
+        if let Some(nar) = self.nar_shaddaa_env.as_mut() {
+            nar_shaddaa_env::update_nar_shaddaa_env(nar, scene, dt.clamp(0.0, 0.1));
+        }
+        if let Some(dxn) = self.dxun_onderon.as_mut() {
+            dxun_onderon_env::update_dxun_onderon_env(dxn, scene, dt.clamp(0.0, 0.1));
+        }
+        if let Some(dk) = self.dantooine_korriban.as_mut() {
+            dantooine_korriban_env::update_dantooine_korriban_env(dk, scene, dt.clamp(0.0, 0.1));
+        }
+        if let Some(mal) = self.malachor_emperor.as_mut() {
+            let emp_active = is_malachor_emperor_threshold_live(runner);
+            malachor_emperor_env::set_emperor_threshold_active(mal, scene, emp_active);
+            malachor_emperor_env::update_malachor_emperor_env(mal, scene, dt.clamp(0.0, 0.1));
         }
 
         let in_dialog = runner.server.dialogue.gui_state != 0
@@ -820,9 +875,11 @@ impl TelosOverhaulRuntime {
         }
         self.cached_finisher_prompt = self.swoop_driveby.active_finisher_prompt(exile_pos);
 
-        // 9. Dispatch authoritative Swoop sim sync events & resolved twin-laser party hits!
+        // 9. Dispatch authoritative Swoop sim sync events, resolved twin-laser party hits,
+        //    and unified Merc + Swoop skill-expression stagger cues / cross-controller cooldowns!
         self.dispatch_swoop_sim_events(runner, scene);
         self.dispatch_swoop_party_hits(runner, pc_id, scene);
+        self.dispatch_telos_stagger_threats(runner, pc_id, scene);
 
         // 10. Sync enemy swoop wrecks -> Party Utility Speeder (`player_speeder.rs`) and tick live!
         if self.party_speeder.is_enabled() {
@@ -1218,6 +1275,163 @@ impl TelosOverhaulRuntime {
                 target_flag: 0,
                 size: None,
             });
+        }
+    }
+
+    /// Drains `TelosMercTacticsController` + `SwoopDrivebyState` stagger threats each tick,
+    /// presenting readable audio/HUD telegraph cues and bridging failed-save anti-stunlock
+    /// immunity (`>= 3.5 s`) bidirectionally across both controllers (never arming cooldown on
+    /// resisted, parried, or dodged threats per Entry #52).
+    fn dispatch_telos_stagger_threats(&mut self, runner: &Runner, pc_id: u32, scene: &mut Scene) {
+        let merc_threats = self.merc_ctrl.drain_stagger_threats();
+        let swoop_threats = self.swoop_driveby.drain_stagger_threats();
+        for (from_swoop, threat) in merc_threats
+            .into_iter()
+            .map(|t| (false, t))
+            .chain(swoop_threats.into_iter().map(|t| (true, t)))
+        {
+            self.handle_single_telos_stagger_threat(from_swoop, &threat, runner, pc_id, scene);
+        }
+    }
+
+    fn handle_single_telos_stagger_threat(
+        &mut self,
+        from_swoop: bool,
+        threat: &TelosStaggerThreat,
+        runner: &Runner,
+        pc_id: u32,
+        scene: &mut Scene,
+    ) {
+        let is_pc = threat.target_sim_id == pc_id;
+        match threat.phase {
+            TelosStaggerThreatPhase::Telegraphing => {
+                sound_calls::push(Call::OneShot {
+                    sound: threat.kind.telegraph_sfx().to_string(),
+                    at: threat.origin_pos.to_array(),
+                    group: 13,
+                    pitch: 1.0,
+                });
+                if is_pc {
+                    self.pending_notices.push(TelosHudNotice {
+                        text: threat.kind.bark_text().to_string(),
+                        color: threat.kind.telegraph_color_rgb(),
+                        duration_s: threat.windup_total_s.clamp(0.45, 1.5),
+                    });
+                }
+            }
+            TelosStaggerThreatPhase::Impact => {
+                if is_pc && threat.parryable && self.player_flags.is_perfect_parry {
+                    emit_deflect_feedback(scene, threat.impact_pos);
+                    self.pending_notices.push(TelosHudNotice {
+                        text: "PERFECT PARRY -- STAGGER REVERSED!".to_string(),
+                        color: [0.76, 0.62, 0.18],
+                        duration_s: 2.0,
+                    });
+                    return;
+                }
+                if is_pc && threat.parryable && self.player_flags.is_deflecting {
+                    emit_deflect_feedback(scene, threat.impact_pos);
+                    return;
+                }
+                if is_pc && threat.dodgeable && self.player_flags.is_evading {
+                    self.pending_notices.push(TelosHudNotice {
+                        text: "STAGGER EVADED!".to_string(),
+                        color: [0.35, 0.76, 0.72],
+                        duration_s: 1.4,
+                    });
+                    return;
+                }
+
+                let (fort_bonus, ref_bonus, will_bonus) = runner
+                    .creature_of(threat.target_sim_id)
+                    .map(|c| {
+                        let st = &c.data.stats;
+                        let dex_mod = (i32::from(st.abilities[1]) - 10).div_euclid(2);
+                        let con_mod = (i32::from(st.abilities[2]) - 10).div_euclid(2);
+                        let wis_mod = (i32::from(st.abilities[4]) - 10).div_euclid(2);
+                        (
+                            i32::from(st.fort_bonus as i8) + con_mod,
+                            i32::from(st.ref_bonus as i8) + dex_mod,
+                            i32::from(st.will_bonus as i8) + wis_mod,
+                        )
+                    })
+                    .unwrap_or((4, 4, 4));
+                let roll_seed = threat
+                    .threat_id
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(u64::from(scene.time.to_bits()));
+                let d20_roll = ((roll_seed >> 32) % 20) as u8 + 1;
+
+                let (_save_kind, staggered) = if from_swoop {
+                    self.swoop_driveby.resolve_stagger_save_and_record_cooldown(
+                        threat,
+                        fort_bonus,
+                        ref_bonus,
+                        will_bonus,
+                        d20_roll,
+                        false,
+                    )
+                } else {
+                    self.merc_ctrl.resolve_stagger_save_and_record_cooldown(
+                        threat,
+                        fort_bonus,
+                        ref_bonus,
+                        will_bonus,
+                        d20_roll,
+                        false,
+                    )
+                };
+
+                if staggered {
+                    // Mirror anti-stunlock grace strictly on failed save to the peer controller.
+                    if from_swoop {
+                        self.merc_ctrl.record_target_stagger_cooldown(
+                            threat.target_sim_id,
+                            TELOS_STAGGER_ANTI_STUNLOCK_COOLDOWN_S,
+                        );
+                    } else {
+                        self.swoop_driveby.record_target_stagger_cooldown(
+                            threat.target_sim_id,
+                            TELOS_STAGGER_ANTI_STUNLOCK_COOLDOWN_S,
+                        );
+                    }
+                    if is_pc {
+                        scene.vfx.shake.shake_camera(0, shake_ms(0.28));
+                        self.pending_notices.push(TelosHudNotice {
+                            text: "STAGGERED! EVADE TO RECOVER!".to_string(),
+                            color: [0.76, 0.28, 0.16],
+                            duration_s: 1.6,
+                        });
+                    }
+                } else if is_pc {
+                    self.pending_notices.push(TelosHudNotice {
+                        text: "STAGGER RESISTED!".to_string(),
+                        color: [0.35, 0.72, 0.52],
+                        duration_s: 1.3,
+                    });
+                }
+            }
+            TelosStaggerThreatPhase::NegatedByParry => {
+                emit_deflect_feedback(scene, threat.impact_pos);
+            }
+            TelosStaggerThreatPhase::ReversedOnPerfectParry => {
+                emit_deflect_feedback(scene, threat.impact_pos);
+                self.pending_notices.push(TelosHudNotice {
+                    text: "PERFECT PARRY -- STAGGER REVERSED!".to_string(),
+                    color: [0.76, 0.62, 0.18],
+                    duration_s: 2.0,
+                });
+            }
+            TelosStaggerThreatPhase::NegatedByDodge => {
+                if is_pc {
+                    self.pending_notices.push(TelosHudNotice {
+                        text: "STAGGER EVADED!".to_string(),
+                        color: [0.35, 0.76, 0.72],
+                        duration_s: 1.4,
+                    });
+                }
+            }
+            TelosStaggerThreatPhase::SuppressedByCooldown => {}
         }
     }
 
@@ -2360,6 +2574,24 @@ fn spawn_telos_narrative_placeable(
     } else {
         false
     }
+}
+
+fn is_malachor_emperor_threshold_live(runner: &Runner) -> bool {
+    if tsl_nwscript::commands::globals::get_value_number(
+        &runner.server.globals,
+        b"PR_EMPEROR_STATE",
+    )
+    .1 > 0
+    {
+        return true;
+    }
+    runner.server.area.as_ref().is_some_and(|area| {
+        area.list.iter().any(|&oid| match area.get(oid) {
+            Some(Thing::Placeable(p)) => p.object.tag.eq_ignore_ascii_case(b"pr_emp_throne"),
+            Some(Thing::Creature(c)) => c.data.object.tag.eq_ignore_ascii_case(b"pr_emp_boss"),
+            _ => false,
+        })
+    })
 }
 
 fn creature_is_hostile(runner: &Runner, cid: u32, pc_id: u32, faction: u32) -> bool {

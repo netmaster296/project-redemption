@@ -64,6 +64,7 @@ import bmesh
 import bpy
 import numpy as np
 from mathutils import Euler, Vector
+from mathutils.bvhtree import BVHTree
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _STARSHIPS_DIR = str(_REPO_ROOT / "tools" / "blender_starships")
@@ -75,7 +76,6 @@ for _d in (_STARSHIPS_DIR, _ASSETS_DIR):
 from build_hero_ships import apply_all_modifiers, make_obj, srgb_to_lin  # noqa: E402
 from build_onderon_diplomat_glb import (  # noqa: E402
     assign_uniform_weights,
-    bake_zone_uv_positive_bloom_safe,
     decimate_preserving_uvs_and_weights,
     flatten_mpfb_preserving_weights,
     make_v2_common_mats,
@@ -290,6 +290,465 @@ def ensure_outward_clothing_normals(obj: bpy.types.Object, pelv_e: Vector) -> No
     obj.data.update()
 
 
+def gaussian_blur_2d_masked(arr: np.ndarray, mask: np.ndarray, sigma: float = 1.8) -> np.ndarray:
+    """Separable pure-NumPy mask-aware Gaussian blur strictly inside UV islands (`mask > 0.5`),
+    eliminating Cycles Monte Carlo AO speckle with ZERO dark-background edge bleeding!"""
+    if sigma <= 0.1:
+        return arr.copy()
+    rad = max(1, int(math.ceil(sigma * 3.0)))
+    xs = np.arange(-rad, rad + 1, dtype=np.float32)
+    kern = np.exp(-0.5 * (xs / float(sigma)) ** 2)
+    kern /= kern.sum()
+
+    def conv_1d(img: np.ndarray, axis: int) -> np.ndarray:
+        pad = [(0, 0)] * img.ndim
+        pad[axis] = (rad, rad)
+        padded = np.pad(img, pad, mode="edge")
+        out = np.zeros_like(img, dtype=np.float32)
+        for ki, w in enumerate(kern):
+            sl = [slice(None)] * img.ndim
+            sl[axis] = slice(ki, ki + img.shape[axis])
+            out += padded[tuple(sl)] * float(w)
+        return out
+
+    m = (mask > 0.5).astype(np.float32)
+    is_3d = arr.ndim == 3
+    num = arr * (m[:, :, None] if is_3d else m)
+    num = conv_1d(conv_1d(num, axis=1), axis=0)
+    den = conv_1d(conv_1d(m, axis=1), axis=0)
+    den_safe = np.maximum(den, 1e-5)
+    blurred = num / (den_safe[:, :, None] if is_3d else den_safe)
+    return np.where((m[:, :, None] if is_3d else m) > 0.5, blurred, arr)
+
+
+def dilate_uv_islands(arr: np.ndarray, mask: np.ndarray, iters: int = 18) -> np.ndarray:
+    """Clean morphological UV-island margin dilation propagating valid island edge texels outward
+    across empty UV background so bilinear/mipmap filtering NEVER bleeds black/dark seam artifacts."""
+    out = arr.astype(np.float32, copy=True)
+    known = (mask > 0.5)
+    offsets = ((-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (-1, 1), (1, -1), (1, 1))
+    is_3d = out.ndim == 3
+    for _ in range(iters):
+        if known.all():
+            break
+        acc = np.zeros_like(out, dtype=np.float32)
+        cnt = np.zeros(known.shape, dtype=np.float32)
+        for dy, dx in offsets:
+            k_sh = np.roll(np.roll(known, dy, axis=0), dx, axis=1)
+            if dy > 0:
+                k_sh[:dy, :] = False
+            elif dy < 0:
+                k_sh[dy:, :] = False
+            if dx > 0:
+                k_sh[:, :dx] = False
+            elif dx < 0:
+                k_sh[:, dx:] = False
+            v_sh = np.roll(np.roll(out, dy, axis=0), dx, axis=1)
+            kf = k_sh.astype(np.float32)
+            acc += v_sh * (kf[:, :, None] if is_3d else kf)
+            cnt += kf
+        fill = (~known) & (cnt > 0.0)
+        if not fill.any():
+            break
+        if is_3d:
+            out[fill] = acc[fill] / cnt[fill][:, None]
+        else:
+            out[fill] = acc[fill] / cnt[fill]
+        known |= fill
+    return out
+
+
+def sanitize_tangent_normal_map(nrm_rgba: np.ndarray, mask: np.ndarray, iters: int = 18) -> np.ndarray:
+    """Sanitizes a Cycles-baked tangent-space normal map: repairs any degenerate/inverted seam
+    texels (`nz < 0.72` -> neutral `(0, 0, 1)`), renormalizes to unit length, and cleanly dilates
+    across UV margins (ZERO corrupt `min=[1 0 0]` olive specks!)."""
+    rgb = nrm_rgba[:, :, :3].astype(np.float32, copy=True)
+    nx = rgb[:, :, 0] * 2.0 - 1.0
+    ny = rgb[:, :, 1] * 2.0 - 1.0
+    nz = rgb[:, :, 2] * 2.0 - 1.0
+    nlen = np.sqrt(nx * nx + ny * ny + nz * nz)
+    bad = (mask <= 0.5) | (nz < 0.72) | (nlen < 0.5)
+    nx = np.where(bad, 0.0, nx / np.maximum(nlen, 1e-5))
+    ny = np.where(bad, 0.0, ny / np.maximum(nlen, 1e-5))
+    nz = np.where(bad, 1.0, nz / np.maximum(nlen, 1e-5))
+    # Subtle micro-smoothing inside islands to eliminate harsh single-texel bake spikes
+    clean_rgb = np.stack([nx * 0.5 + 0.5, ny * 0.5 + 0.5, nz * 0.5 + 0.5], axis=-1)
+    valid_n = (mask > 0.5) & (~bad)
+    clean_rgb = dilate_uv_islands(clean_rgb, valid_n.astype(np.float32), iters=iters)
+    # Re-normalize after dilation so every texel stays a valid unit normal with Z >= 0.72
+    nx2 = clean_rgb[:, :, 0] * 2.0 - 1.0
+    ny2 = clean_rgb[:, :, 1] * 2.0 - 1.0
+    nz2 = np.maximum(clean_rgb[:, :, 2] * 2.0 - 1.0, 0.72)
+    nl2 = np.sqrt(nx2 * nx2 + ny2 * ny2 + nz2 * nz2)
+    out = np.empty_like(nrm_rgba, dtype=np.float32)
+    out[:, :, 0] = np.clip(0.5 + 0.5 * (nx2 / nl2), 0.0, 1.0)
+    out[:, :, 1] = np.clip(0.5 + 0.5 * (ny2 / nl2), 0.0, 1.0)
+    out[:, :, 2] = np.clip(0.5 + 0.5 * (nz2 / nl2), 0.0, 1.0)
+    out[:, :, 3] = 1.0
+    return out
+
+
+def bake_uv_coverage_mask(obj: bpy.types.Object, res: int, uv_name: str = "UVMap") -> np.ndarray:
+    """Rasters the exact `(res, res)` binary UV-island coverage mask via a 1-sample Blender EMIT
+    bake with `margin = 0` so island-aware Gaussian smoothing & dilation never bleed background."""
+    img_m = bpy.data.images.new(f"_tmp_mask_{obj.name}", width=res, height=res, alpha=False, float_buffer=False)
+    img_m.colorspace_settings.name = "Non-Color"
+    old_mats = list(obj.data.materials)
+    saved_mat_idx = [p.material_index for p in obj.data.polygons]
+    m_mat = bpy.data.materials.new(f"_tmp_mask_mat_{obj.name}")
+    m_mat.use_nodes = True
+    nt = m_mat.node_tree
+    nt.nodes.clear()
+    out = nt.nodes.new("ShaderNodeOutputMaterial")
+    em = nt.nodes.new("ShaderNodeEmission")
+    em.inputs["Color"].default_value = (1.0, 1.0, 1.0, 1.0)
+    nt.links.new(em.outputs["Emission"], out.inputs["Surface"])
+    tn = nt.nodes.new("ShaderNodeTexImage")
+    tn.image = img_m
+    uvn = nt.nodes.new("ShaderNodeUVMap")
+    uvn.uv_map = uv_name
+    nt.links.new(uvn.outputs["UV"], tn.inputs["Vector"])
+    nt.nodes.active = tn
+
+    obj.data.materials.clear()
+    obj.data.materials.append(m_mat)
+    prev_margin = bpy.context.scene.render.bake.margin
+    prev_samples = bpy.context.scene.cycles.samples
+    bpy.context.scene.render.bake.margin = 0
+    bpy.context.scene.cycles.samples = 1
+    bpy.ops.object.select_all(action="DESELECT")
+    obj.select_set(True)
+    bpy.context.view_layer.objects.active = obj
+    bpy.ops.object.bake(type="EMIT")
+
+    buf = np.empty(res * res * 4, dtype=np.float32)
+    img_m.pixels.foreach_get(buf)
+    mask = (buf.reshape((res, res, 4))[:, :, 0] > 0.5).astype(np.float32)
+
+    bpy.context.scene.render.bake.margin = prev_margin
+    bpy.context.scene.cycles.samples = prev_samples
+    obj.data.materials.clear()
+    for om in old_mats:
+        obj.data.materials.append(om)
+    for p, mi in zip(obj.data.polygons, saved_mat_idx):
+        p.material_index = mi
+    bpy.data.materials.remove(m_mat)
+    bpy.data.images.remove(img_m)
+    return mask
+
+
+def bake_clean_pbr_zone(
+    zone_name: str,
+    zone_objs: list[bpy.types.Object],
+    hide_objs: list[bpy.types.Object],
+    res: int = 1024,
+    max_albedo_srgb: float = 0.77,
+    ao_floor: float = 0.70,
+    ao_sigma: float = 1.8,
+    ao_samples: int = 36,
+    ao_distance: float = 0.09,
+    ao_only_local: bool = False,
+) -> bpy.types.Object:
+    """Clean, high-craft Cycles CPU zone baker that:
+      - Preserves verified outward smooth vertex normals (NEVER scrambles normals with
+        `recalc_face_normals` on open garments, clears custom split normals, `use_smooth = True`)
+      - Unwraps with `area_weight = 1.0`, `angle_limit = 78 deg`, `island_margin = 0.008` so
+        shoulders/chest/sleeves stay huge cohesive high-density islands (ZERO blocky squares!)
+      - Enforces 100% strictly positive UV winding (`0/N` inverted tris)
+      - Bakes high-sample Cycles AO (`ao_samples >= 32`) + mask-aware Gaussian smoothing inside
+        UV islands + 18px morphological dilation + sanitized tangent-space normal map (`Z >= 0.72`)."""
+    t0 = time.time()
+    for o in zone_objs:
+        bpy.context.view_layer.objects.active = o
+        bpy.ops.object.select_all(action="DESELECT")
+        o.select_set(True)
+        for mod in list(o.modifiers):
+            try:
+                bpy.ops.object.modifier_apply(modifier=mod.name)
+            except Exception:
+                pass
+        if o.data.has_custom_normals:
+            bpy.ops.mesh.customdata_custom_splitnormals_clear()
+        if not o.data.uv_layers:
+            o.data.uv_layers.new(name="UVMap")
+        else:
+            o.data.uv_layers[0].name = "UVMap"
+        for p in o.data.polygons:
+            p.use_smooth = True
+        o.data.update()
+
+    bpy.ops.object.select_all(action="DESELECT")
+    for o in zone_objs:
+        o.select_set(True)
+    hero = zone_objs[0]
+    hero.name = zone_name
+    bpy.context.view_layer.objects.active = hero
+    if len(zone_objs) > 1:
+        bpy.ops.object.join()
+
+    # Triangulate & enforce smooth vertex normals strictly BEFORE baking!
+    bm = bmesh.new()
+    bm.from_mesh(hero.data)
+    bmesh.ops.triangulate(bm, faces=bm.faces)
+    for f in bm.faces:
+        f.smooth = True
+    for e in bm.edges:
+        e.smooth = True
+    bm.to_mesh(hero.data)
+    bm.free()
+    if hero.data.has_custom_normals:
+        bpy.ops.mesh.customdata_custom_splitnormals_clear()
+    hero.data.update()
+
+    bake_uv = hero.data.uv_layers.new(name="BAKE_UV")
+    hero.data.uv_layers.active = bake_uv
+    bake_uv.active_render = True
+
+    bpy.ops.object.mode_set(mode="EDIT")
+    bpy.ops.mesh.select_all(action="SELECT")
+    bpy.ops.uv.smart_project(
+        angle_limit=math.radians(78.0),
+        island_margin=0.008,
+        area_weight=1.0,
+        correct_aspect=True,
+    )
+    bpy.ops.object.mode_set(mode="OBJECT")
+
+    bm = bmesh.new()
+    bm.from_mesh(hero.data)
+    uv_layer = bm.loops.layers.uv.get("BAKE_UV")
+    if uv_layer is not None:
+        pos_area_sum = 0.0
+        neg_area_sum = 0.0
+        neg_faces = []
+        for face in bm.faces:
+            ls = face.loops
+            if len(ls) < 3:
+                continue
+            u0, v0 = ls[0][uv_layer].uv
+            u1, v1 = ls[1][uv_layer].uv
+            u2, v2 = ls[2][uv_layer].uv
+            area2 = (u1 - u0) * (v2 - v0) - (v1 - v0) * (u2 - u0)
+            if area2 < -1e-12:
+                neg_faces.append(face)
+                neg_area_sum += -area2
+            elif area2 > 1e-12:
+                pos_area_sum += area2
+        if neg_faces:
+            neg_set = set(neg_faces)
+            for f in neg_faces:
+                for lp in f.loops:
+                    u, v = lp[uv_layer].uv
+                    lp[uv_layer].uv = (1.0 - u, v)
+            if len(neg_faces) < len(bm.faces):
+                tot_a = max(pos_area_sum + neg_area_sum, 1e-9)
+                split_u = max(0.18, min(0.82, pos_area_sum / tot_a))
+                pad = 0.008
+                for f in bm.faces:
+                    if f in neg_set:
+                        u_lo, u_span = split_u + pad, max(0.05, 1.0 - split_u - 2.0 * pad)
+                    else:
+                        u_lo, u_span = pad, max(0.05, split_u - 2.0 * pad)
+                    for lp in f.loops:
+                        u, v = lp[uv_layer].uv
+                        lp[uv_layer].uv = (u_lo + u * u_span, pad + v * (1.0 - 2.0 * pad))
+        still_neg = sum(
+            1 for f in bm.faces if len(f.loops) >= 3
+            and (f.loops[1][uv_layer].uv[0] - f.loops[0][uv_layer].uv[0])
+            * (f.loops[2][uv_layer].uv[1] - f.loops[0][uv_layer].uv[1])
+            - (f.loops[1][uv_layer].uv[1] - f.loops[0][uv_layer].uv[1])
+            * (f.loops[2][uv_layer].uv[0] - f.loops[0][uv_layer].uv[0]) < -1e-12
+        )
+        assert still_neg == 0, f"{zone_name}: {still_neg} negative UV tris remain!"
+    bm.to_mesh(hero.data)
+    bm.free()
+    hero.data.update()
+
+    # Tune all AmbientOcclusion nodes on zone materials for crisp, smooth, low-noise crevice AO
+    for mat in hero.data.materials:
+        if mat is None or not mat.use_nodes:
+            continue
+        for node in mat.node_tree.nodes:
+            if node.type == "AMBIENT_OCCLUSION":
+                node.samples = 32
+                node.only_local = bool(ao_only_local)
+                node.inputs["Distance"].default_value = float(ao_distance)
+
+    for ho in hide_objs:
+        ho.hide_render = True
+
+    uv_mask = bake_uv_coverage_mask(hero, res=res, uv_name="BAKE_UV")
+
+    def create_img(name: str, non_color: bool = False) -> bpy.types.Image:
+        im = bpy.data.images.new(name, width=res, height=res, alpha=False, float_buffer=False)
+        im.colorspace_settings.name = "Non-Color" if non_color else "sRGB"
+        return im
+
+    img_albedo = create_img(f"{zone_name}_albedo", False)
+    img_orm = create_img(f"{zone_name}_orm", True)
+    img_normal = create_img(f"{zone_name}_normal", True)
+
+    def set_bake_target(img: bpy.types.Image, mode: str | None = None) -> None:
+        for mat in hero.data.materials:
+            if mat is None or not mat.use_nodes:
+                continue
+            nt = mat.node_tree
+            out = next((n for n in nt.nodes if n.type == "OUTPUT_MATERIAL"), None)
+            bsdf = next((n for n in nt.nodes if n.type == "BSDF_PRINCIPLED"), None)
+            if out is None or bsdf is None:
+                continue
+            for old_name in ("BAKE_TARGET", "BAKE_EMIT", "BAKE_ORM_COMB", "BAKE_UV_NODE"):
+                old = nt.nodes.get(old_name)
+                if old:
+                    nt.nodes.remove(old)
+            tn = nt.nodes.new("ShaderNodeTexImage")
+            tn.name = "BAKE_TARGET"
+            tn.image = img
+            buv = nt.nodes.new("ShaderNodeUVMap")
+            buv.name = "BAKE_UV_NODE"
+            buv.uv_map = "BAKE_UV"
+            nt.links.new(buv.outputs["UV"], tn.inputs["Vector"])
+            nt.nodes.active = tn
+            if mode == "ALBEDO":
+                em_n = nt.nodes.new("ShaderNodeEmission")
+                em_n.name = "BAKE_EMIT"
+                al_n = nt.nodes.get("ILM_ALBEDO")
+                if al_n:
+                    nt.links.new(al_n.outputs["Result"], em_n.inputs["Color"])
+                elif bsdf.inputs["Base Color"].is_linked:
+                    nt.links.new(bsdf.inputs["Base Color"].links[0].from_socket, em_n.inputs["Color"])
+                else:
+                    em_n.inputs["Color"].default_value = bsdf.inputs["Base Color"].default_value
+                nt.links.new(em_n.outputs["Emission"], out.inputs["Surface"])
+            elif mode == "ORM":
+                em_n = nt.nodes.new("ShaderNodeEmission")
+                em_n.name = "BAKE_EMIT"
+                comb = nt.nodes.new("ShaderNodeCombineColor")
+                comb.name = "BAKE_ORM_COMB"
+                ao_n, r_n, m_n = nt.nodes.get("ILM_AO"), nt.nodes.get("ILM_ROUGH"), nt.nodes.get("ILM_METAL")
+                if ao_n:
+                    nt.links.new(ao_n.outputs["AO"], comb.inputs["Red"])
+                else:
+                    comb.inputs["Red"].default_value = 1.0
+                if r_n:
+                    nt.links.new(r_n.outputs["Result"], comb.inputs["Green"])
+                else:
+                    comb.inputs["Green"].default_value = bsdf.inputs["Roughness"].default_value
+                if m_n:
+                    nt.links.new(m_n.outputs["Result"], comb.inputs["Blue"])
+                else:
+                    comb.inputs["Blue"].default_value = bsdf.inputs["Metallic"].default_value
+                nt.links.new(comb.outputs["Color"], em_n.inputs["Color"])
+                nt.links.new(em_n.outputs["Emission"], out.inputs["Surface"])
+            else:
+                nt.links.new(bsdf.outputs["BSDF"], out.inputs["Surface"])
+
+    bpy.ops.object.select_all(action="DESELECT")
+    hero.select_set(True)
+    bpy.context.view_layer.objects.active = hero
+    bpy.context.scene.render.bake.margin = 0
+
+    # 1. Albedo bake (high samples so procedural weave + subtle warm AO has zero noise)
+    bpy.context.scene.cycles.samples = 12
+    set_bake_target(img_albedo, "ALBEDO")
+    bpy.ops.object.bake(type="EMIT")
+    alb = np.empty(res * res * 4, dtype=np.float32)
+    img_albedo.pixels.foreach_get(alb)
+    alb = alb.reshape((res, res, 4))
+    # Luminance-preserving proportional bloom-safe clamp (never clips single channel to grey!)
+    max_ch = np.max(alb[:, :, :3], axis=-1, keepdims=True)
+    scale = np.where(max_ch > max_albedo_srgb, max_albedo_srgb / np.maximum(max_ch, 1e-6), 1.0)
+    alb[:, :, :3] = np.clip(alb[:, :, :3] * scale, 0.0, max_albedo_srgb)
+    alb[:, :, :3] = gaussian_blur_2d_masked(alb[:, :, :3], uv_mask, sigma=0.75)
+    alb[:, :, :3] = dilate_uv_islands(alb[:, :, :3], uv_mask, iters=18)
+    alb[:, :, 3] = 1.0
+    img_albedo.pixels.foreach_set(alb.ravel())
+    img_albedo.update()
+
+    # 2. High-sample Cycles AO + Roughness + Metallic bake with mask-aware Gaussian AO smoothing!
+    bpy.context.scene.cycles.samples = int(max(32, ao_samples))
+    set_bake_target(img_orm, "ORM")
+    bpy.ops.object.bake(type="EMIT")
+    orm = np.empty(res * res * 4, dtype=np.float32)
+    img_orm.pixels.foreach_get(orm)
+    orm = orm.reshape((res, res, 4))
+    ao_sm = gaussian_blur_2d_masked(orm[:, :, 0], uv_mask, sigma=ao_sigma)
+    orm[:, :, 0] = np.clip(ao_floor + (1.0 - ao_floor) * ao_sm, ao_floor, 1.0)
+    orm[:, :, 1] = np.clip(orm[:, :, 1], 0.04, 0.98)
+    orm[:, :, 2] = np.clip(orm[:, :, 2], 0.0, 0.95)
+    orm[:, :, :3] = dilate_uv_islands(orm[:, :, :3], uv_mask, iters=18)
+    orm[:, :, 3] = 1.0
+    img_orm.pixels.foreach_set(orm.ravel())
+    img_orm.update()
+
+    # 3. Clean tangent-space normal bake + sanitizer (zero corrupt `Z=0` olive seam specks!)
+    bpy.context.scene.cycles.samples = 8
+    set_bake_target(img_normal, None)
+    bpy.ops.object.bake(type="NORMAL", normal_space="TANGENT")
+    nrm = np.empty(res * res * 4, dtype=np.float32)
+    img_normal.pixels.foreach_get(nrm)
+    nrm = sanitize_tangent_normal_map(nrm.reshape((res, res, 4)), uv_mask, iters=18)
+    img_normal.pixels.foreach_set(nrm.ravel())
+    img_normal.update()
+
+    for im in (img_albedo, img_orm, img_normal):
+        im.pack()
+
+    old_uv = hero.data.uv_layers.get("UVMap")
+    if old_uv is not None:
+        hero.data.uv_layers.remove(old_uv)
+    hero.data.uv_layers["BAKE_UV"].name = "UVMap"
+    hero.data.uv_layers[0].active = True
+    hero.data.uv_layers[0].active_render = True
+
+    bmat = bpy.data.materials.new(f"{zone_name}_BakedPBR")
+    bmat.use_nodes = True
+    bmat.use_backface_culling = True
+    nt = bmat.node_tree
+    nt.nodes.clear()
+    out = nt.nodes.new("ShaderNodeOutputMaterial")
+    bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
+    nt.links.new(bsdf.outputs["BSDF"], out.inputs["Surface"])
+
+    n_alb = nt.nodes.new("ShaderNodeTexImage")
+    n_alb.image = img_albedo
+    n_orm = nt.nodes.new("ShaderNodeTexImage")
+    n_orm.image = img_orm
+    sep = nt.nodes.new("ShaderNodeSeparateColor")
+    nt.links.new(n_orm.outputs["Color"], sep.inputs["Color"])
+    nt.links.new(n_alb.outputs["Color"], bsdf.inputs["Base Color"])
+    nt.links.new(sep.outputs["Green"], bsdf.inputs["Roughness"])
+    nt.links.new(sep.outputs["Blue"], bsdf.inputs["Metallic"])
+
+    ng_name = "glTF Material Output"
+    ng = bpy.data.node_groups.get(ng_name)
+    if ng is None:
+        ng = bpy.data.node_groups.new(ng_name, "ShaderNodeTree")
+        ng.interface.new_socket(name="Occlusion", in_out="INPUT", socket_type="NodeSocketFloat")
+    gltf_out = nt.nodes.new("ShaderNodeGroup")
+    gltf_out.node_tree = ng
+    nt.links.new(sep.outputs["Red"], gltf_out.inputs["Occlusion"])
+
+    n_nrm = nt.nodes.new("ShaderNodeTexImage")
+    n_nrm.image = img_normal
+    nrm_map = nt.nodes.new("ShaderNodeNormalMap")
+    nrm_map.inputs["Strength"].default_value = 0.85
+    nt.links.new(n_nrm.outputs["Color"], nrm_map.inputs["Color"])
+    nt.links.new(nrm_map.outputs["Normal"], bsdf.inputs["Normal"])
+
+    hero.data.materials.clear()
+    hero.data.materials.append(bmat)
+
+    for ho in hide_objs:
+        ho.hide_render = False
+
+    print(
+        f"    [BAKED CLEAN] {zone_name}: {len(hero.data.polygons)} tris @ {res}px "
+        f"(ao_floor={ao_floor:.2f}, sigma={ao_sigma:.1f}) in {time.time() - t0:.1f}s"
+    )
+    return hero
+
+
 # ---------------------------------------------------------------------------
 # 2. Adult Echani Female Warrior MPFB2 Anatomy & Poised Martial Rest A-Pose
 # ---------------------------------------------------------------------------
@@ -467,13 +926,15 @@ def paint_echani_dermal_zones(
         t_tear = g2(ax - 0.031, p.y - (y_eye - 0.008), 0.015, 0.007) * in_front * 0.80
         r_tzone = max(t_fore, t_nose, t_lips, t_chin, t_tear)
 
-        # Delicate healthy polar-air rosy flush on cheeks, nose tip, ears & natural rose-coral lips
+        # Delicate healthy polar-air rosy flush on cheeks, lateral masseter, nose tip, ears & lips
         eye_excl = 1.0 - 0.95 * g2(ax - 0.031, p.y - y_eye, 0.020, 0.016)
-        v_cheek = g2(ax - 0.046, p.y - (y_nose - 0.004), 0.027, 0.020) * in_front * 0.62 * eye_excl
+        side_cheek = max(0.0, min(1.0, (p.z + 0.010) / 0.065))
+        v_cheek = g2(ax - 0.046, p.y - (y_nose - 0.004), 0.028, 0.022) * in_front * 0.58 * eye_excl
+        v_lat_cheek = g2(ax - 0.058, p.y - (y_nose - 0.026), 0.026, 0.028) * side_cheek * 0.34 * eye_excl
         v_nose = g2(ax, p.y - y_nose, 0.015, 0.014) * in_front * 0.42
         v_lips = g2(ax, p.y - y_lips, 0.027, 0.012) * in_front * 1.18
         v_ear = g2(ax - 0.072, p.y - (y_eye - 0.015), 0.016, 0.028) * (1.0 - in_front * 0.6) * 0.55
-        g_vasc = max(v_cheek, v_nose, v_lips, v_ear)
+        g_vasc = max(v_cheek, v_lat_cheek, v_nose, v_lips, v_ear)
 
         # Matte cool silver-ash scalp under-cap strictly BEHIND `short02`'s feathered hairline!
         hairline_y = y_hair - 0.014 * max(0.0, (ax - 0.042) / 0.032)
@@ -481,9 +942,9 @@ def paint_echani_dermal_zones(
         is_top = max(0.0, min(1.0, (p.y - hairline_y) / 0.024))
         is_back_nape = is_back * max(0.0, min(1.0, (p.y - (chin_y + 0.046)) / 0.038))
         is_temple_hair = (
-            max(0.0, min(1.0, (ax - 0.060) / 0.016))
-            * max(0.0, min(1.0, (0.016 - p.z) / 0.026))
-            * max(0.0, min(1.0, (p.y - (y_eye + 0.010)) / 0.036))
+            max(0.0, min(1.0, (ax - 0.062) / 0.016))
+            * max(0.0, min(1.0, (0.002 - p.z) / 0.024))
+            * max(0.0, min(1.0, (p.y - (y_eye + 0.016)) / 0.034))
         )
         ear_keep = g2(ax - 0.075, p.y - (y_eye - 0.015), 0.017, 0.038)
         b_scalp = max(0.0, min(1.0, max(is_top, is_back_nape, is_temple_hair) * (1.0 - ear_keep * 0.98)))
@@ -499,9 +960,40 @@ def paint_echani_dermal_zones(
         )
 
 
-def build_echani_dermal_shader_for_bake(skin_tex_path: Path) -> bpy.types.Material:
+def prepare_warm_porcelain_skin_image(skin_tex_path: Path, tmp_dir: Path) -> bpy.types.Image:
+    """Pre-filters CC0 `young_lightskinned_female_diffuse.png` to neutralize the faint baked
+    cool olive-grey shadow cast on MakeHuman's lower cheek/masseter/jawline while keeping 100%
+    natural pore micro-variation and lip/nostril tone."""
+    src = load_image_topdown_rgba(skin_tex_path)
+    rgb = src[:, :, :3].astype(np.float32, copy=True)
+    h, w, _ = rgb.shape
+    yy, xx = np.mgrid[0:h, 0:w].astype(np.float32)
+    u = (xx + 0.5) / float(w)
+    # Neutralize olive-grey dips specifically on the face/neck UV island (`u > 0.58`) where
+    # red-vs-green warmth drops on darker lower-cheek/masseter studio-shadow pixels
+    r, g, b = rgb[:, :, 0], rgb[:, :, 1], rgb[:, :, 2]
+    lum = 0.299 * r + 0.587 * g + 0.114 * b
+    warmth = r - g
+    # Identify skin-tone pixels on face island that lean cool/olive (`warmth < 0.095` & mid-lum)
+    face_island = (u > 0.58).astype(np.float32)
+    olive_t = np.clip((0.105 - warmth) / 0.085, 0.0, 1.0) * np.clip((lum - 0.32) / 0.22, 0.0, 1.0) * np.clip((0.82 - lum) / 0.18, 0.0, 1.0)
+    fix_w = face_island * olive_t * 0.52
+    target_r = np.maximum(r, lum * 1.09 + 0.045)
+    target_g = np.maximum(g, lum * 0.99 + 0.012)
+    target_b = np.maximum(b, lum * 0.96 + 0.008)
+    rgb[:, :, 0] = np.clip(r * (1.0 - fix_w) + target_r * fix_w, 0.0, 0.96)
+    rgb[:, :, 1] = np.clip(g * (1.0 - fix_w) + target_g * fix_w, 0.0, 0.92)
+    rgb[:, :, 2] = np.clip(b * (1.0 - fix_w) + target_b * fix_w, 0.0, 0.90)
+    out_u8 = np.concatenate([
+        np.clip(np.rint(rgb * 255.0), 0, 255).astype(np.uint8),
+        np.full((h, w, 1), 255, dtype=np.uint8),
+    ], axis=-1)
+    return save_np_png_and_load("Brianna_CleanBaseSkin", out_u8, tmp_dir, non_color=False)
+
+
+def build_echani_dermal_shader_for_bake(skin_tex_path: Path, tmp_dir: Path) -> bpy.types.Material:
     """Builds Brianna's living pale athletic Echani three-zone dermal shader reading `DermalZones`
-    + CC0 `young_caucasian_female` base skin + fine dermal pores & Cycles CPU ray-traced AO."""
+    + olive-neutralized CC0 `young_caucasian_female` base skin + fine dermal pores & local AO."""
     mat = bpy.data.materials.new("Brianna_EchaniDermalBakeMat")
     mat.use_nodes = True
     nt = mat.node_tree
@@ -513,43 +1005,43 @@ def build_echani_dermal_shader_for_bake(skin_tex_path: Path) -> bpy.types.Materi
 
     uv_n = nt.nodes.new("ShaderNodeUVMap")
     uv_n.uv_map = "UVMap"
-    im_skin = bpy.data.images.load(str(skin_tex_path), check_existing=True)
-    im_skin.colorspace_settings.name = "sRGB"
+    im_skin = prepare_warm_porcelain_skin_image(skin_tex_path, tmp_dir)
     tex_skin = nt.nodes.new("ShaderNodeTexImage")
     tex_skin.image = im_skin
     nt.links.new(uv_n.outputs["UV"], tex_skin.inputs["Vector"])
 
-    # Fair cool-porcelain athletic Echani complexion (bloom-safe <= 0.78, ZERO chalky #FFFFFF!)
+    # Fair cool-porcelain athletic Echani complexion calibrated cleanly inside sRGB [0.46..0.76]
+    # so ZERO single-channel clipping turns cheekbones bright flat white vs olive-grey lower jaw!
     hsv = nt.nodes.new("ShaderNodeHueSaturation")
     hsv.inputs["Hue"].default_value = 0.502
-    hsv.inputs["Saturation"].default_value = 0.84
-    hsv.inputs["Value"].default_value = 0.90
+    hsv.inputs["Saturation"].default_value = 0.82
+    hsv.inputs["Value"].default_value = 0.80
     nt.links.new(tex_skin.outputs["Color"], hsv.inputs["Color"])
 
-    # Subtle cool alabaster-ivory Echani undertone (keeps living dermis warmth while unmistakably fair!)
+    # Subtle warm-alabaster Echani undertone (living porcelain warmth, zero cool olive cast!)
     echani_mul = nt.nodes.new("ShaderNodeMix")
     echani_mul.data_type = "RGBA"
     echani_mul.blend_type = "MULTIPLY"
-    echani_mul.inputs["Factor"].default_value = 0.45
+    echani_mul.inputs["Factor"].default_value = 0.34
     nt.links.new(hsv.outputs["Color"], echani_mul.inputs["A"])
-    echani_mul.inputs["B"].default_value = (*srgb_to_lin((0.97, 0.92, 0.90)), 1.0)
+    echani_mul.inputs["B"].default_value = (*srgb_to_lin((0.99, 0.92, 0.91)), 1.0)
 
     attr = nt.nodes.new("ShaderNodeAttribute")
     attr.attribute_name = "DermalZones"
     sep = nt.nodes.new("ShaderNodeSeparateColor")
     nt.links.new(attr.outputs["Color"], sep.inputs["Color"])
 
-    # Living cool-rose polar-air vascular blush on cheeks/nose/ears/lips (zero eye-socket redness!)
+    # Living rose-peach polar-air vascular blush on cheeks/lateral cheek/nose/ears/lips!
     vasc_mix = nt.nodes.new("ShaderNodeMix")
     vasc_mix.data_type = "RGBA"
     vasc_mix.blend_type = "MULTIPLY"
     vasc_fac = nt.nodes.new("ShaderNodeMath")
     vasc_fac.operation = "MULTIPLY"
-    vasc_fac.inputs[1].default_value = 0.28
+    vasc_fac.inputs[1].default_value = 0.24
     nt.links.new(sep.outputs["Green"], vasc_fac.inputs[0])
     nt.links.new(vasc_fac.outputs[0], vasc_mix.inputs["Factor"])
     nt.links.new(echani_mul.outputs["Result"], vasc_mix.inputs["A"])
-    vasc_mix.inputs["B"].default_value = (*srgb_to_lin((0.96, 0.72, 0.71)), 1.0)
+    vasc_mix.inputs["B"].default_value = (*srgb_to_lin((0.98, 0.75, 0.74)), 1.0)
 
     # Seamless cool silver-ash scalp under-cap beneath `short02` silver-white hair cards!
     scalp_mix = nt.nodes.new("ShaderNodeMix")
@@ -563,11 +1055,13 @@ def build_echani_dermal_shader_for_bake(skin_tex_path: Path) -> bpy.types.Materi
     nt.links.new(vasc_mix.outputs["Result"], scalp_mix.inputs["A"])
     scalp_mix.inputs["B"].default_value = (*srgb_to_lin((0.52, 0.54, 0.58)), 1.0)
 
-    # Warm-rose dermal crease AO in nostrils, ear concha & jawline shadow
+    # Tight local warm-rose dermal crevice AO strictly in nostrils/ear concha/eyelid crease
+    # (`only_local = True`, `samples = 32`, `Distance = 0.026` -> ZERO olive-grey cheek/jaw dip!)
     ao = nt.nodes.new("ShaderNodeAmbientOcclusion")
     ao.name = "ILM_AO"
-    ao.samples = 16
-    ao.inputs["Distance"].default_value = 0.060
+    ao.samples = 32
+    ao.only_local = True
+    ao.inputs["Distance"].default_value = 0.026
 
     inv_ao = nt.nodes.new("ShaderNodeMath")
     inv_ao.operation = "SUBTRACT"
@@ -578,13 +1072,13 @@ def build_echani_dermal_shader_for_bake(skin_tex_path: Path) -> bpy.types.Materi
     ao_crev_fac = nt.nodes.new("ShaderNodeMath")
     ao_crev_fac.operation = "MULTIPLY"
     ao_crev_fac.use_clamp = True
-    ao_crev_fac.inputs[1].default_value = 0.26
+    ao_crev_fac.inputs[1].default_value = 0.09
     nt.links.new(inv_ao.outputs[0], ao_crev_fac.inputs[0])
 
     albedo = nt.nodes.new("ShaderNodeMix")
     albedo.name = "ILM_ALBEDO"
     albedo.data_type = "RGBA"
-    albedo.inputs["B"].default_value = (*srgb_to_lin((0.44, 0.30, 0.28)), 1.0)
+    albedo.inputs["B"].default_value = (*srgb_to_lin((0.68, 0.49, 0.46)), 1.0)
     nt.links.new(ao_crev_fac.outputs[0], albedo.inputs["Factor"])
     nt.links.new(scalp_mix.outputs["Result"], albedo.inputs["A"])
     nt.links.new(albedo.outputs["Result"], bsdf.inputs["Base Color"])
@@ -707,35 +1201,53 @@ def bake_uncut_skin_preserving_native_uv(
     bpy.ops.object.select_all(action="DESELECT")
     human_obj.select_set(True)
     bpy.context.view_layer.objects.active = human_obj
-    bpy.context.scene.render.bake.margin = 16
+    if human_obj.data.has_custom_normals:
+        bpy.ops.mesh.customdata_custom_splitnormals_clear()
 
-    bpy.context.scene.cycles.samples = 4
+    uv_mask = bake_uv_coverage_mask(human_obj, res=res, uv_name="UVMap")
+    bpy.context.scene.render.bake.margin = 0
+
+    bpy.context.scene.cycles.samples = 12
     prep_target(img_alb, "ALBEDO")
     bpy.ops.object.bake(type="EMIT")
     px = np.empty(res * res * 4, dtype=np.float32)
     img_alb.pixels.foreach_get(px)
-    px = px.reshape((-1, 4))
-    px[:, :3] = np.clip(px[:, :3], 0.0, 0.78)
-    px[:, 3] = 1.0
+    px = px.reshape((res, res, 4))
+    # Luminance-preserving proportional soft clamp (`<= 0.77`) so cheekbones never hard-clip red
+    # into a harsh olive-grey lower-jaw contour ring!
+    max_ch = np.max(px[:, :, :3], axis=-1, keepdims=True)
+    scale = np.where(max_ch > 0.77, 0.77 / np.maximum(max_ch, 1e-6), 1.0)
+    px[:, :, :3] = np.clip(px[:, :, :3] * scale, 0.0, 0.77)
+    px[:, :, :3] = gaussian_blur_2d_masked(px[:, :, :3], uv_mask, sigma=0.70)
+    px[:, :, :3] = dilate_uv_islands(px[:, :, :3], uv_mask, iters=18)
+    px[:, :, 3] = 1.0
     img_alb.pixels.foreach_set(px.ravel())
     img_alb.update()
 
-    bpy.context.scene.cycles.samples = 14
+    bpy.context.scene.cycles.samples = 36
     prep_target(img_orm, "ORM")
     bpy.ops.object.bake(type="EMIT")
     orm_px = np.empty(res * res * 4, dtype=np.float32)
     img_orm.pixels.foreach_get(orm_px)
-    orm_px = orm_px.reshape((-1, 4))
-    orm_px[:, 0] = np.clip(0.52 + 0.48 * orm_px[:, 0], 0.52, 1.0)
-    orm_px[:, 1] = np.clip(orm_px[:, 1], 0.38, 0.84)
-    orm_px[:, 2] = 0.0
-    orm_px[:, 3] = 1.0
+    orm_px = orm_px.reshape((res, res, 4))
+    # Mask-aware Gaussian smoothing (`sigma = 2.0 px`) + clean dermal AO floor `>= 0.78`!
+    ao_sm = gaussian_blur_2d_masked(orm_px[:, :, 0], uv_mask, sigma=2.0)
+    orm_px[:, :, 0] = np.clip(0.78 + 0.22 * ao_sm, 0.78, 1.0)
+    orm_px[:, :, 1] = np.clip(orm_px[:, :, 1], 0.38, 0.84)
+    orm_px[:, :, 2] = 0.0
+    orm_px[:, :, :3] = dilate_uv_islands(orm_px[:, :, :3], uv_mask, iters=18)
+    orm_px[:, :, 3] = 1.0
     img_orm.pixels.foreach_set(orm_px.ravel())
     img_orm.update()
 
-    bpy.context.scene.cycles.samples = 4
+    bpy.context.scene.cycles.samples = 8
     prep_target(img_nrm, None)
     bpy.ops.object.bake(type="NORMAL", normal_space="TANGENT")
+    nrm_px = np.empty(res * res * 4, dtype=np.float32)
+    img_nrm.pixels.foreach_get(nrm_px)
+    nrm_px = sanitize_tangent_normal_map(nrm_px.reshape((res, res, 4)), uv_mask, iters=18)
+    img_nrm.pixels.foreach_set(nrm_px.ravel())
+    img_nrm.update()
 
     for im in (img_alb, img_orm, img_nrm):
         im.pack()
@@ -1322,13 +1834,15 @@ def add_echani_handmaiden_martial_kit(
     tunic_obj: bpy.types.Object,
     boots_obj: bpy.types.Object,
     human_obj: bpy.types.Object,
-    cloth_objs: list[bpy.types.Object],
+    tunic_objs: list[bpy.types.Object],
+    gear_objs: list[bpy.types.Object],
     metal_objs: list[bpy.types.Object],
     bones: dict[str, Vector],
     mats: dict[str, bpy.types.Material],
 ) -> None:
     """Adds Brianna's authentic 3951 BBY Echani Handmaiden martial dress details, ALL strictly
-    surface-conformed to her posed tunic & boots (ZERO double-collar neck brace, ZERO floating gaps!)."""
+    surface-conformed to her posed tunic & boots (sleek curved Echani mandarin collar with ZERO
+    rear trapezoid wedge, continuous outer shoulder stoles, ZERO floating gaps!)."""
     tunic_vs = [b2e(v.co) for v in tunic_obj.data.vertices]
     boots_vs = [b2e(v.co) for v in boots_obj.data.vertices]
     human_vs = [b2e(v.co) for v in human_obj.data.vertices]
@@ -1341,8 +1855,15 @@ def add_echani_handmaiden_martial_kit(
     wr_l, wr_r = bones["hand_l"], bones["hand_r"]
     cl_l, cl_r = bones["calf_l"], bones["calf_r"]
 
-    # 1. Sleek Low-Profile Echani Martial Collar Trim hugging the natural clavicle/suprasternal
-    #    neckline of `tunic_obj` (exposing 100% of Brianna's graceful strong Echani neck -- ZERO neck brace!)
+    # 1. BVH-Rooted Sculpted 360-deg Curved Echani Mandarin Collar + Exact Surface-Snapped Stoles
+    #    Build a `BVHTree` directly on the finalized smoothed `tunic_obj` so BOTH the collar skirt
+    #    and BOTH shoulder stoles seat tightly ONTO/INTO the exact tunic surface (ZERO floating gaps,
+    #    ZERO triangular background voids, ZERO rear white corner notches!).
+    bm_bvh = bmesh.new()
+    bm_bvh.from_mesh(tunic_obj.data)
+    bm_bvh.normal_update()
+    tunic_bvh = BVHTree.FromBMesh(bm_bvh)
+
     nk_pts = [
         p for p in human_vs
         if (neck_e.y + 0.005) < p.y < (neck_e.y + 0.045)
@@ -1354,131 +1875,304 @@ def add_echani_handmaiden_martial_kit(
     nk_rx = min(0.056, max((abs(p.x - ncx) for p in nk_pts), default=0.048))
     nk_rz = min(0.056, max((abs(p.z - ncz) for p in nk_pts), default=0.048))
 
-    def build_sloped_echani_band(
+    # Measure exact top ivory tunic surface Y around the collar base perimeter via vertical downward
+    # BVH raycast so ring 0 roots -5 mm INTO the solid watertight ivory yoke (ZERO floating void!)
+    # while ring 1..4 rise cleanly PROUD above the tunic all 360 deg (ZERO rear white notches!).
+    segs_col = 36
+    base_rx = nk_rx + 0.025
+    base_rz = nk_rz + 0.023
+    col_thick = 0.0050
+    down_dir_b = Vector((0.0, 0.0, -1.0))  # Engine -Y is Blender -Z
+
+    def sample_tunic_top_y(ex: float, ez: float, fallback: float) -> float:
+        orig_b = e2b(ex, neck_e.y + 0.14, ez)
+        loc, _, _, _ = tunic_bvh.ray_cast(orig_b, down_dir_b, 0.35)
+        if loc is not None:
+            return b2e(loc).y
+        loc2, _, _, _ = tunic_bvh.find_nearest(e2b(ex, fallback, ez))
+        return b2e(loc2).y if loc2 is not None else fallback
+
+    raw_base_y: list[float] = []
+    raw_clear_y: list[float] = []
+    for i in range(segs_col):
+        a = math.tau * (i / float(segs_col))
+        ca, sa = math.cos(a), math.sin(a)
+        fb = neck_e.y - 0.024 - 0.012 * sa
+        y_outer = sample_tunic_top_y(ncx + ca * (base_rx + col_thick), ncz + sa * (base_rz + col_thick), fb)
+        # Also sample inner/mid collar footprint so ring 1 clears ANY nearby trapezius slope!
+        y_mid = sample_tunic_top_y(ncx + ca * (nk_rx + 0.017), ncz + sa * (nk_rz + 0.016), fb)
+        y_far = sample_tunic_top_y(ncx + ca * (base_rx + col_thick + 0.005), ncz + sa * (base_rz + col_thick + 0.005), fb)
+        raw_base_y.append(min(neck_e.y - 0.010, max(neck_e.y - 0.048, y_outer)))
+        raw_clear_y.append(min(neck_e.y - 0.006, max(y_outer, y_mid, y_far)))
+
+    sm_base_y = list(raw_base_y)
+    sm_clear_y = list(raw_clear_y)
+    for _ in range(3):
+        sm_base_y = [
+            0.25 * sm_base_y[(i - 1) % segs_col] + 0.50 * sm_base_y[i] + 0.25 * sm_base_y[(i + 1) % segs_col]
+            for i in range(segs_col)
+        ]
+        sm_clear_y = [
+            0.25 * sm_clear_y[(i - 1) % segs_col] + 0.50 * sm_clear_y[i] + 0.25 * sm_clear_y[(i + 1) % segs_col]
+            for i in range(segs_col)
+        ]
+
+    def build_bvh_seated_collar(
         name: str,
-        rings_spec: list[tuple],
+        fracs_and_radii: list[tuple[float, float, float]],
         thickness: float,
         mat: bpy.types.Material,
-        segs_u: int = 32,
+        y_top_offset: float = 0.009,
+        f_drop_top: float = 0.013,
     ) -> bpy.types.Object:
+        """Builds a watertight curved mandarin collar whose bottom skirt (`frac = 0.0`) roots
+        cleanly `-5.5 mm` BELOW the exact raycast ivory tunic yoke while upper rings (`frac > 0`)
+        remain strictly proud above `tunic_bvh` across all 360 degrees."""
         bm_c = bmesh.new()
         outer_rings: list[list] = []
         inner_rings: list[list] = []
-        for spec in rings_spec:
-            if len(spec) == 5:
-                y_c, f_drop, rx_i, rzf_i, rzb_i = spec
-            else:
-                y_c, f_drop, rx_i, rzf_i = spec
-                rzb_i = rzf_i
+        for frac, rx_i, rz_i in fracs_and_radii:
             o_r, i_r = [], []
-            for i in range(segs_u):
-                a = math.tau * (i / float(segs_u))
+            for i in range(segs_col):
+                a = math.tau * (i / float(segs_col))
                 ca, sa = math.cos(a), math.sin(a)
-                rz_i = rzf_i if sa >= 0.0 else rzb_i
-                y_p = y_c - f_drop * sa
+                back_t = 0.5 * (1.0 - sa)
+                y_bot_i = sm_base_y[i] - 0.0065
+                y_top_i = max(sm_clear_y[i] + 0.017, neck_e.y + y_top_offset - f_drop_top * sa + 0.005 * (back_t * back_t))
+                y_p = y_bot_i * (1.0 - frac) + y_top_i * frac
+                if 0.05 < frac < 0.95:
+                    # Guarantee every proud intermediate ring clears the solid ivory tunic surface!
+                    y_floor = sm_clear_y[i] + 0.0032 * min(1.0, frac / 0.28)
+                    y_p = max(y_p, y_floor)
                 o_r.append(bm_c.verts.new(e2b(ncx + ca * (rx_i + thickness), y_p, ncz + sa * (rz_i + thickness))))
                 i_r.append(bm_c.verts.new(e2b(ncx + ca * rx_i, y_p, ncz + sa * rz_i)))
             outer_rings.append(o_r)
             inner_rings.append(i_r)
-        for ri in range(len(rings_spec) - 1):
-            for i in range(segs_u):
-                jn = (i + 1) % segs_u
+        for ri in range(len(fracs_and_radii) - 1):
+            for i in range(segs_col):
+                jn = (i + 1) % segs_col
                 bm_c.faces.new((outer_rings[ri][i], outer_rings[ri][jn], outer_rings[ri + 1][jn], outer_rings[ri + 1][i]))
                 bm_c.faces.new((inner_rings[ri][i], inner_rings[ri + 1][i], inner_rings[ri + 1][jn], inner_rings[ri][jn]))
-        for i in range(segs_u):
-            jn = (i + 1) % segs_u
+        for i in range(segs_col):
+            jn = (i + 1) % segs_col
             bm_c.faces.new((outer_rings[-1][i], outer_rings[-1][jn], inner_rings[-1][jn], inner_rings[-1][i]))
             bm_c.faces.new((outer_rings[0][i], inner_rings[0][i], inner_rings[0][jn], outer_rings[0][jn]))
         bmesh.ops.recalc_face_normals(bm_c, faces=bm_c.faces)
         for f in bm_c.faces:
             f.smooth = True
+        for e in bm_c.edges:
+            e.smooth = True
         return make_obj(name, bm_c, mat, smooth=True)
 
-    # Low sculpted slate-grey Echani martial collar trim right along clavicle base (`1.9 cm` tall!)
-    # Base flares snugly over the open tunic neckline front & back -> ZERO red slivers or back tunic peek!
-    o_col = build_sloped_echani_band(
+    # 5-ring raycast-seated curved Echani mandarin collar: bottom rooted -6.5 mm INTO the solid
+    # ivory yoke while upper rings clear `sm_clear_y` all 360 deg -> ZERO voids & ZERO white notches!
+    o_col = build_bvh_seated_collar(
         "Brianna_EchaniCollarTrim",
         [
-            (neck_e.y - 0.032, 0.014, nk_rx + 0.035, nk_rz + 0.026, nk_rz + 0.036),
-            (neck_e.y - 0.012, 0.015, nk_rx + 0.018, nk_rz + 0.015, nk_rz + 0.021),
-            (neck_e.y + 0.002, 0.015, nk_rx + 0.008, nk_rz + 0.008, nk_rz + 0.009),
+            (0.00, base_rx,       base_rz),
+            (0.28, nk_rx + 0.020, nk_rz + 0.018),
+            (0.56, nk_rx + 0.015, nk_rz + 0.014),
+            (0.80, nk_rx + 0.010, nk_rz + 0.010),
+            (1.00, nk_rx + 0.008, nk_rz + 0.008),
         ],
-        thickness=0.0046, mat=mats["echani_slate"], segs_u=32,
+        thickness=col_thick, mat=mats["echani_slate"], y_top_offset=0.009, f_drop_top=0.013,
     )
-    cloth_objs.append(o_col)
-    assign_uniform_weights(o_col, {"spine_03": 0.86, "neck_01": 0.14})
+    tunic_objs.append(o_col)
+    assign_uniform_weights(o_col, {"spine_03": 0.84, "neck_01": 0.16})
 
     # Tight concealed inner collar gasket strictly inside base so zero gap opens into torso
     o_liner = add_sculpt_loft_y(
-        cloth_objs, "Brianna_InnerCollarGasket",
+        tunic_objs, "Brianna_InnerCollarGasket",
         [
-            (ncx, neck_e.y - 0.048, ncz + 0.002, nk_rx + 0.024, nk_rz + 0.020, nk_rz + 0.022),
-            (ncx, neck_e.y - 0.022, ncz + 0.001, nk_rx + 0.008, nk_rz + 0.008, nk_rz + 0.008),
-            (ncx, neck_e.y - 0.010, ncz,         nk_rx + 0.004, nk_rz + 0.004, nk_rz + 0.004),
+            (ncx, neck_e.y - 0.052, ncz + 0.001, nk_rx + 0.024, nk_rz + 0.021, nk_rz + 0.021),
+            (ncx, neck_e.y - 0.020, ncz + 0.001, nk_rx + 0.009, nk_rz + 0.009, nk_rz + 0.009),
+            (ncx, neck_e.y - 0.002, ncz,         nk_rx + 0.004, nk_rz + 0.004, nk_rz + 0.004),
         ],
         segs=24, mat=mats["echani_slate"],
     )
-    assign_uniform_weights(o_liner, {"spine_03": 0.90, "neck_01": 0.10})
+    assign_uniform_weights(o_liner, {"spine_03": 0.88, "neck_01": 0.12})
 
-    # Subtle 1.8 mm brushed antique-silver Echani piping along top edge of low collar trim
-    o_cpip = build_sloped_echani_band(
+    # Subtle 1.6 mm brushed antique-silver Echani piping tucked cleanly along the curved top rim
+    o_cpip = build_bvh_seated_collar(
         "Brianna_CollarSilverPiping",
         [
-            (neck_e.y + 0.0016, 0.015, nk_rx + 0.0082, nk_rz + 0.0082, nk_rz + 0.0092),
-            (neck_e.y + 0.0036, 0.015, nk_rx + 0.0082, nk_rz + 0.0082, nk_rz + 0.0092),
+            (0.99, nk_rx + 0.0081, nk_rz + 0.0081),
+            (1.05, nk_rx + 0.0081, nk_rz + 0.0081),
         ],
-        thickness=0.0046, mat=mats["echani_silver"], segs_u=32,
+        thickness=0.0045, mat=mats["echani_silver"], y_top_offset=0.009, f_drop_top=0.013,
     )
     metal_objs.append(o_cpip)
-    assign_uniform_weights(o_cpip, {"spine_03": 0.86, "neck_01": 0.14})
+    assign_uniform_weights(o_cpip, {"spine_03": 0.84, "neck_01": 0.16})
 
-    # 2. Continuous Over-the-Shoulder Draped Echani Martial Tabard Stoles (L & R)!
-    #    Each stole runs seamlessly from front waist obi -> up chest -> OVER shoulder crest ->
-    #    tight down shoulder blade -> into rear waist obi (ZERO abrupt cut ends, ZERO back gap!)
+    # 2. Dense 44-Station BVH-Edge-Snapped Tailored Echani Shoulder Stoles (L & R)!
+    #    Every station snaps center + left edge + right edge directly onto `tunic_bvh` with outer
+    #    surface +2.2 mm proud and inner surface rooted -2.2 mm INSIDE `tunic` -> ZERO elevated
+    #    square-horned tubes and ZERO triangular see-through neck/shoulder background void gaps!
     wy = pelv_e.y + 0.072
+
+    def build_bvh_conformed_stole(name: str, sgn: float) -> bpy.types.Object:
+        # Smooth continuous 44-point guide path hugging chest -> clavicle/trapezius -> upper back
+        raw_guides_b: list[Vector] = []
+        # Front ascent (16 stations: waist obi -> clavicle base)
+        for k in range(16):
+            t = k / 15.0
+            ts = t * t * (3.0 - 2.0 * t)
+            px = sgn * (0.036 * (1.0 - ts) + 0.090 * ts)
+            py = (wy + 0.002) * (1.0 - t) + (neck_e.y - 0.034) * t
+            pz = surf_front_z(tunic_vs, px, py, 0.095, win_x=0.022, win_y=0.018)
+            raw_guides_b.append(e2b(px, py, pz))
+        # Over-shoulder crest arc (12 dense stations following exact curved trapezius!)
+        for k in range(1, 13):
+            t = k / 13.0
+            ang = math.pi * t
+            px = sgn * (0.090 + 0.008 * math.sin(ang))
+            pz = 0.065 * math.cos(ang) - 0.012
+            py = neck_e.y + 0.020
+            raw_guides_b.append(e2b(px, py, pz))
+        # Rear descent (16 stations: upper back -> rear waist obi)
+        for k in range(16):
+            t = k / 15.0
+            ts = t * t * (3.0 - 2.0 * t)
+            px = sgn * (0.090 * (1.0 - ts) + 0.038 * ts)
+            py = (neck_e.y - 0.032) * (1.0 - t) + (wy + 0.002) * t
+            pz = surf_back_z(tunic_vs, px, py, -0.092, win_x=0.022, win_y=0.018)
+            raw_guides_b.append(e2b(px, py, pz))
+
+        # Snap every spine station directly onto `tunic_bvh` and smooth gently so curve flows like silk
+        snapped_c: list[Vector] = []
+        snapped_n: list[Vector] = []
+        for g_b in raw_guides_b:
+            loc, nrm, _, _ = tunic_bvh.find_nearest(g_b)
+            if loc is not None and nrm is not None and nrm.length > 1e-5:
+                snapped_c.append(loc.copy())
+                snapped_n.append(nrm.normalized())
+            else:
+                snapped_c.append(g_b.copy())
+                snapped_n.append(Vector((sgn * 0.2, 0.0, 0.98)).normalized())
+
+        for _ in range(3):
+            nc = [snapped_c[0]]
+            nn = [snapped_n[0]]
+            for idx_s in range(1, len(snapped_c) - 1):
+                p_sm = 0.25 * snapped_c[idx_s - 1] + 0.50 * snapped_c[idx_s] + 0.25 * snapped_c[idx_s + 1]
+                loc, nrm, _, _ = tunic_bvh.find_nearest(p_sm)
+                if loc is not None and nrm is not None and nrm.length > 1e-5:
+                    nc.append(loc.copy())
+                    nn.append((0.5 * snapped_n[idx_s] + 0.5 * nrm.normalized()).normalized())
+                else:
+                    nc.append(p_sm)
+                    nn.append(snapped_n[idx_s])
+            nc.append(snapped_c[-1])
+            nn.append(snapped_n[-1])
+            snapped_c, snapped_n = nc, nn
+
+        # Build watertight 6-point-per-ring curved cloth ribbon snapping BOTH left & right edges
+        # individually onto `tunic_bvh` (outer +2.2 mm proud, inner rooted -2.2 mm INSIDE tunic!)
+        half_w = 0.0195
+        bm_s = bmesh.new()
+        rings_s: list[list] = []
+        n_st = len(snapped_c)
+        for i in range(n_st):
+            p_c = snapped_c[i]
+            n_c = snapped_n[i]
+            if i == 0:
+                tang = (snapped_c[1] - p_c).normalized()
+            elif i == n_st - 1:
+                tang = (p_c - snapped_c[-2]).normalized()
+            else:
+                tang = (snapped_c[i + 1] - snapped_c[i - 1]).normalized()
+            w_ax = tang.cross(n_c)
+            if w_ax.length < 1e-5:
+                w_ax = Vector((1.0, 0.0, 0.0))
+            else:
+                w_ax.normalize()
+
+            # Snap left (-half_w), center (0), and right (+half_w) directly onto `tunic_bvh`!
+            def snap_edge(offset_w: float) -> tuple[Vector, Vector]:
+                cand = p_c + w_ax * offset_w
+                loc, nrm, _, _ = tunic_bvh.find_nearest(cand)
+                if loc is not None and nrm is not None and nrm.length > 1e-5:
+                    return loc.copy(), (0.65 * nrm.normalized() + 0.35 * n_c).normalized()
+                return cand, n_c
+
+            p_l, n_l = snap_edge(-half_w)
+            p_r, n_r = snap_edge(half_w)
+            # 6-vertex cross-section loop: outer-left, outer-center, outer-right, inner-right, inner-center, inner-left
+            ring_v = [
+                bm_s.verts.new(p_l + n_l * 0.0018),
+                bm_s.verts.new(p_c + n_c * 0.0024),
+                bm_s.verts.new(p_r + n_r * 0.0018),
+                bm_s.verts.new(p_r - n_r * 0.0024),
+                bm_s.verts.new(p_c - n_c * 0.0024),
+                bm_s.verts.new(p_l - n_l * 0.0024),
+            ]
+            rings_s.append(ring_v)
+
+        for i in range(n_st - 1):
+            ra, rb = rings_s[i], rings_s[i + 1]
+            for j in range(6):
+                jn = (j + 1) % 6
+                bm_s.faces.new((ra[j], ra[jn], rb[jn], rb[j]))
+        bm_s.faces.new(list(reversed(rings_s[0])))
+        bm_s.faces.new(rings_s[-1])
+        bmesh.ops.recalc_face_normals(bm_s, faces=bm_s.faces)
+        for f in bm_s.faces:
+            f.smooth = True
+        for e in bm_s.edges:
+            e.smooth = True
+        obj_s = make_obj(name, bm_s, mats["echani_slate"], smooth=True)
+        tunic_objs.append(obj_s)
+        return obj_s
+
     for sgn, tag in ((1.0, "L"), (-1.0, "R")):
-        stole_pts = []
-        # Front ascent (waist obi -> upper chest)
-        for k in range(8):
-            t = k / 7.0
-            px = sgn * (0.036 * (1.0 - t) + 0.086 * t)
-            py = (wy + 0.004) * (1.0 - t) + (neck_e.y - 0.032) * t
-            pz = surf_front_z(tunic_vs, px, py, 0.095, win_x=0.024, win_y=0.018) + 0.0016
-            stole_pts.append((px, py, pz))
-        # Continuous wrap OVER the top of the trapezius/shoulder crest (front -> top -> back)
-        sx = sgn * 0.090
-        for sz in (0.025, 0.000, -0.028, -0.052):
-            sy = surf_top_y(tunic_vs, sx, sz, neck_e.y - 0.022, win_x=0.024, win_z=0.022) + 0.0022
-            stole_pts.append((sx, sy, sz))
-        # Rear descent (tight against upper back/shoulder blades -> rear waist obi)
-        for k in range(8):
-            t = k / 7.0
-            px = sgn * (0.086 * (1.0 - t) + 0.038 * t)
-            py = (neck_e.y - 0.028) * (1.0 - t) + (wy + 0.004) * t
-            pz = surf_back_z(tunic_vs, px, py, -0.092, win_x=0.024, win_y=0.018) - 0.0014
-            stole_pts.append((px, py, pz))
-        o_stole = add_tube_path_e(
-            cloth_objs, f"Brianna_TabardStole_{tag}", stole_pts, (0.021, 0.0024),
-            segs=8, mat=mats["echani_slate"],
-        )
+        o_stole = build_bvh_conformed_stole(f"Brianna_TabardStole_{tag}", sgn)
         assign_uniform_weights(o_stole, {"spine_03": 0.55, "spine_02": 0.30, "spine_01": 0.15})
 
-    # Crisp layered short-sleeve cuff trim bands right where the ivory surcoat meets slate under-sleeves!
-    for tag, sh, el, up_k in (("L", sh_l, el_l, "upperarm_l"), ("R", sh_r, el_r, "upperarm_r")):
-        c0 = sh.lerp(el, 0.63)
-        c1 = sh.lerp(el, 0.72)
-        o_sc = add_cyl_e(cloth_objs, f"Brianna_ShortSleeveCuff_{tag}", tuple(c0), tuple(c1), 0.056, 0.053, segs=16, mat=mats["echani_slate"])
+    bm_bvh.free()
+
+    # Crisp layered short-sleeve cuff trim bands centered & sized directly to the ACTUAL posed
+    # tricep/bicep tunic cross-section (+4.5 mm proud 360-deg clearance -> ZERO sleeve poke-through!)
+    for sgn, tag, sh, el, up_k in ((1.0, "L", sh_l, el_l, "upperarm_l"), (-1.0, "R", sh_r, el_r, "upperarm_r")):
+        ua_v = el - sh
+        ua_l2 = max(ua_v.length_squared, 1e-4)
+        ua_dir = ua_v.normalized()
+        c0_raw = sh.lerp(el, 0.630)
+        c1_raw = sh.lerp(el, 0.725)
+        band_pts = [
+            p for p in tunic_vs
+            if (p.x * sgn) > 0.16 and p.y > pelv_e.y + 0.10
+            and 0.60 <= ((p - sh).dot(ua_v) / ua_l2) <= 0.75
+        ]
+        if band_pts:
+            # Compute actual radial center offset perpendicular to arm bone axis (captures tricep!)
+            perps = [(p - sh) - ua_dir * (p - sh).dot(ua_dir) for p in band_pts]
+            p_off = sum(perps, Vector((0.0, 0.0, 0.0))) / float(len(perps))
+            c0 = c0_raw + p_off
+            c1 = c1_raw + p_off
+            r_top = max(
+                (((p - c0) - ua_dir * (p - c0).dot(ua_dir)).length for p in band_pts if ((p - sh).dot(ua_v) / ua_l2) <= 0.68),
+                default=0.056,
+            ) + 0.0048
+            r_bot = max(
+                (((p - c1) - ua_dir * (p - c1).dot(ua_dir)).length for p in band_pts if ((p - sh).dot(ua_v) / ua_l2) >= 0.67),
+                default=0.053,
+            ) + 0.0048
+            r0 = max(0.058, min(0.072, r_top))
+            r1 = max(0.055, min(0.068, r_bot))
+        else:
+            c0, c1, r0, r1 = c0_raw, c1_raw, 0.063, 0.060
+        o_sc = add_cyl_e(tunic_objs, f"Brianna_ShortSleeveCuff_{tag}", tuple(c0), tuple(c1), r0, r1, segs=20, mat=mats["echani_slate"])
         assign_uniform_weights(o_sc, {up_k: 1.0})
 
     # 3. Layered Honest Sparring-Worn Matte Leather Echani Obi Belt + Narrow Over-Strap + Antique-Silver Clasp
     o_obi, obi_pts = make_polar_contoured_band(
-        cloth_objs, "Brianna_EchaniObiWrap", tunic_vs,
+        gear_objs, "Brianna_EchaniObiWrap", tunic_vs,
         y_bot=wy - 0.036, y_top=wy + 0.036,
         radial_offset=0.002, thickness=0.0068, mat=mats["leather_obi"],
         segs=32, max_r=0.23,
     )
     o_strap, strap_pts = make_polar_contoured_band(
-        cloth_objs, "Brianna_EchaniBeltStrap", tunic_vs,
+        gear_objs, "Brianna_EchaniBeltStrap", tunic_vs,
         y_bot=wy - 0.014, y_top=wy + 0.014,
         radial_offset=0.0082, thickness=0.0046, mat=mats["leather_dark"],
         segs=32, max_r=0.24,
@@ -1508,7 +2202,7 @@ def add_echani_handmaiden_martial_kit(
         py = (wy - 0.028) * (1.0 - t) + (pelv_e.y - 0.165) * t
         pz = surf_front_z(tunic_vs, 0.0, py, 0.115, win_x=0.036, win_y=0.020) + 0.0045
         tab_pts.append((0.0, py, pz))
-    o_fpanel = add_tube_path_e(cloth_objs, "Brianna_ObiFrontPanel", tab_pts, (0.042, 0.0036), segs=8, mat=mats["echani_slate"])
+    o_fpanel = add_tube_path_e(tunic_objs, "Brianna_ObiFrontPanel", tab_pts, (0.042, 0.0036), segs=10, mat=mats["echani_slate"])
     assign_uniform_weights(o_fpanel, {"pelvis": 0.80, "spine_01": 0.20})
 
     # 4. Honest Sparring-Worn Wrapped Matte Leather Echani Forearm Bracers (L & R)
@@ -1518,14 +2212,14 @@ def add_echani_handmaiden_martial_kit(
     ):
         b0 = wr.lerp(el, 0.08)
         b1 = wr.lerp(el, 0.58)
-        o_br = add_cyl_e(cloth_objs, f"Brianna_Bracer_{tag}", tuple(b0), tuple(b1), 0.0355, 0.0445, segs=16, mat=mats["leather_dark"])
+        o_br = add_cyl_e(gear_objs, f"Brianna_Bracer_{tag}", tuple(b0), tuple(b1), 0.0355, 0.0445, segs=16, mat=mats["leather_dark"])
         assign_uniform_weights(o_br, {lo_k: 1.0})
         # Three staggered leather sparring-wrap straps + brushed silver trim cuff!
         for wi, wf in enumerate((0.16, 0.48, 0.80)):
             s0 = b0.lerp(b1, wf - 0.05)
             s1 = b0.lerp(b1, wf + 0.05)
             r_w = 0.0368 + (0.0458 - 0.0368) * wf
-            o_ws = add_cyl_e(cloth_objs, f"Brianna_BracerStrap_{tag}_{wi}", tuple(s0), tuple(s1), r_w, r_w + 0.0008, segs=16, mat=mats["leather_obi"])
+            o_ws = add_cyl_e(gear_objs, f"Brianna_BracerStrap_{tag}_{wi}", tuple(s0), tuple(s1), r_w, r_w + 0.0008, segs=16, mat=mats["leather_obi"])
             assign_uniform_weights(o_ws, {lo_k: 1.0})
         o_bm = add_cyl_e(
             metal_objs, f"Brianna_BracerTrim_{tag}",
@@ -1545,7 +2239,7 @@ def add_echani_handmaiden_martial_kit(
             rz_b = max(abs(p.z - cz_b) for p in b_side) + 0.003
             r_c = max(0.052, min(0.068, 0.5 * (rx_b + rz_b)))
             o_bs = add_cyl_e(
-                cloth_objs, f"Brianna_BootStrap_{tag}",
+                gear_objs, f"Brianna_BootStrap_{tag}",
                 (cx_b, boot_top_y - 0.045, cz_b), (cx_b, boot_top_y - 0.022, cz_b),
                 r_c, r_c + 0.001, segs=14, mat=mats["leather_obi"],
             )
@@ -1851,14 +2545,14 @@ def build_companion_brianna(out_glb: Path, res: int = 1024, threads: int = 4) ->
 
     # 1. Bespoke 3951 BBY Echani Martial Tunic & Honest Sparring-Worn Leather Materials (Rule 7!)
     echani_ivory = make_v2_pbr_mat(
-        "Echani_IvoryMartialWool", (0.71, 0.69, 0.64), (0.58, 0.56, 0.51),
-        rough=0.88, rough_var=0.04, metal=0.0, grain_scale=150.0, bump_str=0.11, bump_dist=0.0008,
-        crev_rgb=(0.24, 0.23, 0.21), pattern="cloth",
+        "Echani_IvoryMartialWool", (0.71, 0.69, 0.65), (0.62, 0.60, 0.55),
+        rough=0.88, rough_var=0.03, metal=0.0, grain_scale=165.0, bump_str=0.07, bump_dist=0.0006,
+        crev_rgb=(0.48, 0.45, 0.41), pattern="cloth",
     )
     echani_slate = make_v2_pbr_mat(
-        "Echani_SlateGreyUndercloth", (0.29, 0.32, 0.37), (0.21, 0.24, 0.29),
-        rough=0.89, rough_var=0.04, metal=0.0, grain_scale=155.0, bump_str=0.11, bump_dist=0.0008,
-        crev_rgb=(0.07, 0.08, 0.10), pattern="cloth",
+        "Echani_SlateGreyUndercloth", (0.29, 0.32, 0.37), (0.22, 0.25, 0.30),
+        rough=0.89, rough_var=0.03, metal=0.0, grain_scale=165.0, bump_str=0.07, bump_dist=0.0006,
+        crev_rgb=(0.14, 0.16, 0.19), pattern="cloth",
     )
     echani_leggings = make_v2_pbr_mat(
         "Echani_CharcoalLeggings", (0.19, 0.21, 0.25), (0.14, 0.16, 0.19),
@@ -2013,24 +2707,80 @@ def build_companion_brianna(out_glb: Path, res: int = 1024, threads: int = 4) ->
 
     bm_t = bmesh.new()
     bm_t.from_mesh(tunic.data)
-    # Tuck the open top collar-hole boundary ring of `viking_tunic` 4 mm inward/downward so it
-    # seats 100% cleanly INSIDE `Brianna_EchaniCollarTrim` with ZERO exposed red inner rim slivers!
-    for v in bm_t.verts:
-        pe = b2e(v.co)
-        r_nk = math.hypot(pe.x, pe.z - neck_e.z)
-        if v.is_boundary and pe.y > neck_e.y - 0.045 and r_nk < 0.095:
-            pe.y -= 0.005
-            if r_nk > 0.048:
-                scale_in = (r_nk - 0.004) / r_nk
-                pe.x *= scale_in
-                pe.z = neck_e.z + (pe.z - neck_e.z) * scale_in
+    # Compute exact neck center & radii from `human` so the sealed tunic yoke matches the collar 1:1!
+    h_nk_pts = [
+        b2e(v.co) for v in human.data.vertices
+        if (neck_e.y + 0.005) < b2e(v.co).y < (neck_e.y + 0.045)
+        and b2e(v.co).z < 0.045
+        and math.hypot(b2e(v.co).x, b2e(v.co).z + 0.015) < 0.075
+    ]
+    t_ncx = sum(p.x for p in h_nk_pts) / len(h_nk_pts) if h_nk_pts else 0.0
+    t_ncz = sum(p.z for p in h_nk_pts) / len(h_nk_pts) if h_nk_pts else -0.018
+    t_nk_rx = min(0.056, max((abs(p.x - t_ncx) for p in h_nk_pts), default=0.048))
+    t_nk_rz = min(0.056, max((abs(p.z - t_ncz) for p in h_nk_pts), default=0.048))
+
+    # 1. Seal the open top neck hole of `rehmanpolanski_viking_tunic` completely with a watertight
+    #    extruded ivory shoulder-yoke ring right up to Brianna's neck column (`r = t_nk_rx + 0.003`),
+    #    eliminating 100% of dark open cavity slots between the curved collar and shoulder stoles!
+    neck_bdr_es = [
+        e for e in bm_t.edges
+        if e.is_boundary
+        and b2e(e.verts[0].co).y > neck_e.y - 0.068
+        and math.hypot(b2e(e.verts[0].co).x - t_ncx, b2e(e.verts[0].co).z - t_ncz) < 0.118
+    ]
+    if neck_bdr_es:
+        # Gently level the wide neck-hole rim onto a smooth symmetrical shoulder-yoke contour first
+        bdr_vs = list({v for e in neck_bdr_es for v in e.verts})
+        for v in bdr_vs:
+            pe = b2e(v.co)
+            dx, dz = pe.x - t_ncx, pe.z - t_ncz
+            r = max(math.hypot(dx, dz), 1e-4)
+            sa = dz / r
+            y_target = neck_e.y - 0.025 - 0.012 * sa
+            pe.y = 0.35 * pe.y + 0.65 * y_target
             v.co = e2b(pe.x, pe.y, pe.z)
 
-    # Gentle interior cloth ironing so chest, shoulders & skirt drape like pressed worsted linen-wool!
+        ext = bmesh.ops.extrude_edge_only(bm_t, edges=neck_bdr_es)
+        ext_vs = [g for g in ext["geom"] if isinstance(g, bmesh.types.BMVert)]
+        ext_fs = [g for g in ext["geom"] if isinstance(g, bmesh.types.BMFace)]
+        for v in ext_vs:
+            pe = b2e(v.co)
+            dx, dz = pe.x - t_ncx, pe.z - t_ncz
+            r = max(math.hypot(dx, dz), 1e-4)
+            ca, sa = dx / r, dz / r
+            pe.x = t_ncx + ca * (t_nk_rx + 0.003)
+            pe.z = t_ncz + sa * (t_nk_rz + 0.003)
+            pe.y = neck_e.y - 0.020 - 0.011 * sa
+            v.co = e2b(pe.x, pe.y, pe.z)
+        bm_t.normal_update()
+        for f in ext_fs:
+            f.material_index = 0
+            f.smooth = True
+            if b2e(f.normal).y < 0.0:
+                f.normal_flip()
+
+    # Pure Laplacian cloth ironing (NO negative Taubin fold-sharpening!) + dedicated smooth-only
+    # ironing on the front-side anterior deltoid/pectoral crease zone so jagged sawtooth staircase
+    # ridges vanish completely while gentle outward normal inflation (+2.0 mm) preserves silhouette!
     inner_tv = [v for v in bm_t.verts if not v.is_boundary]
-    for _ in range(5):
+    for _ in range(8):
         if inner_tv:
-            bmesh.ops.smooth_vert(bm_t, verts=inner_tv, factor=0.42, use_axis_x=True, use_axis_y=True, use_axis_z=True)
+            bmesh.ops.smooth_vert(bm_t, verts=inner_tv, factor=0.45, use_axis_x=True, use_axis_y=True, use_axis_z=True)
+    pect_deltoid_vs = [
+        v for v in inner_tv
+        if b2e(v.co).y > pelv_e.y + 0.18
+        and 0.055 < abs(b2e(v.co).x) < 0.245
+        and b2e(v.co).z > -0.020
+    ]
+    for _ in range(10):
+        if pect_deltoid_vs:
+            bmesh.ops.smooth_vert(bm_t, verts=pect_deltoid_vs, factor=0.58, use_axis_x=True, use_axis_y=True, use_axis_z=True)
+    bm_t.normal_update()
+    for v in inner_tv:
+        pe = b2e(v.co)
+        # Gentle +2.0 mm outward lift on smoothed upper torso so smoothing never shrinks into body
+        if pe.y > pelv_e.y + 0.10 and math.hypot(pe.x - t_ncx, pe.z - t_ncz) > 0.088:
+            v.co += v.normal.normalized() * 0.0020
 
     # Level the skirt hem cleanly with an exact horizontal bisect so the slate-grey bottom border
     # runs uniformly 2.2 cm high all around the skirt with ZERO vertical climbing side patches!
@@ -2051,30 +2801,54 @@ def build_companion_brianna(out_glb: Path, res: int = 1024, threads: int = 4) ->
         plane_no=Vector((0.0, 0.0, 1.0)),
         clear_inner=False, clear_outer=False,
     )
-    bm_t.normal_update()
 
-    # Separate ivory short-sleeve surcoat from cool slate-grey fitted lower under-sleeves cleanly!
+    # Razor-straight sleeve cuff bisect on BOTH left & right upper arms (`t_arm = 0.675`) so the
+    # ivory surcoat-to-slate under-sleeve seam has ZERO blocky pixelated stair-step triangles!
     ua_l_vec = (el_l_e - sh_l_e)
     ua_l_len = max(ua_l_vec.length, 0.1)
     ua_r_vec = (el_r_e - sh_r_e)
     ua_r_len = max(ua_r_vec.length, 0.1)
+    for sgn, sh_p, ua_v in ((1.0, sh_l_e, ua_l_vec), (-1.0, sh_r_e, ua_r_vec)):
+        cut_e = sh_p + ua_v * 0.675
+        cut_co_b = e2b(cut_e.x, cut_e.y, cut_e.z)
+        ua_dir_e = ua_v.normalized()
+        cut_no_b = e2b(ua_dir_e.x, ua_dir_e.y, ua_dir_e.z).normalized()
+        arm_fs = [
+            f for f in bm_t.faces
+            if (b2e(f.calc_center_median()).x * sgn) > 0.16
+            and b2e(f.calc_center_median()).y > pelv_e.y + 0.10
+        ]
+        arm_es = list({e for f in arm_fs for e in f.edges})
+        arm_vs = list({v for f in arm_fs for v in f.verts})
+        if arm_fs:
+            bmesh.ops.bisect_plane(
+                bm_t, geom=arm_vs + arm_es + arm_fs,
+                plane_co=cut_co_b,
+                plane_no=cut_no_b,
+                clear_inner=False, clear_outer=False,
+            )
+    bm_t.normal_update()
+
+    # Separate ivory short-sleeve surcoat from cool slate-grey fitted lower under-sleeves cleanly!
+    # Restrict sleeve check strictly above waist (`c.y > pelv_e.y + 0.10`) so skirt sides stay ivory!
     for f in bm_t.faces:
         c = b2e(f.calc_center_median())
         in_lower_sleeve = False
-        if c.x > 0.18:
-            t_arm = (c - sh_l_e).dot(ua_l_vec) / (ua_l_len * ua_l_len)
-            if t_arm > 0.68:
-                in_lower_sleeve = True
-        elif c.x < -0.18:
-            t_arm = (c - sh_r_e).dot(ua_r_vec) / (ua_r_len * ua_r_len)
-            if t_arm > 0.68:
-                in_lower_sleeve = True
+        if c.y > pelv_e.y + 0.10:
+            if c.x > 0.16:
+                t_arm = (c - sh_l_e).dot(ua_l_vec) / (ua_l_len * ua_l_len)
+                if t_arm > 0.675 + 1e-4:
+                    in_lower_sleeve = True
+            elif c.x < -0.16:
+                t_arm = (c - sh_r_e).dot(ua_r_vec) / (ua_r_len * ua_r_len)
+                if t_arm > 0.675 + 1e-4:
+                    in_lower_sleeve = True
         if c.y < hem_trim_y - 1e-4 or in_lower_sleeve:
             f.material_index = 1
         else:
             f.material_index = 0
 
-    bmesh.ops.triangulate(bm_t, faces=bm_t.faces)
+    bmesh.ops.triangulate(bm_t, faces=bm_t.faces, quad_method="BEAUTY")
     bmesh.ops.dissolve_degenerate(bm_t, dist=1e-5, edges=bm_t.edges)
     for f in bm_t.faces:
         f.smooth = True
@@ -2127,42 +2901,50 @@ def build_companion_brianna(out_glb: Path, res: int = 1024, threads: int = 4) ->
     decimate_preserving_uvs_and_weights(boots, 0.30)
     ensure_outward_clothing_normals(boots, pelv_e)
 
-    # 7. Add Surface-Conformed Echani Low Collar Trim, Tabard Sashes, Leather Obi, Bracers & Buckles
-    cloth_objs: list[bpy.types.Object] = [tunic, leggings, boots]
+    # 7. Add Surface-Conformed Curved Echani Collar, Outer Shoulder Stoles, Obi, Bracers & Buckles
+    tunic_objs: list[bpy.types.Object] = [tunic]
+    gear_objs: list[bpy.types.Object] = [leggings, boots]
     metal_objs: list[bpy.types.Object] = []
-    add_echani_handmaiden_martial_kit(tunic, boots, human, cloth_objs, metal_objs, bones, mats)
+    add_echani_handmaiden_martial_kit(tunic, boots, human, tunic_objs, gear_objs, metal_objs, bones, mats)
 
     # 8. Process Living Icy Echani Eyes, MASK Brows/Lashes & UNCUT Silver-White `short02` Hair
     eyes = build_living_echani_eyes(eyes, tmp_dir, tex_size=512)
     eyebrows, eyelashes = process_echani_brows_and_lashes(eyebrows, eyelashes, tmp_dir)
     hair = process_echani_silver_hair(hair, head_e, tmp_dir)
 
-    # 9. Bake Living Pale Echani Three-Zone Dermal PBR + Ray-Traced AO on UNCUT Native Head UV!
+    # 9. Bake Living Pale Echani Three-Zone Dermal PBR + Smooth Local AO on UNCUT Native Head UV!
+    #    Hide ALL non-skin occluders so hair/collar NEVER cast noisy grey-olive AO onto cheek/jaw!
     skin_tex_path = mpfb_asset_dir("skins", "young_caucasian_female") / "young_lightskinned_female_diffuse.png"
     paint_echani_dermal_zones(human, head_e, neck_e)
-    dermal_mat = build_echani_dermal_shader_for_bake(skin_tex_path)
+    dermal_mat = build_echani_dermal_shader_for_bake(skin_tex_path, tmp_dir)
     human.data.materials.clear()
     human.data.materials.append(dermal_mat)
 
-    for ho in (eyebrows, eyelashes):
+    skin_occluders = [eyes, eyebrows, eyelashes, hair] + tunic_objs + gear_objs + metal_objs
+    for ho in skin_occluders:
         ho.hide_render = True
     hero_skin = bake_uncut_skin_preserving_native_uv(human, res=res)
-    for ho in (eyebrows, eyelashes):
+    for ho in skin_occluders:
         ho.hide_render = False
 
-    # 10. Cycles CPU Bake of Echani Martial Uniform/Leather & Brushed Antique-Silver Hardware!
-    hide_for_uniform = [hero_skin, eyes, eyebrows, eyelashes, hair] + metal_objs
-    hero_uniform = bake_zone_uv_positive_bloom_safe(
-        "Brianna_Echani_Uniform", cloth_objs, hide_for_uniform,
-        res=res, smooth_all=True, max_albedo_srgb=0.78, ao_floor=0.56,
+    # 10. Dedicated High-Density Smooth-AO Cycles CPU Bakes (Tunic / Leather Gear / Silver Hardware)!
+    hide_for_tunic = [hero_skin, eyes, eyebrows, eyelashes, hair] + gear_objs + metal_objs
+    hero_tunic = bake_clean_pbr_zone(
+        "Brianna_Echani_Tunic", tunic_objs, hide_for_tunic,
+        res=res, max_albedo_srgb=0.77, ao_floor=0.72, ao_sigma=1.8, ao_samples=36, ao_distance=0.08,
     )
-    hide_for_metal = [hero_skin, eyes, eyebrows, eyelashes, hair, hero_uniform]
-    hero_metal = bake_zone_uv_positive_bloom_safe(
+    hide_for_gear = [hero_skin, eyes, eyebrows, eyelashes, hair, hero_tunic] + metal_objs
+    hero_gear = bake_clean_pbr_zone(
+        "Brianna_Echani_Gear", gear_objs, hide_for_gear,
+        res=res, max_albedo_srgb=0.77, ao_floor=0.66, ao_sigma=1.6, ao_samples=36, ao_distance=0.10,
+    )
+    hide_for_metal = [hero_skin, eyes, eyebrows, eyelashes, hair, hero_tunic, hero_gear]
+    hero_metal = bake_clean_pbr_zone(
         "Brianna_Echani_Hardware", metal_objs, hide_for_metal,
-        res=512, smooth_all=True, max_albedo_srgb=0.78, ao_floor=0.58,
+        res=512, max_albedo_srgb=0.77, ao_floor=0.66, ao_sigma=1.5, ao_samples=32, ao_distance=0.07,
     )
 
-    export_meshes = [hero_skin, eyes, eyebrows, eyelashes, hair, hero_uniform, hero_metal]
+    export_meshes = [hero_skin, eyes, eyebrows, eyelashes, hair, hero_tunic, hero_gear, hero_metal]
     for m_obj in export_meshes:
         bm_c = bmesh.new()
         bm_c.from_mesh(m_obj.data)

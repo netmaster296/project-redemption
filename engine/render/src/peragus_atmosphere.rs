@@ -635,19 +635,21 @@ mod tests {
             "peragus_atmosphere.rs production code must stay strictly append-only on scene.emitters"
         );
 
-        let tmp_pack = std::env::temp_dir().join("pr_test_peragus_harbinger_pack");
-        let tmp_models = tmp_pack.join("models");
-        std::fs::create_dir_all(&tmp_models).expect("create temp pack/models");
+        let real_pack = repo_root.join("pack");
         for stem in [
             "pr_per_asteroid_drift.glb",
             "pr_per_kolto_stasis.glb",
             "pr_per_fuel_manifold.glb",
             "pr_har_hull_rib.glb",
         ] {
-            std::fs::write(tmp_models.join(stem), b"glTF").expect("write dummy glb");
+            let glb_path = real_pack.join("models").join(stem);
+            assert!(glb_path.is_file(), "missing committed Peragus/Harbinger GLB: {}", glb_path.display());
+            let asset = crate::redeemed_glb::GlbAsset::load(&glb_path)
+                .unwrap_or_else(|e| panic!("failed to parse {}: {e}", glb_path.display()));
+            assert!(asset.odyssey_z_up, "{stem} must declare extras.odyssey_z_up == true");
+            assert!(!asset.primitives.is_empty(), "{stem} must contain mesh primitives");
         }
-        let parsed = crate::env_overhaul::parse_room_replacements_toml(&toml_src, &tmp_pack);
-        let _ = std::fs::remove_dir_all(&tmp_pack);
+        let parsed = crate::env_overhaul::parse_room_replacements_toml(&toml_src, &real_pack);
 
         assert_eq!(parsed.len(), 34, "expected all 34 verified Peragus/Harbinger placements");
         assert!(

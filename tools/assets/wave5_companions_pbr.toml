@@ -14,6 +14,9 @@
 pr_npc_brianna = "models/pr_npc_brianna.glb"
 p_handmaiden = "models/pr_npc_brianna.glb"
 handmaiden = "models/pr_npc_brianna.glb"
+pr_npc_mikal = "models/pr_npc_mikal.glb"
+p_disciple = "models/pr_npc_mikal.glb"
+disciple = "models/pr_npc_mikal.glb"
 
 [companion.brianna]
 display_name = "Brianna (The Handmaiden)"
@@ -25,3 +28,14 @@ odyssey_z_up = true
 kotor_tag = "handmaiden"
 kotor_appearance_default = 454
 generator = "tools/assets/build_companion_brianna_pbr.py"
+
+[companion.mikal]
+display_name = "Mikal (The Disciple)"
+glb = "models/pr_npc_mikal.glb"
+rig = "PR_Human_v1"
+height_m = 1.800
+includes_head = true
+odyssey_z_up = true
+kotor_tag = "disciple"
+kotor_appearance_default = 451
+generator = "tools/assets/build_companion_mikal_pbr.py"

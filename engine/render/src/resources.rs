@@ -976,6 +976,7 @@ fn redemption_runtime_texture_file(name: &str) -> Option<&'static str> {
         "pr_rep_flag_pos" => Some("pr_rep_flag_pos.tga"),
         "pr_rep_flag_neg" => Some("pr_rep_flag_neg.tga"),
         "pr_feat_brawler" => Some("pr_feat_brawler.tga"),
+        "pr_feat_tact_prec" => Some("pr_feat_tact_prec.tga"),
         _ => None,
     }
 }
@@ -989,6 +990,7 @@ fn find_redemption_runtime_texture_path(name: &str) -> Option<PathBuf> {
         "pr_rep_flag_pos" => find_pack_ui_file("pr_rep_flag_pos.tga"),
         "pr_rep_flag_neg" => find_pack_ui_file("pr_rep_flag_neg.tga"),
         "pr_feat_brawler" => find_pack_ui_file("pr_feat_brawler.tga"),
+        "pr_feat_tact_prec" => find_pack_ui_file("pr_feat_tact_prec.tga"),
         "pfbm99" | "pmbm99" => find_malachor_media_file("pr_exile_general_robe.tga"),
         _ => None,
     }
