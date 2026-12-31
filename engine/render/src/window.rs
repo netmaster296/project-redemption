@@ -4448,6 +4448,19 @@ impl Viewer {
     /// click the flourish (X), the right stick's click the free look (Caps Lock), Back the options (Esc, only when the
     /// overlay takes it). B, Y and the hat need the HUD's pad focus (gamepad_menu.rs HudFocus), which the viewer's HUD does
     /// not drive yet.
+    /// Returns `true` when an active 1v1 solo ring bout (Unarmed Fighting Circuit cage match or
+    /// Polar Plateau Vision) is underway, locking party switching so the player cannot swap out to
+    /// an outside companion and strand the locked ring.
+    fn is_solo_ring_bout_active(&self) -> bool {
+        if let Some(server) = self.overlay.as_deref().and_then(|o| o.server()) {
+            tsl_sim::phase_a::active_solo_ring_bout_in_server(server)
+        } else {
+            self.last_sim_snap
+                .as_ref()
+                .is_some_and(|s| s.solo_ring_bout || s.unarmed_ring_bout)
+        }
+    }
+
     fn poll_pad(&mut self) -> PadStep {
         use crate::gamepad::{self, Class};
         let (class, in_dialog, ui_capturing) = self.overlay_input_state();
@@ -4545,14 +4558,20 @@ impl Viewer {
                 && !ui_capturing
                 && !in_dialog
                 && !self.is_freelook_active()
-                && self.playtest.as_ref().is_some_and(|pt| pt.allow_pad_party_switch())
-                && let Some(o) = self.overlay.as_mut()
             {
-                o.switch_party(true);
-                if let Some(pt) = self.playtest.as_mut() {
-                    pt.on_party_switched();
+                if self.is_solo_ring_bout_active() {
+                    if let Some(o) = self.overlay.as_mut() {
+                        o.show_bark("1V1 RING BOUT — PARTY SWITCH LOCKED!", 1.5);
+                    }
+                } else if self.playtest.as_ref().is_some_and(|pt| pt.allow_pad_party_switch())
+                    && let Some(o) = self.overlay.as_mut()
+                {
+                    o.switch_party(true);
+                    if let Some(pt) = self.playtest.as_mut() {
+                        pt.on_party_switched();
+                    }
+                    self.sim_snap_dirty = true;
                 }
-                self.sim_snap_dirty = true;
             }
             return pad_drive_step(&frame);
         }
@@ -4642,7 +4661,11 @@ impl Viewer {
                             0x27 => KeyCode::KeyR,
                             0x28 => KeyCode::KeyF,
                             0x29 => {
-                                if let Some(o) = self.overlay.as_mut() {
+                                if self.is_solo_ring_bout_active() {
+                                    if let Some(o) = self.overlay.as_mut() {
+                                        o.show_bark("1V1 RING BOUT — PARTY SWITCH LOCKED!", 1.5);
+                                    }
+                                } else if let Some(o) = self.overlay.as_mut() {
                                     o.switch_party(true);
                                     if let Some(pt) = self.playtest.as_mut() {
                                         pt.on_party_switched();
@@ -4694,14 +4717,18 @@ impl Viewer {
             }
         }
         if matches!(class, Class::Play | Class::Gui) {
-            if rt_pressed
-                && let Some(o) = self.overlay.as_mut()
-            {
-                o.switch_party(true);
-                if let Some(pt) = self.playtest.as_mut() {
-                    pt.on_party_switched();
+            if rt_pressed {
+                if class == Class::Play && self.is_solo_ring_bout_active() {
+                    if let Some(o) = self.overlay.as_mut() {
+                        o.show_bark("1V1 RING BOUT — PARTY SWITCH LOCKED!", 1.5);
+                    }
+                } else if let Some(o) = self.overlay.as_mut() {
+                    o.switch_party(true);
+                    if let Some(pt) = self.playtest.as_mut() {
+                        pt.on_party_switched();
+                    }
+                    self.sim_snap_dirty = true;
                 }
-                self.sim_snap_dirty = true;
             }
             // In `Class::Play` (exploration & combat), ONLY `RT` changes party — `LT` is strictly
             // reserved for Guard / Perfect Parry (and `LT + A/X/Y` combos) and must NEVER trigger
@@ -5534,6 +5561,20 @@ impl Viewer {
         }
         if pressed && !repeat && code == KeyCode::Escape && !ui_capturing && self.is_freelook_active() {
             self.set_free_look(false);
+            return false;
+        }
+        // Block `Tab` party switching during an active 1v1 solo ring bout so the player cannot
+        // swap onto an outside companion and strand the locked fighting cage.
+        if !repeat
+            && pressed
+            && !ui_capturing
+            && code == KeyCode::Tab
+            && !self.playtest.as_ref().is_some_and(|pt| pt.menu_open())
+            && self.is_solo_ring_bout_active()
+        {
+            if let Some(o) = self.overlay.as_mut() {
+                o.show_bark("1V1 RING BOUT — PARTY SWITCH LOCKED!", 1.5);
+            }
             return false;
         }
         if !repeat
@@ -8286,5 +8327,147 @@ mod redeemed_platform_tests {
         let run_diag = pad_drive_step(&PadFrame { left: (0.707, 0.707), ..PadFrame::default() });
         assert!(!run_diag.walk, "full 45-deg diagonal stick must RUN, not falsely drop into slow-walk");
         assert!((run_diag.drive.0.hypot(run_diag.drive.1) - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn viewer_blocks_all_party_switching_during_active_solo_ring_bout() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        struct RingOverlay {
+            switches: Rc<RefCell<usize>>,
+            keys: Rc<RefCell<Vec<KeyCode>>>,
+            barks: Rc<RefCell<Vec<String>>>,
+        }
+        impl Overlay for RingOverlay {
+            fn input_class(&self) -> crate::gamepad::Class {
+                crate::gamepad::Class::Play
+            }
+            fn frame(&mut self, _dt: f32, _scene: &mut Scene, _play: Option<&mut Play>, _paused: bool) -> crate::overlay::Framed {
+                Default::default()
+            }
+            fn key(&mut self, key: KeyCode, pressed: bool, _scene: &Scene, _play: Option<&mut Play>) -> bool {
+                if pressed {
+                    self.keys.borrow_mut().push(key);
+                }
+                true
+            }
+            fn mouse_move(&mut self, _x: f32, _y: f32, _window: (u32, u32)) {}
+            fn mouse_button(&mut self, _down: bool, _scene: &Scene, _camera: &Camera, _play: Option<&mut Play>) -> bool {
+                false
+            }
+            fn wheel(&mut self, _up: bool) {}
+            fn travelled(&mut self, _module: &str, _scene: &Scene, _play: &Play) {}
+            fn switch_party(&mut self, _forward: bool) -> bool {
+                *self.switches.borrow_mut() += 1;
+                true
+            }
+            fn show_bark(&mut self, text: &str, _duration_s: f32) {
+                self.barks.borrow_mut().push(text.to_string());
+            }
+            fn draw(&mut self, _d: &wgpu::Device, _q: &wgpu::Queue, _t: &wgpu::TextureView, _f: wgpu::TextureFormat, _s: (u32, u32), _g: f32) {}
+        }
+
+        struct ConsumingHook {
+            consume_pad: Rc<RefCell<bool>>,
+        }
+        impl PlaytestHook for ConsumingHook {
+            fn on_pad(
+                &mut self,
+                _name: &str,
+                _ids: Option<(u16, u16)>,
+                _frame: Option<&crate::gamepad::PadFrame>,
+                _scene: &mut Scene,
+                _play: Option<&mut Play>,
+            ) -> bool {
+                *self.consume_pad.borrow()
+            }
+            fn allow_pad_party_switch(&self) -> bool {
+                true
+            }
+        }
+
+        let switches = Rc::new(RefCell::new(0usize));
+        let keys = Rc::new(RefCell::new(Vec::new()));
+        let barks = Rc::new(RefCell::new(Vec::new()));
+        let consume_pad = Rc::new(RefCell::new(false));
+
+        let mut viewer = Viewer::new(
+            Scene::blank(),
+            Camera::new(Vec3::ZERO, 0.0, 0.0),
+            Options {
+                width: 800,
+                height: 600,
+                samples: 1,
+                fog: crate::gpu::FogMode::Off,
+                gamma: 1.0,
+                clear: [0.0; 3],
+                glow: false,
+                soft_shadows: false,
+            },
+            "ring-party-lock-test".into(),
+        );
+        viewer.overlay = Some(Box::new(RingOverlay {
+            switches: switches.clone(),
+            keys: keys.clone(),
+            barks: barks.clone(),
+        }));
+        viewer.playtest = Some(Box::new(ConsumingHook { consume_pad: consume_pad.clone() }));
+        viewer.last_sim_snap = Some(SimPartySnapshot {
+            solo_ring_bout: true,
+            unarmed_ring_bout: true,
+            ..Default::default()
+        });
+
+        // 1. Keyboard Tab during active solo ring bout MUST NOT reach overlay `o.key(Tab)`.
+        viewer.handle_key(KeyCode::Tab, true, false, None);
+        assert!(keys.borrow().is_empty(), "Tab must be blocked during active solo ring bout");
+        assert_eq!(barks.borrow().last().map(String::as_str), Some("1V1 RING BOUT — PARTY SWITCH LOCKED!"));
+
+        // 2. Classic mode (`consumed == false`): Gamepad X (0x29) MUST NOT call `switch_party`!
+        viewer.pad = Some(Box::new(crate::gamepad::FakePad::holding(crate::gamepad::PadFrame {
+            buttons: 1 << crate::gamepad::button::X,
+            ..Default::default()
+        })));
+        let _ = viewer.poll_pad();
+        assert_eq!(*switches.borrow(), 0, "Gamepad X (0x29) must NOT switch party during active ring bout");
+        viewer.pad = Some(Box::new(crate::gamepad::FakePad::holding(crate::gamepad::PadFrame::default())));
+        let _ = viewer.poll_pad();
+
+        // 3. Classic mode (`consumed == false`): Gamepad RT MUST NOT call `switch_party`!
+        viewer.pad = Some(Box::new(crate::gamepad::FakePad::holding(crate::gamepad::PadFrame {
+            triggers: (0.0, 1.0),
+            ..Default::default()
+        })));
+        let _ = viewer.poll_pad();
+        assert_eq!(*switches.borrow(), 0, "Classic RT must NOT switch party during active ring bout");
+        viewer.pad = Some(Box::new(crate::gamepad::FakePad::holding(crate::gamepad::PadFrame::default())));
+        let _ = viewer.poll_pad();
+
+        // 4. Redeemed mode (`consumed == true`): Gamepad RT MUST NOT call `switch_party`!
+        *consume_pad.borrow_mut() = true;
+        viewer.pad = Some(Box::new(crate::gamepad::FakePad::holding(crate::gamepad::PadFrame {
+            triggers: (0.0, 1.0),
+            ..Default::default()
+        })));
+        let _ = viewer.poll_pad();
+        assert_eq!(*switches.borrow(), 0, "Redeemed RT must NOT switch party during active ring bout");
+        viewer.pad = Some(Box::new(crate::gamepad::FakePad::holding(crate::gamepad::PadFrame::default())));
+        let _ = viewer.poll_pad();
+
+        // 5. Once the ring bout ends, Tab & RT party switching work normally again!
+        viewer.last_sim_snap = Some(SimPartySnapshot {
+            solo_ring_bout: false,
+            unarmed_ring_bout: false,
+            ..Default::default()
+        });
+        viewer.handle_key(KeyCode::Tab, true, false, None);
+        assert_eq!(*keys.borrow(), vec![KeyCode::Tab], "Tab resumes normally after ring bout");
+        viewer.pad = Some(Box::new(crate::gamepad::FakePad::holding(crate::gamepad::PadFrame {
+            triggers: (0.0, 1.0),
+            ..Default::default()
+        })));
+        let _ = viewer.poll_pad();
+        assert_eq!(*switches.borrow(), 1, "RT party switch resumes normally after ring bout");
     }
 }

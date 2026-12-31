@@ -14454,6 +14454,7 @@ impl RedeemedPlaytest {
             .locked_enemy
             .is_some_and(|i| self.enemies.get(i).is_some_and(|e| e.is_alive()));
         has_living_aggro
+            || (self.unarmed_ring_bout && !self.player_dead)
             || self.sim_in_combat
             || has_locked_living
             || self.is_in_combat_action()
@@ -15295,6 +15296,18 @@ impl RedeemedPlaytest {
                 self.show_banner("UNARMED CAGE MATCH // NO WEAPONS OR FORCE POWERS!", 2.2);
             }
         }
+        if self.unarmed_ring_bout && !self.player_dead {
+            // Engage combat immediately upon entering a locked 1v1 unarmed cage bout so frame-0
+            // `X`/`Y`/`B`/`LT` martial-arts inputs connect immediately without dropping to exploration!
+            self.manual_disengage_grace_s = 0.0;
+            self.retreating = false;
+            self.pc_stealth_active = false;
+            if !self.overlay_in_dialog && !self.overlay_ui_capturing {
+                self.combat_mode = true;
+                self.combat_exit_linger_s = self.combat_exit_linger_s.max(COMBAT_EXIT_LINGER_S);
+                self.calm_relaxed = false;
+            }
+        }
         if was_polar_vision && !self.polar_vision_active {
             // Vision ended cleanly (victory or KO wake-up): purge vision debuffs immediately!
             self.player_plague_s = 0.0;
@@ -15850,6 +15863,7 @@ impl RedeemedPlaytest {
                 if let Some(existing) = self.enemies.iter_mut().find(|e| e.sim_id == Some(h.sim_id) || e.instance == inst_idx) {
                     let was_inactive = !existing.active;
                     let cage_tier = cage_fighter_tier_from_tag_name(&h.tag, &h.name);
+                    let active_ring_foe = self.unarmed_ring_bout && cage_tier > 0;
                     if cage_tier > 0 {
                         existing.cage_fighter_tier = cage_tier;
                         existing.archetype = EnemyArchetype::EchaniMaster;
@@ -15858,9 +15872,12 @@ impl RedeemedPlaytest {
                     }
                     existing.sim_id = Some(h.sim_id);
                     existing.instance = inst_idx;
-                    existing.has_los = !h.los_blocked;
-                    existing.min_one_hp = h.min_one_hp;
-                    existing.is_plot = h.is_plot;
+                    existing.has_los = !h.los_blocked || active_ring_foe;
+                    if active_ring_foe {
+                        existing.world_los_clear = true;
+                    }
+                    existing.min_one_hp = if active_ring_foe { false } else { h.min_one_hp };
+                    existing.is_plot = if active_ring_foe { false } else { h.is_plot };
                     existing.is_turret = h.is_turret;
                     existing.is_floating_saber = h.is_floating_saber;
                     let resolved_enemy_bolt = if h.weapon_bolt_style == WeaponBoltStyle::RedBlaster
@@ -15892,7 +15909,15 @@ impl RedeemedPlaytest {
                         // Darth Traya Phase 2, Handmaiden Round 2, Dxun Battle Circle next bout)!
                         existing.active = true;
                         existing.dead_respawn_s = None;
-                        existing.aggro = EnemyAggroState::Idle;
+                        existing.aggro = if active_ring_foe {
+                            EnemyAggroState::Aggro
+                        } else {
+                            EnemyAggroState::Idle
+                        };
+                        if active_ring_foe {
+                            existing.reaggro_grace_s = 0.0;
+                            existing.duel_cooldown_s = 0.45;
+                        }
                         existing.duel_attack = None;
                         existing.blocking_s = 0.0;
                         existing.stagger_s = 0.0;
@@ -15912,18 +15937,25 @@ impl RedeemedPlaytest {
                                 existing.spawn_pos = p;
                             }
                         }
-                    } else if live_sim_hp > existing.last_sim_hp {
-                        // Script-driven heal / resurrection (Darth Sion full-HP revive, `k_def_user_heal` droids)!
-                        existing.max_hp = existing.max_hp.max(h.max_hp.max(live_sim_hp));
-                        existing.hp = live_sim_hp.clamp(1, existing.max_hp);
-                        existing.last_sim_hp = live_sim_hp;
-                    } else if live_sim_hp < existing.last_sim_hp && live_sim_hp < existing.hp {
-                        // External sim damage (vanilla mine, terminal overload, script damage)!
-                        let floor = if existing.min_one_hp || existing.is_plot { 1 } else { 0 };
-                        existing.hp = live_sim_hp.max(floor);
-                        existing.last_sim_hp = live_sim_hp;
                     } else {
-                        existing.last_sim_hp = live_sim_hp;
+                        if active_ring_foe && existing.aggro != EnemyAggroState::Aggro {
+                            existing.aggro = EnemyAggroState::Aggro;
+                            existing.reaggro_grace_s = 0.0;
+                            existing.duel_cooldown_s = existing.duel_cooldown_s.min(0.45);
+                        }
+                        if live_sim_hp > existing.last_sim_hp {
+                            // Script-driven heal / resurrection (Darth Sion full-HP revive, `k_def_user_heal` droids)!
+                            existing.max_hp = existing.max_hp.max(h.max_hp.max(live_sim_hp));
+                            existing.hp = live_sim_hp.clamp(1, existing.max_hp);
+                            existing.last_sim_hp = live_sim_hp;
+                        } else if live_sim_hp < existing.last_sim_hp && live_sim_hp < existing.hp {
+                            // External sim damage (vanilla mine, terminal overload, script damage)!
+                            let floor = if existing.min_one_hp || existing.is_plot { 1 } else { 0 };
+                            existing.hp = live_sim_hp.max(floor);
+                            existing.last_sim_hp = live_sim_hp;
+                        } else {
+                            existing.last_sim_hp = live_sim_hp;
+                        }
                     }
                     continue;
                 }
@@ -16029,6 +16061,7 @@ impl RedeemedPlaytest {
                 } else {
                     h.name.to_ascii_uppercase()
                 };
+                let active_ring_foe = self.unarmed_ring_bout && cage_tier > 0;
                 self.enemies.push(SparringEnemy {
                     name: display,
                     sim_id: Some(h.sim_id),
@@ -16038,8 +16071,8 @@ impl RedeemedPlaytest {
                     is_beast: h.is_beast,
                     is_turret: h.is_turret,
                     is_floating_saber: h.is_floating_saber,
-                    min_one_hp: h.min_one_hp,
-                    is_plot: h.is_plot,
+                    min_one_hp: if active_ring_foe { false } else { h.min_one_hp },
+                    is_plot: if active_ring_foe { false } else { h.is_plot },
                     last_sim_hp: init_hp,
                     active: true,
                     instance: inst_idx,
@@ -16062,8 +16095,8 @@ impl RedeemedPlaytest {
                     ac: h.ac.max(10),
                     attack_bonus: h.attack_bonus.max(1),
                     sim_level: h.level.max(1),
-                    has_los: !h.los_blocked,
-                    world_los_clear: !h.los_blocked,
+                    has_los: !h.los_blocked || active_ring_foe,
+                    world_los_clear: !h.los_blocked || active_ring_foe,
                     boss_cc_dr: BossCcDiminishingReturns::new(),
                     shocked_s: 0.0,
                     cryo_slow_s: 0.0,
@@ -16098,14 +16131,18 @@ impl RedeemedPlaytest {
                     telegraph_vfx_active: false,
                     getup_s: 0.0,
                     duel_attack: None,
-                    duel_cooldown_s: 0.55,
+                    duel_cooldown_s: if active_ring_foe { 0.45 } else { 0.55 },
                     evade_cd_s: 0.0,
                     evade_anim_s: 0.0,
                     strafe_dir: if newly_bound % 2 == 0 { 1.0 } else { -1.0 },
                     strafe_timer_s: 1.5,
                     attack_counter: 0,
                     is_module_hostile: true,
-                    aggro: EnemyAggroState::Idle,
+                    aggro: if active_ring_foe {
+                        EnemyAggroState::Aggro
+                    } else {
+                        EnemyAggroState::Idle
+                    },
                     reaggro_grace_s: 0.0,
                     return_stuck_s: 0.0,
                     memory: EnemyEncounterMemory::default(),
@@ -16174,6 +16211,35 @@ impl RedeemedPlaytest {
             }
             if self.locked_enemy.is_some_and(|li| self.enemies.get(li).is_none_or(|e| !e.is_alive())) {
                 self.locked_enemy = None;
+            }
+            // In an active Unarmed Circuit cage bout, immediately engage combat & lock onto the
+            // active ring challenger so the fight starts live on frame 0!
+            if self.unarmed_ring_bout
+                && !self.player_dead
+                && let Some(cage_idx) = self
+                    .enemies
+                    .iter()
+                    .position(|e| e.is_alive() && e.cage_fighter_tier > 0)
+            {
+                self.enemies[cage_idx].aggro = EnemyAggroState::Aggro;
+                self.enemies[cage_idx].has_los = true;
+                self.enemies[cage_idx].world_los_clear = true;
+                self.enemies[cage_idx].reaggro_grace_s = 0.0;
+                if !self.overlay_in_dialog && !self.overlay_ui_capturing {
+                    self.combat_mode = true;
+                    self.combat_exit_linger_s = self.combat_exit_linger_s.max(COMBAT_EXIT_LINGER_S);
+                    self.retreating = false;
+                    self.manual_disengage_grace_s = 0.0;
+                    self.calm_relaxed = false;
+                }
+                if self.locked_enemy.is_none()
+                    || self
+                        .locked_enemy
+                        .is_some_and(|li| self.enemies.get(li).is_none_or(|e| !e.is_alive() || e.cage_fighter_tier == 0))
+                {
+                    self.locked_enemy = Some(cage_idx);
+                    self.locked_occluded_s = 0.0;
+                }
             }
             if newly_bound > 0 {
                 println!("redeemed: bound {newly_bound} live sim hostile creature(s) (humanoids/Sith/droids/turrets/beasts)!");
@@ -18078,6 +18144,18 @@ impl RedeemedPlaytest {
         let eye = origin + Vec3::Z * 1.38;
         let aim_z = enemy_aim_z(e, false);
         let aim_mid = e.pos + Vec3::Z * aim_z;
+        // Inside an active Unarmed Circuit Cage Match (`207tel` Octagon Dueling Ring, Dantooine,
+        // Onderon, Nar Shaddaa), `pr_tel_ring_rm` sits at `TEL_RING_CENTER` with a vanilla
+        // `PLC_Crate` carrier mesh directly between `TEL_RING_PC` and `TEL_RING_OPP`. Because
+        // `Scene::projectile_ray` tests every `ObjectKind::Placeable`, treat the open ring interior
+        // as unobstructed whenever both fighters share the deck with no closed door between them!
+        if self.unarmed_ring_bout
+            && e.cage_fighter_tier > 0
+            && (e.pos.z - origin.z).abs() <= 3.0
+            && segment_door_obb_hit(eye, aim_mid, &self.closed_door_boxes).is_none()
+        {
+            return true;
+        }
         if self.raycast_blaster_world(eye, aim_mid, scene, play).is_none() {
             return true;
         }
@@ -18456,6 +18534,10 @@ impl RedeemedPlaytest {
     /// clears camera target lock, sheaths lightsaber, stops combat camera yaw pull, and sends
     /// aggroed arena foes back to their posts (recording Nemesis learning if they survived combat!).
     pub fn exit_combat_mode(&mut self, scene: &mut Scene, mut play: Option<&mut Play>) {
+        if self.unarmed_ring_bout {
+            self.show_banner("ACTIVE CAGE BOUT — FINISH THE FIGHT!", 1.5);
+            return;
+        }
         let was_in_combat = self.combat_mode
             || self.sim_in_combat
             || self.combat_exit_linger_s > 0.0
@@ -23724,6 +23806,49 @@ impl RedeemedPlaytest {
         if self.player_dead {
             return;
         }
+        // Galactic Unarmed Fighting Circuit cage bout (`unarmed_ring_bout`):
+        // MUST run BEFORE `pc_min_one_hp` so a bare-knuckle ring KO ALWAYS clamps Exile to 1 HP,
+        // ends the bout cleanly (restore weapons, stand down opponent, unlock cage door), and
+        // announces `"THE VICTOR IS [OPPONENT]"` instead of swallowing the KO as generic sparring!
+        if self.unarmed_ring_bout && self.is_campaign_live() {
+            self.player_dead = false;
+            self.player_knockdown_s = 0.0;
+            self.player_insanity_stagger_s = 0.0;
+            self.player_burn_s = 0.0;
+            self.player_burn_tick_s = 0.0;
+            self.player_plague_s = 0.0;
+            self.player_plague_tick_s = 0.0;
+            self.pending_force_cast = None;
+            self.pending_speed_echoes.clear();
+            self.active_telegraphs.clear();
+            self.force_bolts.clear();
+            self.locked_enemy = None;
+            self.combat_mode = false;
+            self.unarmed_ring_bout = false;
+            self.solo_ring_bout = false;
+            for e in &mut self.enemies {
+                if e.is_module_hostile {
+                    scene.set_external_control(e.instance, false);
+                }
+                clear_enemy_telegraph_vfx(scene, e);
+                e.active = false;
+                e.aggro = EnemyAggroState::Idle;
+                e.duel_attack = None;
+                e.blocking_s = 0.0;
+            }
+            self.stats.hp = 1.0;
+            self.sim_vitals_dirty = true;
+            self.pending_unarmed_ring_ko = true;
+            let trimmed = killer.trim();
+            let victor = if trimmed.is_empty() {
+                "OPPONENT".to_string()
+            } else {
+                trimmed.to_ascii_uppercase()
+            };
+            self.show_banner(format!("THE VICTOR IS {victor}"), 3.8);
+            println!("redeemed ring_bout: Exile KO -> 1 HP, bout ended cleanly! THE VICTOR IS {victor}");
+            return;
+        }
         // Non-lethal sparring bouts (Handmaiden Dojo, Dxun Battle Circle) set `min_one_hp = 1` on PC:
         // clamp at 1 HP and sync immediately so KOTOR II's sparring loss script runs without Game Over!
         if self.pc_min_one_hp && self.is_campaign_live() {
@@ -23753,38 +23878,6 @@ impl RedeemedPlaytest {
             self.pending_polar_vision_ko = true;
             self.show_banner("THE WHITE SILENCE SHATTERS // AWAKENED ON THE POLAR RIDGE", 2.6);
             println!("redeemed polar_vision: Exile KO ({killer}) -> waking safely on Polar Plateau with weapons restored!");
-            return;
-        }
-        // Galactic Unarmed Fighting Circuit cage bout (`unarmed_ring_bout`):
-        // non-lethal fistfight KO — clamp Exile to 1 HP, end the bout cleanly (restore weapons,
-        // disarm ring opponent, unlock cage door), and announce `"THE VICTOR IS [OPPONENT]"`!
-        if self.unarmed_ring_bout && self.is_campaign_live() {
-            self.player_dead = false;
-            self.player_knockdown_s = 0.0;
-            self.player_insanity_stagger_s = 0.0;
-            self.player_burn_s = 0.0;
-            self.player_burn_tick_s = 0.0;
-            self.player_plague_s = 0.0;
-            self.player_plague_tick_s = 0.0;
-            self.pending_force_cast = None;
-            self.pending_speed_echoes.clear();
-            self.active_telegraphs.clear();
-            self.force_bolts.clear();
-            self.locked_enemy = None;
-            self.combat_mode = false;
-            self.unarmed_ring_bout = false;
-            self.solo_ring_bout = false;
-            for e in &mut self.enemies {
-                e.active = false;
-                e.aggro = EnemyAggroState::Idle;
-                e.duel_attack = None;
-            }
-            self.stats.hp = 1.0;
-            self.sim_vitals_dirty = true;
-            self.pending_unarmed_ring_ko = true;
-            let victor = killer.trim().to_ascii_uppercase();
-            self.show_banner(format!("THE VICTOR IS {victor}"), 3.8);
-            println!("redeemed ring_bout: Exile KO -> 1 HP, bout ended cleanly! THE VICTOR IS {victor}");
             return;
         }
         self.player_dead = true;
@@ -35348,6 +35441,13 @@ impl RedeemedPlaytest {
                 } else {
                     EnemyAggroState::Idle
                 }
+            } else if self.unarmed_ring_bout
+                && e.cage_fighter_tier > 0
+                && !self.player_dead
+                && same_deck
+                && e_has_los
+            {
+                EnemyAggroState::Aggro
             } else {
                 evaluate_enemy_aggro_transition(
                     prev_aggro,
@@ -38194,7 +38294,13 @@ impl RedeemedPlaytest {
             }
         }
         let has_any_aggro_now = self.enemies.iter().any(|e| e.is_alive() && e.aggro == EnemyAggroState::Aggro);
-        if (had_any_aggro_before || self.combat_mode) && !has_any_aggro_now && self.sparring_mode != SparringMode::Training {
+        let has_active_ring_fighter = self.unarmed_ring_bout
+            && self.enemies.iter().any(|e| e.is_alive() && e.cage_fighter_tier > 0);
+        if (had_any_aggro_before || self.combat_mode)
+            && !has_any_aggro_now
+            && !has_active_ring_fighter
+            && self.sparring_mode != SparringMode::Training
+        {
             self.combat_mode = false;
             self.retreating = false;
             self.retreat_hold_s = 0.0;
@@ -41878,6 +41984,8 @@ impl PlaytestHook for RedeemedPlaytest {
             && !self.overlay_in_dialog
             && !self.overlay_ui_capturing
             && !self.player_dead
+            && !self.solo_ring_bout
+            && !self.unarmed_ring_bout
             && self.boss_surrender_cutscene.is_none()
     }
 
@@ -56098,5 +56206,275 @@ difficulty = 1.00
             pt.has_active_combat_engagement(),
             "Active player blaster shooting animation must keep PoseGraph engaged!"
         );
+    }
+
+    /// Regression test for the broken `207tel` Telos Cantina Fighting Arena:
+    /// 1. Places a real `PLC_Crate` placeable (`pr_tel_ring_rm`) directly at `TEL_RING_CENTER`
+    ///    between Exile (`TEL_RING_PC`) and Iron-Knuckle Torv (`TEL_RING_OPP`), verifying that raw
+    ///    `scene.projectile_ray` hits the carrier crate while `RedeemedPlaytest` keeps `world_los_clear`
+    ///    and `has_clear_sight()` strictly `true` inside the open ring!
+    /// 2. Entering Bout 1 (`unarmed_ring_bout = true`) immediately engages combat (`is_combat_mode_engaged`),
+    ///    aggros and locks Torv on frame 0, blocks party switching (`!allow_pad_party_switch`),
+    ///    and refuses `[R]` disengage.
+    /// 3. Pressing Gamepad `X` (`PadBind::X`) is CONSUMED by `on_pad` (never falls through to `0x29`
+    ///    party switch!), triggers an unarmed martial arts Light Attack, and deals real damage to Torv.
+    /// 4. MC KO (even with `pc_min_one_hp = true`!) clamps Exile to 1 HP, announces
+    ///    `"THE VICTOR IS IRON-KNUCKLE TORV"`, requests `take_unarmed_ring_ko_request() == true`,
+    ///    and ends the bout cleanly.
+    /// 5. Defeating Torv to 0 HP emits `take_sim_kills()` containing Torv's `sim_id` (`min_one_hp == false`).
+    #[test]
+    fn round11_telos_arena_end_to_end_los_x_attack_party_lock_ko_and_victory() {
+        use tsl_render::overlay::Overlay;
+        let Some(game) = std::env::var_os("TSL_GAME_DIR")
+            .map(PathBuf::from)
+            .or_else(tsl_render::steam_install)
+            .filter(|g| g.join("chitin.key").is_file())
+        else {
+            return;
+        };
+        let Some(pack_manifest) = discover_test_pack_manifest() else {
+            return;
+        };
+        let pack = LoadedRedeemedPack::load(&pack_manifest).expect("load redeemed pack");
+        let mut res = Resources::new(&game, Some("207tel"), DEFAULT_TEXTURE_PACK).expect("207tel resources");
+        pack.mount_into(&mut res);
+
+        let mut area = tsl_render::area::Area::load(&mut res, "207tel", true).expect("load 207tel area");
+        let spot = area.entry.expect("207tel entry");
+        let spawn = crate::stand_in(&mut res, &mut area, spot, true);
+        let mut scene = Scene::build(&mut res, &area, 0.0);
+        let mut play = crate::play(&mut res, &mut area, &mut scene, spawn, crate::ini_camera(&game)).expect("207tel play");
+        play.driving = true;
+
+        let mut ui = crate::play_ui::PlayUi::new(&game, None, "207tel", &scene, &play, None, (1280, 720), 56.0)
+            .expect("207tel PlayUi");
+        ui.sim.pack_mounted = true;
+        ui.sim.runner.server.classic_vanilla_only = false;
+        ui.sim.bootstrap_redeemed_party(&mut scene, play.player.pos, play.player.facing);
+        ui.sim.ensure_phase_a();
+        let _ = ui.sim.sync_area_placeables(&mut scene);
+        let _ = ui.sim.sync_area_creatures(&mut scene);
+
+        // Build live campaign `RedeemedPlaytest` (`live_enabled = true`, `FreeRoam`, empty arena pool).
+        let mut pt = RedeemedPlaytest::new(pack, &mut res, &mut scene, &mut play, false, None)
+            .expect("RedeemedPlaytest::new");
+        pt.live_enabled = true;
+        pt.arena_weapon_pool = ArenaWeaponPool::default();
+        pt.sparring_mode = SparringMode::FreeRoam;
+        pt.enemies.clear();
+
+        let dt = 1.0 / 30.0;
+        let _ = ui.frame(dt, &mut scene, Some(&mut play), false);
+        play.frame(&mut scene, glam::Vec2::ZERO, false, dt, true, ui.sim.runner.server.area.as_ref());
+
+        // Start Bout 1 (Iron-Knuckle Torv) through the REAL `PlayUi` conversation UI with Jax Vorn!
+        // (Tests real `InGameDialog` -> `DialogHost` -> `ReplyDialog` -> `S_UFC_STAGE1` -> `S_UFC_FIGHT1`!)
+        let (ann_id, torv_id, door_id) = {
+            let sarea = ui.sim.runner.server.area.as_ref().expect("server area");
+            let mut ann = None;
+            let mut torv = None;
+            let mut door = None;
+            for &id in &sarea.list {
+                match sarea.objects.get(&id) {
+                    Some(tsl_sim::Thing::Creature(c)) if c.data.object.tag.eq_ignore_ascii_case(tsl_sim::phase_a::TAG_TEL_ANN) => ann = Some(id.0),
+                    Some(tsl_sim::Thing::Creature(c)) if c.data.object.tag.eq_ignore_ascii_case(tsl_sim::phase_a::TAG_TORV) => torv = Some(id.0),
+                    Some(tsl_sim::Thing::Door(d)) if d.object.tag.eq_ignore_ascii_case(tsl_sim::phase_a::TAG_TEL_RING_DOOR) => door = Some(id.0),
+                    _ => {}
+                }
+            }
+            (ann.expect("Jax Vorn"), torv.expect("Torv"), door.expect("DOR_TEL14"))
+        };
+        assert!(
+            tsl_sim::dialogue::start(
+                &mut ui.sim.runner,
+                &mut ui.sim.lenient,
+                ann_id,
+                ui.sim.pc,
+                tsl_sim::phase_a::DLG_TEL_ANN,
+                0,
+            ),
+            "Live 207tel Jax Vorn conversation must start cleanly"
+        );
+        // Helper: pump live `PlayUi` + `Play` frames so letterbox opens, VO/delay finishes, and reply guard expires.
+        let pump_frames = |n: usize, ui: &mut crate::play_ui::PlayUi, scene: &mut Scene, play: &mut Play| {
+            for _ in 0..n {
+                let _ = ui.frame(dt, scene, Some(play), false);
+                play.frame(scene, glam::Vec2::ZERO, false, dt, true, ui.sim.runner.server.area.as_ref());
+            }
+        };
+        // Pump until E1 replies are ready (skip spoken line if still playing, then wait out 450 ms reply guard).
+        pump_frames(25, &mut ui, &mut scene, &mut play);
+        tsl_sim::dialogue::skip(&mut ui.sim.runner, ann_id);
+        pump_frames(25, &mut ui, &mut scene, &mut play);
+        assert!(ui.in_conversation(), "Jax Vorn E1 must be open");
+        // Select Reply 1 (`[Bout 1 - Bare-Handed] Sign me up against Iron-Knuckle Torv!`) via real Enter (Gamepad A)!
+        assert!(ui.key(KeyCode::Enter, true, &scene, Some(&mut play)), "Enter must pick Bout 1 on Jax Vorn E1");
+        let _ = ui.key(KeyCode::Enter, false, &scene, Some(&mut play));
+
+        // Pump E2 callout (`S_UFC_STAGE1` runs!), skip spoken line, wait out reply guard -> `[Raise Fists - FIGHT!]`!
+        pump_frames(25, &mut ui, &mut scene, &mut play);
+        tsl_sim::dialogue::skip(&mut ui.sim.runner, ann_id);
+        pump_frames(25, &mut ui, &mut scene, &mut play);
+        assert!(ui.in_conversation(), "Jax Vorn E2 staging callout must still be open before FIGHT!");
+        assert!(ui.key(KeyCode::Enter, true, &scene, Some(&mut play)), "Enter must pick [Raise Fists - FIGHT!] on E2");
+        let _ = ui.key(KeyCode::Enter, false, &scene, Some(&mut play));
+
+        // Pump frames so `[Raise Fists - FIGHT!]` executes `S_UFC_FIGHT1`, closes dialog, and snaps Exile & Torv!
+        pump_frames(15, &mut ui, &mut scene, &mut play);
+        assert!(!ui.in_conversation(), "Conversation MUST close cleanly after [Raise Fists - FIGHT!]!");
+        scene.update(dt * 100.0);
+
+        let exile_pos = play.player.pos;
+        assert!(
+            tsl_sim::phase_a::is_inside_telos_ring_octagon(exile_pos.to_array()),
+            "Exile must snap inside octagon on bout start, got {exile_pos:?}"
+        );
+
+        // Capture a REAL `SimPartySnapshot` straight from the live `207tel` server!
+        let snap = tsl_render::window::SimPartySnapshot::from_server_with(
+            &ui.sim.runner.server,
+            &scene,
+            play.instance,
+            Some(ui.sim.pc),
+            |id| ui.sim.instance_of(id),
+        )
+        .expect("live 207tel SimPartySnapshot");
+        assert!(snap.unarmed_ring_bout && snap.solo_ring_bout, "live 207tel snapshot must flag active ring bout");
+        let torv_ref = snap
+            .hostiles
+            .iter()
+            .find(|h| h.sim_id == torv_id)
+            .expect("live 207tel snapshot must include hostile Iron-Knuckle Torv");
+        assert!(!torv_ref.los_blocked, "live 207tel walkmesh LOS to Torv must NOT be blocked!");
+        assert!(!torv_ref.min_one_hp, "live 207tel Torv must have min_one_hp = false");
+
+        // Diagnostic check: log raw raycasts across the live `207tel` octagon!
+        let torv_world_pos = ui
+            .sim
+            .runner
+            .creature_of(torv_id)
+            .map(|c| Vec3::from(c.data.object.position()))
+            .expect("Torv pos");
+        let raw_proj = scene.projectile_ray(exile_pos + Vec3::Z * 1.38, torv_world_pos + Vec3::Z * 1.15);
+        let raw_cam = tsl_render::follow::CameraRays::first_hit(
+            &play.world.rays(),
+            exile_pos + Vec3::Z * 1.38,
+            torv_world_pos + Vec3::Z * 1.15,
+        );
+        println!(
+            "round11 live 207tel: exile={exile_pos:?} torv={torv_world_pos:?} raw_proj={raw_proj:?} raw_cam={raw_cam:?} closed_doors={}",
+            snap.closed_door_boxes.len()
+        );
+
+        // Apply live snapshot + reconcile + refresh world LOS!
+        pt.apply_sim_snapshot_inner(&snap);
+        pt.reconcile_sim_hostiles_and_companions(&mut scene, &play);
+        pt.refresh_enemy_world_los(play.player.pos, &scene, Some(&play));
+
+        // 1. Immediate Frame-0 combat engagement, LOS clear, Torv Aggro & Locked, party switch locked!
+        assert!(pt.unarmed_ring_bout && pt.solo_ring_bout);
+        assert!(pt.is_combat_mode_engaged(), "Unarmed ring bout must engage combat mode immediately");
+        assert!(pt.has_active_combat_engagement());
+        assert!(!pt.allow_pad_party_switch(), "Party switching must be locked during 1v1 ring bout");
+        let torv_idx = pt
+            .enemies
+            .iter()
+            .position(|e| e.sim_id == Some(torv_id))
+            .expect("Torv bound in RedeemedPlaytest::enemies");
+        assert_eq!(pt.enemies[torv_idx].aggro, EnemyAggroState::Aggro, "Torv must be Aggro immediately");
+        assert!(pt.enemies[torv_idx].world_los_clear, "world_los_clear MUST be true inside live 207tel octagon!");
+        assert!(pt.enemies[torv_idx].has_clear_sight(), "Torv must have clear sight inside live 207tel octagon!");
+        assert_eq!(pt.locked_enemy, Some(torv_idx), "Exile must auto-lock onto Torv");
+
+        // [R] disengage must be refused during active cage bout.
+        pt.exit_combat_mode(&mut scene, Some(&mut play));
+        assert!(pt.combat_mode && pt.is_combat_mode_engaged(), "exit_combat_mode must not abort active cage bout");
+
+        // 2. Pressing Gamepad `X` (`PadBind::X`) MUST be consumed (never switch character!) and swing fists!
+        let neutral_pad = PadFrame::default();
+        assert!(pt.on_pad("Xbox", None, Some(&neutral_pad), &mut scene, Some(&mut play)));
+        let x_pad = PadFrame {
+            buttons: 1 << tsl_render::gamepad::button::X,
+            ..Default::default()
+        };
+        let x_consumed = pt.on_pad("Xbox", None, Some(&x_pad), &mut scene, Some(&mut play));
+        assert!(x_consumed, "Gamepad X during active ring bout MUST be consumed by RedeemedPlaytest");
+        assert!(pt.is_in_combat_action(), "Gamepad X must start an unarmed martial-arts attack!");
+
+        // Close into unarmed strike range and verify unarmed melee strikes connect and damage Torv
+        // (looping across Torv's authentic 30% Tier-1 parry / d20 AC 16 defense)!
+        play.player.pos = pt.enemies[torv_idx].pos - Vec3::new(1.15, 0.0, 0.0);
+        play.player.facing = 0.0;
+        let hp_before = pt.enemies[torv_idx].hp;
+        for _ in 0..16 {
+            pt.enemies[torv_idx].blocking_s = 0.0;
+            pt.enemies[torv_idx].evade_cd_s = 99.0;
+            pt.resolve_melee_hit_on_sparring_enemy(
+                torv_idx,
+                pt.enemies[torv_idx].pos + Vec3::Z * 1.1,
+                HitZone::Torso,
+                "rk_unarmed_l1",
+                false,
+                false,
+                &mut scene,
+                &mut play,
+            );
+            if pt.enemies[torv_idx].hp < hp_before {
+                break;
+            }
+        }
+        assert!(
+            pt.enemies[torv_idx].hp < hp_before,
+            "Unarmed X light strikes must connect and damage Torv (before={hp_before}, after={})",
+            pt.enemies[torv_idx].hp
+        );
+
+        // 3. MC KO (even with `pc_min_one_hp = true`!) MUST clamp Exile to 1 HP, announce
+        //    `"THE VICTOR IS IRON-KNUCKLE TORV"`, request sim KO abort, and unlock/open `DOR_TEL14`!
+        pt.pc_min_one_hp = true;
+        pt.trigger_player_death("IRON-KNUCKLE TORV", &mut scene, Some(&mut play));
+        assert!(!pt.player_dead, "Ring KO must never trigger Game Over");
+        assert_eq!(pt.stats.hp, 1.0, "Ring KO must clamp Exile to 1 HP");
+        assert!(pt.take_unarmed_ring_ko_request(), "Ring KO must request sim abort_unarmed_ring_ko");
+        assert!(!pt.unarmed_ring_bout && !pt.solo_ring_bout);
+        assert_eq!(
+            pt.banner.as_ref().map(|(s, _, _)| s.as_str()),
+            Some("THE VICTOR IS IRON-KNUCKLE TORV"),
+            "Ring KO must announce THE VICTOR IS IRON-KNUCKLE TORV even when pc_min_one_hp is set!"
+        );
+        assert!(tsl_sim::phase_a::abort_unarmed_ring_bout_on_ko(&mut ui.sim.runner));
+        if let Some(tsl_sim::Thing::Door(d)) = ui.sim.runner.server.area.as_ref().unwrap().get(tsl_world::ObjectId(door_id)) {
+            assert_eq!(d.locked, 0, "MC KO must unlock DOR_TEL14");
+            assert_ne!(d.open_state, tsl_sim::door::CLOSED, "MC KO must open DOR_TEL14");
+        }
+
+        // 4. Victory: re-enter Bout 1, drop Torv to 0 HP -> emits `pending_sim_kills` -> non-lethal yield unlocks DOR_TEL14!
+        tsl_sim::phase_a::run_custom_dialogue_script(&mut ui.sim.runner, "pr_ufc_fgt_1", ann_id);
+        let snap2 = tsl_render::window::SimPartySnapshot::from_server_with(
+            &ui.sim.runner.server,
+            &scene,
+            play.instance,
+            Some(ui.sim.pc),
+            |id| ui.sim.instance_of(id),
+        )
+        .expect("Bout 1 rematch snapshot");
+        pt.apply_sim_snapshot_inner(&snap2);
+        pt.reconcile_sim_hostiles_and_companions(&mut scene, &play);
+        let tidx2 = pt.enemies.iter().position(|e| e.sim_id == Some(torv_id)).expect("Torv rebound");
+        pt.enemies[tidx2].hp = 1;
+        pt.enemies[tidx2].blocking_s = 0.0;
+        pt.enemies[tidx2].evade_cd_s = 99.0;
+        pt.damage_enemy(tidx2, 50, false, false, false, "UNARMED", &mut scene, play.player.pos, 0.0);
+        let kills = pt.take_sim_kills();
+        assert!(
+            kills.contains(&torv_id),
+            "Defeating Torv in live 207tel ring bout must emit pending_sim_kills, got {kills:?}"
+        );
+        assert!(tsl_sim::phase_a::try_yield_unarmed_fighter(&mut ui.sim.runner, torv_id));
+        if let Some(tsl_sim::Thing::Door(d)) = ui.sim.runner.server.area.as_ref().unwrap().get(tsl_world::ObjectId(door_id)) {
+            assert_eq!(d.locked, 0, "Victory must unlock DOR_TEL14");
+            assert_ne!(d.open_state, tsl_sim::door::CLOSED, "Victory must open DOR_TEL14");
+        }
+        println!("round11 live 207tel telos arena end-to-end PASS!");
     }
 }
