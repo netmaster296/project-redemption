@@ -51,8 +51,11 @@ use crate::torment_philosophy::{exile_effective_intelligence, exile_effective_wi
 
 /// Idempotent Dantooine Politics & Enclave Ruin Arbitration bitmask (`12` B, `KIND_NUMBER`):
 /// - `bit 0` (`0x01`): Khoonda Land-Trust vs. Salvager Syndicate Charter resolved (`601dan`)
-/// - `bit 1` (`0x02`): Outcome sub-flag (`1` = Syndicate/Czerka foreclosure or extortion; `0` = Land-Trust/Sovereign)
-/// - `bit 2` (`0x04`): Outcome sub-flag (`1` = Fierce Sovereign Undivided/Purple Frontier Charter)
+/// - `bits 1..=2` (`0x06`): Land-charter outcome code when `bit 0` is set:
+///   - `0x00`: Khoonda Land-Trust backed (Light Side stewardship or Martial Dark Side levy)
+///   - `0x02` (`DAN_POL_LAND_SYNDICATE`): Salvager Syndicate / Czerka foreclosure
+///   - `0x04` (`DAN_POL_LAND_UNDIVIDED`): Fierce Sovereign Undivided/Purple Frontier Charter
+///   - `0x06` (`DAN_POL_LAND_EXTORTED`): Cold Extortion (Korren's syndicate escrow seized)
 /// - `bit 3` (`0x08`): Enclave Ruin & Sublevel Salvage Charter resolved (`605dan`)
 /// - `bit 4` (`0x10`): Outcome sub-flag (`1` = Enclave Relics Liquidated to Czerka/Exchange; `0` = Protected/Quarantined)
 /// - `bit 5` (`0x20`): `[Wisdom 15]` Dantooine Collapse Cadence intuitive perception completed
@@ -68,6 +71,8 @@ pub const CYCLE_A_BIT_DAN_CADENCE: u8 = 1 << 5;
 pub const DAN_POL_LAND_RESOLVED: u8 = 1 << 0;
 pub const DAN_POL_LAND_SYNDICATE: u8 = 1 << 1;
 pub const DAN_POL_LAND_UNDIVIDED: u8 = 1 << 2;
+pub const DAN_POL_LAND_OUTCOME_MASK: u8 = DAN_POL_LAND_SYNDICATE | DAN_POL_LAND_UNDIVIDED;
+pub const DAN_POL_LAND_EXTORTED: u8 = DAN_POL_LAND_SYNDICATE | DAN_POL_LAND_UNDIVIDED;
 pub const DAN_POL_RUIN_RESOLVED: u8 = 1 << 3;
 pub const DAN_POL_RUIN_EXPLOITED: u8 = 1 << 4;
 pub const DAN_POL_CYCLES_WIS15: u8 = 1 << 5;
@@ -106,6 +111,7 @@ const S_LAND_OPEN: &str = "pr_dp_l_op";
 const S_LAND_DONE: &str = "pr_dp_l_dn";
 const S_LAND_IS_SYND: &str = "pr_dp_l_sy";
 const S_LAND_IS_UND: &str = "pr_dp_l_un";
+const S_LAND_IS_EXT: &str = "pr_dp_l_ex";
 const S_RUIN_OPEN: &str = "pr_dp_r_op";
 const S_RUIN_DONE: &str = "pr_dp_r_dn";
 const S_RUIN_IS_EXP: &str = "pr_dp_r_ex";
@@ -114,6 +120,7 @@ const S_CHK_INT16: &str = "pr_dp_i16";
 const S_CHK_GOTO: &str = "pr_dp_g0";
 
 // Dialogue Escape-safe reply commit actions (<= 16 lowercase ASCII bytes)
+const S_ACT_BRIEF_LOG: &str = "pr_dp_a_brf";
 const S_ACT_LAND_LS: &str = "pr_dp_a_lls";
 const S_ACT_LAND_DS_MARTIAL: &str = "pr_dp_a_lds";
 const S_ACT_LAND_PURPLE: &str = "pr_dp_a_lpr";
@@ -128,7 +135,7 @@ const S_ACT_GOTO_ROUTE: &str = "pr_dp_a_g0";
 
 const ALL_DAN_POL_GLOBALS: [&str; 2] = [GLOBAL_DAN_POL_M, GLOBAL_CYCLE_MASK_A];
 
-const ALL_DAN_POL_RESREFS: [&str; 35] = [
+const ALL_DAN_POL_RESREFS: [&str; 37] = [
     JRL_DAN_POLITICS,
     "pr_dp_trust",
     "pr_dp_salv",
@@ -147,12 +154,14 @@ const ALL_DAN_POL_RESREFS: [&str; 35] = [
     S_LAND_DONE,
     S_LAND_IS_SYND,
     S_LAND_IS_UND,
+    S_LAND_IS_EXT,
     S_RUIN_OPEN,
     S_RUIN_DONE,
     S_RUIN_IS_EXP,
     S_CHK_WIS15,
     S_CHK_INT16,
     S_CHK_GOTO,
+    S_ACT_BRIEF_LOG,
     S_ACT_LAND_LS,
     S_ACT_LAND_DS_MARTIAL,
     S_ACT_LAND_PURPLE,
@@ -193,36 +202,41 @@ const _: () = {
 };
 
 // ====================================================================================================
-// Walkmesh-Verified Spawn Coordinates (Verified Against Live 601dan.wok & 605dan.wok)
+// Walkmesh-Verified Spawn Coordinates (Verified Against Live 601dan.mod & 605dan.mod .wok + .git)
 // ====================================================================================================
 
-/// `601dan` Khoonda NW stone courtyard (`601dana`, Material 4 Stone, 1.5 m walkable pad):
-/// 11.31 m from Lt. Maris Tane `[322.0, 116.0]`, 12.17 m from Sera Vane `[316.0, 96.0]`,
-/// 8.20 m clear of all retail objects, ~90 m clear of the Ebon Hawk landing pad.
-pub const POS_601_DAN_TRUST: [f32; 3] = [314.00, 108.00, 6.7830];
-pub const YAW_601_DAN_TRUST: f32 = -0.65;
+/// `601dan` Khoonda North Courtyard Terrace (`601dana`, Material 4 Stone, 1.0 m 360-deg walkable
+/// pad, `min_dist = 10.55 m` clear of all 348 creatures/placeables/doors/waypoints/triggers in
+/// `601dan.mod`, 19.70 m from Lt. Maris Tane `[322.0, 116.0]`, 40.50 m from Sera Vane, clear of
+/// `tr_player_front` and the Ebon Hawk landing pad).
+pub const POS_601_DAN_TRUST: [f32; 3] = [330.00, 134.00, 6.7462];
+pub const YAW_601_DAN_TRUST: f32 = -1.35;
 
-/// `601dan` East Khoonda yard (`601dana`, Material 4 Stone, 1.0 m walkable pad):
-/// 43.8 m from Lt. Maris Tane, 57.6 m from Sera Vane, 16.2 m from Akkere `[379.04, 133.77]`.
-pub const POS_601_DAN_SALV: [f32; 3] = [364.31, 127.14, 6.7828];
-pub const YAW_601_DAN_SALV: f32 = -2.15;
+/// `601dan` East Khoonda North Walkway (`601dana`, Material 4 Stone, 1.0 m 360-deg walkable pad,
+/// `min_dist = 5.62 m` clear of all 348 objects/waypoints/triggers in `601dan.mod`, 41.6 m from
+/// Lt. Maris Tane, 59.4 m from Sera Vane, clear of `WP_NORTH_DOOR_3` and `tr_player_front`, direct
+/// walkable line to Akkere `[379.04, 133.77]` and Elara Venn `[330.00, 134.00]`).
+pub const POS_601_DAN_SALV: [f32; 3] = [356.00, 140.00, 6.7852];
+pub const YAW_601_DAN_SALV: f32 = -2.05;
 
-/// `605dan` Open grass clearing north of Daraala's camp (`605danb`, Material 3 Grass, 1.5 m pad):
-/// 16.8 m clear of Daraala's Salvager Camp and 54.1 m north of `phase_c.rs` Disturbance #2 Rift.
+/// `605dan` Open grass clearing north of Daraala's camp (`605danb`, Material 3 Grass, 1.5 m pad,
+/// `min_dist = 9.44 m` clear of all 148 objects/waypoints/triggers in `605dan.mod`, 16.8 m clear
+/// of Daraala's Salvager Camp, 54.1 m north of `phase_c.rs` Disturbance #2 Rift `[168.0, 70.0]`).
 pub const POS_605_DAN_AUDITOR: [f32; 3] = [172.00, 124.00, 1.4104];
 pub const YAW_605_DAN_AUDITOR: f32 = -0.95;
 
-/// `605dan` Grand Ruined Jedi Enclave stone promenade (`605danc`, Material 4 Stone, 1.5 m pad):
-/// Direct line Clear to `Enclave_Door` approach (`16.5 m` from Tae-Palae, `65 m` from Daraala,
-/// `75 m` from Kath Hounds, `103 m` from `phase_c.rs` Disturbance #2 Rift `[168.0, 70.0]`).
-pub const POS_605_DAN_ENCLAVE_TERM: [f32; 3] = [130.00, 166.00, 1.5000];
-pub const YAW_605_DAN_ENCLAVE_TERM: f32 = 2.35;
+/// `605dan` Enclave Approach Ridge NW of Daraala's Camp (`605danb`, Material 3 Grass, 1.0 m pad,
+/// `min_dist = 7.66 m` clear of all 148 objects/waypoints/triggers in `605dan.mod`, direct line
+/// Clear from Daraala's camp, 11.31 m from Veyn Kell, 55.6 m clear of `tr_taep_conv`/Tae-Palae,
+/// and 62.1 m clear of `phase_c.rs` Disturbance #2 Rift `[168.0, 70.0]`).
+pub const POS_605_DAN_ENCLAVE_TERM: [f32; 3] = [164.00, 132.00, 1.6586];
+pub const YAW_605_DAN_ENCLAVE_TERM: f32 = -0.65;
 
-// Verified retail `appearance.2da` and `placeables.2da` rows
+// Verified retail `appearance.2da` and 0-based `placeables.2da` row indices
 const APP_ELARA_VENN: u16 = 14; // Commoner_Fem_Asian_01_A (N_CommF)
 const APP_DAX_KORREN: u16 = 474; // Onderon_Commoner_Mal_03 (N_OndComM1)
 const APP_VEYN_KELL: u16 = 472; // Onderon_Commoner_Mal_01 (N_OndComM1)
-const PLC_APP_COMP_DARK: u32 = 337; // CompPanel01_DarkGrey (PLC_CompPnl_b)
+const PLC_APP_COMP_DARK: u32 = 347; // 0-based row 347 = CompPanel01_DarkGrey (PLC_CompPnl_b)
 
 const FACTION_STANDARD_NEUTRAL: u32 = 5;
 const ALIGN_LIGHT: i32 = 2;
@@ -256,10 +270,11 @@ const ELARA_E2_DONE_UNDIV: &str = "Neither the Republic bureaucrats nor the synd
 const ELARA_E3_OPEN: &str = "You have the look of someone who has seen worlds glassed before. I am Elara Venn, factor for the Khoonda Land-Trust. Between Dax Korren's salvage consortium trying to foreclose our water deeds and mercenaries testing our outer fences, Khoonda is being carved up before the next harvest even sprouts.";
 const ELARA_E4_DETAILS: &str = "The Republic calls Dantooine a strategic breadbasket, then sends half a platoon and an invoice. Korren's syndicate -- backed by Czerka procurement accounts and Exchange credit brokers -- offers instant cash if we surrender title to the valley cisterns and the old Enclave ruins. Take their credits and we become tenants on our own graves. Refuse, and we hold this mud with farm rifles.";
 const ELARA_E5_LS_OUTCOME: &str = "You did not ask for a cut, and you did not lecture us about patience. With your guarantee logged in Khoonda's register, the Land-Trust can hold off Korren's foreclosures and keep our grain moving to Citadel Station. Thank you.";
-const ELARA_E6_DS_MARTIAL: &str = "You speak like a warlord, not a savior... and God help me, half the settlers behind that wall will still obey you because your boots do not shake when mercenaries rattle the fence. Take the defense levy. Khoonda keeps its dirt, and we remember who holds the leash.";
+const ELARA_E6_DS_MARTIAL: &str = "You speak like a warlord, not a savior... and stars help me, half the settlers behind that wall will still obey you because your boots do not shake when mercenaries rattle the fence. Take the defense levy. Khoonda keeps its dirt, and we remember who holds the leash.";
 const ELARA_E7_PURPLE_OUTCOME: &str = "An audited frontier charter -- soil deeds stay with Khoonda, salvage crews pay a mandatory militia defense tithe, and anyone who breaks border markers forfeits equipment to the town armory. Harsh, clean, and beholden to no distant Senate. We can live inside that bargain.";
-const ELARA_E8_WIS15_REPLY: &str = "You feel it too? Every generation, just when the grass covers the scorch scars from Exar Kun or Malak, the credit lines tighten, the scouts vanish, and armed men drift onto the plains like carrion birds. My grandfather swore Dantooine was not unlucky -- he swore someone kept tapping the glass every time we started to mend.";
-const ELARA_E9_INT16_REPLY: &str = "Wait -- pull those land-registry timestamps back up. Thirty years after Kun's burn, five years after Malak's orbital strike, and now the exact same credit freeze hits three months before mercenary dropships land on our ridge? That is not frontier neglect. Somebody has been timing the collapse of every Outer Rim breadbasket on a ledger.";
+const ELARA_E8_WIS15_REPLY: &str = "You feel it too? Every generation, just when the grass covers the scorch scars from the Mandalorian Wars or Malak's orbital fire, the credit lines tighten, the scouts vanish, and armed men drift onto the plains like carrion birds. My grandfather swore Dantooine was not unlucky -- he swore someone kept tapping the glass every time we started to mend.";
+const ELARA_E9_INT16_REPLY: &str = "Wait -- pull those land-registry timestamps back up. Forty years since Exar Kun's war shattered Ossus and drove the Jedi's archives here, then the Mandalorian Wars drained the Rim, then Malak burned the Enclave five years ago -- and now the exact same credit freeze hits three months before mercenary dropships land on our ridge? That is not frontier neglect. Somebody has been timing the collapse of every Outer Rim breadbasket on a ledger.";
+const ELARA_E10_DONE_EXTORT: &str = "Word reached Khoonda that you shook Dax Korren down for his syndicate escrow and broke his brokerage table yourself. The foreclosures stopped overnight, though nobody in the Land-Trust is fool enough to think you did it out of charity.";
 
 const DAX_E0_DONE_SYND: &str = "Water rights signed, salvage permits stamped, and Czerka's credit wire already cleared the orbit relay. Say what you want about sentiment -- my crews are bolting heavy repeater emplacements onto Khoonda's east wall tonight instead of praying to the Republic Senate.";
 const DAX_E1_DONE_TRUST: &str = "Elara Venn got her precious farm charter, and you got a pat on the back from people who cannot buy a single shield generator. When the next mercenary column marches up from the ruins, ask her how many blaster bolts a sheaf of wheat stops.";
@@ -267,14 +282,15 @@ const DAX_E2_DONE_UNDIV: &str = "Mandatory militia tithe, audited salvage zones,
 const DAX_E3_OPEN: &str = "Hold on. You do not walk like a Khoonda dirt-farmer, and you definitely do not walk like Republic brass. Dax Korren, Salvager Syndicate. If Elara Venn already fed you a speech about noble pioneers and greedy off-worlders, hear the balance sheet before you judge.";
 const DAX_E4_DETAILS: &str = "Khoonda is broke. Their wells are silted, their militia carries thirty-year-old carbines, and Czerka plus the Exchange are the only outfits willing to front capital on a world Malak already scorched once. Give my consortium foreclosure title over the outer cisterns and Enclave salvage lanes, and I put hard credits in your pocket and paid guns on the perimeter.";
 const DAX_E5_FORECLOSE: &str = "Finally -- someone on this backwater who can read a ledger without crying over dead Jedi. The foreclosure order is stamped, Czerka and the Exchange have their salvage corridor, and your finder's fee is already wired. Let the farmers adapt or move.";
-const DAX_E6_EXTORT: &str = "Easy -- easy! You want the syndicate's working escrow instead of a partnership? Fine. Take the credit chips, take the bond keys, and tell Korren's backers on Nar Shaddaa you broke the table yourself. Just remember who remembers a debt like this.";
+const DAX_E6_EXTORT: &str = "Easy -- easy! You want the syndicate's working escrow instead of a partnership? Fine. Take the credit chips, take the bond keys, and tell my backers on Nar Shaddaa you broke the table yourself. Just remember who remembers a debt like this.";
+const DAX_E7_DONE_EXTORT: &str = "You already cleaned out my working escrow and killed my standing with Nar Shaddaa's brokers. There is nothing left on this table to shake loose, so take your credits and walk.";
 
-const VEYN_E0_DONE_PROTECT: &str = "The Enclave charter terminal already locked the vaults under Khoonda municipal custody. My Czerka clients are furious, the Exchange brokers pulled their advances, and I am filing an empty manifest. Enjoy guarding charred stone.";
+const VEYN_E0_DONE_PROTECT: &str = "The Enclave charter terminal already locked the sublevel vaults behind Khoonda's jurisdiction. My Exchange brokers pulled their relic advances, and whatever non-volatile scrap remains under audit will not pay for the heavy cutters we staged. Enjoy guarding charred stone.";
 const VEYN_E1_DONE_EXPLOIT: &str = "The liquidation stamp hit the orbital relay ten minutes ago. Heavy cutters are already staging outside the sublevel doors. There is enough pre-war Jedi hardware down there to keep three Czerka foundries running through the winter.";
-const VEYN_E2_OPEN: &str = "Watch your footing around the flagstone cracks. Veyn Kell, licensed salvage auditor. That console across the grand promenade holds the old Republic Enclave land registry -- and right now both Czerka procurement and Khoonda's Land-Trust are waiting to see who breaks its custody seal.";
-const VEYN_E3_DETAILS: &str = "Everyone treats the Enclave ruins like a graveyard, which is why nobody noticed the audit logs still humming inside the plaza terminal. Whoever commits the custody charter at that console decides whether the sublevel vaults stay sealed for Khoonda, get stripped for Czerka and the Exchange, or fall under an armed frontier quarantine.";
+const VEYN_E2_OPEN: &str = "Watch your footing around the flagstone cracks. Veyn Kell, licensed salvage auditor. That console up along the northwest ridge holds the old Republic Enclave land registry -- and right now both Czerka procurement and Khoonda's Land-Trust are waiting to see who breaks its custody seal.";
+const VEYN_E3_DETAILS: &str = "Everyone treats the Enclave ruins like a graveyard, which is why nobody noticed the audit logs still humming inside the ridge terminal. Whoever commits the custody charter at that console decides whether the sublevel vaults stay sealed for Khoonda, get stripped for Czerka and the Exchange, or fall under an armed frontier quarantine.";
 
-/// Complete Entry #42 Rule 10 VO direction manifest for all 21 original spoken NPC entries in
+/// Complete Entry #42 Rule 10 VO direction manifest for all 23 original spoken NPC entries in
 /// `dantooine_politics.rs` (0 canonical voice cloning; `sound: [0; 16]` on every DLG node until
 /// Lane C synthesizes and verifies matching bespoke WAV + LIP pairs).
 pub const VO_ACTING_NOTES: &[VoActingNote] = &[
@@ -399,6 +415,18 @@ pub const VO_ACTING_NOTES: &[VoActingNote] = &[
         text: ELARA_E9_INT16_REPLY,
         acting_direction: "Sudden electric realization -- quickened breath on 'Wait -- pull those land-registry timestamps back up', then stark, chilling precision as the pattern clicks into place.",
     },
+    VoActingNote {
+        module: "601dan",
+        dlg_resref: DLG_DAN_TRUST,
+        node_id: "E10",
+        entry_index: 10,
+        proposed_vo_resref: "pr_w5_dan22",
+        speaker_name: "Elara Venn",
+        canonical_no_clone: false,
+        dramatic_stakes: "tense",
+        text: ELARA_E10_DONE_EXTORT,
+        acting_direction: "Guarded, wary relief -- grateful the foreclosures halted, yet keeping a clear-eyed, uneasy distance on 'not fool enough to think you did it out of charity'.",
+    },
     // Dax Korren (601dan, pr_dp_salv) -- slick, unsentimental syndicate broker; pragmatic, never cartoonish.
     VoActingNote {
         module: "601dan",
@@ -483,6 +511,18 @@ pub const VO_ACTING_NOTES: &[VoActingNote] = &[
         dramatic_stakes: "high_stakes",
         text: DAX_E6_EXTORT,
         acting_direction: "Startled, hands-up spike of adrenaline on 'Easy -- easy!', tightening into rattled, resentful compliance and a low, venomous parting warning.",
+    },
+    VoActingNote {
+        module: "601dan",
+        dlg_resref: DLG_DAN_SALV,
+        node_id: "E7",
+        entry_index: 7,
+        proposed_vo_resref: "pr_w5_dan23",
+        speaker_name: "Dax Korren",
+        canonical_no_clone: false,
+        dramatic_stakes: "tense",
+        text: DAX_E7_DONE_EXTORT,
+        acting_direction: "Flat, cold hostility -- clipped, drained of all merchant charm, low venom on 'take your credits and walk'.",
     },
     // Veyn Kell (605dan, pr_dp_audit) -- dry, clinical corporate appraiser at the Enclave ruins.
     VoActingNote {
@@ -951,12 +991,18 @@ pub fn build_trust_dlg() -> Dlg {
             "",
             vec![link(0, S_LAND_OPEN), link(5, S_CHK_WIS15), rlink(7)],
         ),
+        // E10: Resolved via Cold Extortion on Dax Korren
+        node(
+            ELARA_E10_DONE_EXTORT,
+            "",
+            vec![link(5, S_CHK_WIS15), link(6, S_CHK_INT16), rlink(7)],
+        ),
     ];
     let replies = vec![
-        // R0: Ask for full stakes
+        // R0: Ask for full stakes (Escape-safe journal briefing log only, zero rewards/globals)
         node(
             "Lay out the dispute between Khoonda's Land-Trust and Korren's syndicate.",
-            "",
+            S_ACT_BRIEF_LOG,
             vec![rlink(4)],
         ),
         // R1: Light Side commitment
@@ -985,7 +1031,7 @@ pub fn build_trust_dlg() -> Dlg {
         ),
         // R5: [Wisdom 15] Cycles perception commit
         node(
-            "[Wisdom 15] Listen to the silence under these fields. Exar Kun, Malak, now mercenaries circling Khoonda -- Dantooine is not cursed by chance. Something bleeds this frontier on a deliberate rhythm before it can ever heal.",
+            "[Wisdom 15] Listen to the silence under these fields. Exar Kun's shadow from Ossus, the Mandalorian Wars, Malak's fire over the Enclave, now mercenaries circling Khoonda -- Dantooine is not cursed by chance. Something bleeds this frontier on a deliberate rhythm before it can ever heal.",
             S_ACT_CYCLES_WIS15,
             vec![rlink(8)],
         ),
@@ -1001,6 +1047,7 @@ pub fn build_trust_dlg() -> Dlg {
     wrap_dlg(
         0,
         vec![
+            link(10, S_LAND_IS_EXT),
             link(2, S_LAND_IS_UND),
             link(1, S_LAND_IS_SYND),
             link(0, S_LAND_DONE),
@@ -1017,7 +1064,7 @@ pub fn build_trust_dlg() -> Dlg {
 
 pub fn build_salv_dlg() -> Dlg {
     let entries = vec![
-        // E0: Resolved via Syndicate foreclosure/extortion
+        // E0: Resolved via Syndicate foreclosure
         node(DAX_E0_DONE_SYND, "", vec![rlink(5)]),
         // E1: Resolved in favor of Land-Trust
         node(DAX_E1_DONE_TRUST, "", vec![rlink(5)]),
@@ -1040,10 +1087,12 @@ pub fn build_salv_dlg() -> Dlg {
         node(DAX_E5_FORECLOSE, "", vec![rlink(5)]),
         // E6: Brutal extortion outcome
         node(DAX_E6_EXTORT, "", vec![rlink(5)]),
+        // E7: Revisit after Cold Extortion
+        node(DAX_E7_DONE_EXTORT, "", vec![rlink(5)]),
     ];
     let replies = vec![
-        // R0: Hear the syndicate's pitch
-        node("Show me your balance sheet, Korren.", "", vec![rlink(4)]),
+        // R0: Hear the syndicate's pitch (Escape-safe journal briefing log only)
+        node("Show me your balance sheet, Korren.", S_ACT_BRIEF_LOG, vec![rlink(4)]),
         // R1: Ruthless Dark Side foreclosure
         node(
             "[Dark Side] Sentiment will not arm Khoonda. Foreclose their water deeds, open the strip-salvage lanes to Czerka and the Exchange, and transfer my cut.",
@@ -1070,6 +1119,7 @@ pub fn build_salv_dlg() -> Dlg {
     wrap_dlg(
         0,
         vec![
+            link(7, S_LAND_IS_EXT),
             link(2, S_LAND_IS_UND),
             link(0, S_LAND_IS_SYND),
             link(1, S_LAND_DONE),
@@ -1092,13 +1142,13 @@ pub fn build_auditor_dlg() -> Dlg {
         node(VEYN_E1_DONE_EXPLOIT, "", vec![rlink(2)]),
         // E2: Open greeting (Escape-safe)
         node(VEYN_E2_OPEN, "", vec![rlink(0), rlink(2)]),
-        // E3: Details pointing to the Enclave Ruin Charter Terminal on the grand promenade
+        // E3: Details pointing to the Enclave Ruin Charter Terminal on the northwest ridge
         node(VEYN_E3_DETAILS, "", vec![rlink(1), rlink(2)]),
     ];
     let replies = vec![
         node(
-            "What makes an old Enclave plaza terminal worth Czerka's attention?",
-            "",
+            "What makes an old Enclave ridge terminal worth Czerka's attention?",
+            S_ACT_BRIEF_LOG,
             vec![rlink(3)],
         ),
         node(
@@ -1145,8 +1195,9 @@ pub fn build_enclave_term_dlg() -> Dlg {
             "[DANTOOINE ENCLAVE REGISTRY TERMINAL -- CUSTODY CHARTER PENDING]\n\
              Two competing custody writs await counter-signature for the ruined Jedi Enclave \
              sublevel vaults beyond the courtyard doors: a Khoonda Municipal Protection Seal and \
-             a Czerka-Exchange Strip-Salvage Liquidation Permit. Historical sacking telemetry from \
-             Exar Kun's war through Darth Malak's orbital strike is also queued in memory.",
+             a Czerka-Exchange Strip-Salvage Liquidation Permit. Historical frontier-collapse \
+             telemetry from Exar Kun's Sith War forty years ago through Darth Malak's orbital \
+             strike five years ago is also queued in memory.",
             "",
             vec![
                 link(0, S_RUIN_OPEN),
@@ -1175,9 +1226,10 @@ pub fn build_enclave_term_dlg() -> Dlg {
         node(
             "[ARCHIVAL ECHO -- REPUBLIC COLLAPSE CADENCE]\n\
              Even stripped to cold stone and broken circuits, the Enclave holds the memory of \
-             repeated fracture. Exar Kun's assault, Malak's bombardment, and now the slow \
-             strangulation of Khoonda's supply lanes vibrate on the same grim tempo -- a frontier \
-             kept forever one push from breaking.",
+             repeated fracture. Exar Kun's war that shattered Ossus and drove the Order here, \
+             the Mandalorian Wars, Malak's bombardment, and now the slow strangulation of \
+             Khoonda's supply lanes vibrate on the same grim tempo -- a frontier kept forever \
+             one push from breaking.",
             "",
             vec![
                 link(0, S_RUIN_OPEN),
@@ -1192,9 +1244,9 @@ pub fn build_enclave_term_dlg() -> Dlg {
         node(
             "[ANALYTICAL CROSS-CHECK -- REPUBLIC COLLAPSE CADENCE VERIFIED]\n\
              Overlaying forty years of Dantooine tax receipts, hyperlane insurance spikes, and \
-             Enclave bombardment timestamps exposes a stark statistical anomaly: Republic \
-             stabilization budgets stall on a repeating cycle directly preceding every Outer Rim \
-             military shock. Dantooine's vulnerability is structural, not accidental.",
+             frontier war timestamps since Ossus fell exposes a stark statistical anomaly: \
+             Republic stabilization budgets stall on a repeating cycle directly preceding every \
+             Outer Rim military shock. Dantooine's vulnerability is structural, not accidental.",
             "",
             vec![
                 link(0, S_RUIN_OPEN),
@@ -1243,7 +1295,7 @@ pub fn build_enclave_term_dlg() -> Dlg {
         ),
         // R3: [Wisdom 15] Cycles intuitive perception commit
         node(
-            "[Wisdom 15] Steady your hand against the console and listen past the static -- trace the recurring shockwave binding Exar Kun's ruin, Malak's fire, and Khoonda's slow ruin.",
+            "[Wisdom 15] Steady your hand against the console and listen past the static -- trace the recurring shockwave binding Ossus's fall, Malak's bombardment of this Enclave, and Khoonda's slow strangulation.",
             S_ACT_CYCLES_WIS15,
             vec![rlink(3)],
         ),
@@ -1325,10 +1377,16 @@ pub fn run_custom_dialogue_script(
         S_LAND_OPEN => Some(Some(i32::from((mask & DAN_POL_LAND_RESOLVED) == 0))),
         S_LAND_DONE => Some(Some(i32::from((mask & DAN_POL_LAND_RESOLVED) != 0))),
         S_LAND_IS_SYND => Some(Some(i32::from(
-            (mask & DAN_POL_LAND_RESOLVED) != 0 && (mask & DAN_POL_LAND_SYNDICATE) != 0,
+            (mask & DAN_POL_LAND_RESOLVED) != 0
+                && (mask & DAN_POL_LAND_OUTCOME_MASK) == DAN_POL_LAND_SYNDICATE,
         ))),
         S_LAND_IS_UND => Some(Some(i32::from(
-            (mask & DAN_POL_LAND_RESOLVED) != 0 && (mask & DAN_POL_LAND_UNDIVIDED) != 0,
+            (mask & DAN_POL_LAND_RESOLVED) != 0
+                && (mask & DAN_POL_LAND_OUTCOME_MASK) == DAN_POL_LAND_UNDIVIDED,
+        ))),
+        S_LAND_IS_EXT => Some(Some(i32::from(
+            (mask & DAN_POL_LAND_RESOLVED) != 0
+                && (mask & DAN_POL_LAND_OUTCOME_MASK) == DAN_POL_LAND_EXTORTED,
         ))),
         S_RUIN_OPEN => Some(Some(i32::from((mask & DAN_POL_RUIN_RESOLVED) == 0))),
         S_RUIN_DONE => Some(Some(i32::from((mask & DAN_POL_RUIN_RESOLVED) != 0))),
@@ -1347,6 +1405,12 @@ pub fn run_custom_dialogue_script(
         ))),
 
         // --- Escape-Safe Reply Commit Actions (Strictly Idempotent via PR_DAN_POL_M) ---
+        S_ACT_BRIEF_LOG => {
+            if (mask & (DAN_POL_LAND_RESOLVED | DAN_POL_RUIN_RESOLVED)) == 0 {
+                set_journal_state(runner, 10, false);
+            }
+            Some(None)
+        }
         S_ACT_LAND_LS => {
             if (mask & DAN_POL_LAND_RESOLVED) == 0 {
                 set_dan_pol_bits(runner, DAN_POL_LAND_RESOLVED);
@@ -1475,7 +1539,7 @@ pub fn run_custom_dialogue_script(
         }
         S_ACT_SALV_EXTORT => {
             if (mask & DAN_POL_LAND_RESOLVED) == 0 {
-                set_dan_pol_bits(runner, DAN_POL_LAND_RESOLVED | DAN_POL_LAND_SYNDICATE);
+                set_dan_pol_bits(runner, DAN_POL_LAND_RESOLVED | DAN_POL_LAND_EXTORTED);
                 let _ = adjust_rep_with_notice(
                     runner,
                     FactionId::Exchange,
@@ -1791,6 +1855,13 @@ fn spawn_enclave_console(
     true
 }
 
+/// True while the Battle of Khoonda siege on `601dan` is actively underway (`601DAN_Battle_Start > 0`
+/// and `601DAN_Winners == 0`). Civilian political factors stay off the plaza during the live assault.
+pub fn is_khoonda_battle_active(runner: &Runner) -> bool {
+    faction_bridge::read_global_any(runner, "601DAN_Battle_Start") > 0
+        && faction_bridge::read_global_any(runner, "601DAN_Winners") == 0
+}
+
 /// Ensures Dantooine Political Arbitration & Enclave Ruin Charter hooks are spawned across
 /// `601dan` and `605dan`. 100% idempotent; returns count of newly spawned entities.
 pub fn ensure_module_hooks(runner: &mut Runner) -> usize {
@@ -1803,6 +1874,9 @@ pub fn ensure_module_hooks(runner: &mut Runner) -> usize {
     let mut added = 0usize;
     match module.as_str() {
         "601dan" => {
+            if is_khoonda_battle_active(runner) {
+                return 0;
+            }
             if spawn_political_npc(
                 runner,
                 TAG_DAN_TRUST,
@@ -1945,6 +2019,13 @@ mod tests {
                 assert!(txt.is_ascii(), "{dlg_name} E{ei}: non-ASCII prose");
                 assert!(!txt.contains('*') && !txt.contains('{') && !txt.contains('}'));
                 assert!(!txt.contains("PR_") && !txt.contains("601dan") && !txt.contains("605dan"));
+                assert!(
+                    !txt.contains("God ")
+                        && !txt.contains("Thirty years")
+                        && !txt.contains("Kun's burn")
+                        && !txt.contains("tell Korren's backers"),
+                    "{dlg_name} E{ei}: canon/register regression"
+                );
                 for lk in &e.links {
                     assert!(
                         (lk.index as usize) < dlg.replies.len(),
@@ -1991,7 +2072,7 @@ mod tests {
         // 2. VO_ACTING_NOTES exact verbatim parity with every spoken NPC entry + Entry #42 schema.
         let dlgs_map: std::collections::HashMap<&str, Dlg> = all_dlgs().into_iter().collect();
         let mut seen_vo = std::collections::HashSet::new();
-        assert_eq!(VO_ACTING_NOTES.len(), 21);
+        assert_eq!(VO_ACTING_NOTES.len(), 23);
         for note in VO_ACTING_NOTES {
             assert!(note.proposed_vo_resref.len() <= 16);
             assert!(
@@ -2274,6 +2355,72 @@ mod tests {
         assert_eq!(get_rep(&r2, FactionId::Czerka), 4);
         assert_eq!(get_rep(&r2, FactionId::Exchange), 0);
         assert_eq!(run_custom_dialogue_script(&mut r2, S_RUIN_IS_EXP, 0), Some(Some(1)));
+
+        // Branch C: Cold Extortion (S_ACT_SALV_EXTORT) uses distinct 0x06 outcome code so revisits
+        // NEVER contradict into Syndicate Foreclosure (E0/E1) or Sovereign Charter (E2)!
+        let mut r3 = minimal_runner("601dan", 12, 12);
+        assert_eq!(ensure_module_hooks(&mut r3), 2);
+        let trust_id = find_creature_by_tag(&r3, TAG_DAN_TRUST).unwrap();
+        let salv_id = find_creature_by_tag(&r3, TAG_DAN_SALV).unwrap();
+        let _ = run_custom_dialogue_script(&mut r3, S_ACT_BRIEF_LOG, trust_id);
+        let plot_exo = Some(JRL_DAN_POLITICS.as_bytes().to_vec());
+        if let Some(idx) = r3.server.party.journal.find(&plot_exo) {
+            assert_eq!(r3.server.party.journal.entries[idx].state, 10);
+        }
+        let _ = run_custom_dialogue_script(&mut r3, S_ACT_SALV_EXTORT, salv_id);
+        assert_eq!(get_rep(&r3, FactionId::Exchange), -6);
+        assert_eq!(get_rep(&r3, FactionId::Czerka), -4);
+        assert_eq!(run_custom_dialogue_script(&mut r3, S_LAND_IS_EXT, 0), Some(Some(1)));
+        assert_eq!(run_custom_dialogue_script(&mut r3, S_LAND_IS_SYND, 0), Some(Some(0)));
+        assert_eq!(run_custom_dialogue_script(&mut r3, S_LAND_IS_UND, 0), Some(Some(0)));
+        // Live re-entry on Elara opens E10 (extortion) and on Dax opens E7 (extortion)!
+        let mut quiet = crate::script::Quiet;
+        assert!(run_custom_object_script(&mut r3, S_OBJ_TRUST, trust_id));
+        let _ = crate::dialogue::advance(&mut r3, &mut quiet, true, 60_000);
+        assert_eq!(
+            r3.server
+                .dialogue
+                .owned(trust_id)
+                .unwrap()
+                .shown
+                .as_ref()
+                .unwrap()
+                .entry,
+            10
+        );
+        let _ = crate::dialogue::reply(&mut r3, &mut quiet, trust_id, crate::dialogue::PLAYER, 2);
+        let _ = crate::dialogue::advance(&mut r3, &mut quiet, true, 60_000);
+        crate::dialogue::update(&mut r3, &mut quiet);
+        crate::dialogue::close_finished(&mut r3, &mut quiet);
+        assert!(crate::dialogue::running(&r3).is_none(), "Elara E10 exit must close dialog");
+        assert_eq!(r3.server.dialogue.gui_state, 0, "Elara E10 exit must reset gui_state");
+        r3.server.dialogue.notes.clear();
+        assert!(run_custom_object_script(&mut r3, S_OBJ_SALV, salv_id));
+        let _ = crate::dialogue::advance(&mut r3, &mut quiet, true, 60_000);
+        let saw_dax_extort_e7 = r3.server.dialogue.notes.iter().any(|n| match n {
+            crate::dialogue::Note::Bark { owner, entry } => *owner == salv_id && *entry == 7,
+            crate::dialogue::Note::Entry { owner, entry, .. } => *owner == salv_id && *entry == 7,
+            _ => false,
+        });
+        assert!(
+            saw_dax_extort_e7,
+            "Dax Korren revisit after extortion MUST deliver E7, got notes={:?}",
+            r3.server.dialogue.notes
+        );
+
+        // Battle-of-Khoonda guard: skip spawning on 601dan while battle is actively underway,
+        // then allow spawning cleanly once 601DAN_Winners > 0.
+        let mut r4 = minimal_runner("601dan", 12, 12);
+        let _ = globals::add(&mut r4.server.globals, b"601DAN_Battle_Start", globals::KIND_NUMBER);
+        let _ = globals::add(&mut r4.server.globals, b"601DAN_Winners", globals::KIND_NUMBER);
+        let _ = globals::set_value_number(&mut r4.server.globals, b"601DAN_Battle_Start", 1);
+        let _ = globals::set_value_number(&mut r4.server.globals, b"601DAN_Winners", 0);
+        assert!(is_khoonda_battle_active(&r4));
+        assert_eq!(ensure_module_hooks(&mut r4), 0, "must skip spawning during Battle of Khoonda");
+        assert!(find_creature_by_tag(&r4, TAG_DAN_TRUST).is_none());
+        let _ = globals::set_value_number(&mut r4.server.globals, b"601DAN_Winners", 1);
+        assert!(!is_khoonda_battle_active(&r4));
+        assert_eq!(ensure_module_hooks(&mut r4), 2, "must spawn cleanly once battle finishes");
     }
 
     #[test]
@@ -2342,6 +2489,15 @@ mod tests {
             let area = r.server.area.as_ref().expect("area");
             let aud_id = find_creature_by_tag(&r, TAG_DAN_AUDITOR).expect("Veyn Kell");
             let term_id = find_placeable_by_tag(&r, TAG_DAN_ENCLAVE_TERM).expect("Enclave Terminal");
+            match area.get(ObjectId(term_id)) {
+                Some(Thing::Placeable(p)) => {
+                    assert_eq!(
+                        p.appearance, 347,
+                        "Enclave Terminal MUST use 0-based placeables.2da row 347 (PLC_CompPnl_b), NOT 337 (PLC_holodan)"
+                    );
+                }
+                _ => panic!("expected Enclave Terminal placeable"),
+            }
             for (label, oid) in [("pr_dp_audit", aud_id), ("pr_dp_enclv", term_id)] {
                 let pos = area.get(ObjectId(oid)).unwrap().object().position();
                 let pt = [pos[0], pos[1], pos[2] + 0.35];
@@ -2362,6 +2518,11 @@ mod tests {
                 assert!(
                     dist_rift >= 40.0,
                     "605dan {label} too close to phase_c Rift ({dist_rift:.2} m)"
+                );
+                let dist_taep = ((pos[0] - 129.91).powi(2) + (pos[1] - 167.46).powi(2)).sqrt();
+                assert!(
+                    dist_taep >= 40.0,
+                    "605dan {label} too close to Tae-Palae cutscene ({dist_taep:.2} m)"
                 );
             }
         }
