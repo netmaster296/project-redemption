@@ -48,25 +48,29 @@
 
 ---
 
-## 3. Integrator Wiring Guide (`telos_runtime.rs` / `play_ui.rs` / `window.rs`)
+## 3. Integrator Wiring Guide (`telos_runtime.rs` / `dialogue.rs` / `play_ui.rs` / `window.rs`)
 
-1. **On Module Load (`231tel`, `232tel`, `233tel`, or any non-`003ebo` area):**
+1. **NWScript Dispatcher & Native `.dlg` Registration (Zero Escape-Key Exploits!):**
+   - Route `pr_glm_*`, `pr_kr_*`, and `pr_epi_*` dialogue scripts to `tsl_render::telos_tank_golem_narrative::run_golem_dialogue_script_vm(runner, name)` (or boolean wrapper `run_golem_dialogue_script(runner, name)`).
+   - Call `register_all_golem_narrative_dlgs(&mut runner)` on Telos module entry to register all 6 native `.dlg`s:
+     - `pr_tel_golem75` (`build_golem_cutscene_dlg`, carrying Wave 4D VO + `LIP V1.0` ResRefs `pr_tel_vo_glm01..06` on `E0..E3, E5, E6`)
+     - `pr_tel_kreia_g` (`build_kreia_confrontation_dlg`, including inline meditation handoff on Variant A)
+     - `pr_tel_kreia_m` (`build_kreia_meditation_dlg`, gated by `pr_kr_c_med` outside `003ebo`)
+     - `pr_tel_epi1`, `pr_tel_epi2`, `pr_tel_epi3` (`build_epiphany_dlg` for all 3 Telos `+INT` epiphanies)
+2. **On Module Load (`231tel`, `232tel`, `233tel`, or any non-`003ebo` area):**
    - Call `golem_narrative.sync_from_runner(&runner)`.
-2. **When `TelosTankBossState::tick` emits `TankBossAction::TriggerAwakenedGolemCutscene { sim_id, boss_pos, boss_facing, boss_hp_frac, optical_pov_pos }`:**
+3. **When `TelosTankBossState::tick` emits `TankBossAction::TriggerAwakenedGolemCutscene { sim_id, boss_pos, boss_facing, boss_hp_frac, optical_pov_pos }`:**
    - Call `golem_narrative.on_tank_boss_cutscene_trigger(sim_id, boss_pos, boss_facing, boss_hp_frac, optical_pov_pos, exile_pos, Some(&mut runner))`.
-   - Drive the returned `GolemNarrativeAction`s (audio SFX, `vision.apply_to_frame_effects(gpu.frame_effects_mut())`, camera override via `vision.pov_camera()`).
-   - Display `golem_narrative.current_node(&ExileNarrativeStats::from_runner(&runner))` (or mount `build_golem_cutscene_dlg(&stats)`).
-3. **Every Frame While Active:**
+   - Register `build_golem_cutscene_dlg(&ExileNarrativeStats::from_runner(&runner))` as `"pr_tel_golem75"` and launch `ActionStartConversation(pc_id, "pr_tel_golem75")`.
+   - On `dialog_just_closed`: call **`let early_sight = golem_narrative.finalize_golem_cutscene_exit(runner);`** -> NEVER inspect `stats.passes_early_force_sight()` directly on dialog close! `finalize_golem_cutscene_exit` reads `PR_TEL_GOLEM_FSIGHT` (which ONLY becomes `1` when the player clicked the `[Intelligence 16]` breakthrough reply firing `pr_glm_fsight`), resets Force-Sight POV camera/FX, and returns `early_sight` for `tank_boss.resume_from_awakened_cutscene(early_sight, scene)`.
+4. **Every Frame While Active:**
    - Call `golem_narrative.step_vision(dt)`.
    - If `golem_narrative.vision_state().active`, apply `apply_to_frame_effects(gpu.frame_effects_mut())` and override scene camera with `vision_state().pov_camera()` when `Some(cam)`.
-4. **On Player Reply (`select_reply`) or Emergency Abort (`abort_active_dialogue`):**
-   - Handle `GolemNarrativeAction::ResumeTankBoss { sim_id, early_force_sight_unlocked }` -> call `tank_boss.resume_from_awakened_cutscene(early_force_sight_unlocked, &mut scene)`.
-   - Handle `GolemNarrativeAction::SetVisionState(v)` -> `v.apply_to_frame_effects(gpu.frame_effects_mut())` (automatically disables Force Sight & clears POV camera when `v.active == false`).
 5. **When `TelosTankBossState` emits `TankBossAction::NotifyBossDefeatedForNarrative { sim_id, boss_pos, honor_awakened }`:**
    - Let `TankBossAction::SyncBossDeath { sim_id }` run unconditionally (keeps `tr_shuttle.ncs` / `TelosShuttle` 100% unlocked!).
-   - Call `golem_narrative.on_tank_boss_defeated(sim_id, boss_pos, honor_awakened, &stats, Some(&mut runner))`.
+   - Call `golem_narrative.on_tank_boss_defeated(sim_id, boss_pos, honor_awakened, &stats, Some(&mut runner))`, register `"pr_tel_kreia_g"`, and on close call `golem_narrative.finalize_kreia_confrontation_exit(runner)`.
 6. **Outside-Ebon-Hawk Kreia Talk Hook:**
-   - When talking to Kreia in any module where `golem_narrative.can_offer_kreia_outside_meditation(&module, Some(&runner))` is `true`, surface the one-time reply *"About the vision from the Tank Droid -- guide me through Force Sight cleanly, here."* -> call `golem_narrative.start_kreia_outside_meditation(&stats, Some(&mut runner))`.
+   - When talking to Kreia in any module where `golem_narrative.can_offer_kreia_outside_meditation(&module, Some(&runner))` is `true` (or `run_golem_dialogue_script(runner, "pr_kr_c_med")`), launch `"pr_tel_kreia_m"` (completing it fires `pr_kr_medend`, setting `PR_KREIA_EXT_FSIGHT: 1 -> 2` and `000_Kreia_Sight: 0 -> 1`).
 
 ---
 
