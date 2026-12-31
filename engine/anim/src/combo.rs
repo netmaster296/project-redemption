@@ -75,6 +75,10 @@ pub enum MeleeWeaponArchetype {
     /// Heavy top-weighted one-handed axes (`Gammorean_Battleaxe`) — wide hacking cuts & heavy
     /// overhead executioner cleaves (`rk_axe_*`).
     HeavyAxe,
+    /// Dual-wield non-lightsaber melee weapons (twin vibroswords, dual vibroblades, dual short
+    /// swords, dual stun batons) — bespoke grounded weighted steel choreography (`rk_dwm_*`)
+    /// distinct from both vanilla `g4r1`/`g4a*` and Jedi Jar'Kai plasma `rk_dw_*`.
+    DualVibroblade,
 }
 
 /// Four distinct unarmed martial-arts disciplines mapping all 14 authored unarmed combat clips
@@ -425,6 +429,11 @@ pub struct CombatComboState {
     combo_path: Vec<StrikeKind>,
     /// True when the current attack was launched as an `Evade -> X/Y` dodge counter.
     dodge_counter: bool,
+    /// True when the currently executing evade is moving forward toward the opponent
+    /// (`CombatInput::EvadeForward` or 360-deg forward-aimed dodge).
+    active_evade_is_forward: bool,
+    /// True when the active opener attack was launched directly from a forward dodge (`Forward Evade -> X/Y`).
+    forward_dodge_attack: bool,
     /// True when `EvadeBack` fell back to `rk_evade_l` because `rk_evade_b` is absent.
     evade_back_fallback: bool,
     /// True when the active evade is a Force-Jump Aerial Enemy-Vault (`CombatInput::EvadeVault`).
@@ -491,6 +500,8 @@ impl CombatComboState {
             attack_rate_scale: 1.0,
             combo_path: Vec::with_capacity(6),
             dodge_counter: false,
+            active_evade_is_forward: false,
+            forward_dodge_attack: false,
             evade_back_fallback: false,
             is_vault_evade: false,
             target_kneeling: false,
@@ -761,6 +772,38 @@ impl CombatComboState {
         self.dodge_counter && matches!(self.active_kind, ActiveKind::Attack { .. })
     }
 
+    /// True while the active evade is a forward dodge (`EvadeForward` or 360-deg forward-aimed evade).
+    #[inline]
+    pub fn is_forward_evading(&self) -> bool {
+        self.active_kind == ActiveKind::Evade && self.active_evade_is_forward
+    }
+
+    /// Marks whether the currently active evade is traveling forward (used by 360-deg aimed evades).
+    #[inline]
+    pub fn mark_active_evade_forward(&mut self, is_forward: bool) {
+        if self.active_kind == ActiveKind::Evade {
+            self.active_evade_is_forward = is_forward;
+        }
+    }
+
+    /// True when the active attack was launched directly out of a forward dodge (`Forward Dodge -> X/Y`).
+    #[inline]
+    pub fn is_forward_dodge_attack(&self) -> bool {
+        self.forward_dodge_attack && matches!(self.active_kind, ActiveKind::Attack { .. })
+    }
+
+    /// True when the active attack is a Forward Dodge + Light (`X`) gap-closing lunging attack.
+    #[inline]
+    pub fn is_forward_dodge_light_lunge(&self) -> bool {
+        self.forward_dodge_attack && matches!(self.active_kind, ActiveKind::Attack { is_heavy: false, .. })
+    }
+
+    /// True when the active attack is a Forward Dodge + Heavy (`Y`) wide AoE sweep attack.
+    #[inline]
+    pub fn is_forward_dodge_heavy_aoe(&self) -> bool {
+        self.forward_dodge_attack && matches!(self.active_kind, ActiveKind::Attack { is_heavy: true, .. })
+    }
+
     /// Formats the active combo path for the live HUD (e.g. `"X - X - Y"` or `"EVADE -> X"`).
     pub fn combo_path_tokens(&self) -> String {
         if self.combo_path.is_empty() {
@@ -808,6 +851,8 @@ impl CombatComboState {
         self.has_split_recovery = false;
         self.combo_path.clear();
         self.dodge_counter = false;
+        self.active_evade_is_forward = false;
+        self.forward_dodge_attack = false;
         self.evade_back_fallback = false;
         self.is_vault_evade = false;
         self.buffered = None;
@@ -1076,9 +1121,15 @@ impl CombatComboState {
         }
     }
 
-    /// Resolves the best available guard clip for the current wield (Jar'Kai `rk_dw_guard`,
-    /// Saberstaff `rk_st_guard`, single-blade `rk_ls_guard`, or unarmed `rk_ua_guard`).
+    /// Resolves the best available guard clip for the current wield (Dual-Melee `rk_dwm_guard`,
+    /// Jar'Kai `rk_dw_guard`, Saberstaff `rk_st_guard`, single-blade `rk_ls_guard`, or unarmed `rk_ua_guard`).
     pub fn resolve_guard_clip(&self, catalog: &ClipMetadataCatalog) -> String {
+        if self.wield == WeaponWield::DualWield
+            && self.melee_archetype == MeleeWeaponArchetype::DualVibroblade
+            && catalog.get("rk_dwm_guard").is_some()
+        {
+            return "rk_dwm_guard".to_string();
+        }
         for &cand in guard_clip_candidates(self.wield) {
             if catalog.get(cand).is_some() {
                 return cand.to_string();
@@ -1087,9 +1138,15 @@ impl CombatComboState {
         guard_clip_candidates(self.wield).last().copied().unwrap_or("g2r1").to_string()
     }
 
-    /// Resolves the best available combat run clip for the current wield (`rk_dw_run` / `rk_st_run`
+    /// Resolves the best available combat run clip for the current wield (`rk_dwm_run` / `rk_dw_run` / `rk_st_run`
     /// with seamless fallback to vanilla `runds` / `runst` / `runss` / `run`).
     pub fn resolve_run_clip(&self, catalog: &ClipMetadataCatalog) -> String {
+        if self.wield == WeaponWield::DualWield
+            && self.melee_archetype == MeleeWeaponArchetype::DualVibroblade
+            && catalog.get("rk_dwm_run").is_some()
+        {
+            return "rk_dwm_run".to_string();
+        }
         for &cand in run_clip_candidates(self.wield) {
             if catalog.get(cand).is_some() {
                 return cand.to_string();
@@ -1099,7 +1156,7 @@ impl CombatComboState {
     }
 
     /// Resolves the best available crowd-clearing spin finisher for the current wield
-    /// (`rk_dw_crit_spin` / `rk_dw_spin` / `rk_st_spin` / `rk_ls_hvy_spin` / `rk_spin_heel`, or
+    /// (`rk_dwm_spin` / `rk_dw_crit_spin` / `rk_dw_spin` / `rk_st_spin` / `rk_ls_hvy_spin` / `rk_spin_heel`, or
     /// verified vanilla mocap flurry/power finishers when [`Self::use_vanilla_melee_mocap`] is true).
     pub fn resolve_spin_finisher_clip(&self, catalog: &ClipMetadataCatalog) -> String {
         if self.mode.is_redeemed()
@@ -1116,6 +1173,12 @@ impl CombatComboState {
                     return cand.to_string();
                 }
             }
+        }
+        if self.wield == WeaponWield::DualWield
+            && self.melee_archetype == MeleeWeaponArchetype::DualVibroblade
+            && catalog.get("rk_dwm_spin").is_some()
+        {
+            return "rk_dwm_spin".to_string();
         }
         if self.wield == WeaponWield::DualWield
             && self.melee_discipline == MeleeDiscipline::CriticalStrike
@@ -1152,6 +1215,12 @@ impl CombatComboState {
                 }
             }
             if self.wield == WeaponWield::DualWield
+                && self.melee_archetype == MeleeWeaponArchetype::DualVibroblade
+                && catalog.get("rk_dwm_stance").is_some()
+            {
+                return "rk_dwm_stance".to_string();
+            }
+            if self.wield == WeaponWield::DualWield
                 && self.melee_discipline == MeleeDiscipline::CriticalStrike
                 && catalog.get("rk_dw_crit_stance").is_some()
             {
@@ -1182,6 +1251,8 @@ impl CombatComboState {
         self.playback_rate = 1.0;
         self.combo_path.clear();
         self.dodge_counter = false;
+        self.active_evade_is_forward = false;
+        self.forward_dodge_attack = false;
         self.evade_back_fallback = false;
         self.is_vault_evade = false;
         self.current_move_name = "Ready Stance";
@@ -1388,13 +1459,13 @@ impl CombatComboState {
         match input {
             CombatInput::LightAttack => self.try_attack(false, catalog),
             CombatInput::HeavyAttack => self.try_attack(true, catalog),
-            CombatInput::EvadeLeft => self.try_evade(EVADE_LEFT_CLIP, false, false, "Left Dash Evade", catalog),
-            CombatInput::EvadeRight => self.try_evade(EVADE_RIGHT_CLIP, false, false, "Right Dash Evade", catalog),
+            CombatInput::EvadeLeft => self.try_evade(EVADE_LEFT_CLIP, false, false, false, "Left Dash Evade", catalog),
+            CombatInput::EvadeRight => self.try_evade(EVADE_RIGHT_CLIP, false, false, false, "Right Dash Evade", catalog),
             CombatInput::EvadeBack => {
                 if catalog.get(EVADE_BACK_CLIP).is_some() {
-                    self.try_evade(EVADE_BACK_CLIP, false, false, "Backstep Evade", catalog)
+                    self.try_evade(EVADE_BACK_CLIP, false, false, false, "Backstep Evade", catalog)
                 } else {
-                    self.try_evade(EVADE_LEFT_CLIP, true, false, "Backstep Evade", catalog)
+                    self.try_evade(EVADE_LEFT_CLIP, true, false, false, "Backstep Evade", catalog)
                 }
             }
             CombatInput::EvadeForward => {
@@ -1403,7 +1474,7 @@ impl CombatComboState {
                 } else {
                     EVADE_RIGHT_CLIP
                 };
-                self.try_evade(clip, false, false, "Forward Slip Evade", catalog)
+                self.try_evade(clip, false, false, true, "Forward Slip Evade", catalog)
             }
             CombatInput::EvadeVault => {
                 let clip = if catalog.get(EVADE_VAULT_CLIP).is_some() {
@@ -1413,7 +1484,7 @@ impl CombatComboState {
                 } else {
                     EVADE_RIGHT_CLIP
                 };
-                self.try_evade(clip, false, true, "Force Jump Vault!", catalog)
+                self.try_evade(clip, false, true, false, "Force Jump Vault!", catalog)
             }
             CombatInput::FormSwitch(form) => self.try_form_switch(form, catalog),
             CombatInput::Movement(_, _) => ComboTransition::None,
@@ -1462,6 +1533,8 @@ impl CombatComboState {
         self.combo_path.clear();
         self.combo_path.push(strike);
         self.dodge_counter = from_evade;
+        self.forward_dodge_attack = from_evade && self.active_evade_is_forward;
+        self.active_evade_is_forward = false;
         self.evade_back_fallback = false;
         self.is_vault_evade = false;
         self.current_move_name = resolved.display_name;
@@ -1498,6 +1571,8 @@ impl CombatComboState {
 
         self.combo_path = next_path;
         self.dodge_counter = false;
+        self.active_evade_is_forward = false;
+        self.forward_dodge_attack = false;
         self.evade_back_fallback = false;
         self.is_vault_evade = false;
         self.current_move_name = resolved.display_name;
@@ -1814,6 +1889,115 @@ impl CombatComboState {
         let heavy = self.heavy_chain(catalog);
         let legacy_l = |idx: usize| light.get(idx).cloned();
         let legacy_h = |idx: usize| heavy.get(idx).or_else(|| heavy.first()).cloned();
+
+        // 0) Dedicated Dual-Wield Melee / Twin Vibroblade (`rk_dwm_*`) choreography: grounded,
+        //    weighted Echani-Mandalorian steel swordplay completely distinct from both vanilla
+        //    `g4r1`/`g4a*` AND weightless Jedi Jar'Kai lightsabers (`rk_dw_*`).
+        if self.wield == WeaponWield::DualWield
+            && self.melee_archetype == MeleeWeaponArchetype::DualVibroblade
+            && (catalog.get("rk_dwm_l1").is_some()
+                || catalog.get("rk_dwm_l2").is_some()
+                || catalog.get("rk_dwm_hvy").is_some()
+                || catalog.get("rk_dwm_spin").is_some())
+        {
+            if from_evade {
+                return match path {
+                    [L] => pick(&["rk_dwm_l2", "rk_dwm_l1", "rk_dw_l1"], legacy_l(0), "Twin-Steel Counter-Rip"),
+                    [H] => match self.melee_discipline {
+                        MeleeDiscipline::Power => {
+                            pick(&["rk_dwm_hvy", "rk_dwm_spin"], legacy_h(0), "Executioner Counter-Slam")
+                        }
+                        MeleeDiscipline::CriticalStrike => {
+                            pick(&["rk_dwm_spin", "rk_dwm_hvy"], legacy_h(0), "Viper Steel Cyclone")
+                        }
+                        _ => pick(&["rk_dwm_spin", "rk_dwm_hvy"], legacy_h(0), "Mandalorian Cyclone Counter"),
+                    },
+                    _ => None,
+                };
+            }
+            return match self.melee_discipline {
+                MeleeDiscipline::Power => match path {
+                    [L] => pick(&["rk_dwm_l1", "rk_dwm_l3"], legacy_l(0), "Vanguard Twin-Edge Cleave"),
+                    [L, L] => pick(&["rk_dwm_l2", "rk_dwm_l3"], legacy_l(1), "Heavy Off-Hand Ripper"),
+                    [L, L, L] => pick(&["rk_dwm_l3", "rk_dwm_l4"], legacy_l(2), "Crushing Scissor Rend"),
+                    [L, L, L, L] => pick(&["rk_dwm_hvy", "rk_dwm_l4"], legacy_l(3), "TWIN-STEEL EXECUTIONER"),
+                    [H] => pick(&["rk_dwm_hvy", "rk_dwm_l3"], legacy_h(0), "Twin-Steel Executioner"),
+                    [L, H] => pick(&["rk_dwm_hvy", "rk_dwm_l3"], legacy_h(0), "Crushing X-Sunder"),
+                    [H, L] => pick(&["rk_dwm_l2", "rk_dwm_l1"], legacy_l(1), "Heavy Off-Hand Ripper"),
+                    [L, L, H] => pick(&["rk_dwm_hvy", "rk_dwm_spin"], legacy_h(0), "Twin Guard-Shatter"),
+                    [L, L, L, H] | [H, H] | [L, H, H] | [L, H, L, L, H] | [L, L, H, L, H] => {
+                        pick(&["rk_dwm_spin", "rk_dwm_hvy"], legacy_h(0), "MANDALORIAN CYCLONE")
+                    }
+                    [L, H, L] | [H, H, L] => pick(&["rk_dwm_l1", "rk_dwm_l2"], legacy_l(0), "Counter Steel Hack"),
+                    [L, H, L, L] | [L, L, H, L] | [_, _, L] | [_, _, _, L] => {
+                        pick(&["rk_dwm_l4", "rk_dwm_l3"], legacy_l(2), "Mercenary Follow-Up")
+                    }
+                    [_, _, H] | [_, _, _, H] => pick(&["rk_dwm_hvy", "rk_dwm_spin"], legacy_h(0), "Twin-Steel Executioner"),
+                    _ => None,
+                },
+                MeleeDiscipline::Flurry => match path {
+                    [L] => pick(&["rk_dwm_l1", "rk_dwm_l2"], legacy_l(0), "Skirmisher Twin-Edge"),
+                    [L, L] => pick(&["rk_dwm_l2", "rk_dwm_l3"], legacy_l(1), "Off-Hand Steel Ripper"),
+                    [L, L, L] => pick(&["rk_dwm_l3", "rk_dwm_l4"], legacy_l(2), "Scissor Cross-Rend"),
+                    [L, L, L, L] => pick(&["rk_dwm_spin", "rk_dwm_l4"], legacy_l(3), "MANDALORIAN CYCLONE"),
+                    [H] => pick(&["rk_dwm_l3", "rk_dwm_hvy"], legacy_h(0), "Flurry Scissor Shear"),
+                    [L, H] => pick(&["rk_dwm_spin", "rk_dwm_l4"], legacy_h(0), "Whirling Steel Barrage"),
+                    [H, L] => pick(&["rk_dwm_l2", "rk_dwm_l1"], legacy_l(1), "Rapid Off-Hand Rip"),
+                    [L, L, H] | [L, L, L, H] | [H, H] | [L, H, H] | [L, H, L, L, H] | [L, L, H, L, H] => {
+                        pick(&["rk_dwm_spin", "rk_dwm_hvy"], legacy_h(0), "MANDALORIAN CYCLONE")
+                    }
+                    [L, H, L] | [H, H, L] => pick(&["rk_dwm_l2", "rk_dwm_l3"], legacy_l(1), "Steel Weave Riposte"),
+                    [L, H, L, L] | [L, L, H, L] | [_, _, L] | [_, _, _, L] => {
+                        pick(&["rk_dwm_l4", "rk_dwm_l3"], legacy_l(2), "Mercenary Guillotine")
+                    }
+                    [_, _, H] | [_, _, _, H] => pick(&["rk_dwm_spin", "rk_dwm_hvy"], legacy_h(0), "Cyclone Finisher"),
+                    _ => None,
+                },
+                MeleeDiscipline::CriticalStrike => match path {
+                    [L] => pick(&["rk_dwm_l1", "rk_dwm_l2"], legacy_l(0), "Viper Steel Cleave"),
+                    [L, L] => pick(&["rk_dwm_l2", "rk_dwm_l3"], legacy_l(1), "Surgical Off-Hand Rip"),
+                    [L, L, L] => pick(&["rk_dwm_l3", "rk_dwm_l4"], legacy_l(2), "Scissor Artery Shear"),
+                    [L, L, L, L] => pick(&["rk_dwm_l4", "rk_dwm_spin"], legacy_l(3), "MERCENARY GUILLOTINE"),
+                    [H] => pick(&["rk_dwm_hvy", "rk_dwm_spin"], legacy_h(0), "Twin-Steel Executioner"),
+                    [L, H] => pick(&["rk_dwm_hvy", "rk_dwm_l4"], legacy_h(0), "Twin-Steel Executioner"),
+                    [H, L] => pick(&["rk_dwm_l2", "rk_dwm_l1"], legacy_l(1), "Backhand Steel Rip"),
+                    [L, L, H] | [L, L, L, H] | [H, H] | [L, H, H] | [L, H, L, L, H] | [L, L, H, L, H] => {
+                        pick(&["rk_dwm_spin", "rk_dwm_hvy"], legacy_h(0), "MANDALORIAN CYCLONE")
+                    }
+                    [L, H, L] | [H, H, L] => pick(&["rk_dwm_l1", "rk_dwm_l2"], legacy_l(0), "Predator Riposte"),
+                    [L, H, L, L] | [L, L, H, L] | [_, _, L] | [_, _, _, L] => {
+                        pick(&["rk_dwm_l3", "rk_dwm_l4"], legacy_l(2), "Twin-Steel Weave")
+                    }
+                    [_, _, H] | [_, _, _, H] => pick(&["rk_dwm_hvy", "rk_dwm_spin"], legacy_h(0), "Executioner Finish"),
+                    _ => None,
+                },
+                MeleeDiscipline::Balanced => match path {
+                    [L] => pick(&["rk_dwm_l1", "rk_dw_l1"], legacy_l(0), "Twin-Edge Cleave"),
+                    [L, L] => pick(&["rk_dwm_l2", "rk_dw_l2"], legacy_l(1), "Off-Hand Ripper"),
+                    [L, L, L] => pick(&["rk_dwm_l3", "rk_dw_l3"], legacy_l(2), "Scissor Cross-Rend"),
+                    [L, L, L, L] => pick(&["rk_dwm_l4", "rk_dw_l4"], legacy_l(3), "Mercenary Guillotine"),
+                    [H] => pick(&["rk_dwm_hvy", "rk_dw_hvy"], legacy_h(0), "Twin-Steel Executioner"),
+                    [L, H] => pick(&["rk_dwm_hvy", "rk_dwm_l3"], legacy_h(0), "Twin Guard-Breaker"),
+                    [H, L] => pick(&["rk_dwm_l2", "rk_dwm_l1"], legacy_l(1), "Off-Hand Counter-Rip"),
+                    [L, L, H] => pick(&["rk_dwm_spin", "rk_dwm_hvy"], legacy_h(0), "Mandalorian Cyclone"),
+                    [L, L, L, H] => pick(&["rk_dwm_spin", "rk_dwm_hvy"], legacy_h(0), "MANDALORIAN CYCLONE"),
+                    [H, H] => pick(&["rk_dwm_spin", "rk_dwm_hvy"], legacy_h(1), "Twin-Steel Tempest"),
+                    [L, H, L] => pick(&["rk_dwm_l2", "rk_dwm_l3"], legacy_l(1), "Alternating Steel Riposte"),
+                    [L, H, H] => pick(&["rk_dwm_spin", "rk_dwm_hvy"], legacy_h(0), "Twin Steel Guard-Shatter"),
+                    [H, H, L] => pick(&["rk_dwm_l1", "rk_dwm_l2"], legacy_l(0), "Recovery Steel Cut"),
+                    [L, H, L, L] => pick(&["rk_dwm_l3", "rk_dwm_l4"], legacy_l(2), "Scissor Blade Flurry"),
+                    [L, L, H, L] => pick(&["rk_dwm_l4", "rk_dwm_l2"], legacy_l(2), "Cyclone Flow Reset"),
+                    [L, H, L, L, H] | [L, L, H, L, H] => {
+                        pick(&["rk_dwm_spin", "rk_dwm_hvy"], legacy_h(0), "MANDALORIAN CYCLONE")
+                    }
+                    [_, _, L] => pick(&["rk_dwm_l3", "rk_dwm_l2"], legacy_l(1), "Twin Steel Weave"),
+                    [_, _, H] => pick(&["rk_dwm_hvy", "rk_dwm_spin"], legacy_h(0), "Twin-Steel Executioner"),
+                    [_, _, _, L] => pick(&["rk_dwm_l4", "rk_dwm_l3"], legacy_l(2), "Mercenary Flow Reset"),
+                    [_, _, _, H] => pick(&["rk_dwm_spin", "rk_dwm_hvy"], legacy_h(0), "MANDALORIAN CYCLONE"),
+                    _ => None,
+                },
+            };
+        }
 
         if self.wield == WeaponWield::DualWield
             && (catalog.get("rk_dw_l1").is_some()
@@ -3033,6 +3217,7 @@ impl CombatComboState {
         evade_clip: &str,
         back_fallback: bool,
         is_vault: bool,
+        is_forward: bool,
         display_name: &'static str,
         catalog: &ClipMetadataCatalog,
     ) -> ComboTransition {
@@ -3074,6 +3259,8 @@ impl CombatComboState {
         self.has_split_recovery = false;
         self.combo_path.clear();
         self.dodge_counter = false;
+        self.active_evade_is_forward = is_forward;
+        self.forward_dodge_attack = false;
         self.evade_back_fallback = back_fallback;
         self.is_vault_evade = is_vault;
         self.current_move_name = display_name;
@@ -3145,6 +3332,8 @@ impl CombatComboState {
         self.has_split_recovery = false;
         self.combo_path.clear();
         self.dodge_counter = false;
+        self.active_evade_is_forward = false;
+        self.forward_dodge_attack = false;
         self.evade_back_fallback = false;
         self.is_vault_evade = false;
         self.current_move_name = "Ready Stance";
@@ -5007,5 +5196,240 @@ mod tests {
             let h1 = tr_h1.clip_name().expect("H1");
             assert!(h1.starts_with("f4a") || h1.starts_with("c4a"), "expected vanilla DW heavy for {disc:?}, got {h1}");
         }
+    }
+
+    #[test]
+    fn dual_vibroblade_archetype_routes_unique_rk_dwm_moveset_distinct_from_jarkai_and_vanilla() {
+        let mut cat = ClipMetadataCatalog::new();
+        let std_ev: &[(&str, f32)] = &[("hit_on", 0.15), ("hit", 0.30), ("hit_off", 0.45), ("cc:combo", 0.50)];
+        let pack = tsl_formats::mdl::Model {
+            game: Game::Kotor2,
+            function_pointers: Game::KOTOR2_MODEL,
+            name: "s_redeemed_dwm_test".into(),
+            classification: 4,
+            subclassification: 0,
+            unknown: 0,
+            affected_by_fog: true,
+            node_count: 1,
+            child_model_count: 0,
+            bounding_box: [[0.0; 3]; 2],
+            radius: 1.0,
+            animation_scale: 1.0,
+            supermodel: Some("s_female02".into()),
+            head_root: Some(0),
+            mdx_offset: 0,
+            mdx_size: 0,
+            names: vec!["s_redeemed_dwm_test".into()],
+            nodes: vec![tsl_formats::mdl::Node {
+                flags: 1,
+                supernode: 0,
+                name_index: 0,
+                name: "s_redeemed_dwm_test".into(),
+                parent: None,
+                children: Vec::new(),
+                position: [0.0; 3],
+                orientation: [1.0, 0.0, 0.0, 0.0],
+                controllers: Vec::new(),
+                part: tsl_formats::mdl::Part::None,
+            }],
+            animations: vec![
+                make_clip("rk_dwm_stance", 1.20, 0.15, &[], None),
+                make_clip("rk_dwm_run", 0.733, 0.15, &[], None),
+                make_clip("rk_dwm_guard", 1.20, 0.15, &[], None),
+                make_clip("rk_dwm_l1", 0.733, 0.12, std_ev, Some((0.0, 0.32))),
+                make_clip("rk_dwm_l2", 0.733, 0.12, std_ev, Some((0.0, 0.34))),
+                make_clip("rk_dwm_l3", 0.800, 0.12, std_ev, Some((0.0, 0.36))),
+                make_clip("rk_dwm_l4", 0.867, 0.12, std_ev, Some((0.0, 0.38))),
+                make_clip("rk_dwm_hvy", 0.933, 0.12, std_ev, Some((0.0, 0.44))),
+                make_clip("rk_dwm_spin", 1.000, 0.12, std_ev, Some((0.0, 0.46))),
+                make_clip("rk_dw_stance", 1.33, 0.15, &[], None),
+                make_clip("rk_dw_l1", 0.78, 0.12, std_ev, Some((0.0, 0.30))),
+                make_clip("rk_dw_crit_stance", 1.33, 0.15, &[], None),
+                make_clip("rk_dw_crit_spin", 1.00, 0.12, std_ev, Some((0.0, 0.46))),
+            ],
+        };
+        cat.ingest_model(&pack);
+
+        let mut fsm = CombatComboState::new(
+            CombatAnimMode::Redeemed,
+            LightsaberForm::ShiiCho,
+            WeaponWield::DualWield,
+            &cat,
+        );
+        fsm.set_melee_weapon_archetype(MeleeWeaponArchetype::DualVibroblade, &cat);
+        assert_eq!(fsm.current_stance_clip(&cat), "rk_dwm_stance");
+        assert_eq!(fsm.resolve_run_clip(&cat), "rk_dwm_run");
+        assert_eq!(fsm.resolve_guard_clip(&cat), "rk_dwm_guard");
+        assert_eq!(fsm.resolve_spin_finisher_clip(&cat), "rk_dwm_spin");
+
+        assert_eq!(fsm.handle_input(CombatInput::LightAttack, &cat).clip_name(), Some("rk_dwm_l1"));
+        fsm.step(&cat, 0.62);
+        assert_eq!(fsm.handle_input(CombatInput::LightAttack, &cat).clip_name(), Some("rk_dwm_l2"));
+        fsm.step(&cat, 0.62);
+        assert_eq!(fsm.handle_input(CombatInput::LightAttack, &cat).clip_name(), Some("rk_dwm_l3"));
+        fsm.step(&cat, 0.62);
+        assert_eq!(fsm.handle_input(CombatInput::LightAttack, &cat).clip_name(), Some("rk_dwm_l4"));
+
+        fsm.reset_to_stance(&cat);
+        assert_eq!(fsm.handle_input(CombatInput::HeavyAttack, &cat).clip_name(), Some("rk_dwm_hvy"));
+        fsm.step(&cat, 0.68);
+        assert_eq!(fsm.handle_input(CombatInput::HeavyAttack, &cat).clip_name(), Some("rk_dwm_spin"));
+
+        // Every non-Jedi melee discipline (including CriticalStrike / DirtyDuelistCrit) must stay
+        // strictly on our grounded steel `rk_dwm_*` choreography rather than Jar'Kai `rk_dw_crit_*`.
+        for disc in [
+            MeleeDiscipline::Balanced,
+            MeleeDiscipline::Power,
+            MeleeDiscipline::Flurry,
+            MeleeDiscipline::CriticalStrike,
+        ] {
+            fsm.set_melee_discipline_with_catalog(disc, &cat);
+            fsm.reset_to_stance(&cat);
+            assert_eq!(fsm.current_stance_clip(&cat), "rk_dwm_stance", "stance for {disc:?}");
+            assert_eq!(fsm.resolve_run_clip(&cat), "rk_dwm_run", "run for {disc:?}");
+            assert_eq!(fsm.resolve_guard_clip(&cat), "rk_dwm_guard", "guard for {disc:?}");
+            assert_eq!(fsm.resolve_spin_finisher_clip(&cat), "rk_dwm_spin", "spin for {disc:?}");
+            let l1 = fsm.handle_input(CombatInput::LightAttack, &cat).clip_name().unwrap().to_string();
+            assert!(l1.starts_with("rk_dwm_"), "L1 for {disc:?} must be rk_dwm_*, got {l1}");
+            fsm.step(&cat, 0.62);
+            let l2 = fsm.handle_input(CombatInput::LightAttack, &cat).clip_name().unwrap().to_string();
+            assert!(l2.starts_with("rk_dwm_"), "L2 for {disc:?} must be rk_dwm_*, got {l2}");
+            fsm.reset_to_stance(&cat);
+            let h1 = fsm.handle_input(CombatInput::HeavyAttack, &cat).clip_name().unwrap().to_string();
+            assert!(h1.starts_with("rk_dwm_"), "H1 for {disc:?} must be rk_dwm_*, got {h1}");
+        }
+
+        // Jar'Kai dual lightsabers (`Standard` archetype) + `CriticalStrike` still keep `rk_dw_crit_*`.
+        fsm.set_melee_weapon_archetype(MeleeWeaponArchetype::Standard, &cat);
+        fsm.set_melee_discipline_with_catalog(MeleeDiscipline::CriticalStrike, &cat);
+        assert_eq!(fsm.current_stance_clip(&cat), "rk_dw_crit_stance");
+        assert_eq!(fsm.resolve_spin_finisher_clip(&cat), "rk_dw_crit_spin");
+    }
+
+    #[test]
+    fn forward_dodge_tracks_light_lunge_and_heavy_aoe_distinct_from_other_evades() {
+        let mut cat = ClipMetadataCatalog::new();
+        let std_ev: &[(&str, f32)] = &[("hit_on", 0.14), ("hit_off", 0.34), ("cc:combo", 0.36)];
+        let evade_ev: &[(&str, f32)] = &[("evade_on", 0.04), ("evade_off", 0.24)];
+        let pack = tsl_formats::mdl::Model {
+            game: Game::Kotor2,
+            function_pointers: Game::KOTOR2_MODEL,
+            name: "s_fwd_dodge_test".into(),
+            classification: 4,
+            subclassification: 0,
+            unknown: 0,
+            affected_by_fog: true,
+            node_count: 1,
+            child_model_count: 0,
+            bounding_box: [[0.0; 3]; 2],
+            radius: 1.0,
+            animation_scale: 1.0,
+            supermodel: Some("s_female02".into()),
+            head_root: Some(0),
+            mdx_offset: 0,
+            mdx_size: 0,
+            names: vec!["rootdummy".into()],
+            nodes: vec![tsl_formats::mdl::Node {
+                flags: 1,
+                supernode: 0,
+                name_index: 0,
+                name: "rootdummy".into(),
+                parent: None,
+                children: Vec::new(),
+                position: [0.0; 3],
+                orientation: [1.0, 0.0, 0.0, 0.0],
+                controllers: Vec::new(),
+                part: tsl_formats::mdl::Part::None,
+            }],
+            animations: vec![
+                make_clip("rk_ls_stance", 1.20, 0.15, &[], None),
+                make_clip("rk_evade_fwd", 0.48, 0.08, evade_ev, None),
+                make_clip("rk_evade_l", 0.48, 0.08, evade_ev, None),
+                make_clip("rk_evade_r", 0.48, 0.08, evade_ev, None),
+                make_clip("rk_evade_b", 0.48, 0.08, evade_ev, None),
+                make_clip("rk_ls_l1", 0.70, 0.10, std_ev, Some((0.0, 0.30))),
+                make_clip("rk_ls_l2", 0.70, 0.10, std_ev, Some((0.0, 0.30))),
+                make_clip("rk_ls_dodge_atk", 0.70, 0.10, std_ev, Some((0.0, 0.30))),
+                make_clip("rk_ls_hvy_cleave", 0.85, 0.10, std_ev, Some((0.0, 0.36))),
+            ],
+        };
+        cat.ingest_model(&pack);
+
+        let mut fsm = CombatComboState::new(
+            CombatAnimMode::Redeemed,
+            LightsaberForm::ShiiCho,
+            WeaponWield::OneHand,
+            &cat,
+        );
+
+        // 1. Forward Evade -> buffered LightAttack sets `is_forward_dodge_light_lunge()` once cancel opens.
+        assert!(matches!(
+            fsm.handle_input(CombatInput::EvadeForward, &cat),
+            ComboTransition::StartEvade { .. }
+        ));
+        assert!(fsm.is_forward_evading());
+        fsm.step(&cat, 0.16);
+        assert!(matches!(fsm.handle_input(CombatInput::LightAttack, &cat), ComboTransition::None));
+        let out = fsm.step(&cat, 0.20);
+        assert!(
+            out.transitions.iter().any(|t| matches!(t, ComboTransition::StartAttack { is_heavy: false, .. })),
+            "Buffered LightAttack during EvadeForward must launch attack on recovery"
+        );
+        assert!(fsm.is_forward_dodge_attack());
+        assert!(fsm.is_forward_dodge_light_lunge());
+        assert!(!fsm.is_forward_dodge_heavy_aoe());
+
+        // Chaining to step 2 clears the forward-dodge opener flag.
+        fsm.step(&cat, 0.42);
+        assert!(matches!(
+            fsm.handle_input(CombatInput::LightAttack, &cat),
+            ComboTransition::BufferedChain { .. }
+        ));
+        assert!(!fsm.is_forward_dodge_attack());
+
+        // 2. Forward Evade -> HeavyAttack sets `is_forward_dodge_heavy_aoe()`.
+        fsm.reset_to_stance(&cat);
+        assert!(matches!(
+            fsm.handle_input(CombatInput::EvadeForward, &cat),
+            ComboTransition::StartEvade { .. }
+        ));
+        fsm.step(&cat, 0.38);
+        assert!(matches!(
+            fsm.handle_input(CombatInput::HeavyAttack, &cat),
+            ComboTransition::StartAttack { is_heavy: true, .. }
+        ));
+        assert!(fsm.is_forward_dodge_attack());
+        assert!(fsm.is_forward_dodge_heavy_aoe());
+        assert!(!fsm.is_forward_dodge_light_lunge());
+
+        // 3. Backstep / Side Evade -> LightAttack does NOT set forward-dodge flags unless marked forward.
+        fsm.reset_to_stance(&cat);
+        assert!(matches!(
+            fsm.handle_input(CombatInput::EvadeBack, &cat),
+            ComboTransition::StartEvade { .. }
+        ));
+        assert!(!fsm.is_forward_evading());
+        fsm.step(&cat, 0.38);
+        assert!(matches!(
+            fsm.handle_input(CombatInput::LightAttack, &cat),
+            ComboTransition::StartAttack { is_heavy: false, .. }
+        ));
+        assert!(!fsm.is_forward_dodge_attack());
+        assert!(fsm.is_dodge_counter());
+
+        // 4. 360-deg camera-relative forward evade via `mark_active_evade_forward(true)` sets the flag too.
+        fsm.reset_to_stance(&cat);
+        assert!(matches!(
+            fsm.handle_input(CombatInput::EvadeLeft, &cat),
+            ComboTransition::StartEvade { .. }
+        ));
+        fsm.mark_active_evade_forward(true);
+        assert!(fsm.is_forward_evading());
+        fsm.step(&cat, 0.38);
+        assert!(matches!(
+            fsm.handle_input(CombatInput::HeavyAttack, &cat),
+            ComboTransition::StartAttack { is_heavy: true, .. }
+        ));
+        assert!(fsm.is_forward_dodge_heavy_aoe());
     }
 }

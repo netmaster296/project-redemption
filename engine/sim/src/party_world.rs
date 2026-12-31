@@ -1076,8 +1076,10 @@ impl World for PartyWorld<'_> {
         }
     }
 
-    /// The sim has no stealth mode to leave.
-    fn stealth_off(&mut self, _id: u32, _param: u32) {}
+    /// Disables active stealth mode on party member `id` when leaving Solo Mode (`SetSoloMode(0, 1)`).
+    fn stealth_off(&mut self, id: u32, _param: u32) {
+        self.runner.set_stealth_mode(id, false, 0);
+    }
 
     fn follow_state_changed(&mut self) {}
 

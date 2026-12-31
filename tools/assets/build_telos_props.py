@@ -1984,9 +1984,21 @@ def build_tel_reception_desk(c: TelosMaterialCache) -> list[bpy.types.Object]:
     mon_tilt = +0.34
     add_beveled_box(bm_dk, (0.0, 0.92, 0.91), (1.36, 0.22, 0.28), bevel=0.014, rot_xyz=(mon_tilt, 0.0, 0.0))
     add_beveled_box(bm_sl, (0.0, 0.98, 1.05), (1.40, 0.16, 0.045), bevel=0.008, rot_xyz=(mon_tilt, 0.0, 0.0))
-    # Dual razor-sharp 1024x512 cool-blue Republic schematic displays tilted UP toward standing operator (-Y)
-    for mx in (-0.33, 0.33):
-        add_quad_panel(bm_scr, (mx, 0.805, 0.918), 0.60, 0.22, rot_xyz=(mon_tilt, 0.0, 0.0))
+    # Dual razor-sharp DISTINCT Star Wars 3951 BBY displays tilted UP toward standing operator (-Y):
+    # Left screen maps to Left Aurebesh Ops Ledger (U in [0.02, 0.49]); Right maps to Orbital/Conduit Radar (U in [0.51, 0.98])!
+    # Place strictly flush on the front (-Y) plane of the tilted monitor housing (depth 0.22 -> local Y = -0.114)!
+    uv_scr = bm_scr.loops.layers.uv.verify()
+    housing_m = Matrix.Translation(Vector((0.0, 0.92, 0.91))) @ Euler((mon_tilt, 0.0, 0.0), "XYZ").to_matrix().to_4x4()
+    for mx, (u0, u1) in ((-0.33, (0.02, 0.49)), (0.33, (0.51, 0.98))):
+        q_pts = [
+            Vector((mx - 0.30, -0.114, -0.105)),
+            Vector((mx + 0.30, -0.114, -0.105)),
+            Vector((mx + 0.30, -0.114, +0.105)),
+            Vector((mx - 0.30, -0.114, +0.105)),
+        ]
+        f_q = bm_scr.faces.new([bm_scr.verts.new(housing_m @ p) for p in q_pts])
+        for lp, uv in zip(f_q.loops, ((u0, 0.06), (u1, 0.06), (u1, 0.94), (u0, 0.94))):
+            lp[uv_scr].uv = uv
 
     return [
         make_clean_mesh_obj("tdesk_slate", bm_sl, c.get("desk_slate"), smooth=True),

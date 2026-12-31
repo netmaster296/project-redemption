@@ -28,8 +28,6 @@
 //! - **Persistence & Journal:** Uses `<= 21`-byte `KIND_NUMBER` globals (`PR_OND_DIP_Q`,
 //!   `PR_OND_DIP_CLUE`, `PR_OND_DIP_END`) and native Quests-tab journal entries (`pr_ond_dip`).
 
-use std::f32::consts::FRAC_PI_2;
-
 use tsl_dialogue::model::{
     Camera, Dlg, Link, LocText, Node, Res, Stage, angle_cycle, res_from_text,
 };
@@ -128,10 +126,13 @@ pub const CANTINA_COURIER_YAW: f32 = -2.55;
 const LEGACY_CANTINA_COURIER_POS: [f32; 2] = [14.50, -16.50];
 pub const COURIER_DISPLAY_NAME: &str = "Daro Krell (Vaklu Courier)";
 
-/// Verified walkable unobstructed spot in `209tel` Czerka Offices public foyer (`room 209telv`,
-/// material `10 Metal`, `Z = 0.0000`, >= 3.56 m clear of every vanilla object, never locked!).
-pub const CZERKA_RELAY_POS: [f32; 3] = [6.00, -27.20, 0.0000];
-pub const CZERKA_RELAY_YAW: f32 = -FRAC_PI_2;
+/// Verified walkable unobstructed spot flush against the North wall of `209tel` Czerka Offices
+/// public foyer (`room 209telv`, material `10 Metal`, `Z = 0.0000`), completely out of the
+/// central corridor and >= 3.8 m clear of every vanilla object & door (`Door_20` at `[6.50, -28.89]`)!
+pub const CZERKA_RELAY_POS: [f32; 3] = [5.80, -21.55, 0.0000];
+pub const CZERKA_RELAY_YAW: f32 = std::f32::consts::PI;
+/// Legacy pre-fix foyer hallway position that blocked the corridor in front of `Door_20`.
+const LEGACY_CZERKA_RELAY_POS: [f32; 2] = [6.00, -27.20];
 
 /// `appearance.2da` row `474` (`Onderon_Commoner_Mal_03`, distinct from `ond_dip` row `472`).
 const APP_VAKLU_COURIER: u16 = 474;
@@ -701,24 +702,18 @@ pub fn run_custom_object_script(runner: &mut Runner, name: &str, self_object: u3
     let Some(speaker) = active_speaker(runner) else {
         return true;
     };
-    let args = [
-        Value::Object(speaker),
-        Value::String(dlg.to_string()),
-        Value::Int(0),
-        Value::Int(0),
-        Value::Int(0),
-        Value::String(String::new()),
-        Value::String(String::new()),
-        Value::String(String::new()),
-        Value::String(String::new()),
-        Value::String(String::new()),
-        Value::String(String::new()),
-        Value::Int(0),
-        Value::Int(-1),
-        Value::Int(-1),
-        Value::Int(0),
-    ];
-    let _ = runner.action_call(self_object, "ActionStartConversation", &args, None);
+    let mut quiet = crate::script::Quiet;
+    // `S_OBJ_COUR_TALK` runs as a creature's `ScriptDialogue` (`c.scripts[7]`) during
+    // `Event::Dialogue` (when `AIActionDialogObject` has already raised `gui_state = 1` and
+    // `action_conversation = true`), so it MUST invoke `BeginConversation` (matching vanilla
+    // `k_hen_dialogue01`) rather than `ActionStartConversation`! `S_OBJ_RELAY_USE` runs as a
+    // placeable's `OnUsed` (`p.scripts[12]`) once the player is already in use range, so
+    // `BeginConversation` / direct `dialogue::start` opens the console dialogue immediately.
+    if crate::dialogue::begin(runner, &mut quiet, self_object, dlg, speaker) == 0
+        && crate::dialogue::running(runner).is_none()
+    {
+        let _ = crate::dialogue::start(runner, &mut quiet, self_object, speaker, dlg, 0);
+    }
     true
 }
 
@@ -1009,6 +1004,7 @@ fn spawn_relay(runner: &mut Runner) -> bool {
     // Placeable script slot 12 = OnUsed (`tsl_world::placeable::SCRIPTS[12]`)
     p.scripts[12] = S_OBJ_RELAY_USE.as_bytes().to_vec();
     runner.server.module.tags.add(&p.object.tag, id.0);
+    runner.server.ai.add(id.0, 0);
     if let Some(area) = runner.server.area.as_mut() {
         p.object.area = area.header.id;
         let resman = &runner.server.resman;
@@ -1057,6 +1053,39 @@ fn migrate_courier_in_place(runner: &mut Runner) {
             [CANTINA_COURIER_YAW.cos(), CANTINA_COURIER_YAW.sin(), 0.0].map(f32::to_bits),
         );
     }
+    // Guarantee pre-existing saved couriers remain talkable and commandable.
+    c.data.stats.conversation = resref16(DLG_OND_COURIER);
+    if c.data.scripts[7].is_empty() {
+        c.data.scripts[7] = S_OBJ_COUR_TALK.as_bytes().to_vec();
+    }
+    c.data.commandable = 1;
+    let state = runner.server.state_mut(cid);
+    state.commandable = true;
+}
+
+/// Relocates an existing `pr_ond_relay` in saved `209tel` games out of the legacy central
+/// hallway spot (`[6.00, -27.20]`) flush against the North foyer wall (`[5.80, -21.55]`).
+fn migrate_relay_in_place(runner: &mut Runner) {
+    let Some(pid) = find_placeable_by_tag(runner, TAG_OND_RELAY) else {
+        return;
+    };
+    let Some(area) = runner.server.area.as_mut() else {
+        return;
+    };
+    let Some(Thing::Placeable(p)) = area.objects.get_mut(&ObjectId(pid)) else {
+        return;
+    };
+    let pos = p.object.position();
+    let dx = pos[0] - LEGACY_CZERKA_RELAY_POS[0];
+    let dy = pos[1] - LEGACY_CZERKA_RELAY_POS[1];
+    if dx * dx + dy * dy < 1.5 * 1.5 {
+        p.object.set_position(CZERKA_RELAY_POS.map(f32::to_bits), false);
+        p.object
+            .set_orientation([-CZERKA_RELAY_YAW.sin(), CZERKA_RELAY_YAW.cos(), 0.0].map(f32::to_bits));
+        p.bearing = CZERKA_RELAY_YAW.to_bits();
+        let angle = (tsl_world::object::yaw(p.object.orientation()) as f64 * crate::place::DEGREES) as f32;
+        p.set_orientation(tsl_world::object::quaternion([0.0, 0.0, 1.0], angle));
+    }
 }
 
 /// Ensures **"The Iziz Ecological Charter"** dialogues & investigation entities are wired cleanly
@@ -1092,6 +1121,8 @@ pub fn ensure_module_hooks(runner: &mut Runner) -> usize {
         "209tel" => {
             if spawn_relay(runner) {
                 added += 1;
+            } else {
+                migrate_relay_in_place(runner);
             }
         }
         _ => {}
@@ -1366,12 +1397,13 @@ pub fn build_vaklu_courier_dlg() -> Dlg {
                 rlink(7),
             ],
         ),
-        // E1: Pre-quest brush-off (`PR_OND_DIP_Q == 0`)
+        // E1: Pre-quest brush-off (`PR_OND_DIP_Q == 0`) — 2 replies so clicking him opens a proper
+        // cinematic exchange rather than firing an instant silent one-liner bark!
         voiced_entry(
             "Keep moving, spacer. Citadel Station has enough busybodies without you staring at every Onderon traveler in the Cantina.",
             "204ond_dip001",
             "",
-            vec![rlink(7)],
+            vec![rlink(8), rlink(7)],
         ),
         // E2: Post-recovery line (`PR_OND_DIP_Q >= 2`)
         voiced_entry(
@@ -1406,6 +1438,13 @@ pub fn build_vaklu_courier_dlg() -> Dlg {
             "You want Queen Talia's seal? Try pulling it off my corpse, Republic lapdog!",
             "204ond_dip003",
             S_ACT_C_FIGHT,
+            vec![rlink(7)],
+        ),
+        // E7: Pre-quest deflection follow-up
+        voiced_entry(
+            "Never heard of him. Take your questions back to the Residential module -- I have a freighter to catch.",
+            "204ond_dip003",
+            "",
             vec![rlink(7)],
         ),
     ];
@@ -1455,6 +1494,8 @@ pub fn build_vaklu_courier_dlg() -> Dlg {
         ),
         // R7: Leave
         reply_node("[Step back]", "", vec![]),
+        // R8: Pre-quest probe
+        reply_node("Are you waiting on someone from Queen Talia's delegation?", "", vec![rlink(7)]),
     ];
 
     wrap_dlg(
@@ -1474,12 +1515,13 @@ pub fn build_diplomatic_relay_dlg() -> Dlg {
             "",
             vec![link(0, S_CHK_COMP), link(1, S_CHK_AWR), rlink(2), rlink(3)],
         ),
-        // E1: Pre-quest inspection (`PR_OND_DIP_Q == 0`)
+        // E1: Pre-quest inspection (`PR_OND_DIP_Q == 0`) — 2 replies so using the console opens a
+        // full readable dialogue instead of firing an instant one-liner bark!
         voiced_entry(
             "The terminal carries an encrypted diplomatic relay buffer marked with an Iziz royal routing header. Without context from the Onderon delegation, tampering with it would serve no purpose.",
             "",
             "",
-            vec![rlink(3)],
+            vec![rlink(4), rlink(3)],
         ),
         // E2: Already decrypted (`CLUE_RELAY_DECRYPTED` set)
         voiced_entry(
@@ -1509,6 +1551,13 @@ pub fn build_diplomatic_relay_dlg() -> Dlg {
             S_ACT_R_BASIC,
             vec![rlink(3)],
         ),
+        // E6: Pre-quest routing header diagnostic
+        voiced_entry(
+            "Header readout: IZIZ-ROYAL-CHARTER // TRANSIT BUFFER LOCKED. Origin tag points to Residential 082 West, outside the Ithorian Compound.",
+            "",
+            "",
+            vec![rlink(3)],
+        ),
     ];
 
     let replies = vec![
@@ -1528,6 +1577,8 @@ pub fn build_diplomatic_relay_dlg() -> Dlg {
         reply_node("[Trace the unencrypted routing header]", "", vec![rlink(5)]),
         // R3: Log off
         reply_node("[Log out]", "", vec![]),
+        // R4: Pre-quest header check
+        reply_node("[Check routing header metadata]", "", vec![rlink(6)]),
     ];
 
     wrap_dlg(
@@ -1561,9 +1612,13 @@ mod tests {
         let pc_id = server.ids.allocate(false);
         let mut pc = tsl_world::Creature::new(pc_id);
         pc.object.tag = b"exile_pc".to_vec();
+        pc.object.max_hp = 100;
+        pc.object.current_hp = 100;
+        pc.current_hit_points_read = 100;
         pc.stats.is_pc = 1;
         pc.player_created = 1;
         pc.party_member = 1;
+        pc.commandable = 1;
         pc.stats.good_evil = 50;
         pc.gold = gold;
         pc.stats.abilities = [12, 12, 12, 12, 12, 12];
@@ -1584,6 +1639,7 @@ mod tests {
         area.add_to_list(pc_id);
         server.area = Some(area);
         server.party.creatures.push(pc_id.0);
+        server.party.client_slots.push(pc_id.0);
         server.party.controlled = Some(pc_id.0);
         server.party.table = Some(tsl_formats::save::PartyTable {
             pc_name: String::new(),
@@ -1923,5 +1979,117 @@ mod tests {
             );
             assert_eq!(table_state(&r), Some(10));
         }
+    }
+
+    #[test]
+    fn talking_to_courier_and_using_relay_both_open_conversations() {
+        // 1. Talking to `pr_ond_courier` in `207tel` via `Event::Dialogue` (with gui_state == 1
+        //    and action_conversation == true, exactly as `AIActionDialogObject` delivers it!)
+        {
+            let mut r = make_runner("207tel", 300, 10, 10, 10, false);
+            assert_eq!(ensure_module_hooks(&mut r), 1);
+            let pc = crate::disturbances::exile_pc(&r).expect("pc");
+            let cid = find_creature_by_tag(&r, TAG_OND_COURIER).expect("courier");
+            r.server.dialogue.gui_state = 1;
+            r.server.dialogue.action_conversation = true;
+            r.server.dialogue.object_mut(cid).last_speaker = pc;
+            let mut quiet = crate::script::Quiet;
+            let ok = crate::dialogue::talk(&mut r, &mut quiet, pc, cid, "", false);
+            assert!(ok, "talking to pr_ond_courier must start pr_ond_cour (notes={:?})", r.server.dialogue.notes);
+            assert_eq!(crate::dialogue::running(&r), Some(cid));
+            let view = crate::dialogue::view(&mut r).expect("active courier dialog view");
+            assert_eq!(view.resref, DLG_OND_COURIER);
+        }
+
+        // 1b. Talking to `pr_ond_courier` with quest active (`Q_ACCEPTED`) opens E0 interrogation!
+        {
+            let mut r = make_runner("207tel", 300, 10, 10, 10, false);
+            assert_eq!(ensure_module_hooks(&mut r), 1);
+            set_global(&mut r, GLOBAL_OND_DIP_Q, Q_ACCEPTED);
+            let pc = crate::disturbances::exile_pc(&r).expect("pc");
+            let cid = find_creature_by_tag(&r, TAG_OND_COURIER).expect("courier");
+            r.server.dialogue.gui_state = 1;
+            r.server.dialogue.action_conversation = true;
+            r.server.dialogue.object_mut(cid).last_speaker = pc;
+            let mut quiet = crate::script::Quiet;
+            assert!(crate::dialogue::talk(&mut r, &mut quiet, pc, cid, "", false));
+            assert_eq!(crate::dialogue::running(&r), Some(cid));
+            let view = crate::dialogue::view(&mut r).expect("active quest courier dialog view");
+            assert_eq!(view.resref, DLG_OND_COURIER);
+            assert!(
+                r.server.dialogue.notes.iter().any(|n| matches!(
+                    n,
+                    crate::dialogue::Note::Script { name, result: Some(1), .. } if name == S_IS_ACTIVE
+                )),
+                "active quest must evaluate S_IS_ACTIVE == 1 and enter E0 interrogation (notes={:?})",
+                r.server.dialogue.notes
+            );
+            let e0_replies = r
+                .server
+                .dialogue
+                .custom_dlgs
+                .get(DLG_OND_COURIER)
+                .map(|d| d.entries[0].links.len())
+                .unwrap_or(0);
+            assert!(e0_replies >= 6, "active interrogation E0 must expose RPG skill/bribe/threaten replies");
+        }
+
+        // 2. Using `pr_ond_relay` in `209tel` via `OnUsed` (`S_OBJ_RELAY_USE`) starts `pr_ond_relay`
+        {
+            let mut r = make_runner("209tel", 300, 10, 10, 10, false);
+            assert_eq!(ensure_module_hooks(&mut r), 1);
+            let pid = find_placeable_by_tag(&r, TAG_OND_RELAY).expect("relay");
+            assert!(r.server.ai.levels.contains_key(&pid), "relay must be registered in server.ai");
+            let mut quiet = crate::script::Quiet;
+            r.run_script(S_OBJ_RELAY_USE.as_bytes(), pid, &mut quiet);
+            assert_eq!(crate::dialogue::running(&r), Some(pid));
+            let view = crate::dialogue::view(&mut r).expect("active relay dialog view");
+            assert_eq!(view.resref, DLG_OND_RELAY);
+        }
+
+        // 3. `Runner::action_call(..., "ActionStartConversation", ...)` actually queues DIALOG_OBJECT!
+        {
+            let mut r = make_runner("207tel", 300, 10, 10, 10, false);
+            assert_eq!(ensure_module_hooks(&mut r), 1);
+            let pc = crate::disturbances::exile_pc(&r).expect("pc");
+            let cid = find_creature_by_tag(&r, TAG_OND_COURIER).expect("courier");
+            let args = [
+                Value::Object(pc),
+                Value::String(DLG_OND_COURIER.to_string()),
+                Value::Int(0),
+                Value::Int(0),
+                Value::Int(1),
+            ];
+            let res = r.action_call(cid, "ActionStartConversation", &args, None);
+            assert!(matches!(res, crate::actions::Called::Done), "ActionStartConversation must be handled by action_call");
+            assert_eq!(r.server.dialogue.gui_state, 1, "ActionStartConversation must raise gui_state");
+            assert!(
+                r.server
+                    .state(cid)
+                    .is_some_and(|s| s.actions.nodes.iter().any(|n| n.kind == tsl_nwscript::commands::actions::kind::DIALOG_OBJECT)),
+                "ActionStartConversation must queue DIALOG_OBJECT on caller"
+            );
+        }
+    }
+
+    #[test]
+    fn legacy_czerka_relay_migrates_out_of_hallway_to_north_wall() {
+        let mut r = make_runner("209tel", 0, 0, 0, 0, false);
+        // Seed a legacy save where `pr_ond_relay` still sat at `[6.00, -27.20, 0.0]` in front of Door_20.
+        let id = ObjectId(0x8000_9911);
+        let mut plc = tsl_world::Placeable::new(id);
+        plc.object.tag = TAG_OND_RELAY.to_vec();
+        plc.object.set_position([6.00f32, -27.20, 0.0].map(f32::to_bits), false);
+        r.server.area.as_mut().unwrap().list.push(id);
+        r.server.area.as_mut().unwrap().objects.insert(id, Thing::Placeable(Box::new(plc)));
+
+        ensure_module_hooks(&mut r);
+
+        let Some(Thing::Placeable(after)) = r.thing(id.0) else {
+            panic!("relay should remain present in 209tel");
+        };
+        let pos = after.object.position();
+        assert!((pos[0] - CZERKA_RELAY_POS[0]).abs() < 1e-4, "relay X migrated: {pos:?}");
+        assert!((pos[1] - CZERKA_RELAY_POS[1]).abs() < 1e-4, "relay Y migrated flush to north wall: {pos:?}");
     }
 }

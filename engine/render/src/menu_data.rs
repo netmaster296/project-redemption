@@ -658,6 +658,10 @@ pub fn portrait_of(r: &Runner, c: &tsl_world::Creature) -> String {
 /// BaseResRefE up to 40 for its PortraitId; GetPortrait when the cell isn't there
 /// for 41 and up, or without the table.
 pub fn alignment_portrait(r: &Runner, c: &tsl_world::Creature) -> String {
+    // Undivided (Balanced Purple) characters remain physically uncorrupted across Character/Level-Up/Party portraits.
+    if tsl_sim::undivided::undivided_tier(&r.server, c.object.id.0) >= 1 {
+        return portrait_of(r, c);
+    }
     let good_evil = c.stats.good_evil as i16 as i32;
     let column = match good_evil {
         ..11 => "BaseResRefVVVE",

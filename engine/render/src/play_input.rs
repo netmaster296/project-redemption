@@ -1957,6 +1957,44 @@ mod tests {
             play.player.pos
         );
 
+        // 3b. Slow-walk (`walking = true`, `dt = 1/60`, natural FollowCamera without locking `look_yaw`)
+        //     BOTH Cantina -> Ring and Ring -> Cantina at center & flanking doorway X offsets!
+        let slow_dt = 1.0 / 60.0;
+        for (dir_label, start_y, yaw_deg, facing_rad, target_y, expect_gt) in [
+            ("Cantina->Ring", -21.15f32, 0.0f32, std::f32::consts::FRAC_PI_2, -17.0f32, true),
+            ("Ring->Cantina", -17.00f32, 180.0f32, -std::f32::consts::FRAC_PI_2, -20.8f32, false),
+        ] {
+            for &start_x in &[28.10f32, 28.80, 29.50] {
+                let start = Vec3::new(start_x, start_y, door_pos.z);
+                play.player.pos = start;
+                play.player.facing = facing_rad;
+                play.follow.yaw = yaw_deg;
+                play.follow.look_yaw = yaw_deg;
+                play.motion.drive.reset();
+                play.motion.control.reset_drive_acceleration();
+                ui.sim.jump_player(start);
+                ui.sim.sync_player(start, facing_rad);
+                let mut trace = Vec::new();
+                for step in 0..240 {
+                    let _ = ui.frame(slow_dt, &mut scene, Some(&mut play), false);
+                    play.frame(&mut scene, glam::Vec2::new(0.0, 1.0), true, slow_dt, true, ui.sim.runner.server.area.as_ref());
+                    if step % 20 == 0 {
+                        trace.push((step, play.player.pos.x, play.player.pos.y, play.player.facing.to_degrees(), play.follow.look_yaw));
+                    }
+                    let done = if expect_gt { play.player.pos.y > target_y } else { play.player.pos.y < target_y };
+                    if done {
+                        break;
+                    }
+                }
+                let ok = if expect_gt { play.player.pos.y > target_y } else { play.player.pos.y < target_y };
+                assert!(
+                    ok,
+                    "Slow-walk ({dir_label}, x={start_x:.2}) through OPEN pr_tel_ring_dr MUST pass cleanly without circling! end={:?}, trace={trace:?}",
+                    play.player.pos
+                );
+            }
+        }
+
         // 4. Verify Jax Vorn dialogue exit (`S_UFC_RING_RET` running outside `sim.frame`) STILL
         //    teleports cleanly back to `TEL_CANTINA_RETURN` even with stick drift held!
         let cantina_ret = Vec3::from(tsl_sim::phase_a::TEL_CANTINA_RETURN);

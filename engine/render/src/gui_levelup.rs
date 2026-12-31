@@ -139,7 +139,8 @@ pub fn standalone(w: &mut MemWorld<ResHost>, game: &std::path::Path, save: &std:
     let sheet = crate::menu_data::sheet(&mut runner, id).ok_or("no sheet")?;
     let (max_hp, max_fp) = (sheet.vitality.1 as i16, sheet.force.map_or(0, |f| f.1) as i16);
     let portrait = crate::menu_data::alignment_portrait(&runner, &creature);
-    let mut c = Chargen::level_up(w, &creature, name, &portrait, max_hp, max_fp, sheet.defense as i16)?;
+    let und_tier = tsl_sim::undivided::undivided_tier(&runner.server, id);
+    let mut c = Chargen::level_up_with_undivided(w, &creature, name, &portrait, max_hp, max_fp, sheet.defense as i16, und_tier)?;
     if let Some(lu) = c.levelup.as_mut() {
         lu.runner = Some(Box::new(runner));
     }
@@ -152,7 +153,15 @@ impl Chargen {
     /// score portraits.2da's BaseResRefVVVE, VVE, VE or E for its PortraitId, else its Portrait resref or the table's
     /// BaseResRef: menu_data.rs `alignment_portrait`):
     /// the main panel, its step panel, the first step.
+    #[allow(dead_code)]
     pub fn level_up(w: &mut MemWorld<ResHost>, creature: &tsl_world::Creature, name: Vec<u8>, portrait: &str, max_hp: i16, max_fp: i16, defense: i16) -> Result<Chargen, String> {
+        Self::level_up_with_undivided(w, creature, name, portrait, max_hp, max_fp, defense, 0)
+    }
+
+    /// Like [`Self::level_up`], preserving the character's Undivided (Purple) alignment tier in
+    /// the Level-Up 3D character preview (`MODEL_LBL`) so balanced Undivided characters never
+    /// flash Light Side blue glow/pose while leveling up.
+    pub fn level_up_with_undivided(w: &mut MemWorld<ResHost>, creature: &tsl_world::Creature, name: Vec<u8>, portrait: &str, max_hp: i16, max_fp: i16, defense: i16, undivided_tier: u8) -> Result<Chargen, String> {
         let mut c = Chargen::bare(w, 0)?;
         c.views_on = false;
         let l = LevelUp::begin(&c.tables, creature, max_hp, max_fp, defense);
@@ -161,7 +170,7 @@ impl Chargen {
         c.say(format!("levelup: {} to level {}: steps {:?}", String::from_utf8_lossy(&name), l.level(), l.steps));
         c.levelup = Some(Box::new(State { l, id: creature.object.id.0, name, point_buy: None, skill_points: 0, spells, powers: None, frame: None, over: false, then_powers: Vec::new(), runner: None }));
         c.lu_main(w, portrait).map_err(stop_string)?;
-        c.lu_view(w, creature).map_err(stop_string)?;
+        c.lu_view(w, creature, undivided_tier).map_err(stop_string)?;
         c.lu_popups(w);
         Ok(c)
     }
@@ -207,12 +216,12 @@ impl Chargen {
         }
     }
 
-    fn lu_view(&mut self, w: &mut MemWorld<ResHost>, creature: &tsl_world::Creature) -> Res<()> {
+    fn lu_view(&mut self, w: &mut MemWorld<ResHost>, creature: &tsl_world::Creature, undivided_tier: u8) -> Res<()> {
         let Some(s) = self.screen(Kind::LevelUpMain) else { return Ok(()) };
         let p = crate::gui_menu::Panel { panel: s.panel, controls: s.controls.clone() };
-        if let Some(line) = crate::gui_scene::show_member(w, &p, "MODEL_LBL", creature, crate::gui_scene::Member::Sheet)? {
+        if let Some(line) = crate::gui_scene::show_member_undivided(w, &p, "MODEL_LBL", creature, crate::gui_scene::Member::Sheet, undivided_tier)? {
             let who = if creature.object.tag.is_empty() { "the player".into() } else { String::from_utf8_lossy(&creature.object.tag).into_owned() };
-            self.say(format!("levelup: 3D view of {who}: charrec_light, {line}"));
+            self.say(format!("levelup: 3D view of {who}: charrec_light (undivided_tier={undivided_tier}), {line}"));
         }
         Ok(())
     }

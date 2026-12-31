@@ -1429,6 +1429,10 @@ pub struct ClientCreature {
     /// this frame, for test in `Scene::drive_creature`; None for a creature nothing told it of (the
     /// driven player's, window.rs), which keeps the one turn of before.
     pub movement_state: Option<i32>,
+    /// Active KOTOR II Stealth Mode (`perception.stealth_mode != 0`), driving `strides::STEALTH` (`0x2795`).
+    pub stealth: bool,
+    /// Active Stealth Run feat (`feat.2da` row `0xc5` / `197`), allowing full run speed while stealthed.
+    pub stealth_run: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1467,7 +1471,7 @@ impl ClientCreature {
     pub fn new(look: ClientSet, rand: &mut impl Rand) -> ClientCreature {
         let ClientSet { set, unpowered_item, holds_saber } = look;
         let anim = Animator::new(AnimSet { powered: unpowered_item, ..set }, rand);
-        ClientCreature { anim, mover: None, unpowered_item, holds_saber, server: None, look_blocked: false, facing_view: FacingView::default(), facing: None, picked: 0, running: 0, ai: Default::default(), drive: None, movement_state: None }
+        ClientCreature { anim, mover: None, unpowered_item, holds_saber, server: None, look_blocked: false, facing_view: FacingView::default(), facing: None, picked: 0, running: 0, ai: Default::default(), drive: None, movement_state: None, stealth: false, stealth_run: false }
     }
 
     /// The lightsabers ignited (combat) or not: the powered flag again.

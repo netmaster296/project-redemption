@@ -373,6 +373,29 @@ impl Runner {
         if matches!(name, "ActionUseTalentOnObject" | "ActionUseTalentAtLocation") {
             return crate::cast::use_talent(self, me, name, a);
         }
+        // ActionStartConversation: route directly through dialogue_start (which queues
+        // `kind::DIALOG_OBJECT`), ensuring custom-spawned placeables/creatures are registered
+        // in `server.ai` so `RunActions` actually ticks their queued conversation action.
+        if name == "ActionStartConversation" {
+            if self.object_kind(me).is_some() && !self.server.ai.levels.contains_key(&me) {
+                self.server.ai.add(me, 0);
+            }
+            let mut quiet = crate::script::Quiet;
+            let started = crate::dialogue_start::action_start_conversation(self, &mut quiet, me, a);
+            if !matches!(started, crate::dialogue_start::Started::Queued)
+                && crate::dialogue::running(self).is_none()
+                && let Some(Value::Object(target)) = a.first()
+            {
+                let resref = match a.get(1) {
+                    Some(Value::String(s)) => s.as_str(),
+                    _ => "",
+                };
+                if crate::dialogue::begin(self, &mut quiet, me, resref, *target) == 0 {
+                    let _ = crate::dialogue::start(self, &mut quiet, me, *target, resref, 0);
+                }
+            }
+            return Called::Done;
+        }
         let plan = match self.plan(me, name, a, situation) {
             Ok(plan) => plan,
             Err(why) => return Called::NotModelled(why),

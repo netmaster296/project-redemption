@@ -267,6 +267,12 @@ pub struct PlaySim {
     pub pack_mounted: bool,
     /// Last module for which Phase A dynamic atmospheric point lights were injected into `Scene::lights`.
     phase_a_lights_module: Option<String>,
+    /// Live blend `[0.0..1.0]` for the `204tel` Ithorian Compound red-alert emergency lighting
+    /// during the Czerka mercenary attack (`0.0` = calm Citadel cyan-white, `1.0` = pulsing red).
+    ithorian_alert_blend: f32,
+    /// Whether `sync_204tel_ithorian_emergency_lights` has tinted `204telf`/`204tele` lights/strips
+    /// and needs to restore them cleanly once Chodo Habat is saved.
+    ithorian_alert_active_applied: bool,
     /// Dialogue owner last checked for Space Quest NPC discovery / Flexible Boarding Umbilical grant.
     last_space_quest_dialog_owner: u32,
     /// Last `(umbilical_installed, has_force_sight)` snapshot pushed into `space_quests` arcade context.
@@ -329,6 +335,8 @@ impl PlaySim {
             redeemed_good_buffs_by_id: HashMap::new(),
             pack_mounted: redeemed_live_active,
             phase_a_lights_module: None,
+            ithorian_alert_blend: 0.0,
+            ithorian_alert_active_applied: false,
             last_space_quest_dialog_owner: INVALID,
             last_arcade_rpg_ctx: None,
             sim_dt_us_rem: 0.0,
@@ -390,7 +398,7 @@ impl PlaySim {
         let redeemed_live_active = if pack_mounted { Self::redeemed_mode_active_initial(scene) } else { false };
         // Expansion content (Phases A-D & Peragus Superboss) mounts whenever the pack is present,
         // independent of whether the player starts in Classic or Redeemed Action combat mode!
-        let mut sim = PlaySim { runner, lenient, save: save.map(Path::to_path_buf), instances: HashMap::new(), doors: HashMap::new(), placeables: HashMap::new(), door_sounds: None, placeable_driver: Default::default(), shown: HashMap::new(), requested: HashMap::new(), hands: HashMap::new(), injured: HashMap::new(), hit_points_read: 0, fight: None, pc: INVALID, pc_instance, pc_tag: None, client: None, pc_animation: None, player_redraw: false, last_synced_pc: None, pending_pc_snap: None, pc_look: None, looks_seen: HashMap::new(), body_looks: HashMap::new(), door_timed: HashSet::new(), doors_need_snap: false, stale_scene_instances: Vec::new(), traps: HashSet::new(), use_client_key: None, stealth_shown: HashMap::new(), stealth_hidden: HashMap::new(), external_combat_companions: HashMap::new(), last_creature_pos: HashMap::new(), spawn_failed: HashSet::new(), suppress_module_load_scripts: false, redeemed_live_active, freelook_active: false, redeemed_good_buffs: 0, redeemed_good_buffs_by_id: HashMap::new(), pack_mounted, phase_a_lights_module: None, last_space_quest_dialog_owner: INVALID, last_arcade_rpg_ctx: None, sim_dt_us_rem: 0.0, placeable_dt_ms_rem: 0.0, telos: crate::telos_runtime::TelosOverhaulRuntime::new() };
+        let mut sim = PlaySim { runner, lenient, save: save.map(Path::to_path_buf), instances: HashMap::new(), doors: HashMap::new(), placeables: HashMap::new(), door_sounds: None, placeable_driver: Default::default(), shown: HashMap::new(), requested: HashMap::new(), hands: HashMap::new(), injured: HashMap::new(), hit_points_read: 0, fight: None, pc: INVALID, pc_instance, pc_tag: None, client: None, pc_animation: None, player_redraw: false, last_synced_pc: None, pending_pc_snap: None, pc_look: None, looks_seen: HashMap::new(), body_looks: HashMap::new(), door_timed: HashSet::new(), doors_need_snap: false, stale_scene_instances: Vec::new(), traps: HashSet::new(), use_client_key: None, stealth_shown: HashMap::new(), stealth_hidden: HashMap::new(), external_combat_companions: HashMap::new(), last_creature_pos: HashMap::new(), spawn_failed: HashSet::new(), suppress_module_load_scripts: false, redeemed_live_active, freelook_active: false, redeemed_good_buffs: 0, redeemed_good_buffs_by_id: HashMap::new(), pack_mounted, phase_a_lights_module: None, ithorian_alert_blend: 0.0, ithorian_alert_active_applied: false, last_space_quest_dialog_owner: INVALID, last_arcade_rpg_ctx: None, sim_dt_us_rem: 0.0, placeable_dt_ms_rem: 0.0, telos: crate::telos_runtime::TelosOverhaulRuntime::new() };
         if client {
             // The server's client updates from the load's first frame on (its 5/1 and 5/2 wait in the client's ring
             // for the load hold's first pump); the RenderClient with the viewer's area as its module's.
@@ -441,6 +449,17 @@ impl PlaySim {
         };
         if self.pc_instance != Some(dup_inst) {
             self.stale_scene_instances.push(dup_inst);
+        }
+        // Clear any stale stealth/weapon-hand state keyed on the promoted PC so the retired
+        // instance leaves zero floating weapons or stale stealth cloak tracking behind.
+        self.hands.remove(&self.pc);
+        self.stealth_shown.remove(&self.pc);
+        if let Some(hidden_children) = self.stealth_hidden.remove(&self.pc) {
+            for child in hidden_children {
+                if self.pc_instance != Some(child) {
+                    self.stale_scene_instances.push(child);
+                }
+            }
         }
         self.player_redraw = true;
         if snap_to_sim_pos
@@ -537,7 +556,7 @@ impl PlaySim {
 
     /// Installs non-saved synthetic walkmesh colliders from `pack/env_models.toml`
     /// `[[room_replacements]]` (`colliders = [...]`) into `server.area` so the player, party,
-    /// and NPCs physically collide with added architectural planters, tree trunks, and props.
+    /// and NPCs physically collide with added architectural planters, tree trunks, cubicles, and props.
     pub fn sync_room_replacement_colliders(&mut self, scene: &Scene) {
         let Some(area) = self.runner.server.area.as_mut() else {
             return;
@@ -846,6 +865,87 @@ impl PlaySim {
             println!("phase_a: injected {} atmospheric point lights for {module}", lights.len());
         }
         self.phase_a_lights_module = Some(module);
+    }
+
+    /// Drives the `204tel` Ithorian Compound recessed Star Wars color-changing lights (`204telf`
+    /// `mesh52`/`mesh48` and `204tele` `mesh41`/`mesh35`) plus all Ithorian Compound room lights:
+    /// shifts smoothly to pulsing crimson emergency RED during the Czerka mercenary attack
+    /// (`203TEL_Czerka_Attack == 1 && 204TEL_Mercs_Dead < 3`) and restores calm sanctuary cyan-white
+    /// automatically the moment Chodo Habat is saved!
+    fn sync_204tel_ithorian_emergency_lights(&mut self, scene: &mut Scene, dt: f32) {
+        if !scene.area_module.eq_ignore_ascii_case("204tel") {
+            return;
+        }
+        let want_alert = tsl_sim::ithorian_attack::is_ithorian_attack_active(&self.runner);
+        if want_alert && !self.ithorian_alert_active_applied && scene.time < 0.35 {
+            // Entering 204tel while the attack is already underway: begin directly in red alert!
+            self.ithorian_alert_blend = 1.0;
+        } else {
+            let target = if want_alert { 1.0f32 } else { 0.0f32 };
+            let step = (dt.clamp(0.0, 0.25) * 0.85).max(0.0);
+            if self.ithorian_alert_blend < target {
+                self.ithorian_alert_blend = (self.ithorian_alert_blend + step).min(target);
+            } else if self.ithorian_alert_blend > target {
+                self.ithorian_alert_blend = (self.ithorian_alert_blend - step).max(target);
+            }
+        }
+
+        let blend = self.ithorian_alert_blend;
+        let is_ith_light_strip = |inst_model: &str, node_name: &str| -> bool {
+            (inst_model.eq_ignore_ascii_case("204telf")
+                && (node_name.eq_ignore_ascii_case("mesh52") || node_name.eq_ignore_ascii_case("mesh48")))
+                || (inst_model.eq_ignore_ascii_case("204tele")
+                    && (node_name.eq_ignore_ascii_case("mesh41") || node_name.eq_ignore_ascii_case("mesh35")))
+        };
+        let is_ith_room = |inst_model: &str| -> bool {
+            inst_model.eq_ignore_ascii_case("204telf") || inst_model.eq_ignore_ascii_case("204tele")
+        };
+
+        if blend > 0.001 {
+            self.ithorian_alert_active_applied = true;
+            let wave = 0.5 + 0.5 * (scene.time * std::f32::consts::TAU * 1.15).sin();
+            let light_pulse = 0.68 + 0.62 * wave;
+            let strip_boost = 1.60 + 2.20 * wave;
+            let normal_strip = Vec3::new(0.86, 0.98, 0.98);
+            let red_strip = Vec3::new(1.0, 0.05, 0.03);
+            let strip_col = normal_strip.lerp(red_strip, blend);
+            let boost = 1.0 + (strip_boost - 1.0) * blend;
+
+            for item in &mut scene.items {
+                let Some(inst) = scene.instances.get(item.instance) else { continue };
+                if is_ith_light_strip(&inst.model.name, &item.name) {
+                    item.material.self_illum = strip_col;
+                    item.material.diffuse = strip_col;
+                    item.material.neon_emissive_boost = boost;
+                }
+            }
+            let red_light = Vec3::new(1.0, 0.09, 0.05) * light_pulse;
+            for light in &mut scene.lights {
+                let Some(inst) = scene.instances.get(light.owner) else { continue };
+                if is_ith_room(&inst.model.name) {
+                    let c = light.base.0.lerp(red_light, blend);
+                    light.plain = c;
+                    light.colour = c * light.base.2;
+                }
+            }
+        } else if self.ithorian_alert_active_applied {
+            for item in &mut scene.items {
+                let Some(inst) = scene.instances.get(item.instance) else { continue };
+                if is_ith_light_strip(&inst.model.name, &item.name) {
+                    item.material.self_illum = Vec3::ONE;
+                    item.material.diffuse = Vec3::ONE;
+                    item.material.neon_emissive_boost = 1.0;
+                }
+            }
+            for light in &mut scene.lights {
+                let Some(inst) = scene.instances.get(light.owner) else { continue };
+                if is_ith_room(&inst.model.name) {
+                    light.plain = light.base.0;
+                    light.colour = light.base.0 * light.base.2;
+                }
+            }
+            self.ithorian_alert_active_applied = false;
+        }
     }
 
     /// Updates the set of party companions currently owned by an external real-time combat
@@ -2119,6 +2219,8 @@ impl PlaySim {
         tsl_sim::load::run_load(&mut self.runner, 0, &mut self.lenient);
         self.phase_a_lights_module = None;
         self.telos.reset_for_module_leave(None);
+        self.ithorian_alert_blend = 0.0;
+        self.ithorian_alert_active_applied = false;
         self.ensure_peragus_disturbance(scene);
         self.ensure_phase_a();
         self.sync_room_replacement_colliders(scene);
@@ -2657,6 +2759,7 @@ impl PlaySim {
             self.door_sounds = self.load_door_sounds();
         }
         self.sync_phase_a_lights(scene);
+        self.sync_204tel_ithorian_emergency_lights(scene, dt);
         if self.pack_mounted {
             tsl_sim::phase_a::tick_bazaar_patrol(&mut self.runner, scene.time);
         }
@@ -3514,6 +3617,8 @@ impl PlaySim {
                     let row = c.data.stats.appearance_type as usize;
                     let unarmed_style = c.data.stats.rules.feats.contains(&207);
                     scene.equip_hands(instance, id, row, gender, unarmed_style, right_var, left_var, body_base);
+                    // Re-sync stealth alpha on newly spawned weapon instances if creature is cloaked.
+                    self.stealth_shown.remove(&id);
                     if prev.is_some() {
                         scene.client_draw(instance);
                         // In Redeemed combat mode, rebuilding the PC instance on an active weapon
@@ -3718,7 +3823,7 @@ impl PlaySim {
         if self.pc != INVALID {
             let tier = tsl_sim::undivided::undivided_tier(&self.runner.server, self.pc);
             if tier >= 1
-                && let Some(&inst) = self.instances.get(&self.pc)
+                && let Some(inst) = self.instance_of(self.pc)
                 && let Some(i) = scene.instances.get(inst)
             {
                 let pos = i.base.w_axis.truncate() + Vec3::new(0.0, 0.0, 1.25);
@@ -3759,7 +3864,7 @@ impl PlaySim {
         // undetected stealthed enemies (e.g. Harbinger Sith Assassins).
         let dialog_active = self.runner.server.dialogue.gui_state != 0
             || (self.runner.server.dialogue.gui_owner != 0 && self.runner.server.dialogue.gui_owner != INVALID);
-        let stealth_entries: Vec<(u32, usize, bool, bool, bool, Option<i32>, [f32; 3])> = {
+            let stealth_entries: Vec<(u32, usize, bool, bool, bool, bool, bool, Option<i32>, [f32; 3])> = {
             let dlg = &self.runner.server.dialogue;
             let party_ids = &self.runner.server.party.creatures;
             let hidden_set = &self.runner.server.presentation.hidden;
@@ -3779,6 +3884,7 @@ impl PlaySim {
             for (&id, &instance) in &self.instances {
                 let Some(c) = area.creature(ObjectId(id)) else { continue };
                 let stealth_mode = self.runner.server.state(id).is_some_and(|s| s.perception.stealth_mode != 0);
+                let stealth_run = c.data.stats.rules.feats.contains(&0xc5);
                 let cloaked = stealth_mode || has_vfx_cloak(c);
                 let party = party_ids.contains(&id);
                 let dead = self.runner.get_dead(id);
@@ -3786,17 +3892,18 @@ impl PlaySim {
                 let unrendered = c.data.will_not_render != 0 || hidden_set.contains(&id);
                 let hide = unrendered || (!party && !dead && stealth_mode && !in_dialog && !seen_by_party(id));
                 let size = scene.vfx_size_category(c.data.stats.appearance_type as u32);
-                entries.push((id, instance, cloaked, hide, party || in_dialog, size, c.data.object.position()));
+                entries.push((id, instance, stealth_mode, stealth_run, cloaked, hide, party || in_dialog, size, c.data.object.position()));
             }
             if let Some(instance) = self.pc_instance
                 && self.pc != INVALID
                 && let Some(c) = area.creature(ObjectId(self.pc))
             {
                 let stealth_mode = self.runner.server.state(self.pc).is_some_and(|s| s.perception.stealth_mode != 0);
+                let stealth_run = c.data.stats.rules.feats.contains(&0xc5);
                 let cloaked = stealth_mode || has_vfx_cloak(c);
                 let unrendered = c.data.will_not_render != 0 || hidden_set.contains(&self.pc) || self.freelook_active;
                 let size = scene.vfx_size_category(c.data.stats.appearance_type as u32);
-                entries.push((self.pc, instance, cloaked, unrendered, true, size, c.data.object.position()));
+                entries.push((self.pc, instance, stealth_mode, stealth_run, cloaked, unrendered, true, size, c.data.object.position()));
             }
             entries
         };
@@ -3820,7 +3927,8 @@ impl PlaySim {
                     .collect()
             })
             .unwrap_or_default();
-        for (id, instance, cloaked, hide, keep_visible_in_dialog, size, pos) in stealth_entries {
+        for (id, instance, stealth_mode, stealth_run, cloaked, hide, keep_visible_in_dialog, size, pos) in stealth_entries {
+            scene.client_stealth(instance, stealth_mode, stealth_run);
             let in_custom_room = (is_207tel && pos[0] > 52.0)
                 || (is_261tel && pos[2] > 90.0)
                 || (is_003ebo && pos[0] < -80.0)
@@ -5516,6 +5624,8 @@ mod tests {
             redeemed_good_buffs_by_id: HashMap::new(),
             pack_mounted: true,
             phase_a_lights_module: None,
+            ithorian_alert_blend: 0.0,
+            ithorian_alert_active_applied: false,
             last_space_quest_dialog_owner: INVALID,
             last_arcade_rpg_ctx: None,
             sim_dt_us_rem: 0.0,
@@ -6190,6 +6300,96 @@ mod tests {
             Some("close"),
             "clearing local_boolean(36) must restore shield UP (\"close\")"
         );
+    }
+
+    #[test]
+    fn ithorian_compound_recessed_lights_turn_red_during_attack_and_restore_when_habat_saved() {
+        let Some(game) = install() else { return };
+        let Ok(mut res) = Resources::new(&game, Some("204tel"), tsl_render::resources::DEFAULT_TEXTURE_PACK) else { return };
+        let Ok(area) = Area::load(&mut res, "204tel", true) else { return };
+        let mut scene = Scene::build(&mut res, &area, 0.0);
+        let mut sim = PlaySim::new(&game, None, "204tel", &scene, None).expect("load 204tel sim");
+
+        let find_strip = |sc: &Scene, room: &str, mesh: &str| -> Vec3 {
+            sc.items
+                .iter()
+                .find(|it| {
+                    it.name.eq_ignore_ascii_case(mesh)
+                        && sc
+                            .instances
+                            .get(it.instance)
+                            .is_some_and(|ins| ins.model.name.eq_ignore_ascii_case(room))
+                })
+                .expect("expected 204tel recessed light strip mesh")
+                .material
+                .self_illum
+        };
+        let find_room_light = |sc: &Scene, room: &str| -> (Vec3, Vec3) {
+            let l = sc
+                .lights
+                .iter()
+                .find(|l| {
+                    sc.instances
+                        .get(l.owner)
+                        .is_some_and(|ins| ins.model.name.eq_ignore_ascii_case(room))
+                })
+                .expect("expected 204tel room light");
+            (l.plain, l.base.0)
+        };
+
+        // 1. Calm normal state (no attack): lights stay normal cyan-white.
+        sim.sync_204tel_ithorian_emergency_lights(&mut scene, 0.05);
+        let (rec_plain0, rec_base0) = find_room_light(&scene, "204telf");
+        assert_eq!(rec_plain0, rec_base0);
+
+        // 2. Mercenary attack active (`203TEL_Czerka_Attack = 1`, `204TEL_Mercs_Dead = 0`):
+        //    recessed strips (`204telf mesh52`, `204tele mesh41`) & compound lights turn pulsing RED,
+        //    while Residential 082 West (`204telb`) stays normal!
+        let _ = tsl_nwscript::commands::globals::add(
+            &mut sim.runner.server.globals,
+            tsl_sim::ithorian_attack::GLOBAL_CZERKA_ATTACK.as_bytes(),
+            tsl_nwscript::commands::globals::KIND_NUMBER,
+        );
+        tsl_nwscript::commands::globals::set_value_number(
+            &mut sim.runner.server.globals,
+            tsl_sim::ithorian_attack::GLOBAL_CZERKA_ATTACK.as_bytes(),
+            1,
+        );
+        let _ = tsl_nwscript::commands::globals::add(
+            &mut sim.runner.server.globals,
+            tsl_sim::ithorian_attack::GLOBAL_MERCS_DEAD.as_bytes(),
+            tsl_nwscript::commands::globals::KIND_NUMBER,
+        );
+        tsl_nwscript::commands::globals::set_value_number(
+            &mut sim.runner.server.globals,
+            tsl_sim::ithorian_attack::GLOBAL_MERCS_DEAD.as_bytes(),
+            0,
+        );
+        scene.time = 0.10;
+        sim.sync_204tel_ithorian_emergency_lights(&mut scene, 0.05);
+        let rec_strip = find_strip(&scene, "204telf", "mesh52");
+        let court_strip = find_strip(&scene, "204tele", "mesh41");
+        assert!(rec_strip.x > 0.90 && rec_strip.y < 0.15 && rec_strip.z < 0.15, "204telf strip must glow red: {rec_strip:?}");
+        assert!(court_strip.x > 0.90 && court_strip.y < 0.15 && court_strip.z < 0.15, "204tele strip must glow red: {court_strip:?}");
+        let (rec_red, _) = find_room_light(&scene, "204telf");
+        assert!(rec_red.x > rec_red.y * 4.0 && rec_red.x > rec_red.z * 4.0, "204telf room light must turn red: {rec_red:?}");
+        let (res_plain, res_base) = find_room_light(&scene, "204telb");
+        assert_eq!(res_plain, res_base, "Residential 204telb lights must remain untouched during Ithorian attack");
+
+        // 3. Chodo Habat saved (`204TEL_Mercs_Dead = 3`): lights smoothly restore back to normal!
+        tsl_nwscript::commands::globals::set_value_number(
+            &mut sim.runner.server.globals,
+            tsl_sim::ithorian_attack::GLOBAL_MERCS_DEAD.as_bytes(),
+            3,
+        );
+        for _ in 0..30 {
+            scene.time += 0.10;
+            sim.sync_204tel_ithorian_emergency_lights(&mut scene, 0.10);
+        }
+        assert_eq!(find_strip(&scene, "204telf", "mesh52"), Vec3::ONE);
+        assert_eq!(find_strip(&scene, "204tele", "mesh41"), Vec3::ONE);
+        let (rec_restored, rec_base_after) = find_room_light(&scene, "204telf");
+        assert_eq!(rec_restored, rec_base_after, "204telf room light must restore cleanly once Habat is saved");
     }
 
     #[test]
