@@ -229,7 +229,10 @@ const PLC_APP_COMP_PANEL: u32 = 23;
 const PLC_APP_COMP_DARK: u32 = 347;
 const FACTION_STANDARD_NEUTRAL: u32 = 5;
 const ALIGN_DARK: i32 = 3;
-const ABILITY_INTELLIGENCE: u8 = 3;
+/// `CreatureStats::abilities` uses GFF order: `[STR(0), DEX(1), INT(2), WIS(3), CON(4), CHA(5)]`.
+const GFF_ABILITY_INT: usize = 2;
+/// `CreatureRules::ability_modifiers` uses NWScript/rules order: `[STR(0), DEX(1), CON(2), INT(3), WIS(4), CHA(5)]`.
+const NW_ABILITY_INT: usize = 3;
 const SKILL_COMPUTER_USE: u8 = 0;
 
 // --- Officer Mei-Lin Korr Clean Realistic Adult `PR_Human_v1` Character Spec ------------------------
@@ -309,6 +312,13 @@ impl TelosSponsor {
     pub fn shuttle_owner_phrase(self) -> &'static str {
         match self {
             Self::Ithorians => "the Ithorian",
+            Self::Czerka => "Czerka's",
+        }
+    }
+
+    pub fn shuttle_owner_sentence_start(self) -> &'static str {
+        match self {
+            Self::Ithorians => "The Ithorian",
             Self::Czerka => "Czerka's",
         }
     }
@@ -607,10 +617,11 @@ fn speaker_int_score(runner: &Runner) -> i32 {
     let Some(c) = runner.creature_of(exile) else {
         return 10;
     };
-    let base = i32::from(c.data.stats.abilities[usize::from(ABILITY_INTELLIGENCE)]);
-    let bonus = i32::from(c.data.stats.rules.ability_modifiers[usize::from(ABILITY_INTELLIGENCE)]);
-    // In blank tests `ability_modifiers` defaults to 0 while `abilities[3]` carries the raw score.
-    // Derive effective score from `max(base, 10 + 2 * bonus)` so buff/gear bonuses are respected too.
+    // `CreatureStats::abilities` is GFF order `[STR, DEX, INT, WIS, CON, CHA]` (INT = 2), whereas
+    // `rules.ability_modifiers` is NWScript/tsl-rules order `[STR, DEX, CON, INT, WIS, CHA]` (INT = 3).
+    let base = i32::from(c.data.stats.abilities[GFF_ABILITY_INT]);
+    let bonus = i32::from(c.data.stats.rules.ability_modifiers[NW_ABILITY_INT]);
+    // Derive effective score from `max(base, 10 + 2 * bonus)` so gear/buff modifiers count too.
     base.max(10 + bonus.saturating_mul(2))
 }
 
@@ -1067,12 +1078,16 @@ fn spawn_placeable(
     };
     p.appearance = appearance;
     p.object.set_position(pos.map(f32::to_bits), false);
+    // KOTOR II placeable orientation vector is local +Y rotated by `bearing` = `(-sin b, cos b, 0)`.
+    p.object
+        .set_orientation([-bearing.sin(), bearing.cos(), 0.0].map(f32::to_bits));
     p.bearing = bearing.to_bits();
-    let orient = [bearing.cos(), bearing.sin(), 0.0];
-    p.object.set_orientation(orient.map(f32::to_bits));
+    let angle = (tsl_world::object::yaw(p.object.orientation()) as f64 * crate::place::DEGREES) as f32;
+    p.set_orientation(tsl_world::object::quaternion([0.0, 0.0, 1.0], angle));
     p.faction = FACTION_STANDARD_NEUTRAL;
     p.object.plot = 1;
     p.useable = u32::from(usable);
+    p.has_inventory = 0;
     p.is_static = u32::from(!usable);
     p.object.max_hp = 500;
     p.object.current_hp = 500;
@@ -1090,11 +1105,17 @@ fn spawn_placeable(
         .made
         .push((tsl_nwscript::commands::kind::PLACEABLE, id.0));
     if let Some(area) = runner.server.area.as_mut() {
-        area.objects.insert(id, Thing::Placeable(Box::new(p)));
-        area.add_to_list(id);
+        p.object.area = area.header.id;
         if strip_collision {
+            area.objects.insert(id, Thing::Placeable(Box::new(p)));
+            area.add_to_list(id);
             area.statics.retain(|s| s.id != id.0);
             area.walkmeshes.remove(&id);
+        } else {
+            let resman = &runner.server.resman;
+            let read_file =
+                |name: &str, ty: tsl_formats::ResType| resman.read(name, ty).ok().flatten();
+            area.place_placeable(p, &runner.server.rules, &read_file);
         }
     }
     (id.0, true)
@@ -1121,6 +1142,11 @@ fn spawn_npc(
         strings: vec![(0, name.as_bytes().to_vec())],
         fetched: false,
     };
+    cr.stats.is_pc = 0;
+    cr.player_created = 0;
+    cr.party_member = 0;
+    cr.commandable = 1;
+    cr.stats.interruptable = 1;
     cr.stats.appearance_type = appearance;
     cr.appearance.appearance_type = appearance;
     cr.stats.gender = gender;
@@ -1130,35 +1156,29 @@ fn spawn_npc(
     cr.stats.race = 6;
     cr.stats.head = 1;
     cr.stats.duplicating_head = 0xff;
+    cr.multiplier_set = 0;
+    cr.stats.abilities = [12, 14, 15, 14, 12, 14];
+    cr.stats.rules.ability_modifiers = [1, 2, 1, 2, 2, 2];
+    cr.stats.rules.class_count = 1;
+    cr.stats.rules.classes[0].class = 0;
+    cr.stats.rules.classes[0].level = 8;
     cr.object.plot = 1;
     cr.object.max_hp = 180;
     cr.object.current_hp = 180;
     cr.current_hit_points_read = 180;
     cr.stats.conversation = resref16(dlg);
+    cr.object.set_position(pos.map(f32::to_bits), false);
+    let orient = [yaw.cos(), yaw.sin(), 0.0];
+    cr.object.set_orientation(orient.map(f32::to_bits));
     for slot in &mut cr.scripts {
         slot.clear();
     }
     cr.scripts[7] = b"k_hen_dialogue01".to_vec();
-    cr.object.set_position(pos.map(f32::to_bits), false);
-    let orient = [yaw.cos(), yaw.sin(), 0.0];
-    cr.object.set_orientation(orient.map(f32::to_bits));
 
-    runner.server.module.tags.add(&cr.object.tag, id.0);
-    runner
-        .server
-        .made
-        .push((tsl_nwscript::commands::kind::CREATURE, id.0));
-    runner.server.ai.add(id.0, 0);
-    if let Some(area) = runner.server.area.as_mut() {
-        area.objects.insert(
-            id,
-            Thing::Creature(Box::new(crate::area::Creature {
-                data: cr,
-                pathfind: tsl_walkmesh::Walker::new(id.0, 0.4, 0.5, 1.8),
-            })),
-        );
-        area.add_to_list(id);
-    }
+    runner.server.register_creature(cr, None);
+    let state = runner.server.state_mut(id.0);
+    state.spawned = true;
+    state.commandable = true;
     (id.0, true)
 }
 
@@ -1766,6 +1786,7 @@ fn wrap_dlg(starting: Vec<Link>, entries: Vec<Node>, replies: Vec<Node>) -> Dlg 
 pub fn build_tsf_hail_dlg(sponsor: TelosSponsor) -> Dlg {
     let leader = sponsor.leader_name();
     let owner_phrase = sponsor.shuttle_owner_phrase();
+    let owner_sentence = sponsor.shuttle_owner_sentence_start();
     let sponsor_aside = match sponsor {
         TelosSponsor::Ithorians => {
             "Habat's aides are probably still composing a three-paragraph blessing for the docking terminal"
@@ -1784,7 +1805,7 @@ pub fn build_tsf_hail_dlg(sponsor: TelosSponsor) -> Dlg {
         "[A quiet, sharp laugh over the carrier wave] Perceptive. Yes -- your impound biometrics matched three seconds after you cleared the ionosphere. Citadel regs still require a logged verbal challenge before I can purge Warrant 126-B off Lieutenant Grenn's board. Officer Mei-Lin Korr, Orbital Dispatch. Stolen-vessel flag stripped; I am marking your vessel cleared to depart. And since you pay attention to how paperwork moves around this ring: {leader} already registered a standing surface-charter authorization under your ID. You're cleared to use {owner_phrase} docking-bay shuttles to go to the surface freely."
     );
     let e3_text = format!(
-        "[Her voice stays steady, wholly unbothered by the threat] Save the posturing for the Exchange, pilot -- I keep forty orbital lanes from colliding and I don't trade threats over open telemetry. Officer Mei-Lin Korr, Orbital Dispatch. Your impound biometrics verify, so I'm stripping the stolen-vessel lock and marking your vessel cleared to depart. For what it's worth, {leader} also filed a standing surface-charter clearance under your name. {owner_phrase} docking-bay shuttles in Module 126 are open to you whenever you come back around."
+        "[Her voice stays steady, wholly unbothered by the threat] Save the posturing for the Exchange, pilot -- I keep forty orbital lanes from colliding and I don't trade threats over open telemetry. Officer Mei-Lin Korr, Orbital Dispatch. Your impound biometrics verify, so I'm stripping the stolen-vessel lock and marking your vessel cleared to depart. For what it's worth, {leader} also filed a standing surface-charter clearance under your name. {owner_sentence} docking-bay shuttles in Module 126 are open to you whenever you come back around."
     );
     let e4_text = format!(
         "[A measured pause, then an understated exhale] Spoken like someone who's tired of stations deciding where they're allowed to stand. Officer Mei-Lin Korr, Citadel Orbital Dispatch. I'm purging Warrant 126-B and marking your vessel cleared to depart. Before you jump, though -- {leader} already logged a standing surface-charter authorization under your code. Next time you dock at Module 126, you're cleared to take {owner_phrase} docking-bay shuttles down to the surface freely."
@@ -2129,7 +2150,7 @@ pub fn build_ops_terminal_dlg(status: TsfDispatchStatus) -> Dlg {
         ),
         // E1: Citadel Station Transit Hub & Scramble Doctrine readout
         entry_node(
-            "[CITADEL STATION RAPID-TRANSIT TOPOLOGY -- TSF SCRAMBLE DOCTRINE] Ring Layout: [Residential Module 082 (203tel/204tel)] <--> [Entertainment Module 081 (202tel -- TSF HQ & SHUTTLE HANGAR)] <--> [Docking Module 126 (201tel)]. Residential 082 maintains ZERO direct public transit to Docking 126; every civilian transfer routes through Entertainment 081. Positioning TSF Orbital Operations and the rapid-scramble Shuttle Hangar behind Module 081 provides symmetric two-way response to both inner residential security and outer docking interdiction.",
+            "[CITADEL STATION RAPID-TRANSIT TOPOLOGY -- TSF SCRAMBLE DOCTRINE] Ring Layout: [Residential Module 082] <--> [Entertainment Module 081 -- TSF HQ & SHUTTLE HANGAR] <--> [Docking Module 126]. Residential 082 maintains ZERO direct public transit to Docking 126; every civilian transfer routes through Entertainment 081. Positioning TSF Orbital Operations and the rapid-scramble Shuttle Hangar behind Module 081 provides symmetric two-way response to both inner residential security and outer docking interdiction.",
             S_ACT_TOPO_READ,
             vec![rlink(7)],
         ),
@@ -2165,7 +2186,7 @@ pub fn build_ops_terminal_dlg(status: TsfDispatchStatus) -> Dlg {
         ),
         // E7: Orbital Grid & Hangar Link status
         entry_node(
-            "[TSF ORBITAL GRID INTERFACE] Entertainment 081 Shuttle Hangar Gate: OPEN (PR_CIT_TSF_OPEN = 1). Patrol berths 1-3 green for rapid scramble across the Citadel Orbital Grid (Residential 082, Entertainment 081, Docking 126, and outer orbital modules). Use the Shuttle Hangar Launch Terminal north of this bay to queue immediate flight departure.",
+            "[TSF ORBITAL GRID INTERFACE] Entertainment 081 Shuttle Hangar Gate: OPEN -- CLEARANCE GREEN. Patrol berths 1-3 green for rapid scramble across the Citadel Orbital Grid (Residential 082, Entertainment 081, Docking 126, and outer orbital modules). Use the Shuttle Hangar Launch Terminal north of this bay to queue immediate flight departure.",
             "",
             vec![rlink(7)],
         ),
@@ -2323,7 +2344,8 @@ mod tests {
         pc.player_created = 1;
         pc.party_member = 1;
         pc.stats.good_evil = 50;
-        pc.stats.abilities = [12, 12, 12, int_score, 12, 12];
+        // GFF ability order: [STR(0), DEX(1), INT(2), WIS(3), CON(4), CHA(5)]
+        pc.stats.abilities = [12, 12, int_score, 12, 12, 12];
         pc.stats.rules.skill_ranks = vec![comp_rank as i8, 0, 0, 0, 0, 0, 0, 0];
         pc.gold = 500;
         area.objects.insert(
@@ -2368,6 +2390,13 @@ mod tests {
             let txt = std::str::from_utf8(&n.text.as_ref().unwrap().strings[0].1).unwrap();
             assert!(txt.is_ascii(), "{name} E{i} non-ASCII: {txt}");
             assert!(!txt.is_empty(), "{name} E{i} empty text");
+            // Ensure zero raw engine module/global IDs or lowercase sentence starts leak into player prose
+            for leak in ["201tel", "202tel", "203tel", "204tel", "PR_CIT_", "PR_TSF_", ". the "] {
+                assert!(
+                    !txt.contains(leak),
+                    "{name} E{i} leaked non-diegetic or uncapitalized token {leak:?}: {txt}"
+                );
+            }
             for l in &n.links {
                 assert!(
                     (l.index as usize) < dlg.replies.len(),
@@ -2603,12 +2632,30 @@ mod tests {
 
     #[test]
     fn hail_high_int_dark_side_and_purple_reactions_are_idempotent_and_use_signed_i8_rep() {
-        // 1. High-INT [Intelligence 15] path
+        // 1. High-INT [Intelligence 15] path (GFF index 2 = INT, index 3 = WIS!)
         let mut r_int = make_runner("003ebo", 15, 4);
         assert_eq!(run_custom_dialogue_script(&mut r_int, S_CHK_INT15, 0), Some(Some(1)));
-        let r_low = make_runner("003ebo", 14, 4);
-        let mut r_low = r_low;
+        let mut r_low = make_runner("003ebo", 14, 4);
         assert_eq!(run_custom_dialogue_script(&mut r_low, S_CHK_INT15, 0), Some(Some(0)));
+        // Regression test: high WIS (20 at GFF index 3) with low INT (10 at GFF index 2) MUST FAIL S_CHK_INT15!
+        let mut r_wis_only = make_runner("003ebo", 10, 4);
+        let wis_pc = exile_pc(&r_wis_only).unwrap();
+        if let Some(Thing::Creature(c)) = r_wis_only
+            .server
+            .area
+            .as_mut()
+            .unwrap()
+            .objects
+            .get_mut(&ObjectId(wis_pc))
+        {
+            c.data.stats.abilities = [12, 12, 10, 20, 12, 12]; // INT=10, WIS=20
+            c.data.stats.rules.ability_modifiers = [1, 1, 1, 0, 5, 1]; // NW INT=+0, WIS=+5
+        }
+        assert_eq!(
+            run_custom_dialogue_script(&mut r_wis_only, S_CHK_INT15, 0),
+            Some(Some(0)),
+            "high WIS with low INT must NOT pass [Intelligence 15]"
+        );
 
         let xp0 = r_int.creature_of(exile_pc(&r_int).unwrap()).unwrap().data.stats.experience;
         run_custom_dialogue_script(&mut r_int, S_ACT_HAIL_INT, 0);
@@ -2643,6 +2690,28 @@ mod tests {
         let added = ensure_module_hooks(&mut r);
         assert!(added >= 7, "expected portal, shell, exit, 2 terminals, 2 NPCs");
         assert_eq!(ensure_module_hooks(&mut r), 0, "second ensure must be idempotent");
+
+        // Verify full runtime spawner registration (area ID, Server::states, commandable/interruptable, placeable quat)
+        let area_id = r.server.area.as_ref().unwrap().header.id;
+        for npc_tag in [TAG_TSF_KORR, TAG_TSF_DECK] {
+            let cid = find_creature_by_tag(&r, npc_tag).expect("NPC spawned");
+            let cr = &r.creature_of(cid).unwrap().data;
+            assert_eq!(cr.object.area, area_id, "NPC area ID must be wired");
+            assert_eq!(cr.commandable, 1);
+            assert_eq!(cr.stats.interruptable, 1);
+            let st = r.server.states.get(&cid).expect("Server::states entry exists");
+            assert!(st.spawned && st.commandable);
+        }
+        for plc_tag in [TAG_TSF_PORTAL, TAG_TSF_OPSTERM, TAG_TSF_HANGAR, TAG_TSF_EXIT] {
+            let pid = find_placeable_by_tag(&r, plc_tag).expect("placeable spawned");
+            let Some(Thing::Placeable(p)) = r.server.area.as_ref().unwrap().get(ObjectId(pid)) else {
+                panic!("expected placeable");
+            };
+            assert_eq!(p.object.area, area_id, "placeable area ID must be wired");
+            let q = p.orientation_quaternion.map(f32::from_bits);
+            let q_norm = (q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]).sqrt();
+            assert!((q_norm - 1.0).abs() < 0.01, "placeable quaternion must be unit-length");
+        }
 
         // Portal is locked until hail clears
         assert_eq!(run_custom_dialogue_script(&mut r, S_CHK_LOCKED, 0), Some(Some(1)));
