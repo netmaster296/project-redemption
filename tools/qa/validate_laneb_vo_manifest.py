@@ -68,7 +68,9 @@ CANONICAL_SPEAKER_PATTERNS = [
     re.compile(r"\bchodo\s+habat\b", re.IGNORECASE),
     re.compile(r"\bmoza\b", re.IGNORECASE),
     re.compile(r"\bjana\s+lorso\b", re.IGNORECASE),
-    re.compile(r"\blieutenant\s+grenn\b", re.IGNORECASE),
+    re.compile(r"\blieutenant\s+(?:dol\s+)?grenn\b", re.IGNORECASE),
+    re.compile(r"\bsamhan\s+dobo\b", re.IGNORECASE),
+    re.compile(r"\bluxa\b", re.IGNORECASE),
     re.compile(r"\bqueen\s+talia\b", re.IGNORECASE),
     re.compile(r"\bgeneral\s+vaklu\b", re.IGNORECASE),
     re.compile(r"\bnihilus\b", re.IGNORECASE),
@@ -121,6 +123,7 @@ WORKTREE_BY_BRANCH = {
     "feat/w5-companion-cycles": "wt-w5-companion-cycles",
     "feat/w5-dantooine-politics": "wt-w5-dantooine-politics",
     "feat/w5-onderon-politics": "wt-w5-onderon-politics",
+    "feat/w5-early-wisint": "wt-w5-early-wisint",
 }
 
 
