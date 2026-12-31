@@ -56,6 +56,11 @@ pub struct Session {
     /// Labels of texts that went, to use again.
     spare: Vec<u32>,
     tables: Tables,
+    /// Live Blue / Red / Purple alignment gain HUD toasts observed from `summary_events` or direct hooks.
+    pub alignment_toasts: feedback::AlignmentToastQueue,
+    /// High-water mark into `runner.server.summary_events` so we mirror alignment gains non-destructively
+    /// without stealing events from `gui_summary::StatusSummary`.
+    seen_summary_events: usize,
 }
 
 #[derive(Default)]
@@ -66,6 +71,30 @@ struct FeedbackInfo {
 
 thread_local! {
     static FEEDBACK_INFO: std::cell::RefCell<FeedbackInfo> = std::cell::RefCell::new(FeedbackInfo::default());
+    static HUD_ALIGNMENT_TOASTS: std::cell::RefCell<Vec<feedback::AlignmentGainToast>> = const { std::cell::RefCell::new(Vec::new()) };
+    static HUD_UNDIVIDED_TIER: std::cell::Cell<u8> = const { std::cell::Cell::new(0) };
+}
+
+/// Pushes a Blue / Red / Purple alignment gain toast into the live HUD bridge drained each frame by
+/// `RedeemedUiRenderer::draw_playtest`.
+pub fn enqueue_hud_alignment_toast(toast: feedback::AlignmentGainToast) {
+    HUD_ALIGNMENT_TOASTS.with(|q| q.borrow_mut().push(toast));
+}
+
+/// Drains all pending alignment gain toasts queued since the last HUD frame.
+pub fn take_hud_alignment_toasts() -> Vec<feedback::AlignmentGainToast> {
+    HUD_ALIGNMENT_TOASTS.with(|q| std::mem::take(&mut *q.borrow_mut()))
+}
+
+/// Publishes the active player's `tsl_sim::undivided::undivided_tier` (`0`, `1`, or `2`) so
+/// `RedeemedUiRenderer` tints Undivided HUD bars/banners royal amethyst instead of Light Side blue.
+pub fn set_hud_undivided_tier(tier: u8) {
+    HUD_UNDIVIDED_TIER.with(|t| t.set(tier));
+}
+
+/// Reads the active player's current Undivided Force tier (`0` = pure Light/Dark/neutral, `1..=2` = Purple).
+pub fn hud_undivided_tier() -> u8 {
+    HUD_UNDIVIDED_TIER.with(std::cell::Cell::get)
 }
 
 pub fn set_feedback_info(id: u32, text: &[u8]) {
@@ -578,10 +607,75 @@ pub fn camera_view(camera: &tsl_render::camera::Camera, gui: (u32, u32)) -> Came
 }
 
 impl Session {
+    /// Non-destructively scans a slice of simulation `(kind, value)` `summary_events` and routes
+    /// Light Side (Blue), Dark Side (Red), and Undivided (Purple, kind `6`) gains into
+    /// [`Session::alignment_toasts`] AND the live HUD toast bridge (`redeemed_hud.rs`).
+    /// Prevents balanced Undivided characters (`undivided_tier > 0`) from flashing Light Side blue
+    /// when a frame's alignment events balance out to net zero (equal Light and Dark shifts in the
+    /// same batch collapse cleanly to Purple). Returns how many alignment toasts were queued.
+    pub fn observe_summary_events(&mut self, events: &[(u8, u32)], undivided_tier: u8) -> usize {
+        if events.len() < self.seen_summary_events {
+            // `play_ui::flush_summary` drained `runner.server.summary_events` on a prior frame.
+            self.seen_summary_events = 0;
+        }
+        let slice = &events[self.seen_summary_events..];
+        let mut light_sum: u16 = 0;
+        let mut dark_sum: u16 = 0;
+        let mut decoded: Vec<(feedback::AlignmentGainKind, u8)> = Vec::new();
+        for &(kind, value) in slice {
+            if let Some((align_kind, pts)) = feedback::AlignmentGainKind::from_summary_event(kind, value) {
+                match align_kind {
+                    feedback::AlignmentGainKind::Light => light_sum = light_sum.saturating_add(u16::from(pts)),
+                    feedback::AlignmentGainKind::Dark => dark_sum = dark_sum.saturating_add(u16::from(pts)),
+                    feedback::AlignmentGainKind::Purple => {}
+                }
+                decoded.push((align_kind, pts));
+            }
+        }
+        let balanced_cancel = undivided_tier > 0 && light_sum > 0 && light_sum == dark_sum;
+        let mut added = 0usize;
+        if balanced_cancel {
+            // Emit explicit Purple events plus one unified Purple balance toast instead of flashing Light blue.
+            for (align_kind, pts) in decoded.iter().copied().filter(|(k, _)| *k == feedback::AlignmentGainKind::Purple) {
+                self.alignment_toasts.push(align_kind, pts, None);
+                enqueue_hud_alignment_toast(feedback::AlignmentGainToast::new(align_kind, pts, None));
+                added += 1;
+            }
+            if added == 0 {
+                let pts = light_sum.min(u16::from(u8::MAX)) as u8;
+                self.alignment_toasts.push(feedback::AlignmentGainKind::Purple, pts, Some("Sovereign Balance"));
+                enqueue_hud_alignment_toast(feedback::AlignmentGainToast::new(
+                    feedback::AlignmentGainKind::Purple,
+                    pts,
+                    Some("Sovereign Balance"),
+                ));
+                added = 1;
+            }
+        } else {
+            for (align_kind, pts) in decoded {
+                self.alignment_toasts.push(align_kind, pts, None);
+                enqueue_hud_alignment_toast(feedback::AlignmentGainToast::new(align_kind, pts, None));
+                println!(
+                    "ui: alignment toast queued: {} (+{}, icon={})",
+                    align_kind.headline(),
+                    pts,
+                    align_kind.icon_png_file()
+                );
+                added += 1;
+            }
+        }
+        self.seen_summary_events = events.len();
+        added
+    }
+
     /// The simulation's records for the client since the last frame: the party's feedback messages through
     /// AddFeedbackMessage into the session's buffers, and the combat's notes through the floating note ( and
     /// `numbers`: the Floating Numbers option), returned for [`Session::float`].
     pub fn take(&mut self, runner: &mut Runner, w: &mut MemWorld<ResHost>, player: &Player, pc: u32, numbers: bool) -> Vec<Note> {
+        let und_tier = tsl_sim::undivided::undivided_tier(&runner.server, pc);
+        set_hud_undivided_tier(und_tier);
+        let summary_snapshot = runner.server.summary_events.clone();
+        self.observe_summary_events(&summary_snapshot, und_tier);
         let calls: Vec<tsl_sim::party_world::Call> = runner.server.party.calls.get(self.calls..).map(<[_]>::to_vec).unwrap_or_default();
         self.calls = runner.server.party.calls.len();
         let mut absorbed_targets: Vec<u32> = Vec::new();
@@ -677,9 +771,18 @@ impl Session {
         out
     }
 
+    /// Resets the per-frame `summary_events` observation watermark once `play_ui::flush_summary`
+    /// has drained `runner.server.summary_events` for the current frame, so consecutive 1-event
+    /// frames are never dropped.
+    pub fn reset_summary_frame(&mut self) {
+        self.seen_summary_events = 0;
+    }
+
     /// The HUD's list this frame: the new notes added, then every text's
     /// Update, the ones that ran out taken out.
     pub fn float(&mut self, w: &mut MemWorld<ResHost>, notes: &[Note], view: &View, camera: Option<&CameraView>, dt: f32) {
+        self.reset_summary_frame();
+        self.alignment_toasts.step(dt);
         let gui = crate::gui_hud::gui_size(w).map(|(x, y)| (x as i16, y as i16)).unwrap_or((640, 480));
         for n in notes {
             if let Err(e) = self.add(w, n, view(n.object & 0x7fff_ffff).as_ref(), gui) {
@@ -826,5 +929,72 @@ mod tests {
         let talk = |_: u32| Vec::new();
         assert_eq!(listed(b"Mining Droid Mark I  ", &player, &table, &talk), b"Mining Droid Mark I  ");
         assert_eq!(listed(b"Mining Droid Mark I{Loot}  ", &player, &table, &talk), b"Mining Droid Mark I");
+    }
+
+    #[test]
+    fn session_observes_light_dark_and_purple_summary_events_non_destructively() {
+        let _ = take_hud_alignment_toasts();
+        let mut session = Session::default();
+        // Mix of XP (2), Light Side (4, +5), Dark Side (5, -10i8), and Purple Undivided (6, 2)
+        let events = vec![
+            (2u8, 500u32),
+            (4u8, 5u32),
+            (5u8, (-10i8) as u8 as u32),
+            (6u8, 2u32),
+        ];
+        assert_eq!(session.observe_summary_events(&events, 0), 3);
+        // Re-observing the same undrained slice must NOT duplicate toasts
+        assert_eq!(session.observe_summary_events(&events, 0), 0);
+        let active = session.alignment_toasts.active();
+        assert_eq!(active.len(), 3);
+        assert_eq!(active[0].kind, feedback::AlignmentGainKind::Light);
+        assert_eq!(active[1].kind, feedback::AlignmentGainKind::Dark);
+        assert_eq!(active[2].kind, feedback::AlignmentGainKind::Purple);
+        assert_eq!(active[2].points, 2);
+
+        // Live HUD bridge must receive all 3 toasts in order for `RedeemedUiRenderer::draw_playtest`
+        let bridged = take_hud_alignment_toasts();
+        assert_eq!(bridged.len(), 3);
+        assert_eq!(bridged[0].kind, feedback::AlignmentGainKind::Light);
+        assert_eq!(bridged[1].kind, feedback::AlignmentGainKind::Dark);
+        assert_eq!(bridged[2].kind, feedback::AlignmentGainKind::Purple);
+
+        // Once play_ui drains summary_events (empty slice), a new Purple event resets high-water cleanly
+        assert_eq!(session.observe_summary_events(&[], 0), 0);
+        let next = vec![(6u8, 1u32)];
+        assert_eq!(session.observe_summary_events(&next, 0), 1);
+        assert_eq!(take_hud_alignment_toasts().len(), 1);
+    }
+
+    #[test]
+    fn session_does_not_drop_consecutive_single_event_frames() {
+        let _ = take_hud_alignment_toasts();
+        let mut session = Session::default();
+
+        // Frame N: 1 alignment event observed in take(), then flush_summary drains summary_events,
+        // then float() calls reset_summary_frame().
+        assert_eq!(session.observe_summary_events(&[(6u8, 2u32)], 1), 1);
+        assert_eq!(take_hud_alignment_toasts().len(), 1);
+        session.reset_summary_frame();
+
+        // Frame N+1: 1 new alignment event (same len == 1 as Frame N) must NOT be dropped!
+        assert_eq!(session.observe_summary_events(&[(5u8, (-5i8) as u8 as u32)], 0), 1);
+        let frame2 = take_hud_alignment_toasts();
+        assert_eq!(frame2.len(), 1);
+        assert_eq!(frame2[0].kind, feedback::AlignmentGainKind::Dark);
+        assert_eq!(frame2[0].points, 5);
+    }
+
+    #[test]
+    fn undivided_character_balanced_events_never_flash_light_side_blue() {
+        let _ = take_hud_alignment_toasts();
+        let mut session = Session::default();
+        // Equal-and-opposite Light (+5) and Dark (-5) shifts on a Tier-1 Undivided character collapse to Purple!
+        let events = vec![(4u8, 5u32), (5u8, (-5i8) as u8 as u32)];
+        assert_eq!(session.observe_summary_events(&events, 1), 1);
+        let toasts = take_hud_alignment_toasts();
+        assert_eq!(toasts.len(), 1);
+        assert_eq!(toasts[0].kind, feedback::AlignmentGainKind::Purple);
+        assert_eq!(toasts[0].kind.icon_png_file(), "pr_align_purple.png");
     }
 }

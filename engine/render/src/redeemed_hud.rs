@@ -14,6 +14,7 @@ use tsl_anim::LightsaberForm;
 use tsl_formats::txi::Txi;
 use tsl_formats::ResType;
 use tsl_render::camera::Camera;
+use tsl_render::feedback::{self, AlignmentGainKind, AlignmentGainToast, AlignmentToastQueue};
 use tsl_render::gamepad::{PadFrame, button as pad_btn};
 use tsl_render::resources::Resources;
 
@@ -1585,11 +1586,17 @@ pub struct RedeemedUiRenderer {
     controller_tex: Option<wgpu::BindGroup>,
     font_tex: Option<(wgpu::BindGroup, FontAtlasData)>,
     icon_tex: Option<(wgpu::BindGroup, KotorIconAtlas)>,
+    /// Unique sculpted Blue / Red / Purple alignment gain icons (`pack/ui/pr_align_{light,dark,purple}.png`).
+    alignment_icons: [Option<wgpu::BindGroup>; 3],
+    /// Live stacked alignment gain HUD toast queue (stepped automatically from `hud.hud_clock_s`).
+    alignment_toasts: AlignmentToastQueue,
+    last_hud_clock_s: Option<f32>,
     /// Reusable per-frame UI vertex scratch buffers (eliminates ~400 KB/frame heap alloc churn).
     scratch_under: Vec<UiVertex>,
     scratch_ctrl: Vec<UiVertex>,
     scratch_icons: Vec<UiVertex>,
     scratch_over: Vec<UiVertex>,
+    scratch_align_icons: [Vec<UiVertex>; 3],
     scratch_text: Vec<UiVertex>,
     scratch_all: Vec<UiVertex>,
 }
@@ -1708,6 +1715,13 @@ impl RedeemedUiRenderer {
             let bg = upload_rgba(device, queue, &tex_layout, ia.width, ia.height, &ia.rgba);
             (bg, ia.clone())
         });
+        let ui_dir_hint = controller_png.and_then(|p| p.parent());
+        let alignment_icons = AlignmentGainKind::ALL.map(|kind| {
+            feedback::resolve_alignment_icon_path(kind, ui_dir_hint, false)
+                .as_deref()
+                .and_then(load_png_rgba)
+                .map(|(w, h, rgba)| upload_rgba(device, queue, &tex_layout, w, h, &rgba))
+        });
         Self {
             pipeline,
             globals,
@@ -1717,12 +1731,23 @@ impl RedeemedUiRenderer {
             controller_tex,
             font_tex,
             icon_tex,
+            alignment_icons,
+            alignment_toasts: AlignmentToastQueue::default(),
+            last_hud_clock_s: None,
             scratch_under: Vec::with_capacity(2048),
             scratch_ctrl: Vec::with_capacity(16),
             scratch_icons: Vec::with_capacity(128),
             scratch_over: Vec::with_capacity(4096),
+            scratch_align_icons: [Vec::with_capacity(18), Vec::with_capacity(18), Vec::with_capacity(18)],
             scratch_text: Vec::with_capacity(6144),
             scratch_all: Vec::with_capacity(12288),
+        }
+    }
+
+    /// Mirrors a batch of pending alignment toasts into the HUD overlay.
+    pub fn sync_alignment_toasts(&mut self, toasts: impl IntoIterator<Item = AlignmentGainToast>) {
+        for toast in toasts {
+            self.alignment_toasts.push_toast(toast);
         }
     }
 
@@ -1758,6 +1783,17 @@ impl RedeemedUiRenderer {
             );
             return;
         }
+        let dt = match self.last_hud_clock_s {
+            Some(prev) => (hud.hud_clock_s - prev).clamp(0.0, 0.25),
+            None => 0.0,
+        };
+        self.last_hud_clock_s = Some(hud.hud_clock_s);
+        let bridged = crate::feedback_play::take_hud_alignment_toasts();
+        if !bridged.is_empty() {
+            self.sync_alignment_toasts(bridged);
+        }
+        self.alignment_toasts.step(dt);
+
         let has_world_vfx = !hud.fireballs.is_empty()
             || !hud.fire_pools.is_empty()
             || !hud.force_waves.is_empty()
@@ -1770,6 +1806,7 @@ impl RedeemedUiRenderer {
         let has_surrender = hud.surrender_cutscene.is_some();
         let has_custom_bark = hud.boss_scream_bark.is_some() && !hud.use_vanilla_bark_overlay;
         let show_action_bar = hud.action_bar.visible && !hud.action_bar.slots.is_empty() && !has_surrender;
+        let has_alignment_toasts = !self.alignment_toasts.is_empty();
         if !hud.visible
             && !show_action_bar
             && !wheel.open
@@ -1777,19 +1814,30 @@ impl RedeemedUiRenderer {
             && !has_custom_bark
             && !has_world_vfx
             && !has_surrender
+            && !has_alignment_toasts
         {
             return;
         }
         let mut solid_under = std::mem::take(&mut self.scratch_under);
         let mut icon_quads = std::mem::take(&mut self.scratch_icons);
         let mut solid_over = std::mem::take(&mut self.scratch_over);
+        let mut align_quads = std::mem::take(&mut self.scratch_align_icons);
         let mut text_quads = std::mem::take(&mut self.scratch_text);
         solid_under.clear();
         icon_quads.clear();
         solid_over.clear();
+        for q in &mut align_quads {
+            q.clear();
+        }
         text_quads.clear();
         let font = self.font_tex.as_ref().map(|(_, fd)| fd);
         let icon_atlas = self.icon_tex.as_ref().map(|(_, ia)| ia);
+        let align_loaded = [
+            self.alignment_icons[0].is_some(),
+            self.alignment_icons[1].is_some(),
+            self.alignment_icons[2].is_some(),
+        ];
+        let undivided_tier = crate::feedback_play::hud_undivided_tier();
         let aspect = size.0.max(1) as f32 / size.1.max(1) as f32;
 
         if has_surrender {
@@ -1797,7 +1845,15 @@ impl RedeemedUiRenderer {
                 draw_world_vfx_layer(hud, camera, aspect, font, &mut solid_under, &mut solid_over, &mut text_quads);
             }
             if let Some(sc) = hud.surrender_cutscene.as_ref() {
-                draw_boss_surrender_cutscene_overlay(sc, hud.hud_clock_s, font, &mut solid_over, &mut text_quads);
+                draw_boss_surrender_cutscene_overlay(
+                    sc,
+                    hud.hud_clock_s,
+                    font,
+                    align_loaded,
+                    &mut solid_over,
+                    &mut align_quads,
+                    &mut text_quads,
+                );
             }
         } else if hud.visible {
             build_combat_hud(
@@ -1807,9 +1863,12 @@ impl RedeemedUiRenderer {
                 aspect,
                 font,
                 icon_atlas,
+                align_loaded,
+                undivided_tier,
                 &mut solid_under,
                 &mut icon_quads,
                 &mut solid_over,
+                &mut align_quads,
                 &mut text_quads,
             );
         } else {
@@ -1834,6 +1893,17 @@ impl RedeemedUiRenderer {
                 draw_player_defeat_overlay(hud, font, &mut solid_over, &mut text_quads);
             }
         }
+        if has_alignment_toasts && !wheel.open {
+            draw_alignment_gain_toasts(
+                self.alignment_toasts.active(),
+                hud.vanilla_hud_integrated,
+                font,
+                align_loaded,
+                &mut solid_over,
+                &mut align_quads,
+                &mut text_quads,
+            );
+        }
         if wheel.open {
             let elig = hud.build_context.profile.eligibility();
             let saber_unlocked = if hud.is_jedi && hud.weapon_kind.is_lightsaber() {
@@ -1857,11 +1927,13 @@ impl RedeemedUiRenderer {
             &[],
             &icon_quads,
             &solid_over,
+            &align_quads,
             &text_quads,
         );
         self.scratch_under = solid_under;
         self.scratch_icons = icon_quads;
         self.scratch_over = solid_over;
+        self.scratch_align_icons = align_quads;
         self.scratch_text = text_quads;
     }
 
@@ -2049,6 +2121,7 @@ impl RedeemedUiRenderer {
         }
 
         let _ = (amber_soft, text_dim);
+        let empty_align: [Vec<UiVertex>; 3] = [Vec::new(), Vec::new(), Vec::new()];
         self.submit_pass(
             device,
             queue,
@@ -2059,6 +2132,7 @@ impl RedeemedUiRenderer {
             &ctrl_quads,
             &[],
             &solid_over,
+            &empty_align,
             &text_quads,
         );
         self.scratch_under = solid_under;
@@ -2079,11 +2153,13 @@ impl RedeemedUiRenderer {
         ctrl_quads: &[UiVertex],
         icon_quads: &[UiVertex],
         solid_over: &[UiVertex],
+        align_quads: &[Vec<UiVertex>; 3],
         text_quads: &[UiVertex],
     ) {
         let mut all_verts = std::mem::take(&mut self.scratch_all);
         all_verts.clear();
-        let total = solid_under.len() + ctrl_quads.len() + icon_quads.len() + solid_over.len() + text_quads.len();
+        let align_total: usize = align_quads.iter().map(Vec::len).sum();
+        let total = solid_under.len() + ctrl_quads.len() + icon_quads.len() + solid_over.len() + align_total + text_quads.len();
         if all_verts.capacity() < total {
             all_verts.reserve(total - all_verts.len());
         }
@@ -2095,6 +2171,12 @@ impl RedeemedUiRenderer {
         all_verts.extend_from_slice(icon_quads);
         let r2 = all_verts.len() as u32..(all_verts.len() + solid_over.len()) as u32;
         all_verts.extend_from_slice(solid_over);
+        let mut r_align: [std::ops::Range<u32>; 3] = [0..0, 0..0, 0..0];
+        for (slot, bucket) in align_quads.iter().enumerate() {
+            let start = all_verts.len() as u32;
+            all_verts.extend_from_slice(bucket);
+            r_align[slot] = start..all_verts.len() as u32;
+        }
         let r3 = all_verts.len() as u32..(all_verts.len() + text_quads.len()) as u32;
         all_verts.extend_from_slice(text_quads);
 
@@ -2165,6 +2247,14 @@ impl RedeemedUiRenderer {
                 pass.set_bind_group(1, &self.white, &[]);
                 pass.draw(r2, 0..1);
             }
+            for (slot, range) in r_align.into_iter().enumerate() {
+                if !range.is_empty()
+                    && let Some(align_bg) = &self.alignment_icons[slot]
+                {
+                    pass.set_bind_group(1, align_bg, &[]);
+                    pass.draw(range, 0..1);
+                }
+            }
             if !r3.is_empty()
                 && let Some((font_bg, _)) = &self.font_tex
             {
@@ -2188,9 +2278,12 @@ fn build_combat_hud(
     aspect: f32,
     font: Option<&FontAtlasData>,
     icon_atlas: Option<&KotorIconAtlas>,
+    align_loaded: [bool; 3],
+    undivided_tier: u8,
     under: &mut Vec<UiVertex>,
     icons: &mut Vec<UiVertex>,
     over: &mut Vec<UiVertex>,
+    align_icons: &mut [Vec<UiVertex>; 3],
     text: &mut Vec<UiVertex>,
 ) {
     // Authentic KOTOR II (TSL) blue-green computer-interface HUD palette!
@@ -2202,7 +2295,7 @@ fn build_combat_hud(
     let crimson = [0.90, 0.24, 0.24, 1.0];
     let crimson_dim = [0.42, 0.10, 0.12, 0.85];
     let emerald = [0.18, 0.88, 0.64, 1.0];
-    let force_blue = [0.16, 0.76, 0.84, 1.0];
+    let force_blue = force_bar_color_for_undivided(undivided_tier);
     let amber = [0.96, 0.78, 0.34, 1.0];
     let violet = [0.56, 0.76, 0.96, 1.0];
     let text_hi = [0.86, 0.99, 0.96, 1.0];
@@ -2222,9 +2315,12 @@ fn build_combat_hud(
             aspect,
             font,
             icon_atlas,
+            align_loaded,
+            undivided_tier,
             under,
             icons,
             over,
+            align_icons,
             text,
         );
         if hud.player_dead {
@@ -2242,9 +2338,12 @@ fn build_combat_hud(
             aspect,
             font,
             icon_atlas,
+            align_loaded,
+            undivided_tier,
             under,
             icons,
             over,
+            align_icons,
             text,
         );
         if hud.player_dead {
@@ -2449,13 +2548,43 @@ fn build_combat_hud(
         && *alpha > 0.02
     {
         let a = alpha.clamp(0.0, 1.0);
+        let align_kind = AlignmentGainKind::infer_from_banner_text_with_undivided(msg, undivided_tier);
+        let icon_pad = if align_kind.is_some() { 30.0 } else { 0.0 };
         let tw = measure_text(font, msg, 13.5, 0.7);
-        let bw = (tw + 38.0).max(240.0);
+        let bw = (tw + 38.0 + icon_pad).max(240.0);
         let bx = (UI_W - bw) * 0.5;
         let by = 90.0;
-        push_rect(over, [bx, by, bw, 28.0], [0.04, 0.07, 0.11, 0.84 * a]);
-        push_border(over, [bx, by, bw, 28.0], 1.2, [cyan_bright[0], cyan_bright[1], cyan_bright[2], 0.85 * a]);
-        draw_text(text, over, font, msg, bx + (bw - tw) * 0.5, by + 7.5, 13.5, [text_hi[0], text_hi[1], text_hi[2], a], 0.7);
+        let (bg_col, border_col) = match align_kind {
+            Some(k) => {
+                let bg = k.card_bg_rgba();
+                let ac = k.accent_rgba();
+                ([bg[0], bg[1], bg[2], bg[3] * a], [ac[0], ac[1], ac[2], 0.92 * a])
+            }
+            None => ([0.04, 0.07, 0.11, 0.84 * a], [cyan_bright[0], cyan_bright[1], cyan_bright[2], 0.85 * a]),
+        };
+        push_rect(over, [bx, by, bw, 30.0], bg_col);
+        push_border(over, [bx, by, bw, 30.0], 1.3, border_col);
+        if let Some(k) = align_kind {
+            draw_alignment_icon_or_fallback(
+                k,
+                [bx + 8.0, by + 3.0, 24.0, 24.0],
+                a,
+                align_loaded[k.index()],
+                over,
+                &mut align_icons[k.index()],
+            );
+        }
+        draw_text(
+            text,
+            over,
+            font,
+            msg,
+            bx + icon_pad * 0.5 + (bw - tw) * 0.5,
+            by + 8.5,
+            13.5,
+            [text_hi[0], text_hi[1], text_hi[2], a],
+            0.7,
+        );
     }
 
     // --- B. WORLD-SPACE FLOATING DAMAGE NUMBERS (High-Luminance + 2px 8-Way Black Outline + Safe-Zone Stagger) ---
@@ -3405,9 +3534,12 @@ fn build_vanilla_integrated_hud(
     aspect: f32,
     font: Option<&FontAtlasData>,
     icon_atlas: Option<&KotorIconAtlas>,
+    align_loaded: [bool; 3],
+    undivided_tier: u8,
     under: &mut Vec<UiVertex>,
     icons: &mut Vec<UiVertex>,
     over: &mut Vec<UiVertex>,
+    align_icons: &mut [Vec<UiVertex>; 3],
     text: &mut Vec<UiVertex>,
 ) {
     let kotor_bg = [0.03, 0.08, 0.10, 0.86];
@@ -3512,14 +3644,16 @@ fn build_vanilla_integrated_hud(
         }
     }
 
-    // Transient form-switch / Force power announcement banner (cleanly below enemy bar / bark)
+    // Transient form-switch / Force power / alignment gain banner (cleanly below enemy bar / bark)
     if show_banner
         && let Some((msg, alpha)) = &hud.banner
         && *alpha > 0.02
     {
         let a = alpha.clamp(0.0, 1.0);
+        let align_kind = AlignmentGainKind::infer_from_banner_text_with_undivided(msg, undivided_tier);
+        let icon_pad = if align_kind.is_some() { 26.0 } else { 0.0 };
         let tw = measure_text(font, msg, 11.4, 0.45);
-        let bw = (tw + 28.0).max(170.0);
+        let bw = (tw + 28.0 + icon_pad).max(170.0);
         let bx = (UI_W - bw) * 0.5;
         let by = if hud.enemy.is_some() {
             if top_bark_active { 112.0 } else { 56.0 }
@@ -3528,15 +3662,34 @@ fn build_vanilla_integrated_hud(
         } else {
             22.0
         };
-        push_chamfered_rect(over, [bx, by, bw, 22.0], 4.0, [0.03, 0.08, 0.10, 0.80 * a]);
-        push_chamfered_border(over, [bx, by, bw, 22.0], 4.0, 1.0, [kotor_border[0], kotor_border[1], kotor_border[2], 0.85 * a]);
+        let bh = if align_kind.is_some() { 28.0 } else { 22.0 };
+        let (bg_col, border_col) = match align_kind {
+            Some(k) => {
+                let bg = k.card_bg_rgba();
+                let ac = k.accent_rgba();
+                ([bg[0], bg[1], bg[2], bg[3] * a], [ac[0], ac[1], ac[2], 0.92 * a])
+            }
+            None => ([0.03, 0.08, 0.10, 0.80 * a], [kotor_border[0], kotor_border[1], kotor_border[2], 0.85 * a]),
+        };
+        push_chamfered_rect(over, [bx, by, bw, bh], 4.0, bg_col);
+        push_chamfered_border(over, [bx, by, bw, bh], 4.0, 1.1, border_col);
+        if let Some(k) = align_kind {
+            draw_alignment_icon_or_fallback(
+                k,
+                [bx + 7.0, by + 3.0, 22.0, 22.0],
+                a,
+                align_loaded[k.index()],
+                over,
+                &mut align_icons[k.index()],
+            );
+        }
         draw_text(
             text,
             over,
             font,
             msg,
-            bx + (bw - tw) * 0.5,
-            by + 5.5,
+            bx + icon_pad * 0.5 + (bw - tw) * 0.5,
+            by + (bh - 11.4) * 0.5,
             11.4,
             [text_hi[0], text_hi[1], text_hi[2], a],
             0.45,
@@ -4927,9 +5080,12 @@ fn build_minimal_hud(
     aspect: f32,
     font: Option<&FontAtlasData>,
     icon_atlas: Option<&KotorIconAtlas>,
+    align_loaded: [bool; 3],
+    undivided_tier: u8,
     under: &mut Vec<UiVertex>,
     icons: &mut Vec<UiVertex>,
     over: &mut Vec<UiVertex>,
+    align_icons: &mut [Vec<UiVertex>; 3],
     text: &mut Vec<UiVertex>,
 ) {
     let obsidian = [0.02, 0.04, 0.06, 0.72];
@@ -4940,7 +5096,7 @@ fn build_minimal_hud(
     let crimson = [0.88, 0.22, 0.22, 0.96];
     let crimson_dim = [0.34, 0.08, 0.10, 0.80];
     let emerald = [0.18, 0.86, 0.62, 0.96];
-    let force_blue = [0.16, 0.72, 0.86, 0.96];
+    let force_blue = force_bar_color_for_undivided(undivided_tier);
     let amber = [0.96, 0.78, 0.30, 0.98];
     let violet = [0.62, 0.74, 0.98, 0.96];
     let text_hi = [0.90, 0.99, 0.97, 0.98];
@@ -5005,19 +5161,50 @@ fn build_minimal_hud(
         }
     }
 
-    // Minimal transient notice (strictly filtered in playtest to style switches & locks)
+    // Minimal transient notice (strictly filtered in playtest to style switches, locks & alignment gains)
     if show_banner
         && let Some((msg, alpha)) = &hud.banner
         && *alpha > 0.02
     {
         let a = alpha.clamp(0.0, 1.0);
+        let align_kind = AlignmentGainKind::infer_from_banner_text_with_undivided(msg, undivided_tier);
+        let icon_pad = if align_kind.is_some() { 26.0 } else { 0.0 };
         let tw = measure_text(font, msg, 12.0, 0.55);
-        let bw = (tw + 28.0).max(170.0);
+        let bw = (tw + 28.0 + icon_pad).max(170.0);
         let bx = (UI_W - bw) * 0.5;
         let by = if top_bark_active { 118.0 } else { 66.0 };
-        push_rect(over, [bx, by, bw, 23.0], [0.03, 0.06, 0.09, 0.72 * a]);
-        push_border(over, [bx, by, bw, 23.0], 1.0, [cyan[0], cyan[1], cyan[2], 0.75 * a]);
-        draw_text(text, over, font, msg, bx + (bw - tw) * 0.5, by + 6.0, 12.0, [text_hi[0], text_hi[1], text_hi[2], a], 0.55);
+        let bh = if align_kind.is_some() { 28.0 } else { 23.0 };
+        let (bg_col, border_col) = match align_kind {
+            Some(k) => {
+                let bg = k.card_bg_rgba();
+                let ac = k.accent_rgba();
+                ([bg[0], bg[1], bg[2], bg[3] * a], [ac[0], ac[1], ac[2], 0.90 * a])
+            }
+            None => ([0.03, 0.06, 0.09, 0.72 * a], [cyan[0], cyan[1], cyan[2], 0.75 * a]),
+        };
+        push_rect(over, [bx, by, bw, bh], bg_col);
+        push_border(over, [bx, by, bw, bh], 1.1, border_col);
+        if let Some(k) = align_kind {
+            draw_alignment_icon_or_fallback(
+                k,
+                [bx + 7.0, by + 3.0, 22.0, 22.0],
+                a,
+                align_loaded[k.index()],
+                over,
+                &mut align_icons[k.index()],
+            );
+        }
+        draw_text(
+            text,
+            over,
+            font,
+            msg,
+            bx + icon_pad * 0.5 + (bw - tw) * 0.5,
+            by + (bh - 12.0) * 0.5,
+            12.0,
+            [text_hi[0], text_hi[1], text_hi[2], a],
+            0.55,
+        );
     }
 
     // 2. FLOATING DAMAGE NUMBERS (Crisp minimal numerals only — suppress telemetry word-soup!)
@@ -8631,7 +8818,9 @@ fn draw_boss_surrender_cutscene_overlay(
     sc: &BossSurrenderCutsceneHud,
     clock_s: f32,
     font: Option<&FontAtlasData>,
+    align_loaded: [bool; 3],
     over: &mut Vec<UiVertex>,
+    align_icons: &mut [Vec<UiVertex>; 3],
     text: &mut Vec<UiVertex>,
 ) {
     // Classic KOTOR II black widescreen cinema letterbox bars
@@ -8761,9 +8950,23 @@ fn draw_boss_surrender_cutscene_overlay(
 
         let num = format!("[{}]", idx + 1);
         draw_text(text, over, font, &num, rect[0] + 18.0, rect[1] + 11.5, 13.0, choice.accent_rgba, 0.4);
-        draw_text(text, over, font, choice.badge, rect[0] + 54.0, rect[1] + 11.5, 12.2, choice.accent_rgba, 0.55);
+        let align_kind = AlignmentGainKind::infer_from_banner_text(choice.badge);
+        let badge_x = if let Some(k) = align_kind {
+            draw_alignment_icon_or_fallback(
+                k,
+                [rect[0] + 48.0, rect[1] + 6.0, 26.0, 26.0],
+                if selected { 1.0 } else { 0.84 },
+                align_loaded[k.index()],
+                over,
+                &mut align_icons[k.index()],
+            );
+            rect[0] + 82.0
+        } else {
+            rect[0] + 54.0
+        };
+        draw_text(text, over, font, choice.badge, badge_x, rect[1] + 11.5, 12.2, choice.accent_rgba, 0.55);
         let bw = measure_text(font, choice.badge, 12.2, 0.55);
-        let label_x = rect[0] + 68.0 + bw;
+        let label_x = badge_x + 14.0 + bw;
         draw_text(
             text,
             over,
@@ -8775,6 +8978,134 @@ fn draw_boss_surrender_cutscene_overlay(
             if selected { [0.98, 0.99, 1.0, 1.0] } else { [0.80, 0.86, 0.90, 0.94] },
             0.32,
         );
+    }
+}
+
+/// Returns the HUD Force bar tint for the active player's Undivided tier (`0` = classic KOTOR II
+/// Force cyan-blue, `1` = Awakened Undivided amethyst, `2+` = Deep Sovereign amethyst) so balanced
+/// Undivided characters never flash Light Side blue on their Force bar.
+pub fn force_bar_color_for_undivided(undivided_tier: u8) -> [f32; 4] {
+    match undivided_tier {
+        0 => [0.16, 0.76, 0.84, 1.0],
+        1 => [0.64, 0.34, 0.96, 1.0],
+        _ => [0.76, 0.42, 1.00, 1.0],
+    }
+}
+
+/// Computes the virtual `1280x720` card rectangle `[x, y, w, h]` for stacked alignment gain toast
+/// slot `slot_idx` (`0..3`), positioned strictly clear of the vanilla top-right menu strip,
+/// bottom-right party portraits, top-center enemy bar, and bottom-left action bar.
+pub fn alignment_toast_rect(slot_idx: usize, vanilla_hud_integrated: bool, slide_in_t: f32) -> [f32; 4] {
+    let w = 336.0;
+    let h = 58.0;
+    let gap = 8.0;
+    let base_y = if vanilla_hud_integrated { 110.0 } else { 86.0 };
+    let rest_x = UI_W - w - 22.0;
+    let slide_offset = (1.0 - slide_in_t.clamp(0.0, 1.0)) * 42.0;
+    [rest_x + slide_offset, base_y + (slot_idx as f32) * (h + gap), w, h]
+}
+
+/// Draws a unique Blue (`pr_align_light.png`), Red (`pr_align_dark.png`), or Purple
+/// (`pr_align_purple.png`) alignment gain icon into `rect`, with a soft color-matched HUD aura
+/// and a crisp procedural vector silhouette fallback when the backing PNG is absent on disk.
+fn draw_alignment_icon_or_fallback(
+    kind: AlignmentGainKind,
+    rect: [f32; 4],
+    alpha: f32,
+    texture_loaded: bool,
+    over: &mut Vec<UiVertex>,
+    align_quads: &mut Vec<UiVertex>,
+) {
+    let a = alpha.clamp(0.0, 1.0);
+    if a <= 0.01 {
+        return;
+    }
+    let cx = rect[0] + rect[2] * 0.5;
+    let cy = rect[1] + rect[3] * 0.5;
+    let r = rect[2].min(rect[3]) * 0.5;
+    let glow = kind.glow_rgba();
+    push_disc(over, (cx, cy), r * 1.18, [glow[0], glow[1], glow[2], glow[3] * a], 24);
+    push_disc(over, (cx, cy), r * 0.72, [glow[0], glow[1], glow[2], (glow[3] * 0.65) * a], 18);
+
+    if texture_loaded {
+        push_textured_rect(align_quads, rect, [0.0, 0.0, 1.0, 1.0], [1.0, 1.0, 1.0, a]);
+        return;
+    }
+
+    // Crisp zero-breakage procedural silhouette fallback (distinct shapes for Light / Dark / Purple!)
+    let ac = kind.accent_rgba();
+    let col = [ac[0], ac[1], ac[2], a];
+    let hi = [0.95, 0.98, 1.0, a];
+    match kind {
+        AlignmentGainKind::Light => {
+            // Ascending winged starburst fallback
+            push_tri(over, (cx, cy - r * 0.88), (cx - r * 0.24, cy), (cx + r * 0.24, cy), hi);
+            push_tri(over, (cx, cy + r * 0.80), (cx - r * 0.24, cy), (cx + r * 0.24, cy), col);
+            push_tri(over, (cx - r * 0.86, cy - r * 0.28), (cx - r * 0.18, cy + r * 0.48), (cx - r * 0.34, cy + r * 0.04), col);
+            push_tri(over, (cx + r * 0.86, cy - r * 0.28), (cx + r * 0.18, cy + r * 0.48), (cx + r * 0.34, cy + r * 0.04), col);
+        }
+        AlignmentGainKind::Dark => {
+            // Jagged Sith horned fang-crown fallback
+            push_tri(over, (cx - r * 0.72, cy - r * 0.68), (cx - r * 0.18, cy + r * 0.78), (cx - r * 0.56, cy + r * 0.66), col);
+            push_tri(over, (cx + r * 0.72, cy - r * 0.68), (cx + r * 0.18, cy + r * 0.78), (cx + r * 0.56, cy + r * 0.66), col);
+            push_tri(over, (cx, cy - r * 0.86), (cx - r * 0.34, cy + r * 0.12), (cx + r * 0.34, cy + r * 0.12), col);
+            push_tri(over, (cx, cy + r * 0.72), (cx - r * 0.22, cy - r * 0.08), (cx + r * 0.22, cy - r * 0.08), hi);
+        }
+        AlignmentGainKind::Purple => {
+            // Blade-pierced eclipse fulcrum fallback
+            push_disc(over, (cx, cy), r * 0.62, [ac[0] * 0.42, ac[1] * 0.24, ac[2] * 0.58, 0.85 * a], 20);
+            push_rect(over, [cx - r * 0.84, cy - r * 0.11, r * 1.68, r * 0.22], col);
+            push_tri(over, (cx, cy - r * 0.90), (cx - r * 0.22, cy), (cx + r * 0.22, cy), hi);
+            push_tri(over, (cx, cy + r * 0.90), (cx - r * 0.22, cy), (cx + r * 0.22, cy), col);
+        }
+    }
+}
+
+/// Renders active Blue / Red / Purple alignment gain HUD toast cards with crisp unique icons,
+/// color-matched obsidian framing, corner brackets, and smooth slide + fade animation.
+fn draw_alignment_gain_toasts(
+    toasts: &[AlignmentGainToast],
+    vanilla_hud_integrated: bool,
+    font: Option<&FontAtlasData>,
+    align_loaded: [bool; 3],
+    over: &mut Vec<UiVertex>,
+    align_icons: &mut [Vec<UiVertex>; 3],
+    text: &mut Vec<UiVertex>,
+) {
+    for (slot, toast) in toasts.iter().enumerate() {
+        let a = toast.alpha();
+        if a <= 0.01 {
+            continue;
+        }
+        let rect = alignment_toast_rect(slot, vanilla_hud_integrated, toast.slide_in_t());
+        let bg = toast.kind.card_bg_rgba();
+        let ac = toast.kind.accent_rgba();
+        let bg_a = [bg[0], bg[1], bg[2], bg[3] * a];
+        let border_a = [ac[0], ac[1], ac[2], 0.90 * a];
+        let hi_text = [0.94, 0.99, 0.98, a];
+        let sub_text = [ac[0], ac[1], ac[2], 0.96 * a];
+
+        // Chamfered KOTOR II obsidian card + luminous accent border & vertical edge bar
+        push_chamfered_rect(over, rect, 6.0, bg_a);
+        push_chamfered_border(over, rect, 6.0, 1.4, border_a);
+        push_corner_brackets(over, rect, 9.0, 1.8, [ac[0], ac[1], ac[2], a]);
+        push_rect(over, [rect[0] + 3.0, rect[1] + 5.0, 4.0, rect[3] - 10.0], [ac[0], ac[1], ac[2], 0.95 * a]);
+
+        // Crisp 42x42 unique Blue / Red / Purple icon with glow aura
+        let icon_rect = [rect[0] + 13.0, rect[1] + 8.0, 42.0, 42.0];
+        let idx = toast.kind.index();
+        draw_alignment_icon_or_fallback(
+            toast.kind,
+            icon_rect,
+            a,
+            align_loaded[idx],
+            over,
+            &mut align_icons[idx],
+        );
+
+        // Title + alignment detail line
+        draw_text(text, over, font, &toast.headline, rect[0] + 64.0, rect[1] + 12.0, 12.2, hi_text, 0.45);
+        draw_text(text, over, font, &toast.detail, rect[0] + 64.0, rect[1] + 33.0, 10.2, sub_text, 0.35);
     }
 }
 
@@ -9348,3 +9679,85 @@ fn fallback_glyph_5x7(c: u8) -> [u8; 7] {
 
 #[allow(dead_code)]
 fn _keep_controls_config_imported(_: &ControlsConfig) {}
+
+#[cfg(test)]
+mod alignment_hud_tests {
+    use super::*;
+
+    #[test]
+    fn alignment_toast_rects_stay_inside_viewport_and_avoid_action_bar() {
+        for vanilla in [false, true] {
+            for slot in 0..3 {
+                let r = alignment_toast_rect(slot, vanilla, 1.0);
+                assert!(r[0] >= 0.0 && r[0] + r[2] <= UI_W, "toast x out of bounds: {r:?}");
+                assert!(r[1] >= 80.0 && r[1] + r[3] <= UI_H - 120.0, "toast y overlaps top/bottom HUD: {r:?}");
+                // Strictly clear of bottom-left action bar tray
+                assert!(r[0] > ACTION_BAR_TRAY_RECT[0] + ACTION_BAR_TRAY_RECT[2]);
+            }
+        }
+    }
+
+    #[test]
+    fn alignment_icon_routing_uses_dedicated_slot_when_loaded_and_falls_back_when_missing() {
+        for kind in AlignmentGainKind::ALL {
+            let mut over = Vec::new();
+            let mut buckets: [Vec<UiVertex>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+            // Loaded GPU texture -> emits 6-vertex textured quad into the exact Blue/Red/Purple bucket!
+            draw_alignment_icon_or_fallback(kind, [100.0, 100.0, 42.0, 42.0], 1.0, true, &mut over, &mut buckets[kind.index()]);
+            assert_eq!(buckets[kind.index()].len(), 6, "loaded {:?} icon must emit 1 textured quad", kind);
+            for other in AlignmentGainKind::ALL.into_iter().filter(|&k| k != kind) {
+                assert!(buckets[other.index()].is_empty());
+            }
+
+            // Missing PNG fallback -> zero textured quad, emits procedural silhouette vertices in `over`!
+            let mut over_fb = Vec::new();
+            let mut bucket_fb = Vec::new();
+            draw_alignment_icon_or_fallback(kind, [100.0, 100.0, 42.0, 42.0], 1.0, false, &mut over_fb, &mut bucket_fb);
+            assert!(bucket_fb.is_empty(), "missing texture must not emit textured quad");
+            assert!(over_fb.len() > over.len(), "missing {:?} icon must draw procedural fallback silhouette", kind);
+        }
+    }
+
+    #[test]
+    fn draw_alignment_gain_toasts_populates_distinct_gpu_buckets_for_light_dark_purple() {
+        let mut q = AlignmentToastQueue::default();
+        q.push(AlignmentGainKind::Light, 5, Some("Telos"));
+        q.push(AlignmentGainKind::Dark, 10, Some("Ruthless Sentence"));
+        q.push(AlignmentGainKind::Purple, 2, Some("Korriban Tomb"));
+        q.step(0.30);
+
+        let mut over = Vec::new();
+        let mut align_buckets: [Vec<UiVertex>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+        let mut text = Vec::new();
+        draw_alignment_gain_toasts(q.active(), true, None, [true, true, true], &mut over, &mut align_buckets, &mut text);
+
+        assert_eq!(align_buckets[AlignmentGainKind::Light.index()].len(), 6);
+        assert_eq!(align_buckets[AlignmentGainKind::Dark.index()].len(), 6);
+        assert_eq!(align_buckets[AlignmentGainKind::Purple.index()].len(), 6);
+        assert!(!over.is_empty(), "toast frames & glow discs must render");
+    }
+
+    #[test]
+    fn undivided_hud_parity_tints_force_bar_amethyst_and_never_flashes_light_blue() {
+        let base = force_bar_color_for_undivided(0);
+        let t1 = force_bar_color_for_undivided(1);
+        let t2 = force_bar_color_for_undivided(2);
+        // Pure neutral/Light/Dark keeps classic cyan-blue Force bar (G > R)
+        assert!(base[1] > base[0]);
+        // Undivided Tier 1 & Tier 2 shift decisively to royal amethyst (R > G and B > G)
+        assert!(t1[0] > t1[1] && t1[2] > t1[1], "Tier 1 Force bar must be royal amethyst: {t1:?}");
+        assert!(t2[0] > t2[1] && t2[2] > t2[1], "Tier 2 Force bar must be sovereign amethyst: {t2:?}");
+
+        // Purple toast renders strictly in bucket 2 (`pr_align_purple.png`), never bucket 0 (Light blue)
+        let mut q = AlignmentToastQueue::default();
+        q.push(AlignmentGainKind::Purple, 2, Some("Sovereign Judgment"));
+        q.step(0.25);
+        let mut over = Vec::new();
+        let mut buckets: [Vec<UiVertex>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+        let mut text = Vec::new();
+        draw_alignment_gain_toasts(q.active(), true, None, [true, true, true], &mut over, &mut buckets, &mut text);
+        assert!(buckets[AlignmentGainKind::Light.index()].is_empty());
+        assert!(buckets[AlignmentGainKind::Dark.index()].is_empty());
+        assert_eq!(buckets[AlignmentGainKind::Purple.index()].len(), 6);
+    }
+}
