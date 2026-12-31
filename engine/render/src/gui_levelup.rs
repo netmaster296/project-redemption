@@ -353,7 +353,7 @@ impl Chargen {
     fn lu_show_main(&mut self, w: &mut MemWorld<ResHost>) -> Res<()> {
         let st = self.character().stats.clone();
         // : GetClassesString(10) cut after its first newline and before the bracket.
-        // If an Undivided Echo archetype (`PR_UND_PRESTIGE` 2..=4) matches the active prestige slot,
+        // If an Undivided Echo archetype (`PR_UND_PRESTIGE` 1..=3) matches the active prestige slot,
         // display its canonical Section 7.4 name (`Echo Duelist` / `Echo Historian` / `Echo Manipulator`).
         let last_class = st.class(st.class_count.wrapping_sub(1));
         let tlk = |strref: i32| w.host.talk(strref as u32);
