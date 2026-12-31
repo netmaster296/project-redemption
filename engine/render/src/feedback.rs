@@ -763,6 +763,343 @@ pub fn dialog_text(line: &[u8], speaker: &[u8], parse: impl FnOnce(&[u8]) -> Vec
     t
 }
 
+// --- Unique Blue / Red / Purple alignment gain icons & HUD toast routing ------------------------------
+
+/// The three distinct Force alignment gain icon channels in Project Redemption:
+/// - [`AlignmentGainKind::Light`] (Blue): Jedi Ascending Winged Starburst Crest (`pr_align_light.png`)
+/// - [`AlignmentGainKind::Dark`] (Red): Sith Jagged Fang-Crown & Fractured Crimson Rift (`pr_align_dark.png`)
+/// - [`AlignmentGainKind::Purple`] (Purple): Undivided Blade-Pierced Eclipse Fulcrum (`pr_align_purple.png`)
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum AlignmentGainKind {
+    Light,
+    Dark,
+    Purple,
+}
+
+impl AlignmentGainKind {
+    /// Canonical ordered array of all three alignment gain icon channels (`0 = Light`, `1 = Dark`, `2 = Purple`).
+    pub const ALL: [Self; 3] = [Self::Light, Self::Dark, Self::Purple];
+
+    /// Fixed slot index (`0 = Light`, `1 = Dark`, `2 = Purple`) for GPU icon bind-group arrays.
+    pub const fn index(self) -> usize {
+        match self {
+            Self::Light => 0,
+            Self::Dark => 1,
+            Self::Purple => 2,
+        }
+    }
+
+    /// Canonical lowercase icon key (`pr_align_light`, `pr_align_dark`, `pr_align_purple`).
+    pub const fn icon_key(self) -> &'static str {
+        match self {
+            Self::Light => "pr_align_light",
+            Self::Dark => "pr_align_dark",
+            Self::Purple => "pr_align_purple",
+        }
+    }
+
+    /// High-res RGBA PNG filename under `pack/ui/`.
+    pub const fn icon_png_file(self) -> &'static str {
+        match self {
+            Self::Light => "pr_align_light.png",
+            Self::Dark => "pr_align_dark.png",
+            Self::Purple => "pr_align_purple.png",
+        }
+    }
+
+    /// Matching uncompressed 32-bit BGRA TGA filename under `pack/ui/` for vanilla KOTOR II GUI controls.
+    pub const fn icon_tga_file(self) -> &'static str {
+        match self {
+            Self::Light => "pr_align_light.tga",
+            Self::Dark => "pr_align_dark.tga",
+            Self::Purple => "pr_align_purple.tga",
+        }
+    }
+
+    /// Legacy KOTOR II `statussummary_p.gui` / `mipc28x6_p.gui` fill texture resref replaced by this icon.
+    pub const fn legacy_gui_resref(self) -> &'static str {
+        match self {
+            Self::Light => "lbl_ilside",
+            Self::Dark => "lbl_idside",
+            Self::Purple => "pr_iundiv",
+        }
+    }
+
+    /// Uppercase HUD toast banner title.
+    pub const fn headline(self) -> &'static str {
+        match self {
+            Self::Light => "LIGHT SIDE POINTS GAINED",
+            Self::Dark => "DARK SIDE POINTS GAINED",
+            Self::Purple => "UNDIVIDED POINTS GAINED",
+        }
+    }
+
+    /// Title-case feedback log & status-summary label.
+    pub const fn log_label(self) -> &'static str {
+        match self {
+            Self::Light => "Light Side Points Gained",
+            Self::Dark => "Dark Side Points Gained",
+            Self::Purple => "Undivided Points Gained",
+        }
+    }
+
+    /// Default subtle ethos subtitle shown beneath the toast title when no custom detail is supplied.
+    pub const fn default_subtitle(self) -> &'static str {
+        match self {
+            Self::Light => "Jedi Equilibrium",
+            Self::Dark => "Ruthless Resolve",
+            Self::Purple => "Sovereign Conviction",
+        }
+    }
+
+    /// Primary HUD toast accent border & text highlight RGBA (sapphire-cyan / blood-crimson / royal-amethyst).
+    pub const fn accent_rgba(self) -> [f32; 4] {
+        match self {
+            Self::Light => [0.34, 0.84, 1.00, 1.0],
+            Self::Dark => [0.99, 0.22, 0.25, 1.0],
+            Self::Purple => [0.76, 0.38, 1.00, 1.0],
+        }
+    }
+
+    /// Soft radial HUD toast halo glow RGBA behind the icon.
+    pub const fn glow_rgba(self) -> [f32; 4] {
+        match self {
+            Self::Light => [0.12, 0.58, 1.00, 0.44],
+            Self::Dark => [0.92, 0.08, 0.12, 0.48],
+            Self::Purple => [0.58, 0.16, 0.96, 0.48],
+        }
+    }
+
+    /// Deep tinted obsidian toast card backdrop RGBA.
+    pub const fn card_bg_rgba(self) -> [f32; 4] {
+        match self {
+            Self::Light => [0.035, 0.105, 0.175, 0.91],
+            Self::Dark => [0.165, 0.028, 0.045, 0.92],
+            Self::Purple => [0.110, 0.038, 0.195, 0.92],
+        }
+    }
+
+    /// Maps a simulation `summary_events` `(kind, value)` pair (`gui_summary::event::{LIGHT_SIDE=4,
+    /// DARK_SIDE=5, UNDIVIDED=6}`) to its exact alignment icon kind and point magnitude.
+    ///
+    /// Matches vanilla `gui_summary::Summary::add_alignment`: for kinds `4` and `5`, positive `i8`
+    /// values represent Light Side gains while negative `i8` values represent Dark Side gains;
+    /// kind `6` (`SUMMARY_EVENT_UNDIVIDED`) represents Purple / Undivided conviction gains.
+    pub fn from_summary_event(kind: u8, value: u32) -> Option<(Self, u8)> {
+        match kind {
+            4 | 5 => {
+                let signed = value as u8 as i8;
+                if signed > 0 {
+                    Some((Self::Light, signed as u8))
+                } else if signed < 0 {
+                    Some((Self::Dark, signed.unsigned_abs()))
+                } else {
+                    None
+                }
+            }
+            6 => {
+                let pts = value.min(u32::from(u8::MAX)) as u8;
+                (pts > 0).then_some((Self::Purple, pts))
+            }
+            _ => None,
+        }
+    }
+
+    /// Maps a legacy KOTOR II GUI fill resref (`lbl_ilside`, `lbl_idside`, `pr_iundiv`) or new
+    /// `pr_align_*` key to its alignment icon channel.
+    pub fn from_legacy_resref(resref: &str) -> Option<Self> {
+        match resref.trim().to_ascii_lowercase().as_str() {
+            "lbl_ilside" | "pr_align_light" => Some(Self::Light),
+            "lbl_idside" | "pr_align_dark" => Some(Self::Dark),
+            "pr_iundiv" | "pr_align_purple" => Some(Self::Purple),
+            _ => None,
+        }
+    }
+
+    /// Infers the alignment gain icon from a HUD banner or choice badge string (e.g., `"LIGHT SIDE"`,
+    /// `"DARK SIDE"`, `"UNDIVIDED"`, `"PURPLE"`). Returns `None` for non-alignment banners.
+    pub fn infer_from_banner_text(text: &str) -> Option<Self> {
+        let up = text.to_ascii_uppercase();
+        if up.contains("UNDIVIDED") || up.contains("PURPLE") {
+            Some(Self::Purple)
+        } else if up.contains("DARK SIDE") || up.contains("[DARK") {
+            Some(Self::Dark)
+        } else if up.contains("LIGHT SIDE") || up.contains("[LIGHT") {
+            Some(Self::Light)
+        } else {
+            None
+        }
+    }
+}
+
+/// Color-matched feedback log RGB (as `f32::to_bits()`, matching [`log_color`]) for alignment entries.
+pub fn alignment_log_color(kind: AlignmentGainKind) -> [u32; 3] {
+    let c = kind.accent_rgba();
+    [c[0].to_bits(), c[1].to_bits(), c[2].to_bits()]
+}
+
+/// Resolves the on-disk path for `pack/ui/pr_align_{light,dark,purple}.png` (or `.tga` when `tga`
+/// is true), checking `ui_dir_hint` first (e.g. parent of `controller_razer_v3.png`), then
+/// `discover_pack_dir()/ui`, then relative `pack/ui`. Returns `None` cleanly if absent so the HUD
+/// falls back without panicking or breaking.
+pub fn resolve_alignment_icon_path(
+    kind: AlignmentGainKind,
+    ui_dir_hint: Option<&std::path::Path>,
+    tga: bool,
+) -> Option<std::path::PathBuf> {
+    let fname = if tga { kind.icon_tga_file() } else { kind.icon_png_file() };
+    if let Some(hint) = ui_dir_hint {
+        let direct = hint.join(fname);
+        if direct.is_file() {
+            return Some(direct);
+        }
+        let nested = hint.join("ui").join(fname);
+        if nested.is_file() {
+            return Some(nested);
+        }
+    }
+    if let Some(pack) = crate::discover_pack_dir() {
+        let p = pack.join("ui").join(fname);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    let rel = std::path::PathBuf::from("pack").join("ui").join(fname);
+    if rel.is_file() {
+        return Some(rel);
+    }
+    None
+}
+
+/// Fade-in, steady hold, and fade-out timing constants for live alignment gain HUD toasts.
+pub const ALIGNMENT_TOAST_FADE_IN_S: f32 = 0.22;
+pub const ALIGNMENT_TOAST_DURATION_S: f32 = 4.20;
+pub const ALIGNMENT_TOAST_FADE_OUT_S: f32 = 0.68;
+pub const ALIGNMENT_TOAST_MAX_VISIBLE: usize = 3;
+
+/// One active alignment gain HUD toast carrying its unique Blue / Red / Purple icon routing.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AlignmentGainToast {
+    pub kind: AlignmentGainKind,
+    pub points: u8,
+    pub headline: String,
+    pub detail: String,
+    pub age_s: f32,
+    pub duration_s: f32,
+}
+
+impl AlignmentGainToast {
+    pub fn new(kind: AlignmentGainKind, points: u8, detail: Option<&str>) -> Self {
+        let pts = points.max(1);
+        let subtitle = match detail.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(d) => format!("+{pts}  //  {d}"),
+            None => format!("+{pts}  //  {}", kind.default_subtitle()),
+        };
+        Self {
+            kind,
+            points: pts,
+            headline: kind.headline().to_string(),
+            detail: subtitle,
+            age_s: 0.0,
+            duration_s: ALIGNMENT_TOAST_DURATION_S,
+        }
+    }
+
+    /// Smooth alpha envelope (`0.0..=1.0`) with crisp ease-in and smooth fade-out.
+    pub fn alpha(&self) -> f32 {
+        if self.age_s < 0.0 || self.age_s >= self.duration_s {
+            return 0.0;
+        }
+        let fade_in = (self.age_s / ALIGNMENT_TOAST_FADE_IN_S).clamp(0.0, 1.0);
+        let rem = (self.duration_s - self.age_s).max(0.0);
+        let fade_out = (rem / ALIGNMENT_TOAST_FADE_OUT_S).clamp(0.0, 1.0);
+        let ease = |t: f32| t * t * (3.0 - 2.0 * t);
+        ease(fade_in).min(ease(fade_out))
+    }
+
+    /// Normalized slide-in progress (`0.0` off-edge -> `1.0` resting position).
+    pub fn slide_in_t(&self) -> f32 {
+        let t = (self.age_s / ALIGNMENT_TOAST_FADE_IN_S).clamp(0.0, 1.0);
+        1.0 - (1.0 - t) * (1.0 - t) * (1.0 - t)
+    }
+
+    pub fn is_expired(&self) -> bool {
+        self.age_s >= self.duration_s
+    }
+}
+
+/// Bounded queue managing stacked Blue / Red / Purple HUD alignment gain toasts.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AlignmentToastQueue {
+    items: Vec<AlignmentGainToast>,
+    /// Unconsumed toasts mirrored out when a HUD renderer polls incrementally.
+    pending_out: Vec<AlignmentGainToast>,
+}
+
+impl AlignmentToastQueue {
+    /// Pushes an alignment gain toast, coalescing bursts of the same polarity within `0.55 s`
+    /// so chained script calls display one crisp summed toast instead of visual spam.
+    pub fn push(&mut self, kind: AlignmentGainKind, points: u8, detail: Option<&str>) {
+        if points == 0 {
+            return;
+        }
+        if let Some(last) = self.items.iter_mut().rev().find(|t| t.kind == kind && t.age_s < 0.55) {
+            last.points = last.points.saturating_add(points);
+            last.age_s = last.age_s.min(ALIGNMENT_TOAST_FADE_IN_S);
+            let sub_base = detail
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| kind.default_subtitle());
+            last.detail = format!("+{}  //  {sub_base}", last.points);
+            self.pending_out.push(last.clone());
+            return;
+        }
+        let toast = AlignmentGainToast::new(kind, points, detail);
+        self.pending_out.push(toast.clone());
+        self.items.push(toast);
+        if self.items.len() > ALIGNMENT_TOAST_MAX_VISIBLE {
+            let overflow = self.items.len() - ALIGNMENT_TOAST_MAX_VISIBLE;
+            self.items.drain(..overflow);
+        }
+    }
+
+    /// Directly pushes a pre-constructed toast (e.g. forwarded from `feedback_play::Session`).
+    pub fn push_toast(&mut self, toast: AlignmentGainToast) {
+        self.push(toast.kind, toast.points, None);
+        if let Some(last) = self.items.last_mut()
+            && last.kind == toast.kind
+            && !toast.detail.is_empty()
+        {
+            last.detail = toast.detail;
+        }
+    }
+
+    /// Advances all active toasts by `dt` seconds and removes expired entries.
+    pub fn step(&mut self, dt: f32) {
+        if !dt.is_finite() || dt <= 0.0 {
+            return;
+        }
+        for t in &mut self.items {
+            t.age_s += dt;
+        }
+        self.items.retain(|t| !t.is_expired());
+    }
+
+    /// Currently active toasts (oldest first).
+    pub fn active(&self) -> &[AlignmentGainToast] {
+        &self.items
+    }
+
+    /// Drains newly queued toasts since the last poll (for cross-layer HUD forwarding).
+    pub fn drain_pending(&mut self) -> Vec<AlignmentGainToast> {
+        std::mem::take(&mut self.pending_out)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1125,6 +1462,81 @@ mod tests {
         for s in subs {
             let shapes = [gui_case(s).is_some(), name_case(s).is_some(), number_case(s).is_some(), resolve_case(s).is_some()];
             assert!(shapes.iter().filter(|&&b| b).count() <= 1, "{s:#x}");
+        }
+    }
+
+    #[test]
+    fn alignment_gain_icons_route_uniquely_for_blue_red_and_purple() {
+        // Distinct filenames, keys, legacy resrefs, headlines, and color accents for all 3 channels!
+        assert_eq!(AlignmentGainKind::Light.icon_png_file(), "pr_align_light.png");
+        assert_eq!(AlignmentGainKind::Dark.icon_png_file(), "pr_align_dark.png");
+        assert_eq!(AlignmentGainKind::Purple.icon_png_file(), "pr_align_purple.png");
+
+        assert_eq!(AlignmentGainKind::Light.icon_tga_file(), "pr_align_light.tga");
+        assert_eq!(AlignmentGainKind::Dark.icon_tga_file(), "pr_align_dark.tga");
+        assert_eq!(AlignmentGainKind::Purple.icon_tga_file(), "pr_align_purple.tga");
+
+        assert_eq!(AlignmentGainKind::from_legacy_resref("lbl_ilside"), Some(AlignmentGainKind::Light));
+        assert_eq!(AlignmentGainKind::from_legacy_resref("LBL_IDSIDE"), Some(AlignmentGainKind::Dark));
+        assert_eq!(AlignmentGainKind::from_legacy_resref("pr_iundiv"), Some(AlignmentGainKind::Purple));
+        assert_eq!(AlignmentGainKind::from_legacy_resref("pr_align_purple"), Some(AlignmentGainKind::Purple));
+        assert_eq!(AlignmentGainKind::from_legacy_resref("lbl_journal"), None);
+
+        // Summary event routing: +5 Light -> Blue, -8 Dark (i8 wrapped in u32) -> Red, kind 6 -> Purple!
+        assert_eq!(AlignmentGainKind::from_summary_event(4, 5), Some((AlignmentGainKind::Light, 5)));
+        assert_eq!(AlignmentGainKind::from_summary_event(5, (-8i8) as u8 as u32), Some((AlignmentGainKind::Dark, 8)));
+        assert_eq!(AlignmentGainKind::from_summary_event(6, 2), Some((AlignmentGainKind::Purple, 2)));
+        assert_eq!(AlignmentGainKind::from_summary_event(6, 0), None);
+        assert_eq!(AlignmentGainKind::from_summary_event(2, 500), None); // XP event is not alignment
+
+        // Banner inference picks Blue/Red/Purple cleanly and leaves neutral banners untouched
+        assert_eq!(AlignmentGainKind::infer_from_banner_text("LIGHT SIDE POINTS GAINED"), Some(AlignmentGainKind::Light));
+        assert_eq!(AlignmentGainKind::infer_from_banner_text("[DARK SIDE] Ruthless Judgment"), Some(AlignmentGainKind::Dark));
+        assert_eq!(AlignmentGainKind::infer_from_banner_text("UNDIVIDED POINTS GAINED"), Some(AlignmentGainKind::Purple));
+        assert_eq!(AlignmentGainKind::infer_from_banner_text("FORM III // SORESU"), None);
+
+        // Distinct accent color channels (Blue dominant for Light, Red dominant for Dark, R+B violet for Purple)
+        let l = AlignmentGainKind::Light.accent_rgba();
+        let d = AlignmentGainKind::Dark.accent_rgba();
+        let p = AlignmentGainKind::Purple.accent_rgba();
+        assert!(l[2] > l[0], "Light accent must be sapphire-blue dominant");
+        assert!(d[0] > d[1] && d[0] > d[2], "Dark accent must be crimson-red dominant");
+        assert!(p[2] > p[1] && p[0] > p[1], "Purple accent must be amethyst-violet dominant");
+    }
+
+    #[test]
+    fn alignment_toast_queue_coalesces_stacks_and_fades_cleanly() {
+        let mut q = AlignmentToastQueue::default();
+        assert!(q.is_empty());
+
+        // Burst of same-kind Purple gains within 0.55 s coalesces smoothly
+        q.push(AlignmentGainKind::Purple, 1, Some("Korriban Tomb"));
+        q.step(0.15);
+        q.push(AlignmentGainKind::Purple, 2, Some("Korriban Tomb"));
+        assert_eq!(q.active().len(), 1);
+        assert_eq!(q.active()[0].points, 3);
+        assert!(q.active()[0].detail.contains("+3"));
+        assert!(q.active()[0].alpha() > 0.5);
+
+        // Distinct Light + Dark toasts stack alongside Purple up to max 3
+        q.push(AlignmentGainKind::Light, 5, None);
+        q.push(AlignmentGainKind::Dark, 10, Some("Ruthless Sentence"));
+        assert_eq!(q.active().len(), 3);
+        assert_eq!(q.active()[1].kind, AlignmentGainKind::Light);
+        assert_eq!(q.active()[2].kind, AlignmentGainKind::Dark);
+
+        // Advancing past full lifetime expires all toasts without panicking
+        q.step(ALIGNMENT_TOAST_DURATION_S + 0.5);
+        assert!(q.is_empty());
+    }
+
+    #[test]
+    fn missing_icon_directory_returns_none_gracefully_without_panicking() {
+        // Explicit nonexistent hint falls back safely (either None or discovered pack file if present)
+        let missing = std::path::Path::new("__nonexistent_pr_align_dir_12345__");
+        let resolved = resolve_alignment_icon_path(AlignmentGainKind::Purple, Some(missing), false);
+        if let Some(p) = resolved {
+            assert!(p.is_file(), "if fallback pack dir resolved, file must actually exist");
         }
     }
 }

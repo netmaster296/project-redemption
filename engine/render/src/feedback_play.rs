@@ -56,6 +56,11 @@ pub struct Session {
     /// Labels of texts that went, to use again.
     spare: Vec<u32>,
     tables: Tables,
+    /// Live Blue / Red / Purple alignment gain HUD toasts observed from `summary_events` or direct hooks.
+    pub alignment_toasts: feedback::AlignmentToastQueue,
+    /// High-water mark into `runner.server.summary_events` so we mirror alignment gains non-destructively
+    /// without stealing events from `gui_summary::StatusSummary`.
+    seen_summary_events: usize,
 }
 
 #[derive(Default)]
@@ -66,6 +71,18 @@ struct FeedbackInfo {
 
 thread_local! {
     static FEEDBACK_INFO: std::cell::RefCell<FeedbackInfo> = std::cell::RefCell::new(FeedbackInfo::default());
+    static HUD_ALIGNMENT_TOASTS: std::cell::RefCell<Vec<feedback::AlignmentGainToast>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Pushes a Blue / Red / Purple alignment gain toast into the live HUD bridge drained each frame by
+/// `RedeemedUiRenderer::draw_playtest`.
+pub fn enqueue_hud_alignment_toast(toast: feedback::AlignmentGainToast) {
+    HUD_ALIGNMENT_TOASTS.with(|q| q.borrow_mut().push(toast));
+}
+
+/// Drains all pending alignment gain toasts queued since the last HUD frame.
+pub fn take_hud_alignment_toasts() -> Vec<feedback::AlignmentGainToast> {
+    HUD_ALIGNMENT_TOASTS.with(|q| std::mem::take(&mut *q.borrow_mut()))
 }
 
 pub fn set_feedback_info(id: u32, text: &[u8]) {
@@ -578,10 +595,39 @@ pub fn camera_view(camera: &tsl_render::camera::Camera, gui: (u32, u32)) -> Came
 }
 
 impl Session {
+    /// Non-destructively scans a slice of simulation `(kind, value)` `summary_events` and routes
+    /// Light Side (Blue), Dark Side (Red), and Undivided (Purple, kind `6`) gains into
+    /// [`Session::alignment_toasts`] AND the live HUD toast bridge (`redeemed_hud.rs`).
+    /// Returns how many alignment toasts were queued.
+    pub fn observe_summary_events(&mut self, events: &[(u8, u32)]) -> usize {
+        if events.len() < self.seen_summary_events {
+            // `play_ui::flush_summary` drained `runner.server.summary_events` on a prior frame.
+            self.seen_summary_events = 0;
+        }
+        let mut added = 0usize;
+        for &(kind, value) in &events[self.seen_summary_events..] {
+            if let Some((align_kind, pts)) = feedback::AlignmentGainKind::from_summary_event(kind, value) {
+                self.alignment_toasts.push(align_kind, pts, None);
+                enqueue_hud_alignment_toast(feedback::AlignmentGainToast::new(align_kind, pts, None));
+                println!(
+                    "ui: alignment toast queued: {} (+{}, icon={})",
+                    align_kind.headline(),
+                    pts,
+                    align_kind.icon_png_file()
+                );
+                added += 1;
+            }
+        }
+        self.seen_summary_events = events.len();
+        added
+    }
+
     /// The simulation's records for the client since the last frame: the party's feedback messages through
     /// AddFeedbackMessage into the session's buffers, and the combat's notes through the floating note ( and
     /// `numbers`: the Floating Numbers option), returned for [`Session::float`].
     pub fn take(&mut self, runner: &mut Runner, w: &mut MemWorld<ResHost>, player: &Player, pc: u32, numbers: bool) -> Vec<Note> {
+        let summary_snapshot = runner.server.summary_events.clone();
+        self.observe_summary_events(&summary_snapshot);
         let calls: Vec<tsl_sim::party_world::Call> = runner.server.party.calls.get(self.calls..).map(<[_]>::to_vec).unwrap_or_default();
         self.calls = runner.server.party.calls.len();
         let mut absorbed_targets: Vec<u32> = Vec::new();
@@ -680,6 +726,7 @@ impl Session {
     /// The HUD's list this frame: the new notes added, then every text's
     /// Update, the ones that ran out taken out.
     pub fn float(&mut self, w: &mut MemWorld<ResHost>, notes: &[Note], view: &View, camera: Option<&CameraView>, dt: f32) {
+        self.alignment_toasts.step(dt);
         let gui = crate::gui_hud::gui_size(w).map(|(x, y)| (x as i16, y as i16)).unwrap_or((640, 480));
         for n in notes {
             if let Err(e) = self.add(w, n, view(n.object & 0x7fff_ffff).as_ref(), gui) {
@@ -826,5 +873,40 @@ mod tests {
         let talk = |_: u32| Vec::new();
         assert_eq!(listed(b"Mining Droid Mark I  ", &player, &table, &talk), b"Mining Droid Mark I  ");
         assert_eq!(listed(b"Mining Droid Mark I{Loot}  ", &player, &table, &talk), b"Mining Droid Mark I");
+    }
+
+    #[test]
+    fn session_observes_light_dark_and_purple_summary_events_non_destructively() {
+        let _ = take_hud_alignment_toasts();
+        let mut session = Session::default();
+        // Mix of XP (2), Light Side (4, +5), Dark Side (5, -10i8), and Purple Undivided (6, 2)
+        let events = vec![
+            (2u8, 500u32),
+            (4u8, 5u32),
+            (5u8, (-10i8) as u8 as u32),
+            (6u8, 2u32),
+        ];
+        assert_eq!(session.observe_summary_events(&events), 3);
+        // Re-observing the same undrained slice must NOT duplicate toasts
+        assert_eq!(session.observe_summary_events(&events), 0);
+        let active = session.alignment_toasts.active();
+        assert_eq!(active.len(), 3);
+        assert_eq!(active[0].kind, feedback::AlignmentGainKind::Light);
+        assert_eq!(active[1].kind, feedback::AlignmentGainKind::Dark);
+        assert_eq!(active[2].kind, feedback::AlignmentGainKind::Purple);
+        assert_eq!(active[2].points, 2);
+
+        // Live HUD bridge must receive all 3 toasts in order for `RedeemedUiRenderer::draw_playtest`
+        let bridged = take_hud_alignment_toasts();
+        assert_eq!(bridged.len(), 3);
+        assert_eq!(bridged[0].kind, feedback::AlignmentGainKind::Light);
+        assert_eq!(bridged[1].kind, feedback::AlignmentGainKind::Dark);
+        assert_eq!(bridged[2].kind, feedback::AlignmentGainKind::Purple);
+
+        // Once play_ui drains summary_events (empty slice), a new Purple event resets high-water cleanly
+        assert_eq!(session.observe_summary_events(&[]), 0);
+        let next = vec![(6u8, 1u32)];
+        assert_eq!(session.observe_summary_events(&next), 1);
+        assert_eq!(take_hud_alignment_toasts().len(), 1);
     }
 }
