@@ -24,9 +24,11 @@
 //!    - The compact bottom-left `RB` dock (`246 x 94 px` at `(266, 618)`) sits flush beside the
 //!      preserved non-Force utility slots (`MED | SABER | FORCE | MINE`) and clears the
 //!      bottom-center posture bar (`x = 519`).
-//! 3. **Save Persistence (`<= 21`-byte `GLOBALVARS.res` ints + TOML serializer):**
-//!    - `PR_FW_SLOTS_A` (`13 B`) & `PR_FW_SLOTS_B` (`13 B`) pack all 6 prepared spell IDs plus
-//!      last active page cleanly into two `i32` globals.
+//! 3. **Save Persistence (`<= 21`-byte `GLOBALVARS.res` `KIND_STRING` + TOML serializer):**
+//!    - `PR_FW_LOADOUT` (`13 B <= 21`) uses a single lossless `KIND_STRING` slot in `GLOBALVARS.res`
+//!      (retail `globalcat.2da` uses only 2 of 5 `STRING_SLOTS`, leaving 3 free slots) storing pure
+//!      ASCII `"A:26,29,37,28,9,35"` or `"B:269,0,35,28,9,26"` -- zero truncation even for spell
+//!      IDs `> 255` such as `269` (`Droid Confusion`), avoiding 1-byte `KIND_NUMBER` truncation.
 //!
 //! ## Clean Wiring Hooks (10-line integration into `lib.rs`, `redeemed_playtest.rs`, `redeemed_hud.rs`, `play_input.rs`)
 //!
@@ -57,8 +59,9 @@
 //!      }
 //!      if out.consumed_pad { return true; }
 //!      ```
-//!    - Persistence on save/load: write/read `GLOBAL_FW_SLOTS_A` / `GLOBAL_FW_SLOTS_B` via
-//!      `force_wheel.to_globals()` and `force_wheel.load_from_globals(a, b, &known)`.
+//!    - Persistence on save/load: persist losslessly into `GLOBALVARS.res` `KIND_STRING`
+//!      (`GLOBAL_FW_LOADOUT = "PR_FW_LOADOUT"`) via `force_wheel.save_to_globals_image(&mut globals)`
+//!      and `force_wheel.load_from_globals_image(&globals, &known)`.
 //! 3. `engine/render/src/redeemed_hud.rs`:
 //!    - Keep non-Force utility slots (`Medical`, `LightsaberForm`, optional `ForceForm`, `Mine`) on
 //!      the far bottom-left (`x = 10..261.5`) and drop old Force slots `1..=4` (`Buff/Stun/Off/Debuf`).
@@ -73,6 +76,7 @@ use std::collections::HashMap;
 use std::f32::consts::{FRAC_PI_2, TAU};
 
 use bytemuck::{Pod, Zeroable};
+use tsl_nwscript::commands::globals as nw_globals;
 
 use crate::gamepad::{PadFrame, button as pad_btn};
 
@@ -119,16 +123,19 @@ pub const COMPACT_DOCK_DEFAULT_ORIGIN: (f32, f32) = (266.0, 618.0);
 pub const COMPACT_DOCK_W: f32 = 246.0;
 pub const COMPACT_DOCK_H: f32 = 94.0;
 
-/// `GLOBALVARS.res` integer names storing the 6 prepared Force Wheel spell slots (`<= 21` bytes!).
-pub const GLOBAL_FW_SLOTS_A: &str = "PR_FW_SLOTS_A";
-pub const GLOBAL_FW_SLOTS_B: &str = "PR_FW_SLOTS_B";
+/// `GLOBALVARS.res` `KIND_STRING` variable name storing the 6 prepared Force Wheel spell slots
+/// and active page (`13` bytes `<= 21`, compile-time asserted!).
+///
+/// NOTE: `GLOBALVARS.res` `KIND_NUMBER` is a single byte (`u8`), so multi-slot `u16` spell IDs
+/// (including `269` `Droid Confusion > 255`) MUST be persisted in `KIND_STRING` rather than
+/// `KIND_NUMBER`. Retail `globalcat.2da` uses only 2 of 5 `STRING_SLOTS`, leaving 3 free slots.
+pub const GLOBAL_FW_LOADOUT: &str = "PR_FW_LOADOUT";
 
-const _: () = assert!(GLOBAL_FW_SLOTS_A.len() <= 21);
-const _: () = assert!(GLOBAL_FW_SLOTS_B.len() <= 21);
+const _: () = assert!(GLOBAL_FW_LOADOUT.len() <= 21);
 
-/// Sentinel bit (bit 30 of `PR_FW_SLOTS_A`) distinguishing an explicit saved loadout from an uninitialized `0`.
-const GLOBAL_SENTINEL_BIT: i32 = 1 << 30;
-const GLOBAL_PAGE_BIT: i32 = 1 << 30;
+/// Sentinel bit (bit 30) used only by the non-`GLOBALVARS` packed binary `(i32, i32)` helper.
+const PACKED_SENTINEL_BIT: i32 = 1 << 30;
+const PACKED_PAGE_BIT: i32 = 1 << 30;
 const SPELL_ID_MASK: u32 = 0x3FF; // 10 bits -> 0..=1023 (all retail spells.2da IDs <= 273)
 
 /// All verified retail `chitin.key` / `sounds.bif` WAV resrefs used by the Force Wheel.
@@ -648,7 +655,7 @@ impl ForceSpellMeta {
     }
 }
 
-/// Complete catalog of active castable KOTOR II `spells.2da` Force powers (`84` verified entries).
+/// Complete catalog of active castable KOTOR II `spells.2da` Force powers (`86` verified entries).
 /// Strictly excludes pure passives (`162/163` Deflection/Redirection, `156..158` Camouflage,
 /// `178/179` Precognition), dialog-only persuasion (`6/14` Affect/Dominate Mind), enemy-only
 /// rows (`141..143`), unused rows (`183`), and non-Force species abilities (`270..273`).
@@ -876,11 +883,97 @@ pub fn partition_wheel_pages(
 }
 
 // ============================================================================
-// 4. Persistence (`PR_FW_SLOTS_A` / `PR_FW_SLOTS_B` + TOML Round-Trip)
+// 4. Persistence (`GLOBALVARS.res` `KIND_STRING` + TOML + Binary Packet Codec)
 // ============================================================================
 
-/// Packs the 6 prepared spell IDs (`X, A, B, LT, RT, Y`) and active page into two `i32` globals
-/// suitable for `GLOBALVARS.res` (`PR_FW_SLOTS_A` & `PR_FW_SLOTS_B`).
+/// Encodes the 6 prepared spell IDs (`X, A, B, LT, RT, Y`) and active page into a compact pure-ASCII
+/// string suitable for `GLOBALVARS.res` `KIND_STRING` (`PR_FW_LOADOUT`), e.g. `"A:26,29,37,28,9,35"`.
+/// Supports arbitrary `u16` spell IDs (including `269` `Droid Confusion > 255`) with zero truncation.
+pub fn encode_prepared_slots_global_string(
+    slots: [Option<u16>; 6],
+    page: ForceWheelPage,
+) -> String {
+    let tag = match page {
+        ForceWheelPage::Attack => 'A',
+        ForceWheelPage::BuffDebuff => 'B',
+    };
+    format!(
+        "{tag}:{},{},{},{},{},{}",
+        slots[0].unwrap_or(0),
+        slots[1].unwrap_or(0),
+        slots[2].unwrap_or(0),
+        slots[3].unwrap_or(0),
+        slots[4].unwrap_or(0),
+        slots[5].unwrap_or(0),
+    )
+}
+
+/// Decodes a `PR_FW_LOADOUT` string produced by [`encode_prepared_slots_global_string`].
+/// Returns `None` on empty/uninitialized strings (so fresh saves run smart auto-fill).
+pub fn decode_prepared_slots_global_string(raw: &str) -> Option<([Option<u16>; 6], ForceWheelPage)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let (prefix, rest) = trimmed.split_once(':')?;
+    let page = match prefix.trim() {
+        "A" | "a" => ForceWheelPage::Attack,
+        "B" | "b" => ForceWheelPage::BuffDebuff,
+        _ => return None,
+    };
+    let parts: Vec<&str> = rest.split(',').collect();
+    if parts.len() != 6 {
+        return None;
+    }
+    let mut slots = [None; 6];
+    for (idx, part) in parts.into_iter().enumerate() {
+        let id = part.trim().parse::<u16>().ok()?;
+        slots[idx] = if id == 0 {
+            None
+        } else {
+            lookup_force_spell(id).map(|_| id)
+        };
+    }
+    Some((slots, page))
+}
+
+/// Writes the 6 prepared spell slots & page directly into a live `GLOBALVARS.res` table
+/// (`tsl_nwscript::commands::globals::Image`) under `KIND_STRING` key [`GLOBAL_FW_LOADOUT`].
+/// Allocates the `KIND_STRING` slot if not yet present; returns `true` if stored cleanly.
+pub fn save_prepared_slots_to_globals(
+    globals: &mut nw_globals::Image,
+    slots: [Option<u16>; 6],
+    page: ForceWheelPage,
+) -> bool {
+    let name = GLOBAL_FW_LOADOUT.as_bytes();
+    if nw_globals::find(globals, name).is_none()
+        && nw_globals::add(globals, name, nw_globals::KIND_STRING).is_none()
+    {
+        return false;
+    }
+    let encoded = encode_prepared_slots_global_string(slots, page);
+    matches!(
+        nw_globals::set_value_string(globals, name, encoded.as_bytes()),
+        nw_globals::Found::Index(idx) if idx < nw_globals::STRING_SLOTS
+    )
+}
+
+/// Reads the 6 prepared spell slots & page directly from a live `GLOBALVARS.res` table
+/// (`tsl_nwscript::commands::globals::Image`) under `KIND_STRING` key [`GLOBAL_FW_LOADOUT`].
+/// Returns `None` if absent or empty (fresh save -> run smart auto-fill).
+pub fn load_prepared_slots_from_globals(
+    globals: &nw_globals::Image,
+) -> Option<([Option<u16>; 6], ForceWheelPage)> {
+    let (_, bytes_opt) = nw_globals::get_value_string(globals, GLOBAL_FW_LOADOUT.as_bytes());
+    let bytes = bytes_opt?;
+    let text = std::str::from_utf8(&bytes).ok()?;
+    decode_prepared_slots_global_string(text)
+}
+
+/// Compact non-`GLOBALVARS` binary encoder packing the 6 prepared spell IDs (`X, A, B, LT, RT, Y`)
+/// and active page into `(i32, i32)` (e.g. for co-op network packets or binary sidecar state).
+/// Do NOT pass these 31-bit ints to `GLOBALVARS.res` `KIND_NUMBER` (which is 1 byte); use
+/// [`save_prepared_slots_to_globals`] / [`load_prepared_slots_from_globals`] (`KIND_STRING`) instead!
 pub fn encode_prepared_slots(slots: [Option<u16>; 6], page: ForceWheelPage) -> (i32, i32) {
     let pack3 = |s0: Option<u16>, s1: Option<u16>, s2: Option<u16>| -> i32 {
         let v0 = u32::from(s0.unwrap_or(0)) & SPELL_ID_MASK;
@@ -888,21 +981,21 @@ pub fn encode_prepared_slots(slots: [Option<u16>; 6], page: ForceWheelPage) -> (
         let v2 = (u32::from(s2.unwrap_or(0)) & SPELL_ID_MASK) << 20;
         (v0 | v1 | v2) as i32
     };
-    let a = pack3(slots[0], slots[1], slots[2]) | GLOBAL_SENTINEL_BIT;
+    let a = pack3(slots[0], slots[1], slots[2]) | PACKED_SENTINEL_BIT;
     let mut b = pack3(slots[3], slots[4], slots[5]);
     if page == ForceWheelPage::BuffDebuff {
-        b |= GLOBAL_PAGE_BIT;
+        b |= PACKED_PAGE_BIT;
     }
     (a, b)
 }
 
-/// Decodes `(PR_FW_SLOTS_A, PR_FW_SLOTS_B)` back into `([Option<u16>; 6], ForceWheelPage)`.
-/// Returns `None` if both globals are `0` (uninitialized save -> caller should run smart auto-fill).
+/// Decodes a compact binary `(i32, i32)` pair produced by [`encode_prepared_slots`].
+/// Returns `None` if uninitialized (`0, 0`).
 pub fn decode_prepared_slots(a: i32, b: i32) -> Option<([Option<u16>; 6], ForceWheelPage)> {
     if a == 0 && b == 0 {
         return None;
     }
-    if (a & GLOBAL_SENTINEL_BIT) == 0 {
+    if (a & PACKED_SENTINEL_BIT) == 0 {
         return None;
     }
     let unpack = |word: i32, shift: u32| -> Option<u16> {
@@ -922,7 +1015,7 @@ pub fn decode_prepared_slots(a: i32, b: i32) -> Option<([Option<u16>; 6], ForceW
         unpack(b, 10),
         unpack(b, 20),
     ];
-    let page = if (b & GLOBAL_PAGE_BIT) != 0 {
+    let page = if (b & PACKED_PAGE_BIT) != 0 {
         ForceWheelPage::BuffDebuff
     } else {
         ForceWheelPage::Attack
@@ -1278,15 +1371,41 @@ impl ForceWheelState {
         ]);
     }
 
-    /// Exports prepared slots + active page as `(PR_FW_SLOTS_A, PR_FW_SLOTS_B)` globals.
-    pub fn to_globals(&self) -> (i32, i32) {
+    /// Saves prepared slots + active page losslessly into a `GLOBALVARS.res` `Image` under
+    /// `KIND_STRING` key [`GLOBAL_FW_LOADOUT`] (`PR_FW_LOADOUT`).
+    pub fn save_to_globals_image(&self, globals: &mut nw_globals::Image) -> bool {
+        save_prepared_slots_to_globals(globals, self.prepared, self.page)
+    }
+
+    /// Restores prepared slots + active page from a `GLOBALVARS.res` `Image` (`KIND_STRING` key
+    /// [`GLOBAL_FW_LOADOUT`]) and validates/upgrades against `known_spell_ids`. Returns `true`
+    /// if a saved loadout was loaded, `false` if fresh smart auto-fill ran instead.
+    pub fn load_from_globals_image(
+        &mut self,
+        globals: &nw_globals::Image,
+        known_spell_ids: &[u16],
+    ) -> bool {
+        if let Some((slots, page)) = load_prepared_slots_from_globals(globals) {
+            self.prepared = slots;
+            self.page = page;
+            self.initialized_loadout = true;
+            self.sync_known_powers(known_spell_ids);
+            true
+        } else {
+            self.initialized_loadout = false;
+            self.sync_known_powers(known_spell_ids);
+            false
+        }
+    }
+
+    /// Exports prepared slots + active page as a compact non-`GLOBALVARS` binary `(i32, i32)` pair.
+    pub fn to_packed_pair(&self) -> (i32, i32) {
         encode_prepared_slots(self.prepared, self.page)
     }
 
-    /// Restores prepared slots + active page from `(PR_FW_SLOTS_A, PR_FW_SLOTS_B)` and validates
-    /// against `known_spell_ids`. Returns `true` if a saved loadout was loaded, `false` if fresh
-    /// auto-fill was used instead.
-    pub fn load_from_globals(&mut self, a: i32, b: i32, known_spell_ids: &[u16]) -> bool {
+    /// Restores prepared slots + active page from a compact non-`GLOBALVARS` binary `(i32, i32)`
+    /// pair and validates against `known_spell_ids`.
+    pub fn load_from_packed_pair(&mut self, a: i32, b: i32, known_spell_ids: &[u16]) -> bool {
         if let Some((slots, page)) = decode_prepared_slots(a, b) {
             self.prepared = slots;
             self.page = page;
@@ -3383,13 +3502,13 @@ mod tests {
     }
 
     #[test]
-    fn persistence_globals_and_toml_roundtrip_plus_auto_tier_upgrade() {
+    fn persistence_globalvars_res_string_and_toml_roundtrip_plus_auto_tier_upgrade() {
         let custom = [Some(23), Some(35), Some(8), Some(10), Some(15), Some(46)];
-        let (ga, gb) = encode_prepared_slots(custom, ForceWheelPage::BuffDebuff);
-        let (decoded, page) = decode_prepared_slots(ga, gb).expect("must decode valid globals");
+        let (pa, pb) = encode_prepared_slots(custom, ForceWheelPage::BuffDebuff);
+        let (decoded, page) = decode_prepared_slots(pa, pb).expect("must decode valid packed pair");
         assert_eq!(decoded, custom);
         assert_eq!(page, ForceWheelPage::BuffDebuff);
-        assert_eq!(decode_prepared_slots(0, 0), None, "fresh 0/0 globals must trigger auto-fill");
+        assert_eq!(decode_prepared_slots(0, 0), None, "fresh 0/0 pair must trigger auto-fill");
 
         let toml = encode_prepared_slots_toml(custom, ForceWheelPage::BuffDebuff);
         assert!(toml.is_ascii());
@@ -3399,9 +3518,75 @@ mod tests {
 
         // Loading into state automatically upgrades saved lower tiers (23 -> 26, 8 -> 37, 10 -> 28, 46 -> 29)
         let mut fw = ForceWheelState::new();
-        assert!(fw.load_from_globals(ga, gb, &sample_exile_powers()));
+        assert!(fw.load_from_packed_pair(pa, pb, &sample_exile_powers()));
         assert_eq!(fw.active_page(), ForceWheelPage::BuffDebuff);
         assert_eq!(fw.prepared_slots(), [Some(26), Some(35), Some(37), Some(28), Some(15), Some(29)]);
+
+        // Real GLOBALVARS.res KIND_STRING round-trip with spell ID 269 (Droid Confusion > 255!)
+        // Pre-populate retail globalcat.2da's 2 existing KIND_STRING slots so we verify we fit in the 5-slot cap!
+        let mut gtable = tsl_world::save::globals::new_table();
+        assert!(nw_globals::add(&mut gtable, b"K_STUNT_MODULE", nw_globals::KIND_STRING).is_some());
+        assert!(nw_globals::add(&mut gtable, b"K_LAST_MODULE", nw_globals::KIND_STRING).is_some());
+        nw_globals::set_value_string(&mut gtable, b"K_LAST_MODULE", b"231tel");
+
+        // Fresh table without PR_FW_LOADOUT returns false and runs smart auto-fill cleanly
+        let all_ids: Vec<u16> = FORCE_SPELLS.iter().map(|m| m.spell_id).collect();
+        let mut fw_fresh = ForceWheelState::new();
+        assert!(!fw_fresh.load_from_globals_image(&gtable, &all_ids));
+
+        // Round-trip all 6 slots including spell ID 269 (Droid Confusion > 255) on BuffDebuff page
+        let slots_with_269 = [Some(269), Some(26), Some(35), Some(37), Some(134), Some(177)];
+        assert!(save_prepared_slots_to_globals(
+            &mut gtable,
+            slots_with_269,
+            ForceWheelPage::BuffDebuff,
+        ));
+        let gff_bytes = tsl_world::save::globals::write_table(&gtable);
+        let mut restored = tsl_world::save::globals::new_table();
+        let report = tsl_world::save::globals::load(&mut restored, &gff_bytes)
+            .expect("GLOBALVARS.res GFF must parse cleanly");
+        assert!(report.clean(), "GLOBALVARS.res load report must be clean: {report:?}");
+        assert_eq!(restored.outside, 0);
+        // Raw KIND_STRING round-trip preserves exact spell IDs including 269 (> 255) and 35!
+        assert_eq!(
+            load_prepared_slots_from_globals(&restored),
+            Some((slots_with_269, ForceWheelPage::BuffDebuff)),
+        );
+
+        // Loading into ForceWheelState preserves 269 and auto-upgrades Lightning (35) -> Storm (25) against all_ids
+        let mut fw_loaded = ForceWheelState::new();
+        assert!(fw_loaded.load_from_globals_image(&restored, &all_ids));
+        assert_eq!(fw_loaded.active_page(), ForceWheelPage::BuffDebuff);
+        assert_eq!(
+            fw_loaded.prepared_slots(),
+            [Some(269), Some(26), Some(25), Some(37), Some(134), Some(177)],
+        );
+        // Exercise ForceWheelState::save_to_globals_image directly too
+        assert!(fw_loaded.save_to_globals_image(&mut restored));
+        assert_eq!(
+            load_prepared_slots_from_globals(&restored),
+            Some((
+                [Some(269), Some(26), Some(25), Some(37), Some(134), Some(177)],
+                ForceWheelPage::BuffDebuff,
+            )),
+        );
+
+        // Overwrite with Attack page + explicit empty slot (None -> 0) and round-trip again
+        let slots_with_empty = [Some(35), None, Some(269), Some(28), None, Some(26)];
+        assert!(save_prepared_slots_to_globals(
+            &mut restored,
+            slots_with_empty,
+            ForceWheelPage::Attack,
+        ));
+        let gff_bytes2 = tsl_world::save::globals::write_table(&restored);
+        let mut restored2 = tsl_world::save::globals::new_table();
+        let report2 = tsl_world::save::globals::load(&mut restored2, &gff_bytes2)
+            .expect("second GLOBALVARS.res GFF must parse cleanly");
+        assert!(report2.clean());
+        assert_eq!(
+            load_prepared_slots_from_globals(&restored2),
+            Some((slots_with_empty, ForceWheelPage::Attack)),
+        );
     }
 
     #[test]
@@ -3464,17 +3649,18 @@ mod tests {
     #[test]
     fn r3_clears_latched_highlight_and_page_cap_preserves_prepared_spells() {
         let mut fw = ForceWheelState::new();
-        // Give the character ALL 84 Force powers (Buff/Debuff has 22 chains -> must cap at MAX_WHEEL_WEDGES = 12!)
+        // Give the character ALL 86 Force powers (Buff/Debuff has 22 chains -> must cap at MAX_WHEEL_WEDGES = 12!)
         let all_ids: Vec<u16> = FORCE_SPELLS.iter().map(|m| m.spell_id).collect();
+        assert_eq!(all_ids.len(), 86);
         fw.sync_known_powers(&all_ids);
         assert!(fw.wedges_for_page(ForceWheelPage::BuffDebuff).len() <= MAX_WHEEL_WEDGES);
 
         // Bind a late-chain spell (Force Sight 176) to B and re-sync -> guaranteed present in capped 12!
-        let (ga, gb) = encode_prepared_slots(
+        let (pa, pb) = encode_prepared_slots(
             [Some(25), Some(44), Some(176), Some(134), Some(32), Some(26)],
             ForceWheelPage::BuffDebuff,
         );
-        assert!(fw.load_from_globals(ga, gb, &all_ids));
+        assert!(fw.load_from_packed_pair(pa, pb, &all_ids));
         assert!(fw.wedges_for_page(ForceWheelPage::BuffDebuff).contains(&176));
 
         // Verify R3 click clears a latched highlight back to neutral quick-cast without releasing RB
@@ -3517,8 +3703,13 @@ mod tests {
         for slot in PreparedSlot::ALL {
             assert!(slot.label().is_ascii() && slot.badge().is_ascii() && slot.token().is_ascii());
         }
-        assert!(GLOBAL_FW_SLOTS_A.is_ascii() && GLOBAL_FW_SLOTS_B.is_ascii());
-        assert!(GLOBAL_FW_SLOTS_A.len() <= 21 && GLOBAL_FW_SLOTS_B.len() <= 21);
+        assert!(GLOBAL_FW_LOADOUT.is_ascii());
+        assert!(GLOBAL_FW_LOADOUT.len() <= 21);
+        let encoded_str = encode_prepared_slots_global_string(
+            [Some(269), Some(26), Some(35), Some(37), Some(134), Some(177)],
+            ForceWheelPage::BuffDebuff,
+        );
+        assert!(encoded_str.is_ascii());
     }
 
     #[test]
@@ -3538,7 +3729,7 @@ mod tests {
                 .unwrap_or_else(|| panic!("missing retail WAV '{sfx}' in chitin.key"));
             assert!(!bytes.is_empty(), "retail WAV '{sfx}' is empty");
         }
-        // Verify all 84 spell icons resolve in retail swpc_tex_gui.erf
+        // Verify all 86 spell icons resolve in retail swpc_tex_gui.erf
         resman
             .add("TEXTUREPACKS:swpc_tex_gui", tsl_resman::Kind::Encapsulated, 2)
             .expect("must mount retail swpc_tex_gui.erf");
