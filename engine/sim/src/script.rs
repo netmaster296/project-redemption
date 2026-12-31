@@ -391,6 +391,45 @@ impl Runner {
             );
             return Some(Ok(()));
         }
+        if matches!(name.as_str(), "pr_epi_use" | "pr_kmed_use") {
+            let dlg = self
+                .server
+                .area
+                .as_ref()
+                .and_then(|a| a.get(tsl_world::ObjectId(self_object)))
+                .and_then(|t| match t {
+                    crate::area::Thing::Placeable(p) => {
+                        let end = p.conversation.iter().position(|&b| b == 0).unwrap_or(16);
+                        std::str::from_utf8(&p.conversation[..end])
+                            .ok()
+                            .map(|s| s.trim().to_ascii_lowercase())
+                            .filter(|s| !s.is_empty())
+                    }
+                    _ => None,
+                });
+            let pc = self
+                .server
+                .state(self_object)
+                .map(|s| s.records.used_by)
+                .filter(|&id| id != INVALID)
+                .or_else(|| crate::disturbances::exile_pc(self))
+                .unwrap_or(INVALID);
+            if let Some(dlg_resref) = dlg
+                && pc != INVALID
+            {
+                let mut args = vec![
+                    Value::Object(pc),
+                    Value::String(dlg_resref),
+                    Value::Int(0),
+                    Value::Int(0),
+                    Value::Int(0),
+                ];
+                args.extend((0..6).map(|_| Value::String(String::new())));
+                args.extend([Value::Int(0), Value::Int(-1), Value::Int(-1), Value::Int(0)]);
+                let _ = self.action_call(self_object, "ActionStartConversation", &args, None);
+            }
+            return Some(Ok(()));
+        }
         if crate::disturbances::run_custom_object_script(self, &name, self_object, observer)
             || crate::phase_a::run_custom_object_script(self, &name, self_object)
             || crate::phase_b::run_custom_object_script(self, &name, self_object)

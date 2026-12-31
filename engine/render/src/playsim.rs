@@ -2808,6 +2808,9 @@ impl PlaySim {
                 &instance_of,
             );
         }
+        if self.telos.take_placeables_dirty() {
+            self.sync_area_placeables(scene);
+        }
         if let (Some(t0), Some(t1), Some(t2), Some(t3), Some(t4), Some(t5)) = (ts0, ts1, ts2, ts3, ts4, ts5) {
             let t6 = std::time::Instant::now();
             let tot = (t6 - t0).as_secs_f64() * 1000.0;
@@ -4069,20 +4072,26 @@ impl PlaySim {
                 || (is_261tel && pos[2] > 90.0)
                 || (is_003ebo && pos[0] < -80.0)
                 || is_swoop_paddock;
+            let mut template_changed = false;
             if let Some(inst) = scene.instances.get_mut(instance) {
                 if shadow_tag_ids.contains(&id)
                     && !inst.placed.template.eq_ignore_ascii_case("pr_261_shadow")
                 {
                     inst.placed.template = "pr_261_shadow".to_string();
+                    template_changed = true;
                 } else if korr_tag_ids.contains(&id)
                     && !inst.placed.template.eq_ignore_ascii_case("pr_npc_meilin_korr")
                 {
                     inst.placed.template = "pr_npc_meilin_korr".to_string();
+                    template_changed = true;
                 }
                 inst.force_visible = ((dialog_active && keep_visible_in_dialog) || in_custom_room) && !hide;
                 if inst.force_visible {
                     inst.sight.visible = true;
                 }
+            }
+            if template_changed {
+                scene.redeemed_override_gen = scene.redeemed_override_gen.wrapping_add(1);
             }
             if hide {
                 if !self.stealth_hidden.contains_key(&id) {
@@ -5773,8 +5782,10 @@ mod tests {
             telos: crate::telos_runtime::TelosOverhaulRuntime::new(),
         };
 
-        // 1. Varek NPC hook in 202tel discovers TelosExchangeAmbush AND grants Flexible Boarding Umbilical!
+        // 1. Varek NPC hook in 202tel discovers TelosExchangeAmbush AND grants Flexible Boarding Umbilical
+        //    once the player has accepted Varek's TSF Ambush (`PR_TSF_AMBUSH = 1`, matching `space_quests::tests`)!
         assert!(!tsl_render::space_quests::has_umbilical_installed(&sim.runner));
+        tsl_sim::phase_d::set_global(&mut sim.runner, tsl_sim::telos_ambush::GLOBAL_TSF_AMBUSH, 1);
         let newly = sim.trigger_npc_space_quest_hook("202tel", "pr_pir_varek");
         assert_eq!(newly, vec![tsl_sim::phase_d::StarfighterMission::TelosExchangeAmbush]);
         assert!(tsl_render::space_quests::has_umbilical_installed(&sim.runner));

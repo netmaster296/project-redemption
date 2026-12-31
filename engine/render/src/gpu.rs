@@ -353,6 +353,7 @@ pub struct Gpu {
     /// `Scene::build`) lazily mount on first sight without slowing startup!
     redeemed_available_overrides: HashMap<String, std::path::PathBuf>,
     redeemed_checked_instances: usize,
+    redeemed_checked_gen: u64,
     /// Directional planetary sunlight shadow map (`2048x2048` `Depth32Float`) & Pass 0 pipelines.
     sun_shadow: crate::sun_shadow::SunShadowGpu,
     /// Dedicated Telos IV Surface (`231tel`/`233tel`) ocean water, seabed caustics & tri-planar PBR cliffs.
@@ -1029,6 +1030,7 @@ impl Gpu {
             redeemed_pbr: prewarmed_pbr,
             redeemed_available_overrides: HashMap::new(),
             redeemed_checked_instances: 0,
+            redeemed_checked_gen: 0,
             sun_shadow,
             telos_surface: None,
             pbr_handled_scratch: Vec::new(),
@@ -2036,6 +2038,7 @@ impl Gpu {
     ) {
         self.redeemed_available_overrides.clear();
         self.redeemed_checked_instances = 0;
+        self.redeemed_checked_gen = 0;
         if overrides.is_empty() {
             self.redeemed_pbr = None;
             return;
@@ -2053,6 +2056,7 @@ impl Gpu {
             }
         }
         self.redeemed_checked_instances = scene.instances.len();
+        self.redeemed_checked_gen = scene.redeemed_override_gen;
         let any_match = self
             .redeemed_available_overrides
             .keys()
@@ -2093,11 +2097,17 @@ impl Gpu {
         if cur_len < self.redeemed_checked_instances {
             self.redeemed_checked_instances = 0;
         }
-        if cur_len == self.redeemed_checked_instances {
+        let gen_changed = scene.redeemed_override_gen != self.redeemed_checked_gen;
+        if cur_len == self.redeemed_checked_instances && !gen_changed {
             return;
         }
+        let scan_start = if gen_changed {
+            0
+        } else {
+            self.redeemed_checked_instances
+        };
         let mut to_mount: Vec<(String, std::path::PathBuf)> = Vec::new();
-        for inst in &scene.instances[self.redeemed_checked_instances..cur_len] {
+        for inst in &scene.instances[scan_start..cur_len] {
             for key in crate::redeemed_glb::instance_override_candidate_keys(inst) {
                 let already_mounted = self
                     .redeemed_pbr
@@ -2112,6 +2122,7 @@ impl Gpu {
             }
         }
         self.redeemed_checked_instances = cur_len;
+        self.redeemed_checked_gen = scene.redeemed_override_gen;
         if to_mount.is_empty() {
             return;
         }

@@ -2433,6 +2433,8 @@ mod tests {
     use tsl_sim::phase_d::is_mission_discovered;
     use tsl_sim::server::{Server, SimArea};
 
+    static TEST_PENDING_LOCK: Mutex<()> = Mutex::new(());
+
     fn make_test_runner(module_name: &str, gold: u32) -> Runner {
         let mut server = Server::blank_for_test();
         server.module.name = module_name.to_string();
@@ -2587,6 +2589,10 @@ mod tests {
         let mut u_dlg = ending_dialogue_for(StarfighterMission::UnknownRegionsVanguard, &u_sortie, None);
         assert!(u_dlg.select_choice(1));
         let u_out = u_dlg.chosen_outcome().unwrap().clone();
+        let _guard = TEST_PENDING_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if let Ok(mut q) = PENDING_RPG_RESOLUTIONS.lock() {
+            q.clear();
+        }
         push_pending_rpg_resolution(StarfighterMission::UnknownRegionsVanguard, None, Some(u_out));
         assert_eq!(drain_pending_rpg_resolutions(&mut r), 1);
         assert_eq!(mission_ending_code(&r, StarfighterMission::UnknownRegionsVanguard), 2);
@@ -2631,6 +2637,10 @@ mod tests {
         assert!(varek_dlg.prompt().contains("Skarrk Vess"));
         assert!(varek_dlg.prompt().contains("Boro-Lin"));
 
+        let _guard = TEST_PENDING_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        if let Ok(mut q) = PENDING_RPG_RESOLUTIONS.lock() {
+            q.clear();
+        }
         push_pending_rpg_resolution(StarfighterMission::TelosExchangeAmbush, Some(br), None);
         assert_eq!(drain_pending_rpg_resolutions(&mut r), 1);
         assert_eq!(mission_ending_code(&r, StarfighterMission::TelosExchangeAmbush), 4);

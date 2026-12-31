@@ -84,7 +84,7 @@ fn the_tables_load_from_the_2das() {
     assert_eq!(r.base_items.iter().map(|b| b.name).collect::<Vec<_>>(), [100, 0, 102]);
     assert_eq!(r.base_labels, ["Short", "Hidden", "Long"]);
     assert_eq!(r.spells.iter().map(|s| (s.name, s.user_type)).collect::<Vec<_>>(), [(500, 1), (501, 1), (502, 1), (503, 2), (0, 1)]);
-    assert_eq!(r.defined_feats, [0, 1, 3, 4, 5]);
+    assert_eq!(r.defined_feats, [0, 1, 3, 4, 5, 270]);
     assert_eq!(r.skills.iter().map(|s| s.name).collect::<Vec<_>>(), [700, 701]);
 }
 
@@ -353,7 +353,7 @@ fn the_powers_feats_skills_lists() {
     m.main();
     m.press(2, true, &r, &text, &mut w);
     assert_eq!(m.mode, Mode::Feats);
-    assert_eq!(m.entries.iter().map(|e| e.0.as_str()).collect::<Vec<_>>(), ["Add T600", "Add T601", "Add T603", "Add T604", "Add T605"]);
+    assert_eq!(m.entries.iter().map(|e| e.0.as_str()).collect::<Vec<_>>(), ["Add T600", "Add T601", "Add T603", "Add T604", "Add T605", "Add T15728910"]);
     assert_eq!(m.entries[2].1, Entry::Feat(3));
     assert!(w.log.is_empty());
 }

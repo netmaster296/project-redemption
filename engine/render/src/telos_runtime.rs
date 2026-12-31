@@ -148,6 +148,7 @@ pub struct TelosOverhaulRuntime {
     player_flags: RedeemedPlayerCombatFlags,
     pending_kills: Vec<u32>,
     pending_notices: Vec<TelosHudNotice>,
+    placeables_dirty: bool,
 }
 
 impl Default for TelosOverhaulRuntime {
@@ -189,7 +190,12 @@ impl TelosOverhaulRuntime {
             player_flags: RedeemedPlayerCombatFlags::default(),
             pending_kills: Vec::new(),
             pending_notices: Vec::new(),
+            placeables_dirty: false,
         }
+    }
+
+    pub fn take_placeables_dirty(&mut self) -> bool {
+        std::mem::take(&mut self.placeables_dirty)
     }
 
     /// Resets all module-scoped Telos subsystems on module leave / load.
@@ -223,6 +229,7 @@ impl TelosOverhaulRuntime {
         self.prev_stunned_ids.clear();
         self.pending_kills.clear();
         self.pending_notices.clear();
+        self.placeables_dirty = false;
     }
 
     pub fn live_hud_context(&self) -> TelosLiveHudContext {
@@ -2145,11 +2152,25 @@ impl TelosOverhaulRuntime {
         }
         // Single authoritative retail ledger sync -> emits White/Black Flag popups cleanly with
         // zero double-writer race against `faction_reputation.rs`!
+        // On the very first sync of a newly loaded save (`!self.faction_seeded`), suppress
+        // retroactive `StatusSummary` modal popups so loading a mid/late-game save never slams
+        // open a 13-row pause modal on Frame 1 while still seeding standings silently.
+        let seeded = self.faction_seeded;
+        let pre_summary_len = runner.server.summary_events.len();
         let _ = tsl_sim::faction_bridge::poll_and_sync(runner);
+        if !seeded && runner.server.summary_events.len() > pre_summary_len {
+            let tail = runner.server.summary_events.split_off(pre_summary_len);
+            for ev in tail {
+                if ev.0 != tsl_sim::faction_bridge::SUMMARY_EVENT_REP_GAINED
+                    && ev.0 != tsl_sim::faction_bridge::SUMMARY_EVENT_REP_LOST
+                {
+                    runner.server.summary_events.push(ev);
+                }
+            }
+        }
         let snap = snapshot_from_runner(runner);
         let resonances = evaluate_resonances(&snap);
         let newly_active = persist_active_resonances(&mut runner.server.globals, &resonances);
-        let seeded = self.faction_seeded;
         self.faction_seeded = true;
         if seeded {
             for res_id in newly_active {
@@ -2170,7 +2191,7 @@ impl TelosOverhaulRuntime {
     /// Spawns lightweight, walkmesh-clamped interactive Telos `+INT` epiphany nodes (`pr_tel_epi1..3`)
     /// and outside-Ebon-Hawk Kreia Force Sight meditation hook (`pr_tel_kreia_m`) so every Golem
     /// narrative dialogue is 100% reachable live in-game with zero dead code.
-    fn ensure_golem_epiphany_and_meditation_hooks(&self, runner: &mut Runner, module: &str) {
+    fn ensure_golem_epiphany_and_meditation_hooks(&mut self, runner: &mut Runner, module: &str) {
         let stats = ExileNarrativeStats::from_runner(runner);
         // Refresh dynamic epiphany & meditation DLGs for the player's current stats/skills.
         for (resref, src) in [
@@ -2192,14 +2213,17 @@ impl TelosOverhaulRuntime {
                 .server
                 .dialogue
                 .register_custom_dlg(DLG_KREIA_EXT_MEDITATE, build_kreia_meditation_dlg(&stats));
-            spawn_telos_narrative_placeable(
+            if spawn_telos_narrative_placeable(
                 runner,
                 b"pr_kreia_med",
                 "Quiet Reflection: Kreia's Lesson",
                 DLG_KREIA_EXT_MEDITATE,
+                "pr_kmed_use",
                 34,
                 None,
-            );
+            ) {
+                self.placeables_dirty = true;
+            }
         }
 
         let spec: Option<(&[u8], &str, &str, EpiphanySource, [f32; 3])> = match module {
@@ -2228,8 +2252,17 @@ impl TelosOverhaulRuntime {
         };
         if let Some((tag, display_name, dlg, src, hint_pos)) = spec
             && !is_epiphany_claimed(runner, src)
+            && spawn_telos_narrative_placeable(
+                runner,
+                tag,
+                display_name,
+                dlg,
+                "pr_epi_use",
+                34,
+                Some(hint_pos),
+            )
         {
-            spawn_telos_narrative_placeable(runner, tag, display_name, dlg, 34, Some(hint_pos));
+            self.placeables_dirty = true;
         }
     }
 }
@@ -2239,22 +2272,31 @@ fn spawn_telos_narrative_placeable(
     tag: &[u8],
     display_name: &str,
     dlg_resref: &str,
+    on_used_script: &str,
     appearance: u32,
     hint_pos: Option<[f32; 3]>,
-) {
+) -> bool {
+    let existing_id = runner.server.area.as_ref().and_then(|area| {
+        area.list.iter().find_map(|&oid| match area.get(oid) {
+            Some(Thing::Placeable(p)) if p.object.tag.eq_ignore_ascii_case(tag) => Some(oid),
+            _ => None,
+        })
+    });
+    if let Some(oid) = existing_id {
+        if let Some(area) = runner.server.area.as_mut()
+            && let Some(Thing::Placeable(p)) = area.objects.get_mut(&oid)
+        {
+            if p.scripts[12].is_empty() && !on_used_script.is_empty() {
+                p.scripts[12] = on_used_script.as_bytes().to_vec();
+            }
+            p.useable = 1;
+        }
+        return false;
+    }
     let pos = {
         let Some(area) = runner.server.area.as_ref() else {
-            return;
+            return false;
         };
-        let already = area.list.iter().any(|&oid| {
-            matches!(
-                area.get(oid),
-                Some(Thing::Placeable(p)) if p.object.tag.eq_ignore_ascii_case(tag)
-            )
-        });
-        if already {
-            return;
-        }
         let pc_pos = runner
             .server
             .party
@@ -2288,6 +2330,12 @@ fn spawn_telos_narrative_placeable(
     pl.object.plot = 1;
     pl.object.max_hp = 500;
     pl.object.current_hp = 500;
+    for slot in &mut pl.scripts {
+        slot.clear();
+    }
+    if !on_used_script.is_empty() {
+        pl.scripts[12] = on_used_script.as_bytes().to_vec();
+    }
     let mut conv = [0u8; 16];
     let cn = dlg_resref.len().min(16);
     conv[..cn].copy_from_slice(&dlg_resref.as_bytes()[..cn]);
@@ -2299,11 +2347,18 @@ fn spawn_telos_narrative_placeable(
         fetched: false,
     };
     runner.server.module.tags.add(&pl.object.tag, id.0);
+    runner
+        .server
+        .made
+        .push((tsl_nwscript::commands::kind::PLACEABLE, id.0));
     if let Some(area) = runner.server.area.as_mut() {
         pl.object.area = area.header.id;
         let resman = &runner.server.resman;
         let read_file = |name: &str, ty: tsl_formats::ResType| resman.read(name, ty).ok().flatten();
         area.place_placeable(pl, &runner.server.rules, &read_file);
+        true
+    } else {
+        false
     }
 }
 

@@ -679,7 +679,10 @@ pub fn guard_tweak_and_non_placeable_overrides(scene: &mut Scene, env_keys: &Has
         // the `env_models.toml` vanilla guard even if their carrier model is in `env_keys` or
         // they carry a tint colour.
         let tmpl_low = inst.placed.template.trim().to_ascii_lowercase();
-        if tmpl_low.starts_with("pr_") && !env_keys.contains(&tmpl_low) {
+        if tmpl_low.starts_with("pr_npc_")
+            || tmpl_low == "pr_tsf_korr"
+            || (tmpl_low.starts_with("pr_") && !env_keys.contains(&tmpl_low))
+        {
             continue;
         }
         let has_chromatic_tweak = inst
@@ -1935,5 +1938,92 @@ colliders = [
                 path.display()
             );
         }
+    }
+
+    #[test]
+    fn guard_preserves_meilin_korr_character_glb_and_includes_head() {
+        let mut scene = Scene::blank();
+        scene.area_module = "202tel".to_string();
+        let mdl = Rc::new(tsl_formats::mdl::Model {
+            game: tsl_formats::mdl::Game::Kotor2,
+            function_pointers: tsl_formats::mdl::Game::KOTOR2_MODEL,
+            name: "n_repsold_f".to_string(),
+            classification: 4,
+            subclassification: 0,
+            unknown: 0,
+            affected_by_fog: true,
+            node_count: 1,
+            child_model_count: 0,
+            bounding_box: [[-0.5, -0.5, 0.0], [0.5, 0.5, 1.8]],
+            radius: 1.0,
+            animation_scale: 1.0,
+            supermodel: None,
+            head_root: None,
+            mdx_offset: 0,
+            mdx_size: 0,
+            names: vec!["n_repsold_f".to_string()],
+            nodes: vec![tsl_formats::mdl::Node {
+                flags: tsl_formats::mdl::NODE_HEADER,
+                supernode: 0,
+                name_index: 0,
+                name: "n_repsold_f".to_string(),
+                parent: None,
+                children: Vec::new(),
+                position: [0.0; 3],
+                orientation: [1.0, 0.0, 0.0, 0.0],
+                controllers: Vec::new(),
+                part: tsl_formats::mdl::Part::None,
+            }],
+            animations: Vec::new(),
+        });
+        let placed = Placed {
+            kind: ObjectKind::Creature,
+            object: None,
+            model: "n_repsold_f".to_string(),
+            position: [0.0; 3],
+            facing: 0.0,
+            head: Some("pfhb01".to_string()),
+            head_texture: None,
+            texture: None,
+            tweak_colour: None,
+            animation: None,
+            weapons: Vec::new(),
+            client: None,
+            template: "pr_npc_meilin_korr".to_string(),
+        };
+        let idx = scene.add_instance_for_test(mdl.clone(), placed, None, false);
+        let mut placed_tag = scene.instances[idx].placed.clone();
+        placed_tag.template = "pr_tsf_korr".to_string();
+        let idx_tag = scene.add_instance_for_test(mdl, placed_tag, None, false);
+        let env_keys: HashSet<String> = [
+            "pr_npc_meilin_korr".to_string(),
+            "pr_tsf_korr".to_string(),
+        ]
+        .into_iter()
+        .collect();
+        guard_tweak_and_non_placeable_overrides(&mut scene, &env_keys);
+        assert_eq!(
+            scene.instances[idx].placed.template, "pr_npc_meilin_korr",
+            "Creature template pr_npc_meilin_korr must survive guard_tweak_and_non_placeable_overrides"
+        );
+        assert_eq!(
+            scene.instances[idx_tag].placed.template, "pr_tsf_korr",
+            "Creature template pr_tsf_korr must survive guard_tweak_and_non_placeable_overrides"
+        );
+
+        let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..");
+        let glb_path = repo_root
+            .join("pack")
+            .join("models")
+            .join("pr_npc_meilin_korr.glb");
+        assert!(glb_path.is_file(), "missing {}", glb_path.display());
+        let asset = crate::redeemed_glb::GlbAsset::load(&glb_path)
+            .expect("pr_npc_meilin_korr.glb must load cleanly");
+        assert!(
+            asset.includes_head,
+            "pr_npc_meilin_korr.glb must declare extras.includes_head == true"
+        );
     }
 }

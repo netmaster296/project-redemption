@@ -10408,11 +10408,19 @@ mod redeemed_vanilla_menu_tests {
             "Unarmed strikes MUST hit and damage the Training Dummy ({dummy_hp_after_ua} < {dummy_hp_before_ua})!"
         );
         // Switch straight from Unarmed to Form II Makashi and execute X-Y-X-X-Y onto Training Dummy!
+        // Re-square spacing after the 4 unarmed knockback hits so Makashi's 5-hit chain starts cleanly in reach.
+        step_live(&mut ui, &mut pt, &mut sound, &mut scene, &mut play, Some(pad), Vec2::ZERO, 24);
         pt.apply_drive_token("form=2", &mut scene, &mut play);
         assert!(
             !pt.test_is_unarmed_selected(),
             "Selecting Form II while Unarmed must seamlessly re-draw Lightsaber!"
         );
+        let dummy_pos_m = pt.test_first_arena_enemy_pos().expect("Training Dummy pos");
+        let to_dummy_m = (dummy_pos_m - play.player.pos).truncate().normalize_or_zero();
+        if to_dummy_m.length_squared() > 1e-4 {
+            play.player.pos = dummy_pos_m - Vec3::new(to_dummy_m.x * 1.15, to_dummy_m.y * 1.15, 0.0);
+            play.player.facing = to_dummy_m.y.atan2(to_dummy_m.x);
+        }
         let dummy_hp_before_xyxxy = pt.test_first_arena_enemy_hp().expect("Training Dummy present").0;
         for tok in ["light", "heavy", "light", "light", "heavy"] {
             pt.apply_drive_token(tok, &mut scene, &mut play);

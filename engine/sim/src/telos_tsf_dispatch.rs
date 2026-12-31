@@ -3062,5 +3062,67 @@ mod tests {
             let (wz, _) = wm.compute_height(probe, true, None).unwrap();
             assert!((wz - TSF_WING_Z).abs() < 0.02);
         }
+
+        // 4. Entry #29 Blocker #2: Officer Mei-Lin Korr spawns with tag `pr_tsf_korr`
+        //    so `area.rs` derives `placed.template = "pr_tsf_korr"` directly on load/reload.
+        let korr_id = find_creature_by_tag(&r, TAG_TSF_KORR).expect("pr_tsf_korr spawned");
+        assert!(
+            r.creature_of(korr_id)
+                .unwrap()
+                .data
+                .object
+                .tag
+                .eq_ignore_ascii_case(TAG_TSF_KORR)
+        );
+    }
+
+    #[test]
+    fn epiphany_placeable_on_used_script_starts_conversation() {
+        let Some(game) = retail_game_dir() else {
+            return;
+        };
+        let defs = crate::script::definitions(&game).expect("nwscript defs");
+        let server = Server::load_module(&game, "202tel").expect("load 202tel");
+        let mut r = Runner::new(server, defs);
+        let pc = r.server.ids.allocate(false);
+        let mut cr = tsl_world::Creature::new(pc);
+        cr.player_created = 1;
+        cr.stats.is_pc = 1;
+        cr.commandable = 1;
+        cr.object.set_position([0.0f32; 3].map(f32::to_bits), false);
+        r.server.register_creature(cr, None);
+        r.server.party.creatures.push(pc.0);
+        r.server.party.controlled = Some(pc.0);
+
+        r.server
+            .dialogue
+            .register_custom_dlg("pr_tel_epi1", build_portal_dlg());
+
+        let pid = r.server.ids.allocate(false);
+        let mut pl = tsl_world::Placeable::new(pid);
+        pl.object.tag = b"pr_epi_surf".to_vec();
+        pl.template = resref16("pr_epi_surf");
+        pl.useable = 1;
+        pl.scripts[12] = b"pr_epi_use".to_vec();
+        pl.conversation = resref16("pr_tel_epi1");
+        pl.object.set_position([0.5f32, 0.0, 0.0].map(f32::to_bits), false);
+        if let Some(area) = r.server.area.as_mut() {
+            pl.object.area = area.header.id;
+            area.objects.insert(pid, Thing::Placeable(Box::new(pl)));
+            area.add_to_list(pid);
+        }
+        r.server.state_mut(pid.0).records.used_by = pc.0;
+        let ran = r.run_script(b"pr_epi_use", pid.0, &mut crate::script::Quiet);
+        assert!(ran.is_some(), "pr_epi_use must dispatch via custom script handler");
+        let queued = !r.server.state(pid.0).unwrap().actions.nodes.is_empty();
+        assert!(
+            queued
+                || r.server
+                    .dialogue
+                    .dialogs
+                    .values()
+                    .any(|d| d.resref.eq_ignore_ascii_case("pr_tel_epi1")),
+            "clicking pr_epi_surf (pr_epi_use) must queue or start ActionStartConversation for pr_tel_epi1"
+        );
     }
 }

@@ -736,6 +736,11 @@ pub struct Scene {
     /// so subsequent live creature spawns & equipment/weapon swaps (`Scene::add`) immediately
     /// receive galaxy-wide armor/robe/gear enhancement in ~1ms via RAM/disk cache.
     armor_post_build: bool,
+    /// Generation counter bumped whenever an existing instance's `placed.template` is updated
+    /// in-place at runtime (e.g. `pr_tsf_korr` -> `pr_npc_meilin_korr` or `pr_261_shadow`),
+    /// prompting `Gpu::sync_dynamic_redeemed_models` to rescan overrides even when `instances.len()`
+    /// did not change.
+    pub redeemed_override_gen: u64,
 }
 
 fn mesh_geometry(mesh: &tsl_formats::mdl::Mesh) -> Option<Geometry> {
@@ -914,6 +919,7 @@ impl Scene {
             retained_hoods: std::collections::HashMap::new(),
             static_base_cache: Vec::new(),
             armor_post_build: false,
+            redeemed_override_gen: 0,
         }
     }
 
@@ -981,6 +987,7 @@ impl Scene {
             retained_hoods: std::collections::HashMap::new(),
             static_base_cache: Vec::new(),
             armor_post_build: false,
+            redeemed_override_gen: 0,
         };
         scene.wind.set_power(area.lighting.wind_power);
         // The visual effects load through resources of their own, made at the first effect.
