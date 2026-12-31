@@ -2397,6 +2397,9 @@ impl Gpu {
             if pbr_handled.get(item.instance).copied().unwrap_or(false) {
                 continue;
             }
+            if scene.item_hidden(i) || item.geometry.indices.is_empty() {
+                continue;
+            }
             let gpu_item = &self.items[i];
             if gpu_item.index_count == 0 {
                 continue;
@@ -2559,6 +2562,9 @@ impl Gpu {
         if let Some(ref sf) = sun_frustum {
             for (i, item) in scene.items.iter().enumerate() {
                 if pbr_handled.get(item.instance).copied().unwrap_or(false) {
+                    continue;
+                }
+                if scene.item_hidden(i) || item.geometry.indices.is_empty() {
                     continue;
                 }
                 let gpu_item = &self.items[i];
@@ -3371,6 +3377,8 @@ impl Gpu {
         let segments: &[(usize, usize, bool)] = if soft { &[(0, split, false), (split, order.len(), true)] } else { &[(0, order.len(), true)] };
         let sentinel = (u8::MAX, 0, 0.0, usize::MAX);
         let mut shadows_drawn = shadow_counts.is_none();
+        let pbr_has_skybox = self.redeemed_pbr.as_ref().is_some_and(|p| p.has_skybox_draws());
+        let mut pbr_skybox_drawn = !pbr_has_skybox;
         let mut pbr_drawn = self.redeemed_pbr.is_none();
         let mut telos_water_drawn = telos_water_draws.is_empty();
         let pbr_has_holos = self.redeemed_pbr.as_ref().is_some_and(|p| p.has_hologram_draws());
@@ -3454,6 +3462,17 @@ impl Gpu {
             let mut last_mesh_pipe: Option<PipelineKind> = None;
             let mut last_mesh_bg2: usize = 0;
             for &(stage, group, _, d) in order[first..end].iter().chain(std::iter::once(&sentinel).filter(|_| last)) {
+                // Stage 0 PBR skybox domes (e.g. `pr_tel_ascent_sky.glb`) draw right after any
+                // vanilla Stage 0 items and BEFORE Stage 1 rooms & translucent cockpit glass,
+                // with `depth_write = false` so foreground frames and windows layer cleanly over them.
+                if !pbr_skybox_drawn && stage >= 1 {
+                    pbr_skybox_drawn = true;
+                    last_mesh_pipe = None;
+                    last_mesh_bg2 = 0;
+                    if let Some(pbr) = &self.redeemed_pbr {
+                        pbr.draw_skybox(&mut pass, &self.globals_group);
+                    }
+                }
                 // The shadows go in once the static parts are down.
                 if !shadows_drawn && (stage > 1 || (stage == 1 && group == 1)) {
                     shadows_drawn = true;
@@ -3727,6 +3746,12 @@ impl Gpu {
                     }
                     pass.set_vertex_buffer(0, buffer.slice(..));
                     pass.draw_indexed(0..gpu_item.index_count, 0, 0..1);
+                }
+            }
+            if segment == 0 && !pbr_skybox_drawn {
+                pbr_skybox_drawn = true;
+                if let Some(pbr) = &self.redeemed_pbr {
+                    pbr.draw_skybox(&mut pass, &self.globals_group);
                 }
             }
         }

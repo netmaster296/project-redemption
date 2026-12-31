@@ -53,6 +53,7 @@ struct PbrDraw {
     //   bit 4 (16u): melee weapon anisotropic sheen / vibro resonance (`pr_wpn_*`)
     //   bit 5 (32u): Force Sight `GobSight` highlight (`draw.sight_highlight`)
     //   bit 6 (64u): KOTOR II Hologram PBR mode (cyan scanline Fresnel projection)
+    //   bit 7 (128u): Stage 0 PBR Skybox Dome (unlit, unfogged, unshadowed background)
     hemi_sky: vec4<f32>,
     // rgb = warm-ground hemisphere tint, w = skin SSS wrap weight (default 1.0)
     hemi_ground: vec4<f32>,
@@ -813,6 +814,26 @@ fn fs_pbr(in: PbrVertexOut, @builtin(front_facing) front_facing: bool) -> @locat
         let out_holo_rgb = holo_rgb * holo_fade;
         let out_holo_alpha = mix(1.0, holo_trans, holo_fade);
         return vec4<f32>(out_holo_rgb, out_holo_alpha);
+    }
+
+    // ------------------------------------------------------------------------
+    // Stage 0 PBR Skybox Background Path (bit 7 = `128u` in `hemi_sky.w`).
+    // Drawn at Stage 0 (`depth_write_enabled = false`) BEFORE Stage 1 rooms & cockpit glass.
+    // 100% unfogged, 100% unshadowed, zero hemisphere crushing or ground-contact AO; prefers
+    // authored emissive radiance when present (e.g. `pr_tel_ascent_sky.glb`) else unlit albedo.
+    // ------------------------------------------------------------------------
+    if ((flags_holo & 128u) != 0u) {
+        var sky_lin = srgb_to_linear(base_sample.rgb) * max(draw.base_color.rgb, vec3<f32>(0.0));
+        if (has_emissive) {
+            let sky_boost = select(1.0, draw.uv_scroll_pulse.w, draw.uv_scroll_pulse.w > 0.0);
+            sky_lin = emissive_sample * max(draw.emissive_alpha.rgb, vec3<f32>(0.0)) * sky_boost;
+        }
+        var sky_rgb = linear_to_srgb(sky_lin);
+        if (globals.misc.z > 0.5) {
+            let luma_sky = dot(sky_rgb, vec3<f32>(0.30, 0.59, 0.11)) * 0.65;
+            sky_rgb = vec3<f32>(luma_sky);
+        }
+        return vec4<f32>(sky_rgb, alpha);
     }
 
     // ------------------------------------------------------------------------

@@ -2442,25 +2442,31 @@ pub(crate) const PBR_FLAG_FURNACE: u32 = 1 << 1;
 pub(crate) const PBR_FLAG_FORCE_SIGHT: u32 = 1 << 5;
 /// `PbrDrawUniform.hemi_sky.w` bit 6: Native KOTOR II Cyan Scanline Fresnel Hologram mode.
 pub(crate) const PBR_FLAG_HOLOGRAM: u32 = 1 << 6;
+/// `PbrDrawUniform.hemi_sky.w` bit 7: Stage 0 PBR Skybox Dome (unlit, unfogged, unshadowed).
+pub(crate) const PBR_FLAG_SKYBOX: u32 = 1 << 7;
 
 /// Packs `PbrDrawUniform.hemi_sky.w` bitflags cleanly with zero bit collisions across fog (0),
-/// furnace (1), water (2..3), weapon resonance (4), Force Sight (5), and hologram mode (6).
+/// furnace (1), water (2..3), weapon resonance (4), Force Sight (5), hologram (6), and skybox (7).
 #[inline]
 pub(crate) fn pack_pbr_hemi_flags(
     fog_on: bool,
     material_pulse_bit: u32,
     sight_active: bool,
     hologram: bool,
+    skybox: bool,
 ) -> f32 {
     let mut bits = material_pulse_bit;
-    if fog_on {
+    if fog_on && !skybox {
         bits |= PBR_FLAG_FOG;
     }
-    if sight_active {
+    if sight_active && !skybox {
         bits |= PBR_FLAG_FORCE_SIGHT;
     }
-    if hologram {
+    if hologram && !skybox {
         bits |= PBR_FLAG_HOLOGRAM;
+    }
+    if skybox {
+        bits |= PBR_FLAG_SKYBOX;
     }
     bits as f32
 }
@@ -2516,6 +2522,8 @@ pub struct RedeemedPbrGpu {
     /// Lazily compiled PBR pipelines keyed by `(blend, double_sided)` — only variants actually
     /// used by loaded templates are compiled, in parallel via `std::thread::scope`.
     pbr_pipelines: HashMap<(bool, bool), wgpu::RenderPipeline>,
+    /// Lazily compiled Stage 0 PBR skybox pipelines (`depth_write_enabled = false`) keyed by `double_sided`.
+    skybox_pipelines: HashMap<bool, wgpu::RenderPipeline>,
     /// Lazily compiled Pass 1 hologram depth pre-pass pipelines keyed by `double_sided`.
     hologram_depth_pipelines: HashMap<bool, wgpu::RenderPipeline>,
     /// Lazily compiled Pass 2 hologram color pipelines keyed by `(force_sight, double_sided)`.
@@ -2550,6 +2558,7 @@ pub struct RedeemedPbrGpu {
     /// Reusable scratch string avoiding `Vec<String>` allocations during template key lookup.
     match_scratch: String,
     draw_list: Vec<PendingPbrDraw>,
+    skybox_draw_list: Vec<PendingPbrDraw>,
     hologram_draw_list: Vec<PendingHologramPbrDraw>,
     shadow_draw_list: Vec<PendingPbrDraw>,
     uniform_bytes: Vec<u8>,
@@ -2611,6 +2620,61 @@ fn build_pbr_pipeline(
         depth_stencil: Some(wgpu::DepthStencilState {
             format: DEPTH_FORMAT,
             depth_write_enabled: !blend,
+            depth_compare: wgpu::CompareFunction::LessEqual,
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: wgpu::MultisampleState { count: samples, mask: !0, alpha_to_coverage_enabled: false },
+        multiview: None,
+        cache: None,
+    })
+}
+
+fn build_pbr_skybox_pipeline(
+    device: &wgpu::Device,
+    pipeline_layout: &wgpu::PipelineLayout,
+    shader: &wgpu::ShaderModule,
+    samples: u32,
+    double_sided: bool,
+) -> wgpu::RenderPipeline {
+    let vertex_layout = wgpu::VertexBufferLayout {
+        array_stride: size_of::<PbrVertex>() as u64,
+        step_mode: wgpu::VertexStepMode::Vertex,
+        attributes: &wgpu::vertex_attr_array![
+            0 => Float32x3,
+            1 => Float32x3,
+            2 => Float32x4,
+            3 => Float32x2
+        ],
+    };
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("redeemed_pbr_skybox"),
+        layout: Some(pipeline_layout),
+        vertex: wgpu::VertexState {
+            module: shader,
+            entry_point: Some("vs_pbr"),
+            compilation_options: Default::default(),
+            buffers: std::slice::from_ref(&vertex_layout),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: shader,
+            entry_point: Some("fs_pbr"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: COLOUR_FORMAT,
+                blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        primitive: wgpu::PrimitiveState {
+            topology: wgpu::PrimitiveTopology::TriangleList,
+            front_face: wgpu::FrontFace::Ccw,
+            cull_mode: if double_sided { None } else { Some(wgpu::Face::Back) },
+            ..Default::default()
+        },
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: DEPTH_FORMAT,
+            depth_write_enabled: false,
             depth_compare: wgpu::CompareFunction::LessEqual,
             stencil: Default::default(),
             bias: Default::default(),
@@ -2949,6 +3013,7 @@ impl RedeemedPbrGpu {
             shadow_mask_layout,
             samples,
             pbr_pipelines: HashMap::with_capacity(4),
+            skybox_pipelines: HashMap::with_capacity(2),
             hologram_depth_pipelines: HashMap::with_capacity(2),
             hologram_color_pipelines: HashMap::with_capacity(4),
             shadow_opaque: None,
@@ -2974,6 +3039,7 @@ impl RedeemedPbrGpu {
             cached_lights: Vec::with_capacity(64),
             match_scratch: String::with_capacity(64),
             draw_list: Vec::with_capacity(64),
+            skybox_draw_list: Vec::with_capacity(4),
             hologram_draw_list: Vec::with_capacity(16),
             shadow_draw_list: Vec::with_capacity(64),
             uniform_bytes: Vec::with_capacity((draw_capacity * PBR_DRAW_STRIDE) as usize),
@@ -3151,6 +3217,23 @@ impl RedeemedPbrGpu {
         }
     }
 
+    /// Lazily compiles missing Stage 0 PBR skybox pipelines (`depth_write = false`).
+    fn ensure_skybox_pipelines(&mut self, device: &wgpu::Device, keys: &[bool]) {
+        let mut missing: Vec<bool> = Vec::new();
+        for &ds in keys {
+            if !self.skybox_pipelines.contains_key(&ds) && !missing.contains(&ds) {
+                missing.push(ds);
+            }
+        }
+        if missing.is_empty() {
+            return;
+        }
+        for ds in missing {
+            let p = build_pbr_skybox_pipeline(device, &self.pipeline_layout, &self.shader, self.samples, ds);
+            self.skybox_pipelines.insert(ds, p);
+        }
+    }
+
     /// Pre-compiles the 3 PBR pipeline variants actually used by `pack/models/*.glb`
     /// (`opaque_culled`, `opaque_twosided`, `blend_twosided`) + `shadow_opaque` in parallel
     /// (invoked from background GPU startup so FXC overlaps with CPU `Area::load` + `Scene::build`).
@@ -3175,6 +3258,7 @@ impl RedeemedPbrGpu {
         self.frame_vis.clear();
         self.frame_root_world.clear();
         self.draw_list.clear();
+        self.skybox_draw_list.clear();
         self.hologram_draw_list.clear();
         self.shadow_draw_list.clear();
         self.last_scene_time = None;
@@ -3733,6 +3817,7 @@ impl RedeemedPbrGpu {
         self.frame_vis.clear();
         self.frame_root_world.clear();
         self.draw_list.clear();
+        self.skybox_draw_list.clear();
         self.hologram_draw_list.clear();
         self.shadow_draw_list.clear();
         self.last_scene_time = None;
@@ -3856,6 +3941,7 @@ impl RedeemedPbrGpu {
         let mut stats = PbrFrameStats::default();
         self.last_frame_pso_compiles = 0;
         self.draw_list.clear();
+        self.skybox_draw_list.clear();
         self.hologram_draw_list.clear();
         self.shadow_draw_list.clear();
         if self.templates.is_empty() {
@@ -3902,7 +3988,7 @@ impl RedeemedPbrGpu {
                 continue;
             }
             let inst = &scene.instances[inst_idx];
-            if scene.instance_effectively_hidden(inst_idx) {
+            if scene.instance_effectively_hidden(inst_idx) || scene.instance_all_items_hidden(inst_idx) {
                 continue;
             }
             let top_idx = scene.top_instance(inst_idx);
@@ -3910,13 +3996,20 @@ impl RedeemedPbrGpu {
             let force_vis = inst.force_visible || top_inst.is_some_and(|t| t.force_visible);
             let top_visible = force_vis || top_inst.is_some_and(|t| t.sight.visible);
             let root_out_of_place = inst.out_of_place || top_inst.is_some_and(|t| t.out_of_place);
-            let is_hologram = scene.gob_flags.hologram(inst_idx) || scene.gob_flags.hologram(top_idx);
+            let is_skybox = scene.instance_is_skybox_bg(inst_idx)
+                || scene.instance_is_skybox_bg(top_idx)
+                || is_pbr_skybox_resref(resref_atom.as_ref());
+            let is_hologram = !is_skybox
+                && (scene.gob_flags.hologram(inst_idx) || scene.gob_flags.hologram(top_idx));
 
             let Some(template) = self.templates.get(resref_atom.as_ref()).cloned() else {
                 continue;
             };
             let root_world = resolve_instance_root_world(scene, inst_idx);
-            let (in_camera, in_shadow) = if root_out_of_place {
+            let (in_camera, in_shadow) = if is_skybox {
+                // Stage 0 PBR skybox domes are exempt from `.vis`/frustum culling and never cast shadows.
+                (true, false)
+            } else if root_out_of_place {
                 (top_visible, !is_hologram && sun_frustum.is_some())
             } else {
                 let pad = if template.has_skinned { 0.85 } else { 0.15 };
@@ -4124,9 +4217,14 @@ impl RedeemedPbrGpu {
             };
             let inst = &scene.instances[inst_idx];
             let top_idx = scene.top_instance(inst_idx);
-            let is_hologram = scene.gob_flags.hologram(inst_idx) || scene.gob_flags.hologram(top_idx);
+            let is_skybox = scene.instance_is_skybox_bg(inst_idx)
+                || scene.instance_is_skybox_bg(top_idx)
+                || is_pbr_skybox_resref(&gpu_inst.resref);
+            let is_hologram = !is_skybox
+                && (scene.gob_flags.hologram(inst_idx) || scene.gob_flags.hologram(top_idx));
+            let inst_fog_on = fog_on && !is_skybox && scene.instance_affected_by_fog(inst_idx);
             let root_world = self.frame_root_world[inst_idx];
-            let (gpu_lights, light_count) = if in_camera && !is_hologram {
+            let (gpu_lights, light_count) = if in_camera && !is_hologram && !is_skybox {
                 let torso_center = root_world.w_axis.truncate() + Vec3::Z * 1.0;
                 let t_lights = std::time::Instant::now();
                 let res = collect_pbr_lights_cached(&self.cached_lights, torso_center);
@@ -4198,7 +4296,7 @@ impl RedeemedPbrGpu {
                     .copied()
                     .unwrap_or(DEFAULT_MATERIAL_META);
                 let is_blend = meta.alpha_mode == GlbAlphaMode::Blend || gob_faded;
-                if !in_camera && (is_blend || is_hologram) {
+                if !in_camera && (is_blend || is_hologram || is_skybox) {
                     continue;
                 }
                 let model_mat = if prim.skinned {
@@ -4225,7 +4323,13 @@ impl RedeemedPbrGpu {
                 } else {
                     meta.uv_scroll_pulse
                 };
-                let hemi_flags = pack_pbr_hemi_flags(fog_on, meta.pulse_bit, sight_active, is_hologram);
+                let hemi_flags = pack_pbr_hemi_flags(
+                    inst_fog_on,
+                    meta.pulse_bit,
+                    sight_active,
+                    is_hologram,
+                    is_skybox,
+                );
                 let uniform = PbrDrawUniform {
                     model: model_mat.to_cols_array_2d(),
                     base_color,
@@ -4264,7 +4368,21 @@ impl RedeemedPbrGpu {
                 self.uniform_bytes[dst_off..dst_off + size_of::<PbrDrawUniform>()]
                     .copy_from_slice(bytemuck::bytes_of(&uniform));
                 let tris = (prim.index_count / 3) as usize;
-                if is_hologram {
+                if is_skybox {
+                    if in_camera {
+                        self.skybox_draw_list.push(PendingPbrDraw {
+                            instance_idx: inst_idx,
+                            prim_idx: p_idx,
+                            uniform_slot: slot,
+                            template_ptr,
+                            blend: is_blend,
+                            alpha_mask: meta.alpha_mode == GlbAlphaMode::Mask,
+                            double_sided: meta.double_sided,
+                        });
+                        stats.draws += 1;
+                        stats.tris += tris;
+                    }
+                } else if is_hologram {
                     if in_camera {
                         self.hologram_draw_list.push(PendingHologramPbrDraw {
                             root_dist_mm,
@@ -4306,11 +4424,13 @@ impl RedeemedPbrGpu {
         stats.lights_ms = lights_ns as f64 / 1e6;
         self.last_stats = stats;
 
-        // Sort main draws by (blend, double_sided, template_ptr, prim_idx), hologram draws back-to-front
-        // grouped by `root_instance` with `Blend` overlays (`skip_depth_prepass == true`) strictly AFTER
+        // Sort main draws by (blend, double_sided, template_ptr, prim_idx), Stage 0 skybox draws by
+        // (blend, double_sided, template_ptr, prim_idx), hologram draws back-to-front grouped by
+        // `root_instance` with `Blend` overlays (`skip_depth_prepass == true`) strictly AFTER
         // opaque/mask primitives under non-commutative `ONE, SRC_ALPHA`, and shadow draws by
         // (alpha_mask, template_ptr, prim_idx).
         self.draw_list.sort_unstable_by_key(|d| (d.blend, d.double_sided, d.template_ptr, d.prim_idx));
+        self.skybox_draw_list.sort_unstable_by_key(|d| (d.blend, d.double_sided, d.template_ptr, d.prim_idx));
         self.hologram_draw_list.sort_unstable_by_key(|d| {
             (
                 std::cmp::Reverse(d.root_dist_mm),
@@ -4388,6 +4508,22 @@ impl RedeemedPbrGpu {
                     .saturating_add(after.saturating_sub(before) as u16);
             }
         }
+        if !self.skybox_draw_list.is_empty() {
+            let mut missing_sky: Vec<bool> = Vec::new();
+            for d in &self.skybox_draw_list {
+                if !self.skybox_pipelines.contains_key(&d.double_sided) && !missing_sky.contains(&d.double_sided) {
+                    missing_sky.push(d.double_sided);
+                }
+            }
+            if !missing_sky.is_empty() {
+                let before = self.skybox_pipelines.len();
+                self.ensure_skybox_pipelines(device, &missing_sky);
+                let after = self.skybox_pipelines.len();
+                self.last_frame_pso_compiles = self
+                    .last_frame_pso_compiles
+                    .saturating_add(after.saturating_sub(before) as u16);
+            }
+        }
     }
 
     /// Binds `Gpu`'s `globals_buffer` and `tex_sampler` (without `sun_shadow_tex`) for Pass 0
@@ -4456,6 +4592,71 @@ impl RedeemedPbrGpu {
                     pass.set_bind_group(2, mat_group, &[]);
                     last_mat_ptr = mat_ptr;
                 }
+            }
+            let vb_ptr = vb as *const wgpu::Buffer as usize;
+            if vb_ptr != last_vb_ptr {
+                pass.set_vertex_buffer(0, vb.slice(..));
+                last_vb_ptr = vb_ptr;
+            }
+            let ib_ptr = &prim.index_buffer as *const wgpu::Buffer as usize;
+            if ib_ptr != last_ib_ptr {
+                pass.set_index_buffer(prim.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                last_ib_ptr = ib_ptr;
+            }
+            pass.draw_indexed(0..prim.index_count, 0, 0..1);
+        }
+    }
+
+    /// Returns `true` when at least one Stage 0 PBR skybox primitive is staged this frame.
+    #[inline]
+    pub fn has_skybox_draws(&self) -> bool {
+        !self.skybox_draw_list.is_empty()
+    }
+
+    /// Draws all staged Stage 0 PBR skybox domes (`depth_write_enabled = false`, unfogged,
+    /// unshadowed) BEFORE Stage 1 rooms & cockpit glass (`003eboq::Plane06`).
+    pub fn draw_skybox<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, globals_group: &'a wgpu::BindGroup) {
+        if self.skybox_draw_list.is_empty() {
+            return;
+        }
+        pass.set_bind_group(0, globals_group, &[]);
+        let mut last_ds: Option<bool> = None;
+        let mut last_mat_ptr: usize = 0;
+        let mut last_vb_ptr: usize = 0;
+        let mut last_ib_ptr: usize = 0;
+        for d in &self.skybox_draw_list {
+            let Some(gpu_inst) = self.instances.get(&d.instance_idx) else {
+                continue;
+            };
+            let prim = &gpu_inst.template.primitives[d.prim_idx];
+            if prim.index_count == 0 {
+                continue;
+            }
+            if last_ds != Some(d.double_sided) {
+                let Some(pipeline) = self.skybox_pipelines.get(&d.double_sided) else {
+                    continue;
+                };
+                pass.set_pipeline(pipeline);
+                last_ds = Some(d.double_sided);
+            }
+            let vb = if prim.skinned {
+                match &gpu_inst.vertex_buffers[d.prim_idx] {
+                    Some(b) => b,
+                    None => continue,
+                }
+            } else {
+                match &prim.static_vertex_buffer {
+                    Some(b) => b,
+                    None => continue,
+                }
+            };
+            let mat_group = &gpu_inst.template.material_groups
+                [prim.material_idx.min(gpu_inst.template.material_groups.len() - 1)];
+            let mat_ptr = mat_group as *const wgpu::BindGroup as usize;
+            pass.set_bind_group(1, &self.draw_group, &[(d.uniform_slot as u64 * PBR_DRAW_STRIDE) as u32]);
+            if mat_ptr != last_mat_ptr {
+                pass.set_bind_group(2, mat_group, &[]);
+                last_mat_ptr = mat_ptr;
             }
             let vb_ptr = vb as *const wgpu::Buffer as usize;
             if vb_ptr != last_vb_ptr {
@@ -7992,25 +8193,34 @@ donemodel pr_fs_van_head
         assert_eq!(weapon_bit, 16);
         assert_eq!(PBR_FLAG_FORCE_SIGHT, 32);
         assert_eq!(PBR_FLAG_HOLOGRAM, 64);
+        assert_eq!(PBR_FLAG_SKYBOX, 128);
         assert_eq!(
             PBR_FLAG_HOLOGRAM & existing_mask,
             0,
             "PBR_FLAG_HOLOGRAM (bit 6 = 64u) must have zero bit collisions with existing hemi_sky.w flags"
         );
+        assert_eq!(
+            PBR_FLAG_SKYBOX & (existing_mask | PBR_FLAG_HOLOGRAM),
+            0,
+            "PBR_FLAG_SKYBOX (bit 7 = 128u) must have zero bit collisions with bits 0..6"
+        );
 
-        // Exhaustively verify every combination of fog, furnace, weapon, Force Sight, and hologram
-        // round-trips identically through WGSL's `u32(max(draw.hemi_sky.w, 0.0) + 0.5)` decode.
+        // Exhaustively verify every combination of fog, furnace, weapon, Force Sight, hologram,
+        // and skybox round-trips cleanly through WGSL's `u32(max(draw.hemi_sky.w, 0.0) + 0.5)`.
         for fog in [false, true] {
             for pulse in [0u32, PBR_FLAG_FURNACE, weapon_bit, PBR_FLAG_FURNACE | weapon_bit] {
                 for sight in [false, true] {
                     for holo in [false, true] {
-                        let packed = pack_pbr_hemi_flags(fog, pulse, sight, holo);
-                        let unpacked = (packed.max(0.0) + 0.5) as u32;
-                        assert_eq!((unpacked & PBR_FLAG_FOG) != 0, fog);
-                        assert_eq!((unpacked & PBR_FLAG_FURNACE) != 0, (pulse & PBR_FLAG_FURNACE) != 0);
-                        assert_eq!((unpacked & weapon_bit) != 0, (pulse & weapon_bit) != 0);
-                        assert_eq!((unpacked & PBR_FLAG_FORCE_SIGHT) != 0, sight);
-                        assert_eq!((unpacked & PBR_FLAG_HOLOGRAM) != 0, holo);
+                        for skybox in [false, true] {
+                            let packed = pack_pbr_hemi_flags(fog, pulse, sight, holo, skybox);
+                            let unpacked = (packed.max(0.0) + 0.5) as u32;
+                            assert_eq!((unpacked & PBR_FLAG_FOG) != 0, fog && !skybox);
+                            assert_eq!((unpacked & PBR_FLAG_FURNACE) != 0, (pulse & PBR_FLAG_FURNACE) != 0);
+                            assert_eq!((unpacked & weapon_bit) != 0, (pulse & weapon_bit) != 0);
+                            assert_eq!((unpacked & PBR_FLAG_FORCE_SIGHT) != 0, sight && !skybox);
+                            assert_eq!((unpacked & PBR_FLAG_HOLOGRAM) != 0, holo && !skybox);
+                            assert_eq!((unpacked & PBR_FLAG_SKYBOX) != 0, skybox);
+                        }
                     }
                 }
             }
@@ -8637,6 +8847,607 @@ donemodel pr_fs_van_head
 
         let _ = std::fs::remove_file(&tmp_skinned);
     }
+
+    /// Builds a synthetic double-sided unskinned emissive PBR skybox quad/dome GLB positioned at
+    /// `y = y_dist` (e.g. `90.0 m`, matching `pr_tel_ascent_sky.glb`'s `R = 90 m` radius &
+    /// `emissiveFactor = [0.72, 0.72, 0.72]` + `doubleSided: true`).
+    fn build_synthetic_emissive_quad_glb(
+        x_min: f32,
+        x_max: f32,
+        y_dist: f32,
+        z_min: f32,
+        z_max: f32,
+        rgba: [u8; 4],
+        emissive_factor: [f32; 3],
+    ) -> Vec<u8> {
+        let mut bin: Vec<u8> = Vec::new();
+        let mut push_bin = |data: &[u8]| -> (usize, usize) {
+            pad4(&mut bin, 0);
+            let off = bin.len();
+            bin.extend_from_slice(data);
+            (off, data.len())
+        };
+        let positions: [[f32; 3]; 4] = [
+            [x_min, y_dist, z_min],
+            [x_max, y_dist, z_min],
+            [x_max, y_dist, z_max],
+            [x_min, y_dist, z_max],
+        ];
+        // Intentionally point normals +Y (inward-facing opposite camera) to prove `doubleSided: true`
+        // renders cleanly from inside the dome with zero backface culling!
+        let normals: [[f32; 3]; 4] = [[0.0, 1.0, 0.0]; 4];
+        let uvs: [[f32; 2]; 4] = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+        let indices: [u16; 6] = [0, 2, 1, 0, 3, 2];
+        let tex_png = encode_png_2x2(&[
+            rgba[0], rgba[1], rgba[2], rgba[3], rgba[0], rgba[1], rgba[2], rgba[3],
+            rgba[0], rgba[1], rgba[2], rgba[3], rgba[0], rgba[1], rgba[2], rgba[3],
+        ]);
+        let (bv_pos_off, bv_pos_len) = push_bin(bytemuck::cast_slice(&positions));
+        let (bv_nrm_off, bv_nrm_len) = push_bin(bytemuck::cast_slice(&normals));
+        let (bv_uv_off, bv_uv_len) = push_bin(bytemuck::cast_slice(&uvs));
+        let (bv_idx_off, bv_idx_len) = push_bin(bytemuck::cast_slice(&indices));
+        let (bv_img_off, bv_img_len) = push_bin(&tex_png);
+        pad4(&mut bin, 0);
+
+        let json = format!(
+            r#"{{
+              "asset": {{"version": "2.0", "extras": {{"odyssey_z_up": true}}}},
+              "scene": 0,
+              "scenes": [{{"nodes": [0]}}],
+              "nodes": [{{"name": "sky_quad", "mesh": 0}}],
+              "meshes": [{{
+                "name": "sky_mesh",
+                "primitives": [{{
+                  "attributes": {{"POSITION": 0, "NORMAL": 1, "TEXCOORD_0": 2}},
+                  "indices": 3,
+                  "material": 0
+                }}]
+              }}],
+              "materials": [{{
+                "name": "sky_mat",
+                "emissiveFactor": [{er}, {eg}, {eb}],
+                "emissiveTexture": {{"index": 0}},
+                "pbrMetallicRoughness": {{
+                  "baseColorFactor": [1.0, 1.0, 1.0, 1.0],
+                  "metallicFactor": 0.0,
+                  "roughnessFactor": 1.0,
+                  "baseColorTexture": {{"index": 0}}
+                }},
+                "alphaMode": "OPAQUE",
+                "doubleSided": true
+              }}],
+              "textures": [{{"source": 0}}],
+              "images": [{{"bufferView": 4, "mimeType": "image/png"}}],
+              "buffers": [{{"byteLength": {bin_len}}}],
+              "bufferViews": [
+                {{"buffer": 0, "byteOffset": {bv_pos_off}, "byteLength": {bv_pos_len}}},
+                {{"buffer": 0, "byteOffset": {bv_nrm_off}, "byteLength": {bv_nrm_len}}},
+                {{"buffer": 0, "byteOffset": {bv_uv_off}, "byteLength": {bv_uv_len}}},
+                {{"buffer": 0, "byteOffset": {bv_idx_off}, "byteLength": {bv_idx_len}}},
+                {{"buffer": 0, "byteOffset": {bv_img_off}, "byteLength": {bv_img_len}}}
+              ],
+              "accessors": [
+                {{"bufferView": 0, "componentType": 5126, "count": 4, "type": "VEC3", "min": [{x_min}, {y_dist}, {z_min}], "max": [{x_max}, {y_dist}, {z_max}]}},
+                {{"bufferView": 1, "componentType": 5126, "count": 4, "type": "VEC3"}},
+                {{"bufferView": 2, "componentType": 5126, "count": 4, "type": "VEC2"}},
+                {{"bufferView": 3, "componentType": 5123, "count": 6, "type": "SCALAR"}}
+              ]
+            }}"#,
+            er = emissive_factor[0],
+            eg = emissive_factor[1],
+            eb = emissive_factor[2],
+            bin_len = bin.len(),
+        );
+        let mut json_bytes = json.into_bytes();
+        pad4(&mut json_bytes, b' ');
+        let total = 12 + 8 + json_bytes.len() + 8 + bin.len();
+        let mut out = Vec::with_capacity(total);
+        out.extend_from_slice(&GLB_MAGIC.to_le_bytes());
+        out.extend_from_slice(&GLB_VERSION_2.to_le_bytes());
+        out.extend_from_slice(&(total as u32).to_le_bytes());
+        out.extend_from_slice(&(json_bytes.len() as u32).to_le_bytes());
+        out.extend_from_slice(&CHUNK_JSON.to_le_bytes());
+        out.extend_from_slice(&json_bytes);
+        out.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+        out.extend_from_slice(&CHUNK_BIN.to_le_bytes());
+        out.extend_from_slice(&bin);
+        out
+    }
+
+    fn make_solid_loaded_texture(name: &str, rgba: [u8; 4]) -> Rc<crate::resources::LoadedTexture> {
+        Rc::new(crate::resources::LoadedTexture {
+            name: name.into(),
+            has_alpha: rgba[3] < 255,
+            alpha_mean: rgba[3] as f32 / 255.0,
+            texture: tsl_formats::texture::Texture {
+                width: 1,
+                height: 1,
+                format: tsl_formats::texture::PixelFormat::Rgba,
+                layers: vec![vec![vec![rgba[0], rgba[1], rgba[2], rgba[3]]]],
+                cube: false,
+                txi: None,
+                alpha_test: 0.0,
+            },
+            txi: tsl_formats::txi::Txi::default(),
+        })
+    }
+
+    fn make_quad_geometry(x_min: f32, x_max: f32, y: f32, z_min: f32, z_max: f32) -> crate::scene::Geometry {
+        crate::scene::Geometry {
+            positions: vec![
+                [x_min, y, z_min],
+                [x_max, y, z_min],
+                [x_max, y, z_max],
+                [x_min, y, z_max],
+            ],
+            normals: vec![[0.0, -1.0, 0.0]; 4],
+            uv0: vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+            uv1: vec![[0.0, 0.0]; 4],
+            indices: vec![0, 1, 2, 0, 2, 3],
+        }
+    }
+
+    #[test]
+    fn pbr_skybox_stage0_renders_behind_cockpit_glass_unfogged_and_unshadowed() {
+        use crate::area::{ObjectKind, Placed};
+        use crate::camera::Camera;
+        use crate::gpu::{FogMode, Frustum, Gpu, Options};
+
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
+        let Ok(mut gpu) = pollster::block_on(Gpu::new(&instance, None, 1)) else {
+            return;
+        };
+
+        gpu.device.push_error_scope(wgpu::ErrorFilter::Validation);
+
+        let tmp_sky = std::env::temp_dir().join(format!(
+            "pr_tel_ascent_sky_test_{}.glb",
+            std::process::id()
+        ));
+        // Double-sided inward-facing R=90m emissive cobalt-cyan skybox dome (matches pr_tel_ascent_sky.glb).
+        std::fs::write(
+            &tmp_sky,
+            build_synthetic_emissive_quad_glb(-120.0, 120.0, 90.0, -120.0, 120.0, [45, 165, 245, 255], [0.72; 3]),
+        )
+        .expect("write test skybox glb");
+
+        let mut scene = Scene::blank();
+        // Dense blinding bright-red fog at 1..8m to prove Stage 0 PBR skybox at R=90m is 100% unfogged!
+        scene.lighting.fog_on = true;
+        scene.lighting.fog_near = 1.0;
+        scene.lighting.fog_far = 8.0;
+        scene.lighting.fog_colour = [0.95, 0.08, 0.08];
+        scene.lighting.sun_map_enabled = true;
+        scene.lighting.sun_intensity = 1.0;
+
+        // 1. Spawn `pr_tel_ascent_sky` as a zero-geometry synthetic Placeable anchor (exact pattern
+        //    used by `env_overhaul::apply_room_replacements_list` for `pr_tel_ascent_sky`!).
+        let sky_placed = Placed {
+            kind: ObjectKind::Placeable,
+            object: None,
+            model: "pr_tel_ascent_sky".into(),
+            position: [0.0, 0.0, 0.0],
+            facing: 0.0,
+            head: None,
+            head_texture: None,
+            texture: None,
+            tweak_colour: None,
+            animation: None,
+            template: "pr_tel_ascent_sky".into(),
+            weapons: Vec::new(),
+            client: None,
+        };
+        let sky_inst = scene.add_synthetic_item(
+            "pr_tel_ascent_sky",
+            sky_placed,
+            crate::scene::Geometry::default(),
+            crate::scene::Material::default(),
+            true,
+            true,
+            false,
+        );
+        assert!(scene.instance_is_skybox_bg(sky_inst));
+
+        // 2. Stage 1 static room (`003eboq`-style) with BOTH:
+        //    - Left-side opaque dark-red cockpit bulkhead (`x = -3.0..-0.55`, `y = 2.5`)
+        //    - Right-side translucent emerald cockpit windshield `Plane06` (`x = +0.45..+3.0`, `y = 2.5`,
+        //      `Blend::Normal`, `alpha = 0.30`, `depth_write_enabled = true`!)
+        let room_ascii = "newmodel 003eboq\nbeginmodelgeom 003eboq\nnode dummy 003eboq\nparent NULL\nendnode\nendmodelgeom 003eboq\ndonemodel 003eboq\n";
+        let room_model = Rc::new(tsl_formats::mdl::Model::parse_ascii(room_ascii.as_bytes()).expect("room mdl"));
+        let room_placed = Placed {
+            kind: ObjectKind::Room,
+            object: None,
+            model: "003eboq".into(),
+            position: [0.0, 0.0, 0.0],
+            facing: 0.0,
+            head: None,
+            head_texture: None,
+            texture: None,
+            tweak_colour: None,
+            animation: None,
+            template: "003eboq".into(),
+            weapons: Vec::new(),
+            client: None,
+        };
+        let room_inst = scene.add_instance_for_test(room_model, room_placed, None, false);
+        scene.instances[room_inst].force_visible = true;
+
+        // Left opaque cockpit bulkhead
+        scene.items.push(crate::scene::DrawItem {
+            instance: room_inst,
+            node: 0,
+            name: "cockpit_frame".into(),
+            geometry: Rc::new(make_quad_geometry(-3.0, -0.55, 2.5, -2.0, 4.0)),
+            skin: None,
+            material: crate::scene::Material {
+                diffuse: Vec3::ONE,
+                ambient: Vec3::ONE,
+                self_illum: Vec3::ONE,
+                diffuse_texture: Some(make_solid_loaded_texture("frame_red", [165, 38, 32, 255])),
+                blending: crate::scene::Blend::Opaque,
+                receive_sun_shadow: false,
+                ..Default::default()
+            },
+            is_object: false,
+            tweak: None,
+            affected_by_fog: false,
+            grass: None,
+            dangly: None,
+            is_skybox_bg: false,
+        });
+        // Right translucent `Plane06` windshield glass (Stage 1 `Blend::Normal` with depth_write = true!)
+        scene.items.push(crate::scene::DrawItem {
+            instance: room_inst,
+            node: 0,
+            name: "Plane06".into(),
+            geometry: Rc::new(make_quad_geometry(0.45, 3.0, 2.5, -2.0, 4.0)),
+            skin: None,
+            material: crate::scene::Material {
+                diffuse: Vec3::ONE,
+                ambient: Vec3::ONE,
+                self_illum: Vec3::ONE,
+                alpha: 0.30,
+                diffuse_texture: Some(make_solid_loaded_texture("glass_tint", [55, 225, 115, 255])),
+                blending: crate::scene::Blend::Normal,
+                receive_sun_shadow: false,
+                ..Default::default()
+            },
+            is_object: false,
+            tweak: None,
+            affected_by_fog: false,
+            grass: None,
+            dangly: None,
+            is_skybox_bg: false,
+        });
+        scene.update(0.0);
+
+        let cam = Camera::looking_at(Vec3::new(0.0, 0.0, 1.0), Vec3::new(0.0, 10.0, 1.0));
+        let opts = Options {
+            width: 128,
+            height: 128,
+            samples: 1,
+            fog: FogMode::Game,
+            gamma: 1.0,
+            clear: [0.02, 0.02, 0.03],
+            glow: false,
+            soft_shadows: false,
+        };
+
+        // 3. Direct RedeemedPbrGpu routing & uniform bit verification.
+        let globals_layout = test_pbr_globals_layout(&gpu.device);
+        let mut pbr = RedeemedPbrGpu::new(&gpu.device, &gpu.queue, &globals_layout, 1);
+        let mut overrides = HashMap::new();
+        overrides.insert("pr_tel_ascent_sky".to_string(), tmp_sky.clone());
+        pbr.load_overrides(&gpu.device, &gpu.queue, &overrides);
+
+        let vp = cam.projection(1.0) * cam.view();
+        let frustum = Frustum::from_view_proj(vp);
+        let mut handled = Vec::new();
+        pbr.collect_handled_instances(&scene, &mut handled);
+        assert!(handled[sky_inst], "PBR skybox instance must be handled");
+        pbr.prepare_frame(&gpu.device, &gpu.queue, &scene, &opts, &frustum, Some(&frustum), 0.0, false);
+
+        assert!(pbr.has_skybox_draws(), "PBR skybox must stage Stage 0 skybox draws");
+        assert_eq!(pbr.skybox_draw_list.len(), 1);
+        assert!(pbr.draw_list.is_empty(), "PBR skybox must NEVER draw in post-room main draw_list");
+        assert!(pbr.shadow_draw_list.is_empty(), "PBR skybox must NEVER cast shadows");
+        assert_eq!(pbr.last_stats.shadow_draws, 0);
+
+        let sky_slot = pbr.skybox_draw_list[0].uniform_slot as usize * PBR_DRAW_STRIDE as usize;
+        let sky_u: &PbrDrawUniform =
+            bytemuck::from_bytes(&pbr.uniform_bytes[sky_slot..sky_slot + size_of::<PbrDrawUniform>()]);
+        let sky_flags = (sky_u.hemi_sky[3].max(0.0) + 0.5) as u32;
+        assert_ne!(sky_flags & PBR_FLAG_SKYBOX, 0, "PBR skybox uniform must set PBR_FLAG_SKYBOX (128u)");
+        assert_eq!(sky_flags & PBR_FLAG_FOG, 0, "PBR skybox uniform must clear PBR_FLAG_FOG");
+
+        // 4. Full offscreen DX12 GPU pixel verification!
+        gpu.set_redeemed_models(&overrides);
+        gpu.load_scene(&scene);
+        let rgba = gpu.render_rgba(&scene, &cam, &opts, &mut |_, _, _, _| {}).expect("render_rgba");
+
+        let sample_box = |buf: &[u8], x0: u32, x1: u32, y0: u32, y1: u32| -> [f32; 3] {
+            let (mut r, mut g, mut b, mut n) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let i = ((y * 128 + x) * 4) as usize;
+                    r += buf[i] as f32 / 255.0;
+                    g += buf[i + 1] as f32 / 255.0;
+                    b += buf[i + 2] as f32 / 255.0;
+                    n += 1.0;
+                }
+            }
+            [r / n, g / n, b / n]
+        };
+
+        // Left: Stage 1 opaque red-brown cockpit bulkhead draws IN FRONT of Stage 0 PBR skybox.
+        let left_frame = sample_box(&rgba, 8, 28, 48, 80);
+        assert!(
+            left_frame[0] > 0.50 && left_frame[0] > left_frame[2] * 2.0,
+            "opaque Stage 1 cockpit bulkhead must occlude Stage 0 skybox on left, got {left_frame:?}"
+        );
+
+        // Center: unobstructed R=90m Stage 0 PBR skybox is crisp cobalt-cyan and 100% UNFOGGED (NOT red fog!).
+        let center_sky = sample_box(&rgba, 50, 74, 48, 80);
+        assert!(
+            center_sky[2] > 0.70 && center_sky[1] > 0.45 && center_sky[0] < 0.25,
+            "R=90m PBR skybox must render rich unfogged cobalt-cyan in center gap, got {center_sky:?}"
+        );
+
+        // Right: translucent Stage 1 `Plane06` cockpit glass (depth_write=true!) MUST blend OVER the
+        // Stage 0 PBR skybox instead of depth-occluding it!
+        let right_glass = sample_box(&rgba, 96, 120, 48, 80);
+        assert!(
+            right_glass[2] > 0.50 && right_glass[1] > center_sky[1] + 0.04,
+            "Stage 0 PBR skybox must remain visibly rendered THROUGH translucent Plane06 cockpit glass: center={center_sky:?} right_glass={right_glass:?}"
+        );
+
+        let val_err = pollster::block_on(gpu.device.pop_error_scope());
+        assert!(val_err.is_none(), "expected zero WGSL/wgpu validation errors, got: {val_err:?}");
+
+        let _ = std::fs::remove_file(&tmp_sky);
+    }
+
+    #[test]
+    fn live_scene_item_hidden_toggles_vanilla_and_pbr_without_mutating_geometry() {
+        use crate::area::{ObjectKind, Placed};
+        use crate::camera::Camera;
+        use crate::gpu::{FogMode, Gpu, Options};
+
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
+        let Ok(mut gpu) = pollster::block_on(Gpu::new(&instance, None, 1)) else {
+            return;
+        };
+
+        let tmp_pbr = std::env::temp_dir().join(format!(
+            "pr_live_hide_pbr_{}.glb",
+            std::process::id()
+        ));
+        let tmp_sky = std::env::temp_dir().join(format!(
+            "pr_live_hide_sky_{}.glb",
+            std::process::id()
+        ));
+        std::fs::write(
+            &tmp_pbr,
+            build_synthetic_emissive_quad_glb(0.55, 2.2, 3.0, -2.0, 4.0, [40, 120, 245, 255], [0.85; 3]),
+        )
+        .expect("write pbr glb");
+        std::fs::write(
+            &tmp_sky,
+            build_synthetic_emissive_quad_glb(-120.0, 120.0, 90.0, -120.0, 120.0, [35, 195, 245, 255], [0.72; 3]),
+        )
+        .expect("write sky glb");
+
+        let mut scene = Scene::blank();
+
+        // 1. Single vanilla room `003eboq` holding BOTH `skybox_262TEL` (item 0, Stage 0) and
+        //    `Plane06` (item 1, Stage 1 left) so we prove hiding item 0 preserves item 1!
+        let room_ascii = "newmodel 003eboq\nbeginmodelgeom 003eboq\nnode dummy 003eboq\nparent NULL\nendnode\nendmodelgeom 003eboq\ndonemodel 003eboq\n";
+        let room_model = Rc::new(tsl_formats::mdl::Model::parse_ascii(room_ascii.as_bytes()).expect("room mdl"));
+        let room_placed = Placed {
+            kind: ObjectKind::Room,
+            object: None,
+            model: "003eboq".into(),
+            position: [0.0, 0.0, 0.0],
+            facing: 0.0,
+            head: None,
+            head_texture: None,
+            texture: None,
+            tweak_colour: None,
+            animation: None,
+            template: "003eboq".into(),
+            weapons: Vec::new(),
+            client: None,
+        };
+        let room_inst = scene.add_instance_for_test(room_model, room_placed, None, false);
+        scene.instances[room_inst].force_visible = true;
+
+        let van_sky_item = scene.items.len();
+        scene.items.push(crate::scene::DrawItem {
+            instance: room_inst,
+            node: 0,
+            name: "skybox_262TEL".into(),
+            geometry: Rc::new(make_quad_geometry(-30.0, 30.0, 20.0, -30.0, 30.0)),
+            skin: None,
+            material: crate::scene::Material {
+                diffuse: Vec3::ONE,
+                ambient: Vec3::ONE,
+                self_illum: Vec3::ONE,
+                diffuse_texture: Some(make_solid_loaded_texture("van_yellow", [235, 215, 35, 255])),
+                blending: crate::scene::Blend::Normal,
+                background: true,
+                receive_sun_shadow: false,
+                ..Default::default()
+            },
+            is_object: false,
+            tweak: None,
+            affected_by_fog: false,
+            grass: None,
+            dangly: None,
+            is_skybox_bg: true,
+        });
+        scene.items.push(crate::scene::DrawItem {
+            instance: room_inst,
+            node: 0,
+            name: "Plane06".into(),
+            geometry: Rc::new(make_quad_geometry(-3.0, -0.55, 2.5, -2.0, 4.0)),
+            skin: None,
+            material: crate::scene::Material {
+                diffuse: Vec3::ONE,
+                ambient: Vec3::ONE,
+                self_illum: Vec3::ONE,
+                diffuse_texture: Some(make_solid_loaded_texture("plane_green", [35, 220, 55, 255])),
+                blending: crate::scene::Blend::Opaque,
+                receive_sun_shadow: false,
+                ..Default::default()
+            },
+            is_object: false,
+            tweak: None,
+            affected_by_fog: false,
+            grass: None,
+            dangly: None,
+            is_skybox_bg: false,
+        });
+
+        // 2. PBR item with a dummy DrawItem (item 2) on the right side.
+        let pbr_placed = Placed {
+            kind: ObjectKind::Placeable,
+            object: None,
+            model: "pr_live_hide_pbr".into(),
+            position: [0.0, 0.0, 0.0],
+            facing: 0.0,
+            head: None,
+            head_texture: None,
+            texture: None,
+            tweak_colour: None,
+            animation: None,
+            template: "pr_live_hide_pbr".into(),
+            weapons: Vec::new(),
+            client: None,
+        };
+        let pbr_item = scene.items.len();
+        let _pbr_inst = scene.add_synthetic_item(
+            "pr_live_hide_pbr",
+            pbr_placed,
+            make_quad_geometry(0.55, 2.2, 3.0, -2.0, 4.0),
+            crate::scene::Material::default(),
+            false,
+            true,
+            false,
+        );
+
+        // 3. Stage 0 PBR skybox (`pr_tel_ascent_sky`), initially hidden so vanilla skybox shows first.
+        let sky_placed = Placed {
+            kind: ObjectKind::Placeable,
+            object: None,
+            model: "pr_tel_ascent_sky".into(),
+            position: [0.0, 0.0, 0.0],
+            facing: 0.0,
+            head: None,
+            head_texture: None,
+            texture: None,
+            tweak_colour: None,
+            animation: None,
+            template: "pr_tel_ascent_sky".into(),
+            weapons: Vec::new(),
+            client: None,
+        };
+        let sky_inst = scene.add_synthetic_item(
+            "pr_tel_ascent_sky",
+            sky_placed,
+            crate::scene::Geometry::default(),
+            crate::scene::Material::default(),
+            true,
+            true,
+            false,
+        );
+        scene.instances[sky_inst].hidden = true;
+        scene.update(0.0);
+
+        let mut overrides = HashMap::new();
+        overrides.insert("pr_live_hide_pbr".to_string(), tmp_pbr.clone());
+        overrides.insert("pr_tel_ascent_sky".to_string(), tmp_sky.clone());
+        gpu.set_redeemed_models(&overrides);
+        gpu.load_scene(&scene);
+
+        let cam = Camera::looking_at(Vec3::new(0.0, 0.0, 1.0), Vec3::new(0.0, 10.0, 1.0));
+        let opts = Options {
+            width: 128,
+            height: 128,
+            samples: 1,
+            fog: FogMode::Off,
+            gamma: 1.0,
+            clear: [0.04, 0.04, 0.06],
+            glow: false,
+            soft_shadows: false,
+        };
+        let sample_box = |buf: &[u8], x0: u32, x1: u32, y0: u32, y1: u32| -> [f32; 3] {
+            let (mut r, mut g, mut b, mut n) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let i = ((y * 128 + x) * 4) as usize;
+                    r += buf[i] as f32 / 255.0;
+                    g += buf[i + 1] as f32 / 255.0;
+                    b += buf[i + 2] as f32 / 255.0;
+                    n += 1.0;
+                }
+            }
+            [r / n, g / n, b / n]
+        };
+
+        // Frame 1: ALL visible -> left green Plane06, center yellow vanilla skybox, right blue PBR item.
+        let f1 = gpu.render_rgba(&scene, &cam, &opts, &mut |_, _, _, _| {}).expect("f1");
+        let f1_left = sample_box(&f1, 8, 28, 48, 80);
+        let f1_mid = sample_box(&f1, 50, 74, 48, 80);
+        let f1_right = sample_box(&f1, 96, 120, 48, 80);
+        assert!(f1_left[1] > 0.70 && f1_left[0] < 0.25, "left Plane06 must be green, got {f1_left:?}");
+        assert!(f1_mid[0] > 0.75 && f1_mid[1] > 0.70 && f1_mid[2] < 0.25, "center vanilla sky must be yellow, got {f1_mid:?}");
+        assert!(f1_right[2] > 0.65 && f1_right[0] < 0.30, "right PBR item must be blue, got {f1_right:?}");
+
+        // Frame 2: Live toggle `set_item_hidden(true)` on vanilla skybox AND PBR item (NO `load_scene`,
+        // NO Geometry mutation!): Plane06 on the same room stays green while center & right drop to clear!
+        scene.set_item_hidden(van_sky_item, true);
+        scene.set_item_hidden(pbr_item, true);
+        assert_eq!(scene.items[van_sky_item].geometry.indices.len(), 6, "Geometry must NOT be mutated");
+        assert!(scene.item_hidden(van_sky_item));
+        assert!(scene.instance_all_items_hidden(scene.items[pbr_item].instance));
+
+        let f2 = gpu.render_rgba(&scene, &cam, &opts, &mut |_, _, _, _| {}).expect("f2");
+        let f2_left = sample_box(&f2, 8, 28, 48, 80);
+        let f2_mid = sample_box(&f2, 50, 74, 48, 80);
+        let f2_right = sample_box(&f2, 96, 120, 48, 80);
+        assert!(f2_left[1] > 0.70, "Plane06 on same 003eboq room must stay visible, got {f2_left:?}");
+        assert!(f2_mid[0] < 0.08 && f2_mid[1] < 0.08 && f2_mid[2] < 0.10, "hidden vanilla skybox must clear to bg, got {f2_mid:?}");
+        assert!(f2_right[0] < 0.08 && f2_right[1] < 0.08 && f2_right[2] < 0.10, "hidden PBR item must clear to bg, got {f2_right:?}");
+
+        // Frame 3: Live restore `set_item_hidden(false)` (NO `load_scene`!) -> BOTH immediately reappear!
+        scene.set_item_hidden(van_sky_item, false);
+        scene.set_item_hidden(pbr_item, false);
+        let f3 = gpu.render_rgba(&scene, &cam, &opts, &mut |_, _, _, _| {}).expect("f3");
+        let f3_mid = sample_box(&f3, 50, 74, 48, 80);
+        let f3_right = sample_box(&f3, 96, 120, 48, 80);
+        assert!(f3_mid[0] > 0.75 && f3_mid[1] > 0.70 && f3_mid[2] < 0.25, "restored vanilla sky must be yellow again, got {f3_mid:?}");
+        assert!(f3_right[2] > 0.65 && f3_right[0] < 0.30, "restored PBR item must be blue again, got {f3_right:?}");
+
+        // Frame 4: Unhiding `pr_tel_ascent_sky` overrides even an unhidden vanilla Stage 0 skybox
+        // cleanly, and re-hiding it reveals the vanilla skybox underneath!
+        scene.instances[sky_inst].hidden = false;
+        let f4 = gpu.render_rgba(&scene, &cam, &opts, &mut |_, _, _, _| {}).expect("f4");
+        let f4_mid = sample_box(&f4, 50, 74, 48, 80);
+        assert!(
+            f4_mid[2] > 0.70 && f4_mid[0] < 0.25,
+            "Stage 0 PBR skybox must layer cleanly over vanilla Stage 0 starfield, got {f4_mid:?}"
+        );
+
+        let _ = std::fs::remove_file(&tmp_pbr);
+        let _ = std::fs::remove_file(&tmp_sky);
+    }
+}
+
+/// True when `resref` names a dedicated Stage 0 PBR skybox dome (such as `003ebo`'s
+/// `pr_tel_ascent_sky` spawned via `[[room_replacements]]` with empty placeholder geometry).
+#[inline]
+pub(crate) fn is_pbr_skybox_resref(resref: &str) -> bool {
+    resref.eq_ignore_ascii_case("pr_tel_ascent_sky")
 }
 
 /// True when `resref` names the isolated `261tel` Polar Vision snowscape dome (`pr_261_snow` /

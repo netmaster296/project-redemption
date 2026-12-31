@@ -741,6 +741,14 @@ pub struct Scene {
     /// prompting `Gpu::sync_dynamic_redeemed_models` to rescan overrides even when `instances.len()`
     /// did not change.
     pub redeemed_override_gen: u64,
+    /// Per-`DrawItem` live GPU visibility flags (`hidden_items[item_idx] == true` skips drawing
+    /// `scene.items[item_idx]` in main, sun-shadow, and PBR passes without mutating `Geometry`
+    /// or re-uploading vertex buffers). Kept on `Scene` so `DrawItem` struct layout stays untouched.
+    pub hidden_items: Vec<bool>,
+    /// Per-`Instance` Stage 0 PBR skybox background flags (populated by `add_synthetic_item`
+    /// whenever `is_skybox_bg == true`, even for zero-geometry PBR anchors, or via
+    /// `set_instance_skybox_bg`). Kept on `Scene` so `Instance` struct layout stays untouched.
+    pub skybox_instances: Vec<bool>,
 }
 
 fn mesh_geometry(mesh: &tsl_formats::mdl::Mesh) -> Option<Geometry> {
@@ -920,7 +928,100 @@ impl Scene {
             static_base_cache: Vec::new(),
             armor_post_build: false,
             redeemed_override_gen: 0,
+            hidden_items: Vec::new(),
+            skybox_instances: Vec::new(),
         }
+    }
+
+    /// Toggles live per-frame GPU visibility for a single `scene.items[item_idx]` without
+    /// mutating its `Geometry` or requiring GPU buffer re-upload (e.g. hiding/restoring retail
+    /// `003eboq` `skybox_*` submeshes while preserving cockpit glass `Plane06` on the same room).
+    #[inline]
+    pub fn set_item_hidden(&mut self, item_idx: usize, hidden: bool) {
+        if item_idx >= self.items.len() {
+            return;
+        }
+        if hidden {
+            if self.hidden_items.len() <= item_idx {
+                self.hidden_items.resize(item_idx + 1, false);
+            }
+            self.hidden_items[item_idx] = true;
+        } else if let Some(slot) = self.hidden_items.get_mut(item_idx) {
+            *slot = false;
+        }
+    }
+
+    /// Returns `true` if `scene.items[item_idx]` is currently hidden via [`Scene::set_item_hidden`].
+    #[inline]
+    pub fn item_hidden(&self, item_idx: usize) -> bool {
+        self.hidden_items.get(item_idx).copied().unwrap_or(false)
+    }
+
+    /// Returns `true` if `inst_idx` owns at least one `DrawItem` in `self.items` and ALL of its
+    /// items are currently hidden via [`Scene::set_item_hidden`].
+    #[inline]
+    pub fn instance_all_items_hidden(&self, inst_idx: usize) -> bool {
+        if self.hidden_items.is_empty() {
+            return false;
+        }
+        let mut saw_any = false;
+        for (idx, item) in self.items.iter().enumerate() {
+            if item.instance == inst_idx {
+                saw_any = true;
+                if !self.item_hidden(idx) {
+                    return false;
+                }
+            }
+        }
+        saw_any
+    }
+
+    /// Marks or clears `inst_idx` as a Stage 0 PBR skybox background dome (works for both
+    /// `DrawItem`-backed instances and zero-geometry `[[room_replacements]]` PBR anchors).
+    #[inline]
+    pub fn set_instance_skybox_bg(&mut self, inst_idx: usize, is_skybox: bool) {
+        if inst_idx >= self.instances.len() {
+            return;
+        }
+        if is_skybox {
+            if self.skybox_instances.len() <= inst_idx {
+                self.skybox_instances.resize(inst_idx + 1, false);
+            }
+            self.skybox_instances[inst_idx] = true;
+        } else if let Some(slot) = self.skybox_instances.get_mut(inst_idx) {
+            *slot = false;
+        }
+    }
+
+    /// Returns `true` when `inst_idx` is flagged as a skybox background via either
+    /// [`Scene::set_instance_skybox_bg`] or any owned `DrawItem` with `is_skybox_bg == true`.
+    #[inline]
+    pub fn instance_is_skybox_bg(&self, inst_idx: usize) -> bool {
+        if self.skybox_instances.get(inst_idx).copied().unwrap_or(false) {
+            return true;
+        }
+        self.items
+            .iter()
+            .any(|item| item.instance == inst_idx && item.is_skybox_bg)
+    }
+
+    /// Returns `false` if `inst_idx` is a skybox or owns `DrawItem`s that all disable fog
+    /// (`affected_by_fog == false`); otherwise returns `true`.
+    #[inline]
+    pub fn instance_affected_by_fog(&self, inst_idx: usize) -> bool {
+        if self.instance_is_skybox_bg(inst_idx) {
+            return false;
+        }
+        let mut saw_any = false;
+        for item in &self.items {
+            if item.instance == inst_idx {
+                saw_any = true;
+                if item.affected_by_fog {
+                    return true;
+                }
+            }
+        }
+        !saw_any
     }
 
     /// Builds the scene for an area: rooms, the sun, and (if loaded) the objects.
@@ -988,6 +1089,8 @@ impl Scene {
             static_base_cache: Vec::new(),
             armor_post_build: false,
             redeemed_override_gen: 0,
+            hidden_items: Vec::new(),
+            skybox_instances: Vec::new(),
         };
         scene.wind.set_power(area.lighting.wind_power);
         // The visual effects load through resources of their own, made at the first effect.
@@ -1412,6 +1515,9 @@ impl Scene {
             severed_limb: None,
             hit_recoil: None,
         });
+        if is_skybox_bg {
+            self.set_instance_skybox_bg(index, true);
+        }
         index
     }
 
