@@ -1,10 +1,14 @@
 use std::collections::HashMap;
 
 use crate::attributes::adjust_spell_uses_per_day;
-use crate::combat::melee_damage_bonus;
+use crate::combat::{
+    CANTINA_BRAWLER_DESC, CANTINA_BRAWLER_NAME, FEAT_CANTINA_BRAWLER, STRREF_CANTINA_BRAWLER_DESC,
+    STRREF_CANTINA_BRAWLER_NAME, cantina_brawler_strref_text, critical_multiplier, critical_threat,
+    melee_attack_bonus, melee_damage_bonus, ranged_attack_bonus, ranged_damage_bonus,
+};
 use crate::effect_handlers::{Apply, Remove};
 use crate::stats::{can_cast_as_class, has_spell};
-use crate::versus::{armor_class_versus, invisible};
+use crate::versus::{armor_class_versus, attack_modifier_versus, damage_bonus, invisible};
 use crate::*;
 
 #[derive(Clone, Debug)]
@@ -39,6 +43,10 @@ struct MockRules {
     right_item: Option<(i32, u32, u8)>, // (base_type, wield, ranged)
     left_item: Option<(i32, u32, u8)>,
     force_body: Option<i32>,
+    str_mod: i8,
+    attack_kind: u8,
+    attack_ranged: i32,
+    notes: HashMap<Note, u8>,
 }
 
 impl Default for MockRules {
@@ -65,6 +73,10 @@ impl Default for MockRules {
             right_item: None,
             left_item: None,
             force_body: None,
+            str_mod: 0,
+            attack_kind: 0,
+            attack_ranged: 0,
+            notes: HashMap::new(),
         }
     }
 }
@@ -133,7 +145,12 @@ impl CreatureStats for MockRules {
     fn known(&self, _: u32, _: u8, _: u8, i: u16) -> i32 { self.known[i as usize] }
     fn race(&self, _: u32) -> u16 { 6 }
     fn ability_base(&self, _: u32, _: Ability) -> u8 { 10 }
-    fn ability_modifier(&self, _: u32, _: Ability) -> i8 { 0 }
+    fn ability_modifier(&self, _: u32, ab: Ability) -> i8 {
+        match ab {
+            Ability::Str => self.str_mod,
+            _ => 0,
+        }
+    }
     fn ac_part(&self, _: u32, part: AcPart) -> i8 { self.ac_parts.get(&part).copied().unwrap_or(0) }
     fn fixed_attack_bonus(&self, _: u32) -> u8 { 0 }
     fn flat_damage_bonus(&self, _: u32) -> i8 { -1 }
@@ -257,11 +274,11 @@ impl CombatRounds for MockRules {
     fn round_creature(&self, r: u32) -> Option<u32> { Some(r) }
     fn round_field(&self, _: u32, _: RoundField) -> u32 { 0 }
     fn attack(&self, _: u32, _: u8) -> u32 { 0 }
-    fn attack_kind(&self, _: u32) -> u8 { 0 }
-    fn attack_ranged(&self, _: u32) -> i32 { 0 }
+    fn attack_kind(&self, _: u32) -> u8 { self.attack_kind }
+    fn attack_ranged(&self, _: u32) -> i32 { self.attack_ranged }
     fn attack_special(&self, _: u32) -> u16 { 0 }
-    fn note(&self, _: u32, _: Note) -> u8 { 0 }
-    fn set_note(&mut self, _: u32, _: Note, _: u32) {}
+    fn note(&self, _: u32, n: Note) -> u8 { self.notes.get(&n).copied().unwrap_or(0) }
+    fn set_note(&mut self, _: u32, n: Note, v: u32) { self.notes.insert(n, v as u8); }
     fn set_offhand_attacks(&mut self, _: u32, _: u32) {}
 }
 
@@ -476,4 +493,79 @@ fn effect_handlers_immunity_clamp_movement_remove_ac_decrease_and_fp_drain() {
     w.effects.push(Eff { id: 2, kind: 95, subtype: 0, creator: 1, spell: -1, ints: vec![15] });
     assert_eq!(Apply::DamageForcePoints.run(&mut w, Some(1), Some(1), 0), Ok(1));
     assert_eq!((w.fp, w.fp_bonus), (30, 0));
+}
+
+#[test]
+fn cantina_brawler_adds_positive_str_twice_to_unarmed_only_with_zero_other_effects() {
+    // 0. Pure ASCII feat card metadata and StrRef resolution.
+    assert!(CANTINA_BRAWLER_NAME.is_ascii());
+    assert!(CANTINA_BRAWLER_DESC.is_ascii());
+    assert_eq!(cantina_brawler_strref_text(STRREF_CANTINA_BRAWLER_NAME), Some(CANTINA_BRAWLER_NAME));
+    assert_eq!(cantina_brawler_strref_text(STRREF_CANTINA_BRAWLER_DESC), Some(CANTINA_BRAWLER_DESC));
+    assert_eq!(cantina_brawler_strref_text(0x0000_0001), None);
+
+    // 1. Unarmed with positive STR (+4): melee_damage_bonus and versus::damage_bonus (Note::DamageStrength)
+    //    both add +4 a second time -> +8 total on main unarmed (kind 7) and extra unarmed (kind 8).
+    let mut base = MockRules { str_mod: 4, attack_kind: 7, ..MockRules::default() };
+    let mut brawler = MockRules { str_mod: 4, attack_kind: 7, feats: vec![FEAT_CANTINA_BRAWLER], ..MockRules::default() };
+    assert_eq!(melee_damage_bonus(&base, 1, false).unwrap(), 4);
+    assert_eq!(melee_damage_bonus(&brawler, 1, false).unwrap(), 8);
+    let base_dmg_bonus = damage_bonus(&mut base, 1, false).unwrap();
+    let brawler_dmg_bonus = damage_bonus(&mut brawler, 1, false).unwrap();
+    assert_eq!(base_dmg_bonus, brawler_dmg_bonus, "damage_bonus flat byte must stay unchanged");
+    assert_eq!(base.notes.get(&Note::DamageStrength).copied().map(|b| b as i8), Some(4));
+    assert_eq!(brawler.notes.get(&Note::DamageStrength).copied().map(|b| b as i8), Some(8));
+
+    // Extra unarmed attack (kind 8, e.g. Flurry / Force Speed): also adds STR twice.
+    brawler.attack_kind = 8;
+    brawler.notes.clear();
+    damage_bonus(&mut brawler, 1, false).unwrap();
+    assert_eq!(brawler.notes.get(&Note::DamageStrength).copied().map(|b| b as i8), Some(8));
+
+    // 2. Zero or negative STR modifier MUST NOT subtract twice!
+    for s_mod in [0i8, -1, -2, -4] {
+        let mut w = MockRules { str_mod: s_mod, attack_kind: 7, feats: vec![FEAT_CANTINA_BRAWLER], ..MockRules::default() };
+        assert_eq!(melee_damage_bonus(&w, 1, false).unwrap(), i32::from(s_mod), "str_mod={s_mod}");
+        damage_bonus(&mut w, 1, false).unwrap();
+        assert_eq!(w.notes.get(&Note::DamageStrength).copied().map(|b| b as i8), Some(s_mod), "str_mod={s_mod}");
+    }
+
+    // 3. Armed melee (1H vibroblade, 2H sword, double-bladed saber) gets ZERO bonus!
+    for (label, right, left, offhand, kind) in [
+        ("1H vibroblade", Some((0, 1, 0)), None, false, 1u8),
+        ("2H sword", Some((2, 2, 0)), None, false, 1u8),
+        ("double-bladed saber main", Some((9, 3, 0)), None, false, 1u8),
+        ("double-bladed saber offhand", Some((9, 3, 0)), None, true, 2u8),
+        ("dual melee offhand", Some((0, 1, 0)), Some((0, 1, 0)), true, 2u8),
+    ] {
+        let mut without = MockRules { str_mod: 4, right_item: right, left_item: left, attack_kind: kind, ..MockRules::default() };
+        let mut with = MockRules { str_mod: 4, right_item: right, left_item: left, attack_kind: kind, feats: vec![FEAT_CANTINA_BRAWLER], ..MockRules::default() };
+        assert_eq!(
+            melee_damage_bonus(&with, 1, offhand).unwrap(),
+            melee_damage_bonus(&without, 1, offhand).unwrap(),
+            "{label}: armed melee_damage_bonus must be unchanged"
+        );
+        damage_bonus(&mut without, 1, offhand).unwrap();
+        damage_bonus(&mut with, 1, offhand).unwrap();
+        assert_eq!(with.notes.get(&Note::DamageStrength), without.notes.get(&Note::DamageStrength), "{label}: armed Note::DamageStrength must be unchanged");
+    }
+
+    // 4. Ranged weapon gets ZERO bonus!
+    let mut r_without = MockRules { str_mod: 4, right_item: Some((12, 1, 1)), attack_kind: 1, attack_ranged: 1, ..MockRules::default() };
+    let mut r_with = MockRules { str_mod: 4, right_item: Some((12, 1, 1)), attack_kind: 1, attack_ranged: 1, feats: vec![FEAT_CANTINA_BRAWLER], ..MockRules::default() };
+    assert_eq!(ranged_damage_bonus(&r_with, 1).unwrap(), ranged_damage_bonus(&r_without, 1).unwrap());
+    assert_eq!(melee_damage_bonus(&r_with, 1, false).unwrap(), 0);
+    damage_bonus(&mut r_without, 1, false).unwrap();
+    damage_bonus(&mut r_with, 1, false).unwrap();
+    assert_eq!(r_with.notes.get(&Note::DamageStrength), r_without.notes.get(&Note::DamageStrength));
+
+    // 5. ZERO side effects on Attack Bonus, Armor Class, Critical Threat, Critical Multiplier, or Ranged Attack!
+    let mut s_without = MockRules { str_mod: 4, attack_kind: 7, ..MockRules::default() };
+    let mut s_with = MockRules { str_mod: 4, attack_kind: 7, feats: vec![FEAT_CANTINA_BRAWLER], ..MockRules::default() };
+    assert_eq!(melee_attack_bonus(&s_with, 1, false, true, false, false).unwrap(), melee_attack_bonus(&s_without, 1, false, true, false, false).unwrap());
+    assert_eq!(attack_modifier_versus(&mut s_with, 1, Some(2)).unwrap(), attack_modifier_versus(&mut s_without, 1, Some(2)).unwrap());
+    assert_eq!(armor_class_versus(&mut s_with, 1, 2, false).unwrap(), armor_class_versus(&mut s_without, 1, 2, false).unwrap());
+    assert_eq!(critical_threat(&s_with, 1, false).unwrap(), critical_threat(&s_without, 1, false).unwrap());
+    assert_eq!(critical_multiplier(&s_with, 1, false).unwrap(), critical_multiplier(&s_without, 1, false).unwrap());
+    assert_eq!(ranged_attack_bonus(&s_with, 1, false, true).unwrap(), ranged_attack_bonus(&s_without, 1, false, true).unwrap());
 }

@@ -160,8 +160,11 @@ pub(crate) struct ResHost {
 }
 
 impl ResHost {
-    /// A talk table string (decoded from Windows-1252).
+    /// A talk table string (decoded from Windows-1252), resolving Project Redemption custom StrRefs first.
     pub(crate) fn talk_text(&self, strref: u32) -> String {
+        if let Some(custom) = tsl_rules::combat::cantina_brawler_strref_text(strref) {
+            return custom.to_string();
+        }
         self.tlk.as_ref().and_then(|t| t.text(strref)).unwrap_or_default()
     }
 
@@ -170,7 +173,8 @@ impl ResHost {
         gui_dialog::bytes_of(&self.talk_text(strref))
     }
 
-    /// A texture by name (checking runtime in-memory overrides first), or a .tga or .tpc file by its path (a backdrop).
+    /// A texture by name (checking runtime in-memory overrides first, then `pack/ui/<name>.tga`
+    /// for Project Redemption custom UI icons like `pr_feat_brawler`), or a .tga or .tpc file by its path (a backdrop).
     pub(crate) fn texture(&mut self, name: &str) -> Option<Rc<LoadedTexture>> {
         if let Some(t) = self.files.get(name) {
             return t.clone();
@@ -182,7 +186,24 @@ impl ResHost {
             {
                 return t.clone();
             }
-            return self.res.texture(name);
+            if let Some(t) = self.res.texture(name) {
+                return Some(t);
+            }
+            if lower.starts_with("pr_")
+                && lower.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+                && let Some(pack_dir) = tsl_render::discover_pack_dir()
+            {
+                let ui_tga = pack_dir.join("ui").join(format!("{lower}.tga"));
+                if let Ok(data) = std::fs::read(&ui_tga)
+                    && let Ok(texture) = tsl_formats::texture::Texture::parse("tga", &data)
+                {
+                    let has_alpha = texture.uses_alpha();
+                    let rc = Rc::new(LoadedTexture { name: lower.clone(), has_alpha, alpha_mean: 1.0, texture, txi: Txi::default() });
+                    self.files.insert(lower, Some(rc.clone()));
+                    return Some(rc);
+                }
+            }
+            return None;
         }
         let path = Path::new(name);
         let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("tga").to_ascii_lowercase();

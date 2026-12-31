@@ -67,6 +67,13 @@ pub fn range(f: &Facts) -> (i32, i32) {
             // (The function adds the STR modifier here when it is given a creature; it always is.)
             lo += f.strength as i32;
             hi += f.strength as i32;
+            let brawler = tsl_rules::combat::cantina_brawler_extra_str_damage(
+                (f.has_feat)(tsl_rules::combat::FEAT_CANTINA_BRAWLER),
+                true,
+                f.strength as i32,
+            );
+            lo += brawler;
+            hi += brawler;
             if let Some(&(_, n)) = FISTS_A.iter().find(|(feat, _)| (f.has_feat)(*feat)) {
                 lo += n;
                 hi += 4 * n;
@@ -212,7 +219,16 @@ pub fn for_creature(r: &mut Runner, id: u32, item: Option<u32>, offhand: bool, e
         let effects = if effects { tsl_combat::damage::effect_bonus_damage(v, me, None, 0, 1, eff_offhand).ok().map(|e| (e.value, e.extra)) } else { None };
         let has = |feat: u16| tsl_rules::stats::has_feat(v, me, feat);
         let weapon = weapon.map(|(dice, die, ranged, wield, spec)| Weapon { dice, die, ranged, wield, specialized: spec > 0 && has(spec as u16) });
-        let feats: std::collections::HashSet<u16> = FISTS_A.iter().chain(FISTS_B.iter()).chain(RANGED_FEATS.iter()).chain(RANGED_FEATS_B.iter()).map(|x| x.0).chain(MELEE_FEATS.iter().flat_map(|x| x.0.iter().copied())).filter(|&f| has(f)).collect();
+        let feats: std::collections::HashSet<u16> = FISTS_A
+            .iter()
+            .chain(FISTS_B.iter())
+            .chain(RANGED_FEATS.iter())
+            .chain(RANGED_FEATS_B.iter())
+            .map(|x| x.0)
+            .chain(MELEE_FEATS.iter().flat_map(|x| x.0.iter().copied()))
+            .chain(std::iter::once(tsl_rules::combat::FEAT_CANTINA_BRAWLER))
+            .filter(|&f| has(f))
+            .collect();
         let facts = Facts { weapon, strength, left_empty, offhand, has_feat: &|f| feats.contains(&f), effects };
         range(&facts)
     });
@@ -320,5 +336,25 @@ mod tests {
         let mut f = facts(Some(SABER), 0, &none);
         f.effects = Some((3, 1));
         assert_eq!(range(&f), (2 + 4, 16 + 3));
+    }
+
+    #[test]
+    fn cantina_brawler_doubles_positive_str_on_bare_fists_only() {
+        let brawler = |f: u16| f == tsl_rules::combat::FEAT_CANTINA_BRAWLER;
+        let brawler_and_echani = |f: u16| matches!(f, 0xd1) || f == tsl_rules::combat::FEAT_CANTINA_BRAWLER;
+        let none = |_| false;
+
+        // Bare fists with STR +3: 1-4 + 3 = (4, 7) normally; 1-4 + 6 = (7, 10) with Cantina Brawler.
+        assert_eq!(range(&facts(None, 3, &none)), (4, 7));
+        assert_eq!(range(&facts(None, 3, &brawler)), (7, 10));
+        // Stacks cleanly with Echani Strike I (+1d4): (1 + 6 + 1, 4 + 6 + 4) = (8, 14).
+        assert_eq!(range(&facts(None, 3, &brawler_and_echani)), (8, 14));
+        // Zero and negative STR modifiers MUST NOT subtract twice!
+        assert_eq!(range(&facts(None, 0, &brawler)), (1, 4));
+        assert_eq!(range(&facts(None, -2, &brawler)), (1, 2));
+        // Armed melee and ranged weapons receive ZERO bonus!
+        assert_eq!(range(&facts(Some(SABER), 4, &brawler)), range(&facts(Some(SABER), 4, &none)));
+        assert_eq!(range(&facts(Some(STAFF), 4, &brawler)), range(&facts(Some(STAFF), 4, &none)));
+        assert_eq!(range(&facts(Some(BLASTER), 4, &brawler)), range(&facts(Some(BLASTER), 4, &none)));
     }
 }

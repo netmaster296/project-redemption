@@ -138,6 +138,9 @@ pub mod feat_id {
 
     // Redeemed Plot / Companion Feat: Force Resonance (Charisma ALSO scales Force cooldown & Global Force Cooldown!)
     pub const FORCE_RESONANCE: u16 = 0x10d;
+
+    // Project Redemption Feat: Cantina Brawler (adds positive STR mod to unarmed attack damage a second time; no other effects)
+    pub const CANTINA_BRAWLER: u16 = tsl_rules::combat::FEAT_CANTINA_BRAWLER;
 }
 
 // ============================================================================
@@ -1961,6 +1964,8 @@ pub struct ClassPassives {
     pub has_battle_precognition: bool,
     /// Plot / Companion Feat — Force Resonance (`0x10d`): Charisma also scales Force cooldown & Global Force Cooldown.
     pub has_force_resonance: bool,
+    /// Project Redemption Feat -- Cantina Brawler (`0x10e`): adds positive STR modifier to unarmed attack damage a second time. No other effects.
+    pub has_cantina_brawler: bool,
     /// Stacked Light/Dark Side alignment mastery bonuses.
     pub alignment_mastery_bonus: AlignmentMasteryBonus,
 }
@@ -2272,6 +2277,7 @@ impl ClassPassives {
         );
         let has_battle_precognition = has(feat_id::BATTLE_PRECOGNITION);
         let has_force_resonance = has(feat_id::FORCE_RESONANCE);
+        let has_cantina_brawler = has(feat_id::CANTINA_BRAWLER);
 
         let alignment_mastery_bonus =
             AlignmentMasteryBonus::compute(base_class, prestige_class, alignment);
@@ -2314,6 +2320,7 @@ impl ClassPassives {
             toughness_tier,
             has_battle_precognition,
             has_force_resonance,
+            has_cantina_brawler,
             alignment_mastery_bonus,
         }
     }
@@ -2371,6 +2378,24 @@ impl ClassPassives {
         }
         flat
     }
+
+    /// Extra unarmed damage granted by **Cantina Brawler** (`0x10e`): adds positive STR modifier
+    /// a second time strictly on unarmed strikes (`0` if feat absent, armed, or `STR_mod <= 0`).
+    #[inline]
+    pub const fn cantina_brawler_bonus(&self, weapon: WeaponKind, str_score: u8) -> i32 {
+        cantina_brawler_unarmed_str_bonus(self.has_cantina_brawler, weapon, str_score)
+    }
+}
+
+/// Pure helper for **Cantina Brawler** (`0x10e`) in Redeemed action combat: adds positive STR
+/// modifier a second time strictly on unarmed strikes, and `0` in every other case.
+#[inline]
+pub const fn cantina_brawler_unarmed_str_bonus(has_feat: bool, weapon: WeaponKind, str_score: u8) -> i32 {
+    tsl_rules::combat::cantina_brawler_extra_str_damage(
+        has_feat,
+        weapon.is_unarmed(),
+        ability_mod(str_score),
+    )
 }
 
 #[inline]
@@ -4795,5 +4820,39 @@ mod tests {
         // BAB progression: Lv12 Guardian (12) vs Lv12 Sentinel (9)
         assert_eq!(class_bab_total(KotorClass::JediGuardian, 12, None, 0), 12);
         assert_eq!(class_bab_total(KotorClass::JediSentinel, 12, None, 0), 9);
+    }
+
+    #[test]
+    fn cantina_brawler_passives_apply_only_to_unarmed_positive_str() {
+        let base = ClassPassives::compute(KotorClass::JediGuardian, 8, None, 0, 50, &[]);
+        let with = ClassPassives::compute(KotorClass::JediGuardian, 8, None, 0, 50, &[feat_id::CANTINA_BRAWLER]);
+        assert!(!base.has_cantina_brawler);
+        assert!(with.has_cantina_brawler);
+        // Zero side effects on every other passive field or flat passive damage!
+        let mut normalized = with;
+        normalized.has_cantina_brawler = false;
+        assert_eq!(normalized, base, "Cantina Brawler must have ZERO other passive effects");
+
+        // Positive STR on Unarmed adds +STR_mod a second time; zero/negative STR adds 0.
+        assert_eq!(with.cantina_brawler_bonus(WeaponKind::Unarmed, 18), 4);
+        assert_eq!(with.cantina_brawler_bonus(WeaponKind::Unarmed, 16), 3);
+        assert_eq!(with.cantina_brawler_bonus(WeaponKind::Unarmed, 10), 0);
+        assert_eq!(with.cantina_brawler_bonus(WeaponKind::Unarmed, 6), 0);
+        assert_eq!(base.cantina_brawler_bonus(WeaponKind::Unarmed, 18), 0);
+
+        // Armed melee, lightsabers, and blasters receive ZERO bonus!
+        for w in [
+            WeaponKind::LightsaberSingle,
+            WeaponKind::LightsaberDual,
+            WeaponKind::LightsaberDouble,
+            WeaponKind::MeleeOneHand,
+            WeaponKind::MeleeTwoHand,
+            WeaponKind::MeleeDualWield,
+            WeaponKind::BlasterPistol,
+            WeaponKind::BlasterDualPistols,
+            WeaponKind::BlasterRifle,
+        ] {
+            assert_eq!(with.cantina_brawler_bonus(w, 20), 0, "armed weapon {w:?} must get 0");
+        }
     }
 }

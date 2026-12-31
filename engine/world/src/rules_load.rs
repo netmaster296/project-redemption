@@ -297,6 +297,32 @@ pub fn load_feats<S: Source>(src: &mut S) -> Result<Feats, Declined> {
         f.flags = (f.flags & !8) | ((o30.0 & 1) as u8) << 3;
         feats.push(f);
     }
+    // Register Project Redemption's custom "Cantina Brawler" feat (0x10e / 270) whenever a
+    // non-empty feat.2da is loaded, padding any intermediate gap with undefined slots so its
+    // ID stays save-stable and lands strictly at the end of the Level-Up & Character Feats menus.
+    if count > 0 {
+        let brawler_id = tsl_rules::combat::FEAT_CANTINA_BRAWLER;
+        let brawler_idx = brawler_id as usize;
+        while feats.len() <= brawler_idx {
+            let mut pad = Feat::new();
+            pad.flags &= !0x10;
+            feats.push(pad);
+        }
+        let mut brawler = Feat::new();
+        brawler.name = tsl_rules::combat::STRREF_CANTINA_BRAWLER_NAME as i32;
+        brawler.description = tsl_rules::combat::STRREF_CANTINA_BRAWLER_DESC as i32;
+        brawler.icon = resref_bytes(tsl_rules::combat::CANTINA_BRAWLER_ICON);
+        brawler.category = Some(0);
+        brawler.max_cr = Some(0);
+        brawler.min_level = Some(0);
+        brawler.master = Some(0xff);
+        // 0x10 = defined, 0x02 = AllClassesCanUse; zero NPC restrictions (Bao-Dur npcs[1] == 0).
+        brawler.flags = 0x10 | 0x02;
+        feats[brawler_idx] = brawler;
+        if !defined.contains(&brawler_id) {
+            defined.push(brawler_id);
+        }
+    }
     drop(t);
     let m = src.open(b"MasterFeats").ok_or("new C2DA failed")?;
     let rows = m.rows() as u8;
@@ -522,12 +548,24 @@ fn attack_bonus_table<S: Source>(src: &mut S, c: &mut Class, name: &[u8]) -> Res
 fn feats_table<S: Source>(src: &mut S, c: &mut Class, name: &[u8], feat_defined: &dyn Fn(u16) -> bool) -> Result<(), Declined> {
     let t = src.open(b"Feat").ok_or("new C2DA failed")?;
     let rows = t.rows() as u16;
+    let brawler_id = tsl_rules::combat::FEAT_CANTINA_BRAWLER;
+    let is_droid_table = name.eq_ignore_ascii_case(b"drx") || name.eq_ignore_ascii_case(b"drc");
+    // Expand the class feat table to include FEAT_CANTINA_BRAWLER when load_feats registered it
+    // (real/synthetic full tables where brawler_id is defined and brawler_id + 1 is out of range,
+    // or a modded feat.2da that already extends past brawler_id), not standalone unit tests with
+    // open-ended `feat_defined` closures over tiny 4-row tables.
+    let expand_for_brawler = rows > 0
+        && (rows > brawler_id || (feat_defined(brawler_id) && !feat_defined(brawler_id + 1)));
+    let total_rows = if expand_for_brawler { rows.max(brawler_id + 1) } else { rows };
     let column = |suffix: &[u8]| [name, suffix].concat();
     let (list, granted, pc_granted, recom) = (column(b"_List"), column(b"_Granted"), column(b"_PC_Granted"), column(b"_Recom"));
-    let mut records = vec![ClassFeat::default(); rows as usize];
+    let mut records = vec![ClassFeat::default(); total_rows as usize];
     let mut filled = 0usize;
     let mut o = Out::default();
     for row in 0..rows {
+        if row == brawler_id {
+            continue;
+        }
         records[row as usize] = ClassFeat { recommended: records[row as usize].recommended, ..ClassFeat::default() };
         if filled < records.len() {
             records[filled] = ClassFeat { recommended: records[filled].recommended, ..ClassFeat::default() };
@@ -555,7 +593,19 @@ fn feats_table<S: Source>(src: &mut S, c: &mut Class, name: &[u8], feat_defined:
         r.recommended = Some(o.0);
         filled += 1;
     }
-    c.feats = Some((rows, records));
+    // Expose "Cantina Brawler" (0x10e) as a selectable regular & bonus feat for all organic
+    // classes (including Bao-Dur's Tech Specialist `TEC` and all Exile base/prestige classes),
+    // excluding droid classes (`DRX` / `DRC`). `recommended: Some(-1)` keeps Auto-Level-Up unchanged.
+    if expand_for_brawler && !is_droid_table && feat_defined(brawler_id) && filled < records.len() {
+        records[filled] = ClassFeat {
+            feat: brawler_id,
+            granted: 0xff,
+            list: 3,
+            pc_granted: 0,
+            recommended: Some(-1),
+        };
+    }
+    c.feats = Some((total_rows, records));
     Ok(())
 }
 

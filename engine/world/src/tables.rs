@@ -404,7 +404,7 @@ fn load_feats(t: Option<&C2da>) -> Vec<FeatDef> {
     let mut r = Reads::new(t);
     let count = r.rows() as u16;
     let name: &[u8] = if t.is_some_and(|t| t.column_index(b"Name") == -1) { b"Feat" } else { b"Name" };
-    (0..count)
+    let mut feats: Vec<FeatDef> = (0..count)
         .map(|row| {
             let row = row as i32;
             let mut feat = FeatDef { defined: r.int(row, name), ..FeatDef::default() };
@@ -425,7 +425,15 @@ fn load_feats(t: Option<&C2da>) -> Vec<FeatDef> {
             feat.excluded = excluded(t, row);
             feat
         })
-        .collect()
+        .collect();
+    if count > 0 {
+        let brawler_idx = tsl_rules::combat::FEAT_CANTINA_BRAWLER as usize;
+        while feats.len() <= brawler_idx {
+            feats.push(FeatDef::default());
+        }
+        feats[brawler_idx] = FeatDef { defined: true, category: 0, max_cr: 0, uses_per_day: 0, excluded: false };
+    }
+    feats
 }
 
 /// read of a talent's "Exclusion" cell: found and not 0 (its out-value starts at

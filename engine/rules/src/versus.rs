@@ -723,7 +723,7 @@ pub fn damage_bonus<W: World + ?Sized>(w: &mut W, s: W::Stats, offhand: bool) ->
     let weapon = current_attack_weapon(w, round, kind)?;
 
     let strength = w.ability_modifier(s, Ability::Str) as i32;
-    let noted = if offhand {
+    let mut noted = if offhand {
         if strength > 0 { ftol(strength as f64 * 0.5) } else { strength }
     } else {
         let right = held(w, creature, SLOT_RIGHT)?;
@@ -745,6 +745,20 @@ pub fn damage_bonus<W: World + ?Sized>(w: &mut W, s: W::Stats, offhand: bool) ->
             strength
         }
     };
+    let effective_kind = if kind == 0 { weapon_attack_type(w, round)? } else { kind };
+    let unarmed_weapon = match weapon {
+        None => true,
+        Some(item) => w.item_base(item)?.is_some_and(|b| matches!(w.base_field(b, BaseItemField::ItemType) as u8, 0x13 | 0x14)),
+    };
+    let is_unarmed = !ranged && !offhand && matches!(effective_kind, 7 | 8) && unarmed_weapon;
+    let brawler_extra = crate::combat::cantina_brawler_extra_str_damage(
+        has_feat(w, s, crate::combat::FEAT_CANTINA_BRAWLER),
+        is_unarmed,
+        strength,
+    );
+    if brawler_extra > 0 {
+        noted = noted.saturating_add(brawler_extra).min(i8::MAX as i32);
+    }
     w.set_note(attack, Note::DamageStrength, noted as u8 as u32);
 
     let mut total = match w.stance(creature) {
