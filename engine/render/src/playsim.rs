@@ -1896,6 +1896,7 @@ impl PlaySim {
             scene.update(t);
         }
         self.sync_from_client(scene);
+        self.sync_creature_force_sight(scene);
         self.sync_custom_placeable_overrides(scene);
         self.sync_trap_animations(scene);
         for line in self.client_lines() {
@@ -2064,6 +2065,7 @@ impl PlaySim {
         if let Some(p) = play.as_deref_mut() {
             let _ = self.apply_pending_pc_snap(scene, p);
         }
+        self.sync_creature_force_sight(scene);
         if !self.hold_due() {
             return;
         }
@@ -2968,6 +2970,7 @@ impl PlaySim {
                 let t = scene.time;
                 scene.update(t);
             }
+            self.sync_creature_force_sight(scene);
             return;
         }
         // Under `--client messages`, run one paused server update tick and pump the resulting
@@ -3008,7 +3011,90 @@ impl PlaySim {
             scene.update(t);
         }
         self.sync_from_client(scene);
+        self.sync_creature_force_sight(scene);
         self.sync_custom_placeable_overrides(scene);
+    }
+
+    /// Synchronizes live `GobSight` Force Sight colours for every simulated creature in the area
+    /// (Exile, Visas, companions, and NPCs whose alignment shifted) across their body, attached
+    /// head (`headhook`), and attached headgear (`gogglehook`) sharing `top_instance(i) == body`.
+    pub(crate) fn sync_creature_force_sight(&self, scene: &mut Scene) {
+        let Some(area) = self.runner.server.area.as_ref() else {
+            return;
+        };
+        let inst_len = scene.instances.len();
+        if inst_len == 0 {
+            return;
+        }
+        if scene.gob_flags.sight.len() < inst_len {
+            scene.gob_flags.sight.resize(inst_len, None);
+        }
+
+        let mut by_body: Vec<(usize, tsl_render::part_draw::GobSight)> =
+            Vec::with_capacity(self.instances.len() + 1);
+        let push_creature = |by_body: &mut Vec<(usize, tsl_render::part_draw::GobSight)>,
+                             id: u32,
+                             body: usize| {
+            if body >= inst_len || id == INVALID {
+                return;
+            }
+            let Some(cr) = area.creature(ObjectId(id)) else {
+                return;
+            };
+            let override_col =
+                tsl_sim::undivided::force_sight_override_colour(&self.runner.server, id);
+            let sight = tsl_render::part_draw::GobSight::creature_with_colour(
+                cr.data.stats.good_evil,
+                cr.data.stats.race,
+                override_col,
+            );
+            if let Some((_, existing)) = by_body.iter_mut().find(|(b, _)| *b == body) {
+                *existing = sight;
+            } else {
+                by_body.push((body, sight));
+            }
+        };
+
+        for (&id, &body) in &self.instances {
+            push_creature(&mut by_body, id, body);
+        }
+        if let Some(body) = self.pc_instance
+            && self.pc != INVALID
+        {
+            push_creature(&mut by_body, self.pc, body);
+        }
+        if by_body.is_empty() {
+            return;
+        }
+
+        for i in 0..inst_len {
+            let kind = scene.instances[i].placed.kind;
+            if !matches!(kind, ObjectKind::Creature | ObjectKind::Item) {
+                continue;
+            }
+            let mut top = i;
+            for _ in 0..64 {
+                match scene.instances.get(top).and_then(|inst| inst.attach) {
+                    Some((parent, _)) => top = parent,
+                    None => break,
+                }
+            }
+            let Some(&(_, sight)) = by_body.iter().find(|&&(b, _)| b == top) else {
+                continue;
+            };
+            let is_creature_part = kind == ObjectKind::Creature;
+            let is_headgear = kind == ObjectKind::Item
+                && scene.instances[i].attach.is_some_and(|(parent, _)| {
+                    parent != top
+                        && scene
+                            .instances
+                            .get(parent)
+                            .is_some_and(|p| p.placed.kind == ObjectKind::Creature)
+                });
+            if is_creature_part || is_headgear {
+                scene.gob_flags.sight[i] = Some(sight);
+            }
+        }
     }
 
     /// The per-frame mirror of the creatures: the attacks, bolts and swings the server resolved, and each creature
@@ -3353,6 +3439,8 @@ impl PlaySim {
         // Mirror custom per-room particle emitter tint (e.g., Visas Ravager `851nih46` Undivided
         // purple-smoke meditation).
         scene.room_emitter_tint = self.runner.server.cutscene.room_emitter_tint.clone();
+        // Sync live Force Sight GobSight colours across every creature's body + head + headgear.
+        self.sync_creature_force_sight(scene);
         // Subtle royal-amethyst Force-harmony aura light following Undivided (Purple) PC in 3D space.
         if self.pc != INVALID {
             let tier = tsl_sim::undivided::undivided_tier(&self.runner.server, self.pc);
@@ -6736,6 +6824,322 @@ mod tests {
                     assert_zero_placeable_scrambling(&sim_s, &sc204, "AUTOSAVE->204tel");
                 }
             }
+        }
+    }
+
+    /// Live per-frame `gob_flags.sight` sync test across body + attached head + attached headgear,
+    /// party leader swap (Kreia viewing the Exile in Force Sight), alignment progression, and
+    /// vanilla Light Side / Dark Side preservation.
+    #[test]
+    fn force_sight_live_sync_body_head_headgear_and_party_swap() {
+        let mut server = Server::blank_for_test();
+        let masks = tsl_walkmesh::MaterialMasks { walkable: 0, walk_check: 0, line_of_sight: 0, all: 0 };
+        let wm = tsl_walkmesh::Area::new(
+            &tsl_formats::lyt::Layout::default(),
+            tsl_walkmesh::SurfaceMaterials::from_masks(masks),
+            |_| Ok(None),
+        )
+        .unwrap();
+        let mut area = tsl_sim::area::Area::new(tsl_world::Area::new(ObjectId(1)), wm);
+        let mut add_sim_cr = |id: u32, tag: &[u8], ge: u16, race: u16, player_created: u32| {
+            let oid = ObjectId(id);
+            let mut c = tsl_world::Creature::new(oid);
+            c.object.tag = tag.to_vec();
+            c.stats.good_evil = ge;
+            c.stats.race = race;
+            c.player_created = player_created;
+            c.stats.is_pc = player_created;
+            c.party_member = 1;
+            area.list.push(oid);
+            area.objects.insert(
+                oid,
+                Thing::Creature(Box::new(tsl_sim::area::Creature {
+                    data: c,
+                    pathfind: tsl_walkmesh::Walker::new(id, 0.4, 0.4, 1.8),
+                })),
+            );
+            id
+        };
+        let exile_id = add_sim_cr(0x8000_0010, b"exile", 50, 6, 1);
+        let kreia_id = add_sim_cr(0x8000_0011, b"kreia", 50, 6, 0);
+        let visas_id = add_sim_cr(0x8000_0012, b"visasmarr", 50, 6, 0);
+        server.area = Some(area);
+        server.party.creatures = vec![exile_id, kreia_id, visas_id];
+        server.party.npcs = vec![-1, 6, 9];
+
+        let runner = Runner::new(server, tsl_nwscript::nss::Definitions::parse("").unwrap());
+        let mut sim = PlaySim::for_test_runner(runner, exile_id, true);
+
+        let dummy_mdl = std::rc::Rc::new(
+            tsl_formats::mdl::Model::parse_ascii(
+                b"newmodel m\nbeginmodelgeom m\nnode dummy m\nparent NULL\nendnode\nendmodelgeom m\ndonemodel m\n",
+            )
+            .unwrap(),
+        );
+        let placed = |kind: ObjectKind, name: &str| tsl_render::area::Placed {
+            kind,
+            object: None,
+            model: name.into(),
+            position: [0.0; 3],
+            facing: 0.0,
+            head: None,
+            head_texture: None,
+            texture: None,
+            tweak_colour: None,
+            animation: None,
+            weapons: Vec::new(),
+            client: None,
+            template: name.into(),
+        };
+
+        let mut scene = Scene::blank();
+        let exile_body = scene.add_instance_for_test(dummy_mdl.clone(), placed(ObjectKind::Creature, "exile_body"), None, false);
+        let exile_head = scene.add_instance_for_test(dummy_mdl.clone(), placed(ObjectKind::Creature, "exile_head"), Some((exile_body, 0)), false);
+        let exile_gear = scene.add_instance_for_test(dummy_mdl.clone(), placed(ObjectKind::Item, "exile_visor"), Some((exile_head, 0)), false);
+        let exile_saber = scene.add_instance_for_test(dummy_mdl.clone(), placed(ObjectKind::Item, "exile_saber"), Some((exile_body, 0)), false);
+        let kreia_body = scene.add_instance_for_test(dummy_mdl.clone(), placed(ObjectKind::Creature, "kreia_body"), None, false);
+        let kreia_head = scene.add_instance_for_test(dummy_mdl.clone(), placed(ObjectKind::Creature, "kreia_head"), Some((kreia_body, 0)), false);
+        let visas_body = scene.add_instance_for_test(dummy_mdl.clone(), placed(ObjectKind::Creature, "visas_body"), None, false);
+        let visas_head = scene.add_instance_for_test(dummy_mdl.clone(), placed(ObjectKind::Creature, "visas_head"), Some((visas_body, 0)), false);
+
+        sim.pc_instance = Some(exile_body);
+        sim.instances.insert(kreia_id, kreia_body);
+        sim.instances.insert(visas_id, visas_body);
+
+        // 1. Fresh 0-pt Balance Zone: Exile body + head + headgear AND balanced Force-bonded Visas all sync to subtle lavender purple!
+        sim.sync_creature_force_sight(&mut scene);
+        let expected_0 = tsl_render::part_draw::GobSight::creature_with_colour(
+            50,
+            6,
+            Some(tsl_sim::undivided::balance_zone_purple_colour(0)),
+        );
+        let expected_vanilla_50 = tsl_render::part_draw::GobSight::creature(50, 6);
+        assert_eq!(scene.gob_flags.sight(exile_body), Some(expected_0));
+        assert_eq!(scene.gob_flags.sight(exile_head), Some(expected_0));
+        assert_eq!(scene.gob_flags.sight(exile_gear), Some(expected_0), "headgear on head's gogglehook must match body+head");
+        assert_eq!(scene.gob_flags.sight(exile_saber), None, "handheld weapon must stay untouched");
+        assert_eq!(scene.gob_flags.sight(visas_body), Some(expected_0));
+        assert_eq!(scene.gob_flags.sight(visas_head), Some(expected_0));
+        assert_eq!(scene.gob_flags.sight(kreia_body), Some(expected_vanilla_50));
+        assert_eq!(scene.gob_flags.sight(kreia_head), Some(expected_vanilla_50));
+
+        // 2. Swap party control to Kreia + accumulate 100 total alignment points -> live sync upgrades Exile (now follower) & Visas!
+        sim.runner.server.party.controlled = Some(kreia_id);
+        sim.pc = kreia_id;
+        sim.pc_instance = Some(kreia_body);
+        sim.instances.remove(&kreia_id);
+        sim.instances.insert(exile_id, exile_body);
+        tsl_sim::undivided::set_global(&mut sim.runner.server, "G_PC_Light_Total", 50);
+        tsl_sim::undivided::set_global(&mut sim.runner.server, "G_PC_Dark_Total", 50);
+        sim.sync_creature_force_sight(&mut scene);
+        let expected_100 = tsl_render::part_draw::GobSight::creature_with_colour(
+            50,
+            6,
+            Some(tsl_sim::undivided::balance_zone_purple_colour(100)),
+        );
+        assert_eq!(scene.gob_flags.sight(exile_body), Some(expected_100));
+        assert_eq!(scene.gob_flags.sight(exile_head), Some(expected_100));
+        assert_eq!(scene.gob_flags.sight(exile_gear), Some(expected_100));
+        assert_eq!(scene.gob_flags.sight(visas_body), Some(expected_100));
+        assert_eq!(scene.gob_flags.sight(kreia_body), Some(expected_vanilla_50));
+
+        // 3. Pure Light Side (95) & Pure Dark Side (5) immediately switch Exile body+head+headgear to vanilla blue / red.
+        if let Some(Thing::Creature(c)) = sim.runner.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(exile_id)) {
+            c.data.stats.good_evil = 95;
+        }
+        sim.sync_creature_force_sight(&mut scene);
+        let expected_ls = tsl_render::part_draw::GobSight::creature(95, 6);
+        assert_eq!(scene.gob_flags.sight(exile_body), Some(expected_ls));
+        assert_eq!(scene.gob_flags.sight(exile_head), Some(expected_ls));
+        assert_eq!(scene.gob_flags.sight(exile_gear), Some(expected_ls));
+
+        if let Some(Thing::Creature(c)) = sim.runner.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(exile_id)) {
+            c.data.stats.good_evil = 5;
+        }
+        sim.sync_creature_force_sight(&mut scene);
+        let expected_ds = tsl_render::part_draw::GobSight::creature(5, 6);
+        assert_eq!(scene.gob_flags.sight(exile_body), Some(expected_ds));
+        assert_eq!(scene.gob_flags.sight(exile_head), Some(expected_ds));
+        assert_eq!(scene.gob_flags.sight(exile_gear), Some(expected_ds));
+    }
+
+    /// Headless GPU Force Sight render test on a real KOTOR II Exile (body + attached head):
+    /// renders 5 states (`0-pt balanced`, `50-pt balanced`, `100-pt balanced`, `pure LS 100`,
+    /// `pure DS 0`), verifies purple progression, LS blue, DS red, and attached head-matches-body
+    /// parity on actual GPU pixels, and optionally exports a 5-panel comparison PNG when
+    /// `PR_FORCE_SIGHT_COMPARE_PNG` is set.
+    #[test]
+    fn force_sight_purple_progression_gpu_render_and_head_body_parity() {
+        use tsl_render::camera::Camera;
+        use tsl_render::gpu::{FogMode, Gpu, Options};
+
+        let Some(game) = install() else { return };
+        let Ok(mut res) = Resources::new(&game, Some("202tel"), tsl_render::resources::DEFAULT_TEXTURE_PACK) else {
+            return;
+        };
+        let Ok(area) = Area::load(&mut res, "202tel", true) else { return };
+        let mut scene = Scene::build(&mut res, &area, 0.0);
+        let mut sim = PlaySim::new(&game, None, "202tel", &scene, None).expect("load 202tel sim");
+        sim.bootstrap_redeemed_party(&mut scene, Vec3::ZERO, 0.0);
+
+        let exile_id = tsl_sim::undivided::exile_id(&sim.runner.server).expect("exile_id");
+        let exile_body = if let Some(inst) = sim.instance_of(exile_id) {
+            inst
+        } else {
+            let exile_data = sim
+                .runner
+                .creature_of(exile_id)
+                .expect("Exile creature in server")
+                .data
+                .clone();
+            let built = scene.add_sim_creature(&exile_data).expect("spawn Exile 3D body+head");
+            sim.pc_instance = Some(built);
+            built
+        };
+        let exile_head = scene
+            .object_instances(exile_body)
+            .into_iter()
+            .find(|&i| i != exile_body && scene.instances[i].placed.kind == ObjectKind::Creature)
+            .expect("Exile must have an attached head instance");
+
+        // Isolate the Exile cleanly against a neutral dark Force Sight backdrop so measurements
+        // strictly measure the Exile's rendered body & attached head pixels with zero room clutter.
+        let exile_parts = scene.object_instances(exile_body);
+        for (i, inst) in scene.instances.iter_mut().enumerate() {
+            if exile_parts.contains(&i) {
+                inst.hidden = false;
+                inst.force_visible = true;
+            } else {
+                inst.hidden = true;
+            }
+        }
+        let pos = Vec3::new(0.0, 0.0, 0.0);
+        // Face -Y (toward camera at y = -2.35): in KOTOR II models face +Y at rot_z = 0, so PI faces -Y.
+        scene.set_transform(exile_body, pos, std::f32::consts::PI);
+        scene.time = 0.512; // peak Force Sight pulse (~1.0)
+        scene.update(scene.time);
+
+        let wgpu_inst = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
+        let Ok(mut gpu) = pollster::block_on(Gpu::new(&wgpu_inst, None, 1)) else {
+            return;
+        };
+        gpu.load_scene(&scene);
+        gpu.frame_effects_mut().force_sight = true;
+
+        let panel_w = 220u32;
+        let panel_h = 340u32;
+        let opts = Options {
+            width: panel_w,
+            height: panel_h,
+            samples: 1,
+            fog: FogMode::Off,
+            gamma: 1.0,
+            clear: [0.03, 0.03, 0.04],
+            glow: false,
+            soft_shadows: false,
+        };
+        let cam = Camera::looking_at(Vec3::new(0.0, -2.35, 0.98), Vec3::new(0.0, 0.0, 0.96));
+
+        // Sample average RGB of non-background pixels inside a vertical slice `[y0..y1)`.
+        let sample_lit_band = |rgba: &[u8], y0: u32, y1: u32| -> ([f32; 3], usize) {
+            let (mut r, mut g, mut b, mut n) = (0.0f32, 0.0f32, 0.0f32, 0usize);
+            for y in y0..y1 {
+                for x in 40..(panel_w - 40) {
+                    let i = ((y * panel_w + x) * 4) as usize;
+                    let pr = rgba[i] as f32 / 255.0;
+                    let pg = rgba[i + 1] as f32 / 255.0;
+                    let pb = rgba[i + 2] as f32 / 255.0;
+                    if pr.max(pg).max(pb) > 0.09 {
+                        r += pr;
+                        g += pg;
+                        b += pb;
+                        n += 1;
+                    }
+                }
+            }
+            assert!(n >= 50, "expected >= 50 lit Exile pixels in band y={y0}..{y1}, got {n}");
+            ([r / n as f32, g / n as f32, b / n as f32], n)
+        };
+
+        let cases: [(&str, u16, u8, u8); 5] = [
+            ("balanced_0", 50, 0, 0),
+            ("balanced_50", 50, 25, 25),
+            ("balanced_100", 50, 50, 50),
+            ("pure_ls_100", 100, 100, 0),
+            ("pure_ds_0", 0, 0, 100),
+        ];
+
+        let mut panels: Vec<Vec<u8>> = Vec::with_capacity(cases.len());
+        let mut head_means: Vec<[f32; 3]> = Vec::with_capacity(cases.len());
+        let mut body_means: Vec<[f32; 3]> = Vec::with_capacity(cases.len());
+
+        for &(_label, ge, ls, ds) in &cases {
+            if let Some(Thing::Creature(c)) = sim.runner.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(exile_id)) {
+                c.data.stats.good_evil = ge;
+            }
+            tsl_sim::undivided::set_global(&mut sim.runner.server, "G_PC_Light_Total", ls);
+            tsl_sim::undivided::set_global(&mut sim.runner.server, "G_PC_Dark_Total", ds);
+            tsl_sim::undivided::set_global(&mut sim.runner.server, tsl_sim::phase_a::GLOBAL_UNDIVIDED_PTS, 0);
+            sim.sync_creature_force_sight(&mut scene);
+            assert_eq!(
+                scene.gob_flags.sight(exile_head),
+                scene.gob_flags.sight(exile_body),
+                "attached head GobSight must match body GobSight"
+            );
+
+            let rgba = gpu.render_rgba(&scene, &cam, &opts, &mut |_, _, _, _| {}).expect("render_rgba");
+            let (h_rgb, _) = sample_lit_band(&rgba, 30, 88);
+            let (b_rgb, _) = sample_lit_band(&rgba, 110, 240);
+            head_means.push(h_rgb);
+            body_means.push(b_rgb);
+            panels.push(rgba);
+        }
+
+        // Verify progressive purple: 0 pts (subtle) -> 50 pts (mid) -> 100 pts (bright deep violet).
+        let (b0, b50, b100, bls, bds) = (body_means[0], body_means[1], body_means[2], body_means[3], body_means[4]);
+        let (h0, h50, h100, hls, hds) = (head_means[0], head_means[1], head_means[2], head_means[3], head_means[4]);
+
+        // 0-pts balanced = subtle purple (B > R > G, not blown-out neon)
+        assert!(b0[2] > b0[0] && b0[0] > b0[1], "0-pt body must be purple (B>R>G), got {b0:?}");
+        assert!(h0[2] > h0[0] && h0[0] > h0[1], "0-pt head must be purple (B>R>G), got {h0:?}");
+        assert!(b0[2] < 0.72, "0-pt body must be subtle glow (not neon), got {b0:?}");
+
+        // 0 -> 50 -> 100 strictly increases purple intensity & saturation on BOTH body and head!
+        assert!(b50[2] > b0[2] + 0.12 && b100[2] > b50[2] + 0.04, "body purple blue must grow: 0={b0:?} 50={b50:?} 100={b100:?}");
+        assert!(b100[0] > b0[0] + 0.20 && (b100[2] - b100[1]) > (b0[2] - b0[1]) + 0.35, "100-pt body must be brighter & deeper purple: 0={b0:?} 100={b100:?}");
+        assert!(h50[2] > h0[2] + 0.10 && h100[2] > h50[2] + 0.02, "attached head purple must grow with body: 0={h0:?} 50={h50:?} 100={h100:?}");
+        assert!(h100[0] > h0[0] + 0.18 && h100[2] > h100[0] && h100[0] > h100[1], "100-pt head must match deep purple: {h100:?}");
+
+        // Pure LS (100) = blue, Pure DS (0) = red on BOTH body and head!
+        assert!(bls[2] > 0.75 && bls[0] < 0.18 && hls[2] > 0.75 && hls[0] < 0.20, "pure LS must stay blue: body={bls:?} head={hls:?}");
+        assert!(bds[0] > 0.75 && bds[2] < 0.18 && hds[0] > 0.75 && hds[2] < 0.20, "pure DS must stay red: body={bds:?} head={hds:?}");
+
+        // Optional visual comparison strip PNG (5 panels: 0-pt | 50-pt | 100-pt | Pure LS | Pure DS).
+        if let Some(out_path) = std::env::var_os("PR_FORCE_SIGHT_COMPARE_PNG").filter(|v| !v.is_empty()) {
+            let gap = 4u32;
+            let total_w = panel_w * panels.len() as u32 + gap * (panels.len() as u32 - 1);
+            let mut strip = vec![24u8; (total_w * panel_h * 4) as usize];
+            for px in strip.chunks_exact_mut(4) {
+                px[3] = 255;
+            }
+            for (idx, p) in panels.iter().enumerate() {
+                let x_off = idx as u32 * (panel_w + gap);
+                for y in 0..panel_h {
+                    let src_row = (y * panel_w * 4) as usize;
+                    let dst_row = ((y * total_w + x_off) * 4) as usize;
+                    strip[dst_row..dst_row + (panel_w * 4) as usize]
+                        .copy_from_slice(&p[src_row..src_row + (panel_w * 4) as usize]);
+                }
+            }
+            let path = std::path::PathBuf::from(out_path);
+            if let Some(parent) = path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            tsl_render::gpu::write_png(&path, total_w, panel_h, &strip).expect("write comparison PNG");
+            println!(
+                "force_sight_compare: saved {} ({total_w}x{panel_h}) | 0pt body={b0:?} head={h0:?} | 50pt body={b50:?} head={h50:?} | 100pt body={b100:?} head={h100:?} | LS body={bls:?} | DS body={bds:?}",
+                path.display()
+            );
         }
     }
 }

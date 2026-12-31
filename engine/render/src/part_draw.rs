@@ -149,13 +149,41 @@ impl GobSight {
     /// the racial type is 5 (a droid), the alignment's colour (tsl-net `alignment_colour`, the 0x1000 bit)
     /// set. A door carries only; every other Gob nothing.
     pub fn creature(alignment: u16, racial_type: u16) -> GobSight {
+        Self::creature_with_colour(alignment, racial_type, None)
+    }
+
+    /// Like [`GobSight::creature`], with an optional RGBA Force Sight aura override (e.g. the
+    /// Exile's progressive Balance Zone purple aura from `tsl_sim::undivided`). Droids
+    /// (`racial_type == 5`) stay non-highlighted regardless of override.
+    pub fn creature_with_colour(
+        alignment: u16,
+        racial_type: u16,
+        override_colour: Option<[f32; 4]>,
+    ) -> GobSight {
+        let rgba = override_colour
+            .unwrap_or_else(|| tsl_net::client::creature_apply::alignment_colour(alignment));
         GobSight {
             highlighted: racial_type != 5,
             translucent: true,
             word_20: alignment,
-            highlight_colour: tsl_net::client::creature_apply::alignment_colour(alignment).map(f32::to_bits),
+            highlight_colour: rgba.map(f32::to_bits),
             ..GobSight::default()
         }
+    }
+
+    /// Returns `[r, g, b, pulsed_alpha]` when `self.highlighted` is true (matching [`force_sight`]'s
+    /// exact `pulse(time_ms)` modulation), or `None` for non-highlighted Gobs (droids, doors, rooms).
+    pub fn pulsed_highlight(self, time_ms: u32) -> Option<[f32; 4]> {
+        if !self.highlighted {
+            return None;
+        }
+        let p = pulse(time_ms);
+        let [r, g, b, a] = self.highlight_colour;
+        let rf = f32::from_bits(x87_float(r));
+        let gf = f32::from_bits(x87_float(g));
+        let bf = f32::from_bits(x87_float(b));
+        let af = f32::from_bits(x87_float(a)) * p;
+        Some([rf, gf, bf, af])
     }
 
     pub fn door() -> GobSight {
@@ -717,5 +745,28 @@ mod tests {
         assert_eq!((programs.built, programs.programs[0]), (0x20, 0x1000));
         assert_eq!(holo_slot(5), holo_slot(6));
         assert_eq!(holo_slot(0xf), Some((8, 2)));
+    }
+
+    #[test]
+    fn gob_sight_creature_with_colour_and_pulsed_highlight_match_force_sight_state() {
+        // None override matches vanilla GobSight::creature identically.
+        assert_eq!(GobSight::creature_with_colour(50, 6, None), GobSight::creature(50, 6));
+        assert_eq!(GobSight::creature_with_colour(100, 6, None), GobSight::creature(100, 6));
+
+        // Custom purple override sets highlight_colour and pulsed_highlight matches force_sight_state bit-for-bit.
+        let purple = [0.64f32, 0.10, 1.0, 0.85];
+        let gob = GobSight::creature_with_colour(50, 6, Some(purple));
+        assert!(gob.highlighted && gob.translucent);
+        for time_ms in [0u32, 256, 512, 1024] {
+            let s = force_sight_state(Some(gob), SIGHT_FLAT.0, SIGHT_FLAT.1, [0; 4], false, time_ms);
+            let pulsed = gob.pulsed_highlight(time_ms).expect("highlighted creature");
+            assert_eq!(pulsed.map(f32::to_bits), s.colour, "pulsed_highlight must match force_sight_state at t={time_ms}");
+        }
+
+        // Droid (race == 5) remains non-highlighted even if an override colour is passed.
+        let droid = GobSight::creature_with_colour(50, 5, Some(purple));
+        assert!(!droid.highlighted && droid.translucent);
+        assert_eq!(droid.pulsed_highlight(512), None);
+        assert_eq!(GobSight::door().pulsed_highlight(512), None);
     }
 }

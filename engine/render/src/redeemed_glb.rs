@@ -2353,6 +2353,9 @@ struct PbrDrawUniform {
     trauma: [f32; 4],
     wounds: [[f32; 4]; 4],
     uv_scroll_pulse: [f32; 4],
+    /// Force Sight pulsed highlight colour `[r, g, b, pulsed_alpha]` when bit 5 (`32u`) of
+    /// `hemi_sky.w` is set; ignored outside Force Sight (`globals.misc.z <= 0.5`).
+    sight_highlight: [f32; 4],
 }
 
 const _: () = assert!(size_of::<PbrDrawUniform>() as u64 <= PBR_DRAW_STRIDE);
@@ -3907,6 +3910,17 @@ impl RedeemedPbrGpu {
                 .min(scene.instances.get(top_idx).map_or(1.0, |t| t.gob.alpha.min(t.gob.material.alpha)))
                 .clamp(0.0, 1.0);
             let gob_faded = gob_alpha < 0.99;
+            let sight_time_ms = (scene.time.max(0.0) * 1000.0) as u32;
+            let own_sight = scene.gob_flags.sight(inst_idx);
+            let inst_sight = own_sight.or_else(|| {
+                (inst.placed.kind == crate::area::ObjectKind::Creature)
+                    .then(|| scene.gob_flags.sight(top_idx))
+                    .flatten()
+            });
+            let (sight_highlight, sight_flag_bit) = match inst_sight.and_then(|s| s.pulsed_highlight(sight_time_ms)) {
+                Some(col) => (col, 32u32),
+                None => ([0.0; 4], 0u32),
+            };
 
             for (p_idx, prim) in gpu_inst.template.primitives.iter().enumerate() {
                 if !prim.skinned && gpu_inst.state.node_is_hidden(prim.node_idx) {
@@ -3946,7 +3960,7 @@ impl RedeemedPbrGpu {
                 } else {
                     meta.uv_scroll_pulse
                 };
-                let hemi_flags = (fog_bit | meta.pulse_bit) as f32;
+                let hemi_flags = (fog_bit | meta.pulse_bit | sight_flag_bit) as f32;
                 let uniform = PbrDrawUniform {
                     model: model_mat.to_cols_array_2d(),
                     base_color,
@@ -3974,6 +3988,7 @@ impl RedeemedPbrGpu {
                     ],
                     wounds,
                     uv_scroll_pulse,
+                    sight_highlight,
                 };
                 let dst_off = slot as usize * PBR_DRAW_STRIDE as usize;
                 self.uniform_bytes[dst_off..dst_off + size_of::<PbrDrawUniform>()]
@@ -7067,6 +7082,316 @@ mod tests {
             let st = pbr.frame_stats();
             assert!(st.draws > 0, "pr_261_snow MUST render inside Polar Vision, got draws=0");
         }
+
+        let _ = std::fs::remove_file(&tmp);
+    }
+
+    /// Minimal unskinned opaque PBR quad GLB (facing `-Y` toward camera at `y < 0`, centered at
+    /// `z = 0.65`, neutral grey albedo `[150, 150, 150, 255]`) for deterministic Force Sight GPU tests.
+    fn build_synthetic_force_sight_quad_glb() -> Vec<u8> {
+        let mut bin: Vec<u8> = Vec::new();
+        let mut push_bin = |data: &[u8]| -> (usize, usize) {
+            pad4(&mut bin, 0);
+            let off = bin.len();
+            bin.extend_from_slice(data);
+            (off, data.len())
+        };
+        let positions: [[f32; 3]; 4] = [
+            [-0.45, 0.0, 0.15],
+            [0.45, 0.0, 0.15],
+            [0.45, 0.0, 1.15],
+            [-0.45, 0.0, 1.15],
+        ];
+        let normals: [[f32; 3]; 4] = [[0.0, -1.0, 0.0]; 4];
+        let uvs: [[f32; 2]; 4] = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+        let indices: [u16; 6] = [0, 1, 2, 0, 2, 3];
+        let albedo_png = encode_png_2x2(&[
+            150, 150, 150, 255, 150, 150, 150, 255, 150, 150, 150, 255, 150, 150, 150, 255,
+        ]);
+        let (bv_pos_off, bv_pos_len) = push_bin(bytemuck::cast_slice(&positions));
+        let (bv_nrm_off, bv_nrm_len) = push_bin(bytemuck::cast_slice(&normals));
+        let (bv_uv_off, bv_uv_len) = push_bin(bytemuck::cast_slice(&uvs));
+        let (bv_idx_off, bv_idx_len) = push_bin(bytemuck::cast_slice(&indices));
+        let (bv_img_off, bv_img_len) = push_bin(&albedo_png);
+        pad4(&mut bin, 0);
+
+        let json = format!(
+            r#"{{
+              "asset": {{"version": "2.0", "extras": {{"odyssey_z_up": true}}}},
+              "scene": 0,
+              "scenes": [{{"nodes": [0]}}],
+              "nodes": [{{"name": "body_quad", "mesh": 0}}],
+              "meshes": [{{
+                "name": "body_mesh",
+                "primitives": [{{
+                  "attributes": {{"POSITION": 0, "NORMAL": 1, "TEXCOORD_0": 2}},
+                  "indices": 3,
+                  "material": 0
+                }}]
+              }}],
+              "materials": [{{
+                "name": "body_mat",
+                "pbrMetallicRoughness": {{
+                  "baseColorFactor": [1.0, 1.0, 1.0, 1.0],
+                  "metallicFactor": 0.0,
+                  "roughnessFactor": 0.85,
+                  "baseColorTexture": {{"index": 0}}
+                }},
+                "alphaMode": "OPAQUE",
+                "doubleSided": true
+              }}],
+              "textures": [{{"source": 0}}],
+              "images": [{{"bufferView": 4, "mimeType": "image/png"}}],
+              "buffers": [{{"byteLength": {bin_len}}}],
+              "bufferViews": [
+                {{"buffer": 0, "byteOffset": {bv_pos_off}, "byteLength": {bv_pos_len}}},
+                {{"buffer": 0, "byteOffset": {bv_nrm_off}, "byteLength": {bv_nrm_len}}},
+                {{"buffer": 0, "byteOffset": {bv_uv_off}, "byteLength": {bv_uv_len}}},
+                {{"buffer": 0, "byteOffset": {bv_idx_off}, "byteLength": {bv_idx_len}}},
+                {{"buffer": 0, "byteOffset": {bv_img_off}, "byteLength": {bv_img_len}}}
+              ],
+              "accessors": [
+                {{"bufferView": 0, "componentType": 5126, "count": 4, "type": "VEC3", "min": [-0.45, 0.0, 0.15], "max": [0.45, 0.0, 1.15]}},
+                {{"bufferView": 1, "componentType": 5126, "count": 4, "type": "VEC3"}},
+                {{"bufferView": 2, "componentType": 5126, "count": 4, "type": "VEC2"}},
+                {{"bufferView": 3, "componentType": 5123, "count": 6, "type": "SCALAR"}}
+              ]
+            }}"#,
+            bin_len = bin.len(),
+        );
+        let mut json_bytes = json.into_bytes();
+        pad4(&mut json_bytes, b' ');
+        let total = 12 + 8 + json_bytes.len() + 8 + bin.len();
+        let mut out = Vec::with_capacity(total);
+        out.extend_from_slice(&GLB_MAGIC.to_le_bytes());
+        out.extend_from_slice(&GLB_VERSION_2.to_le_bytes());
+        out.extend_from_slice(&(total as u32).to_le_bytes());
+        out.extend_from_slice(&(json_bytes.len() as u32).to_le_bytes());
+        out.extend_from_slice(&CHUNK_JSON.to_le_bytes());
+        out.extend_from_slice(&json_bytes);
+        out.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+        out.extend_from_slice(&CHUNK_BIN.to_le_bytes());
+        out.extend_from_slice(&bin);
+        out
+    }
+
+    #[test]
+    fn force_sight_pbr_character_receives_gob_sight_purple_blue_red_not_grey() {
+        use crate::area::{ObjectKind, Placed};
+        use crate::camera::Camera;
+        use crate::gpu::{FogMode, Gpu, Options};
+        use crate::part_draw::GobSight;
+
+        let instance = wgpu::Instance::new(&wgpu::InstanceDescriptor::default());
+        let Ok(mut gpu) = pollster::block_on(Gpu::new(&instance, None, 1)) else {
+            return;
+        };
+
+        let tmp = std::env::temp_dir().join(format!(
+            "pr_force_sight_pbr_body_{}.glb",
+            std::process::id()
+        ));
+        std::fs::write(&tmp, build_synthetic_force_sight_quad_glb()).expect("write test glb");
+        let mut overrides = HashMap::new();
+        overrides.insert("pr_fs_pbr_body".to_string(), tmp.clone());
+        gpu.set_redeemed_models(&overrides);
+
+        let body_ascii = "newmodel pr_fs_pbr_body\nbeginmodelgeom pr_fs_pbr_body\nnode dummy pr_fs_pbr_body\nparent NULL\nendnode\nnode dummy headhook\nparent pr_fs_pbr_body\nposition 0.0 0.0 1.25\nendnode\nendmodelgeom pr_fs_pbr_body\ndonemodel pr_fs_pbr_body\n";
+        let body_model = Rc::new(tsl_formats::mdl::Model::parse_ascii(body_ascii.as_bytes()).expect("body mdl"));
+        // Attached vanilla head quad sitting right above the PBR body (z = 1.25..1.75) so we verify
+        // PBR body + vanilla head match seamlessly in Force Sight!
+        let head_ascii = "\
+newmodel pr_fs_van_head
+beginmodelgeom pr_fs_van_head
+node dummy pr_fs_van_head
+parent NULL
+endnode
+node trimesh head_face
+parent pr_fs_van_head
+diffuse 0.6 0.6 0.6
+ambient 0.6 0.6 0.6
+bitmap NULL
+verts 4
+-0.25 0.0 0.0
+0.25 0.0 0.0
+0.25 0.0 0.45
+-0.25 0.0 0.45
+faces 2
+0 1 2 1 0 1 2 0
+0 2 3 1 0 2 3 0
+tverts 4
+0.0 0.0 0.0
+1.0 0.0 0.0
+1.0 1.0 0.0
+0.0 1.0 0.0
+endnode
+endmodelgeom pr_fs_van_head
+donemodel pr_fs_van_head
+";
+        let head_model = Rc::new(tsl_formats::mdl::Model::parse_ascii(head_ascii.as_bytes()).expect("head mdl"));
+
+        let mut scene = Scene::blank();
+        scene.time = 0.512; // peak Force Sight pulse (~1.0)
+        let body_placed = Placed {
+            kind: ObjectKind::Creature,
+            object: None,
+            model: "pr_fs_pbr_body".into(),
+            position: [0.0, 0.0, 0.0],
+            facing: 0.0,
+            head: None,
+            head_texture: None,
+            texture: None,
+            tweak_colour: None,
+            animation: None,
+            template: "pr_fs_pbr_body".into(),
+            weapons: Vec::new(),
+            client: None,
+        };
+        let body_idx = scene.add_instance_for_test(body_model, body_placed, None, false);
+        scene.instances[body_idx].force_visible = true;
+        let head_placed = Placed {
+            kind: ObjectKind::Creature,
+            object: None,
+            model: "pr_fs_van_head".into(),
+            position: [0.0, 0.0, 0.0],
+            facing: 0.0,
+            head: None,
+            head_texture: None,
+            texture: None,
+            tweak_colour: None,
+            animation: None,
+            template: "pr_fs_van_head".into(),
+            weapons: Vec::new(),
+            client: None,
+        };
+        let head_idx = scene.add_instance_for_test(head_model, head_placed, Some((body_idx, 1)), false);
+        scene.instances[head_idx].force_visible = true;
+        // Push the attached vanilla head's DrawItem with the exact same neutral-grey [150,150,150]
+        // diffuse albedo as the PBR body so we verify pixel-accurate PBR-body + vanilla-head parity!
+        let grey_tex = Rc::new(crate::resources::LoadedTexture {
+            name: "pr_fs_test_grey".into(),
+            has_alpha: false,
+            alpha_mean: 1.0,
+            texture: tsl_formats::texture::Texture {
+                width: 1,
+                height: 1,
+                format: tsl_formats::texture::PixelFormat::Rgba,
+                layers: vec![vec![vec![150, 150, 150, 255]]],
+                cube: false,
+                txi: None,
+                alpha_test: 0.0,
+            },
+            txi: tsl_formats::txi::Txi::default(),
+        });
+        scene.items.push(crate::scene::DrawItem {
+            instance: head_idx,
+            node: 0,
+            name: "head_face".into(),
+            geometry: Rc::new(crate::scene::Geometry {
+                positions: vec![
+                    [-0.25, 0.0, 0.0],
+                    [0.25, 0.0, 0.0],
+                    [0.25, 0.0, 0.45],
+                    [-0.25, 0.0, 0.45],
+                ],
+                normals: vec![[0.0, -1.0, 0.0]; 4],
+                uv0: vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]],
+                uv1: vec![[0.0, 0.0]; 4],
+                indices: vec![0, 1, 2, 0, 2, 3],
+            }),
+            skin: None,
+            material: crate::scene::Material {
+                diffuse: Vec3::ONE,
+                ambient: Vec3::ONE,
+                self_illum: Vec3::ZERO,
+                diffuse_texture: Some(grey_tex),
+                blending: crate::scene::Blend::Opaque,
+                ..Default::default()
+            },
+            is_object: true,
+            tweak: None,
+            affected_by_fog: false,
+            grass: None,
+            dangly: None,
+            is_skybox_bg: false,
+        });
+        scene.update(scene.time);
+
+        gpu.load_scene(&scene);
+        gpu.frame_effects_mut().force_sight = true;
+
+        let cam = Camera::looking_at(Vec3::new(0.0, -3.2, 0.95), Vec3::new(0.0, 0.0, 0.95));
+        let opts = Options {
+            width: 128,
+            height: 160,
+            samples: 1,
+            fog: FogMode::Off,
+            gamma: 1.0,
+            clear: [0.02, 0.02, 0.02],
+            glow: false,
+            soft_shadows: false,
+        };
+
+        let sample_box = |rgba: &[u8], x0: u32, x1: u32, y0: u32, y1: u32| -> [f32; 3] {
+            let (mut r, mut g, mut b, mut n) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let i = ((y * opts.width + x) * 4) as usize;
+                    r += rgba[i] as f32 / 255.0;
+                    g += rgba[i + 1] as f32 / 255.0;
+                    b += rgba[i + 2] as f32 / 255.0;
+                    n += 1.0;
+                }
+            }
+            [r / n, g / n, b / n]
+        };
+
+        let mut render_with = |sight: GobSight| -> ([f32; 3], [f32; 3]) {
+            scene.gob_flags.sight.resize(scene.instances.len(), None);
+            scene.gob_flags.sight[body_idx] = Some(sight);
+            scene.gob_flags.sight[head_idx] = Some(sight);
+            let rgba = gpu.render_rgba(&scene, &cam, &opts, &mut |_, _, _, _| {}).expect("render_rgba");
+            // Head quad (z=1.25..1.70) projects to y=44..66; PBR body (z=0.15..1.15) projects to y=70..118.
+            let head_rgb = sample_box(&rgba, 56, 72, 48, 62);
+            let body_rgb = sample_box(&rgba, 50, 78, 78, 112);
+            (body_rgb, head_rgb)
+        };
+
+        let p0 = tsl_sim::undivided::balance_zone_purple_colour(0);
+        let p50 = tsl_sim::undivided::balance_zone_purple_colour(50);
+        let p100 = tsl_sim::undivided::balance_zone_purple_colour(100);
+
+        let (b0, h0) = render_with(GobSight::creature_with_colour(50, 6, Some(p0)));
+        let (b50, h50) = render_with(GobSight::creature_with_colour(50, 6, Some(p50)));
+        let (b100, h100) = render_with(GobSight::creature_with_colour(50, 6, Some(p100)));
+        let (b_ls, h_ls) = render_with(GobSight::creature(100, 6));
+        let (b_ds, h_ds) = render_with(GobSight::creature(0, 6));
+        let (b_droid, _) = render_with(GobSight::creature(50, 5));
+
+        // 0-pts balanced PBR body & vanilla head: clearly subtle purple (NOT grey: B > R > G).
+        assert!(b0[2] > b0[0] && b0[0] > b0[1] && (b0[2] - b0[1]) > 0.10, "0-pt PBR body must be subtle purple, got {b0:?}");
+        assert!(h0[2] > h0[0] && h0[0] > h0[1] && (h0[2] - h0[1]) > 0.10, "0-pt vanilla head must be subtle purple, got {h0:?}");
+
+        // Progressive glow & saturation: 0 -> 50 -> 100 strictly grows brighter & deeper royal amethyst (B > R > G)!
+        assert!(b50[2] > b0[2] + 0.15 && b100[2] > b50[2] + 0.02, "PBR purple blue channel must grow 0({b0:?}) -> 50({b50:?}) -> 100({b100:?})");
+        assert!(b100[0] > b50[0] + 0.10 && b50[0] > b0[0] + 0.10, "PBR purple red channel must grow 0({b0:?}) -> 50({b50:?}) -> 100({b100:?})");
+        assert!(b100[2] > b100[0] && b100[0] > b100[1] && b100[1] < b0[1] - 0.08, "100-pt PBR body must stay rich royal amethyst (B>R>G), got {b100:?}");
+        assert!(h100[2] > h0[2] + 0.15 && h100[0] > h0[0] + 0.15 && h100[1] < h0[1] && h100[2] > h100[0], "vanilla head must track body progression: 0={h0:?} 50={h50:?} 100={h100:?}");
+        // PBR body and attached vanilla head with identical [150,150,150] albedo match within 0.06 per channel!
+        for c in 0..3 {
+            assert!((b0[c] - h0[c]).abs() < 0.06, "0-pt PBR body {b0:?} must match vanilla head {h0:?}");
+            assert!((b100[c] - h100[c]).abs() < 0.06, "100-pt PBR body {b100:?} must match vanilla head {h100:?}");
+        }
+
+        // Pure LS (100) = blue, Pure DS (0) = red across BOTH PBR body and vanilla head!
+        assert!(b_ls[2] > 0.80 && b_ls[0] < 0.10 && h_ls[2] > 0.80 && h_ls[0] < 0.10, "LS must be blue: body={b_ls:?} head={h_ls:?}");
+        assert!(b_ds[0] > 0.80 && b_ds[2] < 0.10 && h_ds[0] > 0.80 && h_ds[2] < 0.10, "DS must be red: body={b_ds:?} head={h_ds:?}");
+
+        // Droid (race == 5) stays monochrome grey!
+        assert!(
+            (b_droid[0] - b_droid[1]).abs() < 0.02 && (b_droid[1] - b_droid[2]).abs() < 0.02,
+            "PBR droid must stay monochrome grey in Force Sight, got {b_droid:?}"
+        );
 
         let _ = std::fs::remove_file(&tmp);
     }
