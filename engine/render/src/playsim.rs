@@ -2416,7 +2416,20 @@ impl PlaySim {
                 || inst.placed.template.eq_ignore_ascii_case("pr_ring_screen")
                 || inst.placed.template.eq_ignore_ascii_case("pr_swoop_paddock")
                 || inst.placed.template.eq_ignore_ascii_case("pr_exc_cargo_bay")
+                || inst.placed.template.eq_ignore_ascii_case("pr_tsf_wing_glb")
+                || inst.placed.template.eq_ignore_ascii_case("pr_tsf_arch_glb")
+                || inst.placed.template.eq_ignore_ascii_case("pr_cit_yard")
+                || inst.placed.template.eq_ignore_ascii_case("pr_cit_ts40")
+                || inst.placed.template.eq_ignore_ascii_case("pr_cit_cx9")
+                || inst.placed.template.eq_ignore_ascii_case("pr_cit_aegis4")
+                || inst.placed.template.eq_ignore_ascii_case("pr_cit_viperk")
+                || inst.placed.template.eq_ignore_ascii_case("pr_cit_verdant7")
                 || p.object.tag.starts_with(b"pr_rift_")
+                || p.object.tag.starts_with(b"pr_tsf_")
+                || p.object.tag.starts_with(b"pr_m074_")
+                || p.object.tag.starts_with(b"pr_cit_")
+                || p.object.tag.starts_with(b"pr_yard_")
+                || p.object.tag.starts_with(b"pr_orb_")
                 || p.object.tag.eq_ignore_ascii_case(b"pr_261_rift")
                 || p.object.tag.eq_ignore_ascii_case(b"pr_261_snow")
                 || p.object.tag.eq_ignore_ascii_case(b"pr_tel_ring_rm")
@@ -3428,6 +3441,8 @@ impl PlaySim {
             }
             entries
         };
+        let is_201tel = self.runner.server.module.name.eq_ignore_ascii_case("201tel");
+        let is_202tel = self.runner.server.module.name.eq_ignore_ascii_case("202tel");
         let is_207tel = self.runner.server.module.name.eq_ignore_ascii_case("207tel");
         let is_261tel = self.runner.server.module.name.eq_ignore_ascii_case("261tel");
         let is_003ebo = self.runner.server.module.name.eq_ignore_ascii_case("003ebo");
@@ -3451,6 +3466,8 @@ impl PlaySim {
         for (id, instance, stealth_mode, stealth_run, cloaked, hide, keep_visible_in_dialog, size, pos) in stealth_entries {
             scene.client_stealth(instance, stealth_mode, stealth_run);
             let in_custom_room = (is_207tel && pos[0] > 52.0)
+                || (is_202tel && pos[0] < -70.0 && pos[1] > 40.0)
+                || ((is_201tel || is_202tel) && pos[0] > 160.0 && pos[1] < -80.0)
                 || (is_261tel && pos[2] > 90.0)
                 || (is_003ebo && pos[0] < -80.0)
                 || is_swoop_paddock;

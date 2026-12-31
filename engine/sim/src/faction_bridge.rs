@@ -2048,8 +2048,35 @@ mod tests {
         assert_eq!(read_raw_u8(&r, crate::citadel_orbital::GLOBAL_CIT_TSF_OPS), 1);
         assert_eq!(
             r.server.presentation.move_to_module, 0,
-            "outer orbital module 074 must not emit a bogus retail StartNewModule load"
+            "docking at Module 074 while in 202tel teleports directly into the Yard without StartNewModule"
         );
+        let yard_pos = r.creature_of(pc_id.0).unwrap().data.object.position();
+        assert!(
+            (yard_pos[0] - crate::citadel_hangar_shop::YARD_ENTRY_POS[0]).abs() < 0.05
+                && (yard_pos[1] - crate::citadel_hangar_shop::YARD_ENTRY_POS[1]).abs() < 0.05,
+            "docking at OuterTrade074 must place Exile at YARD_ENTRY_POS, got {yard_pos:?}"
+        );
+        // Docking back at Entertainment081 from Module 074 returns Exile cleanly to 202tel concourse!
+        crate::phase_d::push_arcade_outcome(crate::phase_d::ArcadeOutcome::Citadel(
+            crate::citadel_orbital::CitadelMissionResult {
+                kind: crate::citadel_orbital::CitadelMissionKind::FreeRoamDiscovery,
+                succeeded: true,
+                docked_module: Some(crate::citadel_orbital::CitadelModuleId::Entertainment081),
+                discovered_mask: crate::citadel_orbital::CitadelModuleId::TsfCheckpost132.bit(),
+                runners_disabled: 0,
+                runners_destroyed: 0,
+                peak_sensor_heat: 0,
+                convoy_hull_pct: 100,
+            },
+        ));
+        crate::phase_d::drain_arcade_outcomes(&mut r);
+        let ret_pos = r.creature_of(pc_id.0).unwrap().data.object.position();
+        assert!(
+            (ret_pos[0] - crate::citadel_hangar_shop::PORT_202_RETURN[0]).abs() < 0.05
+                && (ret_pos[1] - crate::citadel_hangar_shop::PORT_202_RETURN[1]).abs() < 0.05,
+            "docking back at Entertainment081 from Yard must return Exile to PORT_202_RETURN, got {ret_pos:?}"
+        );
+        assert_eq!(r.server.presentation.move_to_module, 0);
 
         //    (b) `midgame_factions`: `phase_a::custom_journal_entry` & `phase_b::on_creature_defeated`
         assert!(crate::phase_a::custom_journal_entry(crate::midgame_factions::JRL_MID_NAR, 10).is_some());

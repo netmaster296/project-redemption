@@ -1284,20 +1284,69 @@ pub fn drain_arcade_outcomes(runner: &mut Runner) {
                 if res.succeeded
                     && let Some(dest) = res.docked_module
                 {
-                    let target_mod = match dest {
-                        crate::citadel_orbital::CitadelModuleId::Residential082 => Some("203tel"),
-                        crate::citadel_orbital::CitadelModuleId::Entertainment081 => Some("202tel"),
-                        crate::citadel_orbital::CitadelModuleId::Docking126 => Some("201tel"),
-                        _ => None,
-                    };
-                    if let Some(dest_mod) = target_mod
-                        && crate::phase_a::active_module_lower(runner) != dest_mod
-                    {
+                    let cur_mod = crate::phase_a::active_module_lower(runner);
+                    let pc_pos = crate::disturbances::exile_pc(runner)
+                        .and_then(|id| runner.creature_of(id))
+                        .map(|c| c.data.object.position());
+                    let in_yard = pc_pos.is_some_and(|p| p[0] > 160.0 && p[1] < -80.0);
+                    let in_tsf_wing = pc_pos.is_some_and(|p| p[0] < -70.0 && p[1] > 40.0);
+                    let mut load_retail_mod: Option<&str> = None;
+
+                    match dest {
+                        crate::citadel_orbital::CitadelModuleId::OuterTrade074 => {
+                            if matches!(cur_mod.as_str(), "201tel" | "202tel") {
+                                crate::citadel_hangar_shop::teleport_party_to_yard(runner);
+                            } else {
+                                crate::citadel_hangar_shop::request_arrive_at_yard_on_load();
+                                load_retail_mod = Some("201TEL");
+                            }
+                        }
+                        crate::citadel_orbital::CitadelModuleId::Docking126 => {
+                            if cur_mod == "201tel" {
+                                if in_yard {
+                                    crate::citadel_hangar_shop::teleport_party_to(
+                                        runner,
+                                        crate::citadel_hangar_shop::PORT_201_RETURN,
+                                        std::f32::consts::FRAC_PI_2,
+                                    );
+                                }
+                            } else {
+                                load_retail_mod = Some("201TEL");
+                            }
+                        }
+                        crate::citadel_orbital::CitadelModuleId::Entertainment081 => {
+                            if cur_mod == "202tel" {
+                                if in_tsf_wing {
+                                    crate::citadel_hangar_shop::teleport_party_to(
+                                        runner,
+                                        crate::telos_tsf_dispatch::TSF_PROMENADE_RETURN,
+                                        -std::f32::consts::FRAC_PI_2,
+                                    );
+                                } else if in_yard {
+                                    crate::citadel_hangar_shop::teleport_party_to(
+                                        runner,
+                                        crate::citadel_hangar_shop::PORT_202_RETURN,
+                                        std::f32::consts::FRAC_PI_2,
+                                    );
+                                }
+                            } else {
+                                load_retail_mod = Some("202TEL");
+                            }
+                        }
+                        crate::citadel_orbital::CitadelModuleId::Residential082 => {
+                            if cur_mod != "203tel" {
+                                load_retail_mod = Some("203TEL");
+                            }
+                        }
+                        _ => {}
+                    }
+
+                    if let Some(dest_mod) = load_retail_mod {
                         let caller = crate::disturbances::exile_pc(runner).unwrap_or(0);
                         let _ = runner.engine_call(
                             "StartNewModule",
                             &[
-                                Value::String(dest_mod.to_ascii_uppercase()),
+                                Value::String(dest_mod.to_string()),
                                 Value::String(String::new()),
                                 Value::String(String::new()),
                                 Value::String(String::new()),

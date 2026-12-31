@@ -1829,7 +1829,7 @@ colliders = [
     }
 
     #[test]
-    fn citadel_expansion_models_resolve_all_seven_committed_glbs() {
+    fn citadel_expansion_models_resolve_all_eight_committed_glbs() {
         let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("..")
             .join("..");
@@ -1843,6 +1843,7 @@ colliders = [
         let expected_keys = [
             ("pr_tsf_wing_glb", "pr_tsf_wing_glb.glb"),
             ("pr_tsf_arch_glb", "pr_tsf_arch_glb.glb"),
+            ("pr_cit_yard", "pr_cit_yard.glb"),
             ("pr_cit_ts40", "pr_cit_ts40.glb"),
             ("pr_orb_ts40", "pr_cit_ts40.glb"),
             ("pr_cit_cx9", "pr_cit_cx9.glb"),
