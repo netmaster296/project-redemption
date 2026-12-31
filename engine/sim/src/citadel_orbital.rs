@@ -2192,6 +2192,36 @@ pub fn apply_mission_result(runner: &mut Runner, res: CitadelMissionResult) -> u
 // 5. Pure-ASCII Orbital Grid Dossier & Vehicle Yard Catalog Formatters
 // =================================================================================================
 
+/// Concise pure-ASCII Citadel Cycles assessment connecting centralized orbital traffic and
+/// TSF patrol sweeps to pre-Mandalorian Republic supply-chokepoint vulnerability.
+/// Consumed live by [`format_orbital_grid_report`] and `telos_tsf_dispatch` (Officer Mei-Lin Korr).
+pub const fn orbital_cycle_chokepoint_brief(prosperity: u8, tsf_ops: u8) -> &'static str {
+    if prosperity >= 60 && tsf_ops >= 2 {
+        "High traffic and purged outer lanes turn Citadel into a thriving hub, yet concentrating every supply corridor on one ring repeats the pre-Mandalorian choke point that drew the last war."
+    } else if prosperity >= 60 {
+        "Commercial volume is surging across the outer ring, concentrating credits and shipping on one station before TSF patrol strength has closed the blind spots."
+    } else if tsf_ops >= 1 {
+        "Patrol sweeps have cleared the inner lanes, though rebuilding a single orbital bottleneck still hands the next Outer Rim fleet one clean target."
+    } else {
+        "Rationed traffic keeps Citadel quiet for now, yet the Republic is already funneling Telos's recovery through one exposed orbital spine just as it did before the Mandalorians struck."
+    }
+}
+
+/// Concise pure-ASCII galactic economic-cycle assessment connecting Module 074 vehicle traffic
+/// (`PR_CIT_PROSP`) and Republic vs Exchange sponsorship to recurring Rim boom-and-crash cycles.
+/// Consumed live by [`format_vehicle_yard_catalog`] and `citadel_hangar_shop` (Daro Talin).
+pub const fn trade_cycle_pressure_brief(prosperity: u8, rep_tier: u8, exch_tier: u8) -> &'static str {
+    if exch_tier > rep_tier && prosperity >= 50 {
+        "Syndicate capital has surged Module 074 ahead of schedule, repeating the Rim boom-and-crash cycle where black-market liquidity outruns the hulls and law meant to hold it."
+    } else if rep_tier > exch_tier && prosperity >= 50 {
+        "Republic charters have steadied Module 074's trade lanes, yet every postwar freight boom still prices out local yards the moment the next Core crisis recalls the fleet."
+    } else if prosperity >= 60 {
+        "Full docking boards mask the oldest Rim pattern: credits flood an orbital hub after a war, drive pilots to buy speed and armor, and vanish overnight when the next blockade hits."
+    } else {
+        "Thin postwar margins keep Module 074 scraping by, waiting for the same cycle of frontier boom, syndicate siphon, and sudden collapse that emptied these bays after Malachor."
+    }
+}
+
 /// Formats a concise pure-ASCII orbital grid status report suitable for terminal UI or datapads.
 pub fn format_orbital_grid_report(state: &CitadelOrbitalState) -> String {
     let tier = state.prosperity_tier();
@@ -2224,6 +2254,10 @@ pub fn format_orbital_grid_report(state: &CitadelOrbitalState) -> String {
             spec.code, spec.name, dist_hub, status
         ));
     }
+    s.push_str(&format!(
+        "Cycle Assessment: {}\n",
+        orbital_cycle_chokepoint_brief(state.prosperity, state.tsf_ops_completed)
+    ));
     s
 }
 
@@ -2254,6 +2288,14 @@ pub fn format_vehicle_yard_catalog(state: &CitadelOrbitalState) -> String {
             spec.base_boost_kmh(),
         ));
     }
+    s.push_str(&format!(
+        "Market Cycle: {}\n",
+        trade_cycle_pressure_brief(
+            state.prosperity,
+            state.republic_invest_tier,
+            state.exchange_invest_tier,
+        )
+    ));
     s
 }
 
@@ -2846,5 +2888,47 @@ mod tests {
         assert_eq!(undocked_smuggle, 0);
         assert_eq!(read_orbital_state(&r).exchange_ops_completed, 0);
         assert_eq!(get_rep_i8(&r, GLOBAL_REP_EXCH), rep_exch_before);
+    }
+
+    #[test]
+    fn orbital_and_trade_cycle_briefs_cover_all_tiers_with_crisp_ascii() {
+        let orb_tiers = [
+            orbital_cycle_chokepoint_brief(24, 0),
+            orbital_cycle_chokepoint_brief(24, 1),
+            orbital_cycle_chokepoint_brief(72, 0),
+            orbital_cycle_chokepoint_brief(72, 2),
+        ];
+        for (i, b) in orb_tiers.iter().enumerate() {
+            assert!(b.is_ascii() && !b.is_empty() && b.len() <= 220, "brief {i} invalid: {b}");
+            for (j, other) in orb_tiers.iter().enumerate() {
+                if i != j {
+                    assert_ne!(b, other, "distinct orbital tiers {i} and {j} must diverge");
+                }
+            }
+        }
+
+        let trade_tiers = [
+            trade_cycle_pressure_brief(24, 0, 0),
+            trade_cycle_pressure_brief(68, 0, 0),
+            trade_cycle_pressure_brief(68, 2, 0),
+            trade_cycle_pressure_brief(68, 0, 2),
+        ];
+        for (i, b) in trade_tiers.iter().enumerate() {
+            assert!(b.is_ascii() && !b.is_empty() && b.len() <= 220, "trade brief {i} invalid: {b}");
+            for (j, other) in trade_tiers.iter().enumerate() {
+                if i != j {
+                    assert_ne!(b, other, "distinct trade tiers {i} and {j} must diverge");
+                }
+            }
+        }
+
+        let mut st = CitadelOrbitalState::default();
+        st.prosperity = 75;
+        st.tsf_ops_completed = 2;
+        st.republic_invest_tier = 2;
+        let report = format_orbital_grid_report(&st);
+        let catalog = format_vehicle_yard_catalog(&st);
+        assert!(report.is_ascii() && report.contains(orbital_cycle_chokepoint_brief(75, 2)));
+        assert!(catalog.is_ascii() && catalog.contains(trade_cycle_pressure_brief(75, 2, 0)));
     }
 }
