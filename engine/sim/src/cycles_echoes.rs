@@ -30,8 +30,10 @@
 //!      Socratic confrontation with the Sith Emperor (`pr_emp_meet`) with layered WIS & INT
 //!      probes, dynamic `101PER_Revan_End` reactivity, 4 Escape-safe idempotent postgame
 //!      resolutions, and clean Return-to-Ebon-Hawk (`003ebo`) / Ending-Credits (`EndGame(0)`) exits.
-//!    - **Rule 10 VO Compliance:** All dialogue nodes keep `sound = ""` (`no_vo = 1`) until bespoke
-//!      Orpheus-3B + LIP V1.0 files are synthesized in `pack/override/` (zero mismatched retail VO).
+//!    - **Rule 10 VO Compliance:** All 10 live spoken Emperor nodes in `pr_emp_meet` bind bespoke
+//!      Orpheus-3B 48 kHz WAV + binary `LIP V1.0` assets (`pack/override/pr_emp_vo_*.{wav,lip}`);
+//!      all narrator revisits (`E9..=E12`) and `pr_cyc_arch` console nodes stay strictly silent
+//!      (`sound = ""`, `no_vo = 1`, `sound_exists = 0`, zero mismatched retail VO).
 
 use std::f32::consts::{FRAC_PI_2, PI};
 use std::rc::Rc;
@@ -1571,9 +1573,16 @@ fn rlink(index: u32) -> Link {
     link(index, "")
 }
 
-/// Rule 10 Compliant Node Constructor: strictly `no_vo = 1, sound = [0; 16]` (zero mismatched
-/// retail VO reuse!).
+/// Rule 10 Compliant Silent Node Constructor (`no_vo = 1, sound = [0; 16], sound_exists = 0`)
+/// for archive consoles and narrator revisits (zero mismatched retail VO reuse).
 fn entry_node(text: &str, script: &str, links: Vec<Link>) -> Node {
+    voiced_entry(text, "", script, links)
+}
+
+/// Rule 10 Compliant Voiced Node Constructor: binds a bespoke `<= 16`-byte lowercase ASCII
+/// ResRef (`pack/override/<vo>.{wav,lip}`) with `no_vo = 0, sound_exists = 1, wait_flags = 2`.
+fn voiced_entry(text: &str, vo: &str, script: &str, links: Vec<Link>) -> Node {
+    let has_vo = !vo.is_empty();
     let link_count = links.len() as u32;
     Node {
         speaker: Vec::new(),
@@ -1585,11 +1594,11 @@ fn entry_node(text: &str, script: &str, links: Vec<Link>) -> Node {
         param_str: Vec::new(),
         param_str2: Vec::new(),
         unskippable: 0,
-        wait_flags: 0,
+        wait_flags: if has_vo { 2 } else { 0 },
         delay: 0,
         delay_source: 0,
-        no_vo: 1,
-        sound: [0; 16],
+        no_vo: u32::from(!has_vo),
+        sound: res(vo),
         quest: Vec::new(),
         quest_entry: 0,
         plot_index: -1,
@@ -1598,7 +1607,7 @@ fn entry_node(text: &str, script: &str, links: Vec<Link>) -> Node {
         fade_color: [0; 3],
         fade_length: 0,
         fade_delay: 0,
-        sound_exists: 0,
+        sound_exists: u8::from(has_vo),
         alien_race: 0,
         emotion: 4,
         facial_anim: 0,
@@ -1900,8 +1909,7 @@ pub fn build_cycles_archive_dlg(snap: &CyclesSnapshot) -> Dlg {
     wrap_dlg(DLG_CYCLES_ARCHIVE, vec![rlink(0)], entries, replies)
 }
 
-/// Planned Rule 10 VO manifest entry for Lane C's bespoke Orpheus-3B + `LIP V1.0` queue.
-/// Live DLG nodes strictly keep `sound = [0; 16]` (`no_vo = 1`) until these exact assets exist.
+/// Rule 10 bespoke Orpheus-3B + binary `LIP V1.0` VO manifest entry (`pack/override/pr_emp_vo_*.{wav,lip}`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct CyclesEchoesVoEntry {
     pub resref: &'static str,
@@ -2008,13 +2016,14 @@ pub fn build_emperor_meet_dlg() -> Dlg {
 
     let entries = vec![
         // E0: Opening confrontation across Unknown Space (only when PR_EMP_OUTCOME == 0)
-        entry_node(
+        voiced_entry(
             "Silence falls across the stars, and then a voice answers -- neither loud nor hurried, \
              like the weight of an ocean pressing against glass.\n\n\
              \"So the quiet wound finally learned to listen. Traya believed she could deafen the \
              Force by breaking one world. She never understood that a single death is merely a \
              whisper. Beyond your borders, my empire has listened for a thousand years -- and for \
              a thousand years, we have shaped every cry from your galaxy into a single chord.\"",
+            "pr_emp_vo_01",
             "",
             vec![
                 link(0, S_C_EM_WIS16),  // [WIS 16] Name the clangorous rapture & his fear of silence
@@ -2025,13 +2034,14 @@ pub fn build_emperor_meet_dlg() -> Dlg {
             ],
         ),
         // E1: Response to [WIS 16] Clangorous Rapture probe
-        entry_node(
+        voiced_entry(
             "\"You hear clearly -- clearer than Revan did when he first knelt in my citadel. Yes. \
              What you call a clangorous rapture of echoes is not chaos; it is resonance. We nudged \
              the Mandalorians to test your border. We watched your Jedi fracture between cowardice \
              and zealotry. Every crusade, every refugee pit, every hollow survivor feeds the same \
              vast symphony of dread. By the time my armadas cross the Rim, the Republic will \
              already have defeated itself.\"",
+            "pr_emp_vo_03",
             "",
             vec![
                 link(1, S_C_EM_INT16),
@@ -2041,12 +2051,13 @@ pub fn build_emperor_meet_dlg() -> Dlg {
             ],
         ),
         // E2: Response to [INT 16] Structural contradiction probe
-        entry_node(
+        voiced_entry(
             "\"A clever deduction -- worthy of a Republic tactician, and fatally short-sighted. \
              Yes, pressure tempers an occasional blade. Exar Kun burned bright and vanished. \
              Mandalore shattered on Malachor. Revan sits bound in the dark. Heroes spend one brief \
              lifetime defying the Cycle; an empire waits centuries for their children to forget why \
              they fought. You mistake a single defiant wave for a change in the tide.\"",
+            "pr_emp_vo_04",
             "",
             vec![
                 link(0, S_C_EM_WIS16),
@@ -2056,8 +2067,9 @@ pub fn build_emperor_meet_dlg() -> Dlg {
             ],
         ),
         // E3: Response about Dark Side Revan (`101PER_Revan_End >= 1`)
-        entry_node(
+        voiced_entry(
             revan_ds_text,
+            "pr_emp_vo_05",
             "",
             vec![
                 link(0, S_C_EM_WIS16),
@@ -2067,11 +2079,12 @@ pub fn build_emperor_meet_dlg() -> Dlg {
             ],
         ),
         // E4: The Final Socratic Reckoning -- "What breaks an echo that the Force itself repeats?"
-        entry_node(
+        voiced_entry(
             "\"You have walked every ruin of the Rim, reconciled factions that wished each other \
              dead, and carried a silence even the Jedi Masters feared to name. Answer me then, \
              Exile -- standing at the edge of my domain, what breaks an echo that the Force itself \
              repeats?\"",
+            "pr_emp_vo_02",
             "",
             vec![
                 rlink(4),               // Outcome 1: RefutedTheCycle (Undivided / Purple)
@@ -2082,36 +2095,39 @@ pub fn build_emperor_meet_dlg() -> Dlg {
             ],
         ),
         // E5: Outcome 1 committed -- RefutedTheCycle (Undivided / Purple)
-        entry_node(
+        voiced_entry(
             "For a long heartbeat, the pressure behind the stars neither flares nor retreats. \
              \"Refusal without dogma... defiance without appetite. Neither Jedi servant nor Sith \
              heir. If a mortal mind can step outside the pendulum and remain whole, then my \
              symphony has met a note that refuses to harmonize. Remember this threshold, Exile. \
              When our paths cross beyond the Rim, we shall test whether stillness outlasts \
              eternity.\"",
+            "pr_emp_vo_07",
             "",
             vec![link(11, S_C_EM_ON_MAL), rlink(12), rlink(9)],
         ),
         // E6: Outcome 2 committed -- DefiedTheSilence (Light Side)
-        entry_node(
+        voiced_entry(
             "\"Still clinging to fragile bonds -- as though loyalty among mortals could weigh \
              against the silence of Nathema. Come beyond the Rim, then, Exile. Search for your \
              fallen general in the dark between worlds. Bring every ember of hope you gathered on \
              Telos and Dantooine, and learn how quickly starlight dies when it enters my sky.\"",
+            "pr_emp_vo_08",
             "",
             vec![link(11, S_C_EM_ON_MAL), rlink(12), rlink(9)],
         ),
         // E7: Outcome 3 committed -- ClaimedTheEcho (Dark Side)
-        entry_node(
+        voiced_entry(
             "A cold, almost amused ripple answers across the void. \"At last -- honesty unmasked. \
              A wound that survived Malachor without a throne now covets the storm itself. Follow \
              the rapture to Dromund Kaas, usurper. Bring your hunger against mine, and let the \
              galaxy learn which abyss swallows the other.\"",
+            "pr_emp_vo_09",
             "",
             vec![link(11, S_C_EM_ON_MAL), rlink(12), rlink(9)],
         ),
         // E8: Outcome 4 committed -- MarkedForTheUnknown (High WIS 18 + INT 18 Dialectical Stalemate)
-        entry_node(
+        voiced_entry(
             "The endless chord across Unknown Space stops dead.\n\n\
              For the first time in a millennium, no sermon answers back -- because every word he \
              could speak would only confirm the dependency you just laid bare. When his voice \
@@ -2120,10 +2136,11 @@ pub fn build_emperor_meet_dlg() -> Dlg {
              that clarity sharp, Exile. I will not waste another echo trying to conduct you. Step \
              beyond the Rim when you are ready -- and know that from this hour, the entire \
              Empire watches for a mind it cannot predict.\"",
+            "pr_emp_vo_12",
             "",
             vec![link(11, S_C_EM_ON_MAL), rlink(12), rlink(9)],
         ),
-        // E9..E12: Idempotent post-outcome revisit echoes (`PR_EMP_OUTCOME == 1..=4`)
+        // E9..E12: Idempotent post-outcome narrator revisit echoes (`PR_EMP_OUTCOME == 1..=4`, silent!)
         entry_node(
             "The Threshold of the Unknown Regions hums with serene, unyielding stillness. Your \
              refutation of the Cycle still hangs unanswered across the void -- Breaker of the \
@@ -2152,8 +2169,9 @@ pub fn build_emperor_meet_dlg() -> Dlg {
             vec![link(11, S_C_EM_ON_MAL), rlink(12), rlink(9)],
         ),
         // E13: Response about Light Side Revan (`101PER_Revan_End == 0`)
-        entry_node(
+        voiced_entry(
             revan_ls_text,
+            "pr_emp_vo_11",
             "",
             vec![
                 link(0, S_C_EM_WIS16),
@@ -2376,9 +2394,41 @@ mod tests {
                     );
                 }
             }
+            let expected_emp_vo: std::collections::HashMap<usize, &str> = [
+                (0usize, "pr_emp_vo_01"),
+                (1, "pr_emp_vo_03"),
+                (2, "pr_emp_vo_04"),
+                (3, "pr_emp_vo_05"),
+                (4, "pr_emp_vo_02"),
+                (5, "pr_emp_vo_07"),
+                (6, "pr_emp_vo_08"),
+                (7, "pr_emp_vo_09"),
+                (8, "pr_emp_vo_12"),
+                (13, "pr_emp_vo_11"),
+            ]
+            .into_iter()
+            .collect();
+            let mut seen_vo = std::collections::HashSet::new();
             for (i, e) in dlg.entries.iter().enumerate() {
-                assert_eq!(e.no_vo, 1, "{name} E{i}: Rule 10 requires no_vo=1 until bespoke VO exists");
-                assert!(res_text(&e.sound).is_empty(), "{name} E{i}: Rule 10 forbids mismatched retail VO");
+                if name == "pr_emp_meet"
+                    && let Some(&want_vo) = expected_emp_vo.get(&i)
+                {
+                    let got_vo = res_text(&e.sound);
+                    assert_eq!(got_vo, want_vo, "{name} E{i}: expected bespoke VO `{want_vo}`");
+                    assert!(
+                        got_vo.len() <= MAX_RESREF_BYTES
+                            && got_vo.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'),
+                        "{name} E{i}: invalid Odyssey ResRef `{got_vo}`"
+                    );
+                    assert_eq!(e.no_vo, 0, "{name} E{i}: voiced Emperor node must set no_vo=0");
+                    assert_eq!(e.sound_exists, 1, "{name} E{i}: voiced Emperor node must set sound_exists=1");
+                    assert_eq!(e.wait_flags, 2, "{name} E{i}: voiced Emperor node must set wait_flags=2");
+                    assert!(seen_vo.insert(got_vo), "{name} E{i}: duplicate VO ResRef");
+                } else {
+                    assert_eq!(e.no_vo, 1, "{name} E{i}: narrator/archive node must keep no_vo=1");
+                    assert_eq!(e.sound_exists, 0, "{name} E{i}: narrator/archive node must keep sound_exists=0");
+                    assert!(res_text(&e.sound).is_empty(), "{name} E{i}: narrator/archive node must keep empty sound");
+                }
                 let scr = res_text(&e.script);
                 if !scr.is_empty() {
                     assert!(
@@ -2398,6 +2448,9 @@ mod tests {
                         );
                     }
                 }
+            }
+            if name == "pr_emp_meet" {
+                assert_eq!(seen_vo.len(), 10, "all 10 live spoken Emperor nodes must bind unique VOs");
             }
             for (i, rep) in dlg.replies.iter().enumerate() {
                 let scr = res_text(&rep.script);
@@ -2420,6 +2473,41 @@ mod tests {
                     }
                 }
             }
+        }
+
+        // Verify cycles_echoes.rs source is strictly pure ASCII (Rule 8) and all 12 bespoke
+        // Emperor 48 kHz mono PCM16 WAV + binary LIP V1.0 binaries exist and parse cleanly.
+        assert!(
+            include_str!("cycles_echoes.rs").is_ascii(),
+            "cycles_echoes.rs must contain zero non-ASCII bytes"
+        );
+        let override_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(|p| p.parent())
+            .expect("repo root")
+            .join("pack")
+            .join("override");
+        for idx in 1..=12u8 {
+            let resref = format!("pr_emp_vo_{idx:02}");
+            let wav_path = override_dir.join(format!("{resref}.wav"));
+            let lip_path = override_dir.join(format!("{resref}.lip"));
+            let wav = std::fs::read(&wav_path)
+                .unwrap_or_else(|e| panic!("missing bespoke WAV {}: {e}", wav_path.display()));
+            assert!(wav.len() > 44 && &wav[0..4] == b"RIFF" && &wav[8..12] == b"WAVE", "{resref}.wav invalid RIFF");
+            assert_eq!(u16::from_le_bytes([wav[20], wav[21]]), 1, "{resref}.wav must be PCM16");
+            assert_eq!(u16::from_le_bytes([wav[22], wav[23]]), 1, "{resref}.wav must be mono");
+            assert_eq!(
+                u32::from_le_bytes([wav[24], wav[25], wav[26], wav[27]]),
+                48_000,
+                "{resref}.wav must be 48000 Hz"
+            );
+            assert_eq!(u16::from_le_bytes([wav[34], wav[35]]), 16, "{resref}.wav must be 16-bit");
+            let lip_bytes = std::fs::read(&lip_path)
+                .unwrap_or_else(|e| panic!("missing bespoke LIP {}: {e}", lip_path.display()));
+            let lip = tsl_formats::lip::Lip::parse(&lip_bytes)
+                .unwrap_or_else(|e| panic!("{resref}.lip failed Lip::parse: {e}"));
+            assert!(lip.keys.len() >= 4, "{resref}.lip too few keyframes");
+            assert!(lip.curve(0.0).is_some(), "{resref}.lip failed Lip::curve(0.0)");
         }
 
         // Verify all custom journal entries are pure ASCII & diegetic
