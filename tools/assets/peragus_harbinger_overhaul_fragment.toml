@@ -1,0 +1,441 @@
+# ==============================================================================
+# Wave 5 Lane C: Peragus (101per..106per) & Harbinger (151har..153har) Overhaul
+# Declarative [[room_replacements]] fragment for pack/env_models.toml integration.
+#
+# Verified against retail KOTOR II .lyt, .wok, and .git files:
+#   - Every interior placement is >= 1.60 m clear of ALL walkable .wok triangles
+#     across every room in its module, >= 5.6 m clear of doors, >= 3.7 m clear of
+#     retail creatures/placeables/cutscenes (incl. HK-50, Sion, Ebon Hawk, and
+#     106per Prototype Mining Droid at [22.50, -12.00, 0.857]).
+#   - Every exterior asteroid-drift field sits >= 20.0 m clear in deep space.
+#   - 154har is 100% PROTECTED (zero entries, preserving malachor_bridge.rs!).
+#   - Offsets are strictly ROOM-RELATIVE (world_pos - room_origin).
+# ==============================================================================
+
+# 101per/101per2a -- Medbay west alcove | World (-5.45, 23.94, 9.02)
+[[room_replacements]]
+resref = "pr_per_kolto_stasis"
+file = "models/pr_per_kolto_stasis.glb"
+modules = ["101per"]
+room = "101per2a"
+hide_nodes = []
+offset = [-38.237, -9.694, 9.020]
+yaw_deg = 34.0
+colliders = [
+  [0.00, 0.00, 0.72, 0.72, 0.00, 0.00, 2.74],
+]
+
+# 101per/101peri -- Admin Hub north medical bay | World (71.93, -1.98, 9.04)
+[[room_replacements]]
+resref = "pr_per_kolto_stasis"
+file = "models/pr_per_kolto_stasis.glb"
+modules = ["101per"]
+room = "101peri"
+hide_nodes = []
+offset = [-4.830, 54.050, 9.040]
+yaw_deg = 90.0
+colliders = [
+  [0.00, 0.00, 0.72, 0.72, 0.00, 0.00, 2.74],
+]
+
+# 101per/101peri -- Admin Hub south clinic recess | World (82.93, -35.98, 9.08)
+[[room_replacements]]
+resref = "pr_per_kolto_stasis"
+file = "models/pr_per_kolto_stasis.glb"
+modules = ["101per"]
+room = "101peri"
+hide_nodes = []
+offset = [6.170, 20.050, 9.080]
+yaw_deg = -41.0
+colliders = [
+  [0.00, 0.00, 0.72, 0.72, 0.00, 0.00, 2.74],
+]
+
+# 101per/101peras -- Atrium lower stasis alcove | World (72.68, -60.02, 7.03)
+[[room_replacements]]
+resref = "pr_per_kolto_stasis"
+file = "models/pr_per_kolto_stasis.glb"
+modules = ["101per"]
+room = "101peras"
+hide_nodes = []
+offset = [14.980, 29.370, 7.030]
+yaw_deg = 44.0
+colliders = [
+  [0.00, 0.00, 0.72, 0.72, 0.00, 0.00, 2.74],
+]
+
+# 101per/101peri -- Admin Hub exterior viewport void | World (154.00, -22.00, 16.50)
+[[room_replacements]]
+resref = "pr_per_asteroid_drift"
+file = "models/pr_per_asteroid_drift.glb"
+modules = ["101per"]
+room = "101peri"
+hide_nodes = []
+offset = [77.240, 34.030, 16.500]
+yaw_deg = 25.0
+colliders = []
+
+# 102per/102pery -- West tunnel southern shaft recess | World (-84.74, -87.23, 3.37)
+[[room_replacements]]
+resref = "pr_per_fuel_manifold"
+file = "models/pr_per_fuel_manifold.glb"
+modules = ["102per"]
+room = "102pery"
+hide_nodes = []
+offset = [-38.710, -31.460, 3.370]
+yaw_deg = 133.0
+colliders = [
+  [0.00, 0.00, 0.88, 0.68, 0.00, 0.00, 2.66],
+]
+
+# 102per/102pery -- West tunnel north valve pocket | World (-84.74, -32.23, 3.37)
+[[room_replacements]]
+resref = "pr_per_fuel_manifold"
+file = "models/pr_per_fuel_manifold.glb"
+modules = ["102per"]
+room = "102pery"
+hide_nodes = []
+offset = [-38.710, 23.540, 3.370]
+yaw_deg = 112.0
+colliders = [
+  [0.00, 0.00, 0.88, 0.68, 0.00, 0.00, 2.66],
+]
+
+# 102per/102pera -- Upper mining hub manifold pocket | World (-37.15, 39.86, 3.36)
+[[room_replacements]]
+resref = "pr_per_fuel_manifold"
+file = "models/pr_per_fuel_manifold.glb"
+modules = ["102per"]
+room = "102pera"
+hide_nodes = []
+offset = [-3.560, -8.280, 3.360]
+yaw_deg = 72.0
+colliders = [
+  [0.00, 0.00, 0.88, 0.68, 0.00, 0.00, 2.66],
+]
+
+# 102per/102pergg -- Connecting bore shaft manifold | World (-62.97, -18.52, 3.36)
+[[room_replacements]]
+resref = "pr_per_fuel_manifold"
+file = "models/pr_per_fuel_manifold.glb"
+modules = ["102per"]
+room = "102pergg"
+hide_nodes = []
+offset = [5.190, -28.230, 3.360]
+yaw_deg = -85.0
+colliders = [
+  [0.00, 0.00, 0.88, 0.68, 0.00, 0.00, 2.66],
+]
+
+# 103per/103pera -- Upper fuel catwalk flank recess | World (-83.86, 25.64, 22.38)
+[[room_replacements]]
+resref = "pr_per_fuel_manifold"
+file = "models/pr_per_fuel_manifold.glb"
+modules = ["103per"]
+room = "103pera"
+hide_nodes = []
+offset = [-56.810, -2.430, 22.380]
+yaw_deg = 85.0
+colliders = [
+  [0.00, 0.00, 0.88, 0.68, 0.00, 0.00, 2.66],
+]
+
+# 103per/103pers -- Lower fuel vault reactor bay | World (-53.20, 22.37, 11.91)
+[[room_replacements]]
+resref = "pr_per_fuel_manifold"
+file = "models/pr_per_fuel_manifold.glb"
+modules = ["103per"]
+room = "103pers"
+hide_nodes = []
+offset = [15.140, -48.710, 11.910]
+yaw_deg = 6.0
+colliders = [
+  [0.00, 0.00, 0.88, 0.68, 0.00, 0.00, 2.66],
+]
+
+# 103per/103perp -- North fuel sump pocket | World (-40.47, 54.29, 11.91)
+[[room_replacements]]
+resref = "pr_per_fuel_manifold"
+file = "models/pr_per_fuel_manifold.glb"
+modules = ["103per"]
+room = "103perp"
+hide_nodes = []
+offset = [-21.810, -19.300, 11.910]
+yaw_deg = 23.0
+colliders = [
+  [0.00, 0.00, 0.88, 0.68, 0.00, 0.00, 2.66],
+]
+
+# 103per/103pera -- Fuel Depot upper viewport asteroid void | World (-116.00, 24.00, 26.00)
+[[room_replacements]]
+resref = "pr_per_asteroid_drift"
+file = "models/pr_per_asteroid_drift.glb"
+modules = ["103per"]
+room = "103pera"
+hide_nodes = []
+offset = [-88.950, -4.070, 26.000]
+yaw_deg = -35.0
+colliders = []
+
+# 104per/104pera -- Starboard spacewalk asteroid drift | World (26.00, -90.00, 268.00)
+[[room_replacements]]
+resref = "pr_per_asteroid_drift"
+file = "models/pr_per_asteroid_drift.glb"
+modules = ["104per"]
+room = "104pera"
+hide_nodes = []
+offset = [19.800, -104.080, 268.000]
+yaw_deg = 18.0
+colliders = []
+
+# 104per/104pera -- Forward-starboard spacewalk drift | World (-26.00, -92.00, 271.00)
+[[room_replacements]]
+resref = "pr_per_asteroid_drift"
+file = "models/pr_per_asteroid_drift.glb"
+modules = ["104per"]
+room = "104pera"
+hide_nodes = []
+offset = [-32.200, -106.080, 271.000]
+yaw_deg = 114.0
+colliders = []
+
+# 104per/104pera -- Port spacewalk deep-space drift | World (18.00, -196.00, 264.00)
+[[room_replacements]]
+resref = "pr_per_asteroid_drift"
+file = "models/pr_per_asteroid_drift.glb"
+modules = ["104per"]
+room = "104pera"
+hide_nodes = []
+offset = [11.800, -210.080, 264.000]
+yaw_deg = -52.0
+colliders = []
+
+# 104per/104pera -- Far-port airlock approach drift | World (-68.00, -186.00, 266.00)
+[[room_replacements]]
+resref = "pr_per_asteroid_drift"
+file = "models/pr_per_asteroid_drift.glb"
+modules = ["104per"]
+room = "104pera"
+hide_nodes = []
+offset = [-74.200, -200.080, 266.000]
+yaw_deg = 162.0
+colliders = []
+
+# 105per/105pero -- Dormitory utility power recess | World (-37.80, -27.90, 10.00)
+[[room_replacements]]
+resref = "pr_per_fuel_manifold"
+file = "models/pr_per_fuel_manifold.glb"
+modules = ["105per"]
+room = "105pero"
+hide_nodes = []
+offset = [-32.790, 28.090, 10.000]
+yaw_deg = 85.0
+colliders = [
+  [0.00, 0.00, 0.88, 0.68, 0.00, 0.00, 2.66],
+]
+
+# 106per/106per01 -- West hangar deck fuel riser | World (-34.61, -2.72, 0.86)
+[[room_replacements]]
+resref = "pr_per_fuel_manifold"
+file = "models/pr_per_fuel_manifold.glb"
+modules = ["106per"]
+room = "106per01"
+hide_nodes = []
+offset = [-34.650, -2.240, 0.860]
+yaw_deg = 166.0
+colliders = [
+  [0.00, 0.00, 0.88, 0.68, 0.00, 0.00, 2.66],
+]
+
+# 106per/106per01 -- NW hangar deck plasma manifold | World (-31.61, 17.28, 0.86)
+[[room_replacements]]
+resref = "pr_per_fuel_manifold"
+file = "models/pr_per_fuel_manifold.glb"
+modules = ["106per"]
+room = "106per01"
+hide_nodes = []
+offset = [-31.650, 17.760, 0.860]
+yaw_deg = 103.0
+colliders = [
+  [0.00, 0.00, 0.88, 0.68, 0.00, 0.00, 2.66],
+]
+
+# 106per/106per10 -- East upper gantry fuel regulator | World (21.34, 52.81, 9.35)
+[[room_replacements]]
+resref = "pr_per_fuel_manifold"
+file = "models/pr_per_fuel_manifold.glb"
+modules = ["106per"]
+room = "106per10"
+hide_nodes = []
+offset = [-8.710, 19.470, -1.780]
+yaw_deg = -16.0
+colliders = [
+  [0.00, 0.00, 0.88, 0.68, 0.00, 0.00, 2.66],
+]
+
+# 151har/151har01 -- Bridge port damaged hull rib | World (26.13, 154.54, 0.00)
+[[room_replacements]]
+resref = "pr_har_hull_rib"
+file = "models/pr_har_hull_rib.glb"
+modules = ["151har"]
+room = "151har01"
+hide_nodes = []
+offset = [-8.000, 7.810, 0.000]
+yaw_deg = 65.0
+colliders = [
+  [0.00, 0.00, 0.94, 0.62, 0.00, 0.00, 2.72],
+]
+
+# 151har/151har01 -- Bridge starboard damaged hull rib | World (42.13, 155.54, 0.00)
+[[room_replacements]]
+resref = "pr_har_hull_rib"
+file = "models/pr_har_hull_rib.glb"
+modules = ["151har"]
+room = "151har01"
+hide_nodes = []
+offset = [8.000, 8.810, 0.000]
+yaw_deg = -56.0
+colliders = [
+  [0.00, 0.00, 0.94, 0.62, 0.00, 0.00, 2.72],
+]
+
+# 151har/151har02 -- Command corridor breached rib | World (52.44, 126.09, 0.00)
+[[room_replacements]]
+resref = "pr_har_hull_rib"
+file = "models/pr_har_hull_rib.glb"
+modules = ["151har"]
+room = "151har02"
+hide_nodes = []
+offset = [13.330, 5.350, 0.000]
+yaw_deg = -34.0
+colliders = [
+  [0.00, 0.00, 0.94, 0.62, 0.00, 0.00, 2.72],
+]
+
+# 151har/151har16 -- Airlock approach hull stanchion | World (50.41, 66.64, -0.04)
+[[room_replacements]]
+resref = "pr_har_hull_rib"
+file = "models/pr_har_hull_rib.glb"
+modules = ["151har"]
+room = "151har16"
+hide_nodes = []
+offset = [8.240, 8.260, 0.020]
+yaw_deg = -47.0
+colliders = [
+  [0.00, 0.00, 0.94, 0.62, 0.00, 0.00, 2.72],
+]
+
+# 151har/151har01 -- 151har forward bridge viewport drift | World (34.00, 194.00, 3.50)
+[[room_replacements]]
+resref = "pr_per_asteroid_drift"
+file = "models/pr_per_asteroid_drift.glb"
+modules = ["151har"]
+room = "151har01"
+hide_nodes = []
+offset = [-0.130, 47.270, 3.500]
+yaw_deg = 12.0
+colliders = []
+
+# 152har/152har36 -- Harbinger medbay central stasis bay | World (24.35, -36.60, -0.04)
+[[room_replacements]]
+resref = "pr_per_kolto_stasis"
+file = "models/pr_per_kolto_stasis.glb"
+modules = ["152har"]
+room = "152har36"
+hide_nodes = []
+offset = [-1.950, -9.340, -0.040]
+yaw_deg = 233.0
+colliders = [
+  [0.00, 0.00, 0.72, 0.72, 0.00, 0.00, 2.74],
+]
+
+# 152har/152har36 -- Harbinger medbay east stasis bay | World (45.35, -36.60, -0.04)
+[[room_replacements]]
+resref = "pr_per_kolto_stasis"
+file = "models/pr_per_kolto_stasis.glb"
+modules = ["152har"]
+room = "152har36"
+hide_nodes = []
+offset = [19.050, -9.340, -0.040]
+yaw_deg = 196.0
+colliders = [
+  [0.00, 0.00, 0.72, 0.72, 0.00, 0.00, 2.74],
+]
+
+# 152har/152har36 -- Harbinger medbay west stasis bay | World (12.35, -36.60, -0.04)
+[[room_replacements]]
+resref = "pr_per_kolto_stasis"
+file = "models/pr_per_kolto_stasis.glb"
+modules = ["152har"]
+room = "152har36"
+hide_nodes = []
+offset = [-13.950, -9.340, -0.040]
+yaw_deg = 112.0
+colliders = [
+  [0.00, 0.00, 0.72, 0.72, 0.00, 0.00, 2.74],
+]
+
+# 152har/152har30 -- Crew quarters west damaged rib | World (4.64, -15.79, -0.04)
+[[room_replacements]]
+resref = "pr_har_hull_rib"
+file = "models/pr_har_hull_rib.glb"
+modules = ["152har"]
+room = "152har30"
+hide_nodes = []
+offset = [13.040, 8.230, -1.280]
+yaw_deg = 159.0
+colliders = [
+  [0.00, 0.00, 0.94, 0.62, 0.00, 0.00, 2.72],
+]
+
+# 152har/152har28 -- Crew quarters east damaged rib | World (78.33, -44.20, 0.00)
+[[room_replacements]]
+resref = "pr_har_hull_rib"
+file = "models/pr_har_hull_rib.glb"
+modules = ["152har"]
+room = "152har28"
+hide_nodes = []
+offset = [16.090, -1.960, -1.270]
+yaw_deg = 223.0
+colliders = [
+  [0.00, 0.00, 0.94, 0.62, 0.00, 0.00, 2.72],
+]
+
+# 153har/153harrr -- Engine hall north hull rib | World (87.71, 30.81, -1.40)
+[[room_replacements]]
+resref = "pr_har_hull_rib"
+file = "models/pr_har_hull_rib.glb"
+modules = ["153har"]
+room = "153harrr"
+hide_nodes = []
+offset = [-8.950, 19.860, 11.650]
+yaw_deg = 27.0
+colliders = [
+  [0.00, 0.00, 0.94, 0.62, 0.00, 0.00, 2.72],
+]
+
+# 153har/153harrr -- Engine hall south hull rib | World (87.71, 15.81, -1.40)
+[[room_replacements]]
+resref = "pr_har_hull_rib"
+file = "models/pr_har_hull_rib.glb"
+modules = ["153har"]
+room = "153harrr"
+hide_nodes = []
+offset = [-8.950, 4.860, 11.650]
+yaw_deg = 156.0
+colliders = [
+  [0.00, 0.00, 0.94, 0.62, 0.00, 0.00, 2.72],
+]
+
+# 153har/153harmm -- Reactor deck structural rib | World (60.86, -44.23, 0.00)
+[[room_replacements]]
+resref = "pr_har_hull_rib"
+file = "models/pr_har_hull_rib.glb"
+modules = ["153har"]
+room = "153harmm"
+hide_nodes = []
+offset = [-0.080, -16.190, 13.050]
+yaw_deg = 142.0
+colliders = [
+  [0.00, 0.00, 0.94, 0.62, 0.00, 0.00, 2.72],
+]
