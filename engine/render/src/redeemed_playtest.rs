@@ -56,6 +56,7 @@ use winit::window::{Window, WindowId};
 use crate::redeemed_classes::{
     AbilityScores, ActiveStyle, BalancedStrikeInput, BlasterDiscipline, BlockOutcome,
     BossCcDiminishingReturns, BuildPresetId, ClassBuildProfile, DamageKind,
+    UndividedProfileState,
     EnemySaves, ForceActionKind, ForceFormKind, HitZone as RulesHitZone,
     KotorClass, NonJediDiscipline, PlayerPostureState, RedeemedD20AttackInput,
     RedeemedD20Outcome, SaveKind, TargetStatusFlags, UnarmedDiscipline, WeaponKind,
@@ -13075,6 +13076,7 @@ impl RedeemedPlaytest {
                 default_style: style,
                 feats: Vec::new(),
                 known_form_spells: Vec::new(),
+                undivided: UndividedProfileState::default(),
             };
             (bp, wk, wield, style, None)
         };
@@ -14038,7 +14040,10 @@ impl RedeemedPlaytest {
     /// True when the currently controlled PC is the Exile holding Body Undivided Prestige
     /// (`PR_UND_PRESTIGE == 1`, `Echo Duelist`, Spec Section 7.4).
     pub(crate) fn is_echo_duelist_exile(&self) -> bool {
-        if self.undivided_prestige_id != 1 || self.is_playable_droid() {
+        if tsl_rules::levelup::UndividedPrestigeArchetype::from_global(self.undivided_prestige_id)
+            != Some(tsl_rules::levelup::UndividedPrestigeArchetype::EchoDuelist)
+            || self.is_playable_droid()
+        {
             return false;
         }
         if !self.has_sim_snapshot {
@@ -15971,6 +15976,28 @@ impl RedeemedPlaytest {
             }
         }
 
+        let is_exile_snap = !self.is_playable_droid()
+            && (self.exile_bond_sim_id == Some(snap.pc_id)
+                || snap.pc_name.eq_ignore_ascii_case("exile"));
+        let live_prestige_id = if snap.pc_undivided_prestige != 0 {
+            snap.pc_undivided_prestige
+        } else {
+            self.undivided_prestige_id
+        };
+        let undivided = if is_exile_snap {
+            UndividedProfileState {
+                undivided_tier: snap.pc_undivided_tier,
+                total_ls_ds_points: 0,
+                archetype: tsl_rules::levelup::UndividedPrestigeArchetype::from_global(
+                    live_prestige_id,
+                ),
+                alignment_override: Some(snap.good_evil),
+                base_cha_preapplied: snap.pc_balance_cha_preapplied,
+            }
+        } else {
+            UndividedProfileState::default()
+        };
+
         self.build_profile = ClassBuildProfile {
             id: self.build_profile.id,
             display_name: prestige_class.unwrap_or(base_class).short_name(),
@@ -15988,6 +16015,7 @@ impl RedeemedPlaytest {
             default_style: self.active_style,
             feats: snap.feats.clone(),
             known_form_spells,
+            undivided,
         };
         self.active_preset = None;
         // Preserve live vitals across `sync_stats_from_build_profile` so authoritative `tsl-sim`
@@ -42939,7 +42967,18 @@ impl PlaytestHook for RedeemedPlaytest {
     ) {
         let (_, und_prestige) =
             tsl_nwscript::commands::globals::get_value_number(globals, b"PR_UND_PRESTIGE");
+        let prestige_changed = self.undivided_prestige_id != und_prestige;
         self.undivided_prestige_id = und_prestige;
+        if prestige_changed && !self.is_playable_droid() && !self.manual_build_override {
+            let is_exile = !self.has_sim_snapshot
+                || self.exile_bond_sim_id.is_some_and(|eid| Some(eid) == self.last_synced_pc_id)
+                || self.pc_name.eq_ignore_ascii_case("exile");
+            if is_exile {
+                self.build_profile.undivided.archetype =
+                    tsl_rules::levelup::UndividedPrestigeArchetype::from_global(und_prestige);
+                self.sync_stats_from_build_profile(false);
+            }
+        }
         if load {
             let _ = self
                 .force_wheel
@@ -58763,5 +58802,81 @@ difficulty = 1.00
             "Lethal Force Scream must NEVER flash a ghost stagger popup: {:?}",
             pt.popups.iter().map(|p| &p.text).collect::<Vec<_>>()
         );
+    }
+
+    #[test]
+    fn undivided_prestige_mastery_flows_live_into_redeemed_build_profile_without_double_count() {
+        let Some((_scene, _play, mut pt)) = build_minimal_test_playtest("pfbam") else { return };
+
+        // 1. Echo Duelist (PR_UND_PRESTIGE = 1, class 0x0b) with Base +3 CHA already applied by
+        //    window.rs (`abilities[5] = 15` from base 12 + 3, `pc_balance_cha_preapplied = true`):
+        //    MUST add ONLY Prestige +3 INT (14 -> 17), ZERO double-count on CHA (stays 15)!
+        let ed_snap = SimPartySnapshot {
+            pc_id: 1,
+            pc_name: "Exile".to_string(),
+            exile_sim_id: Some(1),
+            level: 16,
+            max_hp: 160,
+            current_hp: 160,
+            max_fp: 140,
+            current_fp: 140,
+            classes: vec![(3, 15), (0x0b, 1)],
+            abilities: [12, 12, 14, 14, 12, 15], // GFF [STR, DEX, INT, WIS, CON, CHA(12+3)]
+            good_evil: 50,
+            pc_undivided_tier: 2,
+            pc_undivided_prestige: 1,
+            pc_balance_cha_preapplied: true,
+            ..SimPartySnapshot::default()
+        };
+        pt.apply_sim_snapshot_inner(&ed_snap);
+        assert_eq!(pt.stats.int_base, 17, "Echo Duelist Prestige +3 INT flows live into Redeemed stats");
+        assert_eq!(pt.stats.wis_base, 14);
+        assert_eq!(pt.stats.cha_base, 15, "Base +3 CHA already in snap.abilities[5] must NOT double-count");
+
+        // 2. Echo Historian (PR_UND_PRESTIGE = 2, class 0x0d): Prestige +3 WIS (14 -> 17), CHA stays 15!
+        let eh_snap = SimPartySnapshot {
+            classes: vec![(5, 15), (0x0d, 1)],
+            pc_undivided_prestige: 2,
+            ..ed_snap.clone()
+        };
+        pt.apply_sim_snapshot_inner(&eh_snap);
+        assert_eq!(pt.stats.int_base, 14);
+        assert_eq!(pt.stats.wis_base, 17, "Echo Historian Prestige +3 WIS flows live into Redeemed stats");
+        assert_eq!(pt.stats.cha_base, 15);
+
+        // 3. Echo Manipulator (PR_UND_PRESTIGE = 3, class 0x0c): Prestige +3 CHA atop preapplied +3 -> 18 (+6 total)!
+        let em_snap = SimPartySnapshot {
+            classes: vec![(4, 15), (0x0c, 1)],
+            pc_undivided_prestige: 3,
+            ..ed_snap.clone()
+        };
+        pt.apply_sim_snapshot_inner(&em_snap);
+        assert_eq!(pt.stats.int_base, 14);
+        assert_eq!(pt.stats.wis_base, 14);
+        assert_eq!(pt.stats.cha_base, 18, "Echo Manipulator Prestige +3 CHA stacks atop Base +3 CHA = +6 total");
+
+        // 4. Leaving 35..=65 (good_evil = 70) deactivates Prestige Mastery immediately!
+        let drifted = SimPartySnapshot {
+            good_evil: 70,
+            ..em_snap.clone()
+        };
+        pt.apply_sim_snapshot_inner(&drifted);
+        assert_eq!(pt.stats.cha_base, 15, "leaving 35..=65 drops Prestige +3 CHA immediately");
+
+        // 5. Companion (Atton, pc_id = 2 != exile_sim_id 1) NEVER receives Exile's Undivided Prestige Mastery!
+        let comp_snap = SimPartySnapshot {
+            pc_id: 2,
+            pc_name: "Atton".to_string(),
+            exile_sim_id: Some(1),
+            classes: vec![(2, 15), (0x0b, 1)],
+            abilities: [12, 12, 14, 14, 12, 12],
+            good_evil: 50,
+            pc_undivided_tier: 0,
+            pc_undivided_prestige: 0,
+            pc_balance_cha_preapplied: false,
+            ..SimPartySnapshot::default()
+        };
+        pt.apply_sim_snapshot_inner(&comp_snap);
+        assert_eq!((pt.stats.int_base, pt.stats.wis_base, pt.stats.cha_base), (14, 14, 12));
     }
 }

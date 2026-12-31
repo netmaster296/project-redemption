@@ -514,41 +514,19 @@ pub fn sheet(r: &mut Runner, id: u32) -> Option<Sheet> {
     let stats = &c.stats;
     let rules = &stats.rules;
     let classes: Vec<(u8, u8)> = (0..rules.class_count.min(2)).map(|i| (rules.classes[i as usize].class, rules.classes[i as usize].level)).collect();
-    let prestige_mastery = if tsl_sim::undivided::exile_id(&r.server) == Some(id)
-        && (c.player_created != 0 || stats.is_pc != 0)
-    {
-        match tsl_sim::undivided_prestige::active_undivided_prestige(&r.server) {
-            Some(arch)
-                if arch.underlying_class_id().is_some_and(|cid| {
-                    let count = usize::from(rules.class_count).min(rules.classes.len());
-                    rules.classes[..count].iter().any(|slot| slot.class == cid)
-                }) =>
-            {
-                tsl_sim::undivided_prestige::exile_undivided_mastery(&r.server)
-            }
-            _ => tsl_rules::levelup::UndividedMasteryBonus::default(),
-        }
-    } else {
-        tsl_rules::levelup::UndividedMasteryBonus::default()
-    };
     let o = ObjectId(id);
     let computed = tsl_sim::combat::with_creature_view(r, id, |v| {
         let mut out = Sheet::default();
         for (i, a) in Ability::ALL.iter().enumerate() {
             // CreatureStats::abilities is in GFF order (Str, Dex, Int, Wis, Con, Cha),
             // whereas Ability::ALL and RulesStats::ability_modifiers are (Str, Dex, Con, Int, Wis, Cha).
+            // Both Base Undivided CHA and Section 7.4 Prestige Mastery (+3 INT/+3 WIS/+3 CHA) flow
+            // natively through `tsl_rules::stats::ability_score` & `CreatureStats::ability_modifier`.
             let base = stats.abilities[gff_ability_index(*a)] as i32;
-            let prestige_delta = match *a {
-                Ability::Int => i32::from(prestige_mastery.prestige_int),
-                Ability::Wis => i32::from(prestige_mastery.prestige_wis),
-                Ability::Cha => i32::from(prestige_mastery.prestige_cha),
-                _ => 0,
-            };
-            let base_score = tsl_rules::stats::ability_score(v, o, *a).map(i32::from).unwrap_or(base);
-            let score = (base_score + prestige_delta).clamp(3, 99);
-            let modifier = if prestige_delta != 0 {
-                (score - 10).div_euclid(2)
-            } else if *a == Ability::Cha && tsl_rules::CreatureStats::balance_charisma_bonus(v, o) != 0 {
+            let score = tsl_rules::stats::ability_score(v, o, *a).map(i32::from).unwrap_or(base);
+            let has_dynamic = (*a == Ability::Cha && tsl_rules::CreatureStats::balance_charisma_bonus(v, o) != 0)
+                || tsl_rules::CreatureStats::undivided_prestige_ability_bonus(v, o, *a) != 0;
+            let modifier = if has_dynamic {
                 i32::from(tsl_rules::CreatureStats::ability_modifier(v, o, *a))
             } else {
                 i32::from(rules.ability_modifiers[i])
@@ -1110,5 +1088,12 @@ mod tests {
         assert_eq!(s_vis.abilities[3], (14, 2, 14));
         assert_eq!(s_vis.abilities[4], (14, 2, 14));
         assert_eq!(s_vis.abilities[5], (12, 1, 12));
+
+        // Instant deactivation when Exile alignment drifts outside 35..=65 (e.g. 70 -> Baseline +1 CHA only!).
+        if let Some(tsl_sim::area::Thing::Creature(cr)) = runner.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(exile_id)) {
+            cr.data.stats.good_evil = 70;
+        }
+        let s_drift = sheet(&mut runner, exile_id).expect("drifted sheet");
+        assert_eq!(s_drift.abilities[5], (13, 1, 12), "leaving 35..=65 drops Prestige +3 and Base +3 to +1 Baseline instantly");
     }
 }

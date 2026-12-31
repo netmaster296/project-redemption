@@ -1854,6 +1854,22 @@ pub struct AlignmentMasteryBonus {
     pub damage_bonus_d8: u8,
 }
 
+/// Live Section 7.3 + 7.4 Undivided (Purple) Mastery state carried on [`ClassBuildProfile`].
+/// Default (`all zeros / None`) preserves 100% vanilla Light/Dark alignment mastery behavior.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UndividedProfileState {
+    pub undivided_tier: u8,
+    pub total_ls_ds_points: u32,
+    pub archetype: Option<tsl_rules::levelup::UndividedPrestigeArchetype>,
+    /// Optional real campaign alignment (`0..=100`) overriding `ClassBuildProfile::alignment`
+    /// when evaluating `30..=70` / `35..=65` Undivided bands in live Redeemed Combat.
+    pub alignment_override: Option<u8>,
+    /// True when `ClassBuildProfile::base_abilities.cha_score` already includes Base Undivided CHA
+    /// (`+1` or `+3` applied by `SimPartySnapshot`), preventing Base CHA double-counting while
+    /// still applying Section 7.4 Prestige Mastery (`+3 INT` / `+3 WIS` / `+3 CHA`).
+    pub base_cha_preapplied: bool,
+}
+
 impl AlignmentMasteryBonus {
     /// Computes exact KOTOR II stacked Light/Dark alignment mastery for `(base_class, prestige_class, alignment)`.
     pub fn compute(
@@ -1896,48 +1912,53 @@ impl AlignmentMasteryBonus {
         out
     }
 
-    /// Computes stacked alignment mastery including Project Redemption's Section 7.3 + 7.4
-    /// Undivided (Purple) Base & Prestige Mastery specializations:
-    /// - Outside `30..=70` (`>= 90` LS or `<= 10` DS): delegates 100% identically to [`Self::compute`].
-    /// - Inside `30..=70` for a Jedi build (`base_class.is_jedi()` or Jedi `prestige_class`):
-    ///   - Base Baseline (`undivided_tier >= 1 || total_ls_ds_points >= 6`): `+1 CHA` only.
-    ///   - Base Mastery (`35..=65`, `undivided_tier >= 2`): `+3 CHA` (replaces `+1`, zero double-count).
-    ///   - Prestige Mastery (`35..=65`, `undivided_tier >= 2`, requires `prestige_class` matching
-    ///     `archetype.underlying_class_id()`): `EchoDuelist +3 INT`, `EchoHistorian +3 WIS`,
-    ///     `EchoManipulator +3 CHA` (`+6` total 1:1 parity with vanilla LS/DS).
-    pub fn compute_with_undivided(
+    /// Computes stacked alignment mastery for a [`ClassBuildProfile`], seamlessly applying
+    /// Section 7.3 + 7.4 Undivided Base & Prestige Mastery (`+3 INT` Echo Duelist, `+3 WIS` Echo
+    /// Historian, `+3 CHA` Echo Manipulator atop Base `+3 CHA` = exact `+6` parity) when active
+    /// without double-counting Base CHA when `undivided.base_cha_preapplied` is true.
+    pub fn compute_for_profile(
         base_class: KotorClass,
         prestige_class: Option<KotorClass>,
         alignment: u8,
-        undivided_tier: u8,
-        total_ls_ds_points: u32,
-        archetype: Option<tsl_rules::levelup::UndividedPrestigeArchetype>,
+        undivided: UndividedProfileState,
     ) -> Self {
-        if alignment >= 90 || alignment <= 10 {
+        if undivided.undivided_tier == 0
+            && undivided.total_ls_ds_points == 0
+            && undivided.archetype.is_none()
+        {
+            return Self::compute(base_class, prestige_class, alignment);
+        }
+        let eff_align = undivided.alignment_override.unwrap_or(alignment);
+        if eff_align >= 90 || eff_align <= 10 {
             return Self::compute(base_class, prestige_class, alignment);
         }
         let is_jedi = base_class.is_jedi() || prestige_class.is_some_and(KotorClass::is_jedi);
         if !is_jedi {
             return Self::compute(base_class, prestige_class, alignment);
         }
-        let matched_arch = archetype.filter(|arch| {
+        let matched_arch = undivided.archetype.filter(|arch| {
             arch.underlying_class_id()
                 .is_some_and(|cid| prestige_class.map(KotorClass::id) == Some(cid))
         });
         let und = tsl_rules::levelup::undivided_mastery_bonus(
-            alignment as i16,
-            undivided_tier,
-            total_ls_ds_points,
+            eff_align as i16,
+            undivided.undivided_tier,
+            undivided.total_ls_ds_points,
             matched_arch,
         );
-        if und.total_stat_points() == 0 {
+        let cha_delta = if undivided.base_cha_preapplied {
+            und.prestige_cha
+        } else {
+            und.total_cha()
+        };
+        if und.total_int() == 0 && und.total_wis() == 0 && cha_delta == 0 {
             return Self::compute(base_class, prestige_class, alignment);
         }
         Self {
             side: Some(AlignmentMasterySide::Undivided),
             int_bonus: i32::from(und.total_int()),
             wis_bonus: i32::from(und.total_wis()),
-            cha_bonus: i32::from(und.total_cha()),
+            cha_bonus: i32::from(cha_delta),
             ..Self::default()
         }
     }
@@ -2384,18 +2405,16 @@ impl ClassPassives {
         }
     }
 
-    /// Computes authentic derived [`ClassPassives`] including Section 7.3 + 7.4 Undivided
-    /// Base & Prestige Mastery specializations when applicable.
-    pub fn compute_with_undivided(
+    /// Computes authentic derived [`ClassPassives`] including live [`UndividedProfileState`]
+    /// Base & Prestige Mastery specializations when present.
+    pub fn compute_for_profile(
         base_class: KotorClass,
         base_level: u8,
         prestige_class: Option<KotorClass>,
         prestige_level: u8,
         alignment: u8,
         feats: &[u16],
-        undivided_tier: u8,
-        total_ls_ds_points: u32,
-        archetype: Option<tsl_rules::levelup::UndividedPrestigeArchetype>,
+        undivided: UndividedProfileState,
     ) -> Self {
         let mut out = Self::compute(
             base_class,
@@ -2405,13 +2424,11 @@ impl ClassPassives {
             alignment,
             feats,
         );
-        out.alignment_mastery_bonus = AlignmentMasteryBonus::compute_with_undivided(
+        out.alignment_mastery_bonus = AlignmentMasteryBonus::compute_for_profile(
             base_class,
             prestige_class,
             alignment,
-            undivided_tier,
-            total_ls_ds_points,
-            archetype,
+            undivided,
         );
         out
     }
@@ -3597,6 +3614,7 @@ pub struct ClassBuildProfile {
     pub default_style: ActiveStyle,
     pub feats: Vec<u16>,
     pub known_form_spells: Vec<u16>,
+    pub undivided: UndividedProfileState,
 }
 
 impl ClassBuildProfile {
@@ -3628,58 +3646,27 @@ impl ClassBuildProfile {
         )
     }
 
-    /// Computes authentic derived [`ClassPassives`] for this build profile.
+    /// Computes authentic derived [`ClassPassives`] for this build profile (honoring live
+    /// [`UndividedProfileState`] when set).
     pub fn passives(&self) -> ClassPassives {
-        ClassPassives::compute(
+        ClassPassives::compute_for_profile(
             self.base_class,
             self.base_level,
             self.prestige_class,
             self.prestige_level,
             self.alignment,
             &self.feats,
+            self.undivided,
         )
     }
 
-    /// Ability scores including stacked Light/Dark Side alignment mastery bonuses.
+    /// Ability scores including stacked Light/Dark/Undivided alignment mastery bonuses.
     pub fn effective_abilities(&self) -> AbilityScores {
-        let mastery = AlignmentMasteryBonus::compute(self.base_class, self.prestige_class, self.alignment);
-        self.base_abilities.with_mastery(mastery)
-    }
-
-    /// Computes derived [`ClassPassives`] including Section 7.3 + 7.4 Undivided Base & Prestige Mastery.
-    pub fn passives_with_undivided(
-        &self,
-        undivided_tier: u8,
-        total_ls_ds_points: u32,
-        archetype: Option<tsl_rules::levelup::UndividedPrestigeArchetype>,
-    ) -> ClassPassives {
-        ClassPassives::compute_with_undivided(
-            self.base_class,
-            self.base_level,
-            self.prestige_class,
-            self.prestige_level,
-            self.alignment,
-            &self.feats,
-            undivided_tier,
-            total_ls_ds_points,
-            archetype,
-        )
-    }
-
-    /// Ability scores including Section 7.3 + 7.4 Undivided Base & Prestige Mastery bonuses.
-    pub fn effective_abilities_with_undivided(
-        &self,
-        undivided_tier: u8,
-        total_ls_ds_points: u32,
-        archetype: Option<tsl_rules::levelup::UndividedPrestigeArchetype>,
-    ) -> AbilityScores {
-        let mastery = AlignmentMasteryBonus::compute_with_undivided(
+        let mastery = AlignmentMasteryBonus::compute_for_profile(
             self.base_class,
             self.prestige_class,
             self.alignment,
-            undivided_tier,
-            total_ls_ds_points,
-            archetype,
+            self.undivided,
         );
         self.base_abilities.with_mastery(mastery)
     }
@@ -3819,6 +3806,7 @@ pub fn build_preset(id: BuildPresetId) -> ClassBuildProfile {
                 CLOSE_COMBAT,
             ],
             known_form_spells: vec![],
+            undivided: UndividedProfileState::default(),
         },
         BuildPresetId::ScoutMarksman => ClassBuildProfile {
             id,
@@ -3854,6 +3842,7 @@ pub fn build_preset(id: BuildPresetId) -> ClassBuildProfile {
                 TOUGHNESS,
             ],
             known_form_spells: vec![],
+            undivided: UndividedProfileState::default(),
         },
         BuildPresetId::ScoundrelGunslinger => ClassBuildProfile {
             id,
@@ -3887,6 +3876,7 @@ pub fn build_preset(id: BuildPresetId) -> ClassBuildProfile {
                 EVASION,
             ],
             known_form_spells: vec![],
+            undivided: UndividedProfileState::default(),
         },
         BuildPresetId::JediGuardianDuelist => ClassBuildProfile {
             id,
@@ -3920,6 +3910,7 @@ pub fn build_preset(id: BuildPresetId) -> ClassBuildProfile {
                 IMPROVED_TOUGHNESS,
             ],
             known_form_spells: vec![],
+            undivided: UndividedProfileState::default(),
         },
         BuildPresetId::JediConsularSage => ClassBuildProfile {
             id,
@@ -3945,6 +3936,7 @@ pub fn build_preset(id: BuildPresetId) -> ClassBuildProfile {
             default_style: ActiveStyle::Force(ForceFormKind::Mastery),
             feats: vec![TOUGHNESS, IMPROVED_TOUGHNESS, WEAPON_FINESSE_LIGHTSABER],
             known_form_spells: vec![],
+            undivided: UndividedProfileState::default(),
         },
         BuildPresetId::JediSentinelShadow => ClassBuildProfile {
             id,
@@ -3977,6 +3969,7 @@ pub fn build_preset(id: BuildPresetId) -> ClassBuildProfile {
                 TOUGHNESS,
             ],
             known_form_spells: vec![],
+            undivided: UndividedProfileState::default(),
         },
         BuildPresetId::WeaponMasterShienCrit => ClassBuildProfile {
             id,
@@ -4012,6 +4005,7 @@ pub fn build_preset(id: BuildPresetId) -> ClassBuildProfile {
                 MASTER_TOUGHNESS,
             ],
             known_form_spells: vec![],
+            undivided: UndividedProfileState::default(),
         },
         BuildPresetId::MarauderJuyoFury => ClassBuildProfile {
             id,
@@ -4046,6 +4040,7 @@ pub fn build_preset(id: BuildPresetId) -> ClassBuildProfile {
                 MASTER_TOUGHNESS,
             ],
             known_form_spells: vec![],
+            undivided: UndividedProfileState::default(),
         },
         BuildPresetId::ConsularMarauderHybrid => ClassBuildProfile {
             id,
@@ -4079,6 +4074,7 @@ pub fn build_preset(id: BuildPresetId) -> ClassBuildProfile {
                 IMPROVED_TOUGHNESS,
             ],
             known_form_spells: vec![],
+            undivided: UndividedProfileState::default(),
         },
         BuildPresetId::WatchmanAssassinCrit => ClassBuildProfile {
             id,
@@ -4113,6 +4109,7 @@ pub fn build_preset(id: BuildPresetId) -> ClassBuildProfile {
                 TOUGHNESS,
             ],
             known_form_spells: vec![],
+            undivided: UndividedProfileState::default(),
         },
         BuildPresetId::JediMasterSithLord => ClassBuildProfile {
             id,
@@ -4143,6 +4140,7 @@ pub fn build_preset(id: BuildPresetId) -> ClassBuildProfile {
                 REGENERATE_FORCE_POINTS,
             ],
             known_form_spells: vec![],
+            undivided: UndividedProfileState::default(),
         },
         BuildPresetId::UnarmedTerasKasi => ClassBuildProfile {
             id,
@@ -4181,6 +4179,7 @@ pub fn build_preset(id: BuildPresetId) -> ClassBuildProfile {
                 MASTER_TOUGHNESS,
             ],
             known_form_spells: vec![],
+            undivided: UndividedProfileState::default(),
         },
         BuildPresetId::BlastersOnlyGunFu => ClassBuildProfile {
             id,
@@ -4218,6 +4217,7 @@ pub fn build_preset(id: BuildPresetId) -> ClassBuildProfile {
                 IMPROVED_TOUGHNESS,
             ],
             known_form_spells: vec![],
+            undivided: UndividedProfileState::default(),
         },
     }
 }
@@ -5092,120 +5092,126 @@ mod tests {
         };
 
         // 1. Baseline Equilibrium (+1 CHA only in 30..=70 @ Tier 1).
-        let base_tier1 = AlignmentMasteryBonus::compute_with_undivided(
+        let state = |tier, pts, arch, preapplied| UndividedProfileState {
+            undivided_tier: tier,
+            total_ls_ds_points: pts,
+            archetype: arch,
+            alignment_override: None,
+            base_cha_preapplied: preapplied,
+        };
+        let base_tier1 = AlignmentMasteryBonus::compute_for_profile(
             KotorClass::JediConsular,
             Some(KotorClass::JediWeaponMaster),
             50,
-            1,
-            0,
-            Some(UndividedPrestigeArchetype::EchoDuelist),
+            state(1, 0, Some(UndividedPrestigeArchetype::EchoDuelist), false),
         );
         assert_eq!(base_tier1.side, Some(AlignmentMasterySide::Undivided));
         assert_eq!((base_tier1.int_bonus, base_tier1.wis_bonus, base_tier1.cha_bonus), (0, 0, 1));
         assert_eq!((base_tier1.str_bonus, base_tier1.dex_bonus, base_tier1.con_bonus, base_tier1.max_fp_bonus, base_tier1.damage_bonus_d8), (0, 0, 0, 0, 0));
 
         // 2. Echo Duelist (0x0b JWM): Base +3 CHA + Prestige +3 INT = +6 total (zero Base double-count!).
-        let ed = AlignmentMasteryBonus::compute_with_undivided(
+        let ed = AlignmentMasteryBonus::compute_for_profile(
             KotorClass::JediGuardian,
             Some(KotorClass::JediWeaponMaster),
             50,
-            2,
-            0,
-            Some(UndividedPrestigeArchetype::EchoDuelist),
+            state(2, 0, Some(UndividedPrestigeArchetype::EchoDuelist), false),
         );
         assert_eq!(ed.side, Some(AlignmentMasterySide::Undivided));
         assert_eq!((ed.int_bonus, ed.wis_bonus, ed.cha_bonus), (3, 0, 3));
         let ed_ab = base_ab.with_mastery(ed);
         assert_eq!((ed_ab.int_score, ed_ab.wis_score, ed_ab.cha_score), (17, 14, 15));
 
+        // With `base_cha_preapplied: true` (live SimPartySnapshot path): applies ONLY Prestige +3 INT (0 CHA double-count!).
+        let ed_pre = AlignmentMasteryBonus::compute_for_profile(
+            KotorClass::JediGuardian,
+            Some(KotorClass::JediWeaponMaster),
+            50,
+            state(2, 0, Some(UndividedPrestigeArchetype::EchoDuelist), true),
+        );
+        assert_eq!((ed_pre.int_bonus, ed_pre.wis_bonus, ed_pre.cha_bonus), (3, 0, 0));
+
         // 3. Echo Historian (0x0d Watchman): Base +3 CHA + Prestige +3 WIS = +6 total.
-        let eh = AlignmentMasteryBonus::compute_with_undivided(
+        let eh = AlignmentMasteryBonus::compute_for_profile(
             KotorClass::JediSentinel,
             Some(KotorClass::JediWatchman),
             35,
-            2,
-            0,
-            Some(UndividedPrestigeArchetype::EchoHistorian),
+            state(2, 0, Some(UndividedPrestigeArchetype::EchoHistorian), false),
         );
         assert_eq!((eh.int_bonus, eh.wis_bonus, eh.cha_bonus), (0, 3, 3));
         let eh_ab = base_ab.with_mastery(eh);
         assert_eq!((eh_ab.int_score, eh_ab.wis_score, eh_ab.cha_score), (14, 17, 15));
 
-        // 4. Echo Manipulator (0x0c Jedi Master): Base +3 CHA + Prestige +3 CHA = +6 CHA total.
-        let em = AlignmentMasteryBonus::compute_with_undivided(
+        // 4. Echo Manipulator (0x0c Jedi Master): Base +3 CHA + Prestige +3 CHA = +6 CHA total (and +3 CHA when base preapplied).
+        let em = AlignmentMasteryBonus::compute_for_profile(
             KotorClass::JediConsular,
             Some(KotorClass::JediMaster),
             65,
-            2,
-            0,
-            Some(UndividedPrestigeArchetype::EchoManipulator),
+            state(2, 0, Some(UndividedPrestigeArchetype::EchoManipulator), false),
         );
         assert_eq!((em.int_bonus, em.wis_bonus, em.cha_bonus), (0, 0, 6));
         let em_ab = base_ab.with_mastery(em);
         assert_eq!((em_ab.int_score, em_ab.wis_score, em_ab.cha_score), (14, 14, 18));
+        let em_pre = AlignmentMasteryBonus::compute_for_profile(
+            KotorClass::JediConsular,
+            Some(KotorClass::JediMaster),
+            65,
+            state(2, 0, Some(UndividedPrestigeArchetype::EchoManipulator), true),
+        );
+        assert_eq!((em_pre.int_bonus, em_pre.wis_bonus, em_pre.cha_bonus), (0, 0, 3));
 
         // 5. Missing/mismatched prestige class or ClassicViaUndivided gets ONLY Base +3 CHA (never premature +3).
-        let no_prestige = AlignmentMasteryBonus::compute_with_undivided(
+        let no_prestige = AlignmentMasteryBonus::compute_for_profile(
             KotorClass::JediConsular,
             None,
             50,
-            2,
-            0,
-            Some(UndividedPrestigeArchetype::EchoManipulator),
+            state(2, 0, Some(UndividedPrestigeArchetype::EchoManipulator), false),
         );
         assert_eq!((no_prestige.int_bonus, no_prestige.wis_bonus, no_prestige.cha_bonus), (0, 0, 3));
-        let classic = AlignmentMasteryBonus::compute_with_undivided(
+        let classic = AlignmentMasteryBonus::compute_for_profile(
             KotorClass::JediConsular,
             Some(KotorClass::SithAssassin),
             50,
-            2,
-            0,
-            Some(UndividedPrestigeArchetype::ClassicViaUndivided),
+            state(2, 0, Some(UndividedPrestigeArchetype::ClassicViaUndivided), false),
         );
         assert_eq!((classic.int_bonus, classic.wis_bonus, classic.cha_bonus), (0, 0, 3));
 
         // 6. Non-Jedi gets 0; vanilla LS (>= 90) & DS (<= 10) stay 100% vanilla untouched!
-        let soldier = AlignmentMasteryBonus::compute_with_undivided(
+        let soldier = AlignmentMasteryBonus::compute_for_profile(
             KotorClass::Soldier,
             None,
             50,
-            2,
-            20,
-            Some(UndividedPrestigeArchetype::EchoDuelist),
+            state(2, 20, Some(UndividedPrestigeArchetype::EchoDuelist), false),
         );
         assert_eq!(soldier.side, Some(AlignmentMasterySide::Neutral));
         assert_eq!((soldier.int_bonus, soldier.wis_bonus, soldier.cha_bonus), (0, 0, 0));
 
-        let ls = AlignmentMasteryBonus::compute_with_undivided(
+        let ls = AlignmentMasteryBonus::compute_for_profile(
             KotorClass::JediGuardian,
             Some(KotorClass::JediWeaponMaster),
             95,
-            2,
-            40,
-            Some(UndividedPrestigeArchetype::EchoDuelist),
+            state(2, 40, Some(UndividedPrestigeArchetype::EchoDuelist), false),
         );
         assert_eq!(ls.side, Some(AlignmentMasterySide::Light));
         assert_eq!((ls.str_bonus, ls.int_bonus, ls.cha_bonus), (6, 0, 0));
 
-        let ds = AlignmentMasteryBonus::compute_with_undivided(
+        let ds = AlignmentMasteryBonus::compute_for_profile(
             KotorClass::JediConsular,
             Some(KotorClass::SithMarauder),
             5,
-            2,
-            40,
-            Some(UndividedPrestigeArchetype::EchoManipulator),
+            state(2, 40, Some(UndividedPrestigeArchetype::EchoManipulator), false),
         );
         assert_eq!(ds.side, Some(AlignmentMasterySide::Dark));
         assert_eq!((ds.max_fp_bonus, ds.damage_bonus_d8, ds.cha_bonus), (50, 1, 0));
 
-        // 7. ClassBuildProfile::effective_abilities_with_undivided wires cleanly end-to-end.
+        // 7. Live ClassBuildProfile::effective_abilities() & passives() honor `profile.undivided` automatically!
         let mut profile = build_preset(BuildPresetId::WeaponMasterShienCrit);
         profile.alignment = 50;
-        let ab = profile.effective_abilities_with_undivided(2, 0, Some(UndividedPrestigeArchetype::EchoDuelist));
+        profile.undivided = state(2, 0, Some(UndividedPrestigeArchetype::EchoDuelist), false);
+        let ab = profile.effective_abilities();
         assert_eq!(ab.int_score, profile.base_abilities.int_score + 3);
         assert_eq!(ab.cha_score, profile.base_abilities.cha_score + 3);
         assert_eq!(ab.str_score, profile.base_abilities.str_score);
-        let p_und = profile.passives_with_undivided(2, 0, Some(UndividedPrestigeArchetype::EchoDuelist));
+        let p_und = profile.passives();
         assert_eq!((p_und.alignment_mastery_bonus.int_bonus, p_und.alignment_mastery_bonus.cha_bonus), (3, 3));
     }
 }

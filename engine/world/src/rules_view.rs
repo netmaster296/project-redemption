@@ -82,6 +82,10 @@ pub struct RulesServer {
     /// Project Redemption Undivided Balance Charisma buff (`Some((exile_id, cha_bonus))` where
     /// `cha_bonus` is `1` for Baseline Equilibrium or `3` for Undivided Mastery; `None` inactive).
     pub balance_cha_bonus: Option<(u32, u8)>,
+    /// Project Redemption Section 7.4 Undivided Prestige Mastery bonus
+    /// (`Some((exile_id, int_bonus, wis_bonus, cha_bonus))` inside `35..=65` @ Tier 2 when the
+    /// Exile holds the matching Echo Prestige class slot `0x0b/0x0d/0x0c`; `None` inactive).
+    pub undivided_prestige_bonus: Option<(u32, i8, i8, i8)>,
 }
 
 impl Default for RulesServer {
@@ -113,6 +117,7 @@ impl Default for RulesServer {
             npc_factions: None,
             tactical_int_combat: false,
             balance_cha_bonus: None,
+            undivided_prestige_bonus: None,
         }
     }
 }
@@ -572,8 +577,10 @@ impl CreatureStats for RulesView<'_> {
     }
     fn ability_modifier(&self, s: ObjectId, ability: Ability) -> i8 {
         let cached = self.c(s).stats.rules.ability_modifiers[ability.index() as usize];
-        if ability == Ability::Cha && self.balance_charisma_bonus(s) != 0 {
-            if let Ok(score) = tsl_rules::stats::ability_score(self, s, Ability::Cha) {
+        let has_balance = ability == Ability::Cha && self.balance_charisma_bonus(s) != 0;
+        let has_prestige = self.undivided_prestige_ability_bonus(s, ability) != 0;
+        if has_balance || has_prestige {
+            if let Ok(score) = tsl_rules::stats::ability_score(self, s, ability) {
                 return tsl_rules::tables::stat_modifier(score) as i8;
             }
         }
@@ -582,6 +589,17 @@ impl CreatureStats for RulesView<'_> {
     fn balance_charisma_bonus(&self, s: ObjectId) -> i32 {
         match self.server.balance_cha_bonus {
             Some((id, bonus)) if id == s.0 => i32::from(bonus),
+            _ => 0,
+        }
+    }
+    fn undivided_prestige_ability_bonus(&self, s: ObjectId, ability: Ability) -> i32 {
+        match self.server.undivided_prestige_bonus {
+            Some((id, int_b, wis_b, cha_b)) if id == s.0 => match ability {
+                Ability::Int => i32::from(int_b),
+                Ability::Wis => i32::from(wis_b),
+                Ability::Cha => i32::from(cha_b),
+                _ => 0,
+            },
             _ => 0,
         }
     }

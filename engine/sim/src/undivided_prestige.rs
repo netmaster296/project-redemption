@@ -3,15 +3,16 @@
 //! ## Finalized Design & Invariants (Entries #33, #40, #41, #42; Rules 3, 4, 8, 9, 10)
 //! 1. **Zero Vanilla Slot Consumption (`PR_UND_PRESTIGE`, 15 B in `Image::extended`):**
 //!    Encodes the Exile's chosen Undivided Level 15 Prestige specialization in a single extended
-//!    global (`0` = none, `1` = Classic Jedi/Sith via Undivided, `2` = **Echo Duelist** [Body],
-//!    `3` = **Echo Historian** [Mind], `4` = **Echo Manipulator** [Force]) consuming **0** retail
-//!    `GLOBALVARS.res` slots, while synchronizing retail `000_Prestige` (`globalcat.2da` row 794)
-//!    so vanilla Kreia triggers never conflict or double-fire.
+//!    global (`0` = none, `1` = **Echo Duelist** [Body], `2` = **Echo Historian** [Mind],
+//!    `3` = **Echo Manipulator** [Force], `4` = Classic Jedi/Sith via Undivided; aligned 1:1 with
+//!    `redeemed_playtest.rs`) consuming **0** retail `GLOBALVARS.res` slots, while synchronizing
+//!    retail `000_Prestige` (`globalcat.2da` row 794) so vanilla Kreia triggers never conflict or
+//!    double-fire.
 //! 2. **Finalized 3 Undivided Prestige Specializations + 6 Classic Jedi/Sith Disciplines:**
-//!    - **Body -> `Echo Duelist`** (`PR_UND_PRESTIGE = 2`, chassis `0x0b` Weapon Master: `10 HP / 6 FP / 1.0x BAB / Good Fort`, Juyo/Vaapad, save-gated Echo Stagger on crits + `+8 FP` on crit/parry, Prestige Mastery **`+3 INT`**, stacking with Base `+3 CHA` = `+6` total).
-//!    - **Mind -> `Echo Historian`** (`PR_UND_PRESTIGE = 3`, chassis `0x0d` Watchman: `8 HP / 6 FP / 0.75x BAB / All Good Saves / 4+INT skills`, AI-safe Passive Force-Veil Defense/Save scaling, Prestige Mastery **`+3 WIS`**, `+6` total).
-//!    - **Force -> `Echo Manipulator`** (`PR_UND_PRESTIGE = 4`, chassis `0x0c` Jedi Master: `6 HP / 10 FP / 0.75x BAB / Good Will`, **Polarity Cadence** `+2 DC` where Neutral/Universal powers count as BOTH Light AND Dark, plus **`Manipulate Others I-V`** passive Battle Meditation aura stacking with active Battle Meditation, Prestige Mastery **`+3 CHA`**, `+6 CHA` total).
-//!    - **Classic Jedi/Sith via Undivided** (`PR_UND_PRESTIGE = 1`, any `0xb..=0x10`).
+//!    - **Body -> `Echo Duelist`** (`PR_UND_PRESTIGE = 1`, chassis `0x0b` Weapon Master: `10 HP / 6 FP / 1.0x BAB / Good Fort`, Juyo/Vaapad, save-gated Echo Stagger on crits + `+8 FP` on crit/parry, Prestige Mastery **`+3 INT`**, stacking with Base `+3 CHA` = `+6` total).
+//!    - **Mind -> `Echo Historian`** (`PR_UND_PRESTIGE = 2`, chassis `0x0d` Watchman: `8 HP / 6 FP / 0.75x BAB / All Good Saves / 4+INT skills`, AI-safe Passive Force-Veil Defense/Save scaling, Prestige Mastery **`+3 WIS`**, `+6` total).
+//!    - **Force -> `Echo Manipulator`** (`PR_UND_PRESTIGE = 3`, chassis `0x0c` Jedi Master: `6 HP / 10 FP / 0.75x BAB / Good Will`, **Polarity Cadence** `+2 DC` where Neutral/Universal powers count as BOTH Light AND Dark, plus **`Manipulate Others I-V`** passive Battle Meditation aura stacking with active Battle Meditation, Prestige Mastery **`+3 CHA`**, `+6 CHA` total).
+//!    - **Classic Jedi/Sith via Undivided** (`PR_UND_PRESTIGE = 4`, any `0xb..=0x10`).
 //! 3. **100% Retail Parity for Vanilla Light (`>= 75`), Dark (`<= 25`), & Non-Undivided Neutral:**
 //!    - Non-Undivided neutral characters (`41..=59` with `undivided_tier == 0` and
 //!      `PR_UND_PRESTIGE == 0`) remain rejected on all prestige classes (`0xb..=0x10`).
@@ -47,7 +48,7 @@ use crate::undivided::{exile_id, get_global, in_balance_zone, undivided_tier};
 // =================================================================================================
 
 /// Level 15 Undivided Prestige specialization (`Image::extended`, 0 vanilla slots consumed):
-/// `0` = None, `1` = Classic via Undivided, `2` = Echo Duelist, `3` = Echo Historian, `4` = Echo Manipulator.
+/// `0` = None, `1` = Echo Duelist, `2` = Echo Historian, `3` = Echo Manipulator, `4` = Classic via Undivided.
 pub const GLOBAL_UND_PRESTIGE: &str = "PR_UND_PRESTIGE";
 /// Retail KOTOR II prestige quest global (`globalcat.2da` row 794):
 /// `0` = not started, `1` = deferred, `2` = prestige class granted.
@@ -408,8 +409,26 @@ pub fn is_undivided_prestige_eligible(server: &Server, creature_id: u32) -> bool
     active_undivided_prestige(server).is_some() || exile_undivided_tier(server, exile) >= 1
 }
 
+/// Returns `true` when `c` actually holds the underlying prestige class slot (`0x0b`/`0x0d`/`0x0c`)
+/// required by `archetype`. Prevents premature Prestige Mastery if `PR_UND_PRESTIGE` is set without
+/// the matching prestige class present on the creature.
+pub fn exile_matches_archetype_slot(
+    c: &tsl_world::Creature,
+    archetype: UndividedPrestigeArchetype,
+) -> bool {
+    let Some(expected_class) = archetype.underlying_class_id() else {
+        return false;
+    };
+    let count = usize::from(c.stats.rules.class_count).min(c.stats.rules.classes.len());
+    c.stats.rules.classes[..count]
+        .iter()
+        .any(|slot| slot.class == expected_class)
+}
+
 /// Computes the Exile's combined Section 7.3 + 7.4 Undivided Base + Prestige Mastery stat bonuses
-/// (`+1 CHA` Baseline `30..=70`; `+3 CHA` Base + `+3 INT/+3 WIS/+3 CHA` Prestige = `+6` total in `35..=65` @ Tier 2).
+/// (`+1 CHA` Baseline `30..=70`; `+3 CHA` Base + `+3 INT/+3 WIS/+3 CHA` Prestige = `+6` total in
+/// `35..=65` @ Tier 2). Strictly requires the matching prestige class slot (`0x0b`/`0x0d`/`0x0c`)
+/// on the Exile before granting Prestige `+3`.
 pub fn exile_undivided_mastery(server: &Server) -> UndividedMasteryBonus {
     let Some(exile) = exile_id(server) else {
         return UndividedMasteryBonus::default();
@@ -420,12 +439,53 @@ pub fn exile_undivided_mastery(server: &Server) -> UndividedMasteryBonus {
     let tier = exile_undivided_tier(server, exile);
     let ls_tot = u32::from(get_global(server, "G_PC_Light_Total"));
     let ds_tot = u32::from(get_global(server, "G_PC_Dark_Total"));
+    let matched_arch = active_undivided_prestige(server)
+        .filter(|&arch| exile_matches_archetype_slot(&cr.data, arch));
     undivided_mastery_bonus(
         cr.data.stats.good_evil as i16,
         tier,
         ls_tot.saturating_add(ds_tot),
-        active_undivided_prestige(server),
+        matched_arch,
     )
+}
+
+/// Live `RulesServer::undivided_prestige_bonus` feed (`Some((exile_id, int, wis, cha))`) granting
+/// ONLY the single Section 7.4 Prestige Mastery `+3` (`EchoDuelist +3 INT`, `EchoHistorian +3 WIS`,
+/// `EchoManipulator +3 CHA`) when the Exile is in `35..=65` @ Tier 2 and holds the matching class
+/// slot (`0x0b`/`0x0d`/`0x0c`). Deactivates instantaneously if alignment leaves `35..=65` or the
+/// slot is absent, and never double-counts Base `+3 CHA` (`balance_cha_bonus`).
+pub fn active_exile_prestige_mastery_bonus(server: &Server) -> Option<(u32, i8, i8, i8)> {
+    let exile = exile_id(server)?;
+    let m = exile_undivided_mastery(server);
+    if m.prestige_int == 0 && m.prestige_wis == 0 && m.prestige_cha == 0 {
+        return None;
+    }
+    Some((exile, m.prestige_int, m.prestige_wis, m.prestige_cha))
+}
+
+/// Pure-ASCII Character Sheet `LBL_FORCEMASTERY` label unifying Section 7.3 Base Balance Mastery
+/// (`+1/+3 CHA`) with Section 7.4 Undivided Prestige Mastery (`+3 INT`/`+3 WIS`/`+3 CHA` for `+6`
+/// total) strictly for the PC Exile, falling back cleanly to `undivided::balance_mastery_label`.
+pub fn balance_and_prestige_mastery_label(
+    server: &Server,
+    creature_id: u32,
+    good_evil: u16,
+) -> Option<&'static str> {
+    if exile_id(server) == Some(creature_id) {
+        let m = exile_undivided_mastery(server);
+        if m.prestige_int > 0 {
+            return Some("ECHO DUELIST MASTERY (+3 CHA, +3 INT)");
+        }
+        if m.prestige_wis > 0 {
+            return Some("ECHO HISTORIAN MASTERY (+3 CHA, +3 WIS)");
+        }
+        if m.prestige_cha > 0 {
+            return Some("ECHO MANIPULATOR MASTERY (+6 CHA)");
+        }
+    }
+    let und_tier = crate::undivided::undivided_tier(server, creature_id);
+    let bal_buff = crate::undivided::balance_buff_tier(server, creature_id);
+    crate::undivided::balance_mastery_label(bal_buff, und_tier, good_evil)
 }
 
 /// Live query for Echo Historian's AI-safe **Passive Force-Veil** state on the Exile.
@@ -457,15 +517,14 @@ pub fn exile_manipulate_others(server: &Server) -> ManipulateOthersAura {
     )
 }
 
-const GFF_ABILITY_INT: usize = 2;
 const NW_ABILITY_INT: i32 = 3;
-const EFFECT_ABILITY_INCREASE: u16 = 36;
-const EFFECT_ABILITY_DECREASE: u16 = 37;
 const ITEM_PROP_ABILITY_BONUS: u16 = 0;
 
 /// Live query for Echo Duelist's save-gated Crit Echo Stagger DC (`10 + level/2 + max(0, INT_mod)`).
-/// Includes base INT, active `EFFECT_ABILITY_INCREASE`/`DECREASE` (`36`/`37`, `NW_ABILITY_INT = 3`),
-/// equipped `ITEM_PROP_ABILITY_BONUS` (`0`), and Echo Duelist's own `+3 INT` Mastery (`exile_undivided_mastery`).
+/// Evaluates effective INT directly via `tsl_rules::stats::ability_score` over `RulesView` (which
+/// natively includes base INT, active `EFFECT_ABILITY_INCREASE`/`DECREASE`, race adjustment, and
+/// Echo Duelist's `+3 INT` Mastery via `RulesServer::undivided_prestige_bonus` -- zero double-count!),
+/// falling back to equipped `ITEM_PROP_ABILITY_BONUS` only when no INT increase effect is active.
 /// Returns `None` when the Exile is not an Echo Duelist.
 pub fn exile_echo_duelist_stagger_dc(server: &Server) -> Option<i32> {
     if active_undivided_prestige(server) != Some(UndividedPrestigeArchetype::EchoDuelist) {
@@ -473,18 +532,33 @@ pub fn exile_echo_duelist_stagger_dc(server: &Server) -> Option<i32> {
     }
     let exile = exile_id(server)?;
     let cr = server.area.as_ref()?.creature(ObjectId(exile))?;
-    let total_level = creature_total_level(&cr.data);
-    let base_int = i32::from(cr.data.stats.abilities[GFF_ABILITY_INT]);
-    let mut effect_delta: i32 = 0;
-    let mut has_effect_bonus = false;
-    for eff in &cr.data.effects {
-        if eff.kind == EFFECT_ABILITY_INCREASE && eff.int(0) == NW_ABILITY_INT {
-            effect_delta += eff.int(1);
-            has_effect_bonus = true;
-        } else if eff.kind == EFFECT_ABILITY_DECREASE && eff.int(0) == NW_ABILITY_INT {
-            effect_delta -= eff.int(1);
-        }
+    if !exile_matches_archetype_slot(&cr.data, UndividedPrestigeArchetype::EchoDuelist) {
+        return None;
     }
+    let total_level = creature_total_level(&cr.data);
+    let fallback_tables;
+    let tables = match server.rules.rule_tables.as_ref() {
+        Some(t) => t,
+        None => {
+            fallback_tables = tsl_world::tables::RuleTables::load(|_| None);
+            &fallback_tables
+        }
+    };
+    let rs = tsl_world::rules_view::RulesServer {
+        balance_cha_bonus: crate::undivided::active_exile_balance_cha_bonus(server),
+        undivided_prestige_bonus: active_exile_prestige_mastery_bonus(server),
+        ..Default::default()
+    };
+    let view = tsl_world::rules_view::RulesView::new(tables, vec![&cr.data], rs);
+    let rules_int = i32::from(
+        tsl_rules::stats::ability_score(&view, ObjectId(exile), tsl_rules::Ability::Int)
+            .unwrap_or(cr.data.stats.abilities[2]),
+    );
+    let has_effect_bonus = cr
+        .data
+        .effects
+        .iter()
+        .any(|eff| eff.kind == 36 && eff.int(0) == NW_ABILITY_INT);
     let mut item_delta: i32 = 0;
     if !has_effect_bonus {
         for (_slot, item) in &cr.data.equipment {
@@ -495,8 +569,7 @@ pub fn exile_echo_duelist_stagger_dc(server: &Server) -> Option<i32> {
             }
         }
     }
-    let mastery_int = i32::from(exile_undivided_mastery(server).total_int());
-    let effective_int = (base_int + effect_delta + item_delta + mastery_int).clamp(3, 99);
+    let effective_int = (rules_int + item_delta).clamp(3, 99);
     let int_mod = (effective_int - 10).div_euclid(2);
     Some(echo_duelist_stagger_dc(total_level, int_mod))
 }
@@ -1102,7 +1175,8 @@ mod tests {
         pc.object.current_hp = 120;
         pc.object.max_hp = 120;
         pc.stats.good_evil = good_evil;
-        pc.stats.abilities = [12, 12, 16, 14, 12, 14]; // STR 12, DEX 12, INT 16 (+3), WIS 14, CON 12, CHA 14
+        pc.stats.abilities = [12, 12, 16, 14, 12, 14]; // STR 12, DEX 12, INT 16 (+3), WIS 14 (+2), CON 12, CHA 14 (+2)
+        pc.stats.rules.ability_modifiers = [1, 1, 1, 3, 2, 2]; // Rules order: [STR, DEX, CON, INT, WIS, CHA]
         pc.stats.rules.class_count = 1;
         pc.stats.rules.classes[0].class = 4; // Jedi Consular
         pc.stats.rules.classes[0].level = level;
@@ -1318,11 +1392,11 @@ mod tests {
 
     #[test]
     fn three_undivided_archetypes_encode_cleanly_in_pr_und_prestige_and_drive_live_helpers() {
-        // 1. Echo Duelist (`PR_UND_PRESTIGE = 2`, chassis `0x0b`, Mastery `+3 INT` + Base `+3 CHA` = `+6`).
+        // 1. Echo Duelist (`PR_UND_PRESTIGE = 1`, chassis `0x0b`, Mastery `+3 INT` + Base `+3 CHA` = `+6`).
         let (mut r_ed, pc_ed, kreia_ed) = make_runner(15, 50, 3); // Tier 2 Undivided
         let vanilla_before = r_ed.server.globals.dword(globals::COUNTS + 4);
         assert_eq!(run_custom_dialogue_script(&mut r_ed, SCRIPT_COMMIT_ECHO_DUELIST, kreia_ed), Some(None));
-        assert_eq!(get_global(&r_ed.server, GLOBAL_UND_PRESTIGE), 2);
+        assert_eq!(get_global(&r_ed.server, GLOBAL_UND_PRESTIGE), 1);
         assert_eq!(active_undivided_prestige(&r_ed.server), Some(UndividedPrestigeArchetype::EchoDuelist));
         assert!(r_ed.server.globals.ext_find(GLOBAL_UND_PRESTIGE.as_bytes()).is_some());
         assert_eq!(r_ed.server.globals.dword(globals::COUNTS + 4), vanilla_before + 1); // only 000_Prestige
@@ -1331,12 +1405,17 @@ mod tests {
         let mastery = exile_undivided_mastery(&r_ed.server);
         assert_eq!((mastery.total_cha(), mastery.total_int(), mastery.total_wis()), (3, 3, 0));
         assert_eq!(mastery.total_stat_points(), 6);
-        // Level 15, base INT 16 + Echo Duelist Mastery (+3 INT) = 19 (+4 mod) -> DC = 10 + 7 + 4 = 21.
+        assert_eq!(active_exile_prestige_mastery_bonus(&r_ed.server), Some((pc_ed, 3, 0, 0)));
+        assert_eq!(
+            balance_and_prestige_mastery_label(&r_ed.server, pc_ed, 50),
+            Some("ECHO DUELIST MASTERY (+3 CHA, +3 INT)")
+        );
+        // Level 15, base INT 16 + Echo Duelist Mastery (+3 INT via RulesView ability_score, ZERO double-count) = 19 (+4 mod) -> DC = 21.
         assert_eq!(exile_echo_duelist_stagger_dc(&r_ed.server), Some(21));
 
         // Active INT buff (Force Valor +4 INT -> eff INT 23, +6 mod -> DC 23) & debuff (-2 INT -> 21, +5 mod -> DC 22).
         let mut inc = tsl_world::effects::GameEffect::new(1, 0);
-        inc.kind = EFFECT_ABILITY_INCREASE;
+        inc.kind = 36;
         inc.set_num_integers(2);
         inc.set_int(0, NW_ABILITY_INT);
         inc.set_int(1, 4);
@@ -1345,7 +1424,7 @@ mod tests {
         }
         assert_eq!(exile_echo_duelist_stagger_dc(&r_ed.server), Some(23));
         let mut dec = tsl_world::effects::GameEffect::new(2, 0);
-        dec.kind = EFFECT_ABILITY_DECREASE;
+        dec.kind = 37;
         dec.set_num_integers(2);
         dec.set_int(0, NW_ABILITY_INT);
         dec.set_int(1, 2);
@@ -1354,10 +1433,32 @@ mod tests {
         }
         assert_eq!(exile_echo_duelist_stagger_dc(&r_ed.server), Some(22));
 
-        // 2. Echo Historian (`PR_UND_PRESTIGE = 3`, chassis `0x0d`, Mastery `+3 WIS`, AI-safe Force-Veil).
+        // Leaving 35..=65 (e.g. align 70) deactivates Prestige Mastery instantaneously!
+        if let Some(Thing::Creature(c)) = r_ed.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(pc_ed)) {
+            c.data.stats.good_evil = 70;
+        }
+        assert_eq!(active_exile_prestige_mastery_bonus(&r_ed.server), None);
+        assert_eq!(exile_echo_duelist_stagger_dc(&r_ed.server), Some(21), "eff INT 16+2=18 (+4 mod) without +3 Mastery -> DC 21");
+        if let Some(Thing::Creature(c)) = r_ed.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(pc_ed)) {
+            c.data.stats.good_evil = 50;
+        }
+
+        // Major #2 class-slot guard: setting PR_UND_PRESTIGE = 1 without class slot 0x0b yields 0 Prestige Mastery!
+        let (mut r_noslot, pc_noslot, _) = make_runner(15, 50, 3);
+        set_number_global(&mut r_noslot.server, GLOBAL_UND_PRESTIGE, UndividedPrestigeArchetype::EchoDuelist.as_global());
+        assert_eq!(exile_undivided_mastery(&r_noslot.server).total_int(), 0);
+        assert_eq!(exile_undivided_mastery(&r_noslot.server).total_cha(), 3);
+        assert_eq!(active_exile_prestige_mastery_bonus(&r_noslot.server), None);
+        assert_eq!(exile_echo_duelist_stagger_dc(&r_noslot.server), None);
+        assert_eq!(
+            balance_and_prestige_mastery_label(&r_noslot.server, pc_noslot, 50),
+            Some("UNDIVIDED MASTERY (+3 CHA)")
+        );
+
+        // 2. Echo Historian (`PR_UND_PRESTIGE = 2`, chassis `0x0d`, Mastery `+3 WIS`, AI-safe Force-Veil).
         let (mut r_eh, pc_eh, kreia_eh) = make_runner(15, 50, 3);
         assert_eq!(run_custom_dialogue_script(&mut r_eh, SCRIPT_COMMIT_ECHO_HISTORIAN, kreia_eh), Some(None));
-        assert_eq!(get_global(&r_eh.server, GLOBAL_UND_PRESTIGE), 3);
+        assert_eq!(get_global(&r_eh.server, GLOBAL_UND_PRESTIGE), 2);
         assert_eq!(active_undivided_prestige(&r_eh.server), Some(UndividedPrestigeArchetype::EchoHistorian));
         if let Some(Thing::Creature(c)) = r_eh.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(pc_eh)) {
             assert_eq!(c.data.stats.rules.classes[1].class, 0x0d);
@@ -1365,6 +1466,11 @@ mod tests {
         }
         let mastery_eh = exile_undivided_mastery(&r_eh.server);
         assert_eq!((mastery_eh.total_cha(), mastery_eh.total_int(), mastery_eh.total_wis()), (3, 0, 3));
+        assert_eq!(active_exile_prestige_mastery_bonus(&r_eh.server), Some((pc_eh, 0, 3, 0)));
+        assert_eq!(
+            balance_and_prestige_mastery_label(&r_eh.server, pc_eh, 50),
+            Some("ECHO HISTORIAN MASTERY (+3 CHA, +3 WIS)")
+        );
         let veil_ooc = exile_force_veil(&r_eh.server, false);
         assert!(veil_ooc.passive_stealth_active && !veil_ooc.combat_blur_active);
         assert_eq!((veil_ooc.defense_bonus, veil_ooc.save_bonus), (2, 1));
@@ -1372,11 +1478,11 @@ mod tests {
         assert!(!veil_in_combat.passive_stealth_active && veil_in_combat.combat_blur_active);
         assert_eq!(exile_echo_duelist_stagger_dc(&r_eh.server), None);
 
-        // 3. Echo Manipulator (`PR_UND_PRESTIGE = 4`, chassis `0x0c`, Mastery `+3 CHA` -> `+6 CHA` total,
+        // 3. Echo Manipulator (`PR_UND_PRESTIGE = 3`, chassis `0x0c`, Mastery `+3 CHA` -> `+6 CHA` total,
         //    Polarity Cadence Neutral=Both, Manipulate Others I-V stacking w/ Battle Meditation).
         let (mut r_em, pc_em, kreia_em) = make_runner(15, 50, 3);
         assert_eq!(run_custom_dialogue_script(&mut r_em, SCRIPT_COMMIT_ECHO_MANIPULATOR, kreia_em), Some(None));
-        assert_eq!(get_global(&r_em.server, GLOBAL_UND_PRESTIGE), 4);
+        assert_eq!(get_global(&r_em.server, GLOBAL_UND_PRESTIGE), 3);
         assert_eq!(active_undivided_prestige(&r_em.server), Some(UndividedPrestigeArchetype::EchoManipulator));
         if let Some(Thing::Creature(c)) = r_em.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(pc_em)) {
             assert_eq!(c.data.stats.rules.classes[1].class, 0x0c);
@@ -1384,6 +1490,11 @@ mod tests {
         }
         let mastery_em = exile_undivided_mastery(&r_em.server);
         assert_eq!((mastery_em.total_cha(), mastery_em.total_int(), mastery_em.total_wis()), (6, 0, 0));
+        assert_eq!(active_exile_prestige_mastery_bonus(&r_em.server), Some((pc_em, 0, 0, 3)));
+        assert_eq!(
+            balance_and_prestige_mastery_label(&r_em.server, pc_em, 50),
+            Some("ECHO MANIPULATOR MASTERY (+6 CHA)")
+        );
         let (dc1, st1) = evaluate_exile_polarity_cadence(&r_em.server, PolarityCadenceState::Empty, ForcePolarity::Light);
         let (dc2, st2) = evaluate_exile_polarity_cadence(&r_em.server, st1, ForcePolarity::NeutralUniversal);
         let (dc3, _) = evaluate_exile_polarity_cadence(&r_em.server, st2, ForcePolarity::Light);
@@ -1393,65 +1504,40 @@ mod tests {
         assert!(aura.stacks_with_battle_meditation);
         assert_eq!(combined_battle_meditation_bonus(4, aura), 7);
 
-        // 4. Verify `tsl_rules::effect_small::plan_undivided_prestige_mastery` over real `RulesView`
-        //    (`SmallWorld`) emits ONLY the single Prestige +3 action (zero Base +3 CHA double-count!).
+        // 4. Live Classic d20 RulesView parity: `ability_score` & `ability_modifier` flow through
+        //    `RulesServer::{balance_cha_bonus, undivided_prestige_bonus}` with ZERO double-count!
         let tables = tsl_world::tables::RuleTables::load(|_| None);
-        for (runner_ref, pc_id, expected_ability, moves_force) in [
-            (&mut r_ed, pc_ed, 3i32, false),
-            (&mut r_eh, pc_eh, 4i32, true),
-            (&mut r_em, pc_em, 5i32, true),
+        for (runner_ref, pc_id, want_int, want_wis, want_cha) in [
+            (&r_ed, pc_ed, 21u8, 14u8, 17u8), // INT 16+2(fx)+3(prestige)=21, WIS 14, CHA 14+3(base)=17
+            (&r_eh, pc_eh, 16u8, 17u8, 17u8), // INT 16, WIS 14+3(prestige)=17, CHA 14+3(base)=17
+            (&r_em, pc_em, 16u8, 14u8, 20u8), // INT 16, WIS 14, CHA 14+3(base)+3(prestige)=20
         ] {
-            let mut carrier = tsl_world::effects::GameEffect::new(99, 0);
-            carrier.kind = tsl_rules::effect_small::TYPE_PLAYER_CLASS;
-            carrier.set_num_integers(2);
-            if let Some(Thing::Creature(c)) = runner_ref.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(pc_id)) {
-                let mut eff = tsl_world::effects::Effect::of(carrier);
-                eff.key = 99;
-                c.data.effects.push(eff);
-            }
-            let arch = active_undivided_prestige(&runner_ref.server);
             let cr = runner_ref.creature_of(pc_id).unwrap();
-            let align = cr.data.stats.good_evil as i16;
-            let eff_key = cr.data.effects.last().unwrap().key;
-            let mut rs = crate::creature_stats::rules_server(runner_ref);
-            // Non-client creature (`rs.player != pc_id`) must emit 0 Prestige Mastery actions.
-            let view_non_client = tsl_world::rules_view::RulesView::new(&tables, vec![&cr.data], rs.clone());
-            let non_client_plan = tsl_rules::effect_small::plan_undivided_prestige_mastery(
-                &view_non_client,
-                Some(ObjectId(pc_id)),
-                Some((ObjectId(pc_id), eff_key)),
-                align,
-                2,
-                arch,
-            )
-            .expect("non-client plan");
-            assert!(non_client_plan.actions.is_empty(), "non-client must receive 0 actions");
-
-            // Client player (`rs.player == pc_id`) emits ONLY the single Prestige +3 action!
-            rs.player = pc_id;
-            let view = tsl_world::rules_view::RulesView::new(&tables, vec![&cr.data], rs);
-            let plan = tsl_rules::effect_small::plan_undivided_prestige_mastery(
-                &view,
-                Some(ObjectId(pc_id)),
-                Some((ObjectId(pc_id), eff_key)),
-                align,
-                2,
-                arch,
-            )
-            .expect("real RulesView SmallWorld plan");
-            assert_eq!(plan.ret, 0);
-            assert_eq!(plan.actions.len(), 1, "must apply ONLY single Prestige +3, never Base +3 CHA");
-            match &plan.actions[0] {
-                tsl_rules::effect_small::Action::Apply(spec) if !moves_force => {
-                    assert_eq!(spec.kind, tsl_rules::effect_small::TYPE_ABILITY_INCREASE);
-                    assert_eq!(spec.ints, vec![(0, expected_ability), (1, 3)]);
-                }
-                tsl_rules::effect_small::Action::ApplyMovingForce(spec) if moves_force => {
-                    assert_eq!(spec.kind, tsl_rules::effect_small::TYPE_ABILITY_INCREASE);
-                    assert_eq!(spec.ints, vec![(0, expected_ability), (1, 3)]);
-                }
-                other => panic!("unexpected Undivided Prestige Mastery action: {other:?}"),
-            }
+            let view = tsl_world::rules_view::RulesView::new(
+                &tables,
+                vec![&cr.data],
+                crate::creature_stats::rules_server(runner_ref),
+            );
+            assert_eq!(
+                tsl_rules::stats::ability_score(&view, ObjectId(pc_id), tsl_rules::Ability::Int),
+                Ok(want_int)
+            );
+            assert_eq!(
+                tsl_rules::stats::ability_score(&view, ObjectId(pc_id), tsl_rules::Ability::Wis),
+                Ok(want_wis)
+            );
+            assert_eq!(
+                tsl_rules::stats::ability_score(&view, ObjectId(pc_id), tsl_rules::Ability::Cha),
+                Ok(want_cha)
+            );
+            assert_eq!(
+                tsl_rules::CreatureStats::ability_modifier(&view, ObjectId(pc_id), tsl_rules::Ability::Wis),
+                ((i32::from(want_wis) - 10).div_euclid(2)) as i8
+            );
+            assert_eq!(
+                tsl_rules::CreatureStats::ability_modifier(&view, ObjectId(pc_id), tsl_rules::Ability::Cha),
+                ((i32::from(want_cha) - 10).div_euclid(2)) as i8
+            );
         }
     }
 
@@ -1493,7 +1579,7 @@ mod tests {
 
         let vanilla_nums_before = r.server.globals.dword(globals::COUNTS + 4);
         assert_eq!(run_custom_dialogue_script(&mut r, SCRIPT_COMMIT_AS, kreia), Some(None));
-        assert_eq!(get_global(&r.server, GLOBAL_UND_PRESTIGE), 1);
+        assert_eq!(get_global(&r.server, GLOBAL_UND_PRESTIGE), 4);
         assert_eq!(get_global(&r.server, GLOBAL_RETAIL_PRESTIGE), 2);
         assert!(r.server.globals.ext_find(GLOBAL_UND_PRESTIGE.as_bytes()).is_some());
         assert_eq!(r.server.globals.dword(globals::COUNTS + 4), vanilla_nums_before);
@@ -1502,7 +1588,7 @@ mod tests {
 
         // Idempotency: re-firing another commit script NEVER overwrites the chosen class or global!
         assert_eq!(run_custom_dialogue_script(&mut r, SCRIPT_COMMIT_ECHO_MANIPULATOR, kreia), Some(None));
-        assert_eq!(get_global(&r.server, GLOBAL_UND_PRESTIGE), 1);
+        assert_eq!(get_global(&r.server, GLOBAL_UND_PRESTIGE), 4);
         assert_eq!(r.creature_of(pc).unwrap().data.stats.rules.classes[1].class, 0x10);
     }
 
@@ -1594,7 +1680,7 @@ mod tests {
         crate::dialogue::advance(&mut r, &mut quiet, true, 5_000);
         assert_ne!(crate::dialogue::reply(&mut r, &mut quiet, kreia, crate::dialogue::PLAYER, 2), 0);
         crate::dialogue::advance(&mut r, &mut quiet, true, 5_000);
-        assert_eq!(get_global(&r.server, GLOBAL_UND_PRESTIGE), 4);
+        assert_eq!(get_global(&r.server, GLOBAL_UND_PRESTIGE), 3);
         assert_eq!(get_global(&r.server, GLOBAL_RETAIL_PRESTIGE), 2);
         assert_eq!(r.creature_of(pc).unwrap().data.stats.rules.class_count, 2);
         assert_eq!(r.creature_of(pc).unwrap().data.stats.rules.classes[1].class, 0x0c);
@@ -1617,10 +1703,10 @@ mod tests {
         crate::dialogue::advance(&mut r2, &mut quiet, true, 5_000);
         let classic_view = crate::dialogue::view(&mut r2).expect("classic submenu shown");
         assert_eq!(classic_view.replies.len(), 8);
-        // Reply 1 on E_CLASSIC commits Jedi Watchman (0x0d, PR_UND_PRESTIGE = 1).
+        // Reply 1 on E_CLASSIC commits Jedi Watchman (0x0d, PR_UND_PRESTIGE = 4).
         assert_ne!(crate::dialogue::reply(&mut r2, &mut quiet, kreia2, crate::dialogue::PLAYER, 1), 0);
         crate::dialogue::advance(&mut r2, &mut quiet, true, 5_000);
-        assert_eq!(get_global(&r2.server, GLOBAL_UND_PRESTIGE), 1);
+        assert_eq!(get_global(&r2.server, GLOBAL_UND_PRESTIGE), 4);
         assert_eq!(r2.creature_of(pc2).unwrap().data.stats.rules.classes[1].class, 0x0d);
     }
 

@@ -85,8 +85,10 @@ pub(crate) fn rules_server(runner: &Runner) -> RulesServer {
         npc_factions: Some(s.factions.count),
         // Co-op: the creatures guests drive count as players at a round's end.
         extra_players: s.coop_players.clone(),
-        // Undivided Balance Charisma buff (+1 Baseline / +3 Mastery) when the Exile is balanced.
+        // Undivided Balance Charisma buff (+1 Baseline / +3 Mastery) & Section 7.4 Prestige Mastery
+        // (+3 INT Echo Duelist / +3 WIS Echo Historian / +3 CHA Echo Manipulator) when the Exile qualifies.
         balance_cha_bonus: crate::undivided::active_exile_balance_cha_bonus(s),
+        undivided_prestige_bonus: crate::undivided_prestige::active_exile_prestige_mastery_bonus(s),
         ..RulesServer::default()
     }
 }
