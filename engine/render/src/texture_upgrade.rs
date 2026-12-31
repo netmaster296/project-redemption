@@ -973,6 +973,72 @@ fn resolve_override_in_map<'a>(
         .map(|(k, p)| (k.as_str(), p.as_path()))
 }
 
+/// Cached lookup of dedicated `pr_tel_surf_*` PBR albedo PNGs under `<pack_dir>/textures/`
+/// strictly scoped to Telos IV Surface outdoor Restoration Zone modules (`231tel` / `233tel`).
+/// Never touches or overwrites `tel_rock*.png` used by Citadel Station or Polar Plateau!
+fn telos_surface_texture_paths() -> &'static HashMap<&'static str, PathBuf> {
+    static MAP: OnceLock<HashMap<&'static str, PathBuf>> = OnceLock::new();
+    MAP.get_or_init(|| {
+        let mut map = HashMap::new();
+        let Some(pack_dir) = crate::discover_pack_dir() else {
+            return map;
+        };
+        let tex_dir = pack_dir.join("textures");
+        for (key, filename) in [
+            ("231tel_surf__tel_rock", "pr_tel_surf_cliff_oasis_albedo.png"),
+            ("231tel_surf__cliff_basalt", "pr_tel_surf_cliff_basalt_albedo.png"),
+            ("231tel_surf__cliff_strata", "pr_tel_surf_cliff_strata_albedo.png"),
+            ("231tel_surf__tel_sand01", "pr_tel_surf_sand_albedo.png"),
+        ] {
+            let p = tex_dir.join(filename);
+            if p.is_file() {
+                map.insert(key, p);
+            }
+        }
+        map
+    })
+}
+
+/// Resolves a Telos IV Surface (`231tel` / `233tel`) blasted cliff / coastal sand albedo override
+/// strictly scoped with a `__` cache key so Citadel Station & Polar Plateau textures stay untouched.
+fn resolve_telos_surface_texture_override(
+    module_low: &str,
+    model_name: &str,
+    node_name: &str,
+    tex_name: &str,
+) -> Option<(&'static str, &'static std::path::Path)> {
+    if !crate::gpu::telos_surface::is_telos_surface_module(module_low) {
+        return None;
+    }
+    let model_low = model_name.trim().to_ascii_lowercase();
+    if model_low == "231telf" {
+        return None;
+    }
+    let map = telos_surface_texture_paths();
+    if map.is_empty() {
+        return None;
+    }
+    let tex_low = tex_name.trim().to_ascii_lowercase();
+    let node_low = node_name.trim().to_ascii_lowercase();
+    let key: &'static str = match tex_low.as_str() {
+        "tel_rock" => "231tel_surf__tel_rock",
+        "tel_rock02" | "tel_rock03" | "tel_rock07" => {
+            if node_low.starts_with("cylinder")
+                || node_low.starts_with("walkrock")
+                || node_low.starts_with("uprock")
+                || node_low.starts_with("newrock")
+            {
+                "231tel_surf__cliff_strata"
+            } else {
+                "231tel_surf__cliff_basalt"
+            }
+        }
+        "tel_sand01" => "231tel_surf__tel_sand01",
+        _ => return None,
+    };
+    map.get_key_value(key).map(|(&k, p)| (k, p.as_path()))
+}
+
 fn resolve_pack_texture_override(
     model_name: &str,
     node_name: &str,
@@ -1433,7 +1499,10 @@ pub fn upgrade_scene_textures(scene: &mut Scene, res: &mut Resources, module: &s
                 continue;
             }
             let ovr = (!is_lm)
-                .then(|| resolve_pack_texture_override(&inst.placed.model, &item.name, &tex.name))
+                .then(|| {
+                    resolve_telos_surface_texture_override(&low, &inst.placed.model, &item.name, &tex.name)
+                        .or_else(|| resolve_pack_texture_override(&inst.placed.model, &item.name, &tex.name))
+                })
                 .flatten();
             let ovr_stem = ovr.map(|(s, _)| s);
             let ovr_path = ovr.map(|(_, p)| p);
@@ -3009,5 +3078,38 @@ mod tests {
             resolve_override_in_map(&map, "601dana", "Plane01", "DAN_Grss").is_none(),
             "Dantooine soil must never inherit Telos atrium overrides"
         );
+    }
+
+    #[test]
+    fn telos_surface_cliff_overrides_scope_strictly_to_231tel_and_233tel() {
+        // Non-surface modules & crash shuttle interior (`231telf`) must NEVER receive 231tel cliff overrides.
+        assert!(resolve_telos_surface_texture_override("204tel", "204telc", "Object02", "tel_rock").is_none());
+        assert!(resolve_telos_surface_texture_override("232tel", "232tel01", "Box01", "tel_rock02").is_none());
+        assert!(resolve_telos_surface_texture_override("261tel", "261teld", "Object02", "tel_rock").is_none());
+        assert!(resolve_telos_surface_texture_override("231tel", "231telf", "Box01", "tel_rock02").is_none());
+        // Shallow water overlay (`tel_sand02`) and alpha-seam beach blends (`tel_sand04`/`05`) stay untouched.
+        assert!(resolve_telos_surface_texture_override("231tel", "231telD", "Box12", "TEL_sand02").is_none());
+        assert!(resolve_telos_surface_texture_override("231tel", "231telD", "Object12", "tel_sand04").is_none());
+        assert!(resolve_telos_surface_texture_override("231tel", "231telD", "Box02", "TEL_sand05").is_none());
+
+        // When pack textures exist on disk, `231tel` & `233tel` resolve exact scoped `__` keys.
+        if !telos_surface_texture_paths().is_empty() {
+            assert_eq!(
+                resolve_telos_surface_texture_override("231tel", "231telWE", "Object02", "tel_rock").map(|(k, _)| k),
+                Some("231tel_surf__tel_rock")
+            );
+            assert_eq!(
+                resolve_telos_surface_texture_override("231tel", "231telA", "Box01", "tel_rock02").map(|(k, _)| k),
+                Some("231tel_surf__cliff_basalt")
+            );
+            assert_eq!(
+                resolve_telos_surface_texture_override("231tel", "231telD", "Cylinder01", "tel_rock02").map(|(k, _)| k),
+                Some("231tel_surf__cliff_strata")
+            );
+            assert_eq!(
+                resolve_telos_surface_texture_override("233tel", "233telA", "Object09", "TEL_sand01").map(|(k, _)| k),
+                Some("231tel_surf__tel_sand01")
+            );
+        }
     }
 }
