@@ -2499,6 +2499,8 @@ impl Gpu {
                     continue;
                 }
                 let Some(inst) = scene.instances.get(item.instance) else { continue };
+                let top_idx = scene.top_instance(item.instance);
+                let top_inst = scene.instances.get(top_idx);
                 if inst.chunk_of.is_some()
                     || scene.instance_effectively_hidden(item.instance)
                     || item.grass.is_some()
@@ -2506,6 +2508,7 @@ impl Gpu {
                     || item.material.alpha < 0.99
                     || inst.gob.alpha < 0.99
                     || inst.gob.material.alpha < 0.99
+                    || top_inst.is_some_and(|t| t.gob.alpha < 0.99 || t.gob.material.alpha < 0.99)
                     || item.material.water_alpha < 0.99
                     || scene.gob_flags.hologram(item.instance)
                 {
@@ -2518,8 +2521,6 @@ impl Gpu {
                 if is_sky {
                     continue;
                 }
-                let top_idx = scene.top_instance(item.instance);
-                let top_inst = scene.instances.get(top_idx);
                 let slot_opt = item_to_draw_slot[i];
                 // Interior modules use overhead fixtures clipped at `interior_clip_z`, not outdoor
                 // sunlight across distant bulkheads — cull Pass 0 casters in `.vis`-hidden rooms

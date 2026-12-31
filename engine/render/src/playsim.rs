@@ -3142,6 +3142,8 @@ impl PlaySim {
                     let row = c.data.stats.appearance_type as usize;
                     let unarmed_style = c.data.stats.rules.feats.contains(&207);
                     scene.equip_hands(instance, id, row, gender, unarmed_style, right_var, left_var, body_base);
+                    // Re-sync stealth alpha on newly spawned weapon instances if creature is cloaked.
+                    self.stealth_shown.remove(&id);
                     if prev.is_some() {
                         scene.client_draw(instance);
                         // In Redeemed combat mode, rebuilding the PC instance on an active weapon
@@ -3342,7 +3344,7 @@ impl PlaySim {
         if self.pc != INVALID {
             let tier = tsl_sim::undivided::undivided_tier(&self.runner.server, self.pc);
             if tier >= 1
-                && let Some(&inst) = self.instances.get(&self.pc)
+                && let Some(inst) = self.instance_of(self.pc)
                 && let Some(i) = scene.instances.get(inst)
             {
                 let pos = i.base.w_axis.truncate() + Vec3::new(0.0, 0.0, 1.25);

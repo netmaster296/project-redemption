@@ -8596,6 +8596,7 @@ pub struct RedeemedPlaytest {
     /// Live KOTOR II Stealth Mode state synced from `SimPartySnapshot` (`perception.stealth_mode != 0`).
     pc_stealth_active: bool,
     pc_stealth_run: bool,
+    defer_stealth_break: bool,
     pc_stealth_skill: i32,
     /// True once at least one live campaign `SimPartySnapshot` has arrived from `PlayUi`.
     has_sim_snapshot: bool,
@@ -13244,6 +13245,7 @@ impl RedeemedPlaytest {
             pending_clear_buff_vfx_inst: None,
             pc_stealth_active: false,
             pc_stealth_run: false,
+            defer_stealth_break: false,
             pc_stealth_skill: 0,
             has_sim_snapshot: false,
             sim_movement_rate: 1.0,
@@ -17338,7 +17340,7 @@ impl RedeemedPlaytest {
     /// `rk_run_unarmed`/`rk_dw_run`/`rk_st_run` with vanilla `runss`/`runds`/`runst`/`runrf`/`run`
     /// fallbacks when armed in combat).
     fn resolve_locomotion_clip(&self, walking: bool) -> &'static str {
-        if self.pc_stealth_active && !self.is_playable_droid() {
+        if self.pc_stealth_active && !self.pc_stealth_run && !self.is_playable_droid() {
             for c in ["stealth", "cwalk", "walk"] {
                 if self.catalog.get(c).is_some() {
                     return c;
@@ -32437,14 +32439,15 @@ impl RedeemedPlaytest {
                 let walk_dist = if play.motion.gait.walk_dist > 0.05 { play.motion.gait.walk_dist } else { 1.7 };
                 let run_dist = if play.motion.gait.run_dist > 0.05 { play.motion.gait.run_dist } else { 4.294 };
                 let input_mag = raw_input.length().clamp(0.35, 1.0);
+                let stealth_walk = self.pc_stealth_active && !self.pc_stealth_run;
                 let target_speed = play.motion.drive.speed.max(
-                    (if walking || self.pc_stealth_active { play.player.walk_speed } else { play.player.run_speed })
+                    (if walking || stealth_walk { play.player.walk_speed } else { play.player.run_speed })
                         * play.speed_multiplier
                         * input_mag,
                 );
                 let rate = locomotion_playback_rate(
                     loco,
-                    walking || (self.pc_stealth_active && !self.pc_stealth_run),
+                    walking || stealth_walk,
                     target_speed,
                     walk_dist,
                     run_dist,
@@ -39771,6 +39774,10 @@ impl RedeemedPlaytest {
             }
         }
 
+        let multi_hit_from_stealth = hits_to_apply.len() > 1 && self.pc_stealth_active;
+        if multi_hit_from_stealth {
+            self.defer_stealth_break = true;
+        }
         for (e_idx, contact_pos, zone) in hits_to_apply {
             self.active_sweep.hit_enemies.push(e_idx);
             self.resolve_melee_hit_on_sparring_enemy(
@@ -39783,6 +39790,12 @@ impl RedeemedPlaytest {
                 scene,
                 play,
             );
+        }
+        if multi_hit_from_stealth {
+            self.defer_stealth_break = false;
+            if self.pc_stealth_active {
+                self.resolve_stealth_attack_check(if heavy { 10 } else { 8 }, play.player.pos, Some(scene));
+            }
         }
 
         // Also test non-sparring ambient module creatures with the same real swept segments!
@@ -40483,7 +40496,7 @@ impl RedeemedPlaytest {
             target_energy_res_tier: 0,
         };
         let strike_out = compute_balanced_strike(&strike_in);
-        if attacker_was_stealthed {
+        if attacker_was_stealthed && !self.defer_stealth_break {
             self.resolve_stealth_attack_check(if heavy { 10 } else { 8 }, play.player.pos, Some(scene));
         }
         let plague_vuln = if self.enemies[e_idx].plague_s > 0.0 { 1.16 } else { 1.0 };
