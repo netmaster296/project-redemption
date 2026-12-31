@@ -122,6 +122,24 @@ pub fn prestige_class_eligible(creature: &tsl_world::Creature, class: u8, undivi
     tsl_rules::levelup::prestige_class_allowed(class, total_level, creature.stats.good_evil as i16, undivided_unlocked)
 }
 
+/// Resolves the Level-Up screen `LBL_CLASS` text: displays the Exile's canonical Section 7.4
+/// Undivided Echo archetype (`Echo Duelist` / `Echo Historian` / `Echo Manipulator`) when `is_pc`
+/// is true and `archetype` matches `class_id`, otherwise preserves `vanilla_fallback` untouched.
+pub fn level_up_class_label(
+    class_id: u8,
+    is_pc: bool,
+    archetype: Option<tsl_rules::levelup::UndividedPrestigeArchetype>,
+    vanilla_fallback: Vec<u8>,
+) -> Vec<u8> {
+    if !is_pc {
+        return vanilla_fallback;
+    }
+    match archetype.filter(|a| a.underlying_class_id() == Some(class_id)) {
+        Some(arch) => arch.label().as_bytes().to_vec(),
+        None => vanilla_fallback,
+    }
+}
+
 /// `--gui levelup[:TAG] --save DIR`: the save's simulation, the member (the player, or the
 /// party member tagged TAG) given the experience for its next level when it can't level up yet
 /// (SetExperience(xp, 0)), and the level up's screens for it; the finish's message goes to the
@@ -159,22 +177,26 @@ pub fn standalone(w: &mut MemWorld<ResHost>, game: &std::path::Path, save: &std:
     let (max_hp, max_fp) = (sheet.vitality.1 as i16, sheet.force.map_or(0, |f| f.1) as i16);
     let portrait = crate::menu_data::alignment_portrait(&runner, &creature);
     let und_tier = tsl_sim::undivided::undivided_tier(&runner.server, id);
-    let is_exile = creature.player_created != 0 || creature.stats.is_pc != 0;
+    let is_exile = tsl_sim::undivided::exile_id(&runner.server) == Some(id)
+        && (creature.player_created != 0 || creature.stats.is_pc != 0);
     let und_prestige = tsl_sim::undivided_prestige::is_undivided_prestige_eligible(&runner.server, id);
     let und_archetype = is_exile
         .then(|| tsl_sim::undivided_prestige::active_undivided_prestige(&runner.server))
         .flatten();
-    let mut c = Chargen::level_up_with_undivided(w, &creature, name, &portrait, max_hp, max_fp, sheet.defense as i16, und_tier)?;
+    let mut c = Chargen::level_up_with_undivided_prestige(
+        w,
+        &creature,
+        name,
+        &portrait,
+        max_hp,
+        max_fp,
+        sheet.defense as i16,
+        und_tier,
+        und_prestige,
+        und_archetype,
+    )?;
     if let Some(lu) = c.levelup.as_mut() {
-        lu.undivided_prestige_eligible = is_exile
-            && und_prestige
-            && prestige_class_eligible(&creature, 0xb, true);
-        lu.undivided_archetype = und_archetype;
         lu.runner = Some(Box::new(runner));
-    }
-    if let Some(arch) = und_archetype {
-        c.say(format!("levelup: active undivided prestige archetype: {}", arch.label()));
-        c.lu_show_main(w).map_err(stop_string)?;
     }
     Ok(c)
 }
@@ -194,24 +216,46 @@ impl Chargen {
     /// the Level-Up 3D character preview (`MODEL_LBL`) so balanced Undivided characters never
     /// flash Light Side blue glow/pose while leveling up.
     pub fn level_up_with_undivided(w: &mut MemWorld<ResHost>, creature: &tsl_world::Creature, name: Vec<u8>, portrait: &str, max_hp: i16, max_fp: i16, defense: i16, undivided_tier: u8) -> Result<Chargen, String> {
+        Self::level_up_with_undivided_prestige(w, creature, name, portrait, max_hp, max_fp, defense, undivided_tier, undivided_tier >= 1, None)
+    }
+
+    /// Like [`Self::level_up_with_undivided`], also wiring the Exile's live Section 7.4 Undivided
+    /// prestige eligibility and active Echo archetype (`Echo Duelist` / `Echo Historian` /
+    /// `Echo Manipulator`) into Level-Up class labels (`LBL_CLASS`) before rendering the main panel.
+    /// Strictly ignores `undivided_prestige_hint` and `undivided_archetype` for non-PC companions.
+    #[allow(clippy::too_many_arguments)]
+    pub fn level_up_with_undivided_prestige(
+        w: &mut MemWorld<ResHost>,
+        creature: &tsl_world::Creature,
+        name: Vec<u8>,
+        portrait: &str,
+        max_hp: i16,
+        max_fp: i16,
+        defense: i16,
+        undivided_tier: u8,
+        undivided_prestige_hint: bool,
+        undivided_archetype: Option<tsl_rules::levelup::UndividedPrestigeArchetype>,
+    ) -> Result<Chargen, String> {
         let mut c = Chargen::bare(w, 0)?;
         c.views_on = false;
         let l = LevelUp::begin(&c.tables, creature, max_hp, max_fp, defense);
         let spells = tsl_world::rules_load::load_spells(&mut tsl_world::rules_load::Files(|n: &str| w.host.res.read(n, "2da").ok().flatten())).unwrap_or_default();
         let is_exile = creature.player_created != 0 || creature.stats.is_pc != 0;
         let undivided_prestige_eligible = is_exile
-            && undivided_tier >= 1
+            && undivided_prestige_hint
             && (30..=70).contains(&creature.stats.good_evil)
             && prestige_class_eligible(creature, 0xb, true);
+        let undivided_archetype = if is_exile { undivided_archetype } else { None };
         c.character = Some(Character { stats: l.new.clone(), ..Character::new(&c.tables) });
         c.say(format!(
-            "levelup: {} to level {}: steps {:?}{}",
+            "levelup: {} to level {}: steps {:?}{}{}",
             String::from_utf8_lossy(&name),
             l.level(),
             l.steps,
-            if undivided_prestige_eligible { " (undivided prestige unlocked)" } else { "" }
+            if undivided_prestige_eligible { " (undivided prestige unlocked)" } else { "" },
+            undivided_archetype.map_or(String::new(), |a| format!(" [{}]", a.label()))
         ));
-        c.levelup = Some(Box::new(State { l, id: creature.object.id.0, name, point_buy: None, skill_points: 0, spells, powers: None, frame: None, over: false, then_powers: Vec::new(), runner: None, undivided_prestige_eligible, undivided_archetype: None }));
+        c.levelup = Some(Box::new(State { l, id: creature.object.id.0, name, point_buy: None, skill_points: 0, spells, powers: None, frame: None, over: false, then_powers: Vec::new(), runner: None, undivided_prestige_eligible, undivided_archetype }));
         c.lu_main(w, portrait).map_err(stop_string)?;
         c.lu_view(w, creature, undivided_tier).map_err(stop_string)?;
         c.lu_popups(w);
@@ -312,13 +356,9 @@ impl Chargen {
         // If an Undivided Echo archetype (`PR_UND_PRESTIGE` 2..=4) matches the active prestige slot,
         // display its canonical Section 7.4 name (`Echo Duelist` / `Echo Historian` / `Echo Manipulator`).
         let last_class = st.class(st.class_count.wrapping_sub(1));
-        let classes = match self.lu().undivided_archetype.filter(|a| a.underlying_class_id() == Some(last_class)) {
-            Some(arch) => arch.label().as_bytes().to_vec(),
-            None => {
-                let tlk = |strref: i32| w.host.talk(strref as u32);
-                lu::level_up_class_text(&st.classes_string(&self.tables, 10, &tlk))
-            }
-        };
+        let tlk = |strref: i32| w.host.talk(strref as u32);
+        let vanilla = lu::level_up_class_text(&st.classes_string(&self.tables, 10, &tlk));
+        let classes = level_up_class_label(last_class, true, self.lu().undivided_archetype, vanilla);
         let level = [w.host.talk(0x123c8), format!(" {}", st.level()).into_bytes()].concat();
         let name = self.lu().name.clone();
         self.lu_pull();
@@ -1046,7 +1086,7 @@ fn unpick_power_cascade(
 
 #[cfg(test)]
 mod tests {
-    use super::{is_pc_only_power, prestige_class_eligible, unpick_power_cascade};
+    use super::{is_pc_only_power, level_up_class_label, prestige_class_eligible, unpick_power_cascade};
     use crate::gui_chargen::Kind;
     use crate::gui_menu::tests::setup_at;
     use crate::gui_menu::{Act, ScreenId};
@@ -1102,6 +1142,34 @@ mod tests {
                 );
             }
         }
+
+        // Level-Up LBL_CLASS label mapping: displays Echo Duelist/Historian/Manipulator for Exile only.
+        use tsl_rules::levelup::UndividedPrestigeArchetype;
+        assert_eq!(
+            level_up_class_label(0x0b, true, Some(UndividedPrestigeArchetype::EchoDuelist), b"Jedi Weapon Master".to_vec()),
+            b"Echo Duelist"
+        );
+        assert_eq!(
+            level_up_class_label(0x0d, true, Some(UndividedPrestigeArchetype::EchoHistorian), b"Jedi Watchman".to_vec()),
+            b"Echo Historian"
+        );
+        assert_eq!(
+            level_up_class_label(0x0c, true, Some(UndividedPrestigeArchetype::EchoManipulator), b"Jedi Master".to_vec()),
+            b"Echo Manipulator"
+        );
+        assert_eq!(
+            level_up_class_label(0x0b, true, Some(UndividedPrestigeArchetype::ClassicViaUndivided), b"Jedi Weapon Master".to_vec()),
+            b"Jedi Weapon Master"
+        );
+        assert_eq!(
+            level_up_class_label(4, true, Some(UndividedPrestigeArchetype::EchoDuelist), b"Jedi Consular".to_vec()),
+            b"Jedi Consular"
+        );
+        assert_eq!(
+            level_up_class_label(0x0b, false, Some(UndividedPrestigeArchetype::EchoDuelist), b"Jedi Weapon Master".to_vec()),
+            b"Jedi Weapon Master",
+            "companions must NEVER display Echo prestige labels in Level-Up"
+        );
     }
 
     #[test]
