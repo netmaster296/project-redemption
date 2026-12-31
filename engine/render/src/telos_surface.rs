@@ -47,9 +47,36 @@ const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth24PlusStenci
 /// Maximum simultaneous live water ripples/wakes uploaded to GPU water & seabed caustics shaders.
 pub const MAX_DYNAMIC_WATER_RIPPLES: usize = 16;
 
-/// Canonical playable coastal bay wading water Z in `231tel` (`WOK mat 13` = `94.02..94.16`,
-/// `231telD.Box12` = `94.02..94.184`; offshore `231telSB.Plane02new` = `93.527`).
-pub const DEFAULT_TELOS_SURFACE_WATER_Z: f32 = 94.12;
+/// Canonical playable coastal bay wading water Z in `231tel` (`94.09`, matching `231telD`
+/// `WOK mat 13` seabed `Z = 94.020..94.023` for crystal-clear `~7 cm` ankle-deep shallows while
+/// sitting strictly below the `94.15..94.206` dry upper beach sand; offshore `Plane02new` = `93.527`).
+pub const DEFAULT_TELOS_SURFACE_WATER_Z: f32 = 94.09;
+
+/// Exact 13-knot Catmull-Rom `231telD` coastal bay shoreline contour `Y(world_x)` fitted to all 22
+/// retail `231telD.wok` sand (`mat 1`) <-> water (`mat 13`) shared boundary vertices (`X = 305..425`,
+/// step `10 m`): west sand spit `Y = 314.7`, concave cove apex `Y = 294.0` at `X = 371`, east cove
+/// `Y = 311.6`. Mirrors `TELOS_SURFACE_WGSL::telos_bay_shore_y` 1:1 so visible ocean waterline,
+/// glossy wet-sand swash, seabed caustics, and footstep ripples align to the decimeter!
+pub fn telos_bay_shore_y(world_x: f32) -> f32 {
+    const KNOTS: [f32; 13] = [
+        312.93, 314.67, 312.53, 307.95, 303.64, 299.74, 295.26,
+        294.07, 298.19, 306.30, 311.58, 310.48, 309.13,
+    ];
+    let u = ((world_x - 305.0) * 0.1).clamp(0.0, 12.0);
+    let i = (u.floor() as isize).min(11);
+    let f = u - i as f32;
+    let knot = |idx: isize| KNOTS[idx.clamp(0, 12) as usize];
+    let p0 = knot(i - 1);
+    let p1 = knot(i);
+    let p2 = knot(i + 1);
+    let p3 = knot(i + 2);
+    let f2 = f * f;
+    let f3 = f2 * f;
+    0.5 * ((2.0 * p1)
+        + (-p0 + p2) * f
+        + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * f2
+        + (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * f3)
+}
 
 /// Maximum lifetime (seconds) for an expanding dynamic water ripple or swoop wake ring.
 const RIPPLE_MAX_AGE_S: f32 = 3.6;
@@ -1064,11 +1091,34 @@ fn fresnel_schlick(cos_t: f32, f0: vec3<f32>) -> vec3<f32> {
     return f0 + (vec3<f32>(1.0) - f0) * pow(clamp(1.0 - cos_t, 0.0, 1.0), 5.0);
 }
 
-// Exact scalloped `231telD` coastal bay shoreline curve Y(x) matching WOK mat 13 (`Y=293.9..324.9`)
-// & `Box02`/`Box12` beach cove so visible water, wet swash, seabed caustics, and footstep ripples
-// align to the centimeter with zero dry-sand ripples or seam gaps!
+// Exact 13-knot Catmull-Rom `231telD` coastal bay shoreline contour Y(x) fitted to all 22 retail
+// `231telD.wok` sand (`mat 1`) <-> water (`mat 13`) boundary vertices (`X = 305..425` step `10 m`):
+// west sand spit `Y = 314.7`, concave cove apex `Y = 294.0` (`X = 371`), east cove `Y = 311.6`.
+// Mirrors `telos_surface::telos_bay_shore_y` and `footstep_fx::telos_bay_shore_y` 1:1!
+fn telos_bay_shore_knot(idx: i32) -> f32 {
+    var k = array<f32, 13>(
+        312.93, 314.67, 312.53, 307.95, 303.64, 299.74, 295.26,
+        294.07, 298.19, 306.30, 311.58, 310.48, 309.13
+    );
+    return k[clamp(idx, 0, 12)];
+}
+
 fn telos_bay_shore_y(world_x: f32) -> f32 {
-    return 299.0 + 5.8 * sin((world_x - 360.0) * 0.024) - 3.6 * cos((world_x - 360.0) * 0.045);
+    let u = clamp((world_x - 305.0) * 0.1, 0.0, 12.0);
+    let i = min(i32(floor(u)), 11);
+    let f = u - f32(i);
+    let p0 = telos_bay_shore_knot(i - 1);
+    let p1 = telos_bay_shore_knot(i);
+    let p2 = telos_bay_shore_knot(i + 1);
+    let p3 = telos_bay_shore_knot(i + 2);
+    let f2 = f * f;
+    let f3 = f2 * f;
+    return 0.5 * (
+        (2.0 * p1)
+        + (-p0 + p2) * f
+        + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * f2
+        + (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * f3
+    );
 }
 
 // Computes smooth world-space normalized coastal bay depth [0 = beach shoreline, 1 = deep sapphire horizon].
@@ -1127,12 +1177,13 @@ fn vs_telos_ocean_deep(v: VertexIn) -> SurfaceOut {
     let depth01 = coastal_bay_depth01(world.xy);
     let wv = eval_ocean_waves(world.xy, t, depth01);
     let dyn = eval_dynamic_ripples(world.xy);
-    // Lift `Plane02new` (`Z=93.527`) UNIFORMLY to `Z=94.255` (`+0.728 m`, cleanly above `Box02`
-    // seabed `Z_max=94.129` AND the eastern reef edge `Z~94.20` beside the sea stack!) so ONE
-    // single continuous water sheet spans seamlessly from lapping beach shallows all the way to
-    // the sapphire horizon with ZERO two-plane step, ZERO murky shelf seam, and ZERO Z-fighting!
-    let shore_env = smoothstep(0.0, 0.10, depth01);
-    world.z += 0.728 + max(wv.x, 0.0) * 0.45 * shore_env + max(dyn.x, 0.0) * 0.85;
+    // Lift `Plane02new` (`Z=93.527`) cleanly to `Z=94.090` (`+0.563 m`): true crystal-clear ankle-deep
+    // shallows (`~6.7 cm` over `WOK mat 13` `Z=94.023`) while sitting strictly BELOW dry upper beach
+    // sand (`Z=94.15..94.206`) so water NEVER floods over dry beach! Gentle near-shore wave damping
+    // (`<= 0.028 m`) expands smoothly into lively open-ocean swells offshore with zero two-plane seam!
+    let shore_env = smoothstep(0.0, 0.16, depth01);
+    let wave_z = mix(clamp(wv.x * 0.28, -0.012, 0.028), wv.x * 0.52, shore_env);
+    world.z += 0.563 + wave_z + max(dyn.x, 0.0) * 0.55;
     out.world_pos = world.xyz;
     out.world_normal = vec3<f32>(0.0, 0.0, 1.0);
     out.clip = globals.view_proj * world;
@@ -1173,17 +1224,20 @@ fn shade_telos_ocean_water(in: SurfaceOut, is_shallow_overlay: bool) -> vec4<f32
     let shore_dist = p_xy.y - shore_y;
     let depth01 = coastal_bay_depth01(p_xy);
 
-    // Unified single-sheet ocean architecture: `Plane02new` (`OceanDeepOpen`) is lifted uniformly
-    // to `Z = 94.165` and spans continuously from the scalloped sandy beach (`shore_dist >= 0`) all
-    // the way to the deep sapphire horizon (`Y = 779.6`). Discard `Box12` (`OceanShallowBay`) cleanly
-    // so there is ZERO two-layer overlap, ZERO murky green shelf, and ZERO curved bay seam!
+    // Unified single-sheet ocean architecture: `Plane02new` (`OceanDeepOpen`) sits flush at `Z=94.090`
+    // along the true 22-vertex `231telD` cove contour (`shore_dist >= 0`) and spans continuously to
+    // the deep sapphire horizon (`Y = 779.6`). Discard `Box12` (`OceanShallowBay`) cleanly so there
+    // is ZERO two-layer overlap, ZERO murky green shelf, and ZERO curved bay seam!
     if (is_shallow_overlay) {
         if (base_tex.a >= -1.0) {
             discard;
         }
     }
-    let shore_swash = 0.85 * sin(t * 1.45 + p_xy.x * 0.14) + 0.45 * cos(t * 2.10 - p_xy.x * 0.23);
-    let shore_vis = smoothstep(-0.35 + shore_swash * 0.35, 3.8 + shore_swash * 0.35, shore_dist);
+    // Realistic gentle coastal swash (`±1.35 m` along the curved beach contour — NEVER flooding
+    // inland over dry beach sand!) with paper-thin alpha feather right at the wet-sand edge.
+    let shore_swash = 0.90 * sin(t * 1.25 + p_xy.x * 0.11) + 0.45 * cos(t * 1.85 - p_xy.x * 0.19);
+    let edge_dist = shore_dist - shore_swash * 0.65;
+    let shore_vis = smoothstep(-0.15, 2.35, edge_dist);
     if (shore_vis <= 0.008) {
         discard;
     }
@@ -1242,12 +1296,19 @@ fn shade_telos_ocean_water(in: SurfaceOut, is_shallow_overlay: bool) -> vec4<f32
     let foam_fine = noise3(vec3<f32>(p_xy * 2.15 + n.xy * 0.9, t * 1.15));
     let lacy = smoothstep(0.34, 0.78, foam_n * 0.58 + foam_fine * 0.42);
 
-    // Delicate lacy surf ribbons washing gently across the sandy beach shallows (`shore_dist = 0..14m`)
-    let shore_prox = 1.0 - smoothstep(0.0, 14.0, max(shore_dist, 0.0));
-    let surf_phase = max(shore_dist, 0.0) * 0.95 + t * 2.25 + foam_n * 3.4;
-    let surf_bands = pow(0.5 + 0.5 * sin(surf_phase), 2.6);
-    let lap_edge = smoothstep(0.0, 1.4, shore_dist) * (1.0 - smoothstep(1.4, 4.8, shore_dist));
-    let shore_foam = (shore_prox * smoothstep(0.26, 0.78, surf_bands * 0.65 + lacy * 0.55) * 0.78 + lap_edge * (0.35 + 0.55 * lacy)) * surf.water_params.w;
+    // Delicate lacy bubbly white surf lip right where the paper-thin wave edge meets the sandy beach,
+    // plus soft rolling nearshore surf ribbons (`edge_dist = 0..12 m`) and natural foam around the
+    // far-east rocky tidal shelf (`X > 412, edge_dist < 10 m`).
+    let shore_prox = 1.0 - smoothstep(0.0, 12.5, max(edge_dist, 0.0));
+    let surf_phase = max(edge_dist, 0.0) * 1.05 + t * 2.05 + foam_n * 3.1;
+    let surf_bands = pow(0.5 + 0.5 * sin(surf_phase), 2.8);
+    let lap_edge = smoothstep(0.0, 0.55, edge_dist) * (1.0 - smoothstep(0.85, 2.65, edge_dist));
+    let east_reef_foam = smoothstep(411.0, 418.0, p_xy.x)
+                       * (1.0 - smoothstep(0.0, 10.5, max(edge_dist, 0.0)))
+                       * (0.35 + 0.65 * lacy);
+    let shore_foam = (shore_prox * smoothstep(0.30, 0.80, surf_bands * 0.62 + lacy * 0.55) * 0.72
+                    + lap_edge * (0.48 + 0.52 * lacy)
+                    + east_reef_foam * 0.55) * surf.water_params.w;
     let crest_foam = smoothstep(0.68, 0.94, wv.w * (0.62 + 0.58 * foam_n)) * smoothstep(0.15, 0.55, depth01) * 0.36;
     let dyn_foam = clamp(dyn.w * (0.55 + 0.75 * lacy), 0.0, 1.0);
     let foam = clamp(shore_foam * 0.88 + crest_foam + dyn_foam * 0.95, 0.0, 1.0);
@@ -1305,9 +1366,9 @@ fn shade_telos_ocean_water(in: SurfaceOut, is_shallow_overlay: bool) -> vec4<f32
     // straight underneath!), deepening smoothly BEFORE `Box02` seabed ends (`Y=348.6`) into rich
     // opaque turquoise/cerulean/sapphire so the dropoff past `Box02` is 100% invisible!
     let spec_luma = clamp(max(spec_col.r, max(spec_col.g, spec_col.b)), 0.0, 1.0);
-    let seabed_cover = smoothstep(316.0, 344.0, p_xy.y);
-    let base_alpha = max(0.24 + 0.68 * smoothstep(0.0, 0.42, depth01), 0.95 * seabed_cover);
-    let out_alpha = clamp((base_alpha + 0.44 * fres + 0.32 * spec_luma + foam * 0.72) * shore_vis, 0.0, 0.98);
+    let seabed_cover = smoothstep(322.0, 345.0, p_xy.y);
+    let base_alpha = max(0.18 + 0.74 * smoothstep(0.0, 0.44, depth01), 0.95 * seabed_cover);
+    let out_alpha = clamp((base_alpha + 0.44 * fres + 0.32 * spec_luma + foam * 0.78) * shore_vis, 0.0, 0.98);
     return vec4<f32>(rgb, out_alpha);
 }
 
@@ -1406,19 +1467,19 @@ fn fs_telos_seabed(in: SurfaceOut) -> @location(0) vec4<f32> {
     let ao = mix(0.84, 1.0, sand_orm.r);
     var rough = clamp(sand_orm.g, 0.45, 0.92);
 
-    // Swash-zone wet sand darkening + mirror-like receding wave gloss aligned 1:1 with
-    // `telos_bay_shore_y(p_xy.x)` so wet swash hugs the lapping water edge cleanly and dry inland
-    // sand stays warm, sunlit, and matte!
+    // Narrow realistic tidal wet-sand swash band (`~2.8 m` along the curved waterline) darkening
+    // damp beach sand with glossy sky reflection as each wave recedes, while keeping upper dry
+    // beach sand (`Z >= 94.19` or `shore_dist < -2.8 m`) 100% warm, sunlit, and matte!
     let shore_y = telos_bay_shore_y(p_xy.x);
-    let swash_wave = 0.85 * sin(t * 1.45 + p_xy.x * 0.14) + 0.45 * cos(t * 2.10 - p_xy.x * 0.23);
+    let swash_wave = 0.90 * sin(t * 1.25 + p_xy.x * 0.11) + 0.45 * cos(t * 1.85 - p_xy.x * 0.19);
     let shore_dist = p_xy.y - shore_y;
-    let bay_wet = smoothstep(-2.6 + swash_wave, 2.2 + swash_wave, shore_dist)
-                * (1.0 - smoothstep(water_z + 0.25, water_z + 0.85, in.world_pos.z));
+    let bay_wet = smoothstep(-2.8 + swash_wave * 0.65, 0.8 + swash_wave * 0.65, shore_dist)
+                * (1.0 - smoothstep(water_z + 0.03, water_z + 0.10, in.world_pos.z));
     let deep_z_wet = smoothstep(0.45, 0.90, water_z - in.world_pos.z);
     let wet_mask = clamp(max(bay_wet, deep_z_wet), 0.0, 1.0);
 
-    albedo = mix(albedo, albedo * vec3<f32>(0.60, 0.66, 0.70), wet_mask * 0.82);
-    rough = mix(rough, 0.15, wet_mask * 0.80);
+    albedo = mix(albedo, albedo * vec3<f32>(0.56, 0.61, 0.66), wet_mask * 0.86);
+    rough = mix(rough, 0.12, wet_mask * 0.86);
 
     // Directional sun + 9-tap PCF shadows + harmonized lightmap grounding (clamped on beach sand
     // so mismatched vanilla lightmap seams between `Object09`/`Object12`/`Box02` never show!)
@@ -1451,10 +1512,10 @@ fn fs_telos_seabed(in: SurfaceOut) -> @location(0) vec4<f32> {
     }
 
     // SUPER MARIO SUNSHINE PROJECTED CHROMATIC VORONOI UNDERWATER CAUSTICS ON SUNLIT SEABED!
-    // Strictly gated to submerged sand underneath visible translucent water (`shore_dist >= 0.4`)
+    // Strictly gated to submerged sand underneath visible translucent water (`shore_dist >= 0.15`)
     // OR deep seabed (`world_pos.z < water_z - 0.45`) with crisp bloom-safe intensity (`<= 0.80`)!
-    let bay_sub = smoothstep(0.35 + swash_wave * 0.35, 5.2 + swash_wave * 0.35, shore_dist)
-                * (1.0 - smoothstep(water_z + 0.12, water_z + 0.35, in.world_pos.z));
+    let bay_sub = smoothstep(0.15 + swash_wave * 0.65, 3.2 + swash_wave * 0.65, shore_dist)
+                * (1.0 - smoothstep(water_z + 0.02, water_z + 0.09, in.world_pos.z));
     let deep_z_sub = smoothstep(0.45, 0.90, water_z - in.world_pos.z);
     let sub_mask = clamp(max(bay_sub, deep_z_sub), 0.0, 1.0);
     if (sub_mask > 0.005) {
@@ -1772,7 +1833,7 @@ mod tests {
     fn water_ripple_ring_buffer_pushes_distinguishes_footsteps_vs_swoops_and_expires() {
         clear_water_ripples();
         set_water_level_z(DEFAULT_TELOS_SURFACE_WATER_Z);
-        assert!((water_level_z() - 94.12).abs() < 1e-4);
+        assert!((water_level_z() - 94.09).abs() < 1e-4);
 
         push_water_ripple([360.0, 310.0], 10.0, 0.9);
         push_water_ripple_aged([364.0, 312.0], 0.5, 10.0, 0.7);
@@ -1799,52 +1860,66 @@ mod tests {
             let t = ((x - edge0) / (edge1 - edge0)).clamp(0.0, 1.0);
             t * t * (3.0 - 2.0 * t)
         }
-        // Mirror exact `fs_telos_seabed` wet & submerged caustic masks.
-        let eval_masks = |y: f32, z: f32, swash_wave: f32| -> (f32, f32) {
+        // Mirror exact `fs_telos_seabed` wet & submerged caustic masks against the real 22-vertex cove!
+        let eval_masks = |x: f32, y: f32, z: f32, swash_wave: f32| -> (f32, f32) {
             let wz = DEFAULT_TELOS_SURFACE_WATER_Z;
-            let bay_wet = smoothstep(298.5 + swash_wave, 307.5 + swash_wave, y)
-                * (1.0 - smoothstep(wz + 0.25, wz + 0.85, z));
+            let shore_dist = y - telos_bay_shore_y(x);
+            let bay_wet = smoothstep(-2.8 + swash_wave * 0.65, 0.8 + swash_wave * 0.65, shore_dist)
+                * (1.0 - smoothstep(wz + 0.03, wz + 0.10, z));
             let deep_z_wet = smoothstep(0.45, 0.90, wz - z);
             let wet = bay_wet.max(deep_z_wet).clamp(0.0, 1.0);
 
-            let bay_sub = smoothstep(301.5 + swash_wave * 0.4, 310.0 + swash_wave * 0.4, y)
-                * (1.0 - smoothstep(wz + 0.06, wz + 0.30, z));
+            let bay_sub = smoothstep(0.15 + swash_wave * 0.65, 3.2 + swash_wave * 0.65, shore_dist)
+                * (1.0 - smoothstep(wz + 0.02, wz + 0.09, z));
             let deep_z_sub = smoothstep(0.45, 0.90, wz - z);
             let sub = bay_sub.max(deep_z_sub).clamp(0.0, 1.0);
             (wet, sub)
         };
 
-        // 1. Dry beach sand (`Object09` Y=285.4..295.8, Z=94.02..94.24 — overlapping water_z=94.12!)
-        //    MUST stay strictly 0.0 wet AND 0.0 submerged across every possible swash phase (-2.6..+2.6)!
-        for swash in [-2.6_f32, 0.0, 2.6] {
-            for y in [285.4_f32, 290.0, 295.8] {
-                for z in [94.02_f32, 94.04, 94.12, 94.24] {
-                    let (wet, sub) = eval_masks(y, z, swash);
-                    assert_eq!(wet, 0.0, "dry beach at Y={y}, Z={z}, swash={swash} must stay dry");
-                    assert_eq!(sub, 0.0, "dry beach at Y={y}, Z={z}, swash={swash} must have zero caustics");
+        // 0. Verify exact retail cove contour: west sand spit (~314.7) & east cove (~311.6) stay
+        //    far north of the center cove apex (~294.0 at X=371)!
+        assert!((telos_bay_shore_y(315.0) - 314.67).abs() < 0.05);
+        assert!((telos_bay_shore_y(370.5) - 294.05).abs() < 0.25);
+        assert!((telos_bay_shore_y(405.0) - 311.58).abs() < 0.05);
+        assert_eq!(telos_bay_shore_y(350.0), crate::footstep_fx::telos_bay_shore_y(350.0));
+
+        // 1. Upper dry beach sand across west (`X=320, Y=306`), center (`X=371, Y=286`), and east
+        //    (`X=405, Y=303`) MUST stay strictly 0.0 wet AND 0.0 submerged across every swash phase!
+        for swash in [-1.35_f32, 0.0, 1.35] {
+            for (x, y) in [(320.0_f32, 306.0_f32), (371.0, 286.0), (405.0, 303.0)] {
+                for z in [94.02_f32, 94.09, 94.206] {
+                    let (wet, sub) = eval_masks(x, y, z, swash);
+                    assert_eq!(wet, 0.0, "dry beach at ({x},{y},{z}) swash={swash} must stay dry");
+                    assert_eq!(sub, 0.0, "dry beach at ({x},{y},{z}) swash={swash} must have zero caustics");
                 }
+            }
+            // Elevated upper beach (`Z=94.206`) stays dry even near the waterline!
+            let (wet_hi, sub_hi) = eval_masks(371.0, 294.0, 94.206, swash);
+            assert_eq!(wet_hi, 0.0);
+            assert_eq!(sub_hi, 0.0);
+        }
+
+        // 2. Narrow glossy tidal swash margin (`1.2 m` south of waterline, `Z=94.023`): wet sheen, zero caustics!
+        let (wet_swash, sub_swash) = eval_masks(371.0, telos_bay_shore_y(371.0) - 1.2, 94.023, -1.0);
+        assert!(wet_swash > 0.2 && wet_swash < 0.85, "swash margin must darken smoothly: {wet_swash}");
+        assert_eq!(sub_swash, 0.0);
+
+        // 3. Submerged ankle-deep bay seabed (`Z=94.023`, `6 m` north of shoreline): FULL wet + FULL caustics!
+        for swash in [-1.35_f32, 0.0, 1.35] {
+            for x in [320.0_f32, 371.0, 405.0] {
+                let (wet_bay, sub_bay) = eval_masks(x, telos_bay_shore_y(x) + 6.0, 94.023, swash);
+                assert_eq!(wet_bay, 1.0);
+                assert_eq!(sub_bay, 1.0);
             }
         }
 
-        // 2. Swash zone (`Y=299.5, Z=94.05`): glossy wet sand when swash advances, still zero caustics!
-        let (wet_swash, sub_swash) = eval_masks(299.5, 94.05, -1.8);
-        assert!(wet_swash > 0.05 && wet_swash < 0.7);
-        assert_eq!(sub_swash, 0.0);
-
-        // 3. Submerged wading bay seabed (`Box02` Y=312..348.6, Z=94.019..94.129): FULL wet + FULL caustics!
-        for swash in [-2.6_f32, 0.0, 2.6] {
-            let (wet_bay, sub_bay) = eval_masks(315.0, 94.06, swash);
-            assert_eq!(wet_bay, 1.0);
-            assert_eq!(sub_bay, 1.0);
-        }
-
         // 4. Deep offshore seabed (`Object39` Z=73.684, any Y): FULL wet + FULL caustics!
-        let (wet_deep, sub_deep) = eval_masks(200.0, 73.684, 0.0);
+        let (wet_deep, sub_deep) = eval_masks(360.0, 200.0, 73.684, 0.0);
         assert_eq!(wet_deep, 1.0);
         assert_eq!(sub_deep, 1.0);
 
         // 5. Elevated coastal bluff above bay (`Y=320, Z=95.5`): strictly dry + zero caustics!
-        let (wet_high, sub_high) = eval_masks(320.0, 95.5, 0.0);
+        let (wet_high, sub_high) = eval_masks(371.0, 320.0, 95.5, 0.0);
         assert_eq!(wet_high, 0.0);
         assert_eq!(sub_high, 0.0);
 

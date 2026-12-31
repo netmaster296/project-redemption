@@ -35,8 +35,9 @@ pub const STEP_ANIMATIONS: [u16; 9] = [0x2712, 0x2713, 0x2714, 0x275e, 0x275f, 0
 pub const STEP_EFFECTS: [&str; 3] = ["fx_step_splash", "fx_step_dust", "fx_step_leaf"];
 
 /// Canonical shallow coastal bay wading water plane Z in `231tel` (Telos Surface Restoration Zone),
-/// verified against `231telD.Box12` (`Z=94.02..94.184`) and `WOK mat 13` (`Z=94.02..94.16`).
-pub const TELOS_SURFACE_WATER_Z: f32 = 94.12;
+/// synced 1:1 with `telos_surface::DEFAULT_TELOS_SURFACE_WATER_Z` (`Z = 94.09`, ankle-deep over
+/// `WOK mat 13` `Z = 94.023`).
+pub const TELOS_SURFACE_WATER_Z: f32 = 94.09;
 /// Ring-buffer cap matching `telos_surface.rs::MAX_DYNAMIC_WATER_RIPPLES`.
 pub const MAX_DYNAMIC_WATER_RIPPLES: usize = 16;
 /// Lifetime (seconds) of a GPU water ripple impact record.
@@ -181,11 +182,12 @@ pub enum AreaFootstepBiome {
 /// Note: in `231tel`, dry beach (`mat 1`, `Z=93.99..94.24`) and shallow coastal bay water
 /// (`mat 13`, `Z=94.02..94.16`) overlap in Z, so walkmesh material ID ALWAYS governs the
 /// shoreline boundary — dry `mat 1` sand is never falsely promoted to water!
-/// Exact scalloped `231telD` coastal bay shoreline Y(x) matching `telos_surface.rs::telos_bay_shore_y`
-/// so shallow-water ripple rings ONLY fire inside visible translucent water (never on dry beach sand!).
+/// Exact 13-knot Catmull-Rom `231telD` coastal bay shoreline Y(x) matching
+/// `telos_surface::telos_bay_shore_y` and `TELOS_SURFACE_WGSL::telos_bay_shore_y` 1:1 so
+/// shallow-water ripple rings ONLY fire inside visible translucent water (never on dry beach sand!).
 #[inline]
 pub fn telos_bay_shore_y(world_x: f32) -> f32 {
-    299.0 + 5.8 * ((world_x - 360.0) * 0.024).sin() - 3.6 * ((world_x - 360.0) * 0.045).cos()
+    crate::telos_surface::telos_bay_shore_y(world_x)
 }
 
 pub fn classify_surface_material(

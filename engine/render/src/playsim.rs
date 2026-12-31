@@ -415,7 +415,7 @@ impl PlaySim {
         sim.ensure_phase_a();
         sim.sync_room_replacement_colliders(scene);
         sim.pc = sim.runner.server.party.controlled_creature();
-        sim.instances.remove(&sim.pc);
+        sim.retire_promoted_pc_instance(true);
         sim.pc_look = sim.creature_look_sig(sim.pc).map(|(app, body, head)| (sim.pc, app, body, head));
         // The followers walk: the client party's follow movement runs each frame
         // (tsl-sim's `ClientFollow`) and the server's quick walk takes the party's members along it.
@@ -424,6 +424,38 @@ impl PlaySim {
         sim.player_subareas(false);
         println!("scripts: {} creatures of the scene follow the simulation (the player's creature {:#x})", sim.instances.len(), sim.pc);
         Ok(sim)
+    }
+
+    /// Handles the case where `run_load` promoted a companion (e.g. Bao-Dur or Atton in a save
+    /// written with `PT_IS_LEADER = 1`) to `controlled_creature()` AFTER `rematch` already paired
+    /// that companion's `load_save_objects` scene instance into `self.instances`.
+    ///
+    /// Retires the previously-paired scene instance via `stale_scene_instances` so it is hidden
+    /// on Frame 1 instead of being dropped on the floor as a frozen duplicate companion statue,
+    /// triggers `player_redraw` to dress `pc_instance` as the real controlled companion, and
+    /// optionally queues `pending_pc_snap` to that companion's saved coordinates so it does not
+    /// spawn overlapping the Exile (`Mod_PlayerList[0]`).
+    fn retire_promoted_pc_instance(&mut self, snap_to_sim_pos: bool) {
+        let Some(dup_inst) = self.instances.remove(&self.pc) else {
+            return;
+        };
+        if self.pc_instance != Some(dup_inst) {
+            self.stale_scene_instances.push(dup_inst);
+        }
+        self.player_redraw = true;
+        if snap_to_sim_pos
+            && self.pending_pc_snap.is_none()
+            && let Some(c) = self.runner.creature_of(self.pc)
+        {
+            let p = Vec3::from(c.data.object.position());
+            let o = c.data.object.orientation();
+            let facing = if o[0] == 0.0 && o[1] == 0.0 {
+                0.0
+            } else {
+                o[1].atan2(o[0])
+            };
+            self.pending_pc_snap = Some((p, facing));
+        }
     }
 
     /// The save the simulation started from (the HUD reads its explored map).
@@ -2092,6 +2124,7 @@ impl PlaySim {
         self.sync_room_replacement_colliders(scene);
         if self.client.is_none() {
             self.pc = self.runner.server.party.controlled_creature();
+            self.retire_promoted_pc_instance(false);
         }
         if let Some(side) = self.client.as_mut() {
             // The party line is the load hold's, from the RenderClient's table, once the client has the area.
