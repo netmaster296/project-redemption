@@ -1905,6 +1905,10 @@ pub const TELOS_STAGGER_CLIP_NAME: &str = "rk_echo_stagger";
 pub const TELOS_STAGGER_DURATION_S: f32 = 0.78;
 /// Recovery timestamp (seconds) at which a staggered defender may cancel with an Evade.
 pub const TELOS_STAGGER_EVADE_CANCEL_AT_S: f32 = 0.58;
+/// Punish recovery lock duration (seconds) imposed on a mercenary whose heavy threat is perfect-parried.
+pub const TELOS_PERFECT_PARRY_PUNISH_WINDOW_S: f32 = 1.4;
+/// Rule 7 maximum bloom-safe RGB channel ceiling for world / HUD telegraph glow tints.
+pub const TELOS_TELEGRAPH_MAX_BLOOM_RGB: f32 = 0.76;
 
 const _: () = {
     assert!(TELOS_STAGGER_CLIP_NAME.len() <= 16);
@@ -1912,6 +1916,8 @@ const _: () = {
     assert!(TELOS_STAGGER_MAX_WINDUP_S <= 0.85);
     assert!(TELOS_STAGGER_ANTI_STUNLOCK_COOLDOWN_S >= 3.5);
     assert!(TELOS_STAGGER_EVADE_CANCEL_AT_S < TELOS_STAGGER_DURATION_S);
+    assert!(TELOS_PERFECT_PARRY_PUNISH_WINDOW_S >= 1.0);
+    assert!(TELOS_TELEGRAPH_MAX_BLOOM_RGB <= 0.76);
 };
 
 /// KOTOR II d20 saving throw category used by Telos Surface save-gated stagger threats,
@@ -2055,14 +2061,14 @@ impl TelosStaggerThreatKind {
         }
     }
 
-    /// Distinct readable telegraph glow RGB tint for HUD / world warning cues.
+    /// Distinct bloom-safe (`<= 0.76` per channel per Rule 7) telegraph glow RGB tint for HUD / world cues.
     #[inline]
     pub const fn telegraph_color_rgb(self) -> [f32; 3] {
         match self {
-            Self::HeavyRepeaterFocusBurst => [1.0, 0.36, 0.14],
-            Self::VeteranHeavyMeleeCleave => [1.0, 0.72, 0.18],
-            Self::ConcussionGrenadeVolley => [0.35, 0.85, 1.0],
-            Self::SwoopRamShockwave => [1.0, 0.68, 0.14],
+            Self::HeavyRepeaterFocusBurst => [0.76, 0.28, 0.10],
+            Self::VeteranHeavyMeleeCleave => [0.76, 0.54, 0.14],
+            Self::ConcussionGrenadeVolley => [0.24, 0.62, 0.76],
+            Self::SwoopRamShockwave => [0.76, 0.50, 0.11],
         }
     }
 
@@ -2625,7 +2631,9 @@ pub struct TelosMercTickResult {
     pub mount_requests: Vec<SwoopMountRequest>,
     pub droid_buff_orders: Vec<DroidMasterBuffOrder>,
     pub callouts: Vec<(u32, TacticalCalloutKind)>,
-    /// Save-gated stagger telegraphs, impacts, parry/dodge negations, and anti-stunlock suppressions emitted this tick.
+    /// Save-gated stagger events drained exactly once for this tick (single-delivery contract:
+    /// `tick_campaign` drains `stagger_queue` into this field so callers reading `result.stagger_threats`
+    /// never leak queued events and never receive duplicates).
     pub stagger_threats: Vec<TelosStaggerThreat>,
     pub alert_status: CampaignAlertStatus,
 }
@@ -2656,6 +2664,8 @@ struct MercMemory {
     droid_buff_cd_s: f32,
     active_stagger: Option<ActiveMercStaggerWindup>,
     stagger_ability_cd_s: f32,
+    /// Remaining stagger punish lock (s) after the player Perfect Parries this merc's heavy threat.
+    stagger_punish_s: f32,
 }
 
 impl MercMemory {
@@ -2686,6 +2696,7 @@ impl MercMemory {
             droid_buff_cd_s: 1.5, // First Droid Master overdrive fires promptly once engaged!
             active_stagger: None,
             stagger_ability_cd_s: 0.0,
+            stagger_punish_s: 0.0,
         }
     }
 }
@@ -2749,9 +2760,30 @@ impl TelosMercTacticsController {
         self.tick_counter = 0;
     }
 
-    /// Drains all outbound [`TelosStaggerThreat`] events emitted by Telos Surface mercenaries.
+    /// Drains any out-of-tick [`TelosStaggerThreat`] events (e.g. queued immediately by
+    /// [`Self::notify_parry_against_merc`] or [`Self::notify_target_dodged_threat`]).
+    ///
+    /// **Single-Delivery Contract:** [`Self::tick_campaign`] drains this same queue into
+    /// `TelosMercTickResult::stagger_threats` each tick, so reading `result.stagger_threats`
+    /// never leaks memory and calling `drain_stagger_threats()` out-of-tick never duplicates events.
     pub fn drain_stagger_threats(&mut self) -> Vec<TelosStaggerThreat> {
         self.stagger_queue.drain()
+    }
+
+    /// Cross-controller anti-stunlock bridge: arms or extends `target_sim_id`'s anti-stunlock
+    /// immunity cooldown (`>= 3.5 s`) when an external controller (such as `SwoopDrivebyState`
+    /// or `RedeemedPlaytest`) connects a stagger impact on that target.
+    pub fn record_target_stagger_cooldown(&mut self, target_sim_id: u32, cooldown_s: f32) {
+        self.stagger_queue
+            .record_target_stagger_cooldown(target_sim_id, cooldown_s);
+    }
+
+    /// Returns remaining Perfect-Parry stagger punish recovery time (seconds) on `sim_id`.
+    #[inline]
+    pub fn stagger_punish_remaining_s(&self, sim_id: u32) -> f32 {
+        self.mercs
+            .get(&sim_id)
+            .map_or(0.0, |mm| mm.stagger_punish_s)
     }
 
     /// Returns live snapshots of every currently winding-up mercenary stagger telegraph for HUD/VFX display.
@@ -2813,6 +2845,15 @@ impl TelosMercTacticsController {
                 .kind
                 .attacker_reuse_cooldown_s()
                 .max(if is_perfect_parry { 7.5 } else { 5.5 });
+            if is_perfect_parry {
+                mem.stagger_punish_s = mem
+                    .stagger_punish_s
+                    .max(TELOS_PERFECT_PARRY_PUNISH_WINDOW_S);
+                mem.kite_commit_s = 0.0;
+                mem.kite_target = None;
+                mem.flank_commit_s = 0.0;
+                mem.state = MercTacticalState::ForceInterrupted;
+            }
             active
         };
         let (phase, resolved_target) = if is_perfect_parry {
@@ -3134,6 +3175,7 @@ impl TelosMercTacticsController {
             mem.remount_cd_s = (mem.remount_cd_s - dt).max(0.0);
             mem.droid_buff_cd_s = (mem.droid_buff_cd_s - dt).max(0.0);
             mem.stagger_ability_cd_s = (mem.stagger_ability_cd_s - dt).max(0.0);
+            mem.stagger_punish_s = (mem.stagger_punish_s - dt).max(0.0);
 
             if let Some(bike) = mem.reserved_bike
                 && !available_bike_set.contains(&bike)
@@ -3271,13 +3313,19 @@ impl TelosMercTacticsController {
             }
 
             // C) Force Power Interruption (Stun / Whirlwind / Push / Horror / Stasis / Knockdown / Mind Trick)
-            if m.force_cc.is_interrupted() {
+            //    OR active Perfect-Parry Stagger Punish recovery window (`1.4 s`).
+            let in_parry_punish = self
+                .mercs
+                .get(&m.sim_id)
+                .is_some_and(|mm| mm.stagger_punish_s > 0.0);
+            if m.force_cc.is_interrupted() || in_parry_punish {
                 self.release_reservation(m.sim_id);
                 if let Some(mem) = self.mercs.get_mut(&m.sim_id) {
                     mem.state = MercTacticalState::ForceInterrupted;
                     mem.kite_commit_s = 0.0;
                     mem.kite_target = None;
                     mem.flank_commit_s = 0.0;
+                    mem.active_stagger = None;
                 }
                 let active_weapon = self.mercs.get(&m.sim_id).map_or(ActiveWeaponMode::Ranged, |mm| mm.active_weapon);
                 directives[idx] = Some(MercTacticalDirective {
@@ -3997,7 +4045,7 @@ impl TelosMercTacticsController {
                     TelosStaggerThreatKind::SwoopRamShockwave => false,
                 };
 
-                let resolved_ev = if evaded_by_space {
+                if evaded_by_space {
                     let ev = TelosStaggerThreat::new(
                         w.threat_id,
                         w.kind,
@@ -4012,9 +4060,8 @@ impl TelosMercTacticsController {
                         0.0,
                     );
                     self.stagger_queue.push(ev);
-                    ev
                 } else {
-                    self.stagger_queue.emit_impact_or_cooldown(
+                    let _ = self.stagger_queue.emit_impact_or_cooldown(
                         w.threat_id,
                         w.kind,
                         m.sim_id,
@@ -4024,9 +4071,8 @@ impl TelosMercTacticsController {
                         w.save_dc,
                         w.attacker_level,
                         w.attacker_stat_mod,
-                    )
-                };
-                result.stagger_threats.push(resolved_ev);
+                    );
+                }
                 continue;
             }
 
@@ -4058,22 +4104,36 @@ impl TelosMercTacticsController {
                         | telos_roster::BASE_ITEM_REPEATING_BLASTER
                         | 21
                 );
-            let can_heavy_cleave = d.active_weapon == ActiveWeaponMode::Melee
-                && dist <= TelosStaggerThreatKind::VeteranHeavyMeleeCleave.radius_m()
-                && (d.allow_melee_attack
-                    || matches!(
-                        m.role,
-                        MercCombatRole::VanguardMelee
-                            | MercCombatRole::SquadLeader
-                            | MercCombatRole::CampElite
-                            | MercCombatRole::TsfBountyCriminal
-                            | MercCombatRole::MercenaryLeader
-                    ));
+            // Strictly require BOTH Veteran/Commander tier AND attack-token permission (`d.allow_melee_attack`).
+            let is_veteran_or_commander = matches!(
+                m.role,
+                MercCombatRole::VanguardMelee
+                    | MercCombatRole::SquadLeader
+                    | MercCombatRole::CampElite
+                    | MercCombatRole::TsfBountyCriminal
+                    | MercCombatRole::MercenaryLeader
+            );
+            let can_heavy_cleave = is_veteran_or_commander
+                && d.active_weapon == ActiveWeaponMode::Melee
+                && d.allow_melee_attack
+                && dist <= TelosStaggerThreatKind::VeteranHeavyMeleeCleave.radius_m();
             let can_repeater_focus = d.active_weapon == ActiveWeaponMode::Ranged
                 && d.allow_ranged_burst
                 && has_heavy_repeater
                 && (4.5..=19.0).contains(&dist);
+            // Gate concussion volleys on active ranged combat state AND attack-token permission
+            // (never firing while kiting backwards or still in out-of-LOS SearchAndHunt).
+            let in_grenade_combat_state = matches!(
+                d.state,
+                MercTacticalState::HighGroundHold { .. }
+                    | MercTacticalState::CrossfireSuppress { .. }
+                    | MercTacticalState::CrossfireFlank { .. }
+                    | MercTacticalState::DroidMasterRearCover { .. }
+                    | MercTacticalState::DroidScreenAdvance { .. }
+            );
             let can_concussion_volley = d.active_weapon == ActiveWeaponMode::Ranged
+                && d.allow_ranged_burst
+                && in_grenade_combat_state
                 && !can_repeater_focus
                 && (6.0..=20.0).contains(&dist)
                 && matches!(
@@ -4145,11 +4205,11 @@ impl TelosMercTacticsController {
                     windup_total_s,
                 );
                 self.stagger_queue.push(telegraph_ev);
-                result.stagger_threats.push(telegraph_ev);
             }
         }
 
-        // 7. Collect outputs.
+        // 7. Collect outputs (single-delivery drain of stagger_queue into result.stagger_threats).
+        result.stagger_threats = self.stagger_queue.drain();
         for dir in directives.into_iter().flatten() {
             if let Some(swap) = dir.weapon_swap {
                 result.weapon_swaps.push(swap);
@@ -6929,6 +6989,12 @@ mod tests {
                 "windup for {kind:?} out of 0.45..=0.85 s bounds: {}",
                 kind.windup_s()
             );
+            for ch in kind.telegraph_color_rgb() {
+                assert!(
+                    (0.0..=TELOS_TELEGRAPH_MAX_BLOOM_RGB).contains(&ch),
+                    "Rule 7 bloom-unsafe RGB channel {ch} on {kind:?} (must be <= 0.76)"
+                );
+            }
         }
     }
 
@@ -7086,8 +7152,14 @@ mod tests {
             }
         }
         assert!(saw_dodged, "evacuating outside concussion radius must emit NegatedByDodge");
-        assert!(!ctrl.drain_stagger_threats().is_empty());
+        // Single-delivery contract: tick_campaign already drained stagger_queue -> zero leak, zero duplicates!
         assert!(ctrl.drain_stagger_threats().is_empty());
+
+        // Cross-controller anti-stunlock bridge: recording a cooldown blocks merc windups immediately.
+        ctrl.record_target_stagger_cooldown(1, 2.0); // Floored strictly to >= 3.5 s!
+        assert!(ctrl.target_stagger_cooldown_remaining_s(1) >= TELOS_STAGGER_ANTI_STUNLOCK_COOLDOWN_S - 1e-4);
+        let r_bridged = ctrl.tick("231tel", false, 0.05, &[gunner], &party, &wm, &mut swoops);
+        assert!(r_bridged.stagger_threats.is_empty());
     }
 
     #[test]
@@ -7096,6 +7168,22 @@ mod tests {
         let wm = MockWalkmesh { ground_z: 1.0, ..MockWalkmesh::default() };
         let mut swoops = NullSwoopBridge;
         let party = [mk_party_member(1, Vec3::new(0.0, 0.0, 1.0), true, true)];
+
+        // 0. Rank-and-file Rifleman swapped to CQC melee MUST NOT throw VeteranHeavyMeleeCleave!
+        let grunt_cqc = mk_merc(
+            959,
+            MercCombatRole::Rifleman,
+            telos_roster::BASE_ITEM_BLASTER_RIFLE,
+            Vec3::new(2.0, 0.0, 1.0),
+        );
+        let r_grunt = ctrl.tick("231tel", false, 0.05, &[grunt_cqc], &party, &wm, &mut swoops);
+        assert!(
+            !r_grunt
+                .stagger_threats
+                .iter()
+                .any(|e| e.kind == TelosStaggerThreatKind::VeteranHeavyMeleeCleave),
+            "rank-and-file Rifleman must never throw VeteranHeavyMeleeCleave"
+        );
 
         // 1. Veteran VanguardMelee triggers VeteranHeavyMeleeCleave (Fortitude DC 16+1=17, 0.55 s).
         let mut vanguard = mk_merc(
@@ -7111,8 +7199,9 @@ mod tests {
         assert_eq!(tele.save_dc, 17);
         assert!((tele.windup_total_s - 0.55).abs() < 1e-4);
         assert!(tele.is_parry_window_open());
+        assert!(ctrl.drain_stagger_threats().is_empty(), "single-delivery: queue empty after tick");
 
-        // Perfect parry negates threat AND reverses stagger back onto the attacker!
+        // Perfect parry negates threat, reverses stagger onto attacker, AND opens real 1.4 s punish lock!
         let rev = ctrl
             .notify_parry_against_merc(960, true)
             .expect("perfect parry reverses melee cleave");
@@ -7121,6 +7210,26 @@ mod tests {
         assert_eq!(rev.target_sim_id, 960);
         assert!(!rev.is_save_check_due());
         assert!(ctrl.active_stagger_telegraphs().is_empty());
+        assert!((ctrl.stagger_punish_remaining_s(960) - TELOS_PERFECT_PARRY_PUNISH_WINDOW_S).abs() < 1e-4);
+        // Draining out-of-tick delivers the parry event once and does NOT duplicate on next tick!
+        let out_of_tick = ctrl.drain_stagger_threats();
+        assert_eq!(out_of_tick.len(), 1);
+        assert_eq!(out_of_tick[0].phase, TelosStaggerThreatPhase::ReversedOnPerfectParry);
+
+        // During the 1.4 s punish window, the parried merc is locked in ForceInterrupted with zero attacks/move!
+        let r_punish = ctrl.tick("231tel", false, 0.20, &[vanguard.clone()], &party, &wm, &mut swoops);
+        assert_eq!(r_punish.directives[0].state, MercTacticalState::ForceInterrupted);
+        assert!(!r_punish.directives[0].allow_melee_attack);
+        assert!(r_punish.directives[0].move_target.is_none());
+        assert!(r_punish.stagger_threats.is_empty(), "no duplicate delivery of already-drained parry event");
+
+        // Advance past 1.4 s punish window -> merc recovers cleanly!
+        for _ in 0..13 {
+            let _ = ctrl.tick("231tel", false, 0.10, &[vanguard.clone()], &party, &wm, &mut swoops);
+        }
+        assert_eq!(ctrl.stagger_punish_remaining_s(960), 0.0);
+        let r_recov = ctrl.tick("231tel", false, 0.05, &[vanguard.clone()], &party, &wm, &mut swoops);
+        assert_eq!(r_recov.directives[0].state, MercTacticalState::CqcMeleeEngage { target_id: 1 });
 
         // 2. Commander in Phase-2 triggers Fortitude DC 19 heavy cleave; Force Stun cancels cleanly!
         let mut leader = mk_merc(
@@ -7189,5 +7298,6 @@ mod tests {
         let dodged = ctrl.notify_target_dodged_threat(1, None);
         assert_eq!(dodged.len(), 1);
         assert_eq!(dodged[0].phase, TelosStaggerThreatPhase::NegatedByDodge);
+        let _ = ctrl.drain_stagger_threats();
     }
 }
