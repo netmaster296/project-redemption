@@ -409,7 +409,7 @@ impl Equip {
                         changed = true;
                         let pair = if ix == S_RIGHT { Pair::Right } else { Pair::Right2 };
                         let range = crate::equip_damage::for_creature(cx.runner, id, None, false, true);
-                        let bonus = menu_data::attack_bonus_swapped(cx.runner, id, false, false, false).map(signed).unwrap_or_default();
+                        let bonus = crate::equip_damage::attack_bonus_for_creature(cx.runner, id, false, false, false).map(signed).unwrap_or_default();
                         self.set_numbers(w, pair, &Self::damage_text(range), &bonus)?;
                     }
                 }
@@ -462,7 +462,7 @@ impl Equip {
                             gui_menu::set_fill(w, &self.p, &format!("LBL_{}", SLOTS[S_LEFT2].1), &icon)?;
                             self.slot_alpha(w, S_LEFT2, 0.25)?;
                         }
-                        let bonus = if ranged { menu_data::attack_bonus_swapped(cx.runner, id, off, true, false) } else { menu_data::attack_bonus_swapped(cx.runner, id, off, false, two) };
+                        let bonus = if ranged { crate::equip_damage::attack_bonus_for_creature(cx.runner, id, off, true, false) } else { crate::equip_damage::attack_bonus_for_creature(cx.runner, id, off, false, two) };
                         self.set_numbers(w, pair, &Self::damage_text(range), &bonus.map(signed).unwrap_or_default())?;
                     }
                     // The default end: the icon, but a two-handed weapon's only on the repeat.
@@ -649,10 +649,15 @@ impl Equip {
             entries.push(entry);
         }
         self.items.set(w, &entries)?;
-        let text = match &worn {
-            Some(it) => menu_data::examine(&mut w.host, cx.tables, cx.runner, it, cx.player),
+        let mut text = match &worn {
+            Some(it) => {
+                let mut t = menu_data::examine(&mut w.host, cx.tables, cx.runner, it, cx.player);
+                crate::equip_damage::append_weapon_int_combat_note(cx.runner, id, it, &mut t);
+                t
+            }
             None => Vec::new(),
         };
+        let _ = &mut text;
         self.desc.set(w, &text)?;
         // (A red entry is marked: [no] where CanEquipItem refuses it, [hands] where the other hand's weapon doesn't go with it.)
         let names: Vec<String> = entries
@@ -820,12 +825,14 @@ impl Equip {
         let text = match (&found, hovered) {
             (_, NO_ITEM) => Vec::new(),
             (Some(it), _) => {
-                let t = menu_data::examine(&mut w.host, cx.tables, cx.runner, it, cx.player);
+                let mut t = menu_data::examine(&mut w.host, cx.tables, cx.runner, it, cx.player);
+                crate::equip_damage::append_weapon_int_combat_note(cx.runner, id, it, &mut t);
                 if t.is_empty() { menu_data::gui_string(&w.host, 0x7dac) } else { t }
             }
             (None, _) => match self.pending.as_ref().filter(|p| p.original == hovered).and_then(|p| p.copy.clone()) {
                 Some(snap) => {
-                    let t = menu_data::examine(&mut w.host, cx.tables, cx.runner, &snap.copy, cx.player);
+                    let mut t = menu_data::examine(&mut w.host, cx.tables, cx.runner, &snap.copy, cx.player);
+                    crate::equip_damage::append_weapon_int_combat_note(cx.runner, id, &snap.copy, &mut t);
                     if t.is_empty() { menu_data::gui_string(&w.host, 0x7dac) } else { t }
                 }
                 None => menu_data::gui_string(&w.host, 0x7dac),
@@ -898,13 +905,15 @@ impl Equip {
         let text = match (&found, hovered) {
             (_, NO_ITEM) => Vec::new(),
             (Some(it), _) => {
-                let t = menu_data::examine(&mut w.host, cx.tables, cx.runner, it, cx.player);
+                let mut t = menu_data::examine(&mut w.host, cx.tables, cx.runner, it, cx.player);
+                crate::equip_damage::append_weapon_int_combat_note(cx.runner, id, it, &mut t);
                 if t.is_empty() { menu_data::gui_string(&w.host, 0x7dac) } else { t }
             }
             // An id the server lost that is the slot's original: the copy's description.
             (None, _) => match self.pending.as_ref().filter(|p| p.original == hovered).and_then(|p| p.copy.clone()) {
                 Some(snap) => {
-                    let t = menu_data::examine(&mut w.host, cx.tables, cx.runner, &snap.copy, cx.player);
+                    let mut t = menu_data::examine(&mut w.host, cx.tables, cx.runner, &snap.copy, cx.player);
+                    crate::equip_damage::append_weapon_int_combat_note(cx.runner, id, &snap.copy, &mut t);
                     if t.is_empty() { menu_data::gui_string(&w.host, 0x7dac) } else { t }
                 }
                 None => menu_data::gui_string(&w.host, 0x7dac),

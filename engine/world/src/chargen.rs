@@ -1179,13 +1179,18 @@ pub fn tiered_feats(t: &Tables) -> Vec<u16> {
             None => out.push(id),
         }
     }
-    // Guarantee "Cantina Brawler" sits strictly at the end of tier 0 (last row in Level-Up and
-    // Character Feats menus), even if a mod adds feat rows past 0x10e.
-    let brawler = tsl_rules::combat::FEAT_CANTINA_BRAWLER;
-    if let Some(pos) = out.iter().position(|&id| id == brawler) {
-        out.remove(pos);
-        let tier0_end = out.iter().position(|&o| t.feat(o).is_some_and(|g| tier(g) > 0)).unwrap_or(out.len());
-        out.insert(tier0_end, brawler);
+    // Guarantee Project Redemption custom feats sit strictly at the end of tier 0
+    // (Cantina Brawler last in Level-Up menus; Tactical Precognition right after it on the
+    // Character Feats screen once taught by Mikal), even if a mod adds feat rows past 0x10f.
+    for custom_id in [
+        tsl_rules::combat::FEAT_CANTINA_BRAWLER,
+        tsl_rules::combat::FEAT_TACTICAL_INSIGHT,
+    ] {
+        if let Some(pos) = out.iter().position(|&id| id == custom_id) {
+            out.remove(pos);
+            let tier0_end = out.iter().position(|&o| t.feat(o).is_some_and(|g| tier(g) > 0)).unwrap_or(out.len());
+            out.insert(tier0_end, custom_id);
+        }
     }
     out
 }
@@ -2050,44 +2055,65 @@ mod tests {
         assert_eq!(bf.prereqs, [0xffff, 0xffff]);
         assert_eq!(bf.npcs[1], 0, "Bao-Dur NPC column must NOT forbid Cantina Brawler");
 
-        // Strictly last in tier 0 of tiered_feats.
+        // Strictly last in tier 0 of tiered_feats (Cantina Brawler, followed by teachable Tactical Precognition).
+        let tactical_id = tsl_rules::combat::FEAT_TACTICAL_INSIGHT;
+        let tf = t.feat(tactical_id).expect("Tactical Precognition must be defined");
+        assert_eq!(tf.name, tsl_rules::combat::STRREF_TACTICAL_INSIGHT_NAME as i32);
+        assert_eq!(tf.description, tsl_rules::combat::STRREF_TACTICAL_INSIGHT_DESC as i32);
+        assert_eq!(&tf.icon[..9], b"ip_precog");
+        assert_eq!(tf.prereqs, [0xffff, 0xffff]);
+        assert_eq!(tf.flags & 0x02, 0, "Tactical Precognition must NOT set AllClassesCanUse");
+
         let tiered = tiered_feats(&t);
         let tier0: Vec<u16> = tiered.iter().copied().take_while(|&id| t.feat(id).is_some_and(|f| f.prereqs[0] == 0xffff)).collect();
-        assert_eq!(tier0.last().copied(), Some(brawler_id), "Cantina Brawler must be the last tier-0 feat: {tier0:?}");
+        assert_eq!(
+            &tier0[tier0.len() - 2..],
+            &[brawler_id, tactical_id],
+            "Cantina Brawler and Tactical Precognition must sit at the end of tier 0: {tier0:?}"
+        );
 
         // Bao-Dur (tag = "baodur", class 1 = Tech Specialist `TEC`) sees Cantina Brawler strictly
-        // at the very end of the Level-Up Feats chart and can pick + accept it immediately!
+        // at the very end of the Level-Up Feats chart and can pick + accept it immediately, while
+        // Mikal's teachable Tactical Precognition NEVER appears in Level-Up menus!
         let mut baodur = Stats::new(&t);
         baodur.tag = b"baodur".to_vec();
         baodur.classes[0] = ClassSlot { class: 1, level: 1 };
         let mut picker = FeatPicker::new_for(&t, &mut baodur, false, true);
         assert_eq!(picker.chart.last().copied(), Some([brawler_id, 0xffff, 0xffff]), "Cantina Brawler must be last row in Bao-Dur's Level-Up Feats menu");
+        assert!(!picker.chart.iter().any(|r| r[0] == tactical_id), "Tactical Precognition must NOT appear in level-up menu");
+        assert_eq!(picker.state(tactical_id), FeatState::Unavailable, "Tactical Precognition must NOT be pickable on level-up");
         assert_eq!(picker.state(brawler_id), FeatState::Available, "Bao-Dur must be eligible to pick Cantina Brawler");
         let rec = baodur.recommended_feats(&t, 1, true, false);
         assert!(!rec.contains(&brawler_id), "Auto-Level-Up recommendations must not be hijacked");
+        assert!(!rec.contains(&tactical_id), "Auto-Level-Up must never pick Tactical Precognition");
         picker.toggle(&t, &baodur, brawler_id, &|f| format!("{f:05}").into_bytes()).expect("Bao-Dur picks Cantina Brawler");
         assert_eq!(picker.state(brawler_id), FeatState::Picked);
         picker.accept(&mut baodur).expect("accept level-up feat");
         assert!(baodur.has_feat(brawler_id));
 
-        // Exile (Jedi Guardian `JGD`) is also eligible and sees Cantina Brawler strictly last.
+        // Exile (Jedi Guardian `JGD`) is also eligible for Cantina Brawler, NEVER offered Tactical Precognition on level-up.
         let mut exile = Stats::new(&t);
         exile.classes[0] = ClassSlot { class: 0, level: 1 };
         let exile_picker = FeatPicker::new_for(&t, &mut exile, false, true);
         assert_eq!(exile_picker.chart.last().copied(), Some([brawler_id, 0xffff, 0xffff]));
         assert_eq!(exile_picker.state(brawler_id), FeatState::Available);
+        assert!(!exile_picker.chart.iter().any(|r| r[0] == tactical_id));
+        assert_eq!(exile_picker.state(tactical_id), FeatState::Unavailable);
 
-        // Droid (`DRC`) is NOT offered Cantina Brawler.
+        // Droid (`DRC`) is NOT offered Cantina Brawler or Tactical Precognition.
         let mut droid = Stats::new(&t);
         droid.classes[0] = ClassSlot { class: 2, level: 1 };
         let droid_picker = FeatPicker::new_for(&t, &mut droid, false, true);
         assert!(!droid_picker.chart.iter().any(|r| r[0] == brawler_id));
+        assert!(!droid_picker.chart.iter().any(|r| r[0] == tactical_id));
         assert_eq!(droid_picker.state(brawler_id), FeatState::Unavailable);
+        assert_eq!(droid_picker.state(tactical_id), FeatState::Unavailable);
 
         // Server-side RuleTables & LevelRules agree with client Tables (parity check).
         let rt = crate::tables::RuleTables::load(read);
         assert_eq!(rt.feats.len(), t.feats.feats.len());
         assert!(rt.feats[brawler_id as usize].defined);
+        assert!(rt.feats[tactical_id as usize].defined);
         assert_eq!(rt.level_rules.as_ref().unwrap().feats.len(), rt.feats.len());
     }
 }

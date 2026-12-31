@@ -261,6 +261,131 @@ pub fn effects_declined(r: &mut Runner, id: u32, offhand: bool) -> bool {
     tsl_sim::combat::with_creature_view(r, id, |v| tsl_combat::damage::effect_bonus_damage(v, me, None, 0, 1, u32::from(offhand)).is_err()).unwrap_or(true)
 }
 
+/// Computes `(min_roll, 20)` effective Critical Threat Range for a weapon with base threat width
+/// `base_threat`, optional Keen doubling, and the character's Intelligence modifier (`+INT` bonus
+/// is added AFTER Keen, clamped so `min_roll >= 2` because natural 1 always misses).
+pub fn critical_threat_range(base_threat: u8, keen: bool, int_mod: i32) -> (i32, i32) {
+    let base = i32::from(base_threat.max(1));
+    let mut range = if keen { base * 2 } else { base };
+    range += tsl_rules::combat::int_critical_threat_bonus(int_mod);
+    ((21 - range).max(2), 20)
+}
+
+/// Formats a weapon's effective Critical Threat line (pure ASCII), noting any positive INT bonus.
+pub fn format_critical_threat_line(base_threat: u8, keen: bool, crit_mult: u8, int_mod: i32) -> String {
+    let (min_roll, max_roll) = critical_threat_range(base_threat, keen, int_mod);
+    let mult = crit_mult.max(2);
+    let int_bonus = tsl_rules::combat::int_critical_threat_bonus(int_mod);
+    let roll_text = if min_roll >= max_roll {
+        format!("{max_roll}")
+    } else {
+        format!("{min_roll}-{max_roll}")
+    };
+    if int_bonus > 0 {
+        format!("{roll_text},x{mult} (+{int_bonus} INT)")
+    } else {
+        format!("{roll_text},x{mult}")
+    }
+}
+
+/// Builds a pure-ASCII equipment inspect note summarizing the character's Intelligence Critical
+/// Threat expansion and/or Mikal's Tactical Precognition Attack bonus for a weapon.
+/// Returns `None` when neither bonus applies.
+pub fn weapon_int_combat_note(
+    base_threat: u8,
+    keen: bool,
+    crit_mult: u8,
+    int_mod: i32,
+    has_tactical_insight: bool,
+) -> Option<String> {
+    let int_crit = tsl_rules::combat::int_critical_threat_bonus(int_mod);
+    let tactical_atk = tsl_rules::combat::tactical_insight_attack_bonus(has_tactical_insight, int_mod);
+    if int_crit == 0 && tactical_atk == 0 {
+        return None;
+    }
+    let mut lines = Vec::new();
+    if int_crit > 0 && base_threat > 0 {
+        lines.push(format!(
+            "Effective Critical Threat (with INT): {}",
+            format_critical_threat_line(base_threat, keen, crit_mult, int_mod)
+        ));
+    }
+    if tactical_atk > 0 {
+        lines.push(format!("Tactical Precognition (INT): +{tactical_atk} Attack"));
+    }
+    if lines.is_empty() { None } else { Some(lines.join("\n")) }
+}
+
+/// Reads the creature's live Classic d20 minimum critical threat roll (`2..=20`, or `21` if none)
+/// via `tsl_rules::combat::critical_threat` (including Keen and Intelligence Critical Threat bonus).
+pub fn critical_threat_for_creature(r: &mut Runner, id: u32, offhand: bool) -> Option<i32> {
+    let me = ObjectId(id);
+    tsl_sim::combat::with_creature_view(r, id, |v| tsl_rules::combat::critical_threat(v, me, offhand).ok()).flatten()
+}
+
+/// Reads the creature's live Equipment/Character-sheet Attack Bonus via `menu_data::attack_bonus_swapped`
+/// (`melee_attack_bonus` / `ranged_attack_bonus` with `with_base = true`, including Mikal's Tactical Precognition).
+pub fn attack_bonus_for_creature(r: &mut Runner, id: u32, offhand: bool, ranged: bool, swapped: bool) -> Option<i32> {
+    menu_data::attack_bonus_swapped(r, id, offhand, ranged, swapped)
+}
+
+/// Appends the character's Intelligence Critical Threat and Mikal's Tactical Precognition summary
+/// lines to a weapon's examine text in the Equipment screen (pure ASCII, no-op for non-weapons or
+/// characters without INT >= 12).
+pub fn append_weapon_int_combat_note(r: &mut Runner, id: u32, item: &tsl_world::Item, desc: &mut Vec<u8>) {
+    let base_threat = menu_data::base_int(r, item.base_item, "critthreat").max(0) as u8;
+    if base_threat == 0 {
+        return;
+    }
+    let crit_mult = menu_data::base_int(r, item.base_item, "crithitmult").max(2) as u8;
+    let keen = item.properties.iter().flatten().any(|p| {
+        let active = p.upgrade_type == 0xff || (1u32.wrapping_shl(u32::from(p.upgrade_type)) & item.upgrades) != 0;
+        active && p.kind == tsl_rules::combat::PROPERTY_KEEN
+    });
+    let live_min = if menu_data::equipped(r, id, 0x10).is_some_and(|eq| eq.object.id.0 == item.object.id.0) {
+        critical_threat_for_creature(r, id, false).filter(|&t| (2..=20).contains(&t))
+    } else if menu_data::equipped(r, id, 0x20).is_some_and(|eq| eq.object.id.0 == item.object.id.0) {
+        critical_threat_for_creature(r, id, true).filter(|&t| (2..=20).contains(&t))
+    } else {
+        None
+    };
+    let me = ObjectId(id);
+    let Some((int_mod, has_tactical)) = tsl_sim::combat::with_creature_view(r, id, |v| {
+        let im = tsl_rules::CreatureStats::ability_modifier(v, me, tsl_rules::Ability::Int) as i32;
+        let has_ti = tsl_rules::stats::has_feat(v, me, tsl_rules::combat::FEAT_TACTICAL_INSIGHT);
+        (im, has_ti)
+    }) else {
+        return;
+    };
+    let note = if let Some(min_roll) = live_min {
+        let int_crit = tsl_rules::combat::int_critical_threat_bonus(int_mod);
+        let tactical_atk = tsl_rules::combat::tactical_insight_attack_bonus(has_tactical, int_mod);
+        let mut lines = Vec::new();
+        if int_crit > 0 {
+            let roll_text = if min_roll >= 20 { "20".to_string() } else { format!("{min_roll}-20") };
+            lines.push(format!(
+                "Effective Critical Threat (with INT): {roll_text},x{} (+{int_crit} INT)",
+                crit_mult.max(2)
+            ));
+        }
+        if tactical_atk > 0 {
+            lines.push(format!("Tactical Precognition (INT): +{tactical_atk} Attack"));
+        }
+        if lines.is_empty() { None } else { Some(lines.join("\n")) }
+    } else {
+        weapon_int_combat_note(base_threat, keen, crit_mult, int_mod, has_tactical)
+    };
+    if let Some(note) = note {
+        if !desc.is_empty() && !desc.ends_with(b"\n") {
+            desc.push(b'\n');
+        }
+        if !desc.is_empty() && !desc.ends_with(b"\n\n") {
+            desc.push(b'\n');
+        }
+        desc.extend_from_slice(note.as_bytes());
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -356,5 +481,75 @@ mod tests {
         assert_eq!(range(&facts(Some(SABER), 4, &brawler)), range(&facts(Some(SABER), 4, &none)));
         assert_eq!(range(&facts(Some(STAFF), 4, &brawler)), range(&facts(Some(STAFF), 4, &none)));
         assert_eq!(range(&facts(Some(BLASTER), 4, &brawler)), range(&facts(Some(BLASTER), 4, &none)));
+    }
+
+    #[test]
+    fn int_critical_threat_display_and_tactical_precognition_weapon_notes() {
+        // INT 10 (mod 0): vanilla threat range, no extra note without Tactical Precognition.
+        assert_eq!(critical_threat_range(2, false, 0), (19, 20));
+        assert_eq!(format_critical_threat_line(2, false, 2, 0), "19-20,x2");
+        assert_eq!(weapon_int_combat_note(2, false, 2, 0, false), None);
+        assert_eq!(weapon_int_combat_note(2, false, 2, 0, true), None);
+
+        // INT 12 (mod +1 -> +1 crit): 19-20 becomes 18-20; Keen 17-20 becomes 16-20 (additive AFTER Keen!).
+        assert_eq!(critical_threat_range(2, false, 1), (18, 20));
+        assert_eq!(critical_threat_range(2, true, 1), (16, 20));
+        assert_eq!(format_critical_threat_line(2, true, 2, 1), "16-20,x2 (+1 INT)");
+
+        // INT 18 (mod +4 -> +2 crit) + Mikal's Tactical Precognition (+4 Attack).
+        let note = weapon_int_combat_note(2, true, 2, 4, true).expect("note must be present");
+        assert!(note.is_ascii());
+        assert!(note.contains("15-20,x2 (+2 INT)"), "{note}");
+        assert!(note.contains("Tactical Precognition (INT): +4 Attack"), "{note}");
+
+        // INT 24+ (mod +8 -> capped at +4 crit): clamp minimum roll to 2 (natural 1 always misses).
+        assert_eq!(critical_threat_range(10, true, 8), (2, 20));
+    }
+
+    #[test]
+    fn live_creature_attack_bonus_jumps_when_mikal_teaches_tactical_precognition() {
+        let mut server = tsl_sim::server::Server::blank_for_test();
+        let area_id = server.ids.allocate(false);
+        let mut area = tsl_sim::server::SimArea::new(
+            tsl_world::Area::new(area_id),
+            tsl_walkmesh::test_mesh::two_rooms(),
+        );
+        let pc_id = ObjectId(42);
+        let mut pc = tsl_world::Creature::new(pc_id);
+        pc.player_created = 1;
+        pc.party_member = 1;
+        pc.stats.is_pc = 1;
+        pc.stats.abilities = [12, 12, 18, 12, 12, 10]; // GFF order: STR, DEX, INT=18 (+4), WIS, CON, CHA
+        // RulesStats::ability_modifiers order: [STR, DEX, CON, INT, WIS, CHA]
+        pc.stats.rules.ability_modifiers = [1, 1, 1, 4, 1, 0];
+        pc.stats.rules.class_count = 1;
+        pc.stats.rules.classes[0].class = 3;
+        pc.stats.rules.classes[0].level = 5;
+        area.objects.insert(
+            pc_id,
+            tsl_sim::area::Thing::Creature(Box::new(tsl_sim::area::Creature {
+                data: pc,
+                pathfind: tsl_walkmesh::Walker::new(pc_id.0, 0.4, 0.5, 1.8),
+            })),
+        );
+        area.add_to_list(pc_id);
+        server.area = Some(area);
+        let mut runner = Runner::new(server, tsl_nwscript::nss::Definitions::parse("").unwrap());
+
+        // Unarmed INT 18 (+4 -> +2 crit threat): 20 - 2 = 18-20 threat!
+        assert_eq!(critical_threat_for_creature(&mut runner, pc_id.0, false), Some(18));
+        let atk_before = attack_bonus_for_creature(&mut runner, pc_id.0, false, false, false).expect("attack bonus before");
+
+        // Mikal teaches FEAT_TACTICAL_INSIGHT (0x10f): Attack Bonus jumps immediately by +4!
+        if let Some(tsl_sim::area::Thing::Creature(cr)) = runner
+            .server
+            .area
+            .as_mut()
+            .and_then(|a| a.objects.get_mut(&pc_id))
+        {
+            cr.data.stats.rules.feats.push(tsl_rules::combat::FEAT_TACTICAL_INSIGHT);
+        }
+        let atk_after = attack_bonus_for_creature(&mut runner, pc_id.0, false, false, false).expect("attack bonus after");
+        assert_eq!(atk_after - atk_before, 4, "Equipment/Character sheet Attack must jump by +4 INT mod");
     }
 }

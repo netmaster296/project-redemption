@@ -160,12 +160,17 @@ pub(crate) struct ResHost {
 }
 
 impl ResHost {
-    /// A talk table string (decoded from Windows-1252), resolving Project Redemption custom StrRefs first.
+    /// A talk table string (decoded from Windows-1252), resolving Project Redemption custom StrRefs first
+    /// and enriching the Intelligence attribute description (`0xe2`) with Critical Threat Rate scaling.
     pub(crate) fn talk_text(&self, strref: u32) -> String {
-        if let Some(custom) = tsl_rules::combat::cantina_brawler_strref_text(strref) {
+        if let Some(custom) = tsl_rules::combat::custom_feat_strref_text(strref) {
             return custom.to_string();
         }
-        self.tlk.as_ref().and_then(|t| t.text(strref)).unwrap_or_default()
+        let text = self.tlk.as_ref().and_then(|t| t.text(strref)).unwrap_or_default();
+        if (strref & 0x00ff_ffff) == tsl_render::abilities_text::STRREF_INTELLIGENCE_DESC && !text.is_empty() {
+            return tsl_render::abilities_text::append_intelligence_crit_note(&text);
+        }
+        text
     }
 
     /// A talk table string as the game's bytes (Windows-1252).

@@ -141,6 +141,9 @@ pub mod feat_id {
 
     // Project Redemption Feat: Cantina Brawler (adds positive STR mod to unarmed attack damage a second time; no other effects)
     pub const CANTINA_BRAWLER: u16 = tsl_rules::combat::FEAT_CANTINA_BRAWLER;
+
+    // Mikal's Teachable Feat: Tactical Precognition (`0x10f`, adds positive INT mod to Melee and Ranged Attack rolls)
+    pub const TACTICAL_INSIGHT: u16 = tsl_rules::combat::FEAT_TACTICAL_INSIGHT;
 }
 
 // ============================================================================
@@ -1966,6 +1969,8 @@ pub struct ClassPassives {
     pub has_force_resonance: bool,
     /// Project Redemption Feat -- Cantina Brawler (`0x10e`): adds positive STR modifier to unarmed attack damage a second time. No other effects.
     pub has_cantina_brawler: bool,
+    /// Mikal's Teachable Feat -- Tactical Precognition (`0x10f`): adds positive INT modifier to Melee & Ranged Attack rolls.
+    pub has_tactical_insight: bool,
     /// Stacked Light/Dark Side alignment mastery bonuses.
     pub alignment_mastery_bonus: AlignmentMasteryBonus,
 }
@@ -2278,6 +2283,7 @@ impl ClassPassives {
         let has_battle_precognition = has(feat_id::BATTLE_PRECOGNITION);
         let has_force_resonance = has(feat_id::FORCE_RESONANCE);
         let has_cantina_brawler = has(feat_id::CANTINA_BRAWLER);
+        let has_tactical_insight = has(feat_id::TACTICAL_INSIGHT);
 
         let alignment_mastery_bonus =
             AlignmentMasteryBonus::compute(base_class, prestige_class, alignment);
@@ -2321,8 +2327,18 @@ impl ClassPassives {
             has_battle_precognition,
             has_force_resonance,
             has_cantina_brawler,
+            has_tactical_insight,
             alignment_mastery_bonus,
         }
+    }
+
+    /// Mikal's Tactical Precognition (`0x10f`): adds positive Intelligence modifier to Melee & Ranged Attack rolls.
+    #[inline]
+    pub const fn tactical_insight_attack_bonus(&self, int_score: u8) -> i32 {
+        tsl_rules::combat::tactical_insight_attack_bonus(
+            self.has_tactical_insight,
+            ability_mod(int_score),
+        )
     }
 
     /// Precise Shot bonus ranged damage (`+1 / +2 / +4 / +6 / +8`, `rules/src/combat.rs:161`).
@@ -2663,7 +2679,7 @@ impl RedeemedD20Outcome {
 #[inline]
 pub fn resolve_redeemed_d20_attack(input: RedeemedD20AttackInput) -> RedeemedD20Outcome {
     let d20 = input.d20_roll.clamp(1, 20);
-    let threat = input.threat_min_d20.clamp(15, 20);
+    let threat = input.threat_min_d20.clamp(2, 20);
     if d20 == 1 {
         return RedeemedD20Outcome::Miss {
             d20,
@@ -2798,6 +2814,45 @@ pub fn smooth_crit_chance(
 
     (base_threat + dex_crit + style_crit_delta + zone_crit + flank_crit + feat_crit + combo_crit)
         .clamp(0.02, 0.95)
+}
+
+/// Project Redemption Intelligence -> Critical Hit Rate bonus for Redeemed Action Combat:
+/// converts `tsl_rules::combat::int_critical_threat_bonus(int_mod)` (`0..=4` d20 steps) into
+/// an exact additive probability bonus (`+5%` per step: `+0%` at INT 10-11, `+5%` at INT 12-15,
+/// `+10%` at INT 16-19, `+15%` at INT 20-23, `+20%` cap at INT 24+).
+/// Applied additively AFTER weapon Keen and Critical Strike multipliers.
+#[inline]
+pub const fn int_crit_chance_bonus(int_score: u8) -> f32 {
+    (tsl_rules::combat::int_critical_threat_bonus(ability_mod(int_score)) as f32) * 0.05
+}
+
+/// [`smooth_crit_chance`] plus [`int_crit_chance_bonus`] applied additively AFTER weapon Keen
+/// and Critical Strike multipliers, clamped strictly to `0.02..=0.95`.
+#[allow(clippy::too_many_arguments)]
+pub fn smooth_crit_chance_with_int(
+    dex_score: u8,
+    int_score: u8,
+    weapon_base_threat: f32,
+    is_keen: bool,
+    style_crit_delta: f32,
+    hit_zone: HitZone,
+    is_sniper: bool,
+    is_flank: bool,
+    crit_feat_tier: u8,
+    combo_depth: u8,
+) -> f32 {
+    (smooth_crit_chance(
+        dex_score,
+        weapon_base_threat,
+        is_keen,
+        style_crit_delta,
+        hit_zone,
+        is_sniper,
+        is_flank,
+        crit_feat_tier,
+        combo_depth,
+    ) + int_crit_chance_bonus(int_score))
+    .clamp(0.02, 0.95)
 }
 
 /// Input packet for [`compute_balanced_strike`].
@@ -4854,5 +4909,48 @@ mod tests {
         ] {
             assert_eq!(with.cantina_brawler_bonus(w, 20), 0, "armed weapon {w:?} must get 0");
         }
+    }
+
+    #[test]
+    fn int_crit_chance_and_tactical_precognition_passives_match_d20_rules() {
+        // Exact INT -> Crit probability curve (+5% per d20 threat step, capped at +20%).
+        assert!((int_crit_chance_bonus(8) - 0.0).abs() < 1e-6);
+        assert!((int_crit_chance_bonus(10) - 0.0).abs() < 1e-6);
+        assert!((int_crit_chance_bonus(12) - 0.05).abs() < 1e-6);
+        assert!((int_crit_chance_bonus(16) - 0.10).abs() < 1e-6);
+        assert!((int_crit_chance_bonus(20) - 0.15).abs() < 1e-6);
+        assert!((int_crit_chance_bonus(24) - 0.20).abs() < 1e-6);
+        assert!((int_crit_chance_bonus(30) - 0.20).abs() < 1e-6);
+
+        // Additive AFTER Keen (never multiplied 2x by Keen!).
+        let keen_10 = smooth_crit_chance_with_int(14, 10, 0.10, true, 0.0, HitZone::Torso, false, false, 0, 0);
+        let keen_18 = smooth_crit_chance_with_int(14, 18, 0.10, true, 0.0, HitZone::Torso, false, false, 0, 0);
+        assert!(((keen_18 - keen_10) - 0.10).abs() < 1e-5, "INT 18 must add +10% AFTER Keen, not +20%");
+
+        // Expanded d20 threat down to 2 still preserves Natural 1 auto-miss!
+        let low_threat_hit = resolve_redeemed_d20_attack(RedeemedD20AttackInput {
+            d20_roll: 12,
+            attack_bonus: 10,
+            target_ac: 18,
+            threat_min_d20: 11,
+        });
+        assert!(low_threat_hit.is_crit());
+        let nat1_extreme = resolve_redeemed_d20_attack(RedeemedD20AttackInput {
+            d20_roll: 1,
+            attack_bonus: 30,
+            target_ac: 10,
+            threat_min_d20: 2,
+        });
+        assert!(!nat1_extreme.is_hit());
+
+        // Mikal's Tactical Precognition (0x10f) passive adds +INT_mod without altering other fields.
+        let base = ClassPassives::compute(KotorClass::JediSentinel, 10, None, 0, 50, &[]);
+        let taught = ClassPassives::compute(KotorClass::JediSentinel, 10, None, 0, 50, &[feat_id::TACTICAL_INSIGHT]);
+        assert!(!base.has_tactical_insight);
+        assert!(taught.has_tactical_insight);
+        assert_eq!(base.tactical_insight_attack_bonus(18), 0);
+        assert_eq!(taught.tactical_insight_attack_bonus(18), 4);
+        assert_eq!(taught.tactical_insight_attack_bonus(10), 0);
+        assert_eq!(taught.tactical_insight_attack_bonus(8), 0);
     }
 }

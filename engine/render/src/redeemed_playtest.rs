@@ -56,10 +56,10 @@ use crate::redeemed_classes::{
     KotorClass, NonJediDiscipline, PlayerPostureState, RedeemedD20AttackInput,
     RedeemedD20Outcome, SaveKind, TargetStatusFlags, UnarmedDiscipline, WeaponKind,
     build_preset, can_use_style, class_bab_total, compute_balanced_strike, detect_force_combo,
-    energy_resistance_mult, int_tactical_parry_bonus_ms, int_tech_damage_mult,
-    int_weakpoint_crit_mult_bonus, melee_attack_mod, resolve_redeemed_d20_attack,
-    resolve_saving_throw, smooth_crit_chance, smooth_dex_dodge_m, str_poise_break_mult,
-    tactical_savant_int_ac_bonus, tactical_savant_int_attack_bonus,
+    energy_resistance_mult, int_crit_chance_bonus, int_tactical_parry_bonus_ms,
+    int_tech_damage_mult, int_weakpoint_crit_mult_bonus, melee_attack_mod,
+    resolve_redeemed_d20_attack, resolve_saving_throw, smooth_crit_chance, smooth_dex_dodge_m,
+    str_poise_break_mult, tactical_savant_int_ac_bonus, tactical_savant_int_attack_bonus,
 };
 use crate::redeemed_gunfu::{
     BlasterCombatState, BlasterDeflectInput, BlasterDeflectOutcome, BlasterMode, BlasterShotKind,
@@ -739,6 +739,8 @@ pub struct CharacterCombatStats {
     pub feat_charisma_force_cadence: bool,
     /// Unarmed melee feat -- Cantina Brawler (`0x10e`): adds positive Strength modifier a second time to unarmed damage!
     pub feat_cantina_brawler: bool,
+    /// Mikal's teachable companion feat -- Tactical Precognition (`0x10f`): adds positive Intelligence modifier to Melee & Ranged Attack rolls!
+    pub feat_tactical_insight: bool,
 }
 
 impl Default for CharacterCombatStats {
@@ -791,6 +793,7 @@ impl Default for CharacterCombatStats {
             feat_battle_precognition: false,
             feat_charisma_force_cadence: false,
             feat_cantina_brawler: false,
+            feat_tactical_insight: false,
         };
         s.recompute_pools();
         s.hp = s.max_hp;
@@ -937,6 +940,7 @@ impl CharacterCombatStats {
         s.feat_battle_precognition = has_feat(0xf9);
         s.feat_charisma_force_cadence = has_feat(0x10d);
         s.feat_cantina_brawler = has_feat(0x10e);
+        s.feat_tactical_insight = has_feat(tsl_rules::combat::FEAT_TACTICAL_INSIGHT);
         let mut forms = [true, false, false, false, false, false, false];
         for (i, fid) in (0x102u16..=0x108u16).enumerate() {
             if has_feat(fid) {
@@ -1198,6 +1202,19 @@ impl CharacterCombatStats {
         }
     }
 
+    /// Mikal's Tactical Precognition (`0x10f`): adds positive Intelligence modifier to Melee & Ranged Attack rolls.
+    pub fn tactical_insight_attack_bonus(&self) -> i32 {
+        tsl_rules::combat::tactical_insight_attack_bonus(
+            self.feat_tactical_insight,
+            Self::ability_mod(self.effective_int()),
+        )
+    }
+
+    /// Project Redemption Intelligence -> Critical Hit Rate steps (`0..=4`; each step = +1 d20 threat / +5% crit).
+    pub fn int_crit_threat_bonus(&self) -> i32 {
+        tsl_rules::combat::int_critical_threat_bonus(Self::ability_mod(self.effective_int()))
+    }
+
     /// KOTOR II Force Speed Defense bonus (`+2` Burst of Speed, `+4` Knight/Master Speed).
     pub fn force_speed_ac_bonus(&self) -> i32 {
         match self.effective_speed_tier() {
@@ -1238,7 +1255,9 @@ impl CharacterCombatStats {
     }
 
     pub fn crit_chance(&self) -> f32 {
-        (0.10 + Self::ability_mod(self.effective_dex()).max(0) as f32 * 0.03).clamp(0.05, 0.45)
+        let dex_part = Self::ability_mod(self.effective_dex()).max(0) as f32 * 0.03;
+        let int_part = self.int_crit_threat_bonus() as f32 * 0.05;
+        (0.10 + dex_part + int_part).clamp(0.05, 0.65)
     }
 
     pub fn effective_crit_chance(&self, form: LightsaberForm) -> f32 {
@@ -14706,6 +14725,7 @@ impl RedeemedPlaytest {
         self.stats.feat_battle_precognition = passives.has_battle_precognition;
         self.stats.feat_charisma_force_cadence = passives.has_force_resonance;
         self.stats.feat_cantina_brawler = passives.has_cantina_brawler;
+        self.stats.feat_tactical_insight = passives.has_tactical_insight;
         self.stats.unlocked_forms = unlocked.lightsaber;
 
         let valor_con = self.stats.valor_bonus() as i32;
@@ -15628,6 +15648,7 @@ impl RedeemedPlaytest {
         self.stats.force_jump_unlocked = has_sim_feat(0x65) || has_sim_feat(0x66) || has_sim_feat(0x67);
         self.stats.feat_battle_precognition = has_sim_feat(0xf9) || snap.known_powers.contains(&179);
         self.stats.feat_cantina_brawler = has_sim_feat(0x10e);
+        self.stats.feat_tactical_insight = has_sim_feat(tsl_rules::combat::FEAT_TACTICAL_INSIGHT);
 
         if self.arena_weapon_pool.is_empty() {
             let is_non_force_user = self.is_playable_droid()
@@ -19451,6 +19472,7 @@ impl RedeemedPlaytest {
                 (arena_base, arena_flat, self.weapon_kind.base_crit_threat(), style_desc.crit_mult)
             };
             let base_threat = (w_threat * (req.crit_threat_mult.max(1) as f32)).min(0.45);
+            let int_crit_bonus = int_crit_chance_bonus(self.stats.effective_int());
             let crit_chance = (smooth_crit_chance(
                 eff_dex,
                 base_threat,
@@ -19461,7 +19483,7 @@ impl RedeemedPlaytest {
                 is_flank,
                 passives.sniper_shot_tier,
                 self.blaster_state.combo_step,
-            ))
+            ) + int_crit_bonus)
             .clamp(0.05, 0.95);
             let roll_01 = ((shot_counter.wrapping_mul(37).wrapping_add(13)) % 100) as f32 / 100.0;
             let is_crit = force_crit || roll_01 < crit_chance;
@@ -19486,7 +19508,7 @@ impl RedeemedPlaytest {
                 self.weapon_atk_bonus
             };
             let has_wf = ranged_weapon_focus_bonus(self.weapon_kind, weapon_info, &self.build_profile.feats) > 0;
-            let (shooter_ab, hand_twf_pen) = player_ranged_attack_bonus(
+            let (base_shooter_ab, hand_twf_pen) = player_ranged_attack_bonus(
                 PlayerRangedAccuracyInput {
                     bab,
                     dex_mod,
@@ -19511,6 +19533,7 @@ impl RedeemedPlaytest {
                 },
                 &self.build_profile.feats,
             );
+            let shooter_ab = base_shooter_ab + self.stats.tactical_insight_attack_bonus();
             let spread_rad = blaster_ballistic_spread_rad_ex(
                 self.weapon_kind,
                 req.kind,
@@ -40737,7 +40760,9 @@ impl RedeemedPlaytest {
             + if is_target_debilitated { 4 } else { 0 }
             + if combo_depth >= 3 { 1 } else { 0 };
         let w_atk = if self.weapon_kind.is_unarmed() { 0 } else { self.weapon_atk_bonus.clamp(-4, 12) };
-        let player_attack_bonus = player_bab + eff_atk_mod + style_atk_total + w_atk + tactical_pos_bonus;
+        let tactical_insight_bonus = self.stats.tactical_insight_attack_bonus();
+        let player_attack_bonus =
+            player_bab + eff_atk_mod + style_atk_total + w_atk + tactical_pos_bonus + tactical_insight_bonus;
         let target_eff_ac = (self.enemies[e_idx].ac - if is_target_debilitated { 4 } else { 0 }).max(6);
         let base_threat_width = if use_authentic_melee_dice && !self.weapon_kind.is_unarmed() {
             i32::from(self.main_weapon_info.crit_threat.max(1))
@@ -40751,10 +40776,14 @@ impl RedeemedPlaytest {
         } else {
             base_threat_width
         };
+        let int_crit_steps = tsl_rules::combat::int_critical_threat_bonus(
+            CharacterCombatStats::ability_mod(eff_int),
+        );
         let threat_min_d20 = (21
             - eff_threat_width
-            - i32::from(self.stats.feat_critical_strike_tier.min(3)))
-            .clamp(11, 20);
+            - i32::from(self.stats.feat_critical_strike_tier.min(3))
+            - int_crit_steps)
+            .clamp(2, 20);
         let d20_roll = if forced_crit {
             20
         } else {
@@ -40808,7 +40837,8 @@ impl RedeemedPlaytest {
             is_flank,
             crit_feat_tier,
             combo_depth.min(4) as u8,
-        ) + self.enemies[e_idx].cryo_crit_vuln
+        ) + int_crit_chance_bonus(eff_int)
+            + self.enemies[e_idx].cryo_crit_vuln
             + combo_crit_bonus * 0.25
             + mandalore_crit_bonus)
             .clamp(0.02, 0.95);
@@ -44652,6 +44682,41 @@ mod tests {
         assert_eq!(p_with.cantina_brawler_bonus(WeaponKind::Unarmed, 18), 4);
         assert_eq!(p_with.cantina_brawler_bonus(WeaponKind::LightsaberSingle, 18), 0);
         assert_eq!(p_with.cantina_brawler_bonus(WeaponKind::MeleeOneHand, 18), 0);
+    }
+
+    #[test]
+    fn int_crit_rate_and_mikal_tactical_precognition_scale_redeemed_combat_stats() {
+        let mut lo_int = CharacterCombatStats::default();
+        lo_int.gear_endgame_robes = false;
+        lo_int.dex_base = 14;
+        lo_int.int_base = 10;
+        lo_int.feat_tactical_insight = false;
+
+        let mut hi_int = lo_int.clone();
+        hi_int.int_base = 18; // +4 INT mod -> +2 crit steps (+10% crit)
+
+        assert_eq!(lo_int.int_crit_threat_bonus(), 0);
+        assert_eq!(hi_int.int_crit_threat_bonus(), 2);
+        assert!(
+            ((hi_int.crit_chance() - lo_int.crit_chance()) - 0.10).abs() < 1e-5,
+            "INT 18 must increase Redeemed crit_chance by +10% over INT 10"
+        );
+
+        // Cap at INT 24+ (+4 steps = +20% crit).
+        let mut cap_int = lo_int.clone();
+        cap_int.int_base = 30;
+        assert_eq!(cap_int.int_crit_threat_bonus(), 4);
+        assert!(((cap_int.crit_chance() - lo_int.crit_chance()) - 0.20).abs() < 1e-5);
+
+        // Mikal's Tactical Precognition (0x10f): +INT_mod Attack Bonus when taught, 0 otherwise or on low INT.
+        assert_eq!(hi_int.tactical_insight_attack_bonus(), 0);
+        hi_int.feat_tactical_insight = true;
+        assert_eq!(hi_int.tactical_insight_attack_bonus(), 4);
+        lo_int.feat_tactical_insight = true;
+        assert_eq!(lo_int.tactical_insight_attack_bonus(), 0);
+        let mut neg_int = lo_int.clone();
+        neg_int.int_base = 8;
+        assert_eq!(neg_int.tactical_insight_attack_bonus(), 0);
     }
 
     #[test]

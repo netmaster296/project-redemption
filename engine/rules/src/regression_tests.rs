@@ -2,9 +2,13 @@ use std::collections::HashMap;
 
 use crate::attributes::adjust_spell_uses_per_day;
 use crate::combat::{
-    CANTINA_BRAWLER_DESC, CANTINA_BRAWLER_NAME, FEAT_CANTINA_BRAWLER, STRREF_CANTINA_BRAWLER_DESC,
-    STRREF_CANTINA_BRAWLER_NAME, cantina_brawler_strref_text, critical_multiplier, critical_threat,
-    melee_attack_bonus, melee_damage_bonus, ranged_attack_bonus, ranged_damage_bonus,
+    CANTINA_BRAWLER_DESC, CANTINA_BRAWLER_NAME, FEAT_CANTINA_BRAWLER, FEAT_TACTICAL_INSIGHT,
+    PROPERTY_KEEN, STRREF_CANTINA_BRAWLER_DESC, STRREF_CANTINA_BRAWLER_NAME,
+    STRREF_TACTICAL_INSIGHT_DESC, STRREF_TACTICAL_INSIGHT_NAME, TACTICAL_INSIGHT_DESC,
+    TACTICAL_INSIGHT_ICON, TACTICAL_INSIGHT_NAME, cantina_brawler_strref_text, critical_multiplier,
+    critical_threat, custom_feat_strref_text, int_critical_threat_bonus, melee_attack_bonus,
+    melee_damage_bonus, ranged_attack_bonus, ranged_damage_bonus, tactical_insight_attack_bonus,
+    tactical_insight_strref_text,
 };
 use crate::effect_handlers::{Apply, Remove};
 use crate::stats::{can_cast_as_class, has_spell};
@@ -44,6 +48,10 @@ struct MockRules {
     left_item: Option<(i32, u32, u8)>,
     force_body: Option<i32>,
     str_mod: i8,
+    int_mod: i8,
+    right_crit_threat: u8,
+    right_keen: bool,
+    attack_special: u16,
     attack_kind: u8,
     attack_ranged: i32,
     notes: HashMap<Note, u8>,
@@ -74,6 +82,10 @@ impl Default for MockRules {
             left_item: None,
             force_body: None,
             str_mod: 0,
+            int_mod: 0,
+            right_crit_threat: 0,
+            right_keen: false,
+            attack_special: 0,
             attack_kind: 0,
             attack_ranged: 0,
             notes: HashMap::new(),
@@ -148,6 +160,7 @@ impl CreatureStats for MockRules {
     fn ability_modifier(&self, _: u32, ab: Ability) -> i8 {
         match ab {
             Ability::Str => self.str_mod,
+            Ability::Int => self.int_mod,
             _ => 0,
         }
     }
@@ -248,9 +261,13 @@ impl Items for MockRules {
     fn item_dex_bonus(&self, _: u32) -> i32 { 0 }
     fn item_special(&self, _: u32, _: u8) -> i32 { 0 }
     fn item_upgrades(&self, _: u32) -> u32 { 0 }
-    fn property_count(&self, _: u32, _: u8) -> i32 { 0 }
+    fn property_count(&self, item: u32, list: u8) -> i32 {
+        if item == 1 && list == 0 && self.right_keen { 1 } else { 0 }
+    }
     fn property(&self, _: u32, _: u8, _: usize) -> u32 { 0 }
-    fn property_type(&self, _: u32) -> u16 { 0 }
+    fn property_type(&self, _: u32) -> u16 {
+        if self.right_keen { PROPERTY_KEEN } else { 0 }
+    }
     fn property_subtype(&self, _: u32) -> u16 { 0 }
     fn property_value(&self, _: u32) -> u16 { 0 }
     fn property_upgrade_slot(&self, _: u32) -> u8 { 0xff }
@@ -264,6 +281,7 @@ impl Items for MockRules {
             (Some((_, wield, _)), BaseItemField::WieldType) => wield,
             (Some((_, _, ranged)), BaseItemField::Ranged) => u32::from(ranged),
             (Some((bt, _, _)), BaseItemField::SpecializationFeat) => if bt == 8 { 140 } else { 0xffff },
+            (Some(_), BaseItemField::CriticalThreat) => u32::from(self.right_crit_threat),
             (Some(_), BaseItemField::DamageFlags) => 1,
             _ => 0,
         }
@@ -276,7 +294,7 @@ impl CombatRounds for MockRules {
     fn attack(&self, _: u32, _: u8) -> u32 { 0 }
     fn attack_kind(&self, _: u32) -> u8 { self.attack_kind }
     fn attack_ranged(&self, _: u32) -> i32 { self.attack_ranged }
-    fn attack_special(&self, _: u32) -> u16 { 0 }
+    fn attack_special(&self, _: u32) -> u16 { self.attack_special }
     fn note(&self, _: u32, n: Note) -> u8 { self.notes.get(&n).copied().unwrap_or(0) }
     fn set_note(&mut self, _: u32, n: Note, v: u32) { self.notes.insert(n, v as u8); }
     fn set_offhand_attacks(&mut self, _: u32, _: u32) {}
@@ -568,4 +586,181 @@ fn cantina_brawler_adds_positive_str_twice_to_unarmed_only_with_zero_other_effec
     assert_eq!(critical_threat(&s_with, 1, false).unwrap(), critical_threat(&s_without, 1, false).unwrap());
     assert_eq!(critical_multiplier(&s_with, 1, false).unwrap(), critical_multiplier(&s_without, 1, false).unwrap());
     assert_eq!(ranged_attack_bonus(&s_with, 1, false, true).unwrap(), ranged_attack_bonus(&s_without, 1, false, true).unwrap());
+}
+
+#[test]
+fn int_critical_threat_bonus_scales_additively_after_keen_and_crit_strike_and_clamps_to_two() {
+    // Exact pure formula curve across INT 6..=30 (mod -2..=+10).
+    for (int_mod, want) in [
+        (-3, 0),
+        (-1, 0),
+        (0, 0),  // INT 10-11: vanilla parity
+        (1, 1),  // INT 12-13: +1 (+5%)
+        (2, 1),  // INT 14-15: +1 (+5%)
+        (3, 2),  // INT 16-17: +2 (+10%)
+        (4, 2),  // INT 18-19: +2 (+10%)
+        (5, 3),  // INT 20-21: +3 (+15%)
+        (6, 3),  // INT 22-23: +3 (+15%)
+        (7, 4),  // INT 24-25: +4 (+20% cap)
+        (10, 4), // INT 30: still capped at +4
+    ] {
+        assert_eq!(int_critical_threat_bonus(int_mod), want, "int_mod={int_mod}");
+    }
+
+    // Standard lightsaber (19-20, base threat 2):
+    // INT 10 (mod 0) -> 19; INT 12 (mod +1) -> 18; INT 16 (mod +3) -> 17; INT 24 (mod +7) -> 15.
+    let mk_saber = |int_mod: i8, keen: bool, special: u16| MockRules {
+        int_mod,
+        right_item: Some((8, 1, 0)),
+        right_crit_threat: 2,
+        right_keen: keen,
+        attack_special: special,
+        ..MockRules::default()
+    };
+    assert_eq!(critical_threat(&mk_saber(0, false, 0), 1, false).unwrap(), 19);
+    assert_eq!(critical_threat(&mk_saber(-2, false, 0), 1, false).unwrap(), 19);
+    assert_eq!(critical_threat(&mk_saber(1, false, 0), 1, false).unwrap(), 18);
+    assert_eq!(critical_threat(&mk_saber(3, false, 0), 1, false).unwrap(), 17);
+    assert_eq!(critical_threat(&mk_saber(7, false, 0), 1, false).unwrap(), 15);
+
+    // BALANCE RULE: Keen (2 -> 4) + Master Critical Strike (special 81 -> +6 = 10 -> 11-20),
+    // THEN +INT bonus ADDITIVELY (mod +4 -> +2 -> total range 12 -> 9-20), NOT multiplied 4x!
+    assert_eq!(critical_threat(&mk_saber(0, true, 81), 1, false).unwrap(), 11);
+    assert_eq!(critical_threat(&mk_saber(4, true, 81), 1, false).unwrap(), 9);
+    assert_eq!(critical_threat(&mk_saber(8, true, 81), 1, false).unwrap(), 7);
+
+    // Extreme threat weapon + Keen + Master Crit Strike + INT 24+ clamps cleanly at 2 (natural 1 always misses!).
+    let extreme = MockRules {
+        int_mod: 10,
+        right_item: Some((8, 1, 0)),
+        right_crit_threat: 4, // 4 * 5 = 20 + 4 = 24 -> 21 - 24 = -3 -> clamped to 2!
+        right_keen: true,
+        attack_special: 81,
+        ..MockRules::default()
+    };
+    assert_eq!(critical_threat(&extreme, 1, false).unwrap(), 2);
+
+    // Unarmed (base threat 1): INT 10 -> 20, INT 16 (+2) -> 18.
+    let unarmed_10 = MockRules { int_mod: 0, ..MockRules::default() };
+    let unarmed_16 = MockRules { int_mod: 3, ..MockRules::default() };
+    assert_eq!(critical_threat(&unarmed_10, 1, false).unwrap(), 20);
+    assert_eq!(critical_threat(&unarmed_16, 1, false).unwrap(), 18);
+}
+
+#[test]
+fn tactical_precognition_adds_positive_int_mod_to_melee_and_ranged_attack_only() {
+    // Pure ASCII metadata, locked constants, and StrRef resolution.
+    assert_eq!(FEAT_TACTICAL_INSIGHT, 0x10f);
+    assert_eq!(STRREF_TACTICAL_INSIGHT_NAME, 0x00F0_0110);
+    assert_eq!(STRREF_TACTICAL_INSIGHT_DESC, 0x00F0_0111);
+    assert!(TACTICAL_INSIGHT_NAME.is_ascii());
+    assert!(TACTICAL_INSIGHT_DESC.is_ascii());
+    assert!(TACTICAL_INSIGHT_ICON.is_ascii() && TACTICAL_INSIGHT_ICON.len() <= 16);
+    assert_eq!(TACTICAL_INSIGHT_NAME, "Tactical Precognition");
+    assert_eq!(tactical_insight_strref_text(STRREF_TACTICAL_INSIGHT_NAME), Some(TACTICAL_INSIGHT_NAME));
+    assert_eq!(tactical_insight_strref_text(STRREF_TACTICAL_INSIGHT_DESC), Some(TACTICAL_INSIGHT_DESC));
+    assert_eq!(custom_feat_strref_text(STRREF_TACTICAL_INSIGHT_NAME), Some(TACTICAL_INSIGHT_NAME));
+    assert_eq!(custom_feat_strref_text(STRREF_CANTINA_BRAWLER_NAME), Some(CANTINA_BRAWLER_NAME));
+    assert_eq!(custom_feat_strref_text(0x0000_0001), None);
+
+    // Helper boundary values.
+    assert_eq!(tactical_insight_attack_bonus(false, 5), 0);
+    assert_eq!(tactical_insight_attack_bonus(true, -2), 0);
+    assert_eq!(tactical_insight_attack_bonus(true, 0), 0);
+    assert_eq!(tactical_insight_attack_bonus(true, 4), 4);
+
+    // Melee with_base=true gains +INT_mod; with_base=false stays unchanged (combat_info parity).
+    let base_melee = MockRules {
+        str_mod: 2,
+        int_mod: 4,
+        right_item: Some((8, 1, 0)),
+        attack_kind: 1,
+        ..MockRules::default()
+    };
+    let mut feat_melee = MockRules {
+        feats: vec![FEAT_TACTICAL_INSIGHT],
+        ..base_melee
+    };
+    let mut base_melee_mut = MockRules {
+        str_mod: 2,
+        int_mod: 4,
+        right_item: Some((8, 1, 0)),
+        attack_kind: 1,
+        ..MockRules::default()
+    };
+    assert_eq!(
+        melee_attack_bonus(&feat_melee, 1, false, true, false, false).unwrap()
+            - melee_attack_bonus(&base_melee_mut, 1, false, true, false, false).unwrap(),
+        4
+    );
+    assert_eq!(
+        melee_attack_bonus(&feat_melee, 1, false, false, false, false).unwrap(),
+        melee_attack_bonus(&base_melee_mut, 1, false, false, false, false).unwrap(),
+        "with_base=false must remain unchanged"
+    );
+    assert_eq!(
+        attack_modifier_versus(&mut feat_melee, 1, Some(2)).unwrap()
+            - attack_modifier_versus(&mut base_melee_mut, 1, Some(2)).unwrap(),
+        4,
+        "live d20 attack_modifier_versus must include Tactical Precognition"
+    );
+
+    // Ranged with_base=true gains +INT_mod; with_base=false stays unchanged.
+    let mut base_ranged = MockRules {
+        int_mod: 3,
+        right_item: Some((12, 1, 1)),
+        attack_kind: 1,
+        attack_ranged: 1,
+        ..MockRules::default()
+    };
+    let mut feat_ranged = MockRules {
+        int_mod: 3,
+        right_item: Some((12, 1, 1)),
+        attack_kind: 1,
+        attack_ranged: 1,
+        feats: vec![FEAT_TACTICAL_INSIGHT],
+        ..MockRules::default()
+    };
+    assert_eq!(
+        ranged_attack_bonus(&feat_ranged, 1, false, true).unwrap()
+            - ranged_attack_bonus(&base_ranged, 1, false, true).unwrap(),
+        3
+    );
+    assert_eq!(
+        ranged_attack_bonus(&feat_ranged, 1, false, false).unwrap(),
+        ranged_attack_bonus(&base_ranged, 1, false, false).unwrap()
+    );
+    assert_eq!(
+        attack_modifier_versus(&mut feat_ranged, 1, Some(2)).unwrap()
+            - attack_modifier_versus(&mut base_ranged, 1, Some(2)).unwrap(),
+        3
+    );
+
+    // Negative INT never penalizes Attack; zero side effects on damage or AC.
+    let mut neg_int = MockRules {
+        str_mod: 2,
+        int_mod: -2,
+        right_item: Some((8, 1, 0)),
+        attack_kind: 1,
+        feats: vec![FEAT_TACTICAL_INSIGHT],
+        ..MockRules::default()
+    };
+    let mut neg_base = MockRules {
+        str_mod: 2,
+        int_mod: -2,
+        right_item: Some((8, 1, 0)),
+        attack_kind: 1,
+        ..MockRules::default()
+    };
+    assert_eq!(
+        melee_attack_bonus(&neg_int, 1, false, true, false, false).unwrap(),
+        melee_attack_bonus(&neg_base, 1, false, true, false, false).unwrap()
+    );
+    assert_eq!(
+        attack_modifier_versus(&mut neg_int, 1, Some(2)).unwrap(),
+        attack_modifier_versus(&mut neg_base, 1, Some(2)).unwrap()
+    );
+    assert_eq!(melee_damage_bonus(&feat_melee, 1, false).unwrap(), melee_damage_bonus(&base_melee_mut, 1, false).unwrap());
+    assert_eq!(ranged_damage_bonus(&feat_ranged, 1).unwrap(), ranged_damage_bonus(&base_ranged, 1).unwrap());
+    assert_eq!(armor_class_versus(&mut feat_melee, 1, 2, false).unwrap(), armor_class_versus(&mut base_melee_mut, 1, 2, false).unwrap());
 }

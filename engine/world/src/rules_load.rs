@@ -322,6 +322,30 @@ pub fn load_feats<S: Source>(src: &mut S) -> Result<Feats, Declined> {
         if !defined.contains(&brawler_id) {
             defined.push(brawler_id);
         }
+
+        // Register Mikal's teachable companion feat "Tactical Precognition" (0x10f / 271):
+        // defined (0x10) so it renders cleanly on the Character Feats screen once taught,
+        // without AllClassesCanUse (0x02) and never added to class level-up feat tables.
+        let tactical_id = tsl_rules::combat::FEAT_TACTICAL_INSIGHT;
+        let tactical_idx = tactical_id as usize;
+        while feats.len() <= tactical_idx {
+            let mut pad = Feat::new();
+            pad.flags &= !0x10;
+            feats.push(pad);
+        }
+        let mut tactical = Feat::new();
+        tactical.name = tsl_rules::combat::STRREF_TACTICAL_INSIGHT_NAME as i32;
+        tactical.description = tsl_rules::combat::STRREF_TACTICAL_INSIGHT_DESC as i32;
+        tactical.icon = resref_bytes(tsl_rules::combat::TACTICAL_INSIGHT_ICON);
+        tactical.category = Some(0);
+        tactical.max_cr = Some(0);
+        tactical.min_level = Some(0);
+        tactical.master = Some(0xff);
+        tactical.flags = 0x10;
+        feats[tactical_idx] = tactical;
+        if !defined.contains(&tactical_id) {
+            defined.push(tactical_id);
+        }
     }
     drop(t);
     let m = src.open(b"MasterFeats").ok_or("new C2DA failed")?;
@@ -549,21 +573,24 @@ fn feats_table<S: Source>(src: &mut S, c: &mut Class, name: &[u8], feat_defined:
     let t = src.open(b"Feat").ok_or("new C2DA failed")?;
     let rows = t.rows() as u16;
     let brawler_id = tsl_rules::combat::FEAT_CANTINA_BRAWLER;
+    let tactical_id = tsl_rules::combat::FEAT_TACTICAL_INSIGHT;
     let is_droid_table = name.eq_ignore_ascii_case(b"drx") || name.eq_ignore_ascii_case(b"drc");
-    // Expand the class feat table to include FEAT_CANTINA_BRAWLER when load_feats registered it
-    // (real/synthetic full tables where brawler_id is defined and brawler_id + 1 is out of range,
-    // or a modded feat.2da that already extends past brawler_id), not standalone unit tests with
-    // open-ended `feat_defined` closures over tiny 4-row tables.
+    // Expand the class feat table to match load_feats's row count (through FEAT_TACTICAL_INSIGHT)
+    // and expose FEAT_CANTINA_BRAWLER when load_feats registered our custom feats (real/synthetic
+    // full tables where brawler_id is defined and tactical_id + 1 is out of range, or a modded
+    // feat.2da that already extends past brawler_id), not standalone unit tests with open-ended
+    // `feat_defined` closures over tiny 4-row tables. FEAT_TACTICAL_INSIGHT is intentionally NOT
+    // added to class feat lists because it is a teachable companion feat granted by Mikal.
     let expand_for_brawler = rows > 0
-        && (rows > brawler_id || (feat_defined(brawler_id) && !feat_defined(brawler_id + 1)));
-    let total_rows = if expand_for_brawler { rows.max(brawler_id + 1) } else { rows };
+        && (rows > brawler_id || (feat_defined(brawler_id) && !feat_defined(tactical_id + 1)));
+    let total_rows = if expand_for_brawler { rows.max(tactical_id + 1) } else { rows };
     let column = |suffix: &[u8]| [name, suffix].concat();
     let (list, granted, pc_granted, recom) = (column(b"_List"), column(b"_Granted"), column(b"_PC_Granted"), column(b"_Recom"));
     let mut records = vec![ClassFeat::default(); total_rows as usize];
     let mut filled = 0usize;
     let mut o = Out::default();
     for row in 0..rows {
-        if row == brawler_id {
+        if row == brawler_id || row == tactical_id {
             continue;
         }
         records[row as usize] = ClassFeat { recommended: records[row as usize].recommended, ..ClassFeat::default() };

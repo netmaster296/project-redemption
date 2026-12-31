@@ -35,12 +35,58 @@ pub const CANTINA_BRAWLER_NAME: &str = "Cantina Brawler";
 /// KOTOR II feat card description for Cantina Brawler (pure ASCII).
 pub const CANTINA_BRAWLER_DESC: &str = "Prerequisites:\nNone\n\nAdds your Strength modifier to unarmed attack damage a second time (2x STR modifier on unarmed strikes). No other effects.";
 
+/// Project Redemption teachable companion feat: **Tactical Precognition** (`0x10f` / `271`).
+///
+/// Taught by Mikal (Disciple) on the Ebon Hawk after his analytical combat discipline arc
+/// (paralleling Handmaiden's Battle Precognition WIS-to-Defense training). Never freely
+/// pickable on level-up; granted via dialogue. Adds positive Intelligence modifier to
+/// Melee and Ranged Attack rolls (applies regardless of armor worn).
+pub const FEAT_TACTICAL_INSIGHT: u16 = 0x10f;
+/// Custom talk-table StrRef for Tactical Precognition's display name (`ResHost::talk_text`).
+pub const STRREF_TACTICAL_INSIGHT_NAME: u32 = 0x00F0_0110;
+/// Custom talk-table StrRef for Tactical Precognition's feat card description (`ResHost::talk_text`).
+pub const STRREF_TACTICAL_INSIGHT_DESC: u32 = 0x00F0_0111;
+/// Authentic KOTOR II Precognition icon ResRef for Tactical Precognition (`spells.2da` row 178).
+pub const TACTICAL_INSIGHT_ICON: &[u8] = b"ip_precog";
+/// Display name for the Tactical Precognition feat (pure ASCII).
+pub const TACTICAL_INSIGHT_NAME: &str = "Tactical Precognition";
+/// KOTOR II feat card description for Tactical Precognition (pure ASCII).
+pub const TACTICAL_INSIGHT_DESC: &str = "Prerequisites:\nTaught by Mikal (Disciple)\n\nMikal's analytical combat discipline lets you read an opponent's stance and recurring tactical patterns before they strike. Adds your positive Intelligence modifier to Melee and Ranged Attack rolls (applies regardless of armor worn).";
+
 /// Extra damage granted by **Cantina Brawler**: adds `+STR_mod` a second time strictly on
 /// unarmed attacks when `str_mod > 0`, and `0` in every other case (negative/zero STR,
 /// armed melee, ranged, or missing feat).
 #[inline]
 pub const fn cantina_brawler_extra_str_damage(has_cantina_brawler: bool, is_unarmed: bool, str_mod: i32) -> i32 {
     if has_cantina_brawler && is_unarmed && str_mod > 0 { str_mod } else { 0 }
+}
+
+/// Attack bonus granted by Mikal's **Tactical Precognition** (`FEAT_TACTICAL_INSIGHT`, `0x10f`):
+/// adds `+INT_mod` to Melee and Ranged Attack rolls when `has_feat && int_mod > 0`, and `0`
+/// otherwise (never penalizes low INT). Applies regardless of armor worn.
+#[inline]
+pub const fn tactical_insight_attack_bonus(has_feat: bool, int_mod: i32) -> i32 {
+    if has_feat && int_mod > 0 { int_mod } else { 0 }
+}
+
+/// Project Redemption Intelligence -> Critical Hit Rate bonus:
+/// grants `+1` critical threat range per `+2` positive Intelligence modifier starting at
+/// `INT 12` (`int_mod = +1`), capped at `+4` (`+20%` threat at `INT 24+`):
+/// - `INT <= 11` (`int_mod <= 0`): `+0` (preserves 100% vanilla INT=10 parity)
+/// - `INT 12..=15` (`int_mod +1..=+2`): `+1` (+5% crit)
+/// - `INT 16..=19` (`int_mod +3..=+4`): `+2` (+10% crit)
+/// - `INT 20..=23` (`int_mod +5..=+6`): `+3` (+15% crit)
+/// - `INT >= 24` (`int_mod >= +7`): `+4` (+20% crit max)
+///
+/// Applied additively AFTER weapon Keen and Critical Strike multipliers (never multiplied 4x).
+#[inline]
+pub const fn int_critical_threat_bonus(int_mod: i32) -> i32 {
+    if int_mod <= 0 {
+        0
+    } else {
+        let bonus = (int_mod + 1) / 2;
+        if bonus > 4 { 4 } else { bonus }
+    }
 }
 
 /// Resolves Project Redemption's custom StrRefs for **Cantina Brawler** without mutating `dialog.tlk`.
@@ -50,6 +96,27 @@ pub const fn cantina_brawler_strref_text(strref: u32) -> Option<&'static str> {
         STRREF_CANTINA_BRAWLER_NAME => Some(CANTINA_BRAWLER_NAME),
         STRREF_CANTINA_BRAWLER_DESC => Some(CANTINA_BRAWLER_DESC),
         _ => None,
+    }
+}
+
+/// Resolves Project Redemption's custom StrRefs for **Tactical Precognition** without mutating `dialog.tlk`.
+#[inline]
+pub const fn tactical_insight_strref_text(strref: u32) -> Option<&'static str> {
+    match strref & 0x00ff_ffff {
+        STRREF_TACTICAL_INSIGHT_NAME => Some(TACTICAL_INSIGHT_NAME),
+        STRREF_TACTICAL_INSIGHT_DESC => Some(TACTICAL_INSIGHT_DESC),
+        _ => None,
+    }
+}
+
+/// Resolves any Project Redemption custom feat StrRef (`Cantina Brawler`, `Tactical Precognition`)
+/// without mutating `dialog.tlk`.
+#[inline]
+pub const fn custom_feat_strref_text(strref: u32) -> Option<&'static str> {
+    if let Some(text) = cantina_brawler_strref_text(strref) {
+        Some(text)
+    } else {
+        tactical_insight_strref_text(strref)
     }
 }
 
@@ -164,7 +231,13 @@ pub fn critical_threat<W: World + ?Sized>(w: &W, s: W::Stats, offhand: bool) -> 
         77 | 81 => threat * 3,
         _ => 0,
     };
-    Ok(21 - range)
+    if range > 0 {
+        let int_mod = w.ability_modifier(s, Ability::Int) as i32;
+        range += int_critical_threat_bonus(int_mod);
+        Ok((21 - range).max(2))
+    } else {
+        Ok(21)
+    }
 }
 
 /// CSWSCreatureStats::GetCriticalHitMultiplier(off hand): the weapon's (2 without
@@ -323,6 +396,10 @@ pub fn melee_attack_bonus<W: World + ?Sized>(w: &W, s: W::Stats, offhand: bool, 
     if with_base {
         let effects = crate::effects::attack_effects(w, creature, None, crate::effects::attack_kind(w, creature, false, offhand)?)?;
         total = (base_attack_bonus(w, s)? as i32).wrapping_add(effects);
+        total += tactical_insight_attack_bonus(
+            has_feat(w, s, FEAT_TACTICAL_INSIGHT),
+            w.ability_modifier(s, Ability::Int) as i32,
+        );
     }
     total += if weapon_finesse(w, s, weapon)? { dex_mod(w, s, false)? as i8 as i32 } else { w.ability_modifier(s, Ability::Str) as i32 };
     if weapon_focus(w, s, weapon)? {
@@ -354,6 +431,10 @@ pub fn ranged_attack_bonus<W: World + ?Sized>(w: &W, s: W::Stats, offhand: bool,
     if with_base {
         let effects = crate::effects::attack_effects(w, creature, None, crate::effects::attack_kind(w, creature, false, offhand)?)?;
         total = (base_attack_bonus(w, s)? as i32).wrapping_add(effects);
+        total += tactical_insight_attack_bonus(
+            has_feat(w, s, FEAT_TACTICAL_INSIGHT),
+            w.ability_modifier(s, Ability::Int) as i32,
+        );
     }
     let left = held(w, creature, SLOT_LEFT)?;
     // Off hand: the penalty applies when the right hand holds a weapon.
