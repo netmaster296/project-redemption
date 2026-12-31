@@ -47,6 +47,10 @@ pub const F_LIGHT_FX: u32 = 0x200;
 pub const F_CREDITS_FLIPPED: u32 = 0x400;
 /// Project Redemption Undivided Force alignment notice chime flag (bit 12, outside vanilla 0..11).
 pub const F_UNDIVIDED_FX: u32 = 0x1000;
+/// Project Redemption Faction Reputation Gained chime flag (bit 13, outside vanilla 0..11).
+pub const F_REP_GAINED_FX: u32 = 0x2000;
+/// Project Redemption Faction Reputation Lost chime flag (bit 14, outside vanilla 0..11).
+pub const F_REP_LOST_FX: u32 = 0x4000;
 
 /// The input events of virtual method that close the panel: accept, back and the two
 /// of the gamepad.
@@ -66,6 +70,21 @@ pub mod text {
     pub const INFLUENCE_LOST: u32 = 0xbde0;
     /// The party members' names by bit of the influence masks (0 .. 11); bit 12 is never read.
     pub const MEMBERS: [u32; 13] = [0xbd07, 0x18e9d, 0xc130, 0xbd08, 0x18e9e, 0x6c76, 0x18ea0, 0x18ea1, 0x564f, 0xbd00, 0x18e9f, 0xbd09, 0x124bf];
+    /// Canonical 12-faction display names indexed `0..=11` (locked 1:1 with `tsl_sim::faction_bridge::FactionId`).
+    pub const FACTIONS: [&str; 12] = [
+        "Telos Security Force",
+        "The Exchange",
+        "Ithorian Restoration Project",
+        "Czerka Corporation",
+        "Galactic Republic",
+        "Onderon Royalists",
+        "Onderon Separatists",
+        "Mandalorians (Clan Ordo)",
+        "Nar Shaddaa Refugees",
+        "The Serroco",
+        "The Hutts",
+        "G0-T0's Shadow Network",
+    ];
 }
 
 /// What the engine does beside the panel's own controls, in the order it does it.
@@ -113,6 +132,10 @@ pub struct Summary {
     pub hold: i32,
     pub influence_gained: u32,
     pub influence_lost: u32,
+    /// Project Redemption 12-faction reputation gained bitmask (`bits 0..=11`, White Flag).
+    pub rep_gained: u32,
+    /// Project Redemption 12-faction reputation lost bitmask (`bits 0..=11`, Black Flag).
+    pub rep_lost: u32,
     pub fp_gained: i32,
     pub fp_lost: i32,
     /// bit 0.
@@ -141,6 +164,10 @@ pub mod event {
     pub const INFLUENCE_LOST: u8 = 10;
     pub const FP_GAINED: u8 = 0xb;
     pub const FP_LOST: u8 = 0xc;
+    /// Project Redemption faction reputation gained (White Flag `pr_rep_flag_pos`, value = faction index `0..=11`).
+    pub const REP_GAINED: u8 = tsl_sim::server::SUMMARY_EVENT_REP_GAINED;
+    /// Project Redemption faction reputation lost (Black Flag `pr_rep_flag_neg`, value = faction index `0..=11`).
+    pub const REP_LOST: u8 = tsl_sim::server::SUMMARY_EVENT_REP_LOST;
     pub const SOUND_C: u8 = 100;
     pub const SOUND_D: u8 = 0x65;
     pub const SOUND_E: u8 = 0x66;
@@ -177,6 +204,8 @@ impl Summary {
             event::INFLUENCE_LOST => self.add_influence_lost(value as u8),
             event::FP_GAINED => self.add_fp_gained(value as i32),
             event::FP_LOST => self.add_fp_lost(value as i32),
+            event::REP_GAINED => self.add_rep_gained(value as u8),
+            event::REP_LOST => self.add_rep_lost(value as u8),
             event::SOUND_C => self.flags |= F_SOUND_C | F_SOUND_PENDING,
             event::SOUND_D => self.flags |= F_SOUND_D | F_SOUND_PENDING,
             event::SOUND_E => self.flags |= F_SOUND_E | F_SOUND_PENDING,
@@ -245,6 +274,24 @@ impl Summary {
         self.flags |= F_PENDING;
     }
 
+    /// Project Redemption: records a positive faction standing shift for canonical faction `0..=11`
+    /// (White Flag `pr_rep_flag_pos` row + clean notification chime).
+    pub fn add_rep_gained(&mut self, faction: u8) {
+        if usize::from(faction) < text::FACTIONS.len() {
+            self.rep_gained |= 1u32 << faction;
+            self.flags |= F_REP_GAINED_FX | F_PENDING | F_SOUND_PENDING;
+        }
+    }
+
+    /// Project Redemption: records a negative faction standing shift for canonical faction `0..=11`
+    /// (Black Flag `pr_rep_flag_neg` row + distinct lower-register notice chime).
+    pub fn add_rep_lost(&mut self, faction: u8) {
+        if usize::from(faction) < text::FACTIONS.len() {
+            self.rep_lost |= 1u32 << faction;
+            self.flags |= F_REP_LOST_FX | F_PENDING | F_SOUND_PENDING;
+        }
+    }
+
     pub fn add_fp_gained(&mut self, points: i32) {
         self.fp_gained = self.fp_gained.wrapping_add(points);
         self.flags |= F_PENDING;
@@ -263,7 +310,19 @@ impl Summary {
     /// : flags 0-9 and 10 off, the numbers, the masks and the points 0 (the hold
     /// count, the paused flag, the alignment flag and the received items stay).
     pub fn clear(&mut self) {
-        self.flags &= !(F_PENDING | F_SOUND_PENDING | F_RECEIVED | F_LOST | F_JOURNAL | F_SOUND_C | F_SOUND_D | F_SOUND_E | F_LIGHT_FX | F_DARK_FX | F_UNDIVIDED_FX);
+        self.flags &= !(F_PENDING
+            | F_SOUND_PENDING
+            | F_RECEIVED
+            | F_LOST
+            | F_JOURNAL
+            | F_SOUND_C
+            | F_SOUND_D
+            | F_SOUND_E
+            | F_LIGHT_FX
+            | F_DARK_FX
+            | F_UNDIVIDED_FX
+            | F_REP_GAINED_FX
+            | F_REP_LOST_FX);
         self.credits = 0;
         self.flags &= !F_CREDITS_FLIPPED;
         self.light = 0;
@@ -273,6 +332,8 @@ impl Summary {
         self.stealth_xp = 0;
         self.influence_gained = 0;
         self.influence_lost = 0;
+        self.rep_gained = 0;
+        self.rep_lost = 0;
         self.fp_gained = 0;
         self.fp_lost = 0;
         self.journal_notes.clear();
@@ -304,6 +365,18 @@ impl Summary {
         if self.flags & F_UNDIVIDED_FX != 0 {
             out.push(Effect::GuiSound(0x12));
             self.flags &= !F_UNDIVIDED_FX;
+        }
+        if self.flags & F_REP_GAINED_FX != 0 {
+            if self.flags & F_SOUND_D == 0 {
+                out.push(Effect::GuiSound(0xd));
+            }
+            self.flags &= !F_REP_GAINED_FX;
+        }
+        if self.flags & F_REP_LOST_FX != 0 {
+            if self.flags & F_SOUND_E == 0 {
+                out.push(Effect::GuiSound(0xe));
+            }
+            self.flags &= !F_REP_LOST_FX;
         }
         out
     }
@@ -396,8 +469,15 @@ impl Texts for HostTexts<'_> {
 pub const ICON_ALIGN_LIGHT: &str = "pr_align_light";
 pub const ICON_ALIGN_DARK: &str = "pr_align_dark";
 pub const ICON_ALIGN_PURPLE: &str = "pr_align_purple";
-/// Pure-white border fill tint so Blue / Red / Purple alignment icons render at full saturation.
+/// Project Redemption White Flag (Rep Gained) and Black Flag (Rep Lost) icon ResRefs (`pack/ui/pr_rep_flag_*.tga`).
+pub const ICON_REP_FLAG_POS: &str = "pr_rep_flag_pos";
+pub const ICON_REP_FLAG_NEG: &str = "pr_rep_flag_neg";
+/// Pure-white border fill tint so custom alignment and flag icons render at full saturation.
 pub const ALIGN_ICON_TINT_WHITE: [f32; 3] = [1.0, 1.0, 1.0];
+/// Crisp ivory-white label color for White Flag `Rep Gained` rows.
+pub const REP_GAINED_TEXT_COLOR: [f32; 3] = [0.94, 0.97, 1.00];
+/// Muted-crimson label color for Black Flag `Rep Lost` rows (readable on dark translucent panels).
+pub const REP_LOST_TEXT_COLOR: [f32; 3] = [0.92, 0.42, 0.40];
 
 /// One row as virtual method's switch settles it.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -412,8 +492,10 @@ pub struct Row {
     /// Row 6: the net shift label takes the fill image of this row's label (4 dark, 5 light).
     pub fill_from: Option<usize>,
     /// Optional explicit texture resref override for this row's icon
-    /// (`"pr_align_light"`, `"pr_align_dark"`, `"pr_align_purple"`).
+    /// (`"pr_align_light"`, `"pr_align_dark"`, `"pr_align_purple"`, `"pr_rep_flag_pos"`, `"pr_rep_flag_neg"`).
     pub fill_texture: Option<&'static str>,
+    /// Optional explicit RGB text tint for custom Project Redemption summary rows.
+    pub text_color: Option<[f32; 3]>,
 }
 
 impl Summary {
@@ -532,9 +614,61 @@ impl Summary {
             }
             11 => r.show = self.fp_gained != 0,
             12 => r.show = self.fp_lost != 0,
+            13 | 14 => {
+                let gained = i == 13;
+                let mask = if gained { self.rep_gained } else { self.rep_lost };
+                let suffix = if gained { "Rep Gained" } else { "Rep Lost" };
+                let lines: Vec<String> = (0..text::FACTIONS.len())
+                    .filter(|&bit| (mask >> bit) & 1 != 0)
+                    .map(|bit| format!("{}: {suffix}", text::FACTIONS[bit]))
+                    .collect();
+                r.flash = false;
+                r.show = !lines.is_empty();
+                if r.show {
+                    r.has_text = true;
+                    r.text = lines.join("\n").into_bytes();
+                    r.fill_texture = Some(if gained { ICON_REP_FLAG_POS } else { ICON_REP_FLAG_NEG });
+                    r.text_color = Some(if gained { REP_GAINED_TEXT_COLOR } else { REP_LOST_TEXT_COLOR });
+                }
+            }
             _ => {}
         }
         r
+    }
+
+    /// Individual stacked faction reputation rows appended below vanilla rows `0..13`:
+    /// each shifted faction receives its own dedicated White Flag (`Rep Gained`) or
+    /// Black Flag (`Rep Lost`) row in canonical `0..=11` order so multi-faction shifts
+    /// in a single conversation stack crisply without crowding.
+    pub fn reputation_rows(&self) -> Vec<Row> {
+        let mut out = Vec::new();
+        for (bit, name) in text::FACTIONS.iter().enumerate() {
+            if (self.rep_gained >> bit) & 1 != 0 {
+                out.push(Row {
+                    show: true,
+                    has_text: true,
+                    text: format!("{name}: Rep Gained").into_bytes(),
+                    flash: false,
+                    fill_from: None,
+                    fill_texture: Some(ICON_REP_FLAG_POS),
+                    text_color: Some(REP_GAINED_TEXT_COLOR),
+                });
+            }
+        }
+        for (bit, name) in text::FACTIONS.iter().enumerate() {
+            if (self.rep_lost >> bit) & 1 != 0 {
+                out.push(Row {
+                    show: true,
+                    has_text: true,
+                    text: format!("{name}: Rep Lost").into_bytes(),
+                    flash: false,
+                    fill_from: None,
+                    fill_texture: Some(ICON_REP_FLAG_NEG),
+                    text_color: Some(REP_LOST_TEXT_COLOR),
+                });
+            }
+        }
+        out
     }
 }
 
@@ -547,6 +681,9 @@ pub fn ok_height(scale: f32, h: i32) -> i32 {
 pub struct StatusSummary {
     pub p: Panel,
     pub data: Summary,
+    /// Dynamically cloned `(icon_label, desc_label)` row pairs for stacked faction reputation flags
+    /// (`LBL_REP_0` / `LBL_REP_0_DESC`, ...), pooled across repeated popups without leaking controls.
+    rep_controls: Vec<(u32, u32)>,
     /// The effects of everything run, for the log and the caller.
     pub done: Vec<Effect>,
     /// Added to the manager and not yet closed.
@@ -582,17 +719,53 @@ impl StatusSummary {
             gui_dialog::flag(w, ok, control::HIGHLIGHTS, false)?;
         }
         w.wbits(p.panel + panel::FLAGS, panel::SCALED, panel::SCALED)?;
-        Ok(StatusSummary { p, data: Summary::default(), done: Vec::new(), open: false, rows: Vec::new(), log: Vec::new() })
+        Ok(StatusSummary {
+            p,
+            data: Summary::default(),
+            rep_controls: Vec::new(),
+            done: Vec::new(),
+            open: false,
+            rows: Vec::new(),
+            log: Vec::new(),
+        })
     }
 
     fn row_controls(&self, i: usize) -> Option<(u32, u32)> {
-        Some((self.p.get(&format!("LBL_{}", ROWS[i]))?, self.p.get(&format!("LBL_{}_DESC", ROWS[i]))?))
+        if i < ROWS.len() {
+            Some((self.p.get(&format!("LBL_{}", ROWS[i]))?, self.p.get(&format!("LBL_{}_DESC", ROWS[i]))?))
+        } else {
+            self.rep_controls.get(i - ROWS.len()).copied()
+        }
+    }
+
+    /// Lazily clones additional `(icon_lbl, desc_lbl)` pairs from `LBL_INFLUENCE_RECV` /
+    /// `LBL_INFLUENCE_RECV_DESC` so stacked White/Black Flag reputation rows render alongside
+    /// every vanilla row without ever colliding with companion influence rows.
+    fn ensure_rep_row_controls(&mut self, w: &mut MemWorld<ResHost>, needed: usize) -> Res<()> {
+        if needed <= self.rep_controls.len() {
+            return Ok(());
+        }
+        let Some((proto_lbl, proto_desc)) = self.row_controls(9).or_else(|| self.row_controls(0)) else {
+            return Ok(());
+        };
+        while self.rep_controls.len() < needed {
+            let idx = self.rep_controls.len();
+            let lbl = clone_summary_label(w, self.p.panel, proto_lbl)?;
+            let desc = clone_summary_label(w, self.p.panel, proto_desc)?;
+            self.p.controls.push((format!("LBL_REP_{idx}"), tsl_gui::snapshot::Class::Label, lbl));
+            self.p.controls.push((format!("LBL_REP_{idx}_DESC"), tsl_gui::snapshot::Class::Label, desc));
+            self.rep_controls.push((lbl, desc));
+        }
+        Ok(())
     }
 
     /// The rows for the numbers held, the strings from `texts` (settled before the layout, which
-    /// needs the world the strings' host lives in).
+    /// needs the world the strings' host lives in). Vanilla rows occupy indices `0..13`; stacked
+    /// White/Black Flag faction reputation rows follow at indices `13..`.
     pub fn settle(&self, texts: &mut dyn Texts) -> Vec<Row> {
-        (0..13).map(|i| self.data.row(i, texts)).collect()
+        let mut out: Vec<Row> = (0..ROWS.len()).map(|i| self.data.row(i, texts)).collect();
+        out.extend(self.data.reputation_rows());
+        out
     }
 
     /// virtual method: the sounds, the alignment flag, then each row set and laid out
@@ -610,8 +783,14 @@ impl StatusSummary {
         let mut cy = gui_menu::ftol(10.0 * f64::from(s18));
         let mut maxw = gui_menu::ftol(150.0 * f64::from(s15));
         let mut journal = false;
+        let extra_rep_rows = rows.len().saturating_sub(ROWS.len());
+        self.ensure_rep_row_controls(w, extra_rep_rows)?;
+        for &(lbl, desc) in self.rep_controls.iter().skip(extra_rep_rows) {
+            gui_dialog::flag(w, lbl, control::VISIBLE, false)?;
+            gui_dialog::flag(w, desc, control::VISIBLE, false)?;
+        }
         self.rows.clear();
-        for (i, row) in rows.into_iter().enumerate().take(13) {
+        for (i, row) in rows.into_iter().enumerate() {
             if i == 0 {
                 journal = row.show;
             }
@@ -633,7 +812,10 @@ impl StatusSummary {
                 w.tcall(F_SET_FONT_RENAME, params, &[])?;
                 w.reset_scratch();
             }
-            if i == 6 {
+            if let Some(text_col) = row.text_color {
+                let _ = gui_menu::set_color_at(w, params, text_col);
+                let _ = gui_menu::set_default_color_at(w, params, text_col);
+            } else if i == 6 {
                 let text_col = if self.data.undivided != 0 {
                     // Vivid royal amethyst purple for Undivided Points Gained!
                     [0.84, 0.44, 1.00]
@@ -839,6 +1021,21 @@ fn set_extent(w: &mut MemWorld<ResHost>, c: u32, e: [i32; 4]) -> Res<()> {
     w.vcall(c, gui_menu::V_SET_EXTENT, &[at])?;
     w.reset_scratch();
     Ok(())
+}
+
+/// Clones a `statussummary_p` prototype label onto `panel`, preserving border fill-scaling flags
+/// and initial x-alignment while starting hidden until `added()` lays it out.
+fn clone_summary_label(w: &mut MemWorld<ResHost>, panel: u32, proto: u32) -> Res<u32> {
+    let c = w.new_control(tsl_gui::snapshot::Class::Label)?;
+    let ext = gui_menu::extent_of(w, proto + control::EXTENT)?;
+    let at = gui_menu::put_extent(w, ext)?;
+    w.vcall(c, gui_menu::V_INITIALIZE_LIKE, &[at, proto, 1f32.to_bits()])?;
+    let proto_border_flags = w.r32(proto + label::BORDER + tsl_gui::obj::border::FLAGS)?;
+    w.w32(c + label::BORDER + tsl_gui::obj::border::FLAGS, proto_border_flags)?;
+    w.tcall(gui_menu::F_PANEL_ADD_CONTROL, panel, &[c])?;
+    w.reset_scratch();
+    gui_dialog::flag(w, c, control::VISIBLE, false)?;
+    Ok(c)
 }
 
 #[cfg(test)]
@@ -1061,6 +1258,8 @@ mod tests {
             hold: 6,
             influence_gained: 7,
             influence_lost: 8,
+            rep_gained: 1 << 0,
+            rep_lost: 1 << 3,
             fp_gained: 9,
             fp_lost: 10,
             was_paused: true,
@@ -1071,7 +1270,7 @@ mod tests {
         s.clear();
         assert_eq!(s.flags, 0x800);
         assert_eq!((s.light, s.dark, s.credits, s.xp, s.stealth_xp), (0, 0, 0, 0, 0));
-        assert_eq!((s.influence_gained, s.influence_lost, s.fp_gained, s.fp_lost), (0, 0, 0, 0));
+        assert_eq!((s.influence_gained, s.influence_lost, s.rep_gained, s.rep_lost, s.fp_gained, s.fp_lost), (0, 0, 0, 0, 0, 0));
         assert_eq!((s.hold, s.was_paused, s.shifted, s.received.len()), (6, true, true, 1));
     }
 
@@ -1163,7 +1362,15 @@ mod tests {
     }
 
     fn fake_screen() -> StatusSummary {
-        StatusSummary { p: Panel { panel: 0, controls: Vec::new() }, data: Summary::default(), done: Vec::new(), open: true, rows: Vec::new(), log: Vec::new() }
+        StatusSummary {
+            p: Panel { panel: 0, controls: Vec::new() },
+            data: Summary::default(),
+            rep_controls: Vec::new(),
+            done: Vec::new(),
+            open: true,
+            rows: Vec::new(),
+            log: Vec::new(),
+        }
     }
 
     /// Over the install: the panel as the constructor builds it, the rows laid out for a summary
@@ -1334,5 +1541,156 @@ mod tests {
             ];
             assert_eq!(rgb, ALIGN_ICON_TINT_WHITE, "{tag} must keep pure-white [1,1,1] tint");
         }
+    }
+
+    #[test]
+    fn reputation_flag_events_cover_all_12_factions_stack_and_chime_cleanly() {
+        // ResRef & event ID invariants (zero collision with vanilla 0..12 or sounds 100..102).
+        assert_eq!(event::REP_GAINED, 13);
+        assert_eq!(event::REP_LOST, 14);
+        assert_eq!(text::FACTIONS.len(), tsl_sim::faction_bridge::FactionId::COUNT);
+        for icon in [ICON_REP_FLAG_POS, ICON_REP_FLAG_NEG] {
+            assert!(icon.len() <= 16 && icon.is_ascii() && icon == icon.to_ascii_lowercase());
+        }
+
+        // Every canonical faction index 0..=11 maps cleanly; out-of-range indices (>= 12) are ignored.
+        let mut s = Summary::default();
+        s.add_event(event::REP_GAINED, 12);
+        s.add_event(event::REP_LOST, 99);
+        assert!(!s.pending());
+        assert_eq!((s.rep_gained, s.rep_lost), (0, 0));
+
+        // Multi-faction shift in one conversation: TSF + Ithorians gained, Exchange + Czerka lost.
+        s.add_event(event::REP_GAINED, 0);
+        s.add_event(event::REP_GAINED, 2);
+        s.add_event(event::REP_LOST, 1);
+        s.add_event(event::REP_LOST, 3);
+        assert!(s.pending());
+        assert_eq!(s.rep_gained, (1 << 0) | (1 << 2));
+        assert_eq!(s.rep_lost, (1 << 1) | (1 << 3));
+
+        // Aggregate rows 13 & 14 work cleanly too.
+        let r13 = s.row(13, &mut Fake);
+        let r14 = s.row(14, &mut Fake);
+        assert!(r13.show && r13.has_text && !r13.flash);
+        assert_eq!(r13.fill_texture, Some(ICON_REP_FLAG_POS));
+        assert_eq!(
+            String::from_utf8_lossy(&r13.text),
+            "Telos Security Force: Rep Gained\nIthorian Restoration Project: Rep Gained"
+        );
+        assert!(r14.show && r14.has_text && !r14.flash);
+        assert_eq!(r14.fill_texture, Some(ICON_REP_FLAG_NEG));
+        assert_eq!(
+            String::from_utf8_lossy(&r14.text),
+            "The Exchange: Rep Lost\nCzerka Corporation: Rep Lost"
+        );
+
+        // Per-faction stacked rows give every faction its own dedicated White/Black Flag row.
+        let stacked = s.reputation_rows();
+        assert_eq!(stacked.len(), 4);
+        assert_eq!(String::from_utf8_lossy(&stacked[0].text), "Telos Security Force: Rep Gained");
+        assert_eq!(stacked[0].fill_texture, Some(ICON_REP_FLAG_POS));
+        assert_eq!(String::from_utf8_lossy(&stacked[1].text), "Ithorian Restoration Project: Rep Gained");
+        assert_eq!(stacked[1].fill_texture, Some(ICON_REP_FLAG_POS));
+        assert_eq!(String::from_utf8_lossy(&stacked[2].text), "The Exchange: Rep Lost");
+        assert_eq!(stacked[2].fill_texture, Some(ICON_REP_FLAG_NEG));
+        assert_eq!(String::from_utf8_lossy(&stacked[3].text), "Czerka Corporation: Rep Lost");
+        assert_eq!(stacked[3].fill_texture, Some(ICON_REP_FLAG_NEG));
+
+        // Clean chimes emitted without bogus HudFlash >= 13, then flags cleared cleanly.
+        let fx = s.flush(true);
+        assert_eq!(fx, vec![Effect::GuiSound(0xd), Effect::GuiSound(0xe)]);
+        assert!(!s.pending());
+        assert_eq!((s.rep_gained, s.rep_lost), (0, 0));
+
+        // Verify all 12 canonical factions format cleanly as pure ASCII.
+        for bit in 0..12u32 {
+            let mut single = Summary::default();
+            single.add_event(event::REP_GAINED, bit);
+            single.add_event(event::REP_LOST, bit);
+            let rows = single.reputation_rows();
+            assert_eq!(rows.len(), 2);
+            let g = String::from_utf8_lossy(&rows[0].text);
+            let l = String::from_utf8_lossy(&rows[1].text);
+            assert!(g.ends_with(": Rep Gained") && g.is_ascii(), "{g}");
+            assert!(l.ends_with(": Rep Lost") && l.is_ascii(), "{l}");
+        }
+    }
+
+    #[test]
+    fn reputation_flag_rows_stack_and_render_with_white_tint_on_live_panel() {
+        let Some(game) = tsl_render::steam_install() else { return };
+        assert!(tsl_render::resources::has_redemption_runtime_texture(ICON_REP_FLAG_POS));
+        assert!(tsl_render::resources::has_redemption_runtime_texture(ICON_REP_FLAG_NEG));
+
+        let mut w = crate::gui::Gui::world(&game, None, 1280, 720).expect("world");
+        let mut st = StatusSummary::new(&mut w).expect("summary");
+        let player = Player::default();
+        let table = gui_dialog::token_table(&mut w.host);
+
+        // Popup 1: Companion Influence + 2 White Flag gains + 2 Black Flag losses stacked together.
+        st.data.add_event(event::INFLUENCE_GAINED, 0);
+        st.data.add_event(event::REP_GAINED, 0); // TSF
+        st.data.add_event(event::REP_GAINED, 2); // Ithorians
+        st.data.add_event(event::REP_LOST, 1); // Exchange
+        st.data.add_event(event::REP_LOST, 3); // Czerka
+        let settled = st.settle(&mut HostTexts { host: &mut w.host, player: &player, table: &table });
+        assert_eq!(settled.len(), 13 + 4);
+        let fx = st.added(&mut w, settled, &Ctx::default()).expect("added popup 1");
+        assert!(fx.contains(&Effect::GuiSound(0xd)));
+        assert!(fx.contains(&Effect::GuiSound(0xe)));
+
+        let visible = |w: &mut MemWorld<ResHost>, st: &StatusSummary, tag: &str| {
+            w.ri32(st.p.get(tag).unwrap() + control::FLAGS).unwrap() & control::VISIBLE as i32 != 0
+        };
+        assert!(visible(&mut w, &st, "LBL_INFLUENCE_RECV"));
+
+        let mut prev_y = gui_menu::extent_of(&mut w, st.p.get("LBL_INFLUENCE_RECV").unwrap() + control::EXTENT).unwrap()[1];
+        let expected = [
+            ("LBL_REP_0", "LBL_REP_0_DESC", ICON_REP_FLAG_POS, "Telos Security Force: Rep Gained"),
+            ("LBL_REP_1", "LBL_REP_1_DESC", ICON_REP_FLAG_POS, "Ithorian Restoration Project: Rep Gained"),
+            ("LBL_REP_2", "LBL_REP_2_DESC", ICON_REP_FLAG_NEG, "The Exchange: Rep Lost"),
+            ("LBL_REP_3", "LBL_REP_3_DESC", ICON_REP_FLAG_NEG, "Czerka Corporation: Rep Lost"),
+        ];
+        for (lbl_tag, desc_tag, exp_icon, exp_text) in expected {
+            assert!(visible(&mut w, &st, lbl_tag), "{lbl_tag} visible");
+            assert!(visible(&mut w, &st, desc_tag), "{desc_tag} visible");
+            let lbl = st.p.get(lbl_tag).expect(lbl_tag);
+            let desc = st.p.get(desc_tag).expect(desc_tag);
+            let y = gui_menu::extent_of(&mut w, lbl + control::EXTENT).unwrap()[1];
+            assert!(y > prev_y, "{lbl_tag} y={y} must stack strictly below prev_y={prev_y}");
+            prev_y = y;
+
+            let fill_addr = lbl + label::BORDER + tsl_gui::obj::border::PARAMS + tsl_gui::obj::border::P_FILL;
+            let mut raw = [0u8; 16];
+            for (k, slot) in raw.iter_mut().enumerate() {
+                *slot = w.r8(fill_addr + k as u32).expect("fill byte");
+            }
+            let icon_name = String::from_utf8_lossy(&raw[..raw.iter().position(|&b| b == 0).unwrap_or(16)]).to_string();
+            assert_eq!(icon_name, exp_icon, "{lbl_tag} icon texture");
+
+            let col_addr = lbl + label::BORDER + tsl_gui::obj::border::COLOR;
+            let rgb = [
+                f32::from_bits(w.r32(col_addr).unwrap()),
+                f32::from_bits(w.r32(col_addr + 4).unwrap()),
+                f32::from_bits(w.r32(col_addr + 8).unwrap()),
+            ];
+            assert_eq!(rgb, ALIGN_ICON_TINT_WHITE, "{lbl_tag} must keep pure-white [1,1,1] tint");
+
+            let got_text = gui_menu::text_of(&mut w, tsl_gui::snapshot::Class::Label, desc);
+            assert_eq!(got_text, exp_text, "{desc_tag} text");
+        }
+
+        // Popup 2: Reuse the same StatusSummary panel with only 1 Black Flag loss; pooled rows 1..3 MUST hide!
+        st.data.add_event(event::REP_LOST, 11); // G0-T0's Shadow Network
+        let settled2 = st.settle(&mut HostTexts { host: &mut w.host, player: &player, table: &table });
+        assert_eq!(settled2.len(), 13 + 1);
+        let _ = st.added(&mut w, settled2, &Ctx::default()).expect("added popup 2");
+        assert!(visible(&mut w, &st, "LBL_REP_0"));
+        assert!(!visible(&mut w, &st, "LBL_REP_1"), "unused pooled rep row 1 must hide");
+        assert!(!visible(&mut w, &st, "LBL_REP_2"), "unused pooled rep row 2 must hide");
+        assert!(!visible(&mut w, &st, "LBL_REP_3"), "unused pooled rep row 3 must hide");
+        let got_text2 = gui_menu::text_of(&mut w, tsl_gui::snapshot::Class::Label, st.p.get("LBL_REP_0_DESC").unwrap());
+        assert_eq!(got_text2, "G0-T0's Shadow Network: Rep Lost");
     }
 }

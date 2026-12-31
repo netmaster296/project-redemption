@@ -926,7 +926,7 @@ pub fn find_malachor_voice_lip(resref: &str) -> Option<PathBuf> {
 }
 
 /// Returns all candidate `pack/ui/` directories in priority order for Project Redemption
-/// runtime UI textures (such as `pr_align_{light,dark,purple}.tga`).
+/// runtime UI textures (`pr_align_{light,dark,purple}.tga`, `pr_rep_flag_{pos,neg}.tga`).
 pub fn pack_ui_dirs() -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     let mut push_if_dir = |p: PathBuf| {
@@ -973,6 +973,8 @@ fn redemption_runtime_texture_file(name: &str) -> Option<&'static str> {
         "pr_align_dark" => Some("pr_align_dark.tga"),
         "pr_align_purple" => Some("pr_align_purple.tga"),
         "pr_iundiv" => Some("pr_iundiv.tga"),
+        "pr_rep_flag_pos" => Some("pr_rep_flag_pos.tga"),
+        "pr_rep_flag_neg" => Some("pr_rep_flag_neg.tga"),
         _ => None,
     }
 }
@@ -983,15 +985,17 @@ fn find_redemption_runtime_texture_path(name: &str) -> Option<PathBuf> {
         "pr_align_dark" => find_pack_ui_file("pr_align_dark.tga"),
         "pr_align_purple" | "pr_iundiv" => find_pack_ui_file("pr_align_purple.tga")
             .or_else(|| find_malachor_media_file("pr_iundiv.tga")),
+        "pr_rep_flag_pos" => find_pack_ui_file("pr_rep_flag_pos.tga"),
+        "pr_rep_flag_neg" => find_pack_ui_file("pr_rep_flag_neg.tga"),
         "pfbm99" | "pmbm99" => find_malachor_media_file("pr_exile_general_robe.tga"),
         _ => None,
     }
 }
 
 /// Returns `true` if `name` is a known Project Redemption runtime-injected texture (such as the
-/// Exile's Clone Wars Jedi General armored robe `pfbm99` / `pmbm99`, or the 3 unique Blue/Red/Purple
-/// alignment icons `pr_align_light` / `pr_align_dark` / `pr_align_purple` / `pr_iundiv`) whose
-/// backing `.tga` exists.
+/// Exile's Clone Wars Jedi General armored robe `pfbm99` / `pmbm99`, the 3 unique Blue/Red/Purple
+/// alignment icons `pr_align_{light,dark,purple}` / `pr_iundiv`, or the White/Black Flag
+/// reputation icons `pr_rep_flag_{pos,neg}`) whose backing `.tga` exists.
 pub fn has_redemption_runtime_texture(name: &str) -> bool {
     find_redemption_runtime_texture_path(name).is_some()
 }
@@ -1058,6 +1062,17 @@ mod fast_alpha_tests {
                 assert!(tex.width >= 64 && tex.height >= 64, "{name} dimensions {}x{}", tex.width, tex.height);
                 assert!(super::texture_uses_alpha_fast(&tex), "{name} should preserve icon transparency");
             }
+        }
+        // Committed White Flag (Rep Gained) & Black Flag (Rep Lost) icons MUST always resolve on disk.
+        for name in ["pr_rep_flag_pos", "pr_rep_flag_neg"] {
+            assert!(super::redemption_runtime_texture_file(name).is_some(), "{name} must be mapped");
+            assert!(super::has_redemption_runtime_texture(name), "{name}.tga must exist in pack/ui/");
+            let bytes = super::load_redemption_runtime_texture(name)
+                .unwrap_or_else(|| panic!("{name}.tga failed to load from pack/ui/"));
+            let tex = Texture::parse("tga", &bytes)
+                .unwrap_or_else(|e| panic!("{name} failed to parse as TGA: {e}"));
+            assert_eq!((tex.width, tex.height), (256, 256), "{name} must be 256x256");
+            assert!(super::texture_uses_alpha_fast(&tex), "{name} must preserve transparent silhouette");
         }
     }
 }
