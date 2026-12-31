@@ -2431,6 +2431,7 @@ pub fn is_citadel_rep_intro_ready(runner: &Runner) -> bool {
     droid_int >= 1
         || read_global_any(runner, "200TEL_Moza") > 0
         || read_global_any(runner, "200TEL_Moza_Call") > 0
+        || read_global_any(runner, "203TEL_Moza_Call") > 0
         || read_global_any(runner, "203TEL_Czerka_Call") > 0
         || read_global_any(runner, "203TEL_Habat") > 0
         || read_global_any(runner, "200TEL_Control") > 0
@@ -3540,6 +3541,7 @@ mod tests {
         //    quest `DroidInt_1 == 1/2`, or stepping into `204tel`/`209tel` post-custody!).
         let early_cases: &[(&str, Option<(&str, u8)>)] = &[
             ("203tel", Some(("200TEL_Moza", 1))),
+            ("203tel", Some(("203TEL_Moza_Call", 1))),
             ("203tel", Some(("203TEL_Czerka_Call", 1))),
             ("202tel", Some(("203TEL_DroidInt_1", 1))),
             ("201tel", Some(("203TEL_DroidInt_1", 2))),

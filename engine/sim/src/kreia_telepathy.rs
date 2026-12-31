@@ -960,15 +960,16 @@ pub fn is_telepathy_blocked_module(module_lower: &str) -> bool {
 /// Kreia is NOT in the active party and waits back aboard the *Ebon Hawk*!).
 ///
 /// Strictly returns `false` on `001ebo`/Peragus/Harbinger/endgame modules, after Kreia departs at
-/// the rebuilt Dantooine Enclave (`650DAN_Jedi_End > 0` / `000_Kreia_Gone > 0`), or when Kreia
-/// has not been recruited/bonded.
+/// the rebuilt Dantooine Enclave (`650DAN_Jedi_End > 0`, `650DAN_Revelation > 0`, or
+/// `650DAN_Masters_Dead > 0`), or when Kreia has not been recruited/bonded.
 pub fn is_kreia_bonded(runner: &Runner) -> bool {
     let module = active_module_lower(runner);
     if is_telepathy_blocked_module(&module) {
         return false;
     }
     if read_global_any(runner, "650DAN_Jedi_End") > 0
-        || read_global_any(runner, "000_Kreia_Gone") > 0
+        || read_global_any(runner, "650DAN_Revelation") > 0
+        || read_global_any(runner, "650DAN_Masters_Dead") > 0
     {
         return false;
     }
@@ -981,16 +982,14 @@ pub fn is_kreia_bonded(runner: &Runner) -> bool {
 fn has_baodur_joined(runner: &Runner) -> bool {
     find_living_creature_by_tag(runner, b"baodur").is_some()
         || is_npc_available_in_party_table(runner, NPC_BAODUR as i32)
-        || read_global_any(runner, "231TEL_Bao_Join") > 0
+        || read_global_any(runner, "231TEL_BaoDur") > 0
 }
 
 fn has_met_mikal(runner: &Runner) -> bool {
-    find_living_creature_by_tag(runner, b"disciple").is_some()
-        || is_npc_available_in_party_table(runner, NPC_DISCIPLE)
-        || read_global_any(runner, "605DAN_Disciple") > 0
-        || read_global_any(runner, "605DAN_Met_Disciple") > 0
+    is_npc_available_in_party_table(runner, NPC_DISCIPLE)
+        || read_global_any(runner, "000_Disciple_Found") > 0
         || read_global_any(runner, "000_Disciple_Joined") > 0
-        || read_global_any(runner, "605DAN_Enclave_Open") > 0
+        || read_raw_u8(runner, "PR_MIKAL_JOINED") > 0
 }
 
 fn is_beat_eligible(runner: &Runner, module: &str, beat: &TelepathyBeatSpec) -> bool {
@@ -1041,7 +1040,7 @@ fn is_beat_eligible(runner: &Runner, module: &str, beat: &TelepathyBeatSpec) -> 
         }
         BIT_A5_NAR_SHADDAA => matches!(module, "301nar" | "302nar"),
         BIT_A6_MIKAL => {
-            matches!(module, "605dan" | "650dan" | "601dan") && has_met_mikal(runner)
+            matches!(module, "605dan" | "610dan" | "650dan" | "601dan") && has_met_mikal(runner)
         }
         BIT_A7_ONDERON => {
             matches!(module, "502ond" | "401dxn" | "403dxn" | "501ond" | "503ond")
@@ -1896,7 +1895,13 @@ mod tests {
         }
         let (mut r_end, _) = make_runner("650dan", 16, 16, true, false, true, true);
         write_raw_u8(&mut r_end, "650DAN_Jedi_End", 1);
-        assert!(!is_kreia_bonded(&r_end), "post-Enclave Kreia departure must stop telepathy");
+        assert!(!is_kreia_bonded(&r_end), "650DAN_Jedi_End must stop telepathy");
+        let (mut r_rev, _) = make_runner("650dan", 16, 16, true, false, true, true);
+        write_raw_u8(&mut r_rev, "650DAN_Revelation", 1);
+        assert!(!is_kreia_bonded(&r_rev), "650DAN_Revelation must stop telepathy");
+        let (mut r_dead, _) = make_runner("650dan", 16, 16, true, false, true, true);
+        write_raw_u8(&mut r_dead, "650DAN_Masters_Dead", 1);
+        assert!(!is_kreia_bonded(&r_dead), "650DAN_Masters_Dead must stop telepathy");
 
         // 3. Verify all 8 Wave 1 beats select accurately on their exact modules & triggers.
         // A0: Habat alliance (`203TEL_DroidInt_1 == 4` or `203TEL_Habat >= 4`).
@@ -1915,9 +1920,12 @@ mod tests {
         write_raw_u8(&mut r2, GLOBAL_REP_APPLIED_A, 1 << 3);
         assert_eq!(next_eligible_beat(&r2).map(|b| b.bit), Some(BIT_A2_EXCHANGE));
 
-        // A3: Telos Surface once Bao-Dur joins (`231tel`/`232tel`).
+        // A3: Telos Surface once Bao-Dur joins (`231tel`/`232tel`, party table or retail `231TEL_BaoDur`).
         let (r3_no, _) = make_runner("231tel", 15, 15, true, false, false, false);
         assert!(next_eligible_beat(&r3_no).is_none(), "A3 waits until Bao-Dur joins");
+        let (mut r3_gbl, _) = make_runner("231tel", 15, 15, true, false, false, false);
+        write_raw_u8(&mut r3_gbl, "231TEL_BaoDur", 1);
+        assert_eq!(next_eligible_beat(&r3_gbl).map(|b| b.bit), Some(BIT_A3_SURFACE));
         let (r3_yes, _) = make_runner("232tel", 15, 15, true, false, true, false);
         assert_eq!(next_eligible_beat(&r3_yes).map(|b| b.bit), Some(BIT_A3_SURFACE));
 
@@ -1933,9 +1941,26 @@ mod tests {
         let (r5, _) = make_runner("302nar", 15, 15, true, false, true, false);
         assert_eq!(next_eligible_beat(&r5).map(|b| b.bit), Some(BIT_A5_NAR_SHADDAA));
 
-        // A6: Dantooine Mikal (`605dan`/`650dan`) once Mikal is met.
-        let (r6_no, _) = make_runner("605dan", 15, 15, true, false, true, false);
-        assert!(next_eligible_beat(&r6_no).is_none(), "A6 waits until Mikal is met");
+        // A6: Dantooine Mikal (`605dan`/`610dan`/`650dan`) -- NEVER prematurely on `605DAN_Enclave_Open`
+        //     or un-talked `disciple` NPC tag; fires strictly once met/recruited!
+        let (mut r6_no, _) = make_runner("605dan", 15, 15, true, false, true, false);
+        write_raw_u8(&mut r6_no, "605DAN_Enclave_Open", 1);
+        let disc_id = r6_no.server.ids.allocate(false);
+        let mut disc = tsl_world::Creature::new(disc_id);
+        disc.object.tag = b"disciple".to_vec();
+        disc.object.max_hp = 80;
+        disc.object.current_hp = 80;
+        r6_no.server.register_creature(disc, None);
+        assert!(
+            next_eligible_beat(&r6_no).is_none(),
+            "605DAN_Enclave_Open=1 and un-talked disciple NPC must NOT prematurely fire BIT_A6_MIKAL"
+        );
+        let (mut r6_found, _) = make_runner("610dan", 15, 15, true, false, true, false);
+        write_raw_u8(&mut r6_found, "000_Disciple_Found", 1);
+        assert_eq!(next_eligible_beat(&r6_found).map(|b| b.bit), Some(BIT_A6_MIKAL));
+        let (mut r6_dual, _) = make_runner("605dan", 15, 15, true, false, true, false);
+        write_raw_u8(&mut r6_dual, "PR_MIKAL_JOINED", 1);
+        assert_eq!(next_eligible_beat(&r6_dual).map(|b| b.bit), Some(BIT_A6_MIKAL));
         let (r6_yes, _) = make_runner("605dan", 15, 15, true, false, true, true);
         assert_eq!(next_eligible_beat(&r6_yes).map(|b| b.bit), Some(BIT_A6_MIKAL));
 
