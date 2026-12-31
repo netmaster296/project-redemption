@@ -38,18 +38,19 @@ pub const ECHO_DUELIST_CRIT_PARRY_FP: i16 = 8;
 pub const ECHO_MANIPULATOR_CADENCE_DC: i32 = 2;
 
 /// Finalized Section 7.4 Undivided (Purple) Prestige specialization encoded in `PR_UND_PRESTIGE`
-/// (`Image::extended`, 0 vanilla `GLOBALVARS.res` slots consumed):
-/// - `1`: Classic Jedi/Sith prestige class (`0xb..=0x10`) unlocked via Undivided Level 15 path
-/// - `2`: **Echo Duelist** (Body -- chassis `0x0b`, Prestige Mastery `+3 INT`)
-/// - `3`: **Echo Historian** (Mind -- chassis `0x0d`, Prestige Mastery `+3 WIS`)
-/// - `4`: **Echo Manipulator** (Force -- chassis `0x0c`, Prestige Mastery `+3 CHA`)
+/// (`Image::extended`, 0 vanilla `GLOBALVARS.res` slots consumed; aligned 1:1 with
+/// `redeemed_playtest.rs`):
+/// - `1`: **Echo Duelist** (Body -- chassis `0x0b`, Prestige Mastery `+3 INT`)
+/// - `2`: **Echo Historian** (Mind -- chassis `0x0d`, Prestige Mastery `+3 WIS`)
+/// - `3`: **Echo Manipulator** (Force -- chassis `0x0c`, Prestige Mastery `+3 CHA`)
+/// - `4`: Classic Jedi/Sith prestige class (`0xb..=0x10`) unlocked via Undivided Level 15 path
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum UndividedPrestigeArchetype {
-    ClassicViaUndivided = 1,
-    EchoDuelist = 2,
-    EchoHistorian = 3,
-    EchoManipulator = 4,
+    EchoDuelist = 1,
+    EchoHistorian = 2,
+    EchoManipulator = 3,
+    ClassicViaUndivided = 4,
 }
 
 /// Exact Section 7.4 chassis & mastery metadata for each Undivided Echo prestige specialization.
@@ -127,10 +128,10 @@ impl UndividedPrestigeArchetype {
     #[inline]
     pub const fn from_global(value: u8) -> Option<Self> {
         match value {
-            1 => Some(Self::ClassicViaUndivided),
-            2 => Some(Self::EchoDuelist),
-            3 => Some(Self::EchoHistorian),
-            4 => Some(Self::EchoManipulator),
+            1 => Some(Self::EchoDuelist),
+            2 => Some(Self::EchoHistorian),
+            3 => Some(Self::EchoManipulator),
+            4 => Some(Self::ClassicViaUndivided),
             _ => None,
         }
     }

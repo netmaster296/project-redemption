@@ -1236,6 +1236,12 @@ pub struct SimPartySnapshot {
     pub known_powers: Vec<u16>,
     /// Alignment value (`0..=100`, where `50` is neutral, `>50` light, `<50` dark).
     pub good_evil: u8,
+    /// Exile-only live Undivided alignment tier (`0..=2`, `0` for companions/droids).
+    pub pc_undivided_tier: u8,
+    /// Exile-only live `PR_UND_PRESTIGE` (`1..=4`, `0` for none/companions/droids).
+    pub pc_undivided_prestige: u8,
+    /// True when `abilities[5]` already has Base Undivided CHA (`+1`/`+3`) applied by `window.rs`.
+    pub pc_balance_cha_preapplied: bool,
     pub max_hp: i16,
     pub current_hp: i16,
     pub max_fp: i16,
@@ -1282,6 +1288,9 @@ impl Default for SimPartySnapshot {
             feats: Vec::new(),
             known_powers: Vec::new(),
             good_evil: 0,
+            pc_undivided_tier: 0,
+            pc_undivided_prestige: 0,
+            pc_balance_cha_preapplied: false,
             max_hp: 0,
             current_hp: 0,
             max_fp: 0,
@@ -1361,6 +1370,7 @@ fn server_rules_context(server: &tsl_sim::server::Server) -> tsl_world::rules_vi
         },
         npc_factions: Some(server.factions.count),
         balance_cha_bonus: tsl_sim::undivided::active_exile_balance_cha_bonus(server),
+        undivided_prestige_bonus: tsl_sim::undivided_prestige::active_exile_prestige_mastery_bonus(server),
         ..Default::default()
     }
 }
@@ -2382,9 +2392,23 @@ impl SimPartySnapshot {
 
         let mut abilities = pc.stats.abilities;
         let bal_cha = tsl_sim::undivided::balance_buff_tier(server, pc_id).charisma_bonus();
+        let pc_balance_cha_preapplied = bal_cha > 0;
         if bal_cha > 0 {
             abilities[5] = abilities[5].saturating_add(bal_cha);
         }
+        let is_exile_pc = !pc_is_droid
+            && (exile_sim_id == Some(pc_id) || tsl_sim::undivided::exile_id(server) == Some(pc_id));
+        let pc_undivided_tier = if is_exile_pc {
+            tsl_sim::undivided::undivided_tier(server, pc_id)
+        } else {
+            0
+        };
+        let pc_undivided_prestige = if is_exile_pc {
+            tsl_sim::undivided_prestige::active_undivided_prestige(server)
+                .map_or(0, |a| a.as_global())
+        } else {
+            0
+        };
 
         Some(SimPartySnapshot {
             pc_id,
@@ -2418,6 +2442,9 @@ impl SimPartySnapshot {
             feats,
             known_powers,
             good_evil: pc.stats.good_evil.min(100) as u8,
+            pc_undivided_tier,
+            pc_undivided_prestige,
+            pc_balance_cha_preapplied,
             max_hp,
             current_hp,
             max_fp,

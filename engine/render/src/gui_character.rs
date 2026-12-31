@@ -120,10 +120,9 @@ impl Character {
             None
         };
         let und_tier = tsl_sim::undivided::undivided_tier(&cx.runner.server, id);
-        let bal_buff = tsl_sim::undivided::balance_buff_tier(&cx.runner.server, id);
-        if let Some(label) = tsl_sim::undivided::balance_mastery_label(
-            bal_buff,
-            und_tier,
+        if let Some(label) = tsl_sim::undivided_prestige::balance_and_prestige_mastery_label(
+            &cx.runner.server,
+            id,
             sheet.good_evil.clamp(0, 100) as u16,
         ) {
             gui_menu::set_text(w, p, "LBL_FORCEMASTERY", label.as_bytes())?;

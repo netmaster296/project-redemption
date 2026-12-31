@@ -492,6 +492,12 @@ pub trait CreatureStats: Handles {
     fn balance_charisma_bonus(&self, _s: Self::Stats) -> i32 {
         0
     }
+    /// Active Section 7.4 Undivided Prestige Mastery ability bonus (`+3 INT` Echo Duelist,
+    /// `+3 WIS` Echo Historian, `+3 CHA` Echo Manipulator) stacked atop Base `+3 CHA` inside
+    /// `35..=65` @ Tier 2 when the Exile holds the matching prestige class slot (`0x0b/0x0d/0x0c`).
+    fn undivided_prestige_ability_bonus(&self, _s: Self::Stats, _ability: Ability) -> i32 {
+        0
+    }
     fn ac_part(&self, s: Self::Stats, part: AcPart) -> i8;
     /// : a fixed base attack bonus (0: from the classes).
     fn fixed_attack_bonus(&self, s: Self::Stats) -> u8;
