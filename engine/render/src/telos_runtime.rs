@@ -1344,6 +1344,10 @@ impl TelosOverhaulRuntime {
                     {
                         let clamped_max = (*max_hp).clamp(1, i32::from(i16::MAX));
                         let clamped_hp = (*hp).clamp(0, clamped_max);
+                        // Clear retail `DrdTank`'s `multiplier_set` so `max_hit_points_virtual`
+                        // never double-multiplies our already level-scaled `520..765` boss HP by
+                        // `autobalance.2da` (~9x -> 6,651 HP)!
+                        cr.data.multiplier_set = 0;
                         cr.data.object.max_hp = clamped_max as u32;
                         cr.data.object.current_hp = clamped_hp as u32;
                         cr.data.current_hit_points_read = clamped_hp as i16;

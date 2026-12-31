@@ -12581,6 +12581,9 @@ pub fn drive(
         } else if let Some(tag) = keys.strip_prefix("store=") {
             // OpenStore(TAG, the player) through the script host.
             ui.drive_open_store(tag)?;
+        } else if keys == "telos_surface_save" {
+            ui.sim.setup_telos_surface_player_save(scene, p);
+            continue;
         } else if keys == "grant_force_sight" {
             // Grants Force Sight (spells.2da row 176 + PR_FORCE_SIGHT=1) so the Force Echo Galaxy Map unlocks.
             tsl_sim::disturbances::grant_force_sight(&mut ui.sim.runner);
@@ -12609,6 +12612,10 @@ pub fn drive(
                 pending = Some(Destination { module: "003ebo".to_string(), tag: Vec::new() });
                 println!("ui: transitioning to Ebon Hawk (`003ebo`) Galaxy Map console for Force Sight Echo");
             }
+        } else if let Some(dest_mod) = keys.strip_prefix("warp=") {
+            let m = dest_mod.trim().to_ascii_lowercase();
+            pending = Some(Destination { module: m.clone(), tag: Vec::new() });
+            println!("ui: warping cleanly via official module transition to {m}");
         } else if let Some(planet) = keys.strip_prefix("galaxy=") {
             // `galaxy=N`: ShowGalaxyMap(N) through the script host.
             ui.drive_galaxy(planet)?;

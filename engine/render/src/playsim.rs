@@ -1302,6 +1302,238 @@ impl PlaySim {
         }
     }
 
+    /// Configures an authentic, lore-faithful Level 10 Jedi Guardian Exile + Atton & Kreia
+    /// crash-site party right at the canonical `231tel` Telos IV Surface Restoration Zone entry
+    /// (with Bao-Dur & Remote untouched 2.3 m ahead so all `231tel` -> `233tel` -> `232tel` ->
+    /// `261tel` quests, encounters, swoop drive-bys, gas traps & Tank Droid boss unfold naturally).
+    pub fn setup_telos_surface_player_save(&mut self, scene: &mut Scene, play: &mut Play) {
+        if self.pc == INVALID {
+            return;
+        }
+        let pc_id = ObjectId(self.pc);
+        let load_item = |s: &mut Server, template: &str| -> Option<tsl_world::Item> {
+            let id = s.ids.allocate(false);
+            let mut item = tsl_world::Item::new(id);
+            let mut name = [0u8; 16];
+            let bytes = template.as_bytes();
+            let n = bytes.len().min(16);
+            name[..n].copy_from_slice(&bytes[..n]);
+            let (loaded, _made) = tsl_world::git::load_item_template(
+                &mut item,
+                &name,
+                &mut s.ids,
+                &s.resman,
+                &tsl_world::NoTalk,
+                &s.rules,
+            );
+            if loaded { Some(item) } else { None }
+        };
+
+        let robe = load_item(&mut self.runner.server, "a_robe_09").map(|mut r| {
+            if r.body_variation == 0 { r.body_variation = 9; }
+            if r.texture_variation == 0 { r.texture_variation = 1; }
+            r
+        });
+        let helm = load_item(&mut self.runner.server, "a_helmet_02");
+        let saber = load_item(&mut self.runner.server, "g_w_lghtsbr01");
+
+        if let Some(Thing::Creature(cr)) = self
+            .runner
+            .server
+            .area
+            .as_mut()
+            .and_then(|a| a.objects.get_mut(&pc_id))
+        {
+            if let Some(r) = robe {
+                cr.data.equipment.retain(|(slot, _)| *slot != tsl_render::dress::SLOT_BODY);
+                cr.data.equipment.push((tsl_render::dress::SLOT_BODY, r));
+            }
+            if let Some(h) = helm {
+                cr.data.equipment.retain(|(slot, _)| *slot != 0x01);
+                cr.data.equipment.push((0x01, h));
+            }
+            if let Some(s) = saber {
+                cr.data.equipment.retain(|(slot, _)| *slot != 0x10);
+                cr.data.equipment.push((0x10, s));
+            }
+            cr.data.stats.experience = 45_000;
+            // GFF ability order: [STR, DEX, INT, WIS, CON, CHA]
+            cr.data.stats.abilities = [16, 16, 14, 16, 14, 14];
+            // RulesStats ability_modifiers order: [STR, DEX, CON, INT, WIS, CHA]
+            cr.data.stats.rules.ability_modifiers = [3, 3, 2, 2, 3, 2];
+            cr.data.stats.rules.class_count = 1;
+            cr.data.stats.rules.classes[0].class = 3; // Jedi Guardian
+            cr.data.stats.rules.classes[0].level = 10;
+            cr.data.stats.rules.classes[0].known[0] = vec![
+                0x17, // Force Push (knock mercs off swoop bikes!)
+                0x1a, // Force Wave
+                0x2b, // Force Shock
+                0x23, // Force Lightning
+                0x2f, // Stun Droid (anti-droid / Tank Droid!)
+                0x0c, // Disable Droid
+                0x0a, // Cure
+                0x1c, // Heal
+                0x08, // Burst of Speed
+                0x22, // Knight Speed
+                0x16, // Force Valor
+                0x18, // Force Shield
+                0x06, // Affect Mind
+            ];
+            cr.data.stats.rules.level_stats = (0..10)
+                .map(|_| tsl_world::stats::LevelStats { hit_die: 10, class: 3, force: 8, ..Default::default() })
+                .collect();
+            cr.data.stats.rules.skill_ranks = vec![8; 8];
+            cr.data.stats.rules.feats = vec![
+                0x03, // Two-Weapon Fighting
+                0x08, // Critical Strike
+                0x0b, // Flurry
+                0x1c, // Power Attack
+                0x24, // Weapon Focus: Lightsaber
+                0x2f, // Weapon Proficiency: Lightsaber
+                0x5d, // Armor Proficiency: Light
+                0x65, // Force Jump I
+                0x102, // Form I: Shii-Cho
+                0x103, // Form II: Makashi
+                0x104, // Form III: Soresu
+                0x105, // Form IV: Ataru
+                0x106, // Form V: Shien / Djem So
+            ];
+            cr.data.object.max_hp = 160;
+            cr.data.object.current_hp = 180;
+            cr.data.current_hit_points_read = 180;
+            cr.data.stats.force_points = 165;
+            cr.data.stats.rules.current_force_points = 165;
+        }
+
+        // Authentic Telos Surface combat kit (backup weapons, robes, medpacs, grenades, energy shields).
+        let kit: [(&str, u32); 14] = [
+            ("w_blaste_05", 1),
+            ("w_melee_04", 1),
+            ("g_w_lghtsbr03", 1),
+            ("a_robe_04", 1),
+            ("g_i_medeqpmnt01", 8),
+            ("g_i_medeqpmnt02", 4),
+            ("g_i_drdrepeqp001", 4),
+            ("g_w_fraggren01", 6),
+            ("g_w_iongren01", 6),
+            ("g_w_stungren01", 5),
+            ("g_w_sonicgren01", 4),
+            ("g_w_cryobgren001", 3),
+            ("a_shield_01", 3),
+            ("a_shield_02", 3),
+        ];
+        for (tpl, stack) in kit {
+            if let Some(mut item) = load_item(&mut self.runner.server, tpl) {
+                item.stack_size = stack;
+                self.runner.server.party.items.push(item);
+            }
+        }
+        if let Some(mut item) = load_item(&mut self.runner.server, "a_shield_04") {
+            item.stack_size = 2;
+            self.runner.server.party.items.push(item);
+        }
+        let _ = self.runner.engine_call(
+            "GiveGoldToCreature",
+            &[tsl_nwscript::vm::Value::Object(self.pc), tsl_nwscript::vm::Value::Int(2500)],
+            self.pc,
+        );
+
+        // Set pre-Surface Telos arrival globals cleanly while keeping all 231/232/233/261 quest
+        // flags fresh (`0`) so every encounter, Bao-Dur intro, swoop ambush, gas trap, Tank Droid
+        // & Polar Academy sequence triggers organically!
+        self.runner.server.globals.set(b"200TEL_Citadel", tsl_nwscript::commands::globals::Kind::Number, 1);
+        self.runner.server.globals.set(b"200TEL_Telos", tsl_nwscript::commands::globals::Kind::Number, 1);
+        self.runner.server.globals.set(b"G_PC_LEVEL", tsl_nwscript::commands::globals::Kind::Number, 10);
+        self.runner.server.globals.set(b"G_PC_Align_Val", tsl_nwscript::commands::globals::Kind::Number, 65);
+        if let Some(table) = self.runner.server.party.table.as_mut() {
+            table.xp_pool = 45_000;
+            table.solo_mode = false;
+        }
+
+        // Face east-southeast across the crash plateau toward Bao-Dur, Restoration Shields & valley.
+        let pos = play.player.pos;
+        let facing = (-25.0_f32).to_radians();
+        play.player.facing = facing;
+        play.follow.yaw = -25.0 - 90.0;
+        play.follow.look_yaw = -25.0 - 90.0;
+
+        // Spawn canonical crash-site companions Atton (0) & Kreia (5) behind Exile in formation,
+        // leaving 231tel.git's own Bao-Dur & Remote 2.3 m ahead untouched for authentic intro & join!
+        if self.runner.server.party.creatures.len() < 2 {
+            let fwd = Vec3::new(facing.cos(), facing.sin(), 0.0);
+            let right = Vec3::new(facing.sin(), -facing.cos(), 0.0);
+            let dir = [fwd.x, fwd.y, 0.0];
+            let slots: [(i32, &str, Vec3, u32, u32); 2] = [
+                (0, "p_atton", pos - fwd * 1.5 - right * 1.35, 160, 0),
+                (5, "p_kreia", pos - fwd * 1.5 + right * 1.35, 145, 180),
+            ];
+            for (npc, tpl, spot, hp, fp) in slots {
+                let _ = self.runner.engine_call(
+                    "AddAvailableNPCByTemplate",
+                    &[
+                        tsl_nwscript::vm::Value::Int(npc),
+                        tsl_nwscript::vm::Value::String(tpl.to_string()),
+                    ],
+                    self.pc,
+                );
+                let cid = self.runner.spawn_available_npc(npc, spot.to_array(), dir);
+                if cid != INVALID {
+                    let _ = self.runner.add_party_member(npc, cid);
+                    if let Some(Thing::Creature(c)) = self
+                        .runner
+                        .server
+                        .area
+                        .as_mut()
+                        .and_then(|a| a.objects.get_mut(&ObjectId(cid)))
+                    {
+                        if !c.data.stats.rules.classes.is_empty() && c.data.stats.rules.classes[0].level < 10 {
+                            c.data.stats.rules.classes[0].level = 10;
+                        }
+                        c.data.stats.experience = c.data.stats.experience.max(45_000);
+                        c.data.object.max_hp = c.data.object.max_hp.max(hp);
+                        c.data.object.current_hp = c.data.object.max_hp;
+                        c.data.current_hit_points_read = c.data.object.max_hp as i16;
+                        if fp > 0 {
+                            if (c.data.stats.force_points as u32) < fp {
+                                c.data.stats.force_points = fp as _;
+                            }
+                            if (c.data.stats.rules.current_force_points as u32) < fp {
+                                c.data.stats.rules.current_force_points = fp as _;
+                            }
+                        }
+                        c.data.party_member = 1;
+                        c.data.commandable = 1;
+                        c.data.stats.faction = 0;
+                    }
+                    self.runner.server.state_mut(cid).commandable = true;
+                    if !self.runner.server.ai.levels.contains_key(&cid) {
+                        self.runner.server.ai.add(cid, 4);
+                    }
+                    self.runner.clear_all_actions(cid, false);
+                    let _ = self.runner.engine_call("ActionFollowLeader", &[], cid);
+                    if let Some(data) = self.runner.creature_of(cid).map(|c| c.data.clone())
+                        && let Ok(inst_idx) = scene.add_sim_creature(&data)
+                    {
+                        self.instances.insert(cid, inst_idx);
+                        self.body_looks.insert(
+                            cid,
+                            self.creature_look_sig(cid)
+                                .unwrap_or((data.stats.appearance_type, None, None)),
+                        );
+                    }
+                }
+            }
+            tsl_sim::load::assemble_client_party(&mut self.runner);
+            tsl_sim::party_world::drop_follow_action(&mut self.runner, self.pc);
+        }
+
+        self.player_redraw = true;
+        for line in self.follow_control(scene, Some(play)) {
+            println!("{line}");
+        }
+        println!("telos save seed: Level 10 Jedi Guardian Exile (a_robe_09 + a_helmet_02 + lightsaber + 13 Force powers + full kit) + Atton + Kreia at 231tel crash plateau");
+    }
+
     /// Bootstraps an authentic solo Level 1 Jedi Exile when launching a campaign module directly
     /// (e.g. `101per` Peragus Medical Bay, `102per`, `001ebo`) via `--play --scripts --redeemed-pack`
     /// without `--save` or `--bic`. Spawns ZERO companions (you wake up alone on Peragus), equips

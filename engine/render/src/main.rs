@@ -1917,6 +1917,34 @@ fn run(mut args: Args) -> Result<(), String> {
                 }
                 continue;
             }
+            if keys == "telos_surface_save"
+                && let Some(u) = ui.as_mut()
+            {
+                u.sim.setup_telos_surface_player_save(&mut scene, p);
+                if let Some(pt) = redeemed_pt.as_mut()
+                    && let Some(snap) = u.redeemed_sim_snapshot(&scene)
+                {
+                    use tsl_render::window::PlaytestHook as _;
+                    pt.sync_sim_snapshot(&snap);
+                }
+                continue;
+            }
+            if let Some(spec) = keys.strip_prefix("save=")
+                && let Some(u) = ui.as_mut()
+                && let Some(sess) = session.as_ref()
+            {
+                use tsl_render::overlay::Overlay as _;
+                let (slot, name) = spec.split_once('/').unwrap_or(("new", spec));
+                u.drive_save(slot, name)?;
+                if let Some(tsl_render::overlay::Request::Save(r)) = u.request() {
+                    let mut cam = p.camera(&default_camera);
+                    cam.fov = args.fov.unwrap_or(fov);
+                    let tga = shots.tga(&scene, &cam, &options)?;
+                    let line = sess.borrow_mut().save(&r, p, Some(&u.sim.runner.server), tga)?;
+                    println!("{line}");
+                }
+                continue;
+            }
             if let Some(gear_spec) = keys.strip_prefix("qa_gear=")
                 && let Some(u) = ui.as_mut()
             {
