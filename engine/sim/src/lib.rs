@@ -57,6 +57,7 @@ pub mod torment_philosophy;
 pub mod companion_cycles;
 pub mod telos_palindrome;
 pub mod undivided;
+pub mod undivided_prestige;
 pub mod alignment_choices;
 pub mod faction_bridge;
 pub mod telos_surface_politics;
