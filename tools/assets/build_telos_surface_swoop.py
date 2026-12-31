@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """
-Project Redemption — 3951 BBY Old Republic Standard-Issue Utility/Patrol Speeder (`pr_tel_surf_swoop.glb`)
+Project Redemption -- 3951 BBY Old Republic Standard-Issue Utility/Patrol Speeder (`pr_tel_surf_swoop.glb`)
 (Blender 4.5 CPU-only `-t 4` + NumPy, 100% Clean-Room Procedural PBR, `extras.odyssey_z_up = true`)
 
-Golden Art Rule — Authentic 3951 BBY Old Republic Standard-Issue Design + Use-Driven Wear:
+Golden Art Rule -- Authentic 3951 BBY Old Republic Standard-Issue Design + Use-Driven Wear:
   - Echoes KOTOR I/II (`PLC_SwpBike1`, Republic Hammerhead-era military craft, Czerka surplus patrol
     speeders): iconic wide-bow forward stabilizer fork & outrigger steering vanes, chunky curved-faceted
     armored Republic cowling, oversized twin horizontal cylindrical ribbed ion-turbine engine pods,
@@ -166,14 +166,14 @@ def build_republic_surplus_hull_textures(size: int = 1024) -> tuple[np.ndarray, 
     height = np.clip(height, 0.0, 1.0)
 
     # Surplus Republic/Czerka weathered battleship slate-drab & muted olive-grey paint
-    # (authentic KOTOR Old Republic military utility palette — zero WWII jeep green, zero racing livery!)
+    # (authentic KOTOR Old Republic military utility palette -- zero WWII jeep green, zero racing livery!)
     base = np.zeros((h, w, 3), dtype=np.float32)
     base[:, :, 0] = 0.30 + panel_tint * 0.85 + (pat - 0.5) * 0.09 + (br - 0.5) * 0.05
     base[:, :, 1] = 0.315 + panel_tint * 0.75 + (pat - 0.5) * 0.09 + (br - 0.5) * 0.05
     base[:, :, 2] = 0.305 + panel_tint * 0.95 + (pat - 0.5) * 0.08 + (br - 0.5) * 0.05
 
     # Subtle faded Old Republic utility stencil band (weathered muted sand-ochre + dark gunmetal border,
-    # heavily chipped by field use — NO bright red/yellow racing livery!)
+    # heavily chipped by field use -- NO bright red/yellow racing livery!)
     stencil_band = ((v > 0.33) & (v < 0.40)).astype(np.float32)
     border_band = (((v > 0.315) & (v <= 0.33)) | ((v >= 0.40) & (v < 0.415))).astype(np.float32)
     chip_mask = np.clip((pat - 0.40) * 3.0 + scratches * 1.25 + edge_wear * 1.15, 0.0, 1.0)
@@ -618,7 +618,7 @@ def add_republic_stabilizer_vane(
     thick_tip: float = 0.032,
 ) -> None:
     """Chunky, faceted Old Republic horizontal steering stabilizer vane (thick beveled utility
-    control flap with heavy gunmetal hinge bracket, actuator rod & armored tip bumper — NOT thin wings!)."""
+    control flap with heavy gunmetal hinge bracket, actuator rod & armored tip bumper -- NOT thin wings!)."""
     sub = bmesh.new()
     v_span = Vector((side * (tip_x - root_x), 0.0, tip_z - root_z))
     n_unit = Vector((v_span.z, 0.0, -v_span.x)).normalized()
@@ -909,7 +909,7 @@ def build_telos_surface_swoop(out_path: Path) -> None:
         #    armored front stabilizer bow bumper + chunky trapezoidal Republic steering vanes!
         # ==================================================================
         for side in (-1.0, 1.0):
-            # Wide bowed upper outrigger arm (sweeps cleanly outward to X = ±0.64 then curves inward to ±0.56!)
+            # Wide bowed upper outrigger arm (sweeps cleanly outward to X = +/-0.64 then curves inward to +/-0.56!)
             bow_upper = [
                 (side * 0.38, -0.86, 0.60),
                 (side * 0.58, -1.28, 0.59),
@@ -1026,7 +1026,7 @@ def build_telos_surface_swoop(out_path: Path) -> None:
 
         # ==================================================================
         # D. OVERSIZED TWIN CYLINDRICAL RIBBED OLD REPUBLIC ION-TURBINE NACELLES
-        #    Flanking the rear reactor housing (`(±0.50, +1.84, 0.50)`, `r = 0.215 m`) —
+        #    Flanking the rear reactor housing (`(+/-0.50, +1.84, 0.50)`, `r = 0.215 m`) --
         #    ZERO jet-fighter V-tail fins! Pure classic KOTOR cylindrical turbine industrial power!
         # ==================================================================
         for side in (-1.0, 1.0):
@@ -1093,7 +1093,7 @@ def build_telos_surface_swoop(out_path: Path) -> None:
 
         # ==================================================================
         # E. VENTRAL REPULSOR PADS, COASTAL-GRIMED SKIDS & ARMORED FOOTPLATES
-        #    Exact footpeg & repulsor anchors preserved: `(±0.46, +0.04, 0.24)`, `(0, -1.02/+0.84, 0.14)`!
+        #    Exact footpeg & repulsor anchors preserved: `(+/-0.46, +0.04, 0.24)`, `(0, -1.02/+0.84, 0.14)`!
         # ==================================================================
         for ry, rr in ((-1.02, 0.22), (0.84, 0.25)):
             add_torus_ring(bm_skids, (0.0, ry, 0.17), major_r=rr, minor_r=0.036, major_segs=24, minor_segs=10)
@@ -1110,7 +1110,7 @@ def build_telos_surface_swoop(out_path: Path) -> None:
             add_beveled_box(bm_skids, (0.0, -0.56, 0.06), (0.76, 0.055, 0.040), bevel=0.005)
             add_beveled_box(bm_skids, (0.0, 0.64, 0.06), (0.76, 0.055, 0.040), bevel=0.005)
 
-            # Rugged armored steel utility footplate stirrups (`X = ±0.46, Y = +0.04, Z = 0.24`)
+            # Rugged armored steel utility footplate stirrups (`X = +/-0.46, Y = +0.04, Z = 0.24`)
             add_tube_between(bm_skids, (side * 0.18, 0.04, 0.25), (side * 0.56, 0.04, 0.24), radius=0.024, segs=12)
             add_tube_between(bm_skids, (side * 0.20, 0.18, 0.33), (side * 0.48, 0.06, 0.24), radius=0.017, segs=10)
             add_beveled_box(bm_skids, (side * 0.46, 0.04, 0.24), (0.22, 0.18, 0.036), bevel=0.005)
@@ -1119,7 +1119,7 @@ def build_telos_surface_swoop(out_path: Path) -> None:
 
         # ==================================================================
         # F. UTILITARIAN MILITARY SADDLE, HANDLEBAR YOKE, CONSOLE & 3-PANE ARMORED GLASS
-        #    Exact saddle & grip anchors preserved: `(0, +0.34, 0.58)` & `(±0.34, -0.15, 0.98)`!
+        #    Exact saddle & grip anchors preserved: `(0, +0.34, 0.58)` & `(+/-0.34, -0.15, 0.98)`!
         # ==================================================================
         def saddle_ring(w_top: float, w_bot: float, z_bot: float, z_top: float, crown: float) -> list[tuple[float, float]]:
             return [
@@ -1148,7 +1148,7 @@ def build_telos_surface_swoop(out_path: Path) -> None:
         add_beveled_box(bm_metal_flat, (0.0, -0.40, 0.85), (0.42, 0.26, 0.12), bevel=0.014, rot_xyz=(0.48, 0.0, 0.0))
         add_quad_panel(bm_console, (0.0, -0.31, 0.905), width=0.30, height=0.15, rot_xyz=(0.48, 0.0, math.pi))
 
-        # Heavy Old Republic twin steering yoke risers & leather-wrapped grips (`(±0.34, -0.15, 0.98)`)
+        # Heavy Old Republic twin steering yoke risers & leather-wrapped grips (`(+/-0.34, -0.15, 0.98)`)
         for side in (-1.0, 1.0):
             add_tube_between(bm_metal_smooth, (side * 0.14, -0.36, 0.78), (side * 0.19, -0.26, 0.97), radius=0.024, segs=12)
             add_tube_between(bm_metal_smooth, (side * 0.19, -0.26, 0.97), (side * 0.39, -0.13, 0.98), radius=0.021, segs=12)

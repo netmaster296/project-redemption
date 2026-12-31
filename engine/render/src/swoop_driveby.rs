@@ -1,10 +1,10 @@
-//! Telos IV Surface Restoration Zone (`231tel` / `233tel`) — Mercenary Swoop Bike Drive-By Attacks.
+//! Telos IV Surface Restoration Zone (`231tel` / `233tel`) -- Mercenary Swoop Bike Drive-By Attacks.
 //!
 //! Deliverable 5 of the Telos Surface Restoration Zone overhaul. Turns the `231tel` mercenary
 //! encampments (Camp #2 Lower Valley / Beach & Camp #1 Upper Plateau Outpost, plus `233tel`
 //! Czerka Site exterior) into kinetic, multi-layered coastal ambushes:
 //!
-//! - **Opportunistic & Camp-Engagement Mounting:** Supports BOTH direct camp engagement (2–3
+//! - **Opportunistic & Camp-Engagement Mounting:** Supports BOTH direct camp engagement (2-3
 //!   mercenaries mounting parked swoops when combat starts) AND peer-to-peer opportunistic sprint-
 //!   to-mount handoffs from `telos_merc_ai.rs` (`available_parked_swoops`, `try_request_mount`,
 //!   `is_creature_mounted`) when an unengaged mercenary is near an unclaimed swoop bike.
@@ -12,7 +12,7 @@
 //!   walkmesh-certified `231tel` beach, coastal shallows, and plateau corridors (`bad_samples = 0`),
 //!   dynamically biased toward the party's live position while enforcing rock/reef clearance,
 //!   tracking ground/water surface smoothly at `0.90 m` hover height with centripetal banking roll
-//!   (up to `±39°`), acceleration pitch, and damped hit-wobble springs.
+//!   (up to `+/-39 deg`), acceleration pitch, and damped hit-wobble springs.
 //! - **Repulsor Surface Plumes & Live GPU Water Wakes:** Detects walkmesh surface material
 //!   (`surfacemat.2da`: `mat 13` shallow coastal bay `Z = 94.12` -> turquoise/white water spray
 //!   rooster-tails + live `SwoopWaterWake` pushed into `telos_surface::push_swoop_wake`; `mat 1`
@@ -20,7 +20,7 @@
 //! - **Roaring Doppler Engine SFX & Telegraphed Twin Red Laser Bursts:** Authentic KOTOR II
 //!   repulsorlift engine loops (`mgs_engine_03l`) with distance attenuation & Doppler pass-by
 //!   pitch shift, firing sweeping telegraphed 6-bolt twin red laser bursts from the exact physical
-//!   cannon muzzles of `pr_tel_surf_swoop.glb` (`(±0.46, -2.38, 0.42)`).
+//!   cannon muzzles of `pr_tel_surf_swoop.glb` (`(+/-0.46, -2.38, 0.42)`).
 //! - **Combat Reactivity, Parryable Ram Passes, Bike Explosion Throw & Timed `[Y] FINISHER!`:**
 //!   - Taking blaster, lightsaber, or Force damage plays metallic impact sparks/SFX and wobbles the bike.
 //!   - Mounted swoops periodically dive into a telegraphed **Ram Charge** (`active_ram_telegraphs()`
@@ -32,7 +32,7 @@
 //!     mercenary prone onto a valid walkmesh point** (`CreatureThrownProne`) for a tight `2.60 s` window
 //!     exposing **`[Y] FINISHER!`** (`active_finisher_prompt(exile_pos)`).
 //!   - Pressing `[Y]` in range during `Prone` (`try_execute_ground_finisher(...)`) lunges into a lethal
-//!     saber coup de grâce (`cb_ls_hithard1` + `CreatureExecuted`). **THE INSTANT `prone_remaining_s` hits
+//!     saber coup de grace (`cb_ls_hithard1` + `CreatureExecuted`). **THE INSTANT `prone_remaining_s` hits
 //!     `0.0` and `GettingUp` (`getupdead`) begins, `active_finisher_prompt(...)` IMMEDIATELY returns `None`!**
 //!   - Force Push/Wave, Stun/Knockdown, or low-HP heavy hits cleanly knock the rider onto valid walkmesh
 //!     (`CreatureDismounted`). All kills sync 1:1 with `tsl-sim` (ZERO softlocks).
@@ -116,7 +116,7 @@ pub const SWOOP_IMMEDIATE_MOUNT_DIST_M: f32 = 2.25;
 pub const SWOOP_MOUNT_SPRINT_SPEED_MPS: f32 = 5.8;
 
 /// Camp #1 Upper Plateau broken idle speeder (`swpbike002`) reserved exclusively for `@party-speeder`
-/// (`player_speeder.rs`) scavenge + Bao-Dur field-repair quest — NEVER claimed or hidden by enemy riders!
+/// (`player_speeder.rs`) scavenge + Bao-Dur field-repair quest -- NEVER claimed or hidden by enemy riders!
 pub const PARTY_BROKEN_SPEEDER_POS_231TEL: Vec3 = Vec3::new(257.54, 195.37, 110.35);
 
 /// Readable parry telegraph window before swoop ram collision (seconds).
@@ -181,8 +181,9 @@ pub const SWOOP_REPULSOR_LOCAL: [Vec3; 2] = [
     Vec3::new(0.0, 0.84, 0.14),
 ];
 
-/// Dedicated `sound_calls::Call::Loop2d` channel base (distinct from arcade racing `0x5000_0001..4`).
-const SWOOP_ENGINE_CH_BASE: u32 = 0x5100_0010;
+/// Dedicated `sound_calls::Call::Loop2d` channel base (`COORDINATION.md` 3.4: disjoint from
+/// arcade racing `0x5000_*`, space combat `0x5100_*`, tank boss `0x5200_*`, and player speeder `0x5300_*`).
+const SWOOP_ENGINE_CH_BASE: u32 = 0x5310_0001;
 const SWOOP_SFX_GROUP: u8 = 14;
 const SWOOP_BOLT_GROUP: u8 = 15;
 const LASER_BOLT_POOL_LEN: usize = 18;
@@ -208,7 +209,7 @@ const OBSTACLE_CYLINDERS_231TEL: [(f32, f32, f32); 3] = [
     (357.5, 319.0, 11.5), // Coastal rock reef north of wading bay (`X=340..375, Y=312..324`)
 ];
 
-/// Corridor A — `231tel` Beach & Coastal Shallows Oval (204.8 m, `bad=0/144`, `min_clear=+4.59 m`,
+/// Corridor A -- `231tel` Beach & Coastal Shallows Oval (204.8 m, `bad=0/144`, `min_clear=+4.59 m`,
 /// traverses Grass, Beach Sand `mat 1`, AND Shallow Bay Water `mat 13`!).
 pub const CORRIDOR_A_BEACH_SHALLOWS: &[[f32; 3]] = &[
     [366.0, 262.0, 93.45],
@@ -226,7 +227,7 @@ pub const CORRIDOR_A_BEACH_SHALLOWS: &[[f32; 3]] = &[
     [360.0, 266.0, 93.45],
 ];
 
-/// Corridor B — `231tel` Camp #2 Wide Beach + Flank Sweep (268.6 m, `bad=0/156`,
+/// Corridor B -- `231tel` Camp #2 Wide Beach + Flank Sweep (268.6 m, `bad=0/156`,
 /// `>4 m` clearance from `Cylinder03`, sweeps through Camp #2, Beach Sand, and Coastal Shallows).
 pub const CORRIDOR_B_CAMP2_SWEEP: &[[f32; 3]] = &[
     [357.0, 250.0, 93.35],
@@ -246,7 +247,7 @@ pub const CORRIDOR_B_CAMP2_SWEEP: &[[f32; 3]] = &[
     [367.0, 245.0, 93.35],
 ];
 
-/// Corridor C — `231tel` Upper Plateau Outpost #1 Circle (91.7 m, `bad=0/84`, `min_clear=+7.53 m`).
+/// Corridor C -- `231tel` Upper Plateau Outpost #1 Circle (91.7 m, `bad=0/84`, `min_clear=+7.53 m`).
 pub const CORRIDOR_C_PLATEAU_OUTPOST: &[[f32; 3]] = &[
     [238.0, 206.0, 110.65],
     [246.0, 218.0, 110.55],
@@ -257,7 +258,7 @@ pub const CORRIDOR_C_PLATEAU_OUTPOST: &[[f32; 3]] = &[
     [238.0, 194.0, 110.85],
 ];
 
-/// Corridor D — `233tel` Czerka Site Exterior Perimeter Loop around `swpbike002` `(499.0, 245.1, 108.96)`.
+/// Corridor D -- `233tel` Czerka Site Exterior Perimeter Loop around `swpbike002` `(499.0, 245.1, 108.96)`.
 pub const CORRIDOR_D_233TEL_EXTERIOR: &[[f32; 3]] = &[
     [486.0, 244.0, 108.90],
     [494.0, 258.0, 108.95],
@@ -411,7 +412,7 @@ pub struct SwoopRamTelegraph {
     /// True during initial thruster spool-up (`elapsed_s < telegraph_s`) as an early visual/audio warning.
     pub is_spooling: bool,
     /// Strictly monotonic parry window (`time_to_impact_s <= SWOOP_RAM_TELEGRAPH_S + 0.05`) when HUD
-    /// flashes `PARRY [LT]!` — guaranteed accepted by `on_ram_parry(...)` with zero long-range flicker!
+    /// flashes `PARRY [LT]!` -- guaranteed accepted by `on_ram_parry(...)` with zero long-range flicker!
     pub parry_window_open: bool,
 }
 
@@ -438,9 +439,9 @@ pub struct SwoopRamParryOutcome {
 /// Recovery state of a mercenary violently thrown from an exploding swoop bike.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GroundedRiderState {
-    /// Sprawled prone on valid walkmesh ground — vulnerable to `[Y] FINISHER!` execution.
+    /// Sprawled prone on valid walkmesh ground -- vulnerable to `[Y] FINISHER!` execution.
     Prone,
-    /// Started rising (`getupdead`) — `[Y] FINISHER!` prompt is IMMEDIATELY gone!
+    /// Started rising (`getupdead`) -- `[Y] FINISHER!` prompt is IMMEDIATELY gone!
     GettingUp,
 }
 
@@ -507,7 +508,7 @@ pub enum SwoopHitResponse {
     Wobbled,
     /// Rider was knocked cleanly off onto valid walkmesh ground (continuing ground combat).
     Dismounted,
-    /// Swoop destroyed or rider killed — dramatic fiery crash-slide explosion triggered!
+    /// Swoop destroyed or rider killed -- dramatic fiery crash-slide explosion triggered!
     CrashDestroyed,
 }
 
@@ -547,7 +548,7 @@ pub enum SwoopSimSyncEvent {
         death_pos: Vec3,
         caused_by_crash: bool,
     },
-    /// Swoop bike exploded while the rider survived — rider was violently thrown prone onto valid
+    /// Swoop bike exploded while the rider survived -- rider was violently thrown prone onto valid
     /// walkmesh ground (`land_pos`) for `prone_duration_s` seconds, opening `[Y] FINISHER!`.
     /// Caller should place rider at `land_pos`, clamp any blast damage so HP stays `>= 1`, and keep
     /// them sprawled prone until `CreatureGettingUp` or `CreatureExecuted` fires!
@@ -559,7 +560,7 @@ pub enum SwoopSimSyncEvent {
         prone_duration_s: f32,
         nonlethal_blast_damage: i32,
     },
-    /// Thrown-prone mercenary started getting up (`getupdead`) — `[Y] FINISHER!` window is OVER and
+    /// Thrown-prone mercenary started getting up (`getupdead`) -- `[Y] FINISHER!` window is OVER and
     /// the mercenary resumes normal ground combat!
     CreatureGettingUp {
         sim_id: u32,
@@ -923,7 +924,7 @@ impl ClosedCatmullRom {
 }
 
 /// Computes realistic banking roll angle (radians) from forward speed `v` (m/s) and horizontal
-/// path curvature `kappa` (rad/m): leans smoothly INTO the turn, clamped to `±39°` (`0.68 rad`).
+/// path curvature `kappa` (rad/m): leans smoothly INTO the turn, clamped to `+/-39 deg` (`0.68 rad`).
 pub fn compute_bank_roll_rad(speed_mps: f32, curvature_xy: f32) -> f32 {
     const G: f32 = 9.81;
     // Lateral centripetal acceleration `a_lat = v^2 * kappa` -> `bank = atan2(a_lat, g)`
@@ -1369,7 +1370,8 @@ impl SwoopDrivebyState {
         self.init_scene_vfx_pools(scene);
     }
 
-    /// Stops all audio loops and hides dynamic VFX pools cleanly on module exit/unload.
+    /// Stops all audio loops, clears all particle/event queues, zeroes dynamic lights,
+    /// and silences emitters in-place (strictly preserving append-only `scene.emitters` indices).
     pub fn shutdown(&mut self, scene: &mut Scene) {
         self.stop_all_audio_loops();
         for &inst in &self.bolt_pool_insts {
@@ -1387,11 +1389,32 @@ impl SwoopDrivebyState {
         {
             i.hidden = true;
         }
+        for &l_idx in &self.light_pool_indices {
+            if let Some(light) = scene.lights.get_mut(l_idx) {
+                light.colour = Vec3::ZERO;
+                light.plain = Vec3::ZERO;
+                light.radius = 0.0;
+                light.lights_objects = false;
+            }
+        }
         for r in &self.riders {
             if let Some(ri) = r.rider_inst {
                 scene.set_external_control(ri, false);
             }
         }
+        self.clear_all_particles();
+        sync_emitter_particles(scene, self.emitters.sand_dust, &self.sand_particles);
+        sync_emitter_particles(scene, self.emitters.water_spray, &self.water_particles);
+        sync_emitter_particles(scene, self.emitters.turf_dust, &self.turf_particles);
+        sync_emitter_particles(scene, self.emitters.thruster, &self.thruster_particles);
+        sync_emitter_particles(scene, self.emitters.sparks, &self.spark_particles);
+        sync_emitter_particles(scene, self.emitters.explosion_fire, &self.fire_particles);
+        sync_emitter_particles(scene, self.emitters.explosion_smoke, &self.smoke_particles);
+        self.bolts.clear();
+        self.light_pulses.clear();
+        self.water_wakes.clear();
+        self.party_hits.clear();
+        self.sim_events.clear();
         self.grounded_targets.clear();
         self.ram_parry_outcomes.clear();
         self.wreck_salvages.clear();
@@ -1760,7 +1783,7 @@ impl SwoopDrivebyState {
             }
         }
 
-        // 3. Fallback Camp-Engagement Mounting (ensures 2–3 mercs dynamically mount when the party
+        // 3. Fallback Camp-Engagement Mounting (ensures 2-3 mercs dynamically mount when the party
         //    engages Camp #2 or Camp #1 even if `telos_merc_ai` is not active or hasn't claimed yet!)
         let party_centroid = compute_party_centroid(&ctx.party);
         if let Some(pc_pos) = party_centroid {
@@ -2074,7 +2097,7 @@ impl SwoopDrivebyState {
 
     /// Called whenever the player (or companion) casts Force Push, Force Whirlwind, or Force Wave.
     ///
-    /// Pass `cone_cos = -1.0` for 360° Force Wave or `cone_cos = 0.35..0.55` for directional Force Push.
+    /// Pass `cone_cos = -1.0` for 360 deg Force Wave or `cone_cos = 0.35..0.55` for directional Force Push.
     /// Cleanly knocks every mounted mercenary inside the blast off their swoop onto the nearest
     /// valid walkmesh point, sends their unmanned swoop spinning into a fiery crash-slide, and
     /// returns all dismounted `sim_id`s.
@@ -2453,7 +2476,7 @@ impl SwoopDrivebyState {
         let to_target = target.pos.truncate() - exile_lunge_xy;
         let exile_facing = to_target.y.atan2(to_target.x);
 
-        // Visceral lethal coup-de-grâce saber flash, spark shower & verified retail impact SFX!
+        // Visceral lethal coup-de-grace saber flash, spark shower & verified retail impact SFX!
         let impact_pt = target.pos + Vec3::Z * 0.45;
         self.spawn_impact_sparks(impact_pt, Vec3::Z, 28);
         self.push_light_pulse(impact_pt + Vec3::Z * 0.35, Vec3::new(1.0, 0.35, 0.16), 9.0, 0.34);
@@ -3251,7 +3274,7 @@ impl SwoopDrivebyState {
         if !in_telegraph && !impact_resolved {
             let is_exile_target = party.first().is_some_and(|p| p.sim_id == target_sim_id);
             if is_exile_target && player_evading && dist_to_target <= SWOOP_RAM_HIT_RADIUS_M {
-                // Clean evade whoosh — zero damage!
+                // Clean evade whoosh -- zero damage!
                 impact_resolved = true;
             } else if is_exile_target
                 && (player_perfect_parry || player_guard)
@@ -4643,7 +4666,7 @@ mod tests {
                 max_tan_step = max_tan_step.max(1.0 - tan_dot);
                 let bank = compute_bank_roll_rad(15.5, cur.curvature_xy).abs();
                 max_bank = max_bank.max(bank);
-                assert!(bank <= 0.681, "{name} banking roll {bank:.3} rad must stay within ±39°");
+                assert!(bank <= 0.681, "{name} banking roll {bank:.3} rad must stay within +/-39 deg");
                 // Every sample on certified 231tel corridors must clear boulders Cylinder01 & Cylinder03!
                 assert!(
                     obstacle_clearance_231tel(cur.pos.truncate()) > -2.5,
@@ -5641,5 +5664,17 @@ mod tests {
         assert!(state.claim_wreck_salvage(1).is_none(), "double-claim must return None");
         assert!(state.salvageable_wrecks().is_empty());
         assert_eq!(state.all_wrecks().len(), 1);
+
+        // Verify audio channel reservation & shutdown clears live particles without shrinking scene.emitters!
+        assert_eq!(SWOOP_ENGINE_CH_BASE, 0x5310_0001);
+        let em_count_before = scene.emitters.len();
+        state.shutdown(&mut scene);
+        assert!(!state.is_enabled());
+        assert_eq!(state.particle_counts(), (0, 0, 0, 0, 0));
+        assert_eq!(
+            scene.emitters.len(),
+            em_count_before,
+            "shutdown must preserve append-only scene.emitters indices"
+        );
     }
 }
