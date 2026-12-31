@@ -78,20 +78,21 @@ use crate::sound_calls::{self, Call};
 /// Re-exported canonical pure-Rust Telos Surface save-gated stagger threat API (`Spec 7.6`),
 /// shared 1:1 with `telos_merc_ai` and Lane A's `engine/rules/src/stagger.rs` drop-in hook.
 pub use crate::telos_merc_ai::{
-    StaggerSaveKind, TELOS_STAGGER_ANTI_STUNLOCK_COOLDOWN_S, TELOS_STAGGER_CLIP_NAME,
-    TELOS_STAGGER_DURATION_S, TELOS_STAGGER_EVADE_CANCEL_AT_S, TELOS_STAGGER_MAX_WINDUP_S,
-    TELOS_STAGGER_MIN_WINDUP_S, TelosStaggerThreat, TelosStaggerThreatKind,
-    TelosStaggerThreatPhase, TelosStaggerThreatQueue,
+    MAX_PENDING_STAGGER_EVENTS, StaggerSaveKind, TELOS_STAGGER_ANTI_STUNLOCK_COOLDOWN_S,
+    TELOS_STAGGER_CLIP_NAME, TELOS_STAGGER_DURATION_S, TELOS_STAGGER_EVADE_CANCEL_AT_S,
+    TELOS_STAGGER_MAX_WINDUP_S, TELOS_STAGGER_MIN_WINDUP_S, TelosStaggerThreat,
+    TelosStaggerThreatKind, TelosStaggerThreatPhase, TelosStaggerThreatQueue,
 };
 
-/// Base Fortitude DC for Telos Surface swoop bike ram / low-pass strafe shockwave stagger threats.
+/// Base Reflex/Fortitude (higher of the two, preferring Reflex on ties) DC for Telos Surface
+/// swoop bike ram / low-pass strafe shockwave stagger threats.
 pub const SWOOP_SHOCKWAVE_BASE_DC: i32 = 16;
 
 /// Pure-ASCII bark used specifically for low-pass swoop strafe salvos (dodge/take-cover, distinct from parryable RamCharge).
 const SWOOP_STRAFE_BARK_TEXT: &str = "Swoop strafe incoming -- dodge or take cover!";
 
-/// Computes the scaled Fortitude DC for a swoop ram or strafe shockwave (`16` base on `231tel`,
-/// scaling to `17` for `233tel` elite camp ram charges).
+/// Computes the scaled Reflex/Fortitude DC for a swoop ram or strafe shockwave (`16` base on
+/// `231tel`, scaling to `17` for `233tel` elite camp ram charges).
 #[inline]
 pub fn swoop_shockwave_dc(module: &str, is_strafe_splash: bool) -> i32 {
     let camp_bonus = if !is_strafe_splash && module.eq_ignore_ascii_case("233tel") {
@@ -2738,11 +2739,34 @@ impl SwoopDrivebyState {
     }
 
     /// Cross-controller anti-stunlock bridge: arms or extends `target_sim_id`'s anti-stunlock
-    /// immunity cooldown (`>= 3.5 s`) when an external controller (such as `TelosMercTacticsController`
-    /// or `RedeemedPlaytest`) connects a stagger impact on that target.
+    /// immunity cooldown (`>= 3.5 s`) strictly when `target_sim_id` **fails** a stagger save
+    /// (from this controller, `TelosMercTacticsController`, or `RedeemedPlaytest`). Resisted hits
+    /// must NOT call this method.
     pub fn record_target_stagger_cooldown(&mut self, target_sim_id: u32, cooldown_s: f32) {
         self.stagger_queue
             .record_target_stagger_cooldown(target_sim_id, cooldown_s);
+    }
+
+    /// Evaluates a deterministic d20 save for `threat` (honoring higher-of-`Reflex`/`Fortitude`,
+    /// preferring `Reflex` on ties) and arms `target_sim_id`'s `>= 3.5 s` anti-stunlock cooldown
+    /// strictly if the save fails (resisted hits leave cooldown unarmed).
+    pub fn resolve_stagger_save_and_record_cooldown(
+        &mut self,
+        threat: &TelosStaggerThreat,
+        fort_bonus: i32,
+        reflex_bonus: i32,
+        will_bonus: i32,
+        d20_roll: u8,
+        defender_immune: bool,
+    ) -> (tsl_rules::Save, bool) {
+        self.stagger_queue.resolve_save_and_record_cooldown(
+            threat,
+            fort_bonus,
+            reflex_bonus,
+            will_bonus,
+            d20_roll,
+            defender_immune,
+        )
     }
 
     /// Returns `true` while `target_sim_id` is protected by the swoop `>= 3.5 s` anti-stunlock grace window.
@@ -3931,13 +3955,13 @@ impl SwoopDrivebyState {
                     0.0,
                 ));
             } else {
+                // Do NOT pre-arm anti-stunlock cooldown before the d20 save roll: resisted strafe
+                // hits must NOT suppress subsequent staggers. Callers arm cooldown via
+                // `record_target_stagger_cooldown` / `resolve_stagger_save_and_record_cooldown`
+                // strictly when the save fails.
                 let phase = if self.stagger_queue.is_target_on_stagger_cooldown(target_sim_id) {
                     TelosStaggerThreatPhase::SuppressedByCooldown
                 } else {
-                    self.stagger_queue.record_target_stagger_cooldown(
-                        target_sim_id,
-                        TELOS_STAGGER_ANTI_STUNLOCK_COOLDOWN_S,
-                    );
                     TelosStaggerThreatPhase::Impact
                 };
                 self.stagger_queue.push(make_swoop_strafe_threat(
@@ -6083,12 +6107,12 @@ mod tests {
         assert!(state.try_request_mount(rider_a, merc_insts[0], 0, Vec3::new(373.2, 245.2, 93.4), &mut scene));
         assert!(state.try_request_mount(rider_b, merc_insts[1], 1, Vec3::new(384.2, 251.8, 93.4), &mut scene));
 
-        // 1. Triggering ram pass emits a 0.45 s Fortitude DC 16 telegraph with parry & dodge windows open.
+        // 1. Triggering ram pass emits a 0.45 s Reflex/Fortitude DC 16 telegraph with parry & dodge windows open.
         assert!(state.trigger_ram_pass(0, 1, exile_pos));
         let active = state.active_stagger_telegraphs();
         assert_eq!(active.len(), 1);
         assert_eq!(active[0].kind, TelosStaggerThreatKind::SwoopRamShockwave);
-        assert_eq!(active[0].save_kind, StaggerSaveKind::Fortitude);
+        assert_eq!(active[0].save_kind, StaggerSaveKind::ReflexOrFortitude);
         assert_eq!(active[0].save_dc, 16);
         assert!((active[0].windup_total_s - SWOOP_RAM_TELEGRAPH_S).abs() < 1e-4);
 
@@ -6109,7 +6133,7 @@ mod tests {
         assert!(!rev_events[0].is_save_check_due());
         assert!(!state.is_target_on_stagger_cooldown(1));
 
-        // 3. Unparried ram from bike 1 emits Fortitude DC 16 Impact AND arms >= 3.5 s anti-stunlock cooldown!
+        // 3. Unparried ram from bike 1 emits ReflexOrFortitude DC 16 Impact WITHOUT pre-arming cooldown!
         assert!(state.trigger_ram_pass(1, 1, exile_pos));
         let _ = state.drain_stagger_threats();
         let ctx_unparried = SwoopUpdateContext {
@@ -6141,22 +6165,43 @@ mod tests {
             player_perfect_parry_active: false,
             player_evading: false,
         };
-        let mut saw_impact = false;
+        let mut ram_impact = None;
         for _ in 0..45 {
             state.update(1.0 / 30.0, &ctx_unparried, &mut scene, None);
             for ev in state.drain_stagger_threats() {
                 if ev.phase == TelosStaggerThreatPhase::Impact {
-                    assert_eq!(ev.save_kind, StaggerSaveKind::Fortitude);
+                    assert_eq!(ev.save_kind, StaggerSaveKind::ReflexOrFortitude);
                     assert_eq!(ev.save_dc, 16);
                     assert!(ev.is_save_check_due());
-                    saw_impact = true;
+                    ram_impact = Some(ev);
                 }
             }
-            if saw_impact {
+            if ram_impact.is_some() {
                 break;
             }
         }
-        assert!(saw_impact, "unparried swoop ram must emit Fortitude DC 16 Impact");
+        let ram_impact = ram_impact.expect("unparried swoop ram must emit ReflexOrFortitude DC 16 Impact");
+        assert!(
+            !state.is_target_on_stagger_cooldown(1),
+            "unparried swoop ram Impact must NOT pre-arm cooldown before save resolution"
+        );
+        // Resisted Fortitude save (Fort 12 > Reflex 4 -> chooses Fort, 6+12=18 >= 16) leaves cooldown unarmed!
+        assert_eq!(
+            state.resolve_stagger_save_and_record_cooldown(&ram_impact, 12, 4, 3, 6, false),
+            (tsl_rules::Save::Fort, false)
+        );
+        assert!(!state.is_target_on_stagger_cooldown(1));
+        // Tie prefers Reflex (Fort 5 == Reflex 5 -> chooses Reflex, 11+5=16 >= 16) and still leaves cooldown unarmed!
+        assert_eq!(
+            state.resolve_stagger_save_and_record_cooldown(&ram_impact, 5, 5, 3, 11, false),
+            (tsl_rules::Save::Reflex, false)
+        );
+        assert!(!state.is_target_on_stagger_cooldown(1));
+        // Failed save (Reflex 6 > Fort 4 -> chooses Reflex, 5+6=11 < 16) strictly arms >= 3.5 s cooldown!
+        assert_eq!(
+            state.resolve_stagger_save_and_record_cooldown(&ram_impact, 4, 6, 3, 5, false),
+            (tsl_rules::Save::Reflex, true)
+        );
         assert!(state.is_target_on_stagger_cooldown(1));
         assert!(state.target_stagger_cooldown_remaining_s(1) >= TELOS_STAGGER_ANTI_STUNLOCK_COOLDOWN_S - 0.1);
 
@@ -6261,7 +6306,23 @@ mod tests {
             "multi-bolt strafe salvo must emit strictly 1 stagger event (zero spam)"
         );
         assert_eq!(strafe_evs[0].phase, TelosStaggerThreatPhase::Impact);
+        assert_eq!(strafe_evs[0].save_kind, StaggerSaveKind::ReflexOrFortitude);
         assert!(!strafe_evs[0].parryable, "strafe threat must not falsely advertise ram-parry");
+        assert!(
+            !state3.is_target_on_stagger_cooldown(1),
+            "strafe Impact must NOT pre-arm cooldown before save resolution"
+        );
+        // Resisted strafe save leaves cooldown unarmed; failed save arms >= 3.5 s cooldown!
+        assert_eq!(
+            state3.resolve_stagger_save_and_record_cooldown(&strafe_evs[0], 10, 4, 2, 8, false),
+            (tsl_rules::Save::Fort, false)
+        );
+        assert!(!state3.is_target_on_stagger_cooldown(1));
+        assert_eq!(
+            state3.resolve_stagger_save_and_record_cooldown(&strafe_evs[0], 2, 4, 2, 5, false),
+            (tsl_rules::Save::Reflex, true)
+        );
+        assert!(state3.is_target_on_stagger_cooldown(1));
         assert!(
             (strafe_evs[0].origin_pos - strafe_evs[0].impact_pos).length() > 1.0,
             "strafe origin_pos must reflect swoop firing origin, not hit_pos"

@@ -1897,18 +1897,21 @@ pub fn applied_locomotion_state(directive: &MercTacticalDirective) -> Option<App
 pub const TELOS_STAGGER_MIN_WINDUP_S: f32 = 0.45;
 /// Maximum readable windup telegraph duration (seconds) for Telos Surface stagger threats.
 pub const TELOS_STAGGER_MAX_WINDUP_S: f32 = 0.85;
-/// Fair per-target anti-stunlock immunity cooldown (seconds) applied after any stagger threat connects.
+/// Fair per-target anti-stunlock immunity cooldown (seconds) applied strictly after a defender
+/// fails a stagger saving throw (resisted hits never arm this cooldown).
 pub const TELOS_STAGGER_ANTI_STUNLOCK_COOLDOWN_S: f32 = 3.5;
 /// Canonical Echo Stagger animation clip name matching Lane A's `engine/rules/src/stagger.rs`.
 pub const TELOS_STAGGER_CLIP_NAME: &str = "rk_echo_stagger";
-/// Full playback duration of `rk_echo_stagger` (seconds), aligned 1:1 with Lane A `stagger.rs`.
-pub const TELOS_STAGGER_DURATION_S: f32 = 0.78;
+/// Full playback duration of `rk_echo_stagger` (seconds), aligned 1:1 with Lane A's exported clip.
+pub const TELOS_STAGGER_DURATION_S: f32 = 0.767;
 /// Recovery timestamp (seconds) at which a staggered defender may cancel with an Evade.
-pub const TELOS_STAGGER_EVADE_CANCEL_AT_S: f32 = 0.58;
+pub const TELOS_STAGGER_EVADE_CANCEL_AT_S: f32 = 0.567;
 /// Punish recovery lock duration (seconds) imposed on a mercenary whose heavy threat is perfect-parried.
 pub const TELOS_PERFECT_PARRY_PUNISH_WINDOW_S: f32 = 1.4;
 /// Rule 7 maximum bloom-safe RGB channel ceiling for world / HUD telegraph glow tints.
 pub const TELOS_TELEGRAPH_MAX_BLOOM_RGB: f32 = 0.76;
+/// Hard upper bound on queued undrained [`TelosStaggerThreat`] events (oldest entries dropped first).
+pub const MAX_PENDING_STAGGER_EVENTS: usize = 64;
 
 const _: () = {
     assert!(TELOS_STAGGER_CLIP_NAME.len() <= 16);
@@ -1918,15 +1921,19 @@ const _: () = {
     assert!(TELOS_STAGGER_EVADE_CANCEL_AT_S < TELOS_STAGGER_DURATION_S);
     assert!(TELOS_PERFECT_PARRY_PUNISH_WINDOW_S >= 1.0);
     assert!(TELOS_TELEGRAPH_MAX_BLOOM_RGB <= 0.76);
+    assert!(MAX_PENDING_STAGGER_EVENTS == 64);
 };
 
 /// KOTOR II d20 saving throw category used by Telos Surface save-gated stagger threats,
-/// matching Lane A's `tsl_rules::stagger::SaveKind` and `tsl_rules::Save` 1:1.
+/// matching Lane A's `engine/rules/src/stagger.rs` and `tsl_rules::Save` 1:1.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum StaggerSaveKind {
     Fortitude,
     Reflex,
     Will,
+    /// Higher of `Reflex` or `Fortitude` (preferring `Reflex` on ties), matching Lane A's
+    /// `SwoopChargeImpact` rule in `engine/rules/src/stagger.rs`.
+    ReflexOrFortitude,
 }
 
 impl StaggerSaveKind {
@@ -1937,16 +1944,42 @@ impl StaggerSaveKind {
             Self::Fortitude => "Fortitude",
             Self::Reflex => "Reflex",
             Self::Will => "Will",
+            Self::ReflexOrFortitude => "Reflex or Fortitude",
         }
     }
 
-    /// Converts 1:1 to `tsl_rules::Save`.
+    /// Converts to the primary `tsl_rules::Save` (`ReflexOrFortitude` uses `Reflex` as tie-break
+    /// primary; prefer [`Self::resolve_save_for_bonuses`] when defender bonuses are known).
     #[inline]
     pub const fn as_rules_save(self) -> tsl_rules::Save {
         match self {
             Self::Fortitude => tsl_rules::Save::Fort,
-            Self::Reflex => tsl_rules::Save::Reflex,
+            Self::Reflex | Self::ReflexOrFortitude => tsl_rules::Save::Reflex,
             Self::Will => tsl_rules::Save::Will,
+        }
+    }
+
+    /// Resolves the exact `tsl_rules::Save` and matching save bonus for a defender, honoring
+    /// higher-of-`Reflex`/`Fortitude` (preferring `Reflex` on ties) for `ReflexOrFortitude`
+    /// to match Lane A `engine/rules/src/stagger.rs` 1:1.
+    #[inline]
+    pub const fn resolve_save_for_bonuses(
+        self,
+        fort_bonus: i32,
+        reflex_bonus: i32,
+        will_bonus: i32,
+    ) -> (tsl_rules::Save, i32) {
+        match self {
+            Self::Fortitude => (tsl_rules::Save::Fort, fort_bonus),
+            Self::Reflex => (tsl_rules::Save::Reflex, reflex_bonus),
+            Self::Will => (tsl_rules::Save::Will, will_bonus),
+            Self::ReflexOrFortitude => {
+                if fort_bonus > reflex_bonus {
+                    (tsl_rules::Save::Fort, fort_bonus)
+                } else {
+                    (tsl_rules::Save::Reflex, reflex_bonus)
+                }
+            }
         }
     }
 }
@@ -1978,8 +2011,9 @@ pub enum TelosStaggerThreatKind {
     VeteranHeavyMeleeCleave,
     /// Uphill minefield / blockade concussion grenade volley (`Reflex` DC 15 base, 0.80 s windup).
     ConcussionGrenadeVolley,
-    /// Swoop bike ram / low-pass strafe shockwave impact (`Fortitude` DC 16 base, 0.45 s windup,
-    /// negated and reversed onto the rider on perfect parry).
+    /// Swoop bike ram / low-pass strafe shockwave impact (higher of `Reflex` or `Fortitude` DC 16
+    /// base, preferring `Reflex` on ties; 0.45 s windup; ram negated and reversed onto the rider
+    /// on perfect parry).
     SwoopRamShockwave,
 }
 
@@ -1997,7 +2031,8 @@ impl TelosStaggerThreatKind {
     pub const fn save_kind(self) -> StaggerSaveKind {
         match self {
             Self::HeavyRepeaterFocusBurst | Self::ConcussionGrenadeVolley => StaggerSaveKind::Reflex,
-            Self::VeteranHeavyMeleeCleave | Self::SwoopRamShockwave => StaggerSaveKind::Fortitude,
+            Self::VeteranHeavyMeleeCleave => StaggerSaveKind::Fortitude,
+            Self::SwoopRamShockwave => StaggerSaveKind::ReflexOrFortitude,
         }
     }
 
@@ -2301,10 +2336,30 @@ impl TelosStaggerThreat {
         }
         i32::from(roll).saturating_add(defender_save_bonus) < self.save_dc
     }
+
+    /// Deterministic KOTOR II d20 Save-vs-DC helper that resolves `ReflexOrFortitude` using the
+    /// defender's higher of `Reflex` / `Fortitude` (preferring `Reflex` on ties), matching Lane A
+    /// `engine/rules/src/stagger.rs` 1:1.
+    /// Returns `(chosen_save, staggered)`.
+    #[inline]
+    pub fn resolve_deterministic_save_with_bonuses(
+        &self,
+        fort_bonus: i32,
+        reflex_bonus: i32,
+        will_bonus: i32,
+        d20_roll: u8,
+        defender_immune: bool,
+    ) -> (tsl_rules::Save, bool) {
+        let (save, bonus) = self
+            .save_kind
+            .resolve_save_for_bonuses(fort_bonus, reflex_bonus, will_bonus);
+        let staggered = self.resolve_deterministic_save(bonus, d20_roll, defender_immune);
+        (save, staggered)
+    }
 }
 
-/// Pure-Rust per-target anti-stunlock cooldown tracker and outbound [`TelosStaggerThreat`] event
-/// queue shared by [`TelosMercTacticsController`] and [`crate::swoop_driveby::SwoopDrivebyState`].
+/// Pure-Rust per-target anti-stunlock cooldown tracker and bounded outbound [`TelosStaggerThreat`]
+/// event queue shared by [`TelosMercTacticsController`] and [`crate::swoop_driveby::SwoopDrivebyState`].
 #[derive(Clone, Debug, Default)]
 pub struct TelosStaggerThreatQueue {
     next_id: u64,
@@ -2324,11 +2379,16 @@ impl TelosStaggerThreatQueue {
     }
 
     /// Advances all per-target anti-stunlock cooldown timers by `dt` seconds.
+    /// Non-finite (`NaN` / `INFINITY`) or non-positive `dt` values are safely ignored so active
+    /// anti-stunlock immunity timers can never be wiped or poisoned.
     pub fn tick(&mut self, dt: f32) {
-        if dt <= 0.0 {
+        if !dt.is_finite() || dt <= 0.0 {
             return;
         }
         self.per_target_cooldown_s.retain(|_, rem| {
+            if !rem.is_finite() {
+                return false;
+            }
             *rem = (*rem - dt).max(0.0);
             *rem > 0.0
         });
@@ -2339,7 +2399,7 @@ impl TelosStaggerThreatQueue {
     pub fn is_target_on_stagger_cooldown(&self, target_sim_id: u32) -> bool {
         self.per_target_cooldown_s
             .get(&target_sim_id)
-            .is_some_and(|&rem| rem > 0.0)
+            .is_some_and(|&rem| rem.is_finite() && rem > 0.0)
     }
 
     /// Returns remaining anti-stunlock immunity time (seconds) for `target_sim_id`.
@@ -2348,25 +2408,75 @@ impl TelosStaggerThreatQueue {
         self.per_target_cooldown_s
             .get(&target_sim_id)
             .copied()
+            .filter(|v| v.is_finite() && *v > 0.0)
             .unwrap_or(0.0)
     }
 
     /// Arms or extends `target_sim_id`'s anti-stunlock cooldown (strictly floored at `>= 3.5 s`).
+    /// Call strictly after a defender **fails** a stagger save (resisted hits must NOT arm this).
+    /// Non-finite `cooldown_s` inputs fall back safely to [`TELOS_STAGGER_ANTI_STUNLOCK_COOLDOWN_S`].
     pub fn record_target_stagger_cooldown(&mut self, target_sim_id: u32, cooldown_s: f32) {
-        let clamped = cooldown_s.max(TELOS_STAGGER_ANTI_STUNLOCK_COOLDOWN_S);
+        let sanitized = if cooldown_s.is_finite() {
+            cooldown_s
+        } else {
+            TELOS_STAGGER_ANTI_STUNLOCK_COOLDOWN_S
+        };
+        let clamped = sanitized.max(TELOS_STAGGER_ANTI_STUNLOCK_COOLDOWN_S);
         let entry = self.per_target_cooldown_s.entry(target_sim_id).or_insert(0.0);
-        *entry = entry.max(clamped);
+        *entry = if entry.is_finite() {
+            entry.max(clamped)
+        } else {
+            clamped
+        };
     }
 
-    /// Pushes an arbitrary [`TelosStaggerThreat`] event onto the outbound queue.
+    /// Resolves a deterministic d20 save for `threat` and arms `target_sim_id`'s `>= 3.5 s`
+    /// anti-stunlock cooldown **strictly when the save fails** (resisted or immune hits leave
+    /// cooldown unarmed, matching Lane A `engine/rules/src/stagger.rs`).
+    ///
+    /// Returns `(chosen_save, staggered)`.
+    pub fn resolve_save_and_record_cooldown(
+        &mut self,
+        threat: &TelosStaggerThreat,
+        fort_bonus: i32,
+        reflex_bonus: i32,
+        will_bonus: i32,
+        d20_roll: u8,
+        defender_immune: bool,
+    ) -> (tsl_rules::Save, bool) {
+        let (save, staggered) = threat.resolve_deterministic_save_with_bonuses(
+            fort_bonus,
+            reflex_bonus,
+            will_bonus,
+            d20_roll,
+            defender_immune,
+        );
+        if staggered {
+            self.record_target_stagger_cooldown(
+                threat.target_sim_id,
+                threat.anti_stunlock_cooldown_s,
+            );
+        }
+        (save, staggered)
+    }
+
+    /// Pushes an arbitrary [`TelosStaggerThreat`] event onto the bounded outbound queue.
+    /// Enforces [`MAX_PENDING_STAGGER_EVENTS`] (`64`) by dropping oldest entries on overflow so
+    /// undrained queues can never grow unboundedly.
     pub fn push(&mut self, threat: TelosStaggerThreat) {
+        if self.events.len() >= MAX_PENDING_STAGGER_EVENTS {
+            let excess = self.events.len() - MAX_PENDING_STAGGER_EVENTS + 1;
+            self.events.drain(..excess);
+        }
         self.events.push(threat);
     }
 
-    /// Resolves an impact event with automatic anti-stunlock enforcement:
-    /// - If `target_sim_id` is already within its `>= 3.5 s` cooldown, emits `SuppressedByCooldown`
-    ///   (never stunlocking the defender!).
-    /// - Otherwise emits `Impact` and arms `target_sim_id`'s `>= 3.5 s` anti-stunlock cooldown.
+    /// Emits an impact event while respecting active anti-stunlock cooldowns:
+    /// - If `target_sim_id` is already within its `>= 3.5 s` cooldown (from a prior **failed**
+    ///   save), emits `SuppressedByCooldown` (never stunlocking the defender!).
+    /// - Otherwise emits `Impact` **without pre-arming cooldown**: callers evaluate the d20 save
+    ///   and call [`Self::record_target_stagger_cooldown`] (or [`Self::resolve_save_and_record_cooldown`])
+    ///   strictly when the save FAILS so resisted hits never suppress subsequent staggers.
     #[allow(clippy::too_many_arguments)]
     pub fn emit_impact_or_cooldown(
         &mut self,
@@ -2383,10 +2493,6 @@ impl TelosStaggerThreatQueue {
         let phase = if self.is_target_on_stagger_cooldown(target_sim_id) {
             TelosStaggerThreatPhase::SuppressedByCooldown
         } else {
-            self.record_target_stagger_cooldown(
-                target_sim_id,
-                TELOS_STAGGER_ANTI_STUNLOCK_COOLDOWN_S,
-            );
             TelosStaggerThreatPhase::Impact
         };
         let ev = TelosStaggerThreat::new(
@@ -2402,7 +2508,7 @@ impl TelosStaggerThreatQueue {
             attacker_stat_mod,
             0.0,
         );
-        self.events.push(ev);
+        self.push(ev);
         ev
     }
 
@@ -2771,11 +2877,33 @@ impl TelosMercTacticsController {
     }
 
     /// Cross-controller anti-stunlock bridge: arms or extends `target_sim_id`'s anti-stunlock
-    /// immunity cooldown (`>= 3.5 s`) when an external controller (such as `SwoopDrivebyState`
-    /// or `RedeemedPlaytest`) connects a stagger impact on that target.
+    /// immunity cooldown (`>= 3.5 s`) strictly when `target_sim_id` **fails** a stagger save
+    /// (from this controller, `SwoopDrivebyState`, or `RedeemedPlaytest`). Resisted hits must NOT
+    /// call this method.
     pub fn record_target_stagger_cooldown(&mut self, target_sim_id: u32, cooldown_s: f32) {
         self.stagger_queue
             .record_target_stagger_cooldown(target_sim_id, cooldown_s);
+    }
+
+    /// Evaluates a deterministic d20 save for `threat` and arms `target_sim_id`'s `>= 3.5 s`
+    /// anti-stunlock cooldown strictly if the save fails (resisted hits leave cooldown unarmed).
+    pub fn resolve_stagger_save_and_record_cooldown(
+        &mut self,
+        threat: &TelosStaggerThreat,
+        fort_bonus: i32,
+        reflex_bonus: i32,
+        will_bonus: i32,
+        d20_roll: u8,
+        defender_immune: bool,
+    ) -> (tsl_rules::Save, bool) {
+        self.stagger_queue.resolve_save_and_record_cooldown(
+            threat,
+            fort_bonus,
+            reflex_bonus,
+            will_bonus,
+            d20_roll,
+            defender_immune,
+        )
     }
 
     /// Returns remaining Perfect-Parry stagger punish recovery time (seconds) on `sim_id`.
@@ -7000,15 +7128,37 @@ mod tests {
 
     #[test]
     fn stagger_threat_dc_scaling_save_kinds_and_deterministic_d20_resolution() {
-        // Verify canonical module scope + Lane A save-kind parity.
+        // Verify canonical module scope + Lane A save-kind & clip-duration parity.
         assert!(is_telos_stagger_gauntlet_module("231tel"));
         assert!(is_telos_stagger_gauntlet_module("233tel"));
         assert!(is_telos_stagger_gauntlet_module("232tel"));
         assert!(!is_telos_stagger_gauntlet_module("204tel"));
+        assert!((TELOS_STAGGER_DURATION_S - 0.767).abs() < 1e-6);
+        assert!((TELOS_STAGGER_EVADE_CANCEL_AT_S - 0.567).abs() < 1e-6);
+        assert_eq!(MAX_PENDING_STAGGER_EVENTS, 64);
         assert_eq!(StaggerSaveKind::Fortitude.as_rules_save(), tsl_rules::Save::Fort);
         assert_eq!(StaggerSaveKind::Reflex.as_rules_save(), tsl_rules::Save::Reflex);
         assert_eq!(StaggerSaveKind::Will.as_rules_save(), tsl_rules::Save::Will);
+        assert_eq!(StaggerSaveKind::ReflexOrFortitude.as_rules_save(), tsl_rules::Save::Reflex);
         assert_eq!(StaggerSaveKind::from(tsl_rules::Save::Will), StaggerSaveKind::Will);
+        assert_eq!(
+            TelosStaggerThreatKind::SwoopRamShockwave.save_kind(),
+            StaggerSaveKind::ReflexOrFortitude
+        );
+
+        // Higher-of-Reflex/Fortitude selection (preferring Reflex on ties), matching Lane A stagger.rs.
+        assert_eq!(
+            StaggerSaveKind::ReflexOrFortitude.resolve_save_for_bonuses(8, 5, 10),
+            (tsl_rules::Save::Fort, 8)
+        );
+        assert_eq!(
+            StaggerSaveKind::ReflexOrFortitude.resolve_save_for_bonuses(5, 8, 10),
+            (tsl_rules::Save::Reflex, 8)
+        );
+        assert_eq!(
+            StaggerSaveKind::ReflexOrFortitude.resolve_save_for_bonuses(6, 6, 10),
+            (tsl_rules::Save::Reflex, 6)
+        );
 
         // Exact baseline DCs for all 4 Telos Surface stagger threats.
         assert_eq!(
@@ -7059,12 +7209,52 @@ mod tests {
             0.0,
         );
         assert_eq!(impact.save_kind, StaggerSaveKind::Reflex);
+        assert!((impact.stagger_duration_s - 0.767).abs() < 1e-6);
+        assert!((impact.evade_cancel_at_s - 0.567).abs() < 1e-6);
         assert!(impact.is_save_check_due());
         assert!(impact.resolve_deterministic_save(5, 8, false));   // 8 + 5 = 13 < 14 -> staggered
         assert!(!impact.resolve_deterministic_save(5, 9, false));  // 9 + 5 = 14 >= 14 -> saved
         assert!(impact.resolve_deterministic_save(25, 1, false));  // nat 1 -> fails
         assert!(!impact.resolve_deterministic_save(-5, 20, false));// nat 20 -> saves
         assert!(!impact.resolve_deterministic_save(-5, 1, true));  // immune -> never staggered
+
+        // Queue overflow cap (MAX_PENDING_STAGGER_EVENTS == 64 drops oldest) + NaN/INF tick safety.
+        let mut q = TelosStaggerThreatQueue::new();
+        for _ in 0..80 {
+            let tid = q.next_threat_id();
+            let _ = q.emit_impact_or_cooldown(
+                tid,
+                TelosStaggerThreatKind::SwoopRamShockwave,
+                200,
+                1,
+                Vec3::ZERO,
+                Vec3::X * 3.0,
+                16,
+                8,
+                2,
+            );
+        }
+        assert_eq!(q.pending().len(), MAX_PENDING_STAGGER_EVENTS);
+        assert_eq!(q.pending()[0].threat_id, 17, "oldest 16 events must be dropped on overflow");
+        assert_eq!(q.pending()[MAX_PENDING_STAGGER_EVENTS - 1].threat_id, 80);
+        // Emitting Impact must NEVER pre-arm anti-stunlock cooldown before save resolution!
+        assert!(!q.is_target_on_stagger_cooldown(1));
+
+        // Guard tick(dt) against NaN / +/-INF / negative dt so active cooldowns are never wiped.
+        q.record_target_stagger_cooldown(1, TELOS_STAGGER_ANTI_STUNLOCK_COOLDOWN_S);
+        q.tick(f32::NAN);
+        q.tick(f32::INFINITY);
+        q.tick(f32::NEG_INFINITY);
+        q.tick(-4.0);
+        q.tick(0.0);
+        assert!(q.is_target_on_stagger_cooldown(1));
+        assert!((q.target_cooldown_remaining_s(1) - TELOS_STAGGER_ANTI_STUNLOCK_COOLDOWN_S).abs() < 1e-6);
+
+        // Non-finite cooldown inputs fall back cleanly to finite 3.5 s baseline.
+        q.record_target_stagger_cooldown(2, f32::NAN);
+        q.record_target_stagger_cooldown(3, f32::INFINITY);
+        assert!((q.target_cooldown_remaining_s(2) - TELOS_STAGGER_ANTI_STUNLOCK_COOLDOWN_S).abs() < 1e-6);
+        assert!((q.target_cooldown_remaining_s(3) - TELOS_STAGGER_ANTI_STUNLOCK_COOLDOWN_S).abs() < 1e-6);
     }
 
     #[test]
@@ -7093,19 +7283,36 @@ mod tests {
         assert!(tele.is_dodge_window_open());
         assert_eq!(ctrl.active_stagger_telegraphs().len(), 1);
 
-        // Advance through 0.65 s windup -> Impact fires & arms >= 3.5 s anti-stunlock cooldown!
-        let mut saw_impact = false;
+        // Advance through 0.65 s windup -> Impact fires WITHOUT pre-arming cooldown before the save roll!
+        let mut impact_ev = None;
         for _ in 0..14 {
             let r = ctrl.tick("231tel", false, 0.05, &[gunner.clone()], &party, &wm, &mut swoops);
             if let Some(ev) = r.stagger_threats.iter().find(|e| e.phase == TelosStaggerThreatPhase::Impact) {
                 assert_eq!(ev.threat_id, tele.threat_id);
                 assert_eq!(ev.save_dc, 14);
                 assert_eq!(ev.save_kind, StaggerSaveKind::Reflex);
-                saw_impact = true;
+                impact_ev = Some(*ev);
                 break;
             }
         }
-        assert!(saw_impact, "HeavyRepeaterFocusBurst must emit Impact after 0.65 s windup");
+        let impact_ev = impact_ev.expect("HeavyRepeaterFocusBurst must emit Impact after 0.65 s windup");
+        assert!(
+            !ctrl.is_target_on_stagger_cooldown(1),
+            "Impact must NOT pre-arm anti-stunlock cooldown before the d20 save roll"
+        );
+
+        // A RESISTED save must NOT arm cooldown (resisted hits never suppress subsequent staggers).
+        let (res_save, res_staggered) =
+            ctrl.resolve_stagger_save_and_record_cooldown(&impact_ev, 4, 9, 4, 10, false);
+        assert_eq!(res_save, tsl_rules::Save::Reflex);
+        assert!(!res_staggered);
+        assert!(!ctrl.is_target_on_stagger_cooldown(1));
+
+        // A FAILED save strictly arms >= 3.5 s anti-stunlock cooldown!
+        let (fail_save, fail_staggered) =
+            ctrl.resolve_stagger_save_and_record_cooldown(&impact_ev, 4, 3, 4, 5, false);
+        assert_eq!(fail_save, tsl_rules::Save::Reflex);
+        assert!(fail_staggered);
         assert!(ctrl.is_target_on_stagger_cooldown(1));
         assert!(ctrl.target_stagger_cooldown_remaining_s(1) >= TELOS_STAGGER_ANTI_STUNLOCK_COOLDOWN_S - 0.1);
 
@@ -7261,7 +7468,8 @@ mod tests {
         assert!(r_cc.stagger_threats.is_empty());
         assert!(ctrl.active_stagger_telegraphs().is_empty());
 
-        // 3. Direct queue anti-stunlock check (two rapid impacts -> second is SuppressedByCooldown).
+        // 3. Direct queue anti-stunlock check: Impact does NOT pre-arm cooldown; a resisted save
+        //    leaves cooldown unarmed, while a FAILED save arms cooldown so the next hit is suppressed.
         let mut q = TelosStaggerThreatQueue::new();
         let id1 = q.next_threat_id();
         let e1 = q.emit_impact_or_cooldown(
@@ -7276,7 +7484,17 @@ mod tests {
             2,
         );
         assert_eq!(e1.phase, TelosStaggerThreatPhase::Impact);
-        assert!(q.is_target_on_stagger_cooldown(1));
+        assert!(!q.is_target_on_stagger_cooldown(1), "Impact must not pre-arm cooldown before save");
+        assert_eq!(
+            q.resolve_save_and_record_cooldown(&e1, 10, 4, 4, 12, false),
+            (tsl_rules::Save::Fort, false)
+        );
+        assert!(!q.is_target_on_stagger_cooldown(1), "resisted save must not arm cooldown");
+        assert_eq!(
+            q.resolve_save_and_record_cooldown(&e1, 2, 4, 4, 5, false),
+            (tsl_rules::Save::Fort, true)
+        );
+        assert!(q.is_target_on_stagger_cooldown(1), "failed save must arm >= 3.5 s cooldown");
         let id2 = q.next_threat_id();
         let e2 = q.emit_impact_or_cooldown(
             id2,
