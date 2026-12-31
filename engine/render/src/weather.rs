@@ -17,6 +17,9 @@ use crate::particles::{self, Emitter, Placement, Values};
 use crate::resources::Resources;
 use crate::scene::{PARTICLE_STEP, PARTICLE_WARM_UP, Scene};
 
+#[path = "polar_snow.rs"]
+pub mod polar_snow;
+
 pub const RAMP_MS: u32 = 6000;
 /// CSWSArea::AIUpdate: the time between rolls.
 pub const ROLL_MS: u32 = 300_000;
@@ -283,9 +286,16 @@ pub struct Weather {
     clock: f64,
     rain: Option<GobSet>,
     snow: Option<GobSet>,
+    /// Extra low-altitude blowing ground spindrift snow emitters active exclusively on `261tel`.
+    polar_spindrift: Option<GobSet>,
     lightning: Option<LightningGob>,
     walkmesh: Option<tsl_walkmesh::Area>,
     room_names: Vec<String>,
+    /// True for Telos Polar Plateau (`261tel`) when enhanced Arctic snowfall/spindrift &
+    /// `polar_snow` accumulation/disturbance are active (`false` under `PR_VANILLA_LIGHTING=1`).
+    is_polar_261tel: bool,
+    /// Continuous wind-swirl phase (radians) driving organic Arctic blizzard gusts on `261tel`.
+    polar_gust_phase: f32,
 }
 
 impl Weather {
@@ -309,8 +319,49 @@ impl Weather {
                 .collect();
             Some(GobSet { instances, emitters })
         };
+        let is_polar_261tel = polar_snow::is_polar_plateau_module(&area.name)
+            && !crate::planetary_lighting::vanilla_lighting_override_disabled();
         let rain = (settings.chance_rain != 0).then(|| gobs(scene, res, "fx_rain")).flatten();
-        let snow = (settings.chance_snow != 0).then(|| gobs(scene, res, "fx_snow")).flatten();
+        let mut snow = (settings.chance_snow != 0).then(|| gobs(scene, res, "fx_snow")).flatten();
+        let polar_spindrift = if is_polar_261tel {
+            polar_snow::reset_polar_snow_state();
+            // Elevate 261tel's primary 6-emitter Arctic snowfall: crisper birthrate, swirling
+            // wind coupling (vanilla 261tel.are has WindPower=0!), and cool icy crystalline tint.
+            if let Some(set) = snow.as_mut() {
+                for (_, base) in &mut set.emitters {
+                    let cur_birth = base.get(particles::key::BIRTHRATE).max(18.0);
+                    base.set(particles::key::BIRTHRATE, &[(cur_birth * 1.55).min(92.0)]);
+                    let cur_rand = base.get(particles::key::RANDVEL).max(0.45);
+                    base.set(particles::key::RANDVEL, &[(cur_rand * 1.45).min(2.2)]);
+                    base.set(particles::key::COLOR_START, &[0.88, 0.94, 1.00]);
+                    base.set(particles::key::COLOR_MID, &[0.82, 0.90, 0.98]);
+                    base.set(particles::key::COLOR_END, &[0.72, 0.84, 0.96]);
+                }
+            }
+            // Add low ground-hugging blowing spindrift emitters sweeping across the snowdrifts.
+            let mut drift = gobs(scene, res, "fx_snow");
+            if let Some(dset) = drift.as_mut() {
+                for (_, base) in &mut dset.emitters {
+                    let cur_birth = base.get(particles::key::BIRTHRATE).max(12.0);
+                    base.set(particles::key::BIRTHRATE, &[(cur_birth * 0.72).min(46.0)]);
+                    base.set(particles::key::VELOCITY, &[2.65]);
+                    base.set(particles::key::RANDVEL, &[1.85]);
+                    base.set(particles::key::GRAV, &[0.18]);
+                    base.set(particles::key::SIZE_START, &[0.065]);
+                    base.set(particles::key::SIZE_MID, &[0.11]);
+                    base.set(particles::key::SIZE_END, &[0.045]);
+                    base.set(particles::key::ALPHA_START, &[0.0]);
+                    base.set(particles::key::ALPHA_MID, &[0.36]);
+                    base.set(particles::key::ALPHA_END, &[0.0]);
+                    base.set(particles::key::COLOR_START, &[0.84, 0.92, 0.99]);
+                    base.set(particles::key::COLOR_MID, &[0.78, 0.88, 0.97]);
+                    base.set(particles::key::COLOR_END, &[0.68, 0.80, 0.94]);
+                }
+            }
+            drift
+        } else {
+            None
+        };
         let lightning = if settings.chance_lightning != 0 {
             let first = scene.lights.len();
             scene.add(res, placed("fx_lightning01"), None).map(|instance| {
@@ -347,12 +398,15 @@ impl Weather {
             clock: 0.0,
             rain,
             snow,
+            polar_spindrift,
             lightning,
             walkmesh,
             room_names,
+            is_polar_261tel,
+            polar_gust_phase: 0.0,
         };
         // Nothing made yet: the emitters quiet, the light out of the scene.
-        for set in [w.rain.clone(), w.snow.clone()].into_iter().flatten() {
+        for set in [w.rain.clone(), w.snow.clone(), w.polar_spindrift.clone()].into_iter().flatten() {
             w.unmake(scene, &set);
         }
         w.lightning_out(scene);
@@ -413,6 +467,9 @@ impl Weather {
         if let Some(set) = self.made.take().and_then(|k| self.set(k).cloned()) {
             self.unmake(scene, &set);
         }
+        if let Some(drift) = self.polar_spindrift.clone() {
+            self.unmake(scene, &drift);
+        }
     }
 
     fn lightning_out(&mut self, scene: &mut Scene) {
@@ -467,6 +524,12 @@ impl Weather {
                     if let Some(set) = self.set(kind).cloned() {
                         self.make(scene, &set, self.view.map(|v| v.camera));
                         self.made = Some(kind);
+                        if kind == 2
+                            && self.is_polar_261tel
+                            && let Some(drift) = self.polar_spindrift.clone()
+                        {
+                            self.make(scene, &drift, self.view.map(|v| v.camera));
+                        }
                     }
                 }
                 _ => return,
@@ -510,7 +573,11 @@ impl Weather {
             .and_then(|i| scene.instances.get(i))
             .map(|i| i.base.w_axis.xyz())
             .unwrap_or(view.camera);
-        let disabled = self.room_disabled(feet);
+        // `261tel` vanilla `.are` leaves `DisableWeather=0` on `261telf` (shuttle crash interior
+        // at X>500) and has no room entry for Polar Vision (`Z>90`); suppress outdoor snowfall in both!
+        let polar_excluded =
+            self.is_polar_261tel && polar_snow::is_polar_snow_excluded_position(feet);
+        let disabled = self.room_disabled(feet) || polar_excluded;
         if !disabled {
             if self.made.is_none() {
                 self.setter(scene, self.kind, self.power);
@@ -521,11 +588,51 @@ impl Weather {
         let zdir = view.orientation * Vec3::Z;
         if let Some(set) = self.made.and_then(|k| self.set(k).cloned()) {
             for (i, &instance) in set.instances.iter().enumerate() {
-                let (position, rotation) = gob_transform(i, view.camera, zdir, feet);
+                let (mut position, mut rotation) = gob_transform(i, view.camera, zdir, feet);
+                if self.is_polar_261tel && self.made == Some(2) {
+                    // Subtle Arctic crosswind sway on snowfall columns for organic blizzard drift.
+                    let sway = (self.polar_gust_phase * 0.7 + i as f32 * 1.05).sin() * 0.45;
+                    position.x += sway;
+                    position.y += (self.polar_gust_phase * 0.5 + i as f32 * 0.85).cos() * 0.35;
+                    rotation = rotation * Quat::from_rotation_x(0.16 * (0.65 + 0.35 * self.polar_gust_phase.sin()));
+                }
                 scene.instances[instance].base = Mat4::from_rotation_translation(rotation, position);
             }
             for (e, _) in &set.emitters {
                 scene.emitters[*e].emitter.wrap = Some(view.camera);
+            }
+        }
+        if self.is_polar_261tel {
+            self.polar_gust_phase += dt * 0.55;
+            let gust_wave = 0.5 + 0.5 * (self.polar_gust_phase * 0.85).sin()
+                * (0.65 + 0.35 * (self.polar_gust_phase * 2.13 + 0.9).cos());
+            let gust_01 = gust_wave.clamp(0.0, 1.0);
+            if self.made == Some(2)
+                && !disabled
+                && let Some(drift) = self.polar_spindrift.clone()
+            {
+                // Low ground-skimming spindrift emitters angled almost horizontally across the snowdrifts.
+                let drift_yaw = self.polar_gust_phase * 0.14 + 0.65;
+                let drift_rot = Quat::from_rotation_z(drift_yaw) * Quat::from_rotation_x(1.22);
+                for (i, &instance) in drift.instances.iter().enumerate() {
+                    let (mut pos, _) = gob_transform(i, view.camera, zdir, feet);
+                    pos.z = feet.z + 4.35 + (i % 2) as f32 * 0.55;
+                    scene.instances[instance].base = Mat4::from_rotation_translation(drift_rot, pos);
+                }
+                for (e, _) in &drift.emitters {
+                    scene.emitters[*e].emitter.wrap = Some(view.camera);
+                }
+            }
+            let snowing_outdoors = !disabled && (self.made == Some(2) || self.kind == 2 || self.settings.chance_snow > 0);
+            let resonance_cues = polar_snow::step_polar_plateau(
+                scene,
+                dt,
+                snowing_outdoors,
+                gust_01,
+                self.ambient_on && !self.hold_lightning,
+            );
+            for cue in resonance_cues {
+                self.thunder.push(cue);
             }
         }
         if self.lightning_made && !disabled && !self.hold_lightning {
@@ -693,7 +800,10 @@ impl Scene {
             self.weather = Some(w);
             return;
         }
-        let sets: Vec<GobSet> = [w.rain.clone(), w.snow.clone()].into_iter().flatten().collect();
+        let sets: Vec<GobSet> = [w.rain.clone(), w.snow.clone(), w.polar_spindrift.clone()]
+            .into_iter()
+            .flatten()
+            .collect();
         let longest = sets
             .iter()
             .flat_map(|s| s.emitters.iter().map(|(_, v)| v.get(particles::key::LIFE_EXP)))
