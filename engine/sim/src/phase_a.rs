@@ -1058,6 +1058,9 @@ pub fn custom_journal_entry(plot_id: &str, state: i64) -> Option<(&'static str, 
     if let Some(entry) = crate::midgame_factions::custom_journal_entry(plot_id, state) {
         return Some(entry);
     }
+    if let Some(entry) = crate::dantooine_politics::custom_journal_entry(plot_id, state) {
+        return Some(entry);
+    }
     None
 }
 
@@ -2857,6 +2860,7 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
     let shop_added = crate::citadel_hangar_shop::ensure_module_hooks(runner);
     let offgrid_added = crate::citadel_offgrid_rooms::ensure_module_hooks(runner);
     let mid_fac_added = crate::midgame_factions::ensure_module_hooks(runner);
+    let dan_pol_added = crate::dantooine_politics::ensure_module_hooks(runner);
     let res_cas_added = crate::resonance_cascades::ensure_module_hooks(runner);
     let pal_added = crate::telos_palindrome::ensure_module_hooks(runner);
     crate::citadel_orbital::ensure_globals(runner);
@@ -2869,6 +2873,7 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
         + shop_added
         + offgrid_added
         + mid_fac_added
+        + dan_pol_added
         + res_cas_added
         + pal_added;
     let module = active_module_lower(runner);
@@ -4316,8 +4321,8 @@ mod tests {
         let mut r = minimal_runner("601dan");
         let spawned = ensure_module_spawns(&mut r);
         assert_eq!(
-            spawned, 2,
-            "601dan must spawn only Sera Vane and Republic Logistics Lt. Maris Tane, zero landing-pad holoterminals"
+            spawned, 4,
+            "601dan must spawn only Sera Vane, Republic Logistics Lt. Maris Tane, and Khoonda political factors, zero landing-pad holoterminals"
         );
         assert!(
             find_placeable_by_tag(&r, TAG_HOLONET).is_none(),
