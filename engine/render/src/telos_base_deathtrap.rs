@@ -1,4 +1,4 @@
-//! Telos Underground Military Base (`232tel`) — HK-50 Style Automated Deathtrap Facility.
+//! Telos Underground Military Base (`232tel`) -- HK-50 Style Automated Deathtrap Facility.
 //!
 //! Transforms the subterranean Republic/Czerka-contested military installation in `232tel` into a
 //! clinical, lethal automated security killbox without spoiling any late-game story revelations:
@@ -26,12 +26,12 @@
 //!      ALL surviving dormant security droids (`g_drd_inact`, `TDROID`, `TDROID2`, `DrdTank`) and
 //!      automated turrets (`TurretI`, `TurretA1..4` unless disabled via `TermSA`).
 //!    - Strictly respects player sabotage (`TermB1` `a_drd_boom` overloading `g_drd_inact` and
-//!      `TermSA` deactivating `TurretA1..4`) — never resurrects dead or disabled defenses.
+//!      `TermSA` deactivating `TurretA1..4`) -- never resurrects dead or disabled defenses.
 //!
 //! 3. **Relentless Automated Turret & Droid Crossfire Support:**
 //!    - Coordinates active turrets and defense droids into staggered sector fireteams so they lay
 //!      down relentless overlapping suppressing bursts rather than clumping in synchronized vanilla
-//!      pauses, flagging Crossfire locks when firing arcs span `>= 60°` around a target.
+//!      pauses, flagging Crossfire locks when firing arcs span `>= 60 deg` around a target.
 //!    - Renders unmistakable 3D additive crimson laser targeting beams (`sweep -> pulsing lock`
 //!      with crisp `"cs_grenbeep"` lock chirp) and live 3D red/ion blaster bolts in `Scene`, plus
 //!      eerie electrical salvage-aftermath sparks around fallen Czerka salvage teams.
@@ -682,7 +682,7 @@ impl TelosBaseDeathtrapState {
         self.active_bolts.iter().filter(|b| b.active).count()
     }
 
-    /// True when 2+ turrets/droids currently hold a `>= 60°` Crossfire Lock on a party member.
+    /// True when 2+ turrets/droids currently hold a `>= 60 deg` Crossfire Lock on a party member.
     pub fn is_crossfire_active(&self) -> bool {
         self.crossfire_active_last_frame
     }
@@ -702,7 +702,7 @@ impl TelosBaseDeathtrapState {
             .map(|c| c.id)
     }
 
-    /// Returns `true` when two firing origins establish a Crossfire arc (`>= 60°`) around `target`.
+    /// Returns `true` when two firing origins establish a Crossfire arc (`>= 60 deg`) around `target`.
     pub fn is_crossfire_angle(origin_a: Vec3, origin_b: Vec3, target: Vec3) -> bool {
         let va = (origin_a - target).truncate().normalize_or_zero();
         let vb = (origin_b - target).truncate().normalize_or_zero();
@@ -957,7 +957,7 @@ impl TelosBaseDeathtrapState {
             if !self.purge_banner_emitted {
                 self.purge_banner_emitted = true;
                 actions.push(BaseDeathtrapAction::HudAlert {
-                    text: "SECURITY GAS VENTS PURGED — ATMOSPHERE CLEARING".to_string(),
+                    text: "SECURITY GAS VENTS PURGED -- ATMOSPHERE CLEARING".to_string(),
                     severity: AlertSeverity::Info,
                     duration_s: 4.0,
                 });
@@ -1171,11 +1171,11 @@ impl TelosBaseDeathtrapState {
                     });
                     let msg = if sealed {
                         format!(
-                            "AIRLOCK SEALED — CONCENTRATED TOXIC GAS IN {}!",
+                            "AIRLOCK SEALED -- CONCENTRATED TOXIC GAS IN {}!",
                             label.to_ascii_uppercase()
                         )
                     } else {
-                        "TOXIC GAS VENTS ACTIVE — DISABLE VIA SECURITY TERMINAL".to_string()
+                        "TOXIC GAS VENTS ACTIVE -- DISABLE VIA SECURITY TERMINAL".to_string()
                     };
                     actions.push(BaseDeathtrapAction::HudAlert {
                         text: msg,
@@ -1372,7 +1372,7 @@ impl TelosBaseDeathtrapState {
                 duration_s: 0.90,
             });
             actions.push(BaseDeathtrapAction::HudAlert {
-                text: "BASE GENERATOR ONLINE — POWER SURGE DETECTED".to_string(),
+                text: "BASE GENERATOR ONLINE -- POWER SURGE DETECTED".to_string(),
                 severity: AlertSeverity::Warning,
                 duration_s: 3.5,
             });
@@ -1406,7 +1406,7 @@ impl TelosBaseDeathtrapState {
                     pitch: -0.05,
                 });
                 actions.push(BaseDeathtrapAction::HudAlert {
-                    text: "SECURITY LOCKDOWN — AUTOMATED DEFENSES ACTIVATING!".to_string(),
+                    text: "SECURITY LOCKDOWN -- AUTOMATED DEFENSES ACTIVATING!".to_string(),
                     severity: AlertSeverity::Critical,
                     duration_s: 4.5,
                 });
@@ -1632,7 +1632,7 @@ impl TelosBaseDeathtrapState {
         if any_crossfire && !self.crossfire_active_last_frame && self.crossfire_alert_cd_s <= 0.0 {
             self.crossfire_alert_cd_s = 8.0;
             actions.push(BaseDeathtrapAction::HudAlert {
-                text: "WARNING: AUTOMATED CROSSFIRE LOCK — BREAK LINE OF SIGHT!".to_string(),
+                text: "WARNING: AUTOMATED CROSSFIRE LOCK -- BREAK LINE OF SIGHT!".to_string(),
                 severity: AlertSeverity::Warning,
                 duration_s: 3.0,
             });
@@ -1884,7 +1884,7 @@ impl TelosBaseDeathtrapState {
         if dir.length_squared() < 1e-4 {
             dir = Vec3::Y;
         }
-        // Subtle clinical dispersion (`±1.4°`) so bolts feel kinetic without unfair aimbot snapping.
+        // Subtle clinical dispersion (`+/-1.4 deg`) so bolts feel kinetic without unfair aimbot snapping.
         let spread_yaw = (self.rng_f32() - 0.5) * 0.048;
         let (s, c) = spread_yaw.sin_cos();
         dir = Vec3::new(dir.x * c - dir.y * s, dir.x * s + dir.y * c, dir.z).normalize_or_zero();
@@ -2798,5 +2798,13 @@ mod tests {
             let low = b.to_ascii_lowercase();
             assert!(!low.contains("hk-50") && !low.contains("factory"), "spoiler leaked: {b}");
         }
+    }
+
+    #[test]
+    fn telos_base_deathtrap_source_is_pure_ascii() {
+        assert!(
+            include_str!("telos_base_deathtrap.rs").is_ascii(),
+            "telos_base_deathtrap.rs must contain strictly pure ASCII bytes for KOTOR II bitmap fonts"
+        );
     }
 }
