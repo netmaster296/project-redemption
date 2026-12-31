@@ -16,6 +16,43 @@ pub const PROPERTY_MIGHTY: u16 = 0x1e;
 /// The form whose lightsaber criticals hit harder.
 const FORM_CRITICAL: i32 = 0x106;
 
+/// Project Redemption custom feat: **Cantina Brawler** (`0x10e` / `270`).
+///
+/// Positioned strictly after retail `feat.2da` (`0..=244`), lightsaber/Force forms
+/// (`0x102..=0x10c`), and `FORCE_RESONANCE` (`0x10d`), placing it at the very end of the
+/// Level-Up and Character Feats menus. Single mechanical effect: adds positive Strength
+/// modifier to unarmed attack damage a second time (`2x STR_mod` total on unarmed strikes).
+/// Zero other effects.
+pub const FEAT_CANTINA_BRAWLER: u16 = 0x10e;
+/// Custom talk-table StrRef for Cantina Brawler's display name (`ResHost::talk_text`).
+pub const STRREF_CANTINA_BRAWLER_NAME: u32 = 0x00F0_010E;
+/// Custom talk-table StrRef for Cantina Brawler's feat card description (`ResHost::talk_text`).
+pub const STRREF_CANTINA_BRAWLER_DESC: u32 = 0x00F0_010F;
+/// Custom icon ResRef for Cantina Brawler (`pack/ui/pr_feat_brawler.{tga,png}`).
+pub const CANTINA_BRAWLER_ICON: &[u8] = b"pr_feat_brawler";
+/// Display name for the Cantina Brawler feat (pure ASCII).
+pub const CANTINA_BRAWLER_NAME: &str = "Cantina Brawler";
+/// KOTOR II feat card description for Cantina Brawler (pure ASCII).
+pub const CANTINA_BRAWLER_DESC: &str = "Prerequisites:\nNone\n\nAdds your Strength modifier to unarmed attack damage a second time (2x STR modifier on unarmed strikes). No other effects.";
+
+/// Extra damage granted by **Cantina Brawler**: adds `+STR_mod` a second time strictly on
+/// unarmed attacks when `str_mod > 0`, and `0` in every other case (negative/zero STR,
+/// armed melee, ranged, or missing feat).
+#[inline]
+pub const fn cantina_brawler_extra_str_damage(has_cantina_brawler: bool, is_unarmed: bool, str_mod: i32) -> i32 {
+    if has_cantina_brawler && is_unarmed && str_mod > 0 { str_mod } else { 0 }
+}
+
+/// Resolves Project Redemption's custom StrRefs for **Cantina Brawler** without mutating `dialog.tlk`.
+#[inline]
+pub const fn cantina_brawler_strref_text(strref: u32) -> Option<&'static str> {
+    match strref & 0x00ff_ffff {
+        STRREF_CANTINA_BRAWLER_NAME => Some(CANTINA_BRAWLER_NAME),
+        STRREF_CANTINA_BRAWLER_DESC => Some(CANTINA_BRAWLER_DESC),
+        _ => None,
+    }
+}
+
 /// The creature's current attack (CSWSCombatRound::GetAttack of the round's index); Left
 /// without a combat round, where the game reads through null.
 pub fn current_attack<W: Creatures + CombatRounds + ?Sized>(w: &W, c: W::Creature) -> Answer<W::Attack> {
@@ -195,6 +232,8 @@ pub fn melee_damage_bonus<W: World + ?Sized>(w: &W, s: W::Stats, offhand: bool) 
         } else {
             total += strength;
         }
+        let unarmed = weapon.is_none() || base.is_some_and(|b| matches!(field(w, b, BaseItemField::ItemType), 0x13 | 0x14));
+        total += cantina_brawler_extra_str_damage(has_feat(w, s, FEAT_CANTINA_BRAWLER), unarmed, strength);
     }
     if weapon_specialization(w, s, weapon)? {
         total += 2;

@@ -240,3 +240,35 @@ fn the_level_up_cuts_the_class_string_to_the_class_name() {
     }
     assert_eq!(seen, 6);
 }
+
+#[test]
+fn retail_install_places_cantina_brawler_last_for_baodur_and_exile() {
+    let Some(res) = resman() else { return };
+    let t = tables(&res);
+    let brawler = tsl_rules::combat::FEAT_CANTINA_BRAWLER;
+    assert!(t.feat(brawler).is_some(), "Cantina Brawler must exist on retail install");
+
+    // Bao-Dur: Tech Specialist (classes.2da row 9, tag "baodur"), pending level-up from Lv6 -> Lv7 or Lv1 -> Lv2.
+    let mut baodur = chargen::Stats::new(&t);
+    baodur.tag = b"baodur".to_vec();
+    baodur.classes[0] = chargen::ClassSlot { class: 9, level: 2 };
+    let mut picker = chargen::FeatPicker::new_for(&t, &mut baodur, false, true);
+    assert_eq!(
+        picker.chart.last().copied(),
+        Some([brawler, 0xffff, 0xffff]),
+        "Cantina Brawler must be strictly the last row of Bao-Dur's Level-Up Feats menu"
+    );
+    assert_eq!(picker.state(brawler), chargen::FeatState::Available);
+    picker.toggle(&t, &baodur, brawler, &|f| format!("{f:05}").into_bytes()).unwrap();
+    picker.accept(&mut baodur).unwrap();
+    assert!(baodur.has_feat(brawler));
+
+    // Exile base Jedi classes (Guardian 3 @ Lv2, Consular 4 @ Lv3, Sentinel 5 @ Lv3): strictly last row and available.
+    for (cls, lv) in [(3u8, 2u8), (4, 3), (5, 3)] {
+        let mut exile = chargen::Stats::new(&t);
+        exile.classes[0] = chargen::ClassSlot { class: cls, level: lv };
+        let ep = chargen::FeatPicker::new_for(&t, &mut exile, false, true);
+        assert_eq!(ep.chart.last().copied(), Some([brawler, 0xffff, 0xffff]), "class {cls} lv {lv}");
+        assert_eq!(ep.state(brawler), chargen::FeatState::Available, "class {cls} lv {lv}");
+    }
+}

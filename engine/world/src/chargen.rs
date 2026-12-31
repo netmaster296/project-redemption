@@ -1179,6 +1179,14 @@ pub fn tiered_feats(t: &Tables) -> Vec<u16> {
             None => out.push(id),
         }
     }
+    // Guarantee "Cantina Brawler" sits strictly at the end of tier 0 (last row in Level-Up and
+    // Character Feats menus), even if a mod adds feat rows past 0x10e.
+    let brawler = tsl_rules::combat::FEAT_CANTINA_BRAWLER;
+    if let Some(pos) = out.iter().position(|&id| id == brawler) {
+        out.remove(pos);
+        let tier0_end = out.iter().position(|&o| t.feat(o).is_some_and(|g| tier(g) > 0)).unwrap_or(out.len());
+        out.insert(tier0_end, brawler);
+    }
     out
 }
 
@@ -1986,5 +1994,100 @@ mod tests {
         assert_eq!(modifier_text(14), "+2");
         assert_eq!(modifier_text(10), "-");
         assert_eq!(modifier_text(8), "-1");
+    }
+
+    #[test]
+    fn cantina_brawler_registered_last_in_menu_and_eligible_for_baodur_and_exile() {
+        let feat_2da = concat!(
+            "2DA V2.0\n\n",
+            "  Label Name Description Icon MinCharLevel MinAttackBonus MinSTR MinDEX MinINT MinWIS MinSpellLvl PrereqFeat1 PrereqFeat2 GainMultiple AllClassesCanUse Category MaxCR SpellId Successor UsesPerDay MasterFeat TargetSelf OrReqFeat0 OrReqFeat1 OrReqFeat2 OrReqFeat3 OrReqFeat4 ReqSkill HostileFeat JGD_List JGD_Granted JGD_PC_Granted JGD_Recom TEC_List TEC_Granted TEC_PC_Granted TEC_Recom DRC_List DRC_Granted DRC_PC_Granted DRC_Recom HANDMAIDEN BAODUR HANHARR HK47 G0T0 ATTON KREIA\n",
+            "0 TOUGHNESS 100 101 if_toughn01 1 0 0 0 0 0 0 **** **** 0 1 0 0 **** **** 0 **** 0 **** **** **** **** **** **** 0 1 0 0 1 0 0 0 1 1 0 0 1 0 0 0 0 0 0 0\n",
+            "1 IMP_TOUGH 102 103 if_toughn02 1 0 0 0 0 0 0 0 **** 0 1 0 0 **** **** 0 **** 0 **** **** **** **** **** **** 0 1 0 0 2 0 0 0 2 1 0 0 2 0 0 0 0 0 0 0\n",
+            "2 CONDITION 104 105 if_cond01 1 0 0 0 0 0 0 **** **** 0 1 0 0 **** **** 0 **** 0 **** **** **** **** **** **** 0 1 0 0 3 0 0 0 3 4 0 0 **** 0 0 0 0 0 0 0\n",
+        );
+        let classes_2da = concat!(
+            "2DA V2.0\n\n",
+            "  Label Name Lower Plural Description Icon HitDie ForceDie AttackBonusTable FeatsTable SavingThrowTable SkillsTable FeatGain PlayerClass SpellCaster PrimaryAbil Str Dex Con Int Wis Cha\n",
+            "0 JGD 10 10 10 11 ic 10 4 bab JGD sav sk JGD 1 1 STR 14 12 14 10 12 10\n",
+            "1 TEC 12 12 12 13 ic 8 0 bab TEC sav sk TEC 0 0 INT 14 12 14 16 10 10\n",
+            "2 DRC 14 14 14 15 ic 10 0 bab DRC sav sk DRC 0 0 DEX 10 16 14 12 10 10\n",
+        );
+        let featgain_2da = concat!(
+            "2DA V2.0\n\n",
+            "  Label JGD_REG JGD_BON TEC_REG TEC_BON DRC_REG DRC_BON\n",
+            "0 1 1 0 1 0 1 0\n",
+            "1 2 1 0 1 0 1 0\n",
+        );
+        let bab_2da = "2DA V2.0\n\n  Label BAB\n0 1 1\n1 2 2\n";
+        let sav_2da = "2DA V2.0\n\n  Label FortSave WillSave RefSave\n0 1 2 2 2\n1 2 3 3 3\n";
+        let skills_2da = "2DA V2.0\n\n  Label Name Description Icon Untrained KeyAbility ArmorCheckPenalty AllClassesCanUse Category MaxCR NPCCanUse DroidCanUse JGD_Class JGD_Reco TEC_Class TEC_Reco DRC_Class DRC_Reco\n0 Comp 20 21 ic 1 INT 0 1 0 0 1 1 1 1 1 1 1 1\n";
+        let races_2da = "2DA V2.0\n\n  Label Name ConverName ConverNameLower NamePlural Description STRAdjust DEXAdjust INTAdjust CHAAdjust WISAdjust CONAdjust Endurance Age Appearance\n0 Human 30 30 30 30 31 0 0 0 0 0 0 0 25 6\n";
+        let master_2da = "2DA V2.0\n\n  Label STRREF DESCRIPTION ICON\n0 1 2 ic\n";
+        let spells_2da = "2DA V2.0\n\n  Label Name SpellDesc IconResRef ForcePoints GoodEvil UserType\n0 1 2 ic 0 N 1\n";
+
+        let read = |name: &str| -> Option<Vec<u8>> {
+            let text = match name.to_ascii_lowercase().as_str() {
+                "feat" => feat_2da,
+                "classes" => classes_2da,
+                "featgain" => featgain_2da,
+                "bab" => bab_2da,
+                "sav" => sav_2da,
+                "skills" => skills_2da,
+                "racialtypes" => races_2da,
+                "masterfeats" => master_2da,
+                "spells" => spells_2da,
+                _ => return None,
+            };
+            Some(text.as_bytes().to_vec())
+        };
+
+        let t = Tables::load(read).expect("synthetic tables");
+        let brawler_id = tsl_rules::combat::FEAT_CANTINA_BRAWLER;
+        let bf = t.feat(brawler_id).expect("Cantina Brawler must be defined");
+        assert_eq!(bf.name, tsl_rules::combat::STRREF_CANTINA_BRAWLER_NAME as i32);
+        assert_eq!(bf.description, tsl_rules::combat::STRREF_CANTINA_BRAWLER_DESC as i32);
+        assert_eq!(&bf.icon[..15], b"pr_feat_brawler");
+        assert_eq!(bf.prereqs, [0xffff, 0xffff]);
+        assert_eq!(bf.npcs[1], 0, "Bao-Dur NPC column must NOT forbid Cantina Brawler");
+
+        // Strictly last in tier 0 of tiered_feats.
+        let tiered = tiered_feats(&t);
+        let tier0: Vec<u16> = tiered.iter().copied().take_while(|&id| t.feat(id).is_some_and(|f| f.prereqs[0] == 0xffff)).collect();
+        assert_eq!(tier0.last().copied(), Some(brawler_id), "Cantina Brawler must be the last tier-0 feat: {tier0:?}");
+
+        // Bao-Dur (tag = "baodur", class 1 = Tech Specialist `TEC`) sees Cantina Brawler strictly
+        // at the very end of the Level-Up Feats chart and can pick + accept it immediately!
+        let mut baodur = Stats::new(&t);
+        baodur.tag = b"baodur".to_vec();
+        baodur.classes[0] = ClassSlot { class: 1, level: 1 };
+        let mut picker = FeatPicker::new_for(&t, &mut baodur, false, true);
+        assert_eq!(picker.chart.last().copied(), Some([brawler_id, 0xffff, 0xffff]), "Cantina Brawler must be last row in Bao-Dur's Level-Up Feats menu");
+        assert_eq!(picker.state(brawler_id), FeatState::Available, "Bao-Dur must be eligible to pick Cantina Brawler");
+        let rec = baodur.recommended_feats(&t, 1, true, false);
+        assert!(!rec.contains(&brawler_id), "Auto-Level-Up recommendations must not be hijacked");
+        picker.toggle(&t, &baodur, brawler_id, &|f| format!("{f:05}").into_bytes()).expect("Bao-Dur picks Cantina Brawler");
+        assert_eq!(picker.state(brawler_id), FeatState::Picked);
+        picker.accept(&mut baodur).expect("accept level-up feat");
+        assert!(baodur.has_feat(brawler_id));
+
+        // Exile (Jedi Guardian `JGD`) is also eligible and sees Cantina Brawler strictly last.
+        let mut exile = Stats::new(&t);
+        exile.classes[0] = ClassSlot { class: 0, level: 1 };
+        let exile_picker = FeatPicker::new_for(&t, &mut exile, false, true);
+        assert_eq!(exile_picker.chart.last().copied(), Some([brawler_id, 0xffff, 0xffff]));
+        assert_eq!(exile_picker.state(brawler_id), FeatState::Available);
+
+        // Droid (`DRC`) is NOT offered Cantina Brawler.
+        let mut droid = Stats::new(&t);
+        droid.classes[0] = ClassSlot { class: 2, level: 1 };
+        let droid_picker = FeatPicker::new_for(&t, &mut droid, false, true);
+        assert!(!droid_picker.chart.iter().any(|r| r[0] == brawler_id));
+        assert_eq!(droid_picker.state(brawler_id), FeatState::Unavailable);
+
+        // Server-side RuleTables & LevelRules agree with client Tables (parity check).
+        let rt = crate::tables::RuleTables::load(read);
+        assert_eq!(rt.feats.len(), t.feats.feats.len());
+        assert!(rt.feats[brawler_id as usize].defined);
+        assert_eq!(rt.level_rules.as_ref().unwrap().feats.len(), rt.feats.len());
     }
 }

@@ -249,4 +249,60 @@ mod tests {
         let two = [1u16, 3, 3];
         assert_eq!(abilities_feat_rows(&two, &rec, &has(&[1, 3])), vec![[1, 3, NONE]]);
     }
+
+    #[test]
+    fn cantina_brawler_appears_at_end_of_character_feats_screen_once_taken() {
+        let brawler = tsl_rules::combat::FEAT_CANTINA_BRAWLER;
+        let rec = |f: u16| -> Option<FeatRow> {
+            let p = match f {
+                1 | 2 => [0xffff, 0xffff],
+                f if f == brawler => [0xffff, 0xffff],
+                3 => [1, 0xffff],
+                _ => return None,
+            };
+            Some(FeatRow { prerequisite: p })
+        };
+        let tiered = [1u16, 2, brawler, 3];
+        let had = [1u16, 2, 3, brawler];
+        let rows = abilities_feat_rows(&tiered, &rec, &|f| had.contains(&f));
+        assert_eq!(rows.last().copied(), Some([u32::from(brawler), NONE, NONE]));
+    }
+
+    #[test]
+    fn cantina_brawler_strings_and_icon_tga_contract() {
+        let name = tsl_rules::combat::cantina_brawler_strref_text(tsl_rules::combat::STRREF_CANTINA_BRAWLER_NAME)
+            .expect("custom name strref");
+        let desc = tsl_rules::combat::cantina_brawler_strref_text(tsl_rules::combat::STRREF_CANTINA_BRAWLER_DESC)
+            .expect("custom desc strref");
+        assert_eq!(name, "Cantina Brawler");
+        assert!(name.is_ascii() && desc.is_ascii());
+        assert!(desc.contains("Strength modifier") && desc.contains("No other effects."));
+
+        let icon_name = std::str::from_utf8(tsl_rules::combat::CANTINA_BRAWLER_ICON).expect("ascii icon resref");
+        assert_eq!(icon_name, "pr_feat_brawler");
+        assert!(icon_name.len() <= 16);
+
+        let candidates = [
+            crate::discover_pack_dir().map(|d| d.join("ui").join(format!("{icon_name}.tga"))),
+            Some(std::path::PathBuf::from(r"C:\Users\Jack\project-redemption\pack\ui").join(format!("{icon_name}.tga"))),
+        ];
+        if let Some(path) = candidates.into_iter().flatten().find(|p| p.is_file()) {
+            let bytes = std::fs::read(&path).expect("read pr_feat_brawler.tga");
+            let tex = tsl_formats::texture::Texture::parse("tga", &bytes).expect("parse uncompressed 32-bit TGA");
+            assert_eq!((tex.width, tex.height), (256, 256));
+            assert_eq!(tex.format, tsl_formats::texture::PixelFormat::Bgra);
+            assert!(tex.uses_alpha(), "icon must carry an alpha silhouette");
+            let raw = &tex.layers[0][0];
+            let w = tex.width as usize;
+            let h = tex.height as usize;
+            let mut border_max_alpha = 0u8;
+            for x in 0..w {
+                border_max_alpha = border_max_alpha.max(raw[x * 4 + 3]).max(raw[((h - 1) * w + x) * 4 + 3]);
+            }
+            for y in 0..h {
+                border_max_alpha = border_max_alpha.max(raw[(y * w) * 4 + 3]).max(raw[(y * w + w - 1) * 4 + 3]);
+            }
+            assert_eq!(border_max_alpha, 0, "outer 1px border must be 100% transparent");
+        }
+    }
 }
