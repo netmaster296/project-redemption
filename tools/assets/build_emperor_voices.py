@@ -64,7 +64,7 @@ PEAK_CEILING_LINEAR = 0.835  # <= -1.56 dBFS (strictly below -1.5 dBFS ceiling)
 
 # Canonical 12-line True Sith Emperor spoken catalog pulled verbatim from `cycles_echoes.rs`.
 # Prompt-only phonetic respellings (`Malakor`, `Dromund Kahss`, `Natheema`, `Exar Koon`,
-# `Rehven`, `Tell-oss`) live strictly in `directed`; `text` preserves canonical subtitle prose 1:1.
+# `Rehven`/`Revven`, `Tellos`, `Dantooeen`) live strictly in `directed`; `text` preserves canonical subtitle prose 1:1.
 EMPEROR_VO_SPEC: list[dict[str, Any]] = [
     {
         "resref": "pr_emp_vo_01",
@@ -301,7 +301,7 @@ EMPEROR_VO_SPEC: list[dict[str, Any]] = [
         "voice": "dan",
         "dsp": "sith_emperor_abyssal",
         "temperature": 0.55,
-        "seed": 8374,
+        "seed": 8418,
         "direction": (
             "Bleak, disdainful challenge -- hollow chill evoking dead Nathema as he scorns "
             "fragile mortal loyalty and invites the Exile's starlight into his dark sky."
@@ -316,7 +316,7 @@ EMPEROR_VO_SPEC: list[dict[str, Any]] = [
             "Still clinging to fragile bonds... as though loyalty among mortals could weigh "
             "against the silence of Nathema. Come beyond the Rim, then, Exile. Search for your "
             "fallen general in the dark between worlds. Bring every ember of hope you gathered "
-            "on Tell-oss and Dan-too-een, and learn how quickly starlight dies when it enters my sky."
+            "on Tellos and Dantooeen, and learn how quickly starlight dies when it enters my sky."
         ),
     },
     {
