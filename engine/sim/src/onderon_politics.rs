@@ -200,11 +200,12 @@ const _: () = {
 pub const POS_502_SADEK: [f32; 3] = [15.84, 20.09, 9.996];
 pub const YAW_502_SADEK: f32 = -1.57;
 
-/// `401dxn` Dxun Mandalorian Camp Gate Perimeter (`401dxnj`, right outside the `402dxn` camp gate,
-/// 0 nearby beasts, >= 4.0 m clear of all retail & custom entities; ~201.6 m from Keldar Ordo):
+/// `401dxn` Dxun Mandalorian Camp Upper Ridge (`401dxnj`, 17.29 m clear outside `To_402`
+/// transition trigger `newtransition001`, 11.41 m from `wp_transabort`, 14.89 m from
+/// `From_402DXN`, > 36 m clear of all props/beasts, ~195 m from Keldar Ordo):
 /// **Clan Ordo Armorer Vesh Kal**.
-pub const POS_401_VESH: [f32; 3] = [2.68, 95.31, 124.775];
-pub const YAW_401_VESH: f32 = -1.57;
+pub const POS_401_VESH: [f32; 3] = [-19.26, 85.64, 118.595];
+pub const YAW_401_VESH: f32 = -0.70;
 
 /// Retail `appearance.2da` rows:
 /// - `473`: `Onderon_Commoner_Mal_02` (Iziz Merchant Guild Factor Orin Sadek; distinct from Hal `472` & Vex `474`)
@@ -819,10 +820,10 @@ pub fn custom_journal_entry(plot_id: &str, state: i64) -> Option<(&'static str, 
             PLANET_ONDERON,
         ),
         20 => (
-            "Clan Ordo Armorer Vesh Kal outside the Mandalorian Camp gate on Dxun is hunting \
-             twelve missing lots of Beskar-alloy breaching warheads whose salvage transponders \
-             pinged along Iziz's freight approaches. Cross-check her lot serials against Merchant \
-             Guild customs logs in Iziz or slice the transponder burst.",
+            "Clan Ordo Armorer Vesh Kal on the upper ridge approaching the Mandalorian Camp on \
+             Dxun is hunting twelve missing lots of Beskar-alloy breaching warheads whose salvage \
+             transponders pinged along Iziz's freight approaches. Cross-check her lot serials \
+             against Merchant Guild customs logs in Iziz or slice the transponder burst.",
             false,
             PLANET_DXUN,
         ),
@@ -2832,6 +2833,61 @@ mod tests {
                         d.object.position(),
                         String::from_utf8_lossy(&d.object.tag).into_owned(),
                     ),
+                    Thing::Trigger(t) if t.is_transition != 0 || !t.linked_to_module.is_empty() => {
+                        let poly: Vec<[f32; 2]> = t
+                            .points
+                            .iter()
+                            .map(|p| [f32::from_bits(p[0]), f32::from_bits(p[1])])
+                            .collect();
+                        let trig_tag = String::from_utf8_lossy(&t.object.tag).into_owned();
+                        if poly.len() >= 3 {
+                            // 2D ray-casting point-in-polygon check
+                            let mut inside = false;
+                            let mut j = poly.len() - 1;
+                            for i in 0..poly.len() {
+                                let (xi, yi) = (poly[i][0], poly[i][1]);
+                                let (xj, yj) = (poly[j][0], poly[j][1]);
+                                if ((yi > pos[1]) != (yj > pos[1]))
+                                    && (pos[0] < (xj - xi) * (pos[1] - yi) / (yj - yi) + xi)
+                                {
+                                    inside = !inside;
+                                }
+                                j = i;
+                            }
+                            assert!(
+                                !inside,
+                                "{module} {} at {pos:?} lies INSIDE transition trigger '{trig_tag}'!",
+                                String::from_utf8_lossy(tag)
+                            );
+                            // Minimum point-to-edge distance >= 4.0 m
+                            let mut min_edge_dist = f32::INFINITY;
+                            for i in 0..poly.len() {
+                                let a = poly[i];
+                                let b = poly[(i + 1) % poly.len()];
+                                let abx = b[0] - a[0];
+                                let aby = b[1] - a[1];
+                                let ab_len2 = abx * abx + aby * aby;
+                                let t_proj = if ab_len2 > 1e-6 {
+                                    (((pos[0] - a[0]) * abx + (pos[1] - a[1]) * aby) / ab_len2)
+                                        .clamp(0.0, 1.0)
+                                } else {
+                                    0.0
+                                };
+                                let cx = a[0] + t_proj * abx;
+                                let cy = a[1] + t_proj * aby;
+                                let d = ((pos[0] - cx).powi(2) + (pos[1] - cy).powi(2)).sqrt();
+                                if d < min_edge_dist {
+                                    min_edge_dist = d;
+                                }
+                            }
+                            assert!(
+                                min_edge_dist >= 4.0,
+                                "{module} {} at {pos:?} is only {min_edge_dist:.2}m from transition trigger '{trig_tag}' (< 4.0m!)",
+                                String::from_utf8_lossy(tag)
+                            );
+                        }
+                        continue;
+                    }
                     _ => continue,
                 };
                 let dx = pos[0] - other_pos[0];
