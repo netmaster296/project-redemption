@@ -78,7 +78,8 @@ pub const ROOM_CIT_YARD: &str = "pr_cit_yard";
 /// Retail Rapid Transit Kiosk dialogue ResRef patched cleanly in memory.
 pub const RETAIL_DLG_INFO_TERM: &str = "200_info_term";
 
-// Display vehicle GLB templates matching `tools/assets/build_citadel_vehicles.py`
+// Display vehicle & architectural room GLB templates matching `tools/assets/build_citadel_{vehicles,yard}.py`
+pub const TPL_YARD_SHELL: &str = "pr_cit_yard";
 pub const TPL_VEH_TS40: &str = "pr_cit_ts40";
 pub const TPL_VEH_CX9: &str = "pr_cit_cx9";
 pub const TPL_VEH_AEGIS4: &str = "pr_cit_aegis4";
@@ -86,6 +87,7 @@ pub const TPL_VEH_VIPERK: &str = "pr_cit_viperk";
 pub const TPL_VEH_VERDANT7: &str = "pr_cit_verdant7";
 
 // Placeable & NPC tags (<= 16 lowercase ASCII bytes)
+pub const TAG_YARD_SHELL: &[u8] = b"pr_m074_shell";
 pub const TAG_YARD_PORT_201: &[u8] = b"pr_m074_port201";
 pub const TAG_YARD_PORT_202: &[u8] = b"pr_m074_port202";
 pub const TAG_YARD_EXIT: &[u8] = b"pr_m074_exit";
@@ -291,7 +293,8 @@ pub const YARD_MECHANIC_POS: [f32; 3] = [215.60, -143.20, YARD_Z];
 pub const YARD_TERMINAL_POS: [f32; 3] = [220.00, -141.40, YARD_Z];
 pub const YARD_LAUNCH_POS: [f32; 3] = [220.00, -136.80, YARD_Z];
 
-/// Showcase pads across Zone 2 Apron (`Y = -124.5`, spaced 7.0 m apart for clean viewing).
+/// Showcase pads across Zone 2 Apron (`Y = -124.5`, spaced 7.0 m apart; narrow hero CX-9 sits
+/// centered on Pad 3 so all 5 real GLB wingspans clear every neighbor & wall with zero overlap).
 pub const YARD_DISPLAY_PADS: [(OrbitalVehicleId, &[u8], &str, &str, [f32; 3]); 5] = [
     (
         OrbitalVehicleId::CzerkaTs40,
@@ -301,24 +304,24 @@ pub const YARD_DISPLAY_PADS: [(OrbitalVehicleId, &[u8], &str, &str, [f32; 3]); 5
         [206.0, -124.5, YARD_Z],
     ),
     (
+        OrbitalVehicleId::ExchangeViperK,
+        TAG_DISP_VIPERK,
+        TPL_VEH_VIPERK,
+        "Exchange Viper-K Skiff [Display Pad 2]",
+        [213.0, -124.5, YARD_Z],
+    ),
+    (
         OrbitalVehicleId::CorellianCx9,
         TAG_DISP_CX9,
         TPL_VEH_CX9,
-        "Corellian CX-9 Interceptor [Display Pad 2]",
-        [213.0, -124.5, YARD_Z],
+        "Corellian CX-9 Interceptor [Display Pad 3]",
+        [220.0, -124.5, YARD_Z],
     ),
     (
         OrbitalVehicleId::TsfAegisIv,
         TAG_DISP_AEGIS4,
         TPL_VEH_AEGIS4,
-        "TSF Aegis-IV Patrol Cutter [Display Pad 3]",
-        [220.0, -124.5, YARD_Z],
-    ),
-    (
-        OrbitalVehicleId::ExchangeViperK,
-        TAG_DISP_VIPERK,
-        TPL_VEH_VIPERK,
-        "Exchange Viper-K Skiff [Display Pad 4]",
+        "TSF Aegis-IV Patrol Cutter [Display Pad 4]",
         [227.0, -124.5, YARD_Z],
     ),
     (
@@ -1109,6 +1112,25 @@ pub fn ensure_module_hooks(runner: &mut Runner) -> usize {
         spawned += 1;
     }
 
+    // 1b. Architectural PBR shell for Module 074 Outer Trade Concourse & Vehicle Yard (`pr_cit_yard.glb`)
+    if spawn_placeable(
+        runner,
+        TAG_YARD_SHELL,
+        TPL_YARD_SHELL,
+        "Module 074 Outer Trade Concourse & Vehicle Yard",
+        PLC_APP_COMP_DARK,
+        YARD_CENTER,
+        0.0,
+        false,
+        "",
+        "",
+        true,
+    )
+    .1
+    {
+        spawned += 1;
+    }
+
     // 2. Exit shuttle bulkhead inside Module 074 Yard
     if spawn_placeable(
         runner,
@@ -1171,7 +1193,8 @@ pub fn ensure_module_hooks(runner: &mut Runner) -> usize {
         spawned += 1;
     }
 
-    // 6. Five 3951 BBY Showcase Orbital Vehicle Pads across Zone 2 Apron
+    // 6. Five 3951 BBY Showcase Orbital Vehicle Pads across Zone 2 Apron (`bearing = 0.0` aligns
+    //    lengthwise +Y noses straight toward the North Orbital Launch Bay with zero pad overlap!)
     for (_veh, tag, tpl, label, pos) in YARD_DISPLAY_PADS {
         if spawn_placeable(
             runner,
@@ -1180,7 +1203,7 @@ pub fn ensure_module_hooks(runner: &mut Runner) -> usize {
             label,
             PLC_APP_SHUTTLE_PAD,
             pos,
-            FRAC_PI_2,
+            0.0,
             false,
             "",
             "",
@@ -2109,6 +2132,7 @@ mod tests {
         assert!(module_lights("003ebo").is_empty());
 
         for tag in [
+            TAG_YARD_SHELL,
             TAG_YARD_PORT_201,
             TAG_YARD_PORT_202,
             TAG_YARD_EXIT,
@@ -2326,10 +2350,21 @@ mod tests {
             let server = Server::load_module(&game, mod_name).expect("load module");
             let mut r = Runner::new(server, defs.clone());
             let spawned = ensure_module_hooks(&mut r);
-            assert_eq!(spawned, 10, "{mod_name}: expected port, exit, 2 terms, Daro, 5 showcase pads");
+            assert_eq!(spawned, 11, "{mod_name}: expected port, yard shell, exit, 2 terms, Daro, 5 showcase pads");
             assert_eq!(ensure_module_hooks(&mut r), 0, "{mod_name}: second ensure idempotent");
 
+            let shell_id = find_placeable_by_tag(&r, TAG_YARD_SHELL).expect("pr_cit_yard room shell spawned");
             let area = r.server.area.as_ref().unwrap();
+            match area.get(ObjectId(shell_id)) {
+                Some(Thing::Placeable(p)) => {
+                    assert_eq!(p.template, resref16(TPL_YARD_SHELL));
+                    let pos = p.object.position();
+                    assert!((pos[0] - YARD_CENTER[0]).abs() < 0.01);
+                    assert!((pos[1] - YARD_CENTER[1]).abs() < 0.01);
+                    assert!((pos[2] - YARD_CENTER[2]).abs() < 0.01);
+                }
+                _ => panic!("{mod_name}: TAG_YARD_SHELL must be a Placeable"),
+            }
             // 1. Live retail portal & return coords walkable & flush on retail `.wok`!
             for (lbl, pt) in [("portal", port_pos), ("return", ret_pos)] {
                 let probe = [pt[0], pt[1], pt[2] + 0.3];
