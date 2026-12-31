@@ -625,6 +625,12 @@ pub fn load(runner: &Runner, resref: &str) -> Option<Dlg> {
     if let Some(patched) = crate::torment_philosophy::patch_dialogue_if_needed(&key, &d) {
         d = patched;
     }
+    if let Some(patched) = crate::telos_palindrome::patch_dialogue_if_needed(&key, &d) {
+        d = patched;
+    }
+    if let Some(patched) = crate::citadel_hangar_shop::patch_dialogue_if_needed(&key, &d) {
+        d = patched;
+    }
     Some(d)
 }
 
@@ -646,12 +652,16 @@ pub fn run_vm(runner: &mut Runner, observer: &mut dyn Observer, name: &[u8], obj
         .or_else(|| crate::phase_d::run_custom_dialogue_script(runner, &name, object))
         .or_else(|| crate::telos_ambush::run_custom_dialogue_script(runner, &name, object))
         .or_else(|| crate::telos_tsf_dispatch::run_custom_dialogue_script(runner, &name, object))
+        .or_else(|| crate::citadel_hangar_shop::run_custom_dialogue_script(runner, &name, object))
         .or_else(|| crate::onderon_diplomat::run_custom_dialogue_script(runner, &name, object))
         .or_else(|| crate::polar_vision::run_custom_dialogue_script(runner, &name, object))
         .or_else(|| crate::torment_philosophy::run_custom_dialogue_script(runner, &name, object))
+        .or_else(|| crate::telos_palindrome::run_custom_dialogue_script(runner, &name, object))
         .or_else(|| crate::undivided::run_custom_dialogue_script(runner, &name, object))
         .or_else(|| crate::faction_bridge::run_custom_dialogue_script(runner, &name, object))
         .or_else(|| crate::telos_surface_politics::run_custom_dialogue_script(runner, &name, object))
+        .or_else(|| crate::midgame_factions::run_custom_dialogue_script(runner, &name, object))
+        .or_else(|| crate::resonance_cascades::run_custom_dialogue_script(runner, &name, object))
     {
         if let Some(v) = custom {
             runner.server.dialogue.vm_result = (3, v as u32);
@@ -665,8 +675,14 @@ pub fn run_vm(runner: &mut Runner, observer: &mut dyn Observer, name: &[u8], obj
         || crate::phase_c::run_custom_object_script(runner, &name, object)
         || crate::phase_d::run_custom_object_script(runner, &name, object)
         || crate::telos_ambush::run_custom_object_script(runner, &name, object)
+        || crate::telos_tsf_dispatch::run_custom_object_script(runner, &name, object)
+        || crate::citadel_hangar_shop::run_custom_object_script(runner, &name, object)
         || crate::onderon_diplomat::run_custom_object_script(runner, &name, object)
         || crate::polar_vision::run_custom_object_script(runner, &name, object)
+        || crate::telos_surface_politics::run_custom_object_script(runner, &name, object)
+        || crate::midgame_factions::run_custom_object_script(runner, &name, object)
+        || crate::resonance_cascades::run_custom_object_script(runner, &name, object)
+        || crate::telos_palindrome::run_custom_object_script(runner, &name, object)
     {
         runner.server.dialogue.notes.push(Note::Script { name, object, ran: 1, result: None });
         return 1;

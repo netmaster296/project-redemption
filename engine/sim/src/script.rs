@@ -398,9 +398,13 @@ impl Runner {
             || crate::phase_d::run_custom_object_script(self, &name, self_object)
             || crate::telos_ambush::run_custom_object_script(self, &name, self_object)
             || crate::telos_tsf_dispatch::run_custom_object_script(self, &name, self_object)
+            || crate::citadel_hangar_shop::run_custom_object_script(self, &name, self_object)
             || crate::onderon_diplomat::run_custom_object_script(self, &name, self_object)
             || crate::polar_vision::run_custom_object_script(self, &name, self_object)
             || crate::telos_surface_politics::run_custom_object_script(self, &name, self_object)
+            || crate::midgame_factions::run_custom_object_script(self, &name, self_object)
+            || crate::resonance_cascades::run_custom_object_script(self, &name, self_object)
+            || crate::telos_palindrome::run_custom_object_script(self, &name, self_object)
         {
             return Some(Ok(()));
         }

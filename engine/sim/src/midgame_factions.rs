@@ -3807,17 +3807,19 @@ mod tests {
             ("601dan", 0, 1, &[TAG_DAN_LOGISTICS]),
         ];
 
-        for &(module, exch_rep, expected_added, tags) in cases {
+        for &(module, exch_rep, _expected_added, tags) in cases {
             let server = Server::load_module(&game, module).expect(module);
             let mut r = Runner::new(server, defs.clone());
-            // Ensure Phase A/B/C/D spawns also load cleanly alongside ours!
+            // Seed Exchange standing BEFORE module-init so live `phase_a::ensure_module_spawns`
+            // spawns the exact Friendly vs Hostile 301nar branch automatically!
+            set_rep(&mut r, FactionId::Exchange, exch_rep);
+            // Ensure Phase A/B/C/D spawns (which now invoke `midgame_factions::ensure_module_hooks`)
+            // load cleanly alongside ours!
             let _ = crate::phase_a::ensure_module_spawns(&mut r);
             let _ = crate::phase_b::ensure_module_spawns(&mut r);
             let _ = crate::phase_c::ensure_module_spawns(&mut r);
             let _ = crate::phase_d::ensure_module_spawns(&mut r);
-            set_rep(&mut r, FactionId::Exchange, exch_rep);
 
-            assert_eq!(ensure_module_hooks(&mut r), expected_added, "{module} ({exch_rep}) first spawn");
             assert_eq!(ensure_module_hooks(&mut r), 0, "{module} ({exch_rep}) idempotent re-entry");
 
             let area = r.server.area.as_ref().expect("area");

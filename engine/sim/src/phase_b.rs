@@ -445,6 +445,7 @@ fn turn_creature_hostile(runner: &mut Runner, target: u32) {
 pub fn on_creature_defeated(runner: &mut Runner, id: u32) {
     crate::onderon_diplomat::on_creature_defeated(runner, id);
     crate::polar_vision::on_creature_defeated(runner, id);
+    crate::midgame_factions::on_creature_defeated(runner, id);
     let Some(tag) = runner.creature_of(id).map(|c| c.data.object.tag.clone()) else {
         return;
     };

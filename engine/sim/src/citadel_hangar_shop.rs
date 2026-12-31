@@ -2256,9 +2256,23 @@ mod tests {
         let defs = crate::script::definitions(&game).expect("nwscript defs");
         let server = Server::load_module(&game, "201tel").expect("load 201tel");
         let mut runner = Runner::new(server, defs);
-        let orig = crate::dialogue::load(&runner, RETAIL_DLG_INFO_TERM)
+        // Read raw unpatched retail `200_info_term.dlg` from `resman` to verify zero disk edits.
+        let raw_bytes = runner
+            .server
+            .resman
+            .read(RETAIL_DLG_INFO_TERM, crate::dialogue::DLG)
+            .expect("read retail 200_info_term.dlg")
             .expect("200_info_term.dlg present in retail 201tel");
+        let gff = tsl_world::gff::File::new(&raw_bytes).expect("gff");
+        let mut no_voice = tsl_dialogue::NoAlienVoice;
+        let orig = Dlg::load(&gff, &res(RETAIL_DLG_INFO_TERM), true, &mut no_voice);
         assert!(orig.ok && orig.entries.len() == 20 && orig.replies.len() == 13);
+
+        // Live `dialogue::load` already auto-patches `200_info_term` in memory!
+        let auto_loaded = crate::dialogue::load(&runner, RETAIL_DLG_INFO_TERM)
+            .expect("dialogue::load auto-patches 200_info_term");
+        assert_eq!(auto_loaded.entries.len(), orig.entries.len() + 3);
+        assert_eq!(auto_loaded.replies.len(), orig.replies.len() + 2);
 
         let patched = patch_dialogue_if_needed(RETAIL_DLG_INFO_TERM, &orig)
             .expect("patch_dialogue_if_needed handles 200_info_term");

@@ -409,6 +409,66 @@ pub fn parse_env_models_toml(toml_text: &str, pack_dir: &Path) -> HashMap<String
     out
 }
 
+/// Loads declarative clean-room `[models]` fragment manifests for Citadel Station's TSF Back
+/// Offices (`pr_tsf_wing_glb`, `pr_tsf_arch_glb`) and 5 Personal Orbital Vehicles
+/// (`pr_cit_{ts40,cx9,aegis4,viperk,verdant7}` + `pr_orb_*` aliases) relative to `pack_dir`,
+/// with direct `pack/models/*.glb` fallback so all 7 assets mount cleanly even when `pack/env_models.toml`
+/// has not yet concatenated the fragments.
+pub fn load_citadel_expansion_models(pack_dir: &Path) -> HashMap<String, PathBuf> {
+    let mut out = HashMap::new();
+    let fragment_names = [
+        "tsf_back_offices_env_models_fragment.toml",
+        "citadel_vehicles_env_models_fragment.toml",
+        "citadel_yard_env_models_fragment.toml",
+    ];
+    let mut search_dirs: Vec<PathBuf> = Vec::new();
+    if let Some(parent) = pack_dir.parent() {
+        search_dirs.push(parent.join("tools").join("assets"));
+    }
+    search_dirs.push(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("tools")
+            .join("assets"),
+    );
+    for frag in fragment_names {
+        for dir in &search_dirs {
+            let p = dir.join(frag);
+            if let Ok(text) = std::fs::read_to_string(&p) {
+                for (k, v) in parse_env_models_toml(&text, pack_dir) {
+                    out.insert(k, v);
+                }
+                break;
+            }
+        }
+    }
+    // Direct `pack/models/*.glb` fallback when running from a deployed pack without `tools/assets/`.
+    for &(key, rel) in &[
+        ("pr_tsf_wing_glb", "models/pr_tsf_wing_glb.glb"),
+        ("pr_tsf_arch_glb", "models/pr_tsf_arch_glb.glb"),
+        ("pr_cit_yard", "models/pr_cit_yard.glb"),
+        ("pr_cit_ts40", "models/pr_cit_ts40.glb"),
+        ("pr_orb_ts40", "models/pr_cit_ts40.glb"),
+        ("pr_cit_cx9", "models/pr_cit_cx9.glb"),
+        ("pr_orb_cx9", "models/pr_cit_cx9.glb"),
+        ("pr_cit_aegis4", "models/pr_cit_aegis4.glb"),
+        ("pr_orb_aegis4", "models/pr_cit_aegis4.glb"),
+        ("pr_cit_viperk", "models/pr_cit_viperk.glb"),
+        ("pr_orb_viperk", "models/pr_cit_viperk.glb"),
+        ("pr_cit_verdant7", "models/pr_cit_verdant7.glb"),
+        ("pr_orb_verd7", "models/pr_cit_verdant7.glb"),
+    ] {
+        if !out.contains_key(key) {
+            let full = pack_dir.join(rel);
+            if full.is_file() {
+                out.insert(key.to_string(), full);
+            }
+        }
+    }
+    out
+}
+
 /// Discovers `pack/env_models.toml` via `crate::discover_pack_dir()` and returns all valid `.glb`
 /// overrides (empty when `PR_VANILLA_LIGHTING=1` or no pack folder exists).
 pub fn load_env_redeemed_models() -> HashMap<String, PathBuf> {
@@ -418,11 +478,15 @@ pub fn load_env_redeemed_models() -> HashMap<String, PathBuf> {
     let Some(pack_dir) = crate::discover_pack_dir() else {
         return HashMap::new();
     };
-    let manifest_path = pack_dir.join("env_models.toml");
-    let Ok(text) = std::fs::read_to_string(&manifest_path) else {
-        return HashMap::new();
+    let mut out = if let Ok(text) = std::fs::read_to_string(pack_dir.join("env_models.toml")) {
+        parse_env_models_toml(&text, &pack_dir)
+    } else {
+        HashMap::new()
     };
-    parse_env_models_toml(&text, &pack_dir)
+    for (k, v) in load_citadel_expansion_models(&pack_dir) {
+        out.insert(k, v);
+    }
+    out
 }
 
 /// Parses `redeemed_anim.toml`'s `[models]` section relative to `pack_dir`, returning all valid
@@ -1762,5 +1826,50 @@ colliders = [
         assert!((wyaw - std::f32::consts::FRAC_PI_2).abs() < 1e-4, "world yaw: {wyaw}");
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn citadel_expansion_models_resolve_all_seven_committed_glbs() {
+        let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..");
+        let pack_dir = repo_root.join("pack");
+        assert!(
+            pack_dir.join("models").is_dir(),
+            "expected pack/models directory at {}",
+            pack_dir.display()
+        );
+        let map = load_citadel_expansion_models(&pack_dir);
+        let expected_keys = [
+            ("pr_tsf_wing_glb", "pr_tsf_wing_glb.glb"),
+            ("pr_tsf_arch_glb", "pr_tsf_arch_glb.glb"),
+            ("pr_cit_ts40", "pr_cit_ts40.glb"),
+            ("pr_orb_ts40", "pr_cit_ts40.glb"),
+            ("pr_cit_cx9", "pr_cit_cx9.glb"),
+            ("pr_orb_cx9", "pr_cit_cx9.glb"),
+            ("pr_cit_aegis4", "pr_cit_aegis4.glb"),
+            ("pr_orb_aegis4", "pr_cit_aegis4.glb"),
+            ("pr_cit_viperk", "pr_cit_viperk.glb"),
+            ("pr_orb_viperk", "pr_cit_viperk.glb"),
+            ("pr_cit_verdant7", "pr_cit_verdant7.glb"),
+            ("pr_orb_verd7", "pr_cit_verdant7.glb"),
+        ];
+        for (key, filename) in expected_keys {
+            let path = map
+                .get(key)
+                .unwrap_or_else(|| panic!("missing Citadel expansion GLB key `{key}`"));
+            assert!(
+                path.ends_with(Path::new("models").join(filename)),
+                "key `{key}` resolved to unexpected path {}",
+                path.display()
+            );
+            let bytes = std::fs::read(path)
+                .unwrap_or_else(|e| panic!("failed to read {}: {e}", path.display()));
+            assert!(
+                bytes.len() > 1024 && &bytes[..4] == b"glTF",
+                "resolved asset {} is not a valid non-empty GLB",
+                path.display()
+            );
+        }
     }
 }

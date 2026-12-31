@@ -1193,6 +1193,7 @@ pub enum ArcadeOutcome {
         frigates_disarmed: u8,
         campaign_segment: Option<SpaceTurretSegment>,
     },
+    Citadel(crate::citadel_orbital::CitadelMissionResult),
 }
 
 static PENDING_LAUNCH: Mutex<Option<ArcadeLaunch>> = Mutex::new(None);
@@ -1274,6 +1275,41 @@ pub fn drain_arcade_outcomes(runner: &mut Runner) {
                     frigates_disarmed,
                     campaign_segment,
                 );
+            }
+            ArcadeOutcome::Citadel(res) => {
+                let _ = crate::citadel_orbital::apply_mission_result(runner, res);
+                let _ = crate::faction_bridge::poll_and_sync(runner);
+                crate::telos_tsf_dispatch::register_dialogues(runner);
+                let _ = crate::citadel_hangar_shop::ensure_module_hooks(runner);
+                if res.succeeded
+                    && let Some(dest) = res.docked_module
+                {
+                    let target_mod = match dest {
+                        crate::citadel_orbital::CitadelModuleId::Residential082 => Some("203tel"),
+                        crate::citadel_orbital::CitadelModuleId::Entertainment081 => Some("202tel"),
+                        crate::citadel_orbital::CitadelModuleId::Docking126 => Some("201tel"),
+                        _ => None,
+                    };
+                    if let Some(dest_mod) = target_mod
+                        && crate::phase_a::active_module_lower(runner) != dest_mod
+                    {
+                        let caller = crate::disturbances::exile_pc(runner).unwrap_or(0);
+                        let _ = runner.engine_call(
+                            "StartNewModule",
+                            &[
+                                Value::String(dest_mod.to_ascii_uppercase()),
+                                Value::String(String::new()),
+                                Value::String(String::new()),
+                                Value::String(String::new()),
+                                Value::String(String::new()),
+                                Value::String(String::new()),
+                                Value::String(String::new()),
+                                Value::String(String::new()),
+                            ],
+                            caller,
+                        );
+                    }
+                }
             }
         }
     }

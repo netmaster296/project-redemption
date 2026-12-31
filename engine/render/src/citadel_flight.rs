@@ -125,7 +125,6 @@ fn orient_along(fwd_in: Vec3, bank_rad: f32) -> Quat {
     }
 }
 
-#[allow(dead_code)]
 fn draw_citadel_panel(hud: &mut Hud2D, x: f32, y: f32, w: f32, h: f32, border: [f32; 4]) {
     let c = 9.0f32.min(w * 0.16).min(h * 0.25);
     let oct = [
@@ -1945,7 +1944,6 @@ impl CitadelFlightState {
 // 3D Procedural Scene (All 8 Citadel Modules, Gridded Traffic Lanes, Docking Rings & Craft)
 // =================================================================================================
 
-#[allow(dead_code)]
 impl CitadelFlightState {
     pub(crate) fn build_scene(
         &self,

@@ -1828,26 +1828,28 @@ pub fn ensure_globals(runner: &mut Runner) {
     }
 }
 
-/// Reads the full [`CitadelOrbitalState`] snapshot directly from `Runner`'s `GLOBALVARS.res`.
-pub fn read_orbital_state(runner: &Runner) -> CitadelOrbitalState {
-    let raw_mods = get_u8_global(runner, GLOBAL_CIT_MODS);
+/// Reads the full [`CitadelOrbitalState`] snapshot directly from `Server`'s `GLOBALVARS.res`.
+pub fn read_orbital_state_server(server: &crate::server::Server) -> CitadelOrbitalState {
+    let get_u8 = |name: &str| globals::get_value_number(&server.globals, name.as_bytes()).1;
+    let get_rep = |key: &str| (get_u8(key) as i8).clamp(-100, 100);
+    let raw_mods = get_u8(GLOBAL_CIT_MODS);
     let discovered_mask = raw_mods | CANON_MODULES_MASK;
-    let active_vehicle = OrbitalVehicleId::from_u8(get_u8_global(runner, GLOBAL_CIT_VEH));
-    let owned_vehicles_mask = get_u8_global(runner, GLOBAL_CIT_VEH_OWN);
+    let active_vehicle = OrbitalVehicleId::from_u8(get_u8(GLOBAL_CIT_VEH));
+    let owned_vehicles_mask = get_u8(GLOBAL_CIT_VEH_OWN);
     let upgrades = VehicleUpgrades {
-        engine_tier: get_u8_global(runner, GLOBAL_CIT_V_ENG).min(MAX_UPGRADE_TIER),
-        weapon_tier: get_u8_global(runner, GLOBAL_CIT_V_WPN).min(MAX_UPGRADE_TIER),
-        shield_tier: get_u8_global(runner, GLOBAL_CIT_V_SHD).min(MAX_UPGRADE_TIER),
-        ecm_tier: get_u8_global(runner, GLOBAL_CIT_V_ECM).min(MAX_UPGRADE_TIER),
+        engine_tier: get_u8(GLOBAL_CIT_V_ENG).min(MAX_UPGRADE_TIER),
+        weapon_tier: get_u8(GLOBAL_CIT_V_WPN).min(MAX_UPGRADE_TIER),
+        shield_tier: get_u8(GLOBAL_CIT_V_SHD).min(MAX_UPGRADE_TIER),
+        ecm_tier: get_u8(GLOBAL_CIT_V_ECM).min(MAX_UPGRADE_TIER),
     };
-    let raw_prosp = get_u8_global(runner, GLOBAL_CIT_PROSP);
-    let prosperity = if raw_prosp == 0 && get_u8_global(runner, GLOBAL_CIT_INIT) == 0 {
+    let raw_prosp = get_u8(GLOBAL_CIT_PROSP);
+    let prosperity = if raw_prosp == 0 && get_u8(GLOBAL_CIT_INIT) == 0 {
         BASELINE_PROSPERITY
     } else {
         raw_prosp.min(100)
     };
-    let tsf_hangar_unlocked = get_u8_global(runner, GLOBAL_TSF_HAIL_DONE) > 0
-        || get_u8_global(runner, GLOBAL_CIT_TSF_OPEN) > 0;
+    let tsf_hangar_unlocked =
+        get_u8(GLOBAL_TSF_HAIL_DONE) > 0 || get_u8(GLOBAL_CIT_TSF_OPEN) > 0;
 
     CitadelOrbitalState {
         discovered_mask,
@@ -1855,19 +1857,24 @@ pub fn read_orbital_state(runner: &Runner) -> CitadelOrbitalState {
         owned_vehicles_mask,
         upgrades,
         prosperity,
-        republic_invest_tier: get_u8_global(runner, GLOBAL_CIT_INV_REP).min(MAX_INVESTMENT_TIER),
-        exchange_invest_tier: get_u8_global(runner, GLOBAL_CIT_INV_EXC).min(MAX_INVESTMENT_TIER),
-        tsf_ops_completed: get_u8_global(runner, GLOBAL_CIT_TSF_OPS),
-        exchange_ops_completed: get_u8_global(runner, GLOBAL_CIT_EXC_OPS),
-        escort_ops_completed: get_u8_global(runner, GLOBAL_CIT_ESC_OPS),
+        republic_invest_tier: get_u8(GLOBAL_CIT_INV_REP).min(MAX_INVESTMENT_TIER),
+        exchange_invest_tier: get_u8(GLOBAL_CIT_INV_EXC).min(MAX_INVESTMENT_TIER),
+        tsf_ops_completed: get_u8(GLOBAL_CIT_TSF_OPS),
+        exchange_ops_completed: get_u8(GLOBAL_CIT_EXC_OPS),
+        escort_ops_completed: get_u8(GLOBAL_CIT_ESC_OPS),
         tsf_hangar_unlocked,
-        rep_tsf: get_rep_i8(runner, GLOBAL_REP_TSF),
-        rep_exchange: get_rep_i8(runner, GLOBAL_REP_EXCH),
-        rep_ithorians: get_rep_i8(runner, GLOBAL_REP_ITHOR),
-        rep_czerka: get_rep_i8(runner, GLOBAL_REP_CZERKA),
-        rep_republic: get_rep_i8(runner, GLOBAL_REP_REPUB),
-        rep_hutts: get_rep_i8(runner, GLOBAL_REP_HUTTS),
+        rep_tsf: get_rep(GLOBAL_REP_TSF),
+        rep_exchange: get_rep(GLOBAL_REP_EXCH),
+        rep_ithorians: get_rep(GLOBAL_REP_ITHOR),
+        rep_czerka: get_rep(GLOBAL_REP_CZERKA),
+        rep_republic: get_rep(GLOBAL_REP_REPUB),
+        rep_hutts: get_rep(GLOBAL_REP_HUTTS),
     }
+}
+
+/// Reads the full [`CitadelOrbitalState`] snapshot directly from `Runner`'s `GLOBALVARS.res`.
+pub fn read_orbital_state(runner: &Runner) -> CitadelOrbitalState {
+    read_orbital_state_server(&runner.server)
 }
 
 /// Writes the owned orbital fields of [`CitadelOrbitalState`] back to `Runner`'s `GLOBALVARS.res`.
@@ -2265,14 +2272,36 @@ pub fn queue_pending_orbital_launch(req: PendingOrbitalLaunch) {
     }
 }
 
-/// Peeks the next pending orbital launch without consuming either queue (for diagnostics/tests).
+fn map_shop_launch(req: crate::citadel_hangar_shop::ShopOrbitalLaunch) -> Option<PendingOrbitalLaunch> {
+    use crate::citadel_hangar_shop::ShopOrbitalLaunch;
+    match req {
+        ShopOrbitalLaunch::None => None,
+        ShopOrbitalLaunch::FreeRoamFromKiosk => Some(PendingOrbitalLaunch {
+            kind: CitadelMissionKind::FreeRoamDiscovery,
+            origin: CitadelModuleId::Entertainment081,
+            tsf_warrant: None,
+        }),
+        ShopOrbitalLaunch::FreeRoamFromYard | ShopOrbitalLaunch::YardTestFlight => {
+            Some(PendingOrbitalLaunch {
+                kind: CitadelMissionKind::FreeRoamDiscovery,
+                origin: CitadelModuleId::OuterTrade074,
+                tsf_warrant: None,
+            })
+        }
+    }
+}
+
+/// Peeks the next pending orbital launch without consuming any queue (for diagnostics/tests).
 pub fn peek_any_pending_orbital_launch() -> Option<PendingOrbitalLaunch> {
     if let Ok(slot) = PENDING_ORBITAL_LAUNCH.lock()
         && let Some(req) = *slot
     {
         return Some(req);
     }
-    map_tsf_launch_code(crate::telos_tsf_dispatch::peek_pending_tsf_patrol_launch())
+    if let Some(req) = map_tsf_launch_code(crate::telos_tsf_dispatch::peek_pending_tsf_patrol_launch()) {
+        return Some(req);
+    }
+    map_shop_launch(crate::citadel_hangar_shop::peek_pending_shop_orbital_launch())
 }
 
 fn map_tsf_launch_code(code: u8) -> Option<PendingOrbitalLaunch> {
@@ -2296,30 +2325,23 @@ fn map_tsf_launch_code(code: u8) -> Option<PendingOrbitalLaunch> {
     }
 }
 
-/// Consumes any pending Citadel Local Orbital Flight launch queued from either `citadel_orbital`
-/// (e.g. Wave 2 `citadel_hangar_shop` / `200_info_term` Rapid Transit kiosk) or `202tel` TSF
-/// Shuttle Hangar (`telos_tsf_dispatch::take_pending_tsf_patrol_launch`).
-///
-/// Post-rebase `engine/render/src/window.rs` / `playsim.rs` call site (10 lines, zero sim edits):
-/// ```ignore
-/// if let Some(req) = tsl_sim::citadel_orbital::take_any_pending_orbital_launch() {
-///     let state = tsl_sim::citadel_orbital::read_orbital_state(&sim.runner);
-///     self.citadel_flight = Some(tsl_render::citadel_flight::CitadelFlightState::new(
-///         req.kind, req.origin, state,
-///     ));
-/// }
-/// // On `CitadelFlightState::take_finished_result() -> Some(res)`:
-/// let _ = tsl_sim::citadel_orbital::apply_mission_result(&mut sim.runner, res);
-/// tsl_sim::telos_tsf_dispatch::register_dialogues(&mut sim.runner);
-/// ```
+/// Consumes any pending Citadel Local Orbital Flight launch queued from `citadel_orbital`,
+/// `202tel` TSF Shuttle Hangar (`telos_tsf_dispatch::take_pending_tsf_patrol_launch`), or
+/// Module 074 Vehicle Yard / `200_info_term` Rapid Transit kiosk
+/// (`citadel_hangar_shop::take_pending_shop_orbital_launch`).
 pub fn take_any_pending_orbital_launch() -> Option<PendingOrbitalLaunch> {
     if let Ok(mut slot) = PENDING_ORBITAL_LAUNCH.lock()
         && let Some(req) = slot.take()
     {
         return Some(req);
     }
-    let code = crate::telos_tsf_dispatch::take_pending_tsf_patrol_launch()?;
-    map_tsf_launch_code(code)
+    if let Some(code) = crate::telos_tsf_dispatch::take_pending_tsf_patrol_launch()
+        && let Some(req) = map_tsf_launch_code(code)
+    {
+        return Some(req);
+    }
+    let shop = crate::citadel_hangar_shop::take_pending_shop_orbital_launch()?;
+    map_shop_launch(shop)
 }
 
 // =================================================================================================

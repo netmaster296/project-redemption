@@ -1006,6 +1006,7 @@ pub enum ArcadeCompletion {
         frigates_disarmed: u8,
         campaign_segment: Option<tsl_sim::phase_d::SpaceTurretSegment>,
     },
+    Citadel(tsl_sim::citadel_orbital::CitadelMissionResult),
 }
 
 // --- 3D Textured, 3D Untextured & 2D HUD GPU Vertex / Uniform Types ---------------------------------
@@ -5088,6 +5089,7 @@ struct QuestEndingSession {
 enum ActiveArcade {
     Swoop(SwoopRaceState),
     Starfighter(StarfighterState),
+    Citadel(crate::citadel_flight::CitadelFlightState),
     Boarding(BoardingSession),
     QuestEnding(QuestEndingSession),
 }
@@ -6466,6 +6468,11 @@ impl Drop for PhaseDArcadeHost {
                 crate::space_combat::stop_all_space_loops();
                 crate::space_combat::stop_space_music();
             }
+            Some(ActiveArcade::Citadel(ref mut c)) => {
+                c.stop_audio();
+                crate::citadel_flight::stop_all_citadel_loops();
+                crate::citadel_flight::stop_citadel_music();
+            }
             Some(ActiveArcade::Boarding(_)) | Some(ActiveArcade::QuestEnding(_)) => {
                 crate::space_voice::stop_hk47();
             }
@@ -6589,6 +6596,29 @@ impl PhaseDArcadeHost {
                 ActiveArcade::Starfighter(sf)
             }
         });
+    }
+
+    /// Launches a live Citadel Station Local Orbital Flight session (`citadel_flight.rs`) inside
+    /// the unified 3D arcade host (6-DoF flight, Swoop HUD, gridded orbital traffic, TSF patrols,
+    /// Exchange smuggling, and module docking).
+    pub fn launch_citadel(
+        &mut self,
+        kind: tsl_sim::citadel_orbital::CitadelMissionKind,
+        orbital_state: tsl_sim::citadel_orbital::CitadelOrbitalState,
+        origin: Option<tsl_sim::citadel_orbital::CitadelModuleId>,
+    ) {
+        stop_all_swoop_loops();
+        crate::space_combat::stop_all_space_loops();
+        crate::citadel_flight::stop_all_citadel_loops();
+        self.keys.clear();
+        self.mouse_fire = false;
+        self.mouse_boost = false;
+        self.reset_pad_latches();
+        self.pending_completions.clear();
+        let mut flight =
+            crate::citadel_flight::CitadelFlightState::new(kind, orbital_state, origin);
+        flight.enable_live_audio();
+        self.active = Some(ActiveArcade::Citadel(flight));
     }
 
     /// Launches directly into the Pirate Cargo Freighter interior boarding module (used by `--space-board`).
@@ -7117,6 +7147,31 @@ impl PhaseDArcadeHost {
                     }
                 }
             }
+            Some(ActiveArcade::Citadel(c)) => {
+                if c.phase != crate::citadel_flight::CitadelFlightPhase::Active {
+                    if just(b::A) || just(b::B) || just(b::START) {
+                        want_exit = true;
+                    }
+                } else if just(b::START) {
+                    want_exit = true;
+                } else {
+                    let mut pad = crate::space_combat::FlightPadInput::default();
+                    pad.active = true;
+                    pad.yaw = smooth_axis(lx, 0.16);
+                    pad.pitch = smooth_axis(ly, 0.16);
+                    pad.roll = smooth_axis(frame.right.0, 0.16);
+                    pad.throttle = rt > 0.20 || has(b::RIGHT_SHOULDER);
+                    pad.brake = lt > 0.20 || has(b::LEFT_SHOULDER);
+                    pad.fire_blasters = has(b::A);
+                    pad.launch_spw = just(b::B);
+                    pad.deploy_flares = just(b::X);
+                    pad.switch_target = just(b::Y);
+                    pad.cycle_radar = just(b::BACK);
+                    pad.toggle_fa = hat_just(0);
+                    pad.switch_cam = hat_just(180);
+                    c.set_pad_input(pad);
+                }
+            }
             Some(ActiveArcade::Boarding(b)) => {
                 b.state.handle_pad(frame, self.pad_prev_buttons, self.pad_prev_hat);
                 if b.state.is_finished() {
@@ -7154,6 +7209,9 @@ impl PhaseDArcadeHost {
         match &self.active {
             Some(ActiveArcade::Swoop(s)) => s.finished,
             Some(ActiveArcade::Starfighter(s)) => s.finished,
+            Some(ActiveArcade::Citadel(c)) => {
+                c.phase != crate::citadel_flight::CitadelFlightPhase::Active
+            }
             Some(ActiveArcade::Boarding(b)) => b.state.is_finished(),
             Some(ActiveArcade::QuestEnding(q)) => q.state.is_finished(),
             None => false,
@@ -7279,13 +7337,18 @@ impl PhaseDArcadeHost {
     fn finish_and_exit(&mut self) {
         let was_swoop = matches!(self.active, Some(ActiveArcade::Swoop(_)));
         let was_space = matches!(self.active, Some(ActiveArcade::Starfighter(_)));
+        let was_citadel = matches!(self.active, Some(ActiveArcade::Citadel(_)));
         stop_all_swoop_loops();
         crate::space_combat::stop_all_space_loops();
+        crate::citadel_flight::stop_all_citadel_loops();
         if was_swoop {
             stop_swoop_music();
         }
         if was_space {
             crate::space_combat::stop_space_music();
+        }
+        if was_citadel {
+            crate::citadel_flight::stop_citadel_music();
         }
         if let Some(mode) = self.active.take() {
             match mode {
@@ -7300,6 +7363,11 @@ impl PhaseDArcadeHost {
                 ActiveArcade::Starfighter(s) => {
                     self.last_starfighter_camera = Some(s.camera_mode);
                     self.pending_completions.push_back(Self::build_starfighter_completion(&s));
+                }
+                ActiveArcade::Citadel(mut c) => {
+                    c.stop_audio();
+                    self.pending_completions
+                        .push_back(ArcadeCompletion::Citadel(c.build_mission_result()));
                 }
                 ActiveArcade::Boarding(b) => {
                     if let Some(res) = b.state.result().cloned() {
@@ -7366,6 +7434,9 @@ impl PhaseDArcadeHost {
                     trigger_starfighter_handoff = true;
                 }
             }
+            Some(ActiveArcade::Citadel(c)) => {
+                c.step(dt, &self.keys, self.mouse_fire, self.mouse_boost);
+            }
             Some(ActiveArcade::Boarding(b)) => {
                 b.state.step(dt, &self.keys);
                 if b.state.is_finished() {
@@ -7417,6 +7488,10 @@ impl PhaseDArcadeHost {
                     }
                 }
                 (None, u, Vec::new(), inst, needed, v3, va, v2)
+            }
+            ActiveArcade::Citadel(c) => {
+                let (u, v3, va, v2, _) = c.build_scene(aspect);
+                (None, u, Vec::new(), Vec::new(), Vec::new(), v3, va, v2)
             }
             ActiveArcade::Boarding(b) => {
                 let (u, tb, v3, va, v2) = b.state.build_scene(aspect, size);

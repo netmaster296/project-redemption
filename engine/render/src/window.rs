@@ -3900,6 +3900,9 @@ impl Viewer {
                     frigates_disarmed,
                     campaign_segment,
                 },
+                crate::phase_d_arcade::ArcadeCompletion::Citadel(res) => {
+                    tsl_sim::phase_d::ArcadeOutcome::Citadel(res)
+                }
             };
             tsl_sim::phase_d::push_arcade_outcome(out);
             if campaign_handoff {
@@ -3933,6 +3936,22 @@ impl Viewer {
         }
         if let Some(req) = tsl_sim::phase_d::take_pending_arcade_launch() {
             self.arcade.launch(req);
+            self.keys.clear();
+            self.left_held = false;
+            self.look_raw = false;
+            self.update_look();
+        }
+        if !self.arcade.is_active()
+            && let Some(req) = tsl_sim::citadel_orbital::take_any_pending_orbital_launch()
+        {
+            let orbital_state = self
+                .overlay
+                .as_deref()
+                .and_then(|o| o.server())
+                .map(tsl_sim::citadel_orbital::read_orbital_state_server)
+                .unwrap_or_default();
+            self.arcade
+                .launch_citadel(req.kind, orbital_state, Some(req.origin));
             self.keys.clear();
             self.left_held = false;
             self.look_raw = false;

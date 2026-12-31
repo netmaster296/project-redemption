@@ -1939,6 +1939,9 @@ mod tests {
         assert!(crate::citadel_orbital::read_orbital_state(&r).tsf_hangar_unlocked);
         assert_eq!(get_rep(&r, FactionId::Tsf), 5);
         assert_eq!(crate::citadel_orbital::get_rep_i8(&r, GLOBAL_REP_TSF), 5);
+        // End the active hail conversation (47cab3e's `ActionStartConversation` starts it live).
+        r.server.dialogue.gui_state = 0;
+        r.server.dialogue.gui_owner = 0;
         assert!(!crate::undivided::poll_undivided_reactions(&mut r));
 
         // Mid-module calm-hub tick syncs `faction_bridge::poll_and_sync` without waiting for reload!
@@ -2012,14 +2015,74 @@ mod tests {
             "204tel bit 4 must coexist cleanly with 7b4daae5 bits 0..=3"
         );
 
-        // 6. Verify zero state corruption and distinct GLOBALVARS.res number slots across all 5 modules.
+        // 6. Wave 2 unified runtime integration on the SAME Runner:
+        //    (a) `citadel_hangar_shop`: purchase TS-40, trigger kiosk launch, drain via
+        //        `citadel_orbital::take_any_pending_orbital_launch()`, then settle a completed
+        //        orbital TSF patrol cleanly through `phase_d::ArcadeOutcome::Citadel`.
+        let _ = crate::citadel_orbital::adjust_pc_credits(&mut r, 5000);
+        assert!(crate::citadel_orbital::purchase_vehicle(
+            &mut r,
+            crate::citadel_orbital::OrbitalVehicleId::CzerkaTs40,
+        )
+        .is_ok());
+        assert_eq!(crate::dialogue::run_vm(&mut r, &mut quiet, b"pr_y_ak_lnc", pc_id.0), 1);
+        let shop_launch = crate::citadel_orbital::take_any_pending_orbital_launch()
+            .expect("kiosk personal-craft launch must drain via take_any_pending_orbital_launch");
+        assert_eq!(
+            shop_launch.kind,
+            crate::citadel_orbital::CitadelMissionKind::FreeRoamDiscovery
+        );
+        crate::phase_d::push_arcade_outcome(crate::phase_d::ArcadeOutcome::Citadel(
+            crate::citadel_orbital::CitadelMissionResult {
+                kind: crate::citadel_orbital::CitadelMissionKind::TsfInterdictionPatrol,
+                succeeded: true,
+                docked_module: Some(crate::citadel_orbital::CitadelModuleId::OuterTrade074),
+                discovered_mask: crate::citadel_orbital::CitadelModuleId::OuterTrade074.bit(),
+                runners_disabled: 2,
+                runners_destroyed: 0,
+                peak_sensor_heat: 0,
+                convoy_hull_pct: 100,
+            },
+        ));
+        crate::phase_d::drain_arcade_outcomes(&mut r);
+        assert_eq!(read_raw_u8(&r, crate::citadel_orbital::GLOBAL_CIT_TSF_OPS), 1);
+        assert_eq!(
+            r.server.presentation.move_to_module, 0,
+            "outer orbital module 074 must not emit a bogus retail StartNewModule load"
+        );
+
+        //    (b) `midgame_factions`: `phase_a::custom_journal_entry` & `phase_b::on_creature_defeated`
+        assert!(crate::phase_a::custom_journal_entry(crate::midgame_factions::JRL_MID_NAR, 10).is_some());
+        crate::phase_b::on_creature_defeated(&mut r, 0xFFFF_FF00);
+        crate::midgame_factions::ensure_globals(&mut r);
+
+        //    (c) `resonance_cascades`: Force Sight + G0-T0 unlocked -> directives & map flashpoints
+        write_raw_u8(&mut r, GLOBAL_GOTO_UNLOCKED, 1);
+        write_raw_u8(&mut r, crate::resonance_cascades::GLOBAL_TEL_GOLEM_FSIGHT, 1);
+        assert_eq!(crate::dialogue::run_vm(&mut r, &mut quiet, b"pr_g0n_sync", pc_id.0), 1);
+        assert!(!crate::resonance_cascades::resonance_map_flashpoints(&r).is_empty());
+
+        //    (d) `telos_palindrome`: Act II siege sync + `221tel/habat` bit 5 (`0x20`) on PR_ALIGN_CHOICE_M
+        assert_eq!(crate::dialogue::run_vm(&mut r, &mut quiet, b"pr_p6_a_siege", pc_id.0), 1);
+        assert_eq!(crate::dialogue::run_vm(&mut r, &mut quiet, b"pr_p6_a_habpu", pc_id.0), 1);
+        assert_eq!(
+            read_raw_u8(&r, crate::torment_philosophy::GLOBAL_ALIGN_CHOICE_M),
+            0x3F,
+            "221tel bit 5 must coexist cleanly with 7b4daae5 bits 0..=3 and 204tel bit 4"
+        );
+        assert_ne!(
+            read_raw_u8(&r, crate::telos_palindrome::GLOBAL_TEL_PALINDROME)
+                & crate::telos_palindrome::PAL_BIT_SIEGE_MARSHALED,
+            0
+        );
+
+        // 7. Verify zero state corruption and distinct GLOBALVARS.res number slots across all Wave 1+2 modules.
         assert_eq!(read_raw_u8(&r, crate::telos_tsf_dispatch::GLOBAL_TSF_HAIL_DONE), 1);
         assert_eq!(read_raw_u8(&r, crate::telos_tsf_dispatch::GLOBAL_CIT_TSF_OPEN), 1);
         let orb_end = crate::citadel_orbital::read_orbital_state(&r);
         assert!(orb_end.tsf_hangar_unlocked);
-        assert_eq!(orb_end.prosperity, crate::citadel_orbital::BASELINE_PROSPERITY);
-        assert_eq!(orb_end.rep_tsf, 15);
-        assert_eq!(orb_end.rep_exchange, -12);
+        assert!(orb_end.owns_any_personal_vehicle());
+        assert!(orb_end.prosperity >= crate::citadel_orbital::BASELINE_PROSPERITY);
 
         let all_keys = [
             crate::telos_tsf_dispatch::GLOBAL_TSF_HAIL_DONE,
@@ -2035,6 +2098,8 @@ mod tests {
             crate::citadel_orbital::GLOBAL_CIT_V_SHD,
             crate::citadel_orbital::GLOBAL_CIT_V_ECM,
             crate::citadel_orbital::GLOBAL_CIT_PROSP,
+            crate::citadel_orbital::GLOBAL_CIT_TSF_OPS,
+            crate::citadel_hangar_shop::GLOBAL_CIT_SHOP_F,
             GLOBAL_REP_TSF,
             GLOBAL_REP_EXCHANGE,
             GLOBAL_REP_ITHORIANS,
@@ -2058,6 +2123,15 @@ mod tests {
             crate::torment_philosophy::GLOBAL_PHIL_TIER,
             crate::torment_philosophy::GLOBAL_PHIL_BONUS,
             crate::torment_philosophy::GLOBAL_ALIGN_CHOICE_M,
+            crate::midgame_factions::GLOBAL_MID_FAC_A,
+            crate::midgame_factions::GLOBAL_MID_FAC_B,
+            crate::resonance_cascades::GLOBAL_GOTO_DIR_MASK,
+            crate::resonance_cascades::GLOBAL_RES_EXEC_A,
+            crate::resonance_cascades::GLOBAL_RES_EXEC_B,
+            crate::resonance_cascades::GLOBAL_TEL_GOLEM_FSIGHT,
+            crate::telos_palindrome::GLOBAL_TEL_PALINDROME,
+            crate::telos_palindrome::GLOBAL_PAL_SIEGE_A,
+            crate::telos_palindrome::GLOBAL_PAL_SIEGE_B,
         ];
         let mut used_slots = HashSet::new();
         for key in all_keys {

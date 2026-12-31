@@ -270,7 +270,12 @@ pub fn module_lights(module: &str) -> Vec<PhaseALight> {
     let m = module.to_ascii_lowercase();
     match m.as_str() {
         "003ebo" => Vec::new(),
-        "202tel" => crate::telos_tsf_dispatch::module_lights(&m),
+        "201tel" => crate::citadel_hangar_shop::module_lights(&m),
+        "202tel" => {
+            let mut lights = crate::telos_tsf_dispatch::module_lights(&m);
+            lights.extend(crate::citadel_hangar_shop::module_lights(&m));
+            lights
+        }
         "207tel" => vec![
             // Swoop Lounge North Wall Dueling Ring Entry Doorway & Viewscreens glow
             PhaseALight {
@@ -844,6 +849,9 @@ pub fn custom_journal_entry(plot_id: &str, state: i64) -> Option<(&'static str, 
         return Some(entry);
     }
     if let Some(entry) = crate::telos_surface_politics::custom_journal_entry(plot_id, state) {
+        return Some(entry);
+    }
+    if let Some(entry) = crate::midgame_factions::custom_journal_entry(plot_id, state) {
         return Some(entry);
     }
     None
@@ -2591,14 +2599,27 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
     let polar_added = crate::polar_vision::ensure_module_hooks(runner);
     let surf_pol_added = crate::telos_surface_politics::ensure_module_hooks(runner);
     let tsf_disp_added = crate::telos_tsf_dispatch::ensure_module_hooks(runner);
+    let shop_added = crate::citadel_hangar_shop::ensure_module_hooks(runner);
+    let mid_fac_added = crate::midgame_factions::ensure_module_hooks(runner);
+    let res_cas_added = crate::resonance_cascades::ensure_module_hooks(runner);
+    let pal_added = crate::telos_palindrome::ensure_module_hooks(runner);
     crate::citadel_orbital::ensure_globals(runner);
     crate::torment_philosophy::ensure_globals(runner);
+    let ext_added = ond_dip_added
+        + ith_atk_added
+        + polar_added
+        + surf_pol_added
+        + tsf_disp_added
+        + shop_added
+        + mid_fac_added
+        + res_cas_added
+        + pal_added;
     let module = active_module_lower(runner);
     if !is_phase_a_module(&module) {
-        return ond_dip_added + ith_atk_added + polar_added + surf_pol_added + tsf_disp_added;
+        return ext_added;
     }
     register_dialogues(runner);
-    let mut spawned = ond_dip_added + ith_atk_added + polar_added + surf_pol_added + tsf_disp_added;
+    let mut spawned = ext_added;
 
     match module.as_str() {
         "003ebo" => {
@@ -4019,7 +4040,10 @@ mod tests {
     fn dantooine_601dan_has_no_landing_pad_holoterminals_and_places_tough_non_handmaiden_sera_outside_khoonda() {
         let mut r = minimal_runner("601dan");
         let spawned = ensure_module_spawns(&mut r);
-        assert_eq!(spawned, 1, "601dan must spawn only Sera Vane, zero landing-pad holoterminals");
+        assert_eq!(
+            spawned, 2,
+            "601dan must spawn only Sera Vane and Republic Logistics Lt. Maris Tane, zero landing-pad holoterminals"
+        );
         assert!(
             find_placeable_by_tag(&r, TAG_HOLONET).is_none(),
             "601dan landing pad must NOT contain a HoloNet terminal"
