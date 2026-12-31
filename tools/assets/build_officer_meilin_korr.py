@@ -1106,10 +1106,63 @@ def process_officer_hair_bun(
     ], axis=-1)
     recolored = hair_rgb * (1.0 - is_red_tie[:, :, None]) + tie_rgb * is_red_tie[:, :, None]
 
-    alpha_adj = np.clip(a ** 0.78, 0.0, 1.0)
+    # Thicken semi-transparent bun strand alpha cleanly for `alphaMode: MASK` (`alphaCutoff = 0.45`)
+    # while keeping delicate feathered wisps at the forehead/nape hairline!
+    alpha_adj = np.clip((a ** 0.54) * 1.22, 0.0, 1.0)
     out_rgba = np.concatenate([recolored, alpha_adj[:, :, None]], axis=-1)
 
     atlas = pack_dual_flipped_atlas_and_fix_uvs(hair_obj, out_rgba, out_size=1024)
+
+    # Tuck a compact opaque jet-espresso inner chignon core strictly inside the back bun cavity
+    # (UV-mapped onto a guaranteed `alpha = 1.0` dark-strand patch!) so layered rear bun hair cards
+    # NEVER show dark radial transparency-spoke holes from any rear/3/4 camera angle!
+    if bun_vs:
+        top_a = atlas[:512, :, 3]
+        solid_ys, solid_xs = np.where(top_a > 0.96)
+        if len(solid_ys) > 0:
+            su = float(np.median(solid_xs)) / 1024.0
+            sv = 1.0 - float(np.median(solid_ys)) / 1024.0
+        else:
+            su, sv = 0.25, 0.85
+        su = max(0.06, min(0.94, su))
+        sv = max(0.56, min(0.94, sv))
+        bm_core = bmesh.new()
+        bm_core.from_mesh(hair_obj.data)
+        uv_hc = bm_core.loops.layers.uv.active
+        # Measure sculpted bun center & size
+        sc_bun_pts = [b2e(v.co) for v in bm_core.verts if b2e(v.co).z < -0.092]
+        if sc_bun_pts:
+            cx_b = sum(p.x for p in sc_bun_pts) / len(sc_bun_pts)
+            cy_b = sum(p.y for p in sc_bun_pts) / len(sc_bun_pts)
+            cz_b = sum(p.z for p in sc_bun_pts) / len(sc_bun_pts) + 0.004
+            ret = bmesh.ops.create_uvsphere(bm_core, u_segments=12, v_segments=8, radius=1.0)
+            core_vs = ret["verts"]
+            for cv in core_vs:
+                pe_c = Vector((cx_b + cv.co.x * 0.036, cy_b + cv.co.y * 0.036, cz_b + cv.co.z * 0.018))
+                cv.co = e2b(pe_c.x, pe_c.y, pe_c.z)
+            core_fs = list({f for cv in core_vs for f in cv.link_faces})
+            bmesh.ops.triangulate(bm_core, faces=core_fs)
+            core_fs = list({f for cv in core_vs for f in cv.link_faces})
+            for f in core_fs:
+                f.smooth = True
+                # Strictly outward normals from bun core center
+                fc = b2e(f.calc_center_median())
+                if b2e(f.normal).dot(fc - Vector((cx_b, cy_b, cz_b))) < 0.0:
+                    f.normal_flip()
+                if uv_hc is not None and len(f.loops) == 3:
+                    # Strictly positive-area micro triangle inside the guaranteed alpha=1.0 hair patch!
+                    f.loops[0][uv_hc].uv = (su - 0.012, sv - 0.012)
+                    f.loops[1][uv_hc].uv = (su + 0.012, sv - 0.012)
+                    f.loops[2][uv_hc].uv = (su,         sv + 0.014)
+            bm_core.to_mesh(hair_obj.data)
+            bm_core.free()
+            hair_obj.data.update()
+            # Ensure newly added bun-core vertices are bound 100% to `head`
+            vg_hd = hair_obj.vertex_groups.get("head") or hair_obj.vertex_groups.new(name="head")
+            for v in hair_obj.data.vertices:
+                if len(v.groups) == 0:
+                    vg_hd.add([v.index], 1.0, "REPLACE")
+
     alb_u8 = np.clip(np.rint(atlas * 255.0), 0.0, 255.0).astype(np.uint8)
 
     # Natural brushed hair roughness (`0.65..0.78` -- silky matte-satin, zero plastic circular sheen!)
@@ -1137,7 +1190,7 @@ def process_officer_hair_bun(
 
     mat = build_alpha_mask_material(
         "MeiLin_HairBun_MASK", alb_u8, orm_u8, tmp_dir,
-        alpha_cutoff=0.36, double_sided=True, nrm_u8=nrm_h_u8,
+        alpha_cutoff=0.45, double_sided=True, nrm_u8=nrm_h_u8,
     )
     hair_obj.data.materials.clear()
     hair_obj.data.materials.append(mat)
@@ -1174,8 +1227,8 @@ def process_brows_and_lashes(
         np.full((512, 512), 0.050, dtype=np.float32),
         np.full((512, 512), 0.044, dtype=np.float32),
     ], axis=-1)
-    # Preserve full feathered individual brow hairs cleanly (zero razor-thin clipped wire!)
-    b_alpha = np.clip((b_src[:, :, 3:4] ** 0.52) * 1.32, 0.0, 1.0)
+    # Preserve full feathered individual brow hairs cleanly at exact `alphaCutoff = 0.45`!
+    b_alpha = np.clip((b_src[:, :, 3:4] ** 0.40) * 1.62, 0.0, 1.0)
     b_rgba = np.concatenate([b_rgb, b_alpha], axis=-1)
     b_alb_u8 = np.clip(np.rint(b_rgba * 255.0), 0.0, 255.0).astype(np.uint8)
     b_orm_u8 = np.stack([
@@ -1192,7 +1245,7 @@ def process_brows_and_lashes(
     brow_obj.data.update()
     for p in brow_obj.data.polygons:
         p.use_smooth = True
-    brow_mat = build_alpha_mask_material("MeiLin_Eyebrows_MASK", b_alb_u8, b_orm_u8, tmp_dir, alpha_cutoff=0.22, double_sided=True)
+    brow_mat = build_alpha_mask_material("MeiLin_Eyebrows_MASK", b_alb_u8, b_orm_u8, tmp_dir, alpha_cutoff=0.45, double_sided=True)
     brow_obj.data.materials.clear()
     brow_obj.data.materials.append(brow_mat)
     brow_obj.name = "MeiLin_Eyebrows"
@@ -1204,7 +1257,7 @@ def process_brows_and_lashes(
         np.full(l_src.shape[:2], 0.036, dtype=np.float32),
         np.full(l_src.shape[:2], 0.034, dtype=np.float32),
     ], axis=-1)
-    l_rgba = np.concatenate([l_rgb, np.clip(l_src[:, :, 3:4] ** 0.76, 0.0, 1.0)], axis=-1)
+    l_rgba = np.concatenate([l_rgb, np.clip((l_src[:, :, 3:4] ** 0.50) * 1.48, 0.0, 1.0)], axis=-1)
     l_atlas = pack_dual_flipped_atlas_and_fix_uvs(lash_obj, l_rgba, out_size=512)
     l_alb_u8 = np.clip(np.rint(l_atlas * 255.0), 0.0, 255.0).astype(np.uint8)
     l_orm_u8 = np.stack([
@@ -1215,7 +1268,7 @@ def process_brows_and_lashes(
     ], axis=-1)
     for p in lash_obj.data.polygons:
         p.use_smooth = True
-    lash_mat = build_alpha_mask_material("MeiLin_Eyelashes_MASK", l_alb_u8, l_orm_u8, tmp_dir, alpha_cutoff=0.32, double_sided=True)
+    lash_mat = build_alpha_mask_material("MeiLin_Eyelashes_MASK", l_alb_u8, l_orm_u8, tmp_dir, alpha_cutoff=0.45, double_sided=True)
     lash_obj.data.materials.clear()
     lash_obj.data.materials.append(lash_mat)
     lash_obj.name = "MeiLin_Eyelashes"
@@ -1345,58 +1398,116 @@ def add_meilin_service_dress_accessories(
     wr_l, wr_r = bones["hand_l"], bones["hand_r"]
     y_pec = (sh_l.y + s3_e.y) * 0.5 + 0.015
 
-    # 1. Snug Tailored Standing TSF Officer Dress Collar (ZERO lampshade flare, ZERO soup-bowl moat!)
-    #    Measure ONLY Mei-Lin's true mid-neck cylinder strictly above traps & below jaw (`y + 0.025..0.055`, `z < 0.045`)!
+    # 1. ONE Cohesive, Sleek, Low-Profile Tailored 3951 BBY Star Wars Republic/TSF Mandarin Collar!
+    #    Seats cleanly around the lower neck/suprasternal notch (~2.8 cm tall, sloping naturally lower
+    #    in front by 11 mm so 6.5 cm of graceful SCM neck & jawline remain cleanly exposed -- ZERO
+    #    double-collar neck-brace silhouette and ZERO stray collar-rim clip!).
     nk_pts = [
         p for p in human_vs
-        if (neck_e.y + 0.022) < p.y < (neck_e.y + 0.058)
+        if (neck_e.y + 0.004) < p.y < (neck_e.y + 0.042)
         and p.z < 0.045
         and math.hypot(p.x, p.z + 0.015) < 0.075
     ]
     ncx = sum(p.x for p in nk_pts) / len(nk_pts) if nk_pts else 0.0
-    ncz = sum(p.z for p in nk_pts) / len(nk_pts) if nk_pts else -0.015
+    ncz = sum(p.z for p in nk_pts) / len(nk_pts) if nk_pts else -0.018
     nk_rx = min(0.056, max((abs(p.x - ncx) for p in nk_pts), default=0.048))
     nk_rz = min(0.056, max((abs(p.z - ncz) for p in nk_pts), default=0.048))
 
-    col_y0 = neck_e.y - 0.008
-    col_ym = neck_e.y + 0.015
-    col_y1 = neck_e.y + 0.036
-    # Tight concealed inner neck liner strictly INSIDE the closed standing collar (seals shirt V-notch
-    # completely down to neck_e.y - 0.048 with ZERO red throat backfaces and ZERO protruding dark shelf!)
+    def build_sloped_collar_ring(
+        name: str,
+        rings_spec: list[tuple],
+        thickness: float,
+        mat: bpy.types.Material,
+        segs_u: int = 32,
+    ) -> bpy.types.Object:
+        """Builds a watertight closed sloped mandarin collar, yoke, or rim piping where each ring is
+        `(y_center, front_drop, rx, rz_front[, rz_back])` sloping anatomically toward the suprasternal notch."""
+        bm_c = bmesh.new()
+        outer_rings: list[list] = []
+        inner_rings: list[list] = []
+        for spec in rings_spec:
+            if len(spec) == 5:
+                y_c, f_drop, rx_i, rzf_i, rzb_i = spec
+            else:
+                y_c, f_drop, rx_i, rzf_i = spec
+                rzb_i = rzf_i
+            o_r, i_r = [], []
+            for i in range(segs_u):
+                a = math.tau * (i / float(segs_u))
+                ca, sa = math.cos(a), math.sin(a)
+                rz_i = rzf_i if sa >= 0.0 else rzb_i
+                y_p = y_c - f_drop * sa
+                o_r.append(bm_c.verts.new(e2b(ncx + ca * (rx_i + thickness), y_p, ncz + sa * (rz_i + thickness))))
+                i_r.append(bm_c.verts.new(e2b(ncx + ca * rx_i, y_p, ncz + sa * rz_i)))
+            outer_rings.append(o_r)
+            inner_rings.append(i_r)
+        n_r = len(rings_spec)
+        for ri in range(n_r - 1):
+            for i in range(segs_u):
+                jn = (i + 1) % segs_u
+                bm_c.faces.new((outer_rings[ri][i], outer_rings[ri][jn], outer_rings[ri + 1][jn], outer_rings[ri + 1][i]))
+                bm_c.faces.new((inner_rings[ri][i], inner_rings[ri + 1][i], inner_rings[ri + 1][jn], inner_rings[ri][jn]))
+        for i in range(segs_u):
+            jn = (i + 1) % segs_u
+            bm_c.faces.new((outer_rings[-1][i], outer_rings[-1][jn], inner_rings[-1][jn], inner_rings[-1][i]))
+            bm_c.faces.new((outer_rings[0][i], inner_rings[0][i], inner_rings[0][jn], outer_rings[0][jn]))
+        bmesh.ops.recalc_face_normals(bm_c, faces=bm_c.faces)
+        for f in bm_c.faces:
+            f.smooth = True
+        return make_obj(name, bm_c, mat, smooth=True)
+
+    # Low-profile tailored Old Republic / TSF mandarin collar seated cleanly atop a smooth
+    # matching slate-blue tailored shoulder yoke (flush front, full back-nape overlap -> ZERO
+    # neck-opening gap, ZERO red backfaces, ZERO double-collar flaps, ZERO sawtooth!).
+    # Front top = neck_e.y - 0.002 (clean suprasternal & jawline clearance!), Back top = neck_e.y + 0.022!
+    o_yoke = build_sloped_collar_ring(
+        "MeiLin_ShoulderYoke",
+        [
+            (neck_e.y - 0.034, 0.012, 0.104, 0.050, 0.078),
+            (neck_e.y - 0.008, 0.014, 0.094, 0.054, 0.074),
+            (neck_e.y + 0.002, 0.012, nk_rx + 0.008, nk_rz + 0.008, nk_rz + 0.010),
+        ],
+        thickness=0.0034, mat=mats["tunic_slate"], segs_u=32,
+    )
+    cloth_objs.append(o_yoke)
+    assign_uniform_weights(o_yoke, {"spine_03": 0.88, "neck_01": 0.12})
+
+    o_col = build_sloped_collar_ring(
+        "MeiLin_StandingOfficerCollar",
+        [
+            (neck_e.y - 0.014, 0.012, nk_rx + 0.013, nk_rz + 0.012),
+            (neck_e.y - 0.002, 0.012, nk_rx + 0.008, nk_rz + 0.008),
+            (neck_e.y + 0.010, 0.012, nk_rx + 0.006, nk_rz + 0.006),
+        ],
+        thickness=0.0040, mat=mats["tunic_trim"], segs_u=32,
+    )
+    cloth_objs.append(o_col)
+    assign_uniform_weights(o_col, {"spine_03": 0.84, "neck_01": 0.16})
+
+    # Tight inner base gasket strictly INSIDE the lower mandarin collar (zero gap into torso!)
     o_liner = add_sculpt_loft_y(
         cloth_objs, "MeiLin_InnerCollarLiner",
         [
-            (ncx, neck_e.y - 0.048, ncz + 0.004, nk_rx + 0.016, nk_rz + 0.013, nk_rz + 0.010),
-            (ncx, neck_e.y - 0.012, ncz + 0.002, nk_rx + 0.008, nk_rz + 0.008, nk_rz + 0.008),
-            (ncx, neck_e.y + 0.026, ncz,         nk_rx + 0.003, nk_rz + 0.003, nk_rz + 0.003),
+            (ncx, neck_e.y - 0.044, ncz + 0.003, nk_rx + 0.020, nk_rz + 0.018, nk_rz + 0.016),
+            (ncx, neck_e.y - 0.018, ncz + 0.001, nk_rx + 0.008, nk_rz + 0.008, nk_rz + 0.008),
+            (ncx, neck_e.y - 0.002, ncz,         nk_rx + 0.003, nk_rz + 0.003, nk_rz + 0.003),
         ],
         segs=24, mat=mats["tunic_trim"],
     )
-    assign_uniform_weights(o_liner, {"spine_03": 0.72, "neck_01": 0.28})
+    assign_uniform_weights(o_liner, {"spine_03": 0.88, "neck_01": 0.12})
 
-    # Sleek closed Star Wars Republic/TSF mandarin standing dress collar hugging neck closely (`+5..15 mm`)
-    # and flaring smoothly into the tailored slate-blue tunic lapels (zero black shelf!)
-    o_col = add_thick_draped_shell_e(
-        cloth_objs, "MeiLin_StandingOfficerCollar",
+    # Whisper-clean 2.2 mm burnished amber-bronze piping flush along the sloped top rim!
+    o_cpip = build_sloped_collar_ring(
+        "MeiLin_CollarBronzePiping",
         [
-            (ncx, col_y0 - 0.024, ncz + 0.004, nk_rx + 0.015, nk_rz + 0.014),
-            (ncx, col_ym,         ncz + 0.001, nk_rx + 0.008, nk_rz + 0.008),
-            (ncx, col_y1,         ncz,         nk_rx + 0.006, nk_rz + 0.006),
+            (neck_e.y + 0.0096, 0.012, nk_rx + 0.0060, nk_rz + 0.0060),
+            (neck_e.y + 0.0118, 0.012, nk_rx + 0.0060, nk_rz + 0.0060),
         ],
-        a_start=0.0, a_end=math.tau, segs_u=26, thickness=0.0048, mat=mats["tunic_trim"],
+        thickness=0.0048, mat=mats["amber_bronze"], segs_u=32,
     )
-    assign_uniform_weights(o_col, {"spine_03": 0.76, "neck_01": 0.24})
-
-    # Crisp 3.0 mm burnished amber-bronze piping bonded flush along top rim of standing collar!
-    o_cpip = add_thick_draped_shell_e(
-        metal_objs, "MeiLin_CollarBronzePiping",
-        [
-            (ncx, col_y1 - 0.0008, ncz, nk_rx + 0.0062, nk_rz + 0.0062),
-            (ncx, col_y1 + 0.0024, ncz, nk_rx + 0.0062, nk_rz + 0.0062),
-        ],
-        a_start=0.0, a_end=math.tau, segs_u=26, thickness=0.0052, mat=mats["amber_bronze"],
-    )
-    assign_uniform_weights(o_cpip, {"spine_03": 0.76, "neck_01": 0.24})
+    metal_objs.append(o_cpip)
+    assign_uniform_weights(o_cpip, {"spine_03": 0.84, "neck_01": 0.16})
+    col_y0 = neck_e.y - 0.024
 
     # 2. Flush Low-Profile Tailored Shoulder Epaulette Straps Seated Strictly Along Shoulder Slope!
     for sgn, tag, sh, cl_k, up_k in (
@@ -1424,8 +1535,8 @@ def add_meilin_service_dress_accessories(
     plack_pts = []
     for k in range(12):
         frac = k / 11.0
-        # Join cleanly into the base of the standing officer collar (`col_y0 - 0.016`) with ZERO notch gap!
-        py = (col_y0 - 0.016) * (1.0 - frac) + (wy + 0.012) * frac
+        # Join cleanly into the front base of the low-profile mandarin collar (`col_y0 - 0.008`)!
+        py = (col_y0 - 0.008) * (1.0 - frac) + (wy + 0.012) * frac
         pz = surf_front_z(suit_vs, 0.0, py, 0.100, win_x=0.022, win_y=0.016) + 0.0018
         plack_pts.append((0.0, py, pz))
     o_plk = add_tube_path_e(cloth_objs, "MeiLin_FrontPlacket", plack_pts, (0.011, 0.0022), segs=8, mat=mats["tunic_trim"])
@@ -1577,23 +1688,6 @@ def add_meilin_service_dress_accessories(
     )
     for oe in (o_ear, o_ear_b, o_led, o_hook, o_boom, o_mictip):
         assign_uniform_weights(oe, {"head": 1.0})
-
-    # Compact collar-clip dispatcher mic/transceiver module seated flush against the snug right collar rim
-    ang_cm = math.radians(132.0)  # front-right of standing collar (-X, +Z)
-    cm_x = ncx + math.cos(ang_cm) * (nk_rx + 0.011)
-    cm_z = ncz + math.sin(ang_cm) * (nk_rz + 0.011)
-    o_cmic = add_box_e(
-        metal_objs, "MeiLin_CollarMicClip",
-        (cm_x, col_y1 - 0.006, cm_z), (0.0060, 0.0095, 0.0042),
-        rot_e=(0.0, 0.45, 0.0), mat=mats["gunmetal"], bevel_w=0.0012, bevel_seg=1,
-    )
-    o_cmic_b = add_box_e(
-        metal_objs, "MeiLin_CollarMicGrille",
-        (cm_x - 0.0018, col_y1 - 0.006, cm_z + 0.0032), (0.0038, 0.0062, 0.0018),
-        rot_e=(0.0, 0.45, 0.0), mat=mats["amber_bronze"], bevel_w=0.0006, bevel_seg=1,
-    )
-    assign_uniform_weights(o_cmic, {"spine_03": 0.78, "neck_01": 0.22})
-    assign_uniform_weights(o_cmic_b, {"spine_03": 0.78, "neck_01": 0.22})
 
 
 # ---------------------------------------------------------------------------
@@ -1840,6 +1934,7 @@ def patch_and_verify_glb(glb_path: Path, meshes: list[bpy.types.Object], arm_obj
         sex["odyssey_z_up"] = True
         sex["includes_head"] = True
 
+    mask_mats_patched = 0
     for mat in g.get("materials", []):
         ef = mat.get("emissiveFactor")
         if ef:
@@ -1847,6 +1942,13 @@ def patch_and_verify_glb(glb_path: Path, meshes: list[bpy.types.Object], arm_obj
         ext_es = mat.get("extensions", {}).get("KHR_materials_emissive_strength")
         if ext_es and "emissiveStrength" in ext_es:
             ext_es["emissiveStrength"] = min(float(ext_es["emissiveStrength"]), 0.72)
+        if "_MASK" in mat.get("name", ""):
+            mat["alphaMode"] = "MASK"
+            mat["alphaCutoff"] = 0.45
+            mat["doubleSided"] = True
+            mask_mats_patched += 1
+        assert mat.get("alphaMode") != "BLEND", f"Disallowed alphaMode BLEND on {mat.get('name')}"
+    assert mask_mats_patched == 3, f"Expected 3 MASK hair/brow/lash mats, patched {mask_mats_patched}"
 
     skins = g.get("skins", [])
     assert skins and len(skins[0].get("joints", [])) >= 55, "Expected PR_Human_v1 rig"
@@ -1887,17 +1989,17 @@ def build_officer_meilin_korr(out_glb: Path, res: int = 1024, threads: int = 4) 
     suit_nrm = mpfb_asset_dir("clothes", "male_casualsuit01") / "male_casualsuit01_normal.png"
     boot_nrm = mpfb_asset_dir("clothes", "toigo_ankle_boots_female") / "BootsAnkle-norm.png"
 
-    # Fine tailored worsted wool-twill weave (`grain_scale=150`, subtle micro-bump `0.12` --
-    # ZERO chunky quilted waffle diamonds while preserving `male_casualsuit01_normal.png` gravity folds!)
+    # Fine tailored worsted wool-twill weave (`grain_scale=150`, subtle micro-bump `0.11`, light
+    # tailored drape normal `0.24` -- ZERO noisy men's-shirt crumples!)
     tsf_slate_tunic = make_v2_pbr_mat(
         "TSF_MeiLin_SlateBlueTunic", (0.21, 0.29, 0.40), (0.16, 0.23, 0.33),
-        rough=0.89, rough_var=0.04, metal=0.0, grain_scale=150.0, bump_str=0.12, bump_dist=0.0009,
+        rough=0.89, rough_var=0.04, metal=0.0, grain_scale=150.0, bump_str=0.11, bump_dist=0.0008,
         crev_rgb=(0.05, 0.075, 0.11), pattern="cloth",
-        src_normal_path=suit_nrm, src_normal_str=0.78,
+        src_normal_path=suit_nrm, src_normal_str=0.24,
     )
     tsf_tunic_trim = make_v2_pbr_mat(
         "TSF_MeiLin_SlateNavyTrim", (0.14, 0.20, 0.30), (0.10, 0.15, 0.23),
-        rough=0.90, rough_var=0.03, metal=0.0, grain_scale=155.0, bump_str=0.11, bump_dist=0.0008,
+        rough=0.90, rough_var=0.03, metal=0.0, grain_scale=155.0, bump_str=0.10, bump_dist=0.0008,
         crev_rgb=(0.035, 0.05, 0.085), pattern="cloth",
     )
     tsf_collar_dark = make_v2_pbr_mat(
@@ -1907,9 +2009,9 @@ def build_officer_meilin_korr(out_glb: Path, res: int = 1024, threads: int = 4) 
     )
     tsf_charcoal_slacks = make_v2_pbr_mat(
         "TSF_MeiLin_CharcoalTrousers", (0.15, 0.17, 0.21), (0.11, 0.13, 0.16),
-        rough=0.91, rough_var=0.04, metal=0.0, grain_scale=150.0, bump_str=0.12, bump_dist=0.0009,
+        rough=0.91, rough_var=0.04, metal=0.0, grain_scale=150.0, bump_str=0.11, bump_dist=0.0008,
         crev_rgb=(0.04, 0.045, 0.06), pattern="cloth",
-        src_normal_path=suit_nrm, src_normal_str=0.74,
+        src_normal_path=suit_nrm, src_normal_str=0.28,
     )
     tsf_amber_bronze = make_v2_pbr_mat(
         "TSF_MeiLin_BurnishedAmberBronze", (0.66, 0.44, 0.19), (0.48, 0.30, 0.12),
@@ -1939,6 +2041,7 @@ def build_officer_meilin_korr(out_glb: Path, res: int = 1024, threads: int = 4) 
     lbsdf.inputs["Emission Strength"].default_value = 0.66
 
     mats = {
+        "tunic_slate": tsf_slate_tunic,
         "tunic_trim": tsf_tunic_trim,
         "collar_dark": tsf_collar_dark,
         "amber_bronze": tsf_amber_bronze,
@@ -2009,7 +2112,23 @@ def build_officer_meilin_korr(out_glb: Path, res: int = 1024, threads: int = 4) 
 
     bm_h = bmesh.new()
     bm_h.from_mesh(human.data)
-    del_body_v = [v for v in bm_h.verts if b2e(v.co).y <= neck_e.y - 0.032]
+    # Preserve 100% of her front throat & full anatomical neck cylinder down to `neck_e.y - 0.056`,
+    # trimming ONLY the covered lateral/rear trapezius & upper-spine skin (`z < -0.005 & |x| > 0.054`
+    # or `z < -0.028 & y < neck_e.y - 0.002` well inside the rear collar) so zero skin ever pokes
+    # through the back of the uniform while her front throat stays 100% solid!
+    del_body_v = [
+        v for v in bm_h.verts
+        if b2e(v.co).y <= neck_e.y - 0.056
+        or (
+            b2e(v.co).y < neck_e.y + 0.015
+            and b2e(v.co).z < -0.005
+            and abs(b2e(v.co).x) > 0.054
+        )
+        or (
+            b2e(v.co).y < neck_e.y - 0.002
+            and b2e(v.co).z < -0.028
+        )
+    ]
     if del_body_v:
         bmesh.ops.delete(bm_h, geom=del_body_v, context="VERTS")
     bm_h.to_mesh(human.data)
@@ -2049,13 +2168,56 @@ def build_officer_meilin_korr(out_glb: Path, res: int = 1024, threads: int = 4) 
     del_sv = [v for v in bm_s.verts if b2e(v.co).y < boot_top_y - 0.032]
     if del_sv:
         bmesh.ops.delete(bm_s, geom=del_sv, context="VERTS")
+
+    # Cleanly remove ONLY `male_casualsuit01`'s rising folded Earth business-shirt collar flaps
+    # strictly inside the neck opening (`r_nk < 0.072`) while keeping 100% of her trapezius
+    # shoulders (`r_nk >= 0.072`) closed and watertight under the tailored shoulder yoke!
+    del_col_vs = []
+    for v in bm_s.verts:
+        pe = b2e(v.co)
+        r_nk = math.hypot(pe.x, pe.z - neck_e.z)
+        cut_y = neck_e.y + 0.002 - 0.24 * max(0.0, pe.z - neck_e.z)
+        if r_nk < 0.072 and pe.y > cut_y:
+            del_col_vs.append(v)
+    if del_col_vs:
+        bmesh.ops.delete(bm_s, geom=del_col_vs, context="VERTS")
+
+    # Smoothly tuck any remaining raised Earth shirt lapel corners strictly inside the tailored
+    # shoulder yoke (`r_nk < 0.092, y > neck_e.y - 0.036`) so shoulders stay 100% smooth & closed!
+    for v in bm_s.verts:
+        pe = b2e(v.co)
+        r_nk = math.hypot(pe.x, pe.z - neck_e.z)
+        if pe.y > neck_e.y - 0.036 and r_nk < 0.092:
+            max_y = neck_e.y - 0.004 - 0.16 * max(0.0, pe.z - neck_e.z)
+            if pe.y > max_y:
+                pe.y = max_y
+            # Flatten outward-flaring lapel tips cleanly under the shoulder yoke
+            if pe.z > 0.015 and abs(pe.x) < 0.082:
+                pe.z -= 0.007
+                pe.y -= 0.005
+            v.co = e2b(pe.x, pe.y, pe.z)
+
+    # Iron out wrinkled men's-shirt chest/clavicle/shoulder creases BEFORE decimation so the
+    # tailored worsted-wool service tunic has butter-smooth cloth shading in CLAY, NORMALS & BEAUTY!
+    inner_torso_vs = [v for v in bm_s.verts if not v.is_boundary and b2e(v.co).y >= tunic_hem_y - 0.02]
+    inner_leg_vs = [v for v in bm_s.verts if not v.is_boundary and b2e(v.co).y < tunic_hem_y - 0.02]
+    for _ in range(10):
+        if inner_torso_vs:
+            bmesh.ops.smooth_vert(bm_s, verts=inner_torso_vs, factor=0.52, use_axis_x=True, use_axis_y=True, use_axis_z=True)
+    for _ in range(4):
+        if inner_leg_vs:
+            bmesh.ops.smooth_vert(bm_s, verts=inner_leg_vs, factor=0.36, use_axis_x=True, use_axis_y=True, use_axis_z=True)
     bmesh.ops.dissolve_degenerate(bm_s, dist=1e-5, edges=bm_s.edges)
+    for f in bm_s.faces:
+        f.smooth = True
+    for e in bm_s.edges:
+        e.smooth = True
     bm_s.to_mesh(suit.data)
     bm_s.free()
     suit.data.update()
 
-    # Smooth high-resolution tailored drape (`~6,200` tris -> ZERO low-poly faceting on chest/back!)
-    decimate_preserving_uvs_and_weights(suit, 0.38)
+    # Smooth high-resolution tailored drape (`~5,500` tris -> ZERO low-poly faceting, <= 29K cap!)
+    decimate_preserving_uvs_and_weights(suit, 0.36)
 
     # POST-DECIMATE exact horizontal plane bisects (`Z` in Blender = `Y` in Engine!) so the tunic hem
     # & navy trim stripe are 100.00% geometrically RAZOR-STRAIGHT with ZERO zigzag triangles!
@@ -2070,6 +2232,16 @@ def build_officer_meilin_korr(out_glb: Path, res: int = 1024, threads: int = 4) 
             clear_inner=False, clear_outer=False,
         )
     bm_s.normal_update()
+    # Gentle post-decimate smoothing on interior upper-torso verts (strictly pinning boundaries & hem rings!)
+    post_torso_vs = [
+        v for v in bm_s.verts
+        if not v.is_boundary
+        and b2e(v.co).y > tunic_hem_y + 0.032
+        and abs(b2e(v.co).y - tunic_hem_y) > 0.005
+    ]
+    for _ in range(3):
+        if post_torso_vs:
+            bmesh.ops.smooth_vert(bm_s, verts=post_torso_vs, factor=0.35, use_axis_x=True, use_axis_y=True, use_axis_z=True)
     # Gentle +4.5 mm tailored jacket hem step outward above `tunic_hem_y` so tunic reads distinctly over trousers!
     for v in bm_s.verts:
         pe = b2e(v.co)
@@ -2089,6 +2261,10 @@ def build_officer_meilin_korr(out_glb: Path, res: int = 1024, threads: int = 4) 
             f.material_index = 0
     bmesh.ops.triangulate(bm_s, faces=bm_s.faces)
     bmesh.ops.dissolve_degenerate(bm_s, dist=1e-5, edges=bm_s.edges)
+    for f in bm_s.faces:
+        f.smooth = True
+    for e in bm_s.edges:
+        e.smooth = True
     bm_s.to_mesh(suit.data)
     bm_s.free()
     suit.data.update()
