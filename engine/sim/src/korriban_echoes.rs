@@ -829,9 +829,9 @@ pub fn build_kor_czerka_dlg() -> Dlg {
         ),
         // E3: Post-resolution -- Archive / Exile locked Czerka out
         node(
-            "Velor stares at his dead datapad, jaw clenched. 'Our salvage beacon burned out the \
-             second you touched that terminal. You sided with a ghost-chasing scavenger -- or \
-             torched the whole vault out of sheer spite. Take your principles and choke on the sand.'",
+            "Our salvage beacon burned out the second you touched that terminal. You sided with a \
+             ghost-chasing scavenger -- or torched the whole vault out of sheer spite. Take your \
+             principles and choke on the sand.",
             "",
             vec![
                 link(1, S_DEB_OPEN),
@@ -842,9 +842,9 @@ pub fn build_kor_czerka_dlg() -> Dlg {
         ),
         // E4: Post-resolution -- Shadow Seizure spoofed both sides
         node(
-            "Velor squints at his scrolling manifest, uneasy. 'We got a clean block of outer-rim \
-             metallurgy charts, yet every tactical appendix after Revan's departure reads like blank \
-             static. You scrubbed the sharp edges before handing us the bone, did you not?'",
+            "We got a clean block of outer-rim metallurgy charts, yet every tactical appendix after \
+             Revan's departure reads like blank static. You scrubbed the sharp edges before handing \
+             us the bone, did you not?",
             "",
             vec![
                 link(1, S_DEB_OPEN),
@@ -855,19 +855,19 @@ pub fn build_kor_czerka_dlg() -> Dlg {
         ),
         // E5: WIS 16 Revan's Necessary Shadow concession
         node(
-            "Velor's corporate composure cracks, his voice dropping low. 'Do not say that aloud \
-             near the tombs. Half my survey crew quit on the landing pad swearing the silence here \
-             was watching them back. If Revan kept this valley standing as a warning bell for \
-             something past the Rim, Czerka's board has no idea what they are bidding on.'",
+            "Do not say that aloud near the tombs. Half my survey crew quit on the landing pad \
+             swearing the silence here was watching them back. If Revan kept this valley standing \
+             as a warning bell for something past the Rim, Czerka's board has no idea what they are \
+             bidding on.",
             "",
             vec![rlink(5), rlink(4)],
         ),
         // E6: INT 16 Revan's Inoculation Cycle concession
         node(
-            "Velor slowly lowers his scanner. 'You read the structural records better than our \
-             analysts on Coruscant. Revan smashed Malak's weakest disciples yet left the supply \
-             yards, tactical vaults, and training doctrine untouched -- like an officer hardening a \
-             fortress before a larger siege arrives. That changes what those files are worth.'",
+            "You read the structural records better than our analysts on Coruscant. Revan smashed \
+             Malak's weakest disciples yet left the supply yards, tactical vaults, and training \
+             doctrine untouched -- like an officer hardening a fortress before a larger siege \
+             arrives. That changes what those files are worth.",
             "",
             vec![rlink(5), rlink(4)],
         ),
@@ -958,9 +958,9 @@ pub fn build_kor_scav_dlg() -> Dlg {
         ),
         // E2: Post-resolution -- Czerka got the vault
         node(
-            "Solis closes her eyes as her receiver goes dark. 'Czerka's uplink cleared the valley \
-             ridge ten minutes ago. Every generation sells the warning signs to buy one quiet year \
-             -- and then acts surprised when the sky turns black again.'",
+            "Czerka's uplink cleared the valley ridge ten minutes ago. Every generation sells the \
+             warning signs to buy one quiet year -- and then acts surprised when the sky turns \
+             black again.",
             "",
             vec![
                 link(1, S_DEB_OPEN),
@@ -971,10 +971,9 @@ pub fn build_kor_scav_dlg() -> Dlg {
         ),
         // E3: Post-resolution -- Archive / Exile preserved the records
         node(
-            "Solis exhales slowly, clutching her cipher slate. 'The historical warnings arrived \
-             intact, and the dangerous Sith rites stayed buried behind dead locks. Whatever drove \
-             you inside that Academy -- mercy, duty, or sheer contempt for Czerka -- you kept the \
-             memory alive.'",
+            "The historical warnings arrived intact, and the dangerous Sith rites stayed buried \
+             behind dead locks. Whatever drove you inside that Academy -- mercy, duty, or sheer \
+             contempt for Czerka -- you kept the memory alive.",
             "",
             vec![
                 link(1, S_DEB_OPEN),
@@ -985,10 +984,9 @@ pub fn build_kor_scav_dlg() -> Dlg {
         ),
         // E4: Post-resolution -- Shadow Seizure spoofed both sides
         node(
-            "Solis studies you with quiet, sharp recognition. 'My relay received the historical \
-             abstracts, Czerka got harmless metallurgy tables, and the unredacted tactical vectors \
-             vanished into a ghost channel I cannot trace. A careful hand -- at least the Republic \
-             will read the warning before the dark finds us.'",
+            "My relay received the historical abstracts, Czerka got harmless metallurgy tables, \
+             and the unredacted tactical vectors vanished into a ghost channel I cannot trace. A \
+             careful hand -- at least the Republic will read the warning before the dark finds us.",
             "",
             vec![
                 link(1, S_DEB_OPEN),
@@ -999,19 +997,19 @@ pub fn build_kor_scav_dlg() -> Dlg {
         ),
         // E5: WIS 16 Revan's Necessary Shadow concession
         node(
-            "Solis draws a sharp breath, her fingers trembling against the sandstone. 'I heard that \
-             rhythm in the tombs for weeks and could not name it. You felt it in a single heartbeat \
-             -- Korriban is not a graveyard, it is an answering resonance. Revan left this wound \
-             awake because a far older chorus of echoes is gathering beyond Unknown Space.'",
+            "I heard that rhythm in the tombs for weeks and could not name it. You felt it in a \
+             single heartbeat -- Korriban is not a graveyard, it is an answering resonance. Revan \
+             left this wound awake because a far older chorus of echoes is gathering beyond Unknown \
+             Space.",
             "",
             vec![rlink(5), rlink(4)],
         ),
         // E6: INT 16 Revan's Inoculation Cycle concession
         node(
-            "Solis stares at you in stunned silence as the fragments click together. 'Great \
-             Hyperspace, Exar Kun, the Mandalorian Wars, and then Revan sparing Korriban's supply \
-             spine while purging the weakest cults -- he was not trying to destroy the Republic. He \
-             was trying to inoculate it against a repeating Cycle driven from beyond the Rim.'",
+            "Great Hyperspace, Exar Kun, the Mandalorian Wars, and then Revan sparing Korriban's \
+             supply spine while purging the weakest cults -- he was not trying to destroy the \
+             Republic. He was trying to inoculate it against a repeating Cycle driven from beyond \
+             the Rim.",
             "",
             vec![rlink(5), rlink(4)],
         ),
@@ -1499,6 +1497,7 @@ fn spawn_neutral_npc(
     tag: &[u8],
     name: &str,
     appearance: u16,
+    gender: u8,
     pos: [f32; 3],
     yaw: f32,
     dlg: &str,
@@ -1528,7 +1527,7 @@ fn spawn_neutral_npc(
     c.commandable = 1;
     c.stats.interruptable = 1;
     c.stats.race = 6;
-    c.stats.gender = 0;
+    c.stats.gender = gender;
     c.stats.faction = FACTION_STANDARD_NEUTRAL;
     c.stats.good_evil = 50;
     c.stats.base_alignment = 50;
@@ -1620,6 +1619,7 @@ pub fn ensure_module_hooks(runner: &mut Runner) -> usize {
                 TAG_KOR_CZERKA,
                 "Surveyor Bram Velor (Czerka)",
                 APP_CZERKA_SURVEYOR,
+                0,
                 POS_701_CZERKA,
                 YAW_701_CZERKA,
                 DLG_KOR_CZERKA,
@@ -1632,6 +1632,7 @@ pub fn ensure_module_hooks(runner: &mut Runner) -> usize {
                 TAG_KOR_SCAV,
                 "Archivist Nera Solis",
                 APP_SCAV_ARCHIVIST,
+                1,
                 POS_701_SCAV,
                 YAW_701_SCAV,
                 DLG_KOR_SCAV,
@@ -1753,6 +1754,12 @@ mod tests {
                     !txt.contains('*') && !txt.contains('{') && !txt.contains('}'),
                     "{name} E{i} forbidden chars"
                 );
+                if *name != DLG_KOR_VAULT {
+                    assert!(
+                        !txt.starts_with("Velor") && !txt.starts_with("Solis") && !txt.ends_with('\''),
+                        "{name} E{i} must be direct first-person spoken VO without third-person stage narration: {txt}"
+                    );
+                }
                 let low = txt.to_ascii_lowercase();
                 for m in raw_mod_ids {
                     assert!(!low.contains(m), "{name} E{i} leaked raw module id {m}");
@@ -1842,6 +1849,9 @@ mod tests {
                 >= globals::EXTENDED_SLOT_BASE
         );
         let velor = find_creature_by_tag(&r_esc, TAG_KOR_CZERKA).expect("Velor spawned");
+        let solis = find_creature_by_tag(&r_esc, TAG_KOR_SCAV).expect("Solis spawned");
+        assert_eq!(r_esc.creature_of(velor).unwrap().data.stats.gender, 0, "Velor must be male (0)");
+        assert_eq!(r_esc.creature_of(solis).unwrap().data.stats.gender, 1, "Solis must be female (1)");
         r_esc.server.dialogue.gui_state = 1;
         r_esc.server.dialogue.action_conversation = true;
         assert!(run_custom_object_script(&mut r_esc, S_OBJ_KOR_CZK, velor));
