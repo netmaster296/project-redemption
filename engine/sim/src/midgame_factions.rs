@@ -1141,7 +1141,7 @@ pub fn build_exchange_summit_dlg() -> Dlg {
         node(
             "I am not your collection clerk, Dal.",
             "",
-            vec![rlink(6)],
+            Vec::new(),
         ),
         node("[End conversation]", "", Vec::new()),
     ];
@@ -3769,6 +3769,13 @@ mod tests {
         assert_eq!(get_rep(&r, FactionId::Exchange), 13);
         assert_eq!(run_custom_dialogue_script(&mut r, S_EX_BURN, 0), Some(Some(1)));
         assert_eq!(run_custom_dialogue_script(&mut r, S_EX_SUM_DONE, 0), Some(Some(0)));
+
+        // Neutral decline R5 ("I am not your collection clerk, Dal.") must exit cleanly, NEVER jump to burned-bridge E6!
+        let ex_dlg = build_exchange_summit_dlg();
+        assert!(
+            ex_dlg.replies[5].links.is_empty(),
+            "R5 neutral decline must exit cleanly (not link to burned-bridge E6)"
+        );
     }
 
     #[test]
