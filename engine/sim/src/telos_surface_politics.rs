@@ -69,6 +69,20 @@ pub const GLOBAL_DISP_BRIEFINGS: &str = "PR_TEL_DISP_BRF";
 /// `0 = none, 1 = Light, 2 = Brutal Dark Side, 3 = Purple/Undivided`.
 pub const GLOBAL_DISP_METHODS: &str = "PR_TEL_DISP_METH";
 
+/// Shared Cycles & Echoes bitmask B (`80bf724f` contract, `Image::extended`, 0 vanilla slots):
+/// - `bit 0` (`0x01`): Telos Surface Politics & Land Court Resolved (`PR_TEL_DISPUTE_Q1..3 != 0`
+///   and `PR_TEL_COURT_RULING != 0`), feeding `80bf724f`'s `PR_EMP_UNLOCK` verification gate.
+pub const GLOBAL_CYCLE_MASK_B: &str = "PR_CYCLE_MASK_B";
+pub const CYCLE_B_TELOS_POLITICS_DONE: u8 = 1 << 0;
+
+/// Idempotent Wave 5 paired WIS/INT deduction guard (`Image::extended`, 0 vanilla slots):
+/// - `bit 6` (`0x40`): Telos Surface ecological Cycle deduction (`231tel` Maelo/Korin or `232tel` Q3)
+/// - `bit 7` (`0x80`): Telos Land-Dispute Court legal Cycle deduction (`201tel` Magistrate Rusk / `231tel` Relay)
+/// (Bits 0..=5 are owned by `midgame_factions.rs` -- zero overlap.)
+pub const GLOBAL_W5_WISINT_M: &str = "PR_W5_WISINT_M";
+pub const W5_BIT_TEL_ECO_CYCLE: u8 = 1 << 6;
+pub const W5_BIT_TEL_LAW_CYCLE: u8 = 1 << 7;
+
 pub const BRF_ITHORIAN: u8 = 1 << 0;
 pub const BRF_CZERKA: u8 = 1 << 1;
 pub const BRF_Q1_SEEN: u8 = 1 << 2;
@@ -169,7 +183,27 @@ const S_ACT_CRT_CZK_DS: &str = "pr_tp_ccd";
 const S_ACT_CRT_CZK_PR: &str = "pr_tp_ccp";
 const S_ACT_CRT_3WAY: &str = "pr_tp_c3w";
 
-const ALL_LOCAL_GLOBALS: [&str; 2] = [GLOBAL_DISP_BRIEFINGS, GLOBAL_DISP_METHODS];
+// Wave 5 paired WIS/INT ecological & legal Cycle conditionals and Escape-safe actions (<= 16 lowercase ASCII)
+const S_W5_ECO_WIS: &str = "pr_tp_w5ecw";
+const S_W5_ECO_INT: &str = "pr_tp_w5eci";
+const S_W5_Q3_CYC: &str = "pr_tp_w5q3c";
+const S_W5_LAW_WIS: &str = "pr_tp_w5lww";
+const S_W5_LAW_INT: &str = "pr_tp_w5lwi";
+
+const S_A_W5_ECW: &str = "pr_tp_a_w5ew";
+const S_A_W5_ECI: &str = "pr_tp_a_w5ei";
+const S_A_W5_KOW: &str = "pr_tp_a_w5kw";
+const S_A_W5_KOI: &str = "pr_tp_a_w5ki";
+const S_A_W5_Q3C: &str = "pr_tp_a_w5q3";
+const S_A_W5_LWW: &str = "pr_tp_a_w5lw";
+const S_A_W5_LWI: &str = "pr_tp_a_w5li";
+
+const ALL_LOCAL_GLOBALS: [&str; 4] = [
+    GLOBAL_DISP_BRIEFINGS,
+    GLOBAL_DISP_METHODS,
+    GLOBAL_CYCLE_MASK_B,
+    GLOBAL_W5_WISINT_M,
+];
 
 const ALL_LOCAL_RESREFS: [&str; 56] = [
     JRL_TELOS_DISPUTES,
@@ -230,7 +264,7 @@ const ALL_LOCAL_RESREFS: [&str; 56] = [
     S_ACT_Q2_CZK_PR,
 ];
 
-const ALL_EXTRA_RESREFS: [&str; 13] = [
+const ALL_EXTRA_RESREFS: [&str; 25] = [
     S_ACT_Q2_BAL,
     S_ACT_Q3_ITH_LS,
     S_ACT_Q3_ITH_DS,
@@ -244,6 +278,18 @@ const ALL_EXTRA_RESREFS: [&str; 13] = [
     S_ACT_CRT_CZK_DS,
     S_ACT_CRT_CZK_PR,
     S_ACT_CRT_3WAY,
+    S_W5_ECO_WIS,
+    S_W5_ECO_INT,
+    S_W5_Q3_CYC,
+    S_W5_LAW_WIS,
+    S_W5_LAW_INT,
+    S_A_W5_ECW,
+    S_A_W5_ECI,
+    S_A_W5_KOW,
+    S_A_W5_KOI,
+    S_A_W5_Q3C,
+    S_A_W5_LWW,
+    S_A_W5_LWI,
 ];
 
 // Compile-time invariants: every global <= 21 ASCII bytes; every ResRef/tag/script <= 16 lowercase ASCII bytes.
@@ -338,11 +384,13 @@ const SKILL_COMPUTER_USE: u8 = 0;
 const SKILL_AWARENESS: u8 = 3;
 const SKILL_PERSUADE: u8 = 4;
 
-/// `tsl-world` `CreatureStats::abilities[]` index for Intelligence (`[Str=0, Dex=1, Int=2, Wis=3, Con=4, Cha=5]`).
+/// `tsl-world` `CreatureStats::abilities[]` indices (`[Str=0, Dex=1, Int=2, Wis=3, Con=4, Cha=5]`).
 const GFF_ABILITY_INT: usize = 2;
-/// `nwscript.nss` `ABILITY_INTELLIGENCE = 3`, `ITEM_PROPERTY_ABILITY_BONUS = 0`.
+const GFF_ABILITY_WIS: usize = 3;
+/// `nwscript.nss` `ABILITY_INTELLIGENCE = 3`, `ABILITY_WISDOM = 4`, `ITEM_PROPERTY_ABILITY_BONUS = 0`.
 const ITEM_PROP_ABILITY_BONUS: u16 = 0;
 const NW_ABILITY_INT_SUBTYPE: u16 = 3;
+const NW_ABILITY_WIS_SUBTYPE: u16 = 4;
 
 /// Hard Third-Way Land Court Mediation gates (exact spec: `[Intelligence 16]` + `[Persuade 14]`).
 pub const COURT_THIRD_WAY_INT_DC: i32 = 16;
@@ -446,6 +494,37 @@ pub fn read_method(runner: &Runner, slot: u8) -> u8 {
     (faction_bridge::read_raw_u8(runner, GLOBAL_DISP_METHODS) >> shift) & 0x03
 }
 
+fn w5_mask(runner: &Runner) -> u8 {
+    faction_bridge::read_raw_u8(runner, GLOBAL_W5_WISINT_M)
+}
+
+fn set_w5_bit(runner: &mut Runner, bit: u8) -> bool {
+    ensure_globals(runner);
+    let cur = w5_mask(runner);
+    if (cur & bit) != 0 {
+        return false;
+    }
+    faction_bridge::write_raw_u8(runner, GLOBAL_W5_WISINT_M, cur | bit);
+    true
+}
+
+/// Sets `PR_CYCLE_MASK_B` bit 0 (`0x01`) cleanly once all 3 Telos Surface Disputes AND the
+/// Land-Dispute Court Mediation have concluded (feeding `80bf724f`'s `PR_EMP_UNLOCK` gate).
+/// Strictly idempotent and refuses premature writes while any dispute or the Court is pending.
+pub fn sync_cycle_surface_milestone(runner: &mut Runner) -> bool {
+    let st = surface_dispute_status(runner);
+    if st.resolved_count < 3 || st.court_ruling == COURT_PENDING {
+        return false;
+    }
+    ensure_globals(runner);
+    let cur = faction_bridge::read_raw_u8(runner, GLOBAL_CYCLE_MASK_B);
+    if (cur & CYCLE_B_TELOS_POLITICS_DONE) != 0 {
+        return false;
+    }
+    faction_bridge::write_raw_u8(runner, GLOBAL_CYCLE_MASK_B, cur | CYCLE_B_TELOS_POLITICS_DONE);
+    true
+}
+
 fn active_speaker(runner: &Runner) -> Option<u32> {
     let controlled = runner.server.party.controlled_creature();
     if runner.creature_of(controlled).is_some() {
@@ -455,10 +534,7 @@ fn active_speaker(runner: &Runner) -> Option<u32> {
     }
 }
 
-/// Evaluates the Exile's effective Intelligence (`abilities[2]` + equipped `ITEM_PROPERTY_ABILITY_BONUS`
-/// INT gear/implants + active effects via `GetAbilityScore` when rule tables are loaded), matching
-/// `telos_tank_golem_narrative.rs` and KOTOR II's `GetAbilityScore(oPC, ABILITY_INTELLIGENCE)`.
-pub fn speaker_effective_int(runner: &Runner) -> i32 {
+fn speaker_effective_ability(runner: &Runner, gff_idx: usize, nw_subtype: u16) -> i32 {
     const EFFECT_ABILITY_INCREASE: u16 = 36;
     const EFFECT_ABILITY_DECREASE: u16 = 37;
     let Some(s) = active_speaker(runner) else {
@@ -467,14 +543,14 @@ pub fn speaker_effective_int(runner: &Runner) -> i32 {
     let Some(c) = runner.creature_of(s) else {
         return 0;
     };
-    let nw_int = i32::from(NW_ABILITY_INT_SUBTYPE);
+    let nw_ability = i32::from(nw_subtype);
     let mut effect_delta = 0i32;
     let mut has_effect_bonus = false;
     for ef in &c.data.effects {
-        if ef.kind == EFFECT_ABILITY_INCREASE && ef.int(0) == nw_int {
+        if ef.kind == EFFECT_ABILITY_INCREASE && ef.int(0) == nw_ability {
             effect_delta += ef.int(1);
             has_effect_bonus = true;
-        } else if ef.kind == EFFECT_ABILITY_DECREASE && ef.int(0) == nw_int {
+        } else if ef.kind == EFFECT_ABILITY_DECREASE && ef.int(0) == nw_ability {
             effect_delta -= ef.int(1);
         }
     }
@@ -482,7 +558,7 @@ pub fn speaker_effective_int(runner: &Runner) -> i32 {
     if !has_effect_bonus {
         for (_, item) in &c.data.equipment {
             for prop in &item.properties[0] {
-                if prop.kind == ITEM_PROP_ABILITY_BONUS && prop.subtype == NW_ABILITY_INT_SUBTYPE {
+                if prop.kind == ITEM_PROP_ABILITY_BONUS && prop.subtype == nw_subtype {
                     unhydrated_item_delta += i32::from(prop.cost_value);
                 }
             }
@@ -499,13 +575,26 @@ pub fn speaker_effective_int(runner: &Runner) -> i32 {
             runner,
             s,
             "GetAbilityScore",
-            &[Value::Object(s), Value::Int(nw_int), Value::Int(0)],
+            &[Value::Object(s), Value::Int(nw_ability), Value::Int(0)],
         )
         && let Some(Value::Int(score)) = vals.first()
     {
         return score + unhydrated_item_delta;
     }
-    i32::from(c.data.stats.abilities[GFF_ABILITY_INT]) + effect_delta + unhydrated_item_delta
+    i32::from(c.data.stats.abilities[gff_idx]) + effect_delta + unhydrated_item_delta
+}
+
+/// Evaluates the Exile's effective Intelligence (`abilities[2]` + equipped `ITEM_PROPERTY_ABILITY_BONUS`
+/// INT gear/implants + active effects via `GetAbilityScore` when rule tables are loaded), matching
+/// `telos_tank_golem_narrative.rs` and KOTOR II's `GetAbilityScore(oPC, ABILITY_INTELLIGENCE)`.
+pub fn speaker_effective_int(runner: &Runner) -> i32 {
+    speaker_effective_ability(runner, GFF_ABILITY_INT, NW_ABILITY_INT_SUBTYPE)
+}
+
+/// Evaluates the Exile's effective Wisdom (`abilities[3]` + equipped `ITEM_PROPERTY_ABILITY_BONUS`
+/// WIS gear/implants + active effects via `GetAbilityScore` when rule tables are loaded).
+pub fn speaker_effective_wis(runner: &Runner) -> i32 {
+    speaker_effective_ability(runner, GFF_ABILITY_WIS, NW_ABILITY_WIS_SUBTYPE)
 }
 
 /// Evaluates the Exile's effective skill rank (including ability modifier & item bonuses when rules
@@ -836,7 +925,7 @@ pub fn build_ithorian_liaison_dlg() -> Dlg {
             "The arbitration seal is already cut into Telos's charter. Whatever grass survives the \
              next decade will grow inside the borders you drew -- or wither outside them.",
             "",
-            vec![rlink(4)],
+            vec![link(5, S_W5_ECO_WIS), link(6, S_W5_ECO_INT), rlink(4)],
         ),
         // E1: All 3 disputes resolved, awaiting Court Mediation
         entry_node(
@@ -845,7 +934,7 @@ pub fn build_ithorian_liaison_dlg() -> Dlg {
              Dock Module 126 -- or our orbital arbitration relay here on the ridge -- awaits your \
              final testimony.",
             "",
-            vec![rlink(4)],
+            vec![link(5, S_W5_ECO_WIS), link(6, S_W5_ECO_INT), rlink(4)],
         ),
         // E2: Standard opening / briefing
         entry_node(
@@ -853,7 +942,14 @@ pub fn build_ithorian_liaison_dlg() -> Dlg {
              hydro-surveyor for the Restoration Project. If you have already spoken with Czerka's \
              factor down the ridge, do not apologize. A dying world has no patience for polite lies.",
             S_ACT_BRF_ITH,
-            vec![rlink(0), rlink(1), link(2, S_BRF_BOTH), rlink(4)],
+            vec![
+                rlink(0),
+                rlink(1),
+                link(2, S_BRF_BOTH),
+                link(5, S_W5_ECO_WIS),
+                link(6, S_W5_ECO_INT),
+                rlink(4),
+            ],
         ),
         // E3: Detailed breakdown of Q1, Q2, Q3
         entry_node(
@@ -864,7 +960,13 @@ pub fn build_ithorian_liaison_dlg() -> Dlg {
              pre-war Military Sublevel Reclamation Terminal deep below their dig -- it holds the \
              crustal geo-stabilizers keeping this shelf from subsiding.",
             "",
-            vec![rlink(1), rlink(3), rlink(4)],
+            vec![
+                rlink(1),
+                rlink(3),
+                link(5, S_W5_ECO_WIS),
+                link(6, S_W5_ECO_INT),
+                rlink(4),
+            ],
         ),
         // E4: Harsh / unsentimental response acknowledging dark/pragmatic motives
         entry_node(
@@ -880,6 +982,24 @@ pub fn build_ithorian_liaison_dlg() -> Dlg {
             "Factor Korin tells a neat story about quarterly oxygen budgets. He leaves out that a \
              station orbiting a dead rock becomes a coffin the moment its fuel lanes close. Judge \
              the hardware yourself when you stand before the terminals.",
+            "",
+            vec![rlink(0), rlink(4)],
+        ),
+        // E6: Wave 5 WIS 14 concession (Ecological wound echo haunting Telos restoration)
+        entry_node(
+            "Maelo's twin throats resonate with a low, mournful hum. 'You listen deeper than any \
+             Republic auditor who has walked this ridge. Yes -- we plant roots knowing another fleet \
+             could glass this coast before our children see shade. Yet if fear stops the planting, \
+             the bombardment never really ended.'",
+            "",
+            vec![rlink(0), rlink(4)],
+        ),
+        // E7: Wave 5 INT 14 concession (Surface-orbit dependency Cycle)
+        entry_node(
+            "Maelo inclines his broad head slowly. 'You see the whole loop in one breath: Citadel \
+             Station starves without a living crust, and the crust cannot mend without orbital \
+             shields. Break either half and Telos stays locked inside a repeating Cycle of ruin and \
+             triage.'",
             "",
             vec![rlink(0), rlink(4)],
         ),
@@ -902,6 +1022,16 @@ pub fn build_ithorian_liaison_dlg() -> Dlg {
             vec![rlink(4)],
         ),
         reply_node("I have heard enough for now.", "", Vec::new()),
+        reply_node(
+            "[Wisdom 14] You grieve for this soil, Maelo, yet I sense the same dread beneath your calm that haunts Citadel Station. Even if your forests take root, you fear another fleet will burn them back to glass.",
+            S_A_W5_ECW,
+            vec![rlink(6)],
+        ),
+        reply_node(
+            "[Intelligence 14] Look at the restoration equation: Citadel Station cannot endure without a living crust, yet the crust cannot heal without orbital defense. Break either half and Telos stays trapped in a repeating Cycle of dependency and collapse.",
+            S_A_W5_ECI,
+            vec![rlink(7)],
+        ),
     ];
     wrap_dlg(
         0,
@@ -919,7 +1049,7 @@ pub fn build_czerka_liaison_dlg() -> Dlg {
             "Arbitration is closed and the board on Coruscant already has the transcript. Whether \
              you handed us the shelf or cut our throats in court, my ledgers are already moving.",
             "",
-            vec![rlink(4)],
+            vec![link(5, S_W5_ECO_WIS), link(6, S_W5_ECO_INT), rlink(4)],
         ),
         // E1: All 3 disputes resolved, awaiting Court
         entry_node(
@@ -928,7 +1058,7 @@ pub fn build_czerka_liaison_dlg() -> Dlg {
              patch through the orbital relay right up this ridge -- and put your name on who owns \
              the surface.",
             "",
-            vec![rlink(4)],
+            vec![link(5, S_W5_ECO_WIS), link(6, S_W5_ECO_INT), rlink(4)],
         ),
         // E2: Standard opening / briefing
         entry_node(
@@ -937,7 +1067,14 @@ pub fn build_czerka_liaison_dlg() -> Dlg {
              slope too, for all I care -- when the valves turn and the charters upload, only \
              signatures count.",
             S_ACT_BRF_CZK,
-            vec![rlink(0), rlink(1), link(2, S_BRF_BOTH), rlink(4)],
+            vec![
+                rlink(0),
+                rlink(1),
+                link(2, S_BRF_BOTH),
+                link(5, S_W5_ECO_WIS),
+                link(6, S_W5_ECO_INT),
+                rlink(4),
+            ],
         ),
         // E3: Czerka's unsentimental case for Q1, Q2, Q3
         entry_node(
@@ -948,7 +1085,13 @@ pub fn build_czerka_liaison_dlg() -> Dlg {
              the subterranean Military Base sits the Reclamation Charter Terminal -- hand us the \
              ordnance deeds and we pay in hard credits, not century-long promises.",
             "",
-            vec![rlink(1), rlink(3), rlink(4)],
+            vec![
+                rlink(1),
+                rlink(3),
+                link(5, S_W5_ECO_WIS),
+                link(6, S_W5_ECO_INT),
+                rlink(4),
+            ],
         ),
         // E4: Czerka accepts ruthless leverage
         entry_node(
@@ -964,6 +1107,23 @@ pub fn build_czerka_liaison_dlg() -> Dlg {
             "The Ithorians want to grow a garden over fifty years while the Sith are still hunting \
              in the dark. If another fleet hits Citadel Station tomorrow, tell me which stops \
              turbolasers faster: topsoil, or Czerka heavy dock turrets funded by military salvage?",
+            "",
+            vec![rlink(0), rlink(4)],
+        ),
+        // E6: Wave 5 WIS 14 concession (Corporate crisis-extraction reflex)
+        entry_node(
+            "Korin's smirk falters for half a beat. 'Off the record? Half our board on Coruscant \
+             already wrote off the Outer Rim for the next war. They strip Telos on ninety-day \
+             quarters because nobody in a Core tower believes peace lasts fifty years anymore.'",
+            "",
+            vec![rlink(0), rlink(4)],
+        ),
+        // E7: Wave 5 INT 14 concession (Monetizing a repeating Cycle of ruin)
+        entry_node(
+            "Korin gives a sharp, reluctant laugh. 'Saul Karath made the scrap, Czerka sells the \
+             recovery, and if the crust buckles we bill the Senate for emergency evacuations. You \
+             have an auditor's eye, Exile -- wreck and salvage really are two halves of the same \
+             Cycle.'",
             "",
             vec![rlink(0), rlink(4)],
         ),
@@ -986,6 +1146,16 @@ pub fn build_czerka_liaison_dlg() -> Dlg {
             vec![rlink(4)],
         ),
         reply_node("Enough talk.", "", Vec::new()),
+        reply_node(
+            "[Wisdom 14] Listen to your own pitch, Korin. You mock the Ithorians' fifty-year plan because Czerka's executives already expect the Outer Rim to burn again before a single forest can mature.",
+            S_A_W5_KOW,
+            vec![rlink(6)],
+        ),
+        reply_node(
+            "[Intelligence 14] Czerka's salvage model depends on catastrophe: Saul Karath manufactured the scrap you mine, and stripping the stabilizers guarantees the next collapse. You are monetizing a repeating Cycle of ruin.",
+            S_A_W5_KOI,
+            vec![rlink(7)],
+        ),
     ];
     wrap_dlg(
         0,
@@ -1059,7 +1229,7 @@ pub fn build_q1_manifold_dlg() -> Dlg {
             vec![rlink(2)],
         ),
         reply_node(
-            "[Computer Use 8 / Intelligence 14] Recalibrate the manifold for a metered Republic utility load-split, keeping both the aquifer and legal drainage within treaty limits.",
+            "[Computer Use 8 / Intelligence 14 / Wisdom 14] Recalibrate the manifold for a metered Republic utility load-split, keeping both the aquifer and legal drainage within treaty limits.",
             S_ACT_Q1_BAL,
             vec![rlink(2)],
         ),
@@ -1131,7 +1301,7 @@ pub fn build_q2_beacon_dlg() -> Dlg {
             vec![rlink(2)],
         ),
         reply_node(
-            "[Awareness 8 / Persuade 8 / Intelligence 14] File an independent TSF and Republic boundary audit locking both the core flora belt and legal salvage lane.",
+            "[Awareness 8 / Persuade 8 / Intelligence 14 / Wisdom 14] File an independent TSF and Republic boundary audit locking both the core flora belt and legal salvage lane.",
             S_ACT_Q2_BAL,
             vec![rlink(2)],
         ),
@@ -1165,6 +1335,7 @@ pub fn build_q3_charter_dlg() -> Dlg {
                 rlink(3),
                 rlink(4),
                 link(5, S_Q3_SEC_OK),
+                link(7, S_W5_Q3_CYC),
                 rlink(6),
             ],
         ),
@@ -1175,6 +1346,24 @@ pub fn build_q3_charter_dlg() -> Dlg {
              Record 3 is now closed.",
             "",
             vec![rlink(6)],
+        ),
+        // E3: Wave 5 WIS 14 / INT 14 Ecological Cycle archive cross-reference
+        entry_node(
+            "[PRE-BOMBARDMENT ARCHIVE CORRELATION]\n\
+             Geo-stabilizer logs predate Saul Karath's raid by forty years: the Republic built \
+             this coastal shield during the Mandalorian Wars to survive orbital fire, then leased \
+             its maintenance to competing contractors the moment peace returned. Crisis, extraction, \
+             and fragile reconstruction repeat across the exact same bedrock.",
+            "",
+            vec![
+                rlink(0),
+                rlink(1),
+                rlink(2),
+                rlink(3),
+                rlink(4),
+                link(5, S_Q3_SEC_OK),
+                rlink(6),
+            ],
         ),
     ];
     let replies = vec![
@@ -1204,11 +1393,16 @@ pub fn build_q3_charter_dlg() -> Dlg {
             vec![rlink(2)],
         ),
         reply_node(
-            "[Computer Use 10 / Intelligence 15] Seal the military vaults under Republic and TSF custody while archiving a mirrored shadow telemetry key.",
+            "[Computer Use 10 / Intelligence 15 / Wisdom 15] Seal the military vaults under Republic and TSF custody while archiving a mirrored shadow telemetry key.",
             S_ACT_Q3_BAL,
             vec![rlink(2)],
         ),
         reply_node("[Leave the charter terminal]", "", Vec::new()),
+        reply_node(
+            "[Wisdom 14 / Intelligence 14] Cross-reference pre-bombardment sublevel logs against Telos's restoration telemetry.",
+            S_A_W5_Q3C,
+            vec![rlink(3)],
+        ),
     ];
     wrap_dlg(1, vec![link(0, S_Q3_DONE), link(1, S_Q3_OPEN)], entries, replies)
 }
@@ -1231,6 +1425,8 @@ pub fn build_land_court_dlg_with_dossier(dossier_summary: &str) -> Dlg {
                 link(9, S_CRT_IS_ITH),
                 link(10, S_CRT_IS_CZK),
                 link(11, S_CRT_IS_3W),
+                link(16, S_W5_LAW_WIS),
+                link(17, S_W5_LAW_INT),
                 rlink(15),
                 rlink(8),
             ],
@@ -1244,7 +1440,12 @@ pub fn build_land_court_dlg_with_dossier(dossier_summary: &str) -> Dlg {
              Ridge, the Canyon Eco-Markers in the Czerka Outskirts, and the Military Sublevel \
              Charter beneath their dig -- have logged field dispositions.",
             "",
-            vec![rlink(15), rlink(8)],
+            vec![
+                link(16, S_W5_LAW_WIS),
+                link(17, S_W5_LAW_INT),
+                rlink(15),
+                rlink(8),
+            ],
         ),
         // E2: Court Ready -- Opening Header (branches immediately to exact 3-quest history audit!)
         entry_node(
@@ -1276,6 +1477,8 @@ pub fn build_land_court_dlg_with_dossier(dossier_summary: &str) -> Dlg {
                 rlink(12),
                 link(13, S_THIRD_WAY_OK),
                 link(14, S_THIRD_WAY_NO),
+                link(16, S_W5_LAW_WIS),
+                link(17, S_W5_LAW_INT),
             ],
         ),
         // E4: Record Audit B -- 3-0 All Czerka
@@ -1294,6 +1497,8 @@ pub fn build_land_court_dlg_with_dossier(dossier_summary: &str) -> Dlg {
                 rlink(12),
                 link(13, S_THIRD_WAY_OK),
                 link(14, S_THIRD_WAY_NO),
+                link(16, S_W5_LAW_WIS),
+                link(17, S_W5_LAW_INT),
             ],
         ),
         // E5: Record Audit C -- Split / Contradictory (played both sides!)
@@ -1312,6 +1517,8 @@ pub fn build_land_court_dlg_with_dossier(dossier_summary: &str) -> Dlg {
                 rlink(12),
                 link(13, S_THIRD_WAY_OK),
                 link(14, S_THIRD_WAY_NO),
+                link(16, S_W5_LAW_WIS),
+                link(17, S_W5_LAW_INT),
             ],
         ),
         // E6: Record Audit D -- All 3 Balanced Republic/TSF Audits
@@ -1330,6 +1537,8 @@ pub fn build_land_court_dlg_with_dossier(dossier_summary: &str) -> Dlg {
                 rlink(12),
                 link(13, S_THIRD_WAY_OK),
                 link(14, S_THIRD_WAY_NO),
+                link(16, S_W5_LAW_WIS),
+                link(17, S_W5_LAW_INT),
             ],
         ),
         // E7: Verdict -- Exclusive Ithorian Mandate
@@ -1394,6 +1603,24 @@ pub fn build_land_court_dlg_with_dossier(dossier_summary: &str) -> Dlg {
         ),
         // E14: Live Galactic Faction Standings Dossier (`pr_fac_doss` mirror)
         entry_node(dossier_summary, "pr_fac_sync", vec![rlink(8)]),
+        // E15: Wave 5 WIS 15 concession (Scarcity-fear weaponizing frontier law)
+        entry_node(
+            "Magistrate Rusk sets his gavel down with quiet gravity. 'You see straight through the \
+             statutes, Exile. Neither petitioner came here trusting the Republic to protect Telos; \
+             both came trying to seize enough leverage to outlive the next storm. When fear writes \
+             the charter, law merely postpones the next rupture.'",
+            "",
+            vec![link(18, S_COURT_READY), link(19, S_COURT_WAIT), rlink(8)],
+        ),
+        // E16: Wave 5 INT 15 concession (Repeating Republic monopoly-collapse legal Cycle)
+        entry_node(
+            "Magistrate Rusk enters a crisp notation into the Senate court log, his jaw set. \
+             'Great Hyperspace, Exar Kun, Malachor -- every frontier recovery outsourced to rival \
+             monopolies fractured long before an enemy fleet arrived. Your constitutional warning is \
+             now part of Telos's permanent docket.'",
+            "",
+            vec![link(18, S_COURT_READY), link(19, S_COURT_WAIT), rlink(8)],
+        ),
     ];
 
     let replies = vec![
@@ -1456,6 +1683,22 @@ pub fn build_land_court_dlg_with_dossier(dossier_summary: &str) -> Dlg {
             "",
             vec![rlink(14)],
         ),
+        // R16: Wave 5 WIS 15 legal Cycle deduction
+        reply_node(
+            "[Wisdom 15] Look at both counsels, Magistrate. Neither came here seeking justice -- both came fearing scarcity, turning frontier law into a weapon that guarantees the next conflict.",
+            S_A_W5_LWW,
+            vec![rlink(15)],
+        ),
+        // R17: Wave 5 INT 15 legal Cycle deduction
+        reply_node(
+            "[Intelligence 15] Read Republic colonial precedent from the Great Hyperspace War to Malachor. Whenever the Core outsources frontier recovery to rival monopolies, law fractures before the first Sith cruiser arrives -- this court is replaying an imperial Cycle.",
+            S_A_W5_LWI,
+            vec![rlink(16)],
+        ),
+        // R18: Return to live Arbitration floor
+        reply_node("[Return to the Arbitration Floor]", "", vec![rlink(2)]),
+        // R19: Return to pending Magistrate Rusk menu
+        reply_node("[Return to Magistrate Rusk]", "", vec![rlink(1)]),
     ];
 
     wrap_dlg(
@@ -1587,6 +1830,7 @@ fn resolve_court(runner: &mut Runner, owner: u32, ruling: u8, method: u8, credit
     }
     award_xp(runner, owner, xp);
     award_credits(runner, owner, credits);
+    let _ = sync_cycle_surface_milestone(runner);
     sync_journal_progress(runner);
 }
 
@@ -1613,16 +1857,19 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
         ))),
         S_Q1_COMP_OK => Some(Some(i32::from(
             speaker_effective_skill(runner, SKILL_COMPUTER_USE) >= 8
-                || speaker_effective_int(runner) >= 14,
+                || speaker_effective_int(runner) >= 14
+                || speaker_effective_wis(runner) >= 14,
         ))),
         S_Q2_AUD_OK => Some(Some(i32::from(
             speaker_effective_skill(runner, SKILL_AWARENESS) >= 8
                 || speaker_effective_skill(runner, SKILL_PERSUADE) >= 8
-                || speaker_effective_int(runner) >= 14,
+                || speaker_effective_int(runner) >= 14
+                || speaker_effective_wis(runner) >= 14,
         ))),
         S_Q3_SEC_OK => Some(Some(i32::from(
             speaker_effective_skill(runner, SKILL_COMPUTER_USE) >= 10
-                || speaker_effective_int(runner) >= 15,
+                || speaker_effective_int(runner) >= 15
+                || speaker_effective_wis(runner) >= 15,
         ))),
         S_COURT_WAIT => {
             let st = surface_dispute_status(runner);
@@ -1791,6 +2038,112 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
             Some(None)
         }
         "pr_fac_sync" => faction_bridge::run_custom_dialogue_script(runner, name, owner),
+
+        // --- Wave 5 Paired WIS/INT Ecological & Legal Cycle Conditionals ---
+        S_W5_ECO_WIS => Some(Some(i32::from(
+            (w5_mask(runner) & W5_BIT_TEL_ECO_CYCLE) == 0 && speaker_effective_wis(runner) >= 14,
+        ))),
+        S_W5_ECO_INT => Some(Some(i32::from(
+            (w5_mask(runner) & W5_BIT_TEL_ECO_CYCLE) == 0 && speaker_effective_int(runner) >= 14,
+        ))),
+        S_W5_Q3_CYC => Some(Some(i32::from(
+            (w5_mask(runner) & W5_BIT_TEL_ECO_CYCLE) == 0
+                && (speaker_effective_wis(runner) >= 14 || speaker_effective_int(runner) >= 14),
+        ))),
+        S_W5_LAW_WIS => Some(Some(i32::from(
+            (w5_mask(runner) & W5_BIT_TEL_LAW_CYCLE) == 0 && speaker_effective_wis(runner) >= 15,
+        ))),
+        S_W5_LAW_INT => Some(Some(i32::from(
+            (w5_mask(runner) & W5_BIT_TEL_LAW_CYCLE) == 0 && speaker_effective_int(runner) >= 15,
+        ))),
+
+        // --- Wave 5 Escape-Safe Ecological & Legal Cycle Commit Actions ---
+        S_A_W5_ECW => {
+            if speaker_effective_wis(runner) >= 14 && set_w5_bit(runner, W5_BIT_TEL_ECO_CYCLE) {
+                faction_bridge::adjust_rep_with_notice(
+                    runner,
+                    faction_bridge::FactionId::Ithorians,
+                    3,
+                    "Perceived Telos's Ecological Wound Cycle",
+                );
+                award_xp(runner, owner, 250);
+            }
+            Some(None)
+        }
+        S_A_W5_ECI => {
+            if speaker_effective_int(runner) >= 14 && set_w5_bit(runner, W5_BIT_TEL_ECO_CYCLE) {
+                faction_bridge::adjust_rep_with_notice(
+                    runner,
+                    faction_bridge::FactionId::Ithorians,
+                    3,
+                    "Synthesized Telos's Surface-Orbit Cycle",
+                );
+                award_xp(runner, owner, 250);
+            }
+            Some(None)
+        }
+        S_A_W5_KOW => {
+            if speaker_effective_wis(runner) >= 14 && set_w5_bit(runner, W5_BIT_TEL_ECO_CYCLE) {
+                faction_bridge::adjust_rep_with_notice(
+                    runner,
+                    faction_bridge::FactionId::Czerka,
+                    3,
+                    "Exposed Czerka's Crisis-Extraction Reflex",
+                );
+                award_xp(runner, owner, 250);
+            }
+            Some(None)
+        }
+        S_A_W5_KOI => {
+            if speaker_effective_int(runner) >= 14 && set_w5_bit(runner, W5_BIT_TEL_ECO_CYCLE) {
+                faction_bridge::adjust_rep_with_notice(
+                    runner,
+                    faction_bridge::FactionId::Czerka,
+                    3,
+                    "Dissected Czerka's Ruin-Salvage Cycle",
+                );
+                award_xp(runner, owner, 250);
+            }
+            Some(None)
+        }
+        S_A_W5_Q3C => {
+            if (speaker_effective_wis(runner) >= 14 || speaker_effective_int(runner) >= 14)
+                && set_w5_bit(runner, W5_BIT_TEL_ECO_CYCLE)
+            {
+                faction_bridge::adjust_rep_with_notice(
+                    runner,
+                    faction_bridge::FactionId::Republic,
+                    3,
+                    "Correlated Telos Sublevel Restoration Logs",
+                );
+                award_xp(runner, owner, 250);
+            }
+            Some(None)
+        }
+        S_A_W5_LWW => {
+            if speaker_effective_wis(runner) >= 15 && set_w5_bit(runner, W5_BIT_TEL_LAW_CYCLE) {
+                faction_bridge::adjust_rep_with_notice(
+                    runner,
+                    faction_bridge::FactionId::Republic,
+                    4,
+                    "Exposed Scarcity-Fear in Telos Arbitration",
+                );
+                award_xp(runner, owner, 300);
+            }
+            Some(None)
+        }
+        S_A_W5_LWI => {
+            if speaker_effective_int(runner) >= 15 && set_w5_bit(runner, W5_BIT_TEL_LAW_CYCLE) {
+                faction_bridge::adjust_rep_with_notice(
+                    runner,
+                    faction_bridge::FactionId::Republic,
+                    4,
+                    "Entered Colonial Cycle Precedent in Court",
+                );
+                award_xp(runner, owner, 300);
+            }
+            Some(None)
+        }
         _ => None,
     }
 }
@@ -1935,6 +2288,7 @@ fn spawn_console(
 pub fn ensure_module_hooks(runner: &mut Runner) -> usize {
     let _ = faction_bridge::poll_and_sync(runner);
     ensure_globals(runner);
+    let _ = sync_cycle_surface_milestone(runner);
     sync_journal_progress(runner);
 
     let module = active_module_lower(runner);
@@ -2139,6 +2493,8 @@ mod tests {
                 );
             }
             for (i, e) in dlg.entries.iter().enumerate() {
+                assert_eq!(e.sound, [0; 16], "{name} E{i} violates Rule 10 (non-empty sound)");
+                assert_eq!(e.sound_exists, 0, "{name} E{i} violates Rule 10 (sound_exists != 0)");
                 let txt = String::from_utf8_lossy(&e.text.as_ref().unwrap().strings[0].1);
                 assert!(txt.is_ascii(), "{name} E{i} non-ASCII: {txt}");
                 for l in &e.links {
@@ -2150,6 +2506,8 @@ mod tests {
                 }
             }
             for (i, r) in dlg.replies.iter().enumerate() {
+                assert_eq!(r.sound, [0; 16], "{name} R{i} violates Rule 10 (non-empty sound)");
+                assert_eq!(r.sound_exists, 0, "{name} R{i} violates Rule 10 (sound_exists != 0)");
                 let txt = String::from_utf8_lossy(&r.text.as_ref().unwrap().strings[0].1);
                 assert!(txt.is_ascii(), "{name} R{i} non-ASCII: {txt}");
                 for l in &r.links {
@@ -2446,6 +2804,145 @@ mod tests {
                 assert!(!low.contains(raw_mod), "raw module id {raw_mod} leaked into journal {plot}/{st}");
             }
         }
+    }
+
+    #[test]
+    fn wave5_paired_wis_int_telos_cycles_and_cycle_mask_b_bit0_gating() {
+        // 1. Low WIS (13) & Low INT (13) MUST fail ecological & legal Cycle checks and balanced WIS gates!
+        let mut r_low = make_exile_runner("231tel", 13, 0, 0, 0, 50);
+        if let Some(pc_id) = crate::disturbances::exile_pc(&r_low)
+            && let Some(Thing::Creature(c)) = r_low
+                .server
+                .area
+                .as_mut()
+                .unwrap()
+                .objects
+                .get_mut(&ObjectId(pc_id))
+        {
+            c.data.stats.abilities[GFF_ABILITY_WIS] = 13;
+        }
+        assert_eq!(run_custom_dialogue_script(&mut r_low, S_Q1_COMP_OK, 0), Some(Some(0)));
+        assert_eq!(run_custom_dialogue_script(&mut r_low, S_Q2_AUD_OK, 0), Some(Some(0)));
+        assert_eq!(run_custom_dialogue_script(&mut r_low, S_Q3_SEC_OK, 0), Some(Some(0)));
+        assert_eq!(run_custom_dialogue_script(&mut r_low, S_W5_ECO_WIS, 0), Some(Some(0)));
+        assert_eq!(run_custom_dialogue_script(&mut r_low, S_W5_ECO_INT, 0), Some(Some(0)));
+        assert_eq!(run_custom_dialogue_script(&mut r_low, S_W5_LAW_WIS, 0), Some(Some(0)));
+        assert_eq!(run_custom_dialogue_script(&mut r_low, S_W5_LAW_INT, 0), Some(Some(0)));
+        // Direct invocation of commit scripts without meeting stats MUST be a strict no-op!
+        run_custom_dialogue_script(&mut r_low, S_A_W5_ECW, 0);
+        run_custom_dialogue_script(&mut r_low, S_A_W5_LWW, 0);
+        assert_eq!(read_raw_u8(&r_low, GLOBAL_W5_WISINT_M), 0);
+        assert_eq!(read_raw_u8(&r_low, GLOBAL_CYCLE_MASK_B), 0);
+
+        // 2. Escape-safety: opening Maelo or Magistrate Rusk without clicking a commit reply
+        //    MUST leave PR_W5_WISINT_M and PR_CYCLE_MASK_B untouched!
+        let mut r_esc = make_exile_runner("201tel", 16, 4, 4, 14, 50);
+        if let Some(pc_id) = crate::disturbances::exile_pc(&r_esc)
+            && let Some(Thing::Creature(c)) = r_esc
+                .server
+                .area
+                .as_mut()
+                .unwrap()
+                .objects
+                .get_mut(&ObjectId(pc_id))
+        {
+            c.data.stats.abilities[GFF_ABILITY_WIS] = 16;
+        }
+        assert_eq!(ensure_module_hooks(&mut r_esc), 1);
+        let rusk_id = find_creature_by_tag(&r_esc, TAG_COURT_ARBITER).expect("Magistrate Rusk");
+        assert!(run_custom_object_script(&mut r_esc, S_OBJ_COURT_USE, rusk_id));
+        assert!(crate::dialogue::running(&r_esc).is_some());
+        assert_eq!(read_raw_u8(&r_esc, GLOBAL_W5_WISINT_M), 0);
+        assert_eq!(read_raw_u8(&r_esc, GLOBAL_CYCLE_MASK_B), 0);
+
+        // 3. High-WIS Consular (WIS 15, INT 10, skills 0) unlocks balanced Q1/Q2/Q3 audits + WIS ecological/legal Cycles!
+        let mut r = make_exile_runner("231tel", 10, 0, 0, 0, 50);
+        if let Some(pc_id) = crate::disturbances::exile_pc(&r)
+            && let Some(Thing::Creature(c)) = r
+                .server
+                .area
+                .as_mut()
+                .unwrap()
+                .objects
+                .get_mut(&ObjectId(pc_id))
+        {
+            c.data.stats.abilities[GFF_ABILITY_WIS] = 15;
+        }
+        assert_eq!(run_custom_dialogue_script(&mut r, S_Q1_COMP_OK, 0), Some(Some(1)));
+        assert_eq!(run_custom_dialogue_script(&mut r, S_Q2_AUD_OK, 0), Some(Some(1)));
+        assert_eq!(run_custom_dialogue_script(&mut r, S_Q3_SEC_OK, 0), Some(Some(1)));
+
+        // Preserve midgame bits 0..5 in PR_W5_WISINT_M and existing bit 1 in PR_CYCLE_MASK_B,
+        // and verify ensure_globals consumes 0 vanilla KIND_NUMBER slots (Image::extended only)!
+        let vanilla_nums_before = globals::count(&r.server.globals, globals::KIND_NUMBER);
+        ensure_globals(&mut r);
+        assert_eq!(
+            globals::count(&r.server.globals, globals::KIND_NUMBER),
+            vanilla_nums_before,
+            "PR_* globals must consume 0 vanilla KIND_NUMBER slots"
+        );
+        faction_bridge::write_raw_u8(&mut r, GLOBAL_W5_WISINT_M, 0x3F);
+        faction_bridge::write_raw_u8(&mut r, GLOBAL_CYCLE_MASK_B, 0x02);
+
+        // Commit Ecological Cycle (WIS 14 on Maelo) -> sets bit 6 cleanly, idempotent!
+        assert_eq!(run_custom_dialogue_script(&mut r, S_W5_ECO_WIS, 0), Some(Some(1)));
+        run_custom_dialogue_script(&mut r, S_A_W5_ECW, 0);
+        assert_eq!(read_raw_u8(&r, GLOBAL_W5_WISINT_M), 0x3F | W5_BIT_TEL_ECO_CYCLE);
+        assert_eq!(get_rep(&r, FactionId::Ithorians), 3);
+        assert_eq!(run_custom_dialogue_script(&mut r, S_W5_ECO_WIS, 0), Some(Some(0)));
+        assert_eq!(run_custom_dialogue_script(&mut r, S_W5_Q3_CYC, 0), Some(Some(0)));
+        run_custom_dialogue_script(&mut r, S_A_W5_KOW, 0);
+        assert_eq!(get_rep(&r, FactionId::Czerka), 0);
+
+        // Commit Legal Cycle (WIS 15 in Court) -> sets bit 7 cleanly, idempotent, 0 Undivided center-pull!
+        assert_eq!(run_custom_dialogue_script(&mut r, S_W5_LAW_WIS, 0), Some(Some(1)));
+        run_custom_dialogue_script(&mut r, S_A_W5_LWW, 0);
+        assert_eq!(read_raw_u8(&r, GLOBAL_W5_WISINT_M), 0xFF);
+        assert_eq!(get_rep(&r, FactionId::Republic), 4);
+        assert_eq!(read_raw_u8(&r, crate::phase_a::GLOBAL_UNDIVIDED_PTS), 0);
+        assert_eq!(run_custom_dialogue_script(&mut r, S_W5_LAW_WIS, 0), Some(Some(0)));
+        run_custom_dialogue_script(&mut r, S_A_W5_LWW, 0);
+        assert_eq!(get_rep(&r, FactionId::Republic), 4);
+
+        // 4. PR_CYCLE_MASK_B bit 0 MUST stay 0 while Q1..Q3 resolve and Court is still pending!
+        run_custom_dialogue_script(&mut r, S_ACT_Q1_ITH_LS, 0);
+        run_custom_dialogue_script(&mut r, S_ACT_Q2_ITH_LS, 0);
+        run_custom_dialogue_script(&mut r, S_ACT_Q3_ITH_LS, 0);
+        assert!(!sync_cycle_surface_milestone(&mut r));
+        assert_eq!(read_raw_u8(&r, GLOBAL_CYCLE_MASK_B), 0x02);
+
+        // The exact instant Land Court concludes, PR_CYCLE_MASK_B bit 0 commits cleanly (preserving bit 1)!
+        run_custom_dialogue_script(&mut r, S_ACT_CRT_ITH_LS, 0);
+        assert_eq!(
+            read_raw_u8(&r, GLOBAL_CYCLE_MASK_B),
+            0x02 | CYCLE_B_TELOS_POLITICS_DONE
+        );
+        assert!(!sync_cycle_surface_milestone(&mut r));
+
+        // 5. Retroactive pre-Wave-5 save upgrade: existing save with Q1..Q3 + Court complete
+        //    receives PR_CYCLE_MASK_B |= 0x01 cleanly on ensure_module_hooks!
+        let mut r_retro = make_exile_runner("201tel", 12, 4, 4, 4, 50);
+        ensure_globals(&mut r_retro);
+        faction_bridge::write_raw_u8(&mut r_retro, GLOBAL_TEL_DISPUTE_Q1, DISPUTE_CZERKA);
+        faction_bridge::write_raw_u8(&mut r_retro, GLOBAL_TEL_DISPUTE_Q2, DISPUTE_CZERKA);
+        faction_bridge::write_raw_u8(&mut r_retro, GLOBAL_TEL_DISPUTE_Q3, DISPUTE_CZERKA);
+        faction_bridge::write_raw_u8(&mut r_retro, GLOBAL_TEL_COURT_RULING, COURT_RULING_CZERKA);
+        assert_eq!(read_raw_u8(&r_retro, GLOBAL_CYCLE_MASK_B), 0);
+        let _ = ensure_module_hooks(&mut r_retro);
+        assert_eq!(
+            read_raw_u8(&r_retro, GLOBAL_CYCLE_MASK_B),
+            CYCLE_B_TELOS_POLITICS_DONE
+        );
+
+        // 6. Both PR_CYCLE_MASK_B and PR_W5_WISINT_M MUST reside in Image::extended!
+        assert!(
+            globals::find(&r.server.globals, GLOBAL_CYCLE_MASK_B.as_bytes()).unwrap()
+                >= globals::EXTENDED_SLOT_BASE
+        );
+        assert!(
+            globals::find(&r.server.globals, GLOBAL_W5_WISINT_M.as_bytes()).unwrap()
+                >= globals::EXTENDED_SLOT_BASE
+        );
     }
 
     #[test]

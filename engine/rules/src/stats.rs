@@ -315,13 +315,15 @@ pub fn ability_score_base_and_effects<W: World + ?Sized>(w: &W, s: W::Stats, abi
     Ok(if score <= 3 { 3 } else { score as u8 })
 }
 
-/// An ability score: base + effects + race (+ active Undivided Balance CHA bonus), at least 3.
+/// An ability score: base + effects + race (+ active Undivided Balance CHA & Prestige Mastery
+/// bonuses), at least 3.
 pub fn ability_score<W: World + ?Sized>(w: &W, s: W::Stats, ability: Ability) -> Answer<u8> {
     let adjustment = w.race_adjustment(w.race(s), ability)? as i32;
     let base = w.ability_base(s, ability) as i32;
     let effects = ability_bonus(w, s, ability)? as i8 as i32;
     let balance = if ability == Ability::Cha { w.balance_charisma_bonus(s) } else { 0 };
-    let score = base + effects + adjustment + balance;
+    let prestige = w.undivided_prestige_ability_bonus(s, ability);
+    let score = base + effects + adjustment + balance + prestige;
     Ok(if score <= 3 { 3 } else { score as u8 })
 }
 

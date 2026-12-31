@@ -1,15 +1,18 @@
-//! Project Redemption -- Planescape: Torment x KOTOR II High-INT Philosophical Epiphany Spine
-//! (`PR_PHIL_EPIPH`) & Live `204tel` Brutal/Judgmental Dark Side / Sovereign Purple Wiring.
+//! Project Redemption -- Planescape: Torment x KOTOR II High-INT & High-WIS Philosophical
+//! Epiphany Spine (`PR_PHIL_EPIPH`, `PR_PHIL_WIS_M`, `PR_CYCLE_MASK_A/B`) & Live `204tel`
+//! Brutal/Judgmental Dark Side / Sovereign Purple Wiring.
 //!
-//! ## Design & Cross-Swarm Boundaries (Zero Overlap with `7b4daae5`)
-//! 1. **High-INT Philosophical Epiphany Spine (`PR_PHIL_EPIPH`, `PR_PHIL_EPIPH2`, `PR_PHIL_TIER`):**
-//!    Extensible registry of 10 Planescape: Torment-style Socratic cross-examinations (`INT >= 15..17`)
-//!    spanning all six major campaign hubs (`262tel`, `003ebo`, `301nar`, `605dan`/`650dan`,
-//!    `401dxn`/`506ond`, and `711kor` -- targeting `malak.dlg` and `kreia_tm.dlg`, strictly leaving
-//!    `711kor/kreia_vs.dlg` untouched for `7b4daae5`). Each cross-examination dissects one of four
-//!    pillars -- the Nature of the Force, the Wound, the Cycle of Conflict, or Kreia's Hoarding of
-//!    Truth -- in pure 7-bit ASCII 3951 BBY Star Wars canon prose, preserving 100% of vanilla and
-//!    TSLRCM dialogue nodes and quest scripts.
+//! ## Design & Cross-Swarm Boundaries (Zero Overlap with `7b4daae5` & `80bf724f`)
+//! 1. **Paired High-INT (`15..17`) & High-WIS (`14..17`) Philosophical Cycles Spine:**
+//!    Extensible registry of 10 High-INT (`PR_PHIL_EPIPH` / `PR_PHIL_EPIPH2`) and 8 paired
+//!    High-WIS (`PR_PHIL_WIS_M`, routed through `Image::extended` with 0 vanilla slots)
+//!    Planescape: Torment-style Socratic cross-examinations spanning all six major campaign hubs
+//!    (`262tel`, `003ebo`, `301nar`, `605dan`/`650dan`, `401dxn`/`506ond`, and `711kor` -- targeting
+//!    `malak.dlg` and `kreia_tm.dlg`, strictly leaving `711kor/kreia_vs.dlg` untouched for `7b4daae5`).
+//!    Each cross-examination writes its exact corresponding `PR_CYCLE_MASK_A` bit (`0x04..=0x40`)
+//!    and sets `PR_CYCLE_MASK_B` bit 1 (`0x02`) at `PR_PHIL_TIER >= 3` strictly via Escape-safe
+//!    NWScript commit scripts on reply nodes (never on dialog open/close), with `sound = ""`
+//!    (Rule 10 zero mismatched retail VO) and pure 7-bit ASCII 3951 BBY Star Wars canon prose.
 //! 2. **Live `204tel` Brutal/Judgmental Dark Side & Sovereign Purple Wiring (`204habat`, `204moza`):**
 //!    Eliminates the vanilla Telos alignment trap where a Dark Side or Undivided Exile who backs
 //!    the competent Ithorian Restoration Project against Czerka's parasites gets dragged toward
@@ -42,8 +45,11 @@ use crate::server::Server;
 
 /// Primary 8-bit mask of completed Planescape: Torment High-INT philosophical epiphanies (`bits 0..=7`).
 pub const GLOBAL_PHIL_EPIPH: &str = "PR_PHIL_EPIPH";
-/// Extension 8-bit mask for epiphanies `8..=15` (keeps the registry cleanly extensible past 8).
+/// Extension 8-bit mask for High-INT epiphanies `8..=15` (keeps the registry cleanly extensible past 8).
 pub const GLOBAL_PHIL_EPIPH2: &str = "PR_PHIL_EPIPH2";
+/// Paired 8-bit mask (`Image::extended`, 0 vanilla slots) for the 8 Wave 5 High-WIS (`14..17`)
+/// Cycle & Echo cross-examinations across Polar, Nar Shaddaa, Dantooine, Onderon/Dxun, and Korriban.
+pub const GLOBAL_PHIL_WIS_M: &str = "PR_PHIL_WIS_M";
 /// Highest philosophical mastery tier reached (`0` = Unawakened, `1` = Awakened Dialectician,
 /// `2` = Architect of Echoes, `3` = Unchained Witness).
 pub const GLOBAL_PHIL_TIER: &str = "PR_PHIL_TIER";
@@ -52,6 +58,21 @@ pub const GLOBAL_PHIL_TIER: &str = "PR_PHIL_TIER";
 /// - bit 1 (`0x02`): Tier 2 (`>= 4` epiphanies) permanent `+1 WIS`
 /// - bit 2 (`0x04`): Tier 3 (`>= 6` epiphanies) permanent `+10 Max FP`
 pub const GLOBAL_PHIL_BONUS: &str = "PR_PHIL_BONUS";
+
+/// Shared `80bf724f` Exile Cycles discovery bitmask A (`Image::extended`, `bits 0..=7`).
+pub const GLOBAL_CYCLE_MASK_A: &str = "PR_CYCLE_MASK_A";
+/// Shared `80bf724f` Exile Cycles optional-content & endgame milestone mask B (`Image::extended`, `bits 0..=5`).
+pub const GLOBAL_CYCLE_MASK_B: &str = "PR_CYCLE_MASK_B";
+
+// Locked `PR_CYCLE_MASK_A` bit positions (`docs/EXILE_CYCLES_AND_RPG_SYSTEMS_SPEC.md` Sec 5.2).
+pub const CYCLE_A_BIT_POLAR_CRUSADES: u8 = 1 << 2; // 0x04 -- 262tel Atris Archive (Repeating Crusades)
+pub const CYCLE_A_BIT_NAR_SUFFERING: u8 = 1 << 3; // 0x08 -- 301nar Nar Shaddaa (Echo of Mass Suffering)
+pub const CYCLE_A_BIT_MAND_WAR_CYCLE: u8 = 1 << 4; // 0x10 -- 401dxn/506ond (Mandalorian War Cycle)
+pub const CYCLE_A_BIT_DAN_CADENCE: u8 = 1 << 5; // 0x20 -- 605dan/650dan (Historical Collapse Cadence)
+pub const CYCLE_A_BIT_KOR_REVAN_SHADOW: u8 = 1 << 6; // 0x40 -- 711kor (Revan's Necessary Shadow)
+
+/// Locked `PR_CYCLE_MASK_B` bit 1 (`0x02`): Torment High-INT/WIS Philosophy Spine Mastered (`PR_PHIL_TIER >= 3`).
+pub const CYCLE_B_BIT_TORMENT_MASTERY: u8 = 1 << 1;
 
 /// Shared cross-swarm landmark alignment choice bitmask (locked contract with `7b4daae5`).
 /// - bits `0..=3`: owned by `7b4daae5` (`kreia_vs`, `rodkill`, `233mrcd`, `233mrcc`) -- NEVER cleared here!
@@ -83,8 +104,11 @@ pub const LOCKED_FACTION_REP_GLOBALS: [&str; 12] = [
 const _: () = {
     assert!(GLOBAL_PHIL_EPIPH.len() <= 21);
     assert!(GLOBAL_PHIL_EPIPH2.len() <= 21);
+    assert!(GLOBAL_PHIL_WIS_M.len() <= 21);
     assert!(GLOBAL_PHIL_TIER.len() <= 21);
     assert!(GLOBAL_PHIL_BONUS.len() <= 21);
+    assert!(GLOBAL_CYCLE_MASK_A.len() <= 21);
+    assert!(GLOBAL_CYCLE_MASK_B.len() <= 21);
     assert!(GLOBAL_ALIGN_CHOICE_M.len() <= 21);
     assert!(GLOBAL_TEL_INT_EPIPH.len() <= 21);
     let mut i = 0;
@@ -169,10 +193,12 @@ pub struct EpiphanySpec {
     pub dlg_resref: &'static str,
     /// Verified target entry indices (matching both retail vanilla and TSLRCM `.dlg` files).
     pub target_entries: &'static [usize],
-    /// Minimum effective Intelligence required for the reply to appear.
+    /// Minimum effective Intelligence required (`0` = no Intelligence gate).
     pub min_int: u8,
-    /// Optional minimum effective Wisdom (`0` = no Wisdom gate).
+    /// Minimum effective Wisdom required (`0` = no Wisdom gate).
     pub min_wis: u8,
+    /// Optional `PR_CYCLE_MASK_A` bit (`0x04..=0x40`, or `0`) committed strictly when `act_script` runs.
+    pub cycle_mask_a_bit: u8,
     /// Philosophical axis this cross-examination dissects.
     pub pillar: EpiphanyPillar,
     /// Custom conditional script resref (`Active`, `<= 16` lowercase ASCII bytes).
@@ -217,6 +243,7 @@ pub const PHILOSOPHICAL_EPIPHANIES: &[EpiphanySpec] = &[
         target_entries: &[49],
         min_int: 16,
         min_wis: 0,
+        cycle_mask_a_bit: CYCLE_A_BIT_POLAR_CRUSADES,
         pillar: EpiphanyPillar::TheWound,
         cond_script: "pr_ph_c0",
         act_script: "pr_ph_a0",
@@ -241,6 +268,7 @@ pub const PHILOSOPHICAL_EPIPHANIES: &[EpiphanySpec] = &[
         target_entries: &[86, 87, 88],
         min_int: 15,
         min_wis: 0,
+        cycle_mask_a_bit: 0,
         pillar: EpiphanyPillar::KreiasHoarding,
         cond_script: "pr_ph_c1",
         act_script: "pr_ph_a1",
@@ -265,6 +293,7 @@ pub const PHILOSOPHICAL_EPIPHANIES: &[EpiphanySpec] = &[
         target_entries: &[87, 88],
         min_int: 16,
         min_wis: 0,
+        cycle_mask_a_bit: 0,
         pillar: EpiphanyPillar::NatureOfTheForce,
         cond_script: "pr_ph_c2",
         act_script: "pr_ph_a2",
@@ -289,6 +318,7 @@ pub const PHILOSOPHICAL_EPIPHANIES: &[EpiphanySpec] = &[
         target_entries: &[8, 21],
         min_int: 16,
         min_wis: 0,
+        cycle_mask_a_bit: CYCLE_A_BIT_NAR_SUFFERING,
         pillar: EpiphanyPillar::NatureOfTheForce,
         cond_script: "pr_ph_c3",
         act_script: "pr_ph_a3",
@@ -313,6 +343,7 @@ pub const PHILOSOPHICAL_EPIPHANIES: &[EpiphanySpec] = &[
         target_entries: &[3, 4],
         min_int: 15,
         min_wis: 0,
+        cycle_mask_a_bit: CYCLE_A_BIT_DAN_CADENCE,
         pillar: EpiphanyPillar::KreiasHoarding,
         cond_script: "pr_ph_c4",
         act_script: "pr_ph_a4",
@@ -337,6 +368,7 @@ pub const PHILOSOPHICAL_EPIPHANIES: &[EpiphanySpec] = &[
         target_entries: &[41, 42],
         min_int: 17,
         min_wis: 0,
+        cycle_mask_a_bit: CYCLE_A_BIT_DAN_CADENCE,
         pillar: EpiphanyPillar::TheWound,
         cond_script: "pr_ph_c5",
         act_script: "pr_ph_a5",
@@ -361,6 +393,7 @@ pub const PHILOSOPHICAL_EPIPHANIES: &[EpiphanySpec] = &[
         target_entries: &[128, 136],
         min_int: 16,
         min_wis: 0,
+        cycle_mask_a_bit: CYCLE_A_BIT_MAND_WAR_CYCLE,
         pillar: EpiphanyPillar::CycleOfConflict,
         cond_script: "pr_ph_c6",
         act_script: "pr_ph_a6",
@@ -385,6 +418,7 @@ pub const PHILOSOPHICAL_EPIPHANIES: &[EpiphanySpec] = &[
         target_entries: &[59, 62],
         min_int: 16,
         min_wis: 0,
+        cycle_mask_a_bit: CYCLE_A_BIT_MAND_WAR_CYCLE,
         pillar: EpiphanyPillar::CycleOfConflict,
         cond_script: "pr_ph_c7",
         act_script: "pr_ph_a7",
@@ -409,6 +443,7 @@ pub const PHILOSOPHICAL_EPIPHANIES: &[EpiphanySpec] = &[
         target_entries: &[38],
         min_int: 16,
         min_wis: 0,
+        cycle_mask_a_bit: CYCLE_A_BIT_KOR_REVAN_SHADOW,
         pillar: EpiphanyPillar::CycleOfConflict,
         cond_script: "pr_ph_c8",
         act_script: "pr_ph_a8",
@@ -433,6 +468,7 @@ pub const PHILOSOPHICAL_EPIPHANIES: &[EpiphanySpec] = &[
         target_entries: &[0, 7, 8],
         min_int: 17,
         min_wis: 0,
+        cycle_mask_a_bit: CYCLE_A_BIT_KOR_REVAN_SHADOW,
         pillar: EpiphanyPillar::KreiasHoarding,
         cond_script: "pr_ph_c9",
         act_script: "pr_ph_a9",
@@ -449,6 +485,214 @@ pub const PHILOSOPHICAL_EPIPHANIES: &[EpiphanySpec] = &[
     },
 ];
 
+/// Paired Wave 5 Wisdom (`WIS 14..17`) Cycle & Echo cross-examinations (`PR_PHIL_WIS_M`, bits `0..=7`),
+/// reading Force echoes, suppressed dread, and hidden deception across all five planetary hubs and
+/// committing exact `PR_CYCLE_MASK_A` bits (`0x04..=0x40`) strictly via Escape-safe reply scripts.
+///
+/// Zero overlap with `7b4daae5` (`kreia_vs`, `rodkill`, `233mrcd`, `233mrcc`) or `80bf724f` (`cycles_echoes.rs`).
+pub const WISDOM_CYCLE_EPIPHANIES: &[EpiphanySpec] = &[
+    // WIS Slot 0: 262tel / atris.dlg (E049) -- Repeating Crusades (`0x04`)
+    EpiphanySpec {
+        slot: 0,
+        id: "wis_atris_repeating_crusades",
+        title: "The Echo of Repeating Crusades",
+        module: "262tel",
+        dlg_resref: "atris",
+        target_entries: &[49],
+        min_int: 0,
+        min_wis: 14,
+        cycle_mask_a_bit: CYCLE_A_BIT_POLAR_CRUSADES,
+        pillar: EpiphanyPillar::CycleOfConflict,
+        cond_script: "pr_pw_c0",
+        act_script: "pr_pw_a0",
+        xp_reward: 350,
+        undivided_pts: 1,
+        kreia_influence: 0,
+        exile_opening: "[Wisdom 14] Stop reciting the Council's charges and listen to the tremor in your own voice, Atris. Behind the ice of this vault, I feel older voices whispering through your records -- the same dread that turned Exar Kun's war into Malachor, and Malachor into this purge.",
+        npc_speaker_1: "",
+        npc_counter_1: "You presume to read my mind inside this sanctum? What I guard here is the memory of every betrayal that nearly broke the Order -- so that it can never be repeated!",
+        exile_press: "Yet every schism in your archive begins the same way: a Jedi convinced that fear kept locked in the dark can stay clean. You are not stopping the Cycle, Atris -- you are rehearsing its next turn.",
+        npc_speaker_2: "",
+        npc_concession_2: "Enough. You hear shadows where there is only vigilance. Answer my questions, Exile, and leave the vaults beneath this hall to those who did not abandon the Order.",
+        thesis_summary: "Atris's hidden vault echoes the recurring pattern of Jedi schisms: fear sealed in secrecy always reproduces the fall it tries to prevent.",
+    },
+    // WIS Slot 1: 301nar / kreiatch.dlg (E008, E021) -- Echo of Mass Suffering (`0x08`)
+    EpiphanySpec {
+        slot: 1,
+        id: "wis_nar_choir_of_suffering",
+        title: "The Choir of Suffering",
+        module: "301nar",
+        dlg_resref: "kreiatch",
+        target_entries: &[8, 21],
+        min_int: 0,
+        min_wis: 14,
+        cycle_mask_a_bit: CYCLE_A_BIT_NAR_SUFFERING,
+        pillar: EpiphanyPillar::TheWound,
+        cond_script: "pr_pw_c1",
+        act_script: "pr_pw_a1",
+        xp_reward: 350,
+        undivided_pts: 1,
+        kreia_influence: 6,
+        exile_opening: "[Wisdom 14] Listen past the fracture point you are showing me, Kreia. Across every refugee deck on this moon, millions of small despairs are ringing together like one struck bell -- and the sound is not fading into the slums. It is carrying outward into deep space.",
+        npc_speaker_1: "",
+        npc_counter_1: "Ah... so you do hear the larger resonance beneath the street noise. Yes. Great wounds do not belong only to battlefields; a moon starved of hope becomes an amplifier for every predator listening along the current.",
+        exile_press: "Then your lesson about ripples is only half the truth. Suffering on this scale does not merely test the strong -- it feeds a louder echo that draws the next war straight back to the Rim.",
+        npc_speaker_2: "",
+        npc_concession_2: "Hold on to that perception, Exile. Few Jedi ever look past the beggar's bowl to hear the chord vibrating behind the whole sector.",
+        thesis_summary: "Mass despair across worlds like Nar Shaddaa acts as a Force amplifier, projecting repeating trauma outward along the galactic current.",
+    },
+    // WIS Slot 2: 605dan / 605kreia.dlg (E003, E004) -- Historical Collapse Cadence (`0x20`)
+    EpiphanySpec {
+        slot: 2,
+        id: "wis_dan_cadence_of_ruin",
+        title: "The Cadence Beneath the Ruins",
+        module: "605dan",
+        dlg_resref: "605kreia",
+        target_entries: &[3, 4],
+        min_int: 0,
+        min_wis: 15,
+        cycle_mask_a_bit: CYCLE_A_BIT_DAN_CADENCE,
+        pillar: EpiphanyPillar::KreiasHoarding,
+        cond_script: "pr_pw_c2",
+        act_script: "pr_pw_a2",
+        xp_reward: 350,
+        undivided_pts: 1,
+        kreia_influence: 4,
+        exile_opening: "[Wisdom 15] Your voice stayed level when you spoke of these ruins, Kreia, yet I felt your pulse tighten the moment we crossed the courtyard. You are not only angry at the Council's blindness -- you sense how cleanly this collapse follows the rhythm of the wars before it.",
+        npc_speaker_1: "",
+        npc_counter_1: "Careful how closely you listen to thoughts I have not offered you. These stones remember Exar Kun's shadow, Malak's bombardment, and now an empty hall. History here does not stumble -- it keeps time.",
+        exile_press: "A pendulum does not swing faster on its own unless a hand outside the clock is pushing it. Tell me what you feel waiting beyond the edges of the Republic's wars.",
+        npc_speaker_2: "",
+        npc_concession_2: "Not here, and not while these stones still hold half-buried ghosts. Walk the Enclave first -- then ask yourself who benefits every time the Republic fractures on schedule.",
+        thesis_summary: "Beneath Dantooine's repeated sackings lies an external cadence -- a rhythmic cycle of collapse pointing beyond known space.",
+    },
+    // WIS Slot 3: 650dan / 650jedi.dlg (E041, E042) -- Reading the Masters' Dread (`0x20`)
+    EpiphanySpec {
+        slot: 3,
+        id: "wis_enclave_fear_beyond_rim",
+        title: "The Dread Behind the Verdict",
+        module: "650dan",
+        dlg_resref: "650jedi",
+        target_entries: &[41, 42],
+        min_int: 0,
+        min_wis: 16,
+        cycle_mask_a_bit: CYCLE_A_BIT_DAN_CADENCE,
+        pillar: EpiphanyPillar::TheWound,
+        cond_script: "pr_pw_c3",
+        act_script: "pr_pw_a3",
+        xp_reward: 450,
+        undivided_pts: 2,
+        kreia_influence: 0,
+        exile_opening: "[Wisdom 16] I can feel the dread passing between all three of you, and it is older than Malachor. You are not only afraid that my silence will spread -- you feel the same cold tide beyond the Outer Rim that drove Revan to turn on the Republic.",
+        npc_speaker_1: "Zezkaiell",
+        npc_counter_1: "Quiet... do not name shadows we cannot measure. Whatever Revan saw past the frontier, the wound standing in this room is real, and its echo grows louder with every world you touch.",
+        exile_press: "Silencing me will not quiet that tide beyond the Rim. Every time the Order answers an unknown storm by sealing its ears, the next wave breaks closer to the Core.",
+        npc_speaker_2: "Vrook",
+        npc_concession_2: "You speak as if hearing the storm grants you the wisdom to command it. Even if a darker threat waits beyond the charts, we will not let a living void become its herald.",
+        thesis_summary: "The surviving Masters sensed the older shadow beyond the Rim, yet chose denial and excision rather than confronting the repeating Cycle.",
+    },
+    // WIS Slot 4: 003ebo / mandalore.dlg (E128, E136) -- Canderous's Unspoken Oath (`0x10`)
+    EpiphanySpec {
+        slot: 4,
+        id: "wis_mandalore_unspoken_oath",
+        title: "The Weight Behind the Visor",
+        module: "401dxn",
+        dlg_resref: "mandalore",
+        target_entries: &[128, 136],
+        min_int: 0,
+        min_wis: 15,
+        cycle_mask_a_bit: CYCLE_A_BIT_MAND_WAR_CYCLE,
+        pillar: EpiphanyPillar::CycleOfConflict,
+        cond_script: "pr_pw_c4",
+        act_script: "pr_pw_a4",
+        xp_reward: 350,
+        undivided_pts: 1,
+        kreia_influence: 0,
+        exile_opening: "[Wisdom 15] Behind the armor and the war stories, I can feel the weight you carry for the dead of Malachor, Mandalore. Revan did not hand you that mask just to soothe Mandalorian pride -- Revan saw the next war coming from beyond the Rim and needed the clans unbroken when it arrived.",
+        npc_speaker_1: "Mand",
+        npc_counter_1: "You read too much through a sealed helm, Jedi. Revan knew the Republic would grow soft the moment the shooting stopped, and knew the Mandalorians would bleed away into hired thugs if nobody pulled the clans back together.",
+        exile_press: "Then we are both living inside the same unfinished warning. Every war the galaxy thinks it ended only leaves the border weaker for whoever pushed the Mandalorians into the Republic in the first place.",
+        npc_speaker_2: "Mand",
+        npc_concession_2: "You remember who whispered to Mandalore the Ultimate before the war started... good. Then you understand why I am not letting the clans die in scattered cantinas before the real fight reaches us.",
+        thesis_summary: "Canderous's oath to rebuild Clan Ordo answers an unfinished warning: an unseen hand provoked the Mandalorian Wars as part of a larger Cycle.",
+    },
+    // WIS Slot 5: 506ond / kavar.dlg (E059, E062) -- Onderon Border Fracture Echo (`0x10`)
+    EpiphanySpec {
+        slot: 5,
+        id: "wis_kavar_border_fracture",
+        title: "The Ghost of the Border War",
+        module: "506ond",
+        dlg_resref: "kavar",
+        target_entries: &[59, 62],
+        min_int: 0,
+        min_wis: 15,
+        cycle_mask_a_bit: CYCLE_A_BIT_MAND_WAR_CYCLE,
+        pillar: EpiphanyPillar::CycleOfConflict,
+        cond_script: "pr_pw_c5",
+        act_script: "pr_pw_a5",
+        xp_reward: 400,
+        undivided_pts: 1,
+        kreia_influence: 0,
+        exile_opening: "[Wisdom 15] I can feel how deeply this civil war weighs on you, Master Kavar -- not merely for Queen Talia, but because Onderon is replaying the Mandalorian border fracture beat for beat. The Sith did not invent Vaklu's grievance; they stepped into an old scar the Republic never healed.",
+        npc_speaker_1: "",
+        npc_counter_1: "You still see straight to the marrow of a conflict. Yes -- Onderon bled for the Republic during the wars, watched Core worlds recover first, and kept that bitterness buried until Sith whispers found it.",
+        exile_press: "And as long as every victory leaves a resentful Rim world waiting for the next spark, the Cycle will keep handing the Sith fresh armies without them ever firing the first shot.",
+        npc_speaker_2: "",
+        npc_concession_2: "Then winning in Iziz is only half the burden. If we survive Dantooine, the Republic and the Jedi must learn how to mend what war breaks -- or we will fight this same battle in another uniform ten years from now.",
+        thesis_summary: "Onderon's civil war proves the Cycle feeds on unhealed border grievances left behind by each previous Republic victory.",
+    },
+    // WIS Slot 6: 711kor / malak.dlg (E038) -- Piercing Tomb Illusions & Revan's Inoculation (`0x40`)
+    EpiphanySpec {
+        slot: 6,
+        id: "wis_kor_revans_necessary_shadow",
+        title: "Revan's Necessary Shadow",
+        module: "711kor",
+        dlg_resref: "malak",
+        target_entries: &[38],
+        min_int: 0,
+        min_wis: 16,
+        cycle_mask_a_bit: CYCLE_A_BIT_KOR_REVAN_SHADOW,
+        pillar: EpiphanyPillar::CycleOfConflict,
+        cond_script: "pr_pw_c6",
+        act_script: "pr_pw_a6",
+        xp_reward: 450,
+        undivided_pts: 1,
+        kreia_influence: 0,
+        exile_opening: "[Wisdom 16] You are only an echo wearing Alek's fury, and even in this dark I can feel what drove Revan past you. Revan did not turn to conquest out of hunger -- Revan crossed the Rim, felt an older empire waiting in the dark, and tried to forge the Republic into iron before it struck.",
+        npc_speaker_1: "",
+        npc_counter_1: "Careful how you speak of Revan inside this tomb! You never saw what waited at the edge of the Mandalorian lines -- and you never had the stomach to pay what survival demanded!",
+        exile_press: "I paid it at Malachor, and I watched Revan's cure become another turn of the exact disease. Trying to out-bleed a shadow beyond the Rim only taught the galaxy how to kneel to terror.",
+        npc_speaker_2: "",
+        npc_concession_2: "Believe whatever mercy lets you sleep, Exile. When the dark beyond the Outer Rim finally steps into the light, your conscience will weigh less than ash.",
+        thesis_summary: "Revan's Sith War was conceived as a ruthless inoculation against an older darkness beyond the Rim, yet inadvertently amplified the Cycle.",
+    },
+    // WIS Slot 7: 711kor / kreia_tm.dlg (E000, E007, E008) -- Hearing the Clangorous Rapture (`0x40`)
+    EpiphanySpec {
+        slot: 7,
+        id: "wis_kor_clangorous_rapture",
+        title: "The Clangorous Rapture Beyond",
+        module: "711kor",
+        dlg_resref: "kreia_tm",
+        target_entries: &[0, 7, 8],
+        min_int: 0,
+        min_wis: 17,
+        cycle_mask_a_bit: CYCLE_A_BIT_KOR_REVAN_SHADOW,
+        pillar: EpiphanyPillar::NatureOfTheForce,
+        cond_script: "pr_pw_c7",
+        act_script: "pr_pw_a7",
+        xp_reward: 500,
+        undivided_pts: 2,
+        kreia_influence: 8,
+        exile_opening: "[Wisdom 17] Drop the riddles, Kreia -- this tomb's darkness is only a keyhole. Listening past the visions, I can feel what Revan left to face in Unknown Space: centuries of deliberate Sith intent braiding every galactic war and wound into a clangorous rapture of echoes.",
+        npc_speaker_1: "",
+        npc_counter_1: "So... you did not merely survive the cave; you heard what rings beyond the edge of the map. Few who ever walked Korriban possessed the stillness to separate local ghosts from the choir waiting past the Rim.",
+        exile_press: "Then every crusade from the Great Hyperspace War to Malachor has been feeding that choir. Whether you mean to break the Force or test me for what lies beyond, stop pretending these trials are small.",
+        npc_speaker_2: "",
+        npc_concession_2: "Nothing ahead of you is small, Exile. Guard that sight closely -- for the minds waiting in Unknown Space have spent centuries listening for an echo strong enough to answer them.",
+        thesis_summary: "Beyond the Outer Rim, the True Sith Empire has spent centuries weaving the galaxy's repeating wars into a focused, clangorous rapture of echoes.",
+    },
+];
+
 // Compile-time check that every epiphany script & resref respects Odyssey's 16-byte ASCII ResRef cap.
 const _: () = {
     let mut i = 0;
@@ -459,6 +703,15 @@ const _: () = {
         assert!(e.cond_script.len() <= 16);
         assert!(e.act_script.len() <= 16);
         i += 1;
+    }
+    let mut w = 0;
+    while w < WISDOM_CYCLE_EPIPHANIES.len() {
+        let e = &WISDOM_CYCLE_EPIPHANIES[w];
+        assert!(e.slot < 8);
+        assert!(e.dlg_resref.len() <= 16);
+        assert!(e.cond_script.len() <= 16);
+        assert!(e.act_script.len() <= 16);
+        w += 1;
     }
     assert!(SCRIPT_ITHORIAN_RUTHLESS_DS.len() <= 16);
     assert!(SCRIPT_ITHORIAN_PRAGMATIC_PURPLE.len() <= 16);
@@ -483,8 +736,11 @@ pub fn ensure_globals(runner: &mut Runner) {
     for g in [
         GLOBAL_PHIL_EPIPH,
         GLOBAL_PHIL_EPIPH2,
+        GLOBAL_PHIL_WIS_M,
         GLOBAL_PHIL_TIER,
         GLOBAL_PHIL_BONUS,
+        GLOBAL_CYCLE_MASK_A,
+        GLOBAL_CYCLE_MASK_B,
         GLOBAL_ALIGN_CHOICE_M,
         GLOBAL_UNDIVIDED_PTS,
     ] {
@@ -501,13 +757,37 @@ pub fn set_global(runner: &mut Runner, name: &str, value: u8) {
     globals::set_value_number(&mut runner.server.globals, name.as_bytes(), value);
 }
 
+/// OR-sets a locked `PR_CYCLE_MASK_A` discovery bit (`0x04..=0x40`) without touching sibling bits.
+pub fn record_cycle_mask_a_bit(runner: &mut Runner, bit: u8) {
+    if bit == 0 {
+        return;
+    }
+    ensure_number_global(runner, GLOBAL_CYCLE_MASK_A);
+    let cur = get_global(&runner.server, GLOBAL_CYCLE_MASK_A);
+    if (cur & bit) == 0 {
+        set_global(runner, GLOBAL_CYCLE_MASK_A, cur | bit);
+    }
+}
+
+/// OR-sets a locked `PR_CYCLE_MASK_B` campaign verification bit without touching sibling bits.
+pub fn record_cycle_mask_b_bit(runner: &mut Runner, bit: u8) {
+    if bit == 0 {
+        return;
+    }
+    ensure_number_global(runner, GLOBAL_CYCLE_MASK_B);
+    let cur = get_global(&runner.server, GLOBAL_CYCLE_MASK_B);
+    if (cur & bit) == 0 {
+        set_global(runner, GLOBAL_CYCLE_MASK_B, cur | bit);
+    }
+}
+
 /// Reads a locked cross-swarm faction reputation global (`PR_REP_*`) using the canonical signed `i8`
 /// encoding (`0 = Neutral`, `-100..=+100`, NEVER biased-100).
 pub fn read_signed_faction_rep(server: &Server, key: &str) -> i8 {
     (get_global(server, key) as i8).clamp(-100, 100)
 }
 
-/// Returns `true` if philosophical epiphany `slot` (`0..16`) has already been completed.
+/// Returns `true` if High-INT philosophical epiphany `slot` (`0..16`) has already been completed.
 pub fn is_epiphany_unlocked(server: &Server, slot: u8) -> bool {
     if slot < 8 {
         (get_global(server, GLOBAL_PHIL_EPIPH) & (1u8 << slot)) != 0
@@ -518,11 +798,17 @@ pub fn is_epiphany_unlocked(server: &Server, slot: u8) -> bool {
     }
 }
 
-/// Total number of High-INT philosophical epiphanies unlocked across both masks (`0..=16`).
+/// Returns `true` if paired High-WIS Cycle epiphany `slot` (`0..8`) has already been completed.
+pub fn is_wisdom_epiphany_unlocked(server: &Server, slot: u8) -> bool {
+    slot < 8 && (get_global(server, GLOBAL_PHIL_WIS_M) & (1u8 << slot)) != 0
+}
+
+/// Total number of High-INT and paired High-WIS philosophical epiphanies unlocked (`0..=24`).
 pub fn unlocked_epiphany_count(server: &Server) -> u8 {
     let lo = get_global(server, GLOBAL_PHIL_EPIPH).count_ones() as u8;
     let hi = get_global(server, GLOBAL_PHIL_EPIPH2).count_ones() as u8;
-    lo.saturating_add(hi)
+    let wis = get_global(server, GLOBAL_PHIL_WIS_M).count_ones() as u8;
+    lo.saturating_add(hi).saturating_add(wis)
 }
 
 /// Philosophical mastery tier title for `PR_PHIL_TIER`.
@@ -551,6 +837,16 @@ fn mark_epiphany_unlocked(runner: &mut Runner, slot: u8) -> bool {
     } else {
         false
     }
+}
+
+fn mark_wisdom_epiphany_unlocked(runner: &mut Runner, slot: u8) -> bool {
+    ensure_globals(runner);
+    if slot >= 8 || is_wisdom_epiphany_unlocked(&runner.server, slot) {
+        return false;
+    }
+    let cur = get_global(&runner.server, GLOBAL_PHIL_WIS_M);
+    set_global(runner, GLOBAL_PHIL_WIS_M, cur | (1u8 << slot));
+    true
 }
 
 // =================================================================================================
@@ -777,28 +1073,45 @@ pub fn sync_epiphany_tiers(runner: &mut Runner, owner: u32) -> u8 {
         }
     }
     set_global(runner, GLOBAL_PHIL_TIER, tier);
+    if tier >= 3 {
+        record_cycle_mask_b_bit(runner, CYCLE_B_BIT_TORMENT_MASTERY);
+    }
     tier
 }
 
 /// Builds a clean pure-ASCII summary of the Exile's unlocked philosophical epiphanies for logs/HUD.
 pub fn epiphany_dossier_summary(server: &Server) -> String {
     let count = unlocked_epiphany_count(server);
+    let total = PHILOSOPHICAL_EPIPHANIES.len() + WISDOM_CYCLE_EPIPHANIES.len();
     let tier = get_global(server, GLOBAL_PHIL_TIER);
     let undiv = get_global(server, GLOBAL_UNDIVIDED_PTS);
     let telos_int_bits = get_global(server, GLOBAL_TEL_INT_EPIPH) & 0x07;
+    let cycle_a_bits = get_global(server, GLOBAL_CYCLE_MASK_A).count_ones();
     let mut lines = vec![format!(
-        "PHILOSOPHICAL EPIPHANIES: {}/{} | TIER {} ({}) | UNDIVIDED PTS: {} | TELOS INT CLUES: {}",
+        "PHILOSOPHICAL EPIPHANIES: {}/{} | TIER {} ({}) | UNDIVIDED PTS: {} | TELOS INT CLUES: {} | CYCLE ECHOES: {}",
         count,
-        PHILOSOPHICAL_EPIPHANIES.len(),
+        total,
         tier,
         epiphany_tier_title(tier),
         undiv,
-        telos_int_bits.count_ones()
+        telos_int_bits.count_ones(),
+        cycle_a_bits
     )];
     for spec in PHILOSOPHICAL_EPIPHANIES {
         if is_epiphany_unlocked(server, spec.slot) {
             lines.push(format!(
                 "- [{}] {} ({}): {}",
+                spec.pillar.label(),
+                spec.title,
+                spec.module,
+                spec.thesis_summary
+            ));
+        }
+    }
+    for spec in WISDOM_CYCLE_EPIPHANIES {
+        if is_wisdom_epiphany_unlocked(server, spec.slot) {
+            lines.push(format!(
+                "- [WIS/{}] {} ({}): {}",
                 spec.pillar.label(),
                 spec.title,
                 spec.module,
@@ -823,22 +1136,24 @@ fn mark_ithorian_pragmatic_bit(runner: &mut Runner) {
     );
 }
 
-/// Dispatches High-INT philosophical epiphany conditionals/actions (`pr_ph_c*` / `pr_ph_a*`) and
-/// live `204tel` Chodo Habat / Moza brutal Dark Side & Purple scripts (`pr_ac_ith_*`, `pr_tp_*`).
+/// Dispatches High-INT & paired High-WIS philosophical epiphany conditionals/actions
+/// (`pr_ph_c0..9` / `pr_ph_a0..9`, `pr_pw_c0..7` / `pr_pw_a0..7`) and live `204tel` Chodo Habat /
+/// Moza brutal Dark Side & Purple scripts (`pr_ac_ith_*`, `pr_tp_*`).
 ///
-/// Returns `Some(Some(val))` for conditional scripts, `Some(None)` for action scripts, or `None`
-/// for unrelated script names so vanilla / other modules execute untouched.
+/// Every epiphany action script runs strictly on the second-beat commit reply node (`r_press`) so
+/// Escape-aborting during the opening beat never grants XP, Purple points, or `PR_CYCLE_MASK_A/B` bits.
 pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -> Option<Option<i32>> {
-    // 1. Philosophical Epiphany conditional & action scripts (`pr_ph_c0..9`, `pr_ph_a0..9`)
+    // 1. High-INT Philosophical Epiphany conditional & action scripts (`pr_ph_c0..9`, `pr_ph_a0..9`)
     for spec in PHILOSOPHICAL_EPIPHANIES {
         if name == spec.cond_script {
             let not_done = !is_epiphany_unlocked(&runner.server, spec.slot);
-            let int_ok = exile_effective_intelligence(runner) >= spec.min_int;
+            let int_ok = spec.min_int == 0 || exile_effective_intelligence(runner) >= spec.min_int;
             let wis_ok = spec.min_wis == 0 || exile_effective_wisdom(runner) >= spec.min_wis;
             return Some(Some(i32::from(not_done && int_ok && wis_ok)));
         }
         if name == spec.act_script {
             if mark_epiphany_unlocked(runner, spec.slot) {
+                record_cycle_mask_a_bit(runner, spec.cycle_mask_a_bit);
                 award_xp_to_exile(runner, owner, spec.xp_reward);
                 if spec.undivided_pts > 0 {
                     award_undivided_alignment(runner, spec.undivided_pts);
@@ -848,8 +1163,48 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
                 }
                 let tier = sync_epiphany_tiers(runner, owner);
                 println!(
-                    "torment_philosophy: unlocked '{}' (slot {}, {}, +{} XP, +{} Purple, tier={})",
-                    spec.title, spec.slot, spec.module, spec.xp_reward, spec.undivided_pts, tier
+                    "torment_philosophy: unlocked INT '{}' (slot {}, {}, +{} XP, +{} Purple, cycleA={:#04x}, tier={})",
+                    spec.title,
+                    spec.slot,
+                    spec.module,
+                    spec.xp_reward,
+                    spec.undivided_pts,
+                    spec.cycle_mask_a_bit,
+                    tier
+                );
+            }
+            return Some(None);
+        }
+    }
+
+    // 2. Paired High-WIS Cycle & Echo conditional & action scripts (`pr_pw_c0..7`, `pr_pw_a0..7`)
+    for spec in WISDOM_CYCLE_EPIPHANIES {
+        if name == spec.cond_script {
+            let not_done = !is_wisdom_epiphany_unlocked(&runner.server, spec.slot);
+            let int_ok = spec.min_int == 0 || exile_effective_intelligence(runner) >= spec.min_int;
+            let wis_ok = spec.min_wis == 0 || exile_effective_wisdom(runner) >= spec.min_wis;
+            return Some(Some(i32::from(not_done && int_ok && wis_ok)));
+        }
+        if name == spec.act_script {
+            if mark_wisdom_epiphany_unlocked(runner, spec.slot) {
+                record_cycle_mask_a_bit(runner, spec.cycle_mask_a_bit);
+                award_xp_to_exile(runner, owner, spec.xp_reward);
+                if spec.undivided_pts > 0 {
+                    award_undivided_alignment(runner, spec.undivided_pts);
+                }
+                if spec.kreia_influence != 0 {
+                    adjust_kreia_influence(runner, spec.kreia_influence);
+                }
+                let tier = sync_epiphany_tiers(runner, owner);
+                println!(
+                    "torment_philosophy: unlocked WIS '{}' (slot {}, {}, +{} XP, +{} Purple, cycleA={:#04x}, tier={})",
+                    spec.title,
+                    spec.slot,
+                    spec.module,
+                    spec.xp_reward,
+                    spec.undivided_pts,
+                    spec.cycle_mask_a_bit,
+                    tier
                 );
             }
             return Some(None);
@@ -1058,6 +1413,7 @@ pub fn patch_dialogue_if_needed(resref: &str, vanilla: &Dlg) -> Option<Dlg> {
     let key = resref.to_ascii_lowercase();
     let has_epiph = PHILOSOPHICAL_EPIPHANIES
         .iter()
+        .chain(WISDOM_CYCLE_EPIPHANIES.iter())
         .any(|e| e.dlg_resref.eq_ignore_ascii_case(&key));
     let is_204 = matches!(key.as_str(), "204habat" | "204moza");
     if !has_epiph && !is_204 {
@@ -1077,7 +1433,15 @@ pub fn patch_dialogue_if_needed(resref: &str, vanilla: &Dlg) -> Option<Dlg> {
 }
 
 fn apply_epiphany_hooks_for_dlg(resref_lower: &str, dlg: &mut Dlg) {
-    for spec in PHILOSOPHICAL_EPIPHANIES {
+    // Snapshot every original entry's vanilla/TSLRCM reply links BEFORE injecting ANY INT or WIS
+    // epiphany so paired INT + WIS exchanges on the same entry NEVER leak sibling injected links!
+    let orig_entry_links: Vec<Vec<Link>> = dlg.entries.iter().map(|e| e.links.clone()).collect();
+    let orig_entry_len = orig_entry_links.len();
+
+    for spec in PHILOSOPHICAL_EPIPHANIES
+        .iter()
+        .chain(WISDOM_CYCLE_EPIPHANIES.iter())
+    {
         if !spec.dlg_resref.eq_ignore_ascii_case(resref_lower) {
             continue;
         }
@@ -1085,12 +1449,12 @@ fn apply_epiphany_hooks_for_dlg(resref_lower: &str, dlg: &mut Dlg) {
         if dlg_has_reply_text(dlg, spec.exile_opening) {
             continue;
         }
-        // Collect all valid target entries present in this DLG (handles Vanilla vs TSLRCM smoothly).
+        // Collect all valid original target entries present in this DLG (handles Vanilla vs TSLRCM smoothly).
         let valid_targets: Vec<usize> = spec
             .target_entries
             .iter()
             .copied()
-            .filter(|&idx| idx < dlg.entries.len())
+            .filter(|&idx| idx < orig_entry_len)
             .collect();
         if valid_targets.is_empty() {
             continue;
@@ -1098,16 +1462,16 @@ fn apply_epiphany_hooks_for_dlg(resref_lower: &str, dlg: &mut Dlg) {
 
         // Preserve the primary target entry's exact vanilla/TSLRCM reply links on Beat 2 (`E_CONCESSION`)
         // so after finishing the philosophical cross-examination, the player continues the scene
-        // seamlessly with every vanilla reply, conditional, and plot script intact!
-        let continuation_source_idx = if resref_lower == "kreia" && dlg.entries.len() > 87 {
+        // seamlessly with every vanilla reply, conditional, and plot script intact -- zero sibling bleed!
+        let continuation_source_idx = if resref_lower == "kreia" && orig_entry_len > 87 {
             87
         } else {
             valid_targets[0]
         };
-        let preserved_links = dlg.entries[continuation_source_idx].links.clone();
+        let preserved_links = orig_entry_links[continuation_source_idx].clone();
 
-        // Build 2-beat Socratic chain:
-        //   R_OPENING [Active=cond_script] -> E_COUNTER_1 -> R_PRESS [Script=act_script] -> E_CONCESSION_2 -> (preserved vanilla links)
+        // Build Escape-safe 2-beat Socratic chain (sound = "", no_vo = 1 per Rule 10):
+        //   R_OPENING [Active=cond_script, Script=""] -> E_COUNTER_1 -> R_PRESS [Script=act_script] -> E_CONCESSION_2 -> (preserved vanilla links)
         let e_concession_idx = push_entry(
             dlg,
             entry_node(
@@ -1435,8 +1799,11 @@ mod tests {
         for g in [
             GLOBAL_PHIL_EPIPH,
             GLOBAL_PHIL_EPIPH2,
+            GLOBAL_PHIL_WIS_M,
             GLOBAL_PHIL_TIER,
             GLOBAL_PHIL_BONUS,
+            GLOBAL_CYCLE_MASK_A,
+            GLOBAL_CYCLE_MASK_B,
             GLOBAL_ALIGN_CHOICE_M,
             GLOBAL_TEL_INT_EPIPH,
         ]
@@ -1446,9 +1813,10 @@ mod tests {
             assert!(g.len() <= 21 && g.is_ascii(), "global {g} violates 21-byte ASCII cap");
         }
 
-        // All 10 epiphany hooks have unique slots, <= 16 lowercase ASCII script/dlg names,
+        // All 10 INT + 8 WIS epiphany hooks have unique slots, <= 16 lowercase ASCII script/dlg names,
         // pure 7-bit ASCII prose, zero Markdown '*', and zero raw '{...}' stage tags.
-        let mut seen_slots = 0u16;
+        let mut seen_int_slots = 0u16;
+        let mut seen_wis_slots = 0u8;
         let check_prose = |label: &str, text: &str| {
             assert!(text.is_ascii(), "{label} has non-ASCII bytes: {text}");
             assert!(!text.contains('*'), "{label} has Markdown '*': {text}");
@@ -1458,8 +1826,8 @@ mod tests {
 
         assert_eq!(PHILOSOPHICAL_EPIPHANIES.len(), 10);
         for spec in PHILOSOPHICAL_EPIPHANIES {
-            assert_eq!(seen_slots & (1 << spec.slot), 0, "duplicate slot {}", spec.slot);
-            seen_slots |= 1 << spec.slot;
+            assert_eq!(seen_int_slots & (1 << spec.slot), 0, "duplicate INT slot {}", spec.slot);
+            seen_int_slots |= 1 << spec.slot;
             for r in [spec.dlg_resref, spec.cond_script, spec.act_script] {
                 assert!(
                     r.len() <= 16 && r.is_ascii() && r == r.to_ascii_lowercase(),
@@ -1474,6 +1842,37 @@ mod tests {
             check_prose(&format!("{}.concession2", spec.id), spec.npc_concession_2);
             check_prose(&format!("{}.thesis", spec.id), spec.thesis_summary);
         }
+
+        assert_eq!(WISDOM_CYCLE_EPIPHANIES.len(), 8);
+        let mut combined_cycle_a = 0u8;
+        for spec in WISDOM_CYCLE_EPIPHANIES {
+            assert_eq!(seen_wis_slots & (1 << spec.slot), 0, "duplicate WIS slot {}", spec.slot);
+            seen_wis_slots |= 1 << spec.slot;
+            for r in [spec.dlg_resref, spec.cond_script, spec.act_script] {
+                assert!(
+                    r.len() <= 16 && r.is_ascii() && r == r.to_ascii_lowercase(),
+                    "bad WIS resref {r}"
+                );
+            }
+            assert!(spec.min_wis >= 14 && spec.min_wis <= 17);
+            assert!(spec.cycle_mask_a_bit != 0, "{} must write a PR_CYCLE_MASK_A bit", spec.id);
+            combined_cycle_a |= spec.cycle_mask_a_bit;
+            assert!(spec.exile_opening.starts_with("[Wisdom "));
+            check_prose(&format!("{}.opening", spec.id), spec.exile_opening);
+            check_prose(&format!("{}.counter1", spec.id), spec.npc_counter_1);
+            check_prose(&format!("{}.press", spec.id), spec.exile_press);
+            check_prose(&format!("{}.concession2", spec.id), spec.npc_concession_2);
+            check_prose(&format!("{}.thesis", spec.id), spec.thesis_summary);
+        }
+        assert_eq!(
+            combined_cycle_a,
+            CYCLE_A_BIT_POLAR_CRUSADES
+                | CYCLE_A_BIT_NAR_SUFFERING
+                | CYCLE_A_BIT_MAND_WAR_CYCLE
+                | CYCLE_A_BIT_DAN_CADENCE
+                | CYCLE_A_BIT_KOR_REVAN_SHADOW,
+            "WIS ladder must cover all 5 planetary PR_CYCLE_MASK_A bits (0x04..=0x40)"
+        );
 
         // Verify every injected 204habat & 204moza reply/reaction is pure 7-bit ASCII, no '*', no '{}'.
         for (name, ec, rc) in [("204habat", 241, 268), ("204moza", 33, 35)] {
@@ -1597,12 +1996,17 @@ mod tests {
             "Tier 2 permanent +1 WIS must preserve active WIS implant/buff modifier"
         );
 
-        // Unlock 2 more including slot 8 & 9 in PR_PHIL_EPIPH2 -> Tier 3 (+10 Max FP)
+        // Unlock 2 more including slot 8 & 9 in PR_PHIL_EPIPH2 -> Tier 3 (+10 Max FP + PR_CYCLE_MASK_B bit 1!)
         run_custom_dialogue_script(&mut runner, "pr_ph_a8", pc_id);
         run_custom_dialogue_script(&mut runner, "pr_ph_a9", pc_id);
         assert_eq!(unlocked_epiphany_count(&runner.server), 6);
         assert_eq!(get_global(&runner.server, GLOBAL_PHIL_TIER), 3);
         assert_eq!(get_global(&runner.server, GLOBAL_PHIL_EPIPH2), 0b0000_0011);
+        assert_eq!(
+            get_global(&runner.server, GLOBAL_CYCLE_MASK_B) & CYCLE_B_BIT_TORMENT_MASTERY,
+            CYCLE_B_BIT_TORMENT_MASTERY,
+            "Tier 3 mastery must set PR_CYCLE_MASK_B bit 1 (0x02)"
+        );
         assert_eq!(runner.creature_of(pc_id).unwrap().data.bonus_force_points, u32::from(TIER_3_MAX_FP_BONUS));
 
         // Re-syncing tiers must NEVER double-award INT, WIS, or Max FP.
@@ -1642,12 +2046,22 @@ mod tests {
             assert_eq!(patched.entries.len(), patched_twice.entries.len(), "{resref} entry idempotency");
             assert_eq!(patched.replies.len(), patched_twice.replies.len(), "{resref} reply idempotency");
 
-            for spec in PHILOSOPHICAL_EPIPHANIES.iter().filter(|s| s.dlg_resref == resref) {
+            for spec in PHILOSOPHICAL_EPIPHANIES
+                .iter()
+                .chain(WISDOM_CYCLE_EPIPHANIES.iter())
+                .filter(|s| s.dlg_resref == resref)
+            {
                 let r_open_idx = patched
                     .replies
                     .iter()
                     .position(|r| node_text_contains(r, spec.exile_opening))
                     .unwrap_or_else(|| panic!("{resref} missing opening reply for {}", spec.id));
+                // Rule 8 Escape safety: opening reply MUST have empty script (commit lives strictly on r_press)!
+                assert_eq!(
+                    patched.replies[r_open_idx].script, [0; 16],
+                    "{resref} {} opening reply must stay Escape-safe (empty script)",
+                    spec.id
+                );
                 for &ti in spec.target_entries {
                     let link = patched.entries[ti]
                         .links
@@ -1656,14 +2070,92 @@ mod tests {
                         .unwrap_or_else(|| panic!("{resref} E{ti} missing gated link for {}", spec.id));
                     assert_eq!(link.active, res(spec.cond_script));
                 }
-                // Trace Beat 1 -> Press (act_script) -> Beat 2 (preserves vanilla link)
+                // Trace Beat 1 -> Press (act_script) -> Beat 2 (preserves ONLY original vanilla links, zero sibling bleed)
                 let e1 = patched.replies[r_open_idx].links[0].index as usize;
                 let r_press = patched.entries[e1].links[0].index as usize;
                 assert_eq!(patched.replies[r_press].script, res(spec.act_script));
                 let e2 = patched.replies[r_press].links[0].index as usize;
+                // Rule 10 VO audit: every injected custom node MUST have sound == "" and sound_exists == 0!
+                for node in [
+                    &patched.replies[r_open_idx],
+                    &patched.entries[e1],
+                    &patched.replies[r_press],
+                    &patched.entries[e2],
+                ] {
+                    assert_eq!(node.sound, [0; 16], "{resref} {} Rule 10 sound must be empty", spec.id);
+                    assert_eq!(node.sound_exists, 0, "{resref} {} Rule 10 sound_exists must be 0", spec.id);
+                }
                 assert!(!patched.entries[e2].links.is_empty(), "{resref} Beat 2 must preserve vanilla links");
+                for l in &patched.entries[e2].links {
+                    assert!(
+                        (l.index as usize) < rc,
+                        "{resref} {} Beat 2 leaked sibling injected reply {}",
+                        spec.id,
+                        l.index
+                    );
+                }
             }
         }
+    }
+
+    #[test]
+    fn paired_wisdom_cycle_ladder_gates_on_wis_and_writes_cycle_masks_via_commit_scripts() {
+        let (mut runner, pc_id) = test_runner_with_exile("262tel", 10, 13, 50);
+
+        // WIS 13 fails WIS 14 gate (`pr_pw_c0` atris); adding +2 WIS buff passes (`effective WIS = 15`)!
+        assert_eq!(run_custom_dialogue_script(&mut runner, "pr_pw_c0", pc_id), Some(Some(0)));
+        let mut ge = GameEffect::new(2, 0);
+        ge.kind = EFFECT_ABILITY_INCREASE;
+        ge.set_num_integers(2);
+        ge.set_int(0, NW_ABILITY_WIS);
+        ge.set_int(1, 2);
+        if let Some(Thing::Creature(c)) = runner
+            .server
+            .area
+            .as_mut()
+            .unwrap()
+            .objects
+            .get_mut(&ObjectId(pc_id))
+        {
+            c.data.effects.push(Effect::of(ge));
+        }
+        assert_eq!(exile_effective_wisdom(&runner), 15);
+        assert_eq!(run_custom_dialogue_script(&mut runner, "pr_pw_c0", pc_id), Some(Some(1)));
+        // Before commit script runs (simulating Escape during opening beat): ZERO cycle bits set!
+        assert_eq!(get_global(&runner.server, GLOBAL_CYCLE_MASK_A), 0);
+        assert_eq!(get_global(&runner.server, GLOBAL_CYCLE_MASK_B), 0);
+
+        // Commit 6 WIS epiphanies covering all 5 planetary PR_CYCLE_MASK_A bits (0x04..=0x40) -> Tier 3 + PR_CYCLE_MASK_B bit 1!
+        for (act, expected_bit) in [
+            ("pr_pw_a0", CYCLE_A_BIT_POLAR_CRUSADES),
+            ("pr_pw_a1", CYCLE_A_BIT_NAR_SUFFERING),
+            ("pr_pw_a2", CYCLE_A_BIT_DAN_CADENCE),
+            ("pr_pw_a4", CYCLE_A_BIT_MAND_WAR_CYCLE),
+            ("pr_pw_a6", CYCLE_A_BIT_KOR_REVAN_SHADOW),
+            ("pr_pw_a7", CYCLE_A_BIT_KOR_REVAN_SHADOW),
+        ] {
+            assert_eq!(run_custom_dialogue_script(&mut runner, act, pc_id), Some(None));
+            assert_ne!(
+                get_global(&runner.server, GLOBAL_CYCLE_MASK_A) & expected_bit,
+                0,
+                "{act} must set PR_CYCLE_MASK_A bit {expected_bit:#04x}"
+            );
+        }
+        assert_eq!(
+            get_global(&runner.server, GLOBAL_CYCLE_MASK_A),
+            0x04 | 0x08 | 0x10 | 0x20 | 0x40
+        );
+        assert_eq!(get_global(&runner.server, GLOBAL_PHIL_TIER), 3);
+        assert_eq!(
+            get_global(&runner.server, GLOBAL_CYCLE_MASK_B) & CYCLE_B_BIT_TORMENT_MASTERY,
+            CYCLE_B_BIT_TORMENT_MASTERY
+        );
+        // Conditional now blocks re-firing and dossier lists WIS titles cleanly in ASCII.
+        assert_eq!(run_custom_dialogue_script(&mut runner, "pr_pw_c0", pc_id), Some(Some(0)));
+        let dossier = epiphany_dossier_summary(&runner.server);
+        assert!(dossier.is_ascii());
+        assert!(dossier.contains("The Echo of Repeating Crusades"));
+        assert!(dossier.contains("The Clangorous Rapture Beyond"));
     }
 
     #[test]
@@ -1778,52 +2270,79 @@ mod tests {
         ];
 
         for &(module, dlg_resref) in cases {
-            let mut rm = tsl_resman::ResMan::new(game_dir);
-            rm.add("HD0:CHITIN", tsl_resman::Kind::KeyFile, 0).expect("chitin");
-            let mod_path = game_dir.join("Modules").join(format!("{module}.mod"));
-            if mod_path.is_file() {
-                rm.add(&format!("MODULES:{module}"), tsl_resman::Kind::Encapsulated, 2).expect("mod");
-            } else {
-                let dlg_erf = game_dir.join("Modules").join(format!("{module}_dlg.erf"));
-                if dlg_erf.is_file() {
-                    rm.add(&format!("MODULES:{module}_dlg"), tsl_resman::Kind::Encapsulated, 2).expect("erf");
+            for use_mod in [true, false] {
+                let mut rm = tsl_resman::ResMan::new(game_dir);
+                rm.add("HD0:CHITIN", tsl_resman::Kind::KeyFile, 0).expect("chitin");
+                let archive = if use_mod {
+                    let mod_path = game_dir.join("Modules").join(format!("{module}.mod"));
+                    if mod_path.is_file() {
+                        rm.add(&format!("MODULES:{module}"), tsl_resman::Kind::Encapsulated, 2)
+                            .expect("mod");
+                        format!("MODULES:{module}")
+                    } else {
+                        continue;
+                    }
+                } else {
+                    let dlg_erf = game_dir.join("Modules").join(format!("{module}_dlg.erf"));
+                    if dlg_erf.is_file() {
+                        rm.add(&format!("MODULES:{module}_dlg"), tsl_resman::Kind::Encapsulated, 2)
+                            .expect("erf");
+                        format!("MODULES:{module}_dlg")
+                    } else if module == "003ebo" {
+                        "HD0:CHITIN".to_string()
+                    } else {
+                        continue;
+                    }
+                };
+                if use_mod {
+                    let _ = rm.add("OVERRIDE:", tsl_resman::Kind::Directory, 0);
                 }
-            }
-            let _ = rm.add("OVERRIDE:", tsl_resman::Kind::Directory, 0);
-            let bytes = rm
-                .read(dlg_resref, crate::dialogue::DLG)
-                .expect("read")
-                .unwrap_or_else(|| panic!("retail DLG `{dlg_resref}` missing in `{module}`"));
-            let file = tsl_world::gff::File::new(&bytes).expect("gff");
-            let mut no_voice = tsl_dialogue::NoAlienVoice;
-            let vanilla = Dlg::load(&file, &res(dlg_resref), true, &mut no_voice);
-            assert!(vanilla.ok, "retail {module}/{dlg_resref} failed to load");
+                let bytes = rm
+                    .read(dlg_resref, crate::dialogue::DLG)
+                    .expect("read")
+                    .unwrap_or_else(|| panic!("retail DLG `{dlg_resref}` missing in `{archive}`"));
+                let file = tsl_world::gff::File::new(&bytes).expect("gff");
+                let mut no_voice = tsl_dialogue::NoAlienVoice;
+                let vanilla = Dlg::load(&file, &res(dlg_resref), true, &mut no_voice);
+                assert!(vanilla.ok, "retail {archive}/{dlg_resref} failed to load");
 
-            let patched = patch_dialogue_if_needed(dlg_resref, &vanilla)
-                .unwrap_or_else(|| panic!("{module}/{dlg_resref} did not patch"));
-            assert!(
-                patched.replies.len() > vanilla.replies.len(),
-                "{module}/{dlg_resref} injected zero replies"
-            );
-            // Verify EVERY link in the patched DLG stays strictly in bounds!
-            for (ei, e) in patched.entries.iter().enumerate() {
-                for l in &e.links {
-                    assert!(
-                        (l.index as usize) < patched.replies.len(),
-                        "{module}/{dlg_resref} E{ei} reply link {} out of bounds ({})",
-                        l.index,
-                        patched.replies.len()
-                    );
+                let patched = patch_dialogue_if_needed(dlg_resref, &vanilla)
+                    .unwrap_or_else(|| panic!("{archive}/{dlg_resref} did not patch"));
+                assert!(
+                    patched.replies.len() > vanilla.replies.len(),
+                    "{archive}/{dlg_resref} injected zero replies"
+                );
+                // Verify idempotency, Rule 10 empty VO on newly injected nodes, and in-bounds links!
+                let patched_twice = patch_dialogue_if_needed(dlg_resref, &patched).unwrap();
+                assert_eq!(patched.entries.len(), patched_twice.entries.len(), "{archive}/{dlg_resref} entry idempotency");
+                assert_eq!(patched.replies.len(), patched_twice.replies.len(), "{archive}/{dlg_resref} reply idempotency");
+                for e in patched.entries.iter().skip(vanilla.entries.len()) {
+                    assert_eq!(e.sound, [0; 16], "{archive}/{dlg_resref} injected entry violated Rule 10 sound");
+                    assert_eq!(e.sound_exists, 0);
                 }
-            }
-            for (ri, r) in patched.replies.iter().enumerate() {
-                for l in &r.links {
-                    assert!(
-                        (l.index as usize) < patched.entries.len(),
-                        "{module}/{dlg_resref} R{ri} entry link {} out of bounds ({})",
-                        l.index,
-                        patched.entries.len()
-                    );
+                for r in patched.replies.iter().skip(vanilla.replies.len()) {
+                    assert_eq!(r.sound, [0; 16], "{archive}/{dlg_resref} injected reply violated Rule 10 sound");
+                    assert_eq!(r.sound_exists, 0);
+                }
+                for (ei, e) in patched.entries.iter().enumerate() {
+                    for l in &e.links {
+                        assert!(
+                            (l.index as usize) < patched.replies.len(),
+                            "{archive}/{dlg_resref} E{ei} reply link {} out of bounds ({})",
+                            l.index,
+                            patched.replies.len()
+                        );
+                    }
+                }
+                for (ri, r) in patched.replies.iter().enumerate() {
+                    for l in &r.links {
+                        assert!(
+                            (l.index as usize) < patched.entries.len(),
+                            "{archive}/{dlg_resref} R{ri} entry link {} out of bounds ({})",
+                            l.index,
+                            patched.entries.len()
+                        );
+                    }
                 }
             }
         }

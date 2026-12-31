@@ -520,9 +520,13 @@ pub fn sheet(r: &mut Runner, id: u32) -> Option<Sheet> {
         for (i, a) in Ability::ALL.iter().enumerate() {
             // CreatureStats::abilities is in GFF order (Str, Dex, Int, Wis, Con, Cha),
             // whereas Ability::ALL and RulesStats::ability_modifiers are (Str, Dex, Con, Int, Wis, Cha).
+            // Both Base Undivided CHA and Section 7.4 Prestige Mastery (+3 INT/+3 WIS/+3 CHA) flow
+            // natively through `tsl_rules::stats::ability_score` & `CreatureStats::ability_modifier`.
             let base = stats.abilities[gff_ability_index(*a)] as i32;
             let score = tsl_rules::stats::ability_score(v, o, *a).map(i32::from).unwrap_or(base);
-            let modifier = if *a == Ability::Cha && tsl_rules::CreatureStats::balance_charisma_bonus(v, o) != 0 {
+            let has_dynamic = (*a == Ability::Cha && tsl_rules::CreatureStats::balance_charisma_bonus(v, o) != 0)
+                || tsl_rules::CreatureStats::undivided_prestige_ability_bonus(v, o, *a) != 0;
+            let modifier = if has_dynamic {
                 i32::from(tsl_rules::CreatureStats::ability_modifier(v, o, *a))
             } else {
                 i32::from(rules.ability_modifiers[i])
@@ -699,6 +703,51 @@ pub fn class_name(host: &ResHost, tables: &mut Tables, c: &tsl_world::Creature, 
         Some(s) if s >= 0 => host.talk(s as u32),
         _ => Vec::new(),
     }
+}
+
+/// Returns the Exile-only Section 7.4 Undivided Echo Prestige display label (`Echo Duelist`,
+/// `Echo Historian`, `Echo Manipulator`) when `c` is the PC Exile and `archetype` (`PR_UND_PRESTIGE`
+/// `2..=4`) matches class slot `n`'s underlying class ID (`0x0b`/`0x0d`/`0x0c`).
+/// Returns `None` for companions, base class slots, Classic prestige (`1`), or mismatched slots.
+pub fn undivided_prestige_class_label(
+    c: &tsl_world::Creature,
+    n: usize,
+    archetype: Option<tsl_rules::levelup::UndividedPrestigeArchetype>,
+) -> Option<&'static str> {
+    if c.player_created == 0 && c.stats.is_pc == 0 {
+        return None;
+    }
+    let rules = &c.stats.rules;
+    if n >= rules.class_count as usize || n >= rules.classes.len() {
+        return None;
+    }
+    let class = rules.classes[n].class;
+    archetype
+        .filter(|a| a.underlying_class_id() == Some(class))
+        .map(|a| a.label())
+}
+
+/// Like [`class_name`], resolving the Exile's active Section 7.4 Undivided Echo Prestige label
+/// (`Echo Duelist`, `Echo Historian`, `Echo Manipulator`) for Character Screen / In-Game Menu
+/// class labels while preserving 100% vanilla names for companions and Classic prestige classes.
+pub fn class_name_for_runner(
+    host: &ResHost,
+    tables: &mut Tables,
+    runner: &Runner,
+    c: &tsl_world::Creature,
+    n: usize,
+) -> Vec<u8> {
+    let is_exile = tsl_sim::undivided::exile_id(&runner.server) == Some(c.object.id.0);
+    if is_exile
+        && let Some(label) = undivided_prestige_class_label(
+            c,
+            n,
+            tsl_sim::undivided_prestige::active_undivided_prestige(&runner.server),
+        )
+    {
+        return label.as_bytes().to_vec();
+    }
+    class_name(host, tables, c, n)
 }
 
 /// CSWSCreatureStats::GetFullName: the first name, then the last after a space when it has one.
@@ -898,5 +947,153 @@ mod tests {
         // Atton's sheet stays unbuffed.
         let sa = sheet(&mut runner, atton_id).expect("atton sheet");
         assert_eq!(sa.abilities[5], (11, 0, 11));
+    }
+
+    #[test]
+    fn sheet_and_class_labels_reflect_undivided_prestige_mastery_and_echo_names_for_exile_only() {
+        use tsl_rules::levelup::UndividedPrestigeArchetype;
+
+        let mut server = tsl_sim::server::Server::blank_for_test();
+        let exile_id = 0x8000_0021u32;
+        let visas_id = 0x8000_0022u32;
+
+        let mut pc = tsl_world::Creature::new(ObjectId(exile_id));
+        pc.stats.is_pc = 1;
+        pc.player_created = 1;
+        pc.party_member = 1;
+        pc.stats.race = 6;
+        // GFF order: [STR, DEX, INT, WIS, CON, CHA]
+        pc.stats.abilities = [12, 12, 14, 14, 12, 12];
+        // Rules order: [STR, DEX, CON, INT, WIS, CHA]
+        pc.stats.rules.ability_modifiers = [1, 1, 1, 2, 2, 1];
+        pc.stats.rules.class_count = 2;
+        pc.stats.rules.classes[0].class = 4; // Jedi Consular
+        pc.stats.rules.classes[0].level = 15;
+        pc.stats.rules.classes[1].class = 0x0b; // Echo Duelist chassis
+        pc.stats.rules.classes[1].level = 1;
+        pc.stats.good_evil = 50;
+
+        let mut visas = tsl_world::Creature::new(ObjectId(visas_id));
+        visas.object.tag = b"visasmarr".to_vec();
+        visas.player_created = 0;
+        visas.stats.is_pc = 0;
+        visas.party_member = 1;
+        visas.stats.race = 6;
+        visas.stats.abilities = [12, 12, 14, 14, 12, 12];
+        visas.stats.rules.ability_modifiers = [1, 1, 1, 2, 2, 1];
+        visas.stats.rules.class_count = 2;
+        visas.stats.rules.classes[0].class = 5;
+        visas.stats.rules.classes[0].level = 15;
+        visas.stats.rules.classes[1].class = 0x0b;
+        visas.stats.rules.classes[1].level = 1;
+        visas.stats.good_evil = 50;
+
+        let masks = tsl_walkmesh::MaterialMasks { walkable: 0, walk_check: 0, line_of_sight: 0, all: 0 };
+        let wm = tsl_walkmesh::Area::new(
+            &tsl_formats::lyt::Layout::default(),
+            tsl_walkmesh::SurfaceMaterials::from_masks(masks),
+            |_| Ok(None),
+        )
+        .unwrap();
+        let mut area = tsl_sim::area::Area::new(tsl_world::Area::new(ObjectId(1)), wm);
+        for (id, cr) in [(exile_id, pc.clone()), (visas_id, visas.clone())] {
+            area.list.push(ObjectId(id));
+            area.objects.insert(
+                ObjectId(id),
+                tsl_sim::area::Thing::Creature(Box::new(tsl_sim::area::Creature {
+                    data: cr,
+                    pathfind: tsl_walkmesh::Walker::new(id, 0.4, 0.4, 1.8),
+                })),
+            );
+        }
+        server.area = Some(area);
+        server.party.creatures = vec![exile_id, visas_id];
+        server.party.npcs = vec![-1, 7];
+
+        // 1. Class label resolution: Echo names only for Exile's matching prestige slot; never base slot, Classic, or Visas.
+        assert_eq!(undivided_prestige_class_label(&pc, 0, Some(UndividedPrestigeArchetype::EchoDuelist)), None);
+        assert_eq!(
+            undivided_prestige_class_label(&pc, 1, Some(UndividedPrestigeArchetype::EchoDuelist)),
+            Some("Echo Duelist")
+        );
+        assert_eq!(
+            undivided_prestige_class_label(&pc, 1, Some(UndividedPrestigeArchetype::ClassicViaUndivided)),
+            None
+        );
+        assert_eq!(
+            undivided_prestige_class_label(&visas, 1, Some(UndividedPrestigeArchetype::EchoDuelist)),
+            None,
+            "companions must NEVER receive Exile Undivided Echo class labels"
+        );
+        let mut pc_eh = pc.clone();
+        pc_eh.stats.rules.classes[1].class = 0x0d;
+        assert_eq!(
+            undivided_prestige_class_label(&pc_eh, 1, Some(UndividedPrestigeArchetype::EchoHistorian)),
+            Some("Echo Historian")
+        );
+        let mut pc_em = pc.clone();
+        pc_em.stats.rules.classes[1].class = 0x0c;
+        assert_eq!(
+            undivided_prestige_class_label(&pc_em, 1, Some(UndividedPrestigeArchetype::EchoManipulator)),
+            Some("Echo Manipulator")
+        );
+
+        // 2. Character Sheet +6 Mastery parity (Base +3 CHA from 99d7f5e + Prestige +3 INT/+3 WIS/+3 CHA, zero Base double-count).
+        tsl_sim::undivided::set_global(&mut server, tsl_sim::phase_a::GLOBAL_UNDIVIDED_PTS, 3); // Tier 2 Mastery
+        tsl_sim::undivided::set_global(
+            &mut server,
+            tsl_sim::undivided_prestige::GLOBAL_UND_PRESTIGE,
+            UndividedPrestigeArchetype::EchoDuelist.as_global(),
+        );
+        let mut runner = Runner::new(
+            server,
+            tsl_nwscript::nss::Definitions { functions: Vec::new(), constants: Vec::new(), engine_types: Vec::new() },
+        );
+
+        let s_ed = sheet(&mut runner, exile_id).expect("echo duelist sheet");
+        assert_eq!(s_ed.abilities[3], (17, 3, 14), "Echo Duelist Prestige +3 INT (14 -> 17, +3 mod)");
+        assert_eq!(s_ed.abilities[4], (14, 2, 14), "Echo Duelist WIS untouched");
+        assert_eq!(s_ed.abilities[5], (15, 2, 12), "Echo Duelist Base +3 CHA only (zero double-count)");
+
+        // Switch Exile to Echo Historian (0x0d): +3 CHA Base + +3 WIS Prestige = +6 total.
+        if let Some(tsl_sim::area::Thing::Creature(cr)) = runner.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(exile_id)) {
+            cr.data.stats.rules.classes[1].class = 0x0d;
+        }
+        tsl_sim::undivided::set_global(
+            &mut runner.server,
+            tsl_sim::undivided_prestige::GLOBAL_UND_PRESTIGE,
+            UndividedPrestigeArchetype::EchoHistorian.as_global(),
+        );
+        let s_eh = sheet(&mut runner, exile_id).expect("echo historian sheet");
+        assert_eq!(s_eh.abilities[3], (14, 2, 14), "Echo Historian INT untouched");
+        assert_eq!(s_eh.abilities[4], (17, 3, 14), "Echo Historian Prestige +3 WIS (14 -> 17, +3 mod)");
+        assert_eq!(s_eh.abilities[5], (15, 2, 12), "Echo Historian Base +3 CHA only");
+
+        // Switch Exile to Echo Manipulator (0x0c): +3 CHA Base + +3 CHA Prestige = +6 CHA total.
+        if let Some(tsl_sim::area::Thing::Creature(cr)) = runner.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(exile_id)) {
+            cr.data.stats.rules.classes[1].class = 0x0c;
+        }
+        tsl_sim::undivided::set_global(
+            &mut runner.server,
+            tsl_sim::undivided_prestige::GLOBAL_UND_PRESTIGE,
+            UndividedPrestigeArchetype::EchoManipulator.as_global(),
+        );
+        let s_em = sheet(&mut runner, exile_id).expect("echo manipulator sheet");
+        assert_eq!(s_em.abilities[3], (14, 2, 14));
+        assert_eq!(s_em.abilities[4], (14, 2, 14));
+        assert_eq!(s_em.abilities[5], (18, 4, 12), "Echo Manipulator Base +3 CHA + Prestige +3 CHA = +6 CHA (12 -> 18, +4 mod)");
+
+        // Companion Visas Marr NEVER gets Exile's Base or Prestige Mastery stat bonuses.
+        let s_vis = sheet(&mut runner, visas_id).expect("visas sheet");
+        assert_eq!(s_vis.abilities[3], (14, 2, 14));
+        assert_eq!(s_vis.abilities[4], (14, 2, 14));
+        assert_eq!(s_vis.abilities[5], (12, 1, 12));
+
+        // Instant deactivation when Exile alignment drifts outside 35..=65 (e.g. 70 -> Baseline +1 CHA only!).
+        if let Some(tsl_sim::area::Thing::Creature(cr)) = runner.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(exile_id)) {
+            cr.data.stats.good_evil = 70;
+        }
+        let s_drift = sheet(&mut runner, exile_id).expect("drifted sheet");
+        assert_eq!(s_drift.abilities[5], (13, 1, 12), "leaving 35..=65 drops Prestige +3 and Base +3 to +1 Baseline instantly");
     }
 }
