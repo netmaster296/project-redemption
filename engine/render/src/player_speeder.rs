@@ -1,4 +1,4 @@
-//! Telos IV Surface (`231tel` / `233tel`) — Broken Idle Speeder Scavenge, Bao-Dur Field Repair,
+//! Telos IV Surface (`231tel` / `233tel`) -- Broken Idle Speeder Scavenge, Bao-Dur Field Repair,
 //! and Player-Rideable Old Republic Utility Speeder (`PartySpeederState`).
 //!
 //! Deliverable 13 of the Telos IV Surface Restoration Zone overhaul. Turns the idle parked
@@ -13,17 +13,22 @@
 //!      **Repair** diagnostic check (`REPAIR_SCAVENGE_DC = 6`) OR pull an intact repulsor
 //!      regulator / power cell from any destroyed enemy mercenary swoop wreck (`WreckSalvageSpot`
 //!      bridging `@swoop-ai`'s `SwoopWreckSalvage`).
-//!    - **Bao-Dur Field-Repair Dialogue (`pr_baodur_spdr`, 100% pure ASCII):**
-//!      - Authentic quiet, loyal, technical Zabrak voice calling the Exile *"General"*, explaining
-//!        how standard-issue Old Republic / Czerka surplus utility speeders share modular repulsor
-//!        coils that bridge cleanly in the field.
-//!      - **High-Repair Collaborative Rebuild (`[Repair 10]`):** Working alongside Bao-Dur to
-//!        diagnose the stabilizer phase-lag and bridge the shunt awards **Bao-Dur Influence Gain**
-//!        (`Influence Gained: Bao-Dur` synced directly to `party.table.influence[NPC_BAODUR]` and
-//!        `summary_events`), plus a finely tuned deflector shield (`+15` hull / `+10` shield).
-//!      - **Non-Party Fallbacks:** Comlink step-by-step assist from Bao-Dur if recruited off-party,
-//!        OR solo high-Repair field jury-rig (`[Repair 12]`, lowered to `10` with salvaged wreck
-//!        regulator) so no party composition is ever locked out.
+//!    - **Bao-Dur Field-Repair Dialogue (`pr_baodur_spdr`, 100% pure ASCII, NWScript-driven):**
+//!      - Every conditional link (`pr_spdr_c_*`) and mutating choice reply (`pr_spdr_scav`,
+//!        `pr_spdr_rep`, `pr_spdr_col`, `pr_spdr_com`, `pr_spdr_solo`) is bound to a real
+//!        `<= 16`-byte lowercase ASCII NWScript ResRef dispatched by
+//!        [`eval_speeder_dialogue_script`] / [`run_speeder_dialogue_script`].
+//!      - Pressing **Escape** (`end_abort`) or selecting `"Leave the wreck for now."` /
+//!        `"Hold off on repairs for now."` runs ZERO mutating scripts, leaving `PR_TEL_SPEEDER_ST`
+//!        unchanged and awarding `0` Bao-Dur Influence.
+//!      - **High-Repair Collaborative Rebuild (`[Repair 10]`, `pr_spdr_col`):** Working alongside
+//!        Bao-Dur to diagnose the stabilizer phase-lag and bridge the shunt awards idempotent
+//!        **Bao-Dur Influence Gain** (`Influence Gained: Bao-Dur` synced directly to
+//!        `party.table.influence[NPC_BAODUR]` and `summary_events`), plus tuned hull/shields
+//!        (`135 / 70`).
+//!      - **Non-Party Fallbacks:** Comlink step-by-step assist from Bao-Dur (`pr_spdr_com`) if
+//!        recruited off-party, OR solo high-Repair field jury-rig (`pr_spdr_solo`, `[Repair 12]`,
+//!        lowered to `10` with salvaged wreck regulator) so no party composition is locked out.
 //!    - Persists cleanly across save/load in compact `GLOBALVARS.res` `KIND_NUMBER` globals:
 //!      `PR_TEL_SPEEDER_ST` (`0=Broken`, `1=Scavenged`, `2=Repaired`) and `PR_TEL_SPEEDER_FL`
 //!      (idempotent milestone & Bao-Dur influence bitmask, both `17 <= 21` ASCII bytes).
@@ -35,7 +40,7 @@
 //!      valid walkmesh ground, and auto-dismount + park safely outside indoor transitions
 //!      (`to_232TEL` Military Base entrance, `231telF` shuttle cabin, or non-surface modules).
 //!    - **Controlled Utility Speed & Swoop-Style Banking (NOT a 40 m/s Swoop Racer!):**
-//!      Smooth repulsorlift momentum, responsive yaw steering, `±28 deg` centripetal banking roll,
+//!      Smooth repulsorlift momentum, responsive yaw steering, `+/-28 deg` centripetal banking roll,
 //!      acceleration/recoil pitch, `0.85 m` terrain-following hover, `11.5 m/s` cruise (`15.5 m/s`
 //!      boost), walkmesh + `extra_colliders` + solid-placeable obstacle clamping, and golden beach
 //!      sand dust / turquoise coastal bay spray wakes feeding `telos_surface::push_swoop_wake`.
@@ -57,11 +62,19 @@
 //! ## Clean Integration Hooks (`engine/render/src/lib.rs`, `telos_runtime.rs`, `redeemed_playtest.rs`)
 //!
 //! 1. `engine/render/src/lib.rs`: add 1 line `pub mod player_speeder;`
-//! 2. `telos_runtime.rs` (`TelosOverhaulRuntime`):
+//! 2. `tsl-sim::dialogue::run_vm` (or external dialogue script hook):
+//!    - Forward `pr_spdr_*` scripts directly to
+//!      `tsl_render::player_speeder::eval_speeder_dialogue_script(runner, &name)` (or
+//!      `run_speeder_dialogue_script(runner, &name)`).
+//! 3. `telos_runtime.rs` (`TelosOverhaulRuntime`):
 //!    - Own `party_speeder: PartySpeederState`.
 //!    - On area enter: `party_speeder.init_for_module(&module, Some(&runner), scene, wm);`
 //!    - On area exit: `party_speeder.shutdown(scene);`
 //!    - Sync wrecks from `@swoop-ai`: `party_speeder.sync_enemy_wrecks(&wrecks);`
+//!    - On `pr_baodur_spdr` dialog close: call ONLY `party_speeder.sync_from_runner(runner);`
+//!      (NEVER blindly auto-repair or grant Influence on close -- only the real clicked reply
+//!      scripts `pr_spdr_scav` / `pr_spdr_rep` / `pr_spdr_col` / `pr_spdr_com` / `pr_spdr_solo`
+//!      mutate globals and Bao-Dur Influence!).
 //!    - Each frame on `231tel`/`233tel`:
 //!      ```ignore
 //!      party_speeder.update(dt, &ctx, scene, wm);
@@ -74,10 +87,11 @@
 //!      ```
 //!    - On interact press near broken/repaired speeder or enemy wreck:
 //!      - If near unsalvaged wreck -> `party_speeder.try_salvage_wreck(exile_pos, Some(&mut runner))`
-//!      - If `Broken`/`Scavenged` -> open `SpeederDialogueSession` (or mount `build_baodur_speeder_dlg`)
+//!      - If `Broken`/`Scavenged` -> register `build_baodur_speeder_dlg(&SpeederDialogueContext::from_runner(runner))`
+//!        as `"pr_baodur_spdr"` and launch `ActionStartConversation`
 //!      - If `DisabledInCombat` -> `party_speeder.field_repair_disabled(bao_dur_in_party, repair_skill)`
-//!      - If `Operational` -> `party_speeder.toggle_mount(exile_sim_id, exile_inst, exile_pos, scene, wm)`
-//! 3. `redeemed_playtest.rs`:
+//!      - If `Operational` -> `party_speeder.toggle_mount(exile_sim_id, exile_inst, exile_pos, scene, wm, ...)`
+//! 4. `redeemed_playtest.rs`:
 //!    - While `party_speeder.is_mounted()`, route movement keys + LMB/RMB/Force hotbar/`G` into
 //!      `SpeederDriveInput` / `SpeederCombatInput`, apply `party_speeder.mounted_rider_pose()` to
 //!      Exile, and forward `CastForcePowerFromSpeeder` / `ThrowGrenadeFromSpeeder` straight into
@@ -129,6 +143,30 @@ pub const GLOBAL_TELOS_SPEEDER_FLAGS: &str = "PR_TEL_SPEEDER_FL";
 /// Custom dialogue ResRef for Bao-Dur's field-repair conversation (`<= 16` ASCII bytes).
 pub const DLG_BAODUR_SPEEDER: &str = "pr_baodur_spdr";
 
+/// Real NWScript action ResRefs bound onto actual choice reply nodes inside `pr_baodur_spdr`
+/// (all `<= 16` lowercase ASCII bytes; exit/leave replies & `end_abort` stay strictly empty!).
+pub const SCRIPT_SPEEDER_INSPECT: &str = "pr_spdr_insp";
+pub const SCRIPT_SPEEDER_SCAVENGE: &str = "pr_spdr_scav";
+pub const SCRIPT_SPEEDER_REPAIR_STD: &str = "pr_spdr_rep";
+pub const SCRIPT_SPEEDER_REPAIR_COLLAB: &str = "pr_spdr_col";
+pub const SCRIPT_SPEEDER_REPAIR_COMLINK: &str = "pr_spdr_com";
+pub const SCRIPT_SPEEDER_REPAIR_SOLO: &str = "pr_spdr_solo";
+
+/// Real NWScript conditional ResRefs bound onto `Link::active` inside `pr_baodur_spdr`
+/// so KOTOR II's native dialogue VM evaluates every branch live against `Runner` state.
+pub const COND_SPEEDER_STATE_BROKEN: &str = "pr_spdr_c_st0";
+pub const COND_SPEEDER_STATE_SCAV: &str = "pr_spdr_c_st1";
+pub const COND_SPEEDER_STATE_SCAV_BAO: &str = "pr_spdr_c_s1b";
+pub const COND_SPEEDER_CAN_SCAV: &str = "pr_spdr_c_r6";
+pub const COND_SPEEDER_BAODUR_IN_PARTY: &str = "pr_spdr_c_bao";
+pub const COND_SPEEDER_NOT_BAODUR: &str = "pr_spdr_c_nbao";
+pub const COND_SPEEDER_HAS_COMLINK: &str = "pr_spdr_c_hcom";
+pub const COND_SPEEDER_COMLINK_READY: &str = "pr_spdr_c_com";
+pub const COND_SPEEDER_CAN_REPAIR_BAO: &str = "pr_spdr_c_rstd";
+pub const COND_SPEEDER_CAN_COLLAB_R10: &str = "pr_spdr_c_r10";
+pub const COND_SPEEDER_NEED_PARTS: &str = "pr_spdr_c_need";
+pub const COND_SPEEDER_CAN_SOLO: &str = "pr_spdr_c_solo";
+
 /// Shared Old Republic standard-issue speeder GLB resref owned by `@swoop-ai`.
 pub const SPEEDER_GLB_RESREF: &str = "pr_tel_surf_swoop";
 
@@ -137,6 +175,24 @@ const _: () = {
     assert!(GLOBAL_TELOS_SPEEDER_STATE.len() <= 21);
     assert!(GLOBAL_TELOS_SPEEDER_FLAGS.len() <= 21);
     assert!(DLG_BAODUR_SPEEDER.len() <= 16);
+    assert!(SCRIPT_SPEEDER_INSPECT.len() <= 16);
+    assert!(SCRIPT_SPEEDER_SCAVENGE.len() <= 16);
+    assert!(SCRIPT_SPEEDER_REPAIR_STD.len() <= 16);
+    assert!(SCRIPT_SPEEDER_REPAIR_COLLAB.len() <= 16);
+    assert!(SCRIPT_SPEEDER_REPAIR_COMLINK.len() <= 16);
+    assert!(SCRIPT_SPEEDER_REPAIR_SOLO.len() <= 16);
+    assert!(COND_SPEEDER_STATE_BROKEN.len() <= 16);
+    assert!(COND_SPEEDER_STATE_SCAV.len() <= 16);
+    assert!(COND_SPEEDER_STATE_SCAV_BAO.len() <= 16);
+    assert!(COND_SPEEDER_CAN_SCAV.len() <= 16);
+    assert!(COND_SPEEDER_BAODUR_IN_PARTY.len() <= 16);
+    assert!(COND_SPEEDER_NOT_BAODUR.len() <= 16);
+    assert!(COND_SPEEDER_HAS_COMLINK.len() <= 16);
+    assert!(COND_SPEEDER_COMLINK_READY.len() <= 16);
+    assert!(COND_SPEEDER_CAN_REPAIR_BAO.len() <= 16);
+    assert!(COND_SPEEDER_CAN_COLLAB_R10.len() <= 16);
+    assert!(COND_SPEEDER_NEED_PARTS.len() <= 16);
+    assert!(COND_SPEEDER_CAN_SOLO.len() <= 16);
 };
 
 pub const SPEEDER_GLOBAL_BROKEN: u8 = 0;
@@ -162,8 +218,8 @@ pub const INDOOR_TRANSITION_TO_232TEL_POS: [f32; 3] = [523.84, 205.20, 107.11];
 /// Radius around `to_232TEL` / indoor transitions triggering automatic safe dismount & parking.
 pub const INDOOR_AUTO_DISMOUNT_RADIUS_M: f32 = 6.5;
 
-/// Canonical `231tel` coastal wading bay water level (`surfacemat 13`, matches `telos_surface.rs`).
-pub const CANONICAL_WATER_LEVEL_Z: f32 = 94.12;
+/// Canonical `231tel` coastal wading bay water level (`surfacemat 13`, synced 1:1 with `telos_surface.rs` `94.090`).
+pub const CANONICAL_WATER_LEVEL_Z: f32 = 94.09;
 /// Deep-ocean offshore Y limit in `231tel` (keeps player inside shallow wading bay, never into deep void).
 pub const TEL231_DEEP_OCEAN_MIN_Y: f32 = 324.5;
 
@@ -286,7 +342,7 @@ const SPEEDER_CH_AUX: u32 = 0x5300_0002;
 const SPEEDER_SFX_GROUP: u8 = 14;
 const SPEEDER_BOLT_GROUP: u8 = 15;
 
-/// Verified retail KOTOR II `sounds.bif` (`chitin.key`) WAV resrefs — every entry is validated
+/// Verified retail KOTOR II `sounds.bif` (`chitin.key`) WAV resrefs -- every entry is validated
 /// against live retail `chitin.key` in unit tests (zero silent missing WAVs!).
 pub const SFX_SPEEDER_ENGINE_LOOP: &str = "mgs_engine_01l";
 pub const SFX_SPEEDER_HOVER_LOOP: &str = "mgs_hover_07l";
@@ -348,7 +404,7 @@ const BOLT_POOL_LEN: usize = 20;
 const MAX_PARTICLES_PER_EMITTER: usize = 240;
 
 // ============================================================================
-// 2. Public Types — State Machine, Input, Combat, Wakes, Wrecks & Events
+// 2. Public Types -- State Machine, Input, Combat, Wakes, Wrecks & Events
 // ============================================================================
 
 /// Operational lifecycle state of the party's Telos Surface utility speeder.
@@ -837,518 +893,384 @@ impl SpeederDialogueContext {
     }
 }
 
-/// Interactive reply option inside `pr_baodur_spdr`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SpeederDialogueReply {
-    pub id: u8,
-    pub label: String,
-    pub is_exit: bool,
-}
-
-/// Rendered dialogue beat (100% pure ASCII for KOTOR II bitmap fonts).
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct SpeederDialogueNode {
-    pub speaker_tag: &'static str,
-    pub speaker_name: &'static str,
-    pub text: String,
-    pub replies: Vec<SpeederDialogueReply>,
-}
-
-/// Side-effect emitted when the player advances `SpeederDialogueSession`.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum SpeederDialogueOutcome {
-    Continue,
-    ScavengedBrokenParts,
-    RepairedStandard { baodur_present: bool },
-    RepairedHighRepairBaoDurInfluence,
-    RepairedViaComlink,
-    RepairedSoloJuryRig,
-    Closed,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum RepairBeat {
-    InspectChassis,
-    ScavengedDiagnosis,
-    BaoDurOffer,
-    BaoDurCollabPraise,
-    ComlinkWalkthrough,
-    SoloJuryRigDone,
-    RepairComplete,
-}
-
-/// Stateful interactive controller for the `pr_baodur_spdr` broken-speeder inspection &
-/// Bao-Dur field-repair conversation.
-#[derive(Clone, Debug, Default)]
-pub struct SpeederDialogueSession {
-    beat: Option<RepairBeat>,
-}
-
-impl SpeederDialogueSession {
-    pub fn new() -> Self {
-        Self { beat: None }
+/// Evaluates a `pr_spdr_*` conditional or executes a `pr_spdr_*` action script from
+/// `pr_baodur_spdr` directly against live `Runner` state (matching `tsl_sim::dialogue::run_vm`'s
+/// exact `Option<Option<i32>>` convention):
+/// - `None`: `script_name` is not owned by `player_speeder`.
+/// - `Some(Some(0 | 1))`: conditional script evaluated cleanly.
+/// - `Some(None)`: action script executed cleanly.
+///
+/// Only clicking an actual scavenge/repair/collab reply executes a mutating script; pressing
+/// Escape (`end_abort`) or selecting any exit/leave reply executes zero mutating scripts.
+pub fn eval_speeder_dialogue_script(runner: &mut Runner, script_name: &str) -> Option<Option<i32>> {
+    let low = script_name.trim().to_ascii_lowercase();
+    if !low.starts_with("pr_spdr_") {
+        return None;
     }
+    let ctx = SpeederDialogueContext::from_runner(runner);
+    let b = |cond: bool| Some(Some(i32::from(cond)));
 
-    #[inline]
-    pub fn is_active(&self) -> bool {
-        self.beat.is_some()
-    }
-
-    /// Opens the broken/scavenged speeder inspection & Bao-Dur repair conversation.
-    pub fn open(&mut self, ctx: &SpeederDialogueContext, runner: Option<&mut Runner>) {
-        if let Some(r) = runner {
-            ensure_speeder_globals(r);
-            let cur = get_speeder_global(r, GLOBAL_TELOS_SPEEDER_FLAGS);
-            set_speeder_global(r, GLOBAL_TELOS_SPEEDER_FLAGS, cur | SPEEDER_FLAG_INSPECTED);
+    match low.as_str() {
+        // --- Link conditionals (`Link::active`) ---
+        COND_SPEEDER_STATE_BROKEN => {
+            b(ctx.condition == SpeederCondition::Broken && !ctx.has_repair_parts())
         }
-        self.beat = Some(if ctx.condition == SpeederCondition::Scavenged || ctx.has_repair_parts() {
-            if ctx.baodur_in_party {
-                RepairBeat::BaoDurOffer
-            } else {
-                RepairBeat::ScavengedDiagnosis
-            }
-        } else {
-            RepairBeat::InspectChassis
-        });
-    }
-
-    /// Closes the conversation immediately (e.g. abort / combat interruption).
-    pub fn close(&mut self) {
-        self.beat = None;
-    }
-
-    /// Returns the current pure-ASCII dialogue node and context-filtered replies.
-    pub fn current_node(&self, ctx: &SpeederDialogueContext) -> Option<SpeederDialogueNode> {
-        let beat = self.beat?;
-        let node = match beat {
-            RepairBeat::InspectChassis => {
-                let mut replies = Vec::new();
-                if ctx.can_scavenge_broken() {
-                    replies.push(SpeederDialogueReply {
-                        id: 1,
-                        label: format!(
-                            "[Repair {}] Strip the fused relays and salvage intact manifold couplings.",
-                            REPAIR_SCAVENGE_DC
-                        ),
-                        is_exit: false,
-                    });
-                }
-                if ctx.baodur_in_party {
-                    replies.push(SpeederDialogueReply {
-                        id: 2,
-                        label: "Bao-Dur, take a look at this frame. Can you get it airborne?".into(),
-                        is_exit: false,
-                    });
-                } else if ctx.baodur_on_comlink {
-                    replies.push(SpeederDialogueReply {
-                        id: 3,
-                        label: "[Comlink] Patch Bao-Dur in and transmit the chassis diagnostic.".into(),
-                        is_exit: false,
-                    });
-                }
-                replies.push(SpeederDialogueReply {
-                    id: 9,
-                    label: "Leave the wreck for now.".into(),
-                    is_exit: true,
-                });
-
-                let text = if ctx.baodur_in_party {
-                    "This standard-issue Old Republic utility speeder lies grounded askew on its skids. Blue arcs snap across a cracked forward repulsor shroud while dark smoke curls from the starboard vent. Bao-Dur crouches beside the cowling, his remote scanning the burned conduit bus."
-                } else {
-                    "This standard-issue Old Republic utility speeder lies grounded askew on its skids. Blue arcs snap across a cracked forward repulsor shroud, dark smoke curls from the vent, and its repulsor coils sputter with a dead low hum."
-                };
-
-                SpeederDialogueNode {
-                    speaker_tag: "",
-                    speaker_name: "Damaged Republic Utility Speeder",
-                    text: text.into(),
-                    replies,
-                }
-            }
-            RepairBeat::ScavengedDiagnosis => {
-                let mut replies = Vec::new();
-                if ctx.baodur_in_party {
-                    replies.push(SpeederDialogueReply {
-                        id: 2,
-                        label: "We have usable parts now. Bao-Dur, can you bridge the coils?".into(),
-                        is_exit: false,
-                    });
-                }
-                if ctx.baodur_on_comlink {
-                    replies.push(SpeederDialogueReply {
-                        id: 4,
-                        label: "[Comlink] Call Bao-Dur to walk through bridging the repulsor regulator.".into(),
-                        is_exit: false,
-                    });
-                }
-                if ctx.can_solo_juryrig() {
-                    let dc = if ctx.has_wreck_regulator {
-                        REPAIR_SOLO_WITH_WRECK_DC
-                    } else {
-                        REPAIR_SOLO_JURYRIG_DC
-                    };
-                    replies.push(SpeederDialogueReply {
-                        id: 5,
-                        label: format!(
-                            "[Repair {}] Field-jury-rig the repulsor manifold and bypass the blown shunt solo.",
-                            dc
-                        ),
-                        is_exit: false,
-                    });
-                }
-                replies.push(SpeederDialogueReply {
-                    id: 9,
-                    label: "Step back for now.".into(),
-                    is_exit: true,
-                });
-
-                let text = if ctx.has_wreck_regulator {
-                    "The salvaged mercenary repulsor regulator and power cell match this Czerka-built Republic surplus chassis bolt for bolt. With the fused harness cleared out, the twin nose blasters and hover thrusters are ready to be bridged back online."
-                } else {
-                    "You pull a handful of intact harness couplings and isolate the shorted coil bus. The primary repulsor regulator is scorched, though the frame, deflector emitters, and twin utility blasters are still sound. Either a skilled tech can bridge the surplus manifold or an intact regulator from a downed mercenary speeder would drop straight in."
-                };
-
-                SpeederDialogueNode {
-                    speaker_tag: "",
-                    speaker_name: "Damaged Republic Utility Speeder",
-                    text: text.into(),
-                    replies,
-                }
-            }
-            RepairBeat::BaoDurOffer => {
-                let mut replies = Vec::new();
-                if ctx.has_repair_parts() || ctx.can_scavenge_broken() {
-                    if ctx.can_baodur_collab_influence() {
-                        replies.push(SpeederDialogueReply {
-                            id: 6,
-                            label: format!(
-                                "[Repair {}] The stabilizer relay is lagging half a cycle behind the main coil. Let me bridge the secondary shunt while you weld the manifold.",
-                                REPAIR_BAODUR_INFLUENCE_DC
-                            ),
-                            is_exit: false,
-                        });
-                    }
-                    replies.push(SpeederDialogueReply {
-                        id: 7,
-                        label: "Do it, Bao-Dur. Patch the coils and get us a ride.".into(),
-                        is_exit: false,
-                    });
-                } else {
-                    replies.push(SpeederDialogueReply {
-                        id: 8,
-                        label: "Where do we find an intact regulator out here?".into(),
-                        is_exit: false,
-                    });
-                }
-                replies.push(SpeederDialogueReply {
-                    id: 9,
-                    label: "Hold off on repairs for now.".into(),
-                    is_exit: true,
-                });
-
-                let text = if ctx.has_wreck_regulator {
-                    "General, that regulator you pulled off the mercenary wreck is a clean match. These are standard-issue Republic surplus frames -- Czerka stamps the same modular repulsor coils into half the utility bikes in the sector. Give me a minute with the hydrospanner and we will have steady hover, shield bracing, and live nose blasters."
-                } else if ctx.already_scavenged_broken || ctx.can_scavenge_broken() {
-                    "Easy fix, General. Standard-issue Old Republic utility frame -- Czerka and Republic surplus coils use the exact same three-pin bridge. It will not outrun a swoop racer, and I would not want it to on these cliffs, but I can bring the repulsors, shields, and light twin blasters back online."
-                } else {
-                    "The frame is solid, General, just standard-issue Republic surplus. Problem is the primary repulsor regulator fused straight through the housing. If we knock down one of the mercenary speeders patrolling the zone and scavenge its intact regulator -- or clear the shorted relays with some field Repair -- I can bridge these coils in no time."
-                };
-
-                SpeederDialogueNode {
-                    speaker_tag: "baodur",
-                    speaker_name: "Bao-Dur",
-                    text: text.into(),
-                    replies,
-                }
-            }
-            RepairBeat::BaoDurCollabPraise => SpeederDialogueNode {
-                speaker_tag: "baodur",
-                speaker_name: "Bao-Dur",
-                text: "Not bad, General... you still know your way around a repulsor manifold. Most people fry the coil bus on the first pass. Hold that shunt steady while I weld the brace -- there. Hover balance is rock-steady, deflector shield is holding an extra charge, and the twin blasters cycled green. She is ready whenever you want to mount up.".into(),
-                replies: vec![SpeederDialogueReply {
-                    id: 9,
-                    label: "Good work, Bao-Dur. Let us move.".into(),
-                    is_exit: true,
-                }],
-            },
-            RepairBeat::ComlinkWalkthrough => SpeederDialogueNode {
-                speaker_tag: "baodur",
-                speaker_name: "Bao-Dur [Comlink]",
-                text: "I read the telemetry, General. Standard-issue Czerka-Republic surplus coils -- easy to bridge if you bypass the third pin first. Clamp the regulator lead to the auxiliary capacitor and cycle the ignition twice... there it is. I can hear the repulsors catching from here. Keep it steady on the turns and watch the base blast doors.".into(),
-                replies: vec![SpeederDialogueReply {
-                    id: 9,
-                    label: "Repulsors are holding. Thanks, Bao-Dur.".into(),
-                    is_exit: true,
-                }],
-            },
-            RepairBeat::SoloJuryRigDone => SpeederDialogueNode {
-                speaker_tag: "",
-                speaker_name: "Repaired Republic Utility Speeder",
-                text: "Working methodically with hydrospanner and solder, you bypass the scorched regulator shunt and bridge the modular Old Republic repulsor coils. The chassis shudders, lifts off its skids into a steady 0.85 m hover, and the twin nose blasters cycle online with a crisp green charge indicator.".into(),
-                replies: vec![SpeederDialogueReply {
-                    id: 9,
-                    label: "Ready to ride.".into(),
-                    is_exit: true,
-                }],
-            },
-            RepairBeat::RepairComplete => SpeederDialogueNode {
-                speaker_tag: "baodur",
-                speaker_name: "Bao-Dur",
-                text: "Repulsors are balanced, General. Keep it at utility speed around the cliffs -- you can fire the twin blasters, lob grenades, or channel the Force right from the saddle while we cover your flanks. Just park it outside before we head into the military base.".into(),
-                replies: vec![SpeederDialogueReply {
-                    id: 9,
-                    label: "Mount up when ready.".into(),
-                    is_exit: true,
-                }],
-            },
-        };
-        Some(node)
-    }
-
-    /// Processes a selected reply index (`reply_idx` into `current_node(ctx).replies`), mutates
-    /// persistent `GLOBALVARS.res` / Bao-Dur Influence / XP when `runner` is provided, and updates
-    /// `speeder` directly if passed.
-    pub fn select_reply(
-        &mut self,
-        reply_idx: usize,
-        ctx: &SpeederDialogueContext,
-        mut runner: Option<&mut Runner>,
-        mut speeder: Option<&mut PartySpeederState>,
-    ) -> SpeederDialogueOutcome {
-        let Some(node) = self.current_node(ctx) else {
-            return SpeederDialogueOutcome::Closed;
-        };
-        let Some(reply) = node.replies.get(reply_idx) else {
-            return SpeederDialogueOutcome::Continue;
-        };
-        if reply.is_exit {
-            self.beat = None;
-            return SpeederDialogueOutcome::Closed;
+        COND_SPEEDER_STATE_SCAV => b(ctx.condition == SpeederCondition::Scavenged
+            || (ctx.condition == SpeederCondition::Broken && ctx.has_repair_parts())),
+        COND_SPEEDER_STATE_SCAV_BAO => b(ctx.baodur_in_party
+            && (ctx.condition == SpeederCondition::Scavenged
+                || (ctx.condition == SpeederCondition::Broken && ctx.has_repair_parts()))),
+        COND_SPEEDER_CAN_SCAV => b(ctx.can_scavenge_broken()),
+        COND_SPEEDER_BAODUR_IN_PARTY => b(ctx.baodur_in_party),
+        COND_SPEEDER_NOT_BAODUR => b(!ctx.baodur_in_party),
+        COND_SPEEDER_HAS_COMLINK => b(ctx.baodur_on_comlink),
+        COND_SPEEDER_COMLINK_READY => {
+            b(ctx.baodur_on_comlink && (ctx.has_repair_parts() || ctx.can_scavenge_broken()))
+        }
+        COND_SPEEDER_CAN_REPAIR_BAO => {
+            b(ctx.baodur_in_party && (ctx.has_repair_parts() || ctx.can_scavenge_broken()))
+        }
+        COND_SPEEDER_CAN_COLLAB_R10 => b(ctx.can_baodur_collab_influence()
+            && (ctx.has_repair_parts() || ctx.can_scavenge_broken())),
+        COND_SPEEDER_NEED_PARTS => b(!(ctx.has_repair_parts() || ctx.can_scavenge_broken())),
+        COND_SPEEDER_CAN_SOLO => {
+            b(ctx.can_solo_juryrig() && (ctx.has_repair_parts() || ctx.can_scavenge_broken()))
         }
 
-        match reply.id {
-            // [Repair 6] Strip fused relays / scavenge broken speeder parts -> State 1 (Scavenged)
-            1 => {
-                if let Some(r) = runner.as_deref_mut() {
-                    ensure_speeder_globals(r);
-                    let st = get_speeder_global(r, GLOBAL_TELOS_SPEEDER_STATE);
-                    if st < SPEEDER_GLOBAL_SCAVENGED {
-                        set_speeder_global(r, GLOBAL_TELOS_SPEEDER_STATE, SPEEDER_GLOBAL_SCAVENGED);
-                        award_exile_xp(r, XP_SPEEDER_SCAVENGE);
-                    }
-                    let fl = get_speeder_global(r, GLOBAL_TELOS_SPEEDER_FLAGS);
-                    set_speeder_global(
-                        r,
-                        GLOBAL_TELOS_SPEEDER_FLAGS,
-                        fl | SPEEDER_FLAG_INSPECTED | SPEEDER_FLAG_SCAVENGED_BROKEN,
-                    );
+        // --- Node action scripts (`DlgNode::script`) ---
+        SCRIPT_SPEEDER_INSPECT => {
+            ensure_speeder_globals(runner);
+            let fl = get_speeder_global(runner, GLOBAL_TELOS_SPEEDER_FLAGS);
+            set_speeder_global(runner, GLOBAL_TELOS_SPEEDER_FLAGS, fl | SPEEDER_FLAG_INSPECTED);
+            Some(None)
+        }
+        SCRIPT_SPEEDER_SCAVENGE => {
+            if ctx.can_scavenge_broken() {
+                ensure_speeder_globals(runner);
+                if get_speeder_global(runner, GLOBAL_TELOS_SPEEDER_STATE) < SPEEDER_GLOBAL_SCAVENGED
+                {
+                    set_speeder_global(runner, GLOBAL_TELOS_SPEEDER_STATE, SPEEDER_GLOBAL_SCAVENGED);
+                    award_exile_xp(runner, XP_SPEEDER_SCAVENGE);
                 }
-                if let Some(sp) = speeder.as_deref_mut() {
-                    sp.mark_scavenged(false);
-                }
+                let fl = get_speeder_global(runner, GLOBAL_TELOS_SPEEDER_FLAGS);
+                set_speeder_global(
+                    runner,
+                    GLOBAL_TELOS_SPEEDER_FLAGS,
+                    fl | SPEEDER_FLAG_INSPECTED | SPEEDER_FLAG_SCAVENGED_BROKEN,
+                );
                 play_sfx_2d(SFX_SPEEDER_SCAVENGE, 96);
-                self.beat = Some(if ctx.baodur_in_party {
-                    RepairBeat::BaoDurOffer
-                } else {
-                    RepairBeat::ScavengedDiagnosis
-                });
-                SpeederDialogueOutcome::ScavengedBrokenParts
             }
-            // Ask Bao-Dur directly
-            2 => {
-                self.beat = Some(RepairBeat::BaoDurOffer);
-                SpeederDialogueOutcome::Continue
-            }
-            // Comlink diagnostic -> moves to scavenged diagnosis if we have parts or straight to comlink fix
-            3 => {
-                self.beat = Some(RepairBeat::ScavengedDiagnosis);
-                SpeederDialogueOutcome::Continue
-            }
-            // Comlink Bao-Dur walkthrough -> repairs speeder!
-            4 => {
-                if let Some(r) = runner.as_deref_mut() {
-                    ensure_speeder_globals(r);
-                    if get_speeder_global(r, GLOBAL_TELOS_SPEEDER_STATE) < SPEEDER_GLOBAL_REPAIRED {
-                        set_speeder_global(r, GLOBAL_TELOS_SPEEDER_STATE, SPEEDER_GLOBAL_REPAIRED);
-                        award_exile_xp(r, XP_SPEEDER_REPAIR_COMLINK);
-                    }
-                    let fl = get_speeder_global(r, GLOBAL_TELOS_SPEEDER_FLAGS);
-                    set_speeder_global(
-                        r,
-                        GLOBAL_TELOS_SPEEDER_FLAGS,
-                        fl | SPEEDER_FLAG_SOLO_OR_COMLINK,
-                    );
-                }
-                if let Some(sp) = speeder.as_deref_mut() {
-                    sp.complete_field_repair(false);
-                }
-                play_sfx_2d(SFX_SPEEDER_WELD, 96);
-                play_sfx_2d(SFX_SPEEDER_POWER_UP, 102);
-                play_sfx_2d(SFX_SPEEDER_REPAIR_DONE, 96);
-                self.beat = Some(RepairBeat::ComlinkWalkthrough);
-                SpeederDialogueOutcome::RepairedViaComlink
-            }
-            // Solo Exile high-Repair jury-rig -> repairs speeder!
-            5 => {
-                if let Some(r) = runner.as_deref_mut() {
-                    ensure_speeder_globals(r);
-                    if get_speeder_global(r, GLOBAL_TELOS_SPEEDER_STATE) < SPEEDER_GLOBAL_REPAIRED {
-                        set_speeder_global(r, GLOBAL_TELOS_SPEEDER_STATE, SPEEDER_GLOBAL_REPAIRED);
-                        award_exile_xp(r, XP_SPEEDER_REPAIR_SOLO);
-                    }
-                    let fl = get_speeder_global(r, GLOBAL_TELOS_SPEEDER_FLAGS);
-                    set_speeder_global(
-                        r,
-                        GLOBAL_TELOS_SPEEDER_FLAGS,
-                        fl | SPEEDER_FLAG_SOLO_OR_COMLINK,
-                    );
-                }
-                if let Some(sp) = speeder.as_deref_mut() {
-                    sp.complete_field_repair(false);
-                }
-                play_sfx_2d(SFX_SPEEDER_WELD, 96);
-                play_sfx_2d(SFX_SPEEDER_POWER_UP, 104);
-                play_sfx_2d(SFX_SPEEDER_REPAIR_DONE, 96);
-                self.beat = Some(RepairBeat::SoloJuryRigDone);
-                SpeederDialogueOutcome::RepairedSoloJuryRig
-            }
-            // [Repair 10] High-Repair collaborative rebuild alongside Bao-Dur -> Bao-Dur Influence Gain!
-            6 => {
-                if let Some(r) = runner.as_deref_mut() {
-                    ensure_speeder_globals(r);
-                    if get_speeder_global(r, GLOBAL_TELOS_SPEEDER_STATE) < SPEEDER_GLOBAL_REPAIRED {
-                        set_speeder_global(r, GLOBAL_TELOS_SPEEDER_STATE, SPEEDER_GLOBAL_REPAIRED);
-                        award_exile_xp(r, XP_SPEEDER_REPAIR_COLLAB);
-                    }
-                    let fl = get_speeder_global(r, GLOBAL_TELOS_SPEEDER_FLAGS);
-                    if (fl & SPEEDER_FLAG_BAODUR_INFLUENCE) == 0 {
-                        set_speeder_global(
-                            r,
-                            GLOBAL_TELOS_SPEEDER_FLAGS,
-                            fl | SPEEDER_FLAG_BAODUR_INFLUENCE,
-                        );
-                        apply_baodur_repair_influence(r, BAODUR_REPAIR_INFLUENCE_GAIN);
-                    }
-                }
-                if let Some(sp) = speeder.as_deref_mut() {
-                    sp.complete_field_repair(true);
-                }
-                play_sfx_2d(SFX_SPEEDER_WELD, 100);
-                play_sfx_2d(SFX_SPEEDER_POWER_UP, 108);
-                play_sfx_2d(SFX_SPEEDER_REPAIR_DONE, 100);
-                self.beat = Some(RepairBeat::BaoDurCollabPraise);
-                SpeederDialogueOutcome::RepairedHighRepairBaoDurInfluence
-            }
-            // Standard Bao-Dur field repair -> repairs speeder!
-            7 => {
-                if let Some(r) = runner.as_deref_mut() {
-                    ensure_speeder_globals(r);
-                    if get_speeder_global(r, GLOBAL_TELOS_SPEEDER_STATE) < SPEEDER_GLOBAL_REPAIRED {
-                        set_speeder_global(r, GLOBAL_TELOS_SPEEDER_STATE, SPEEDER_GLOBAL_REPAIRED);
-                        award_exile_xp(r, XP_SPEEDER_REPAIR_STANDARD);
-                    }
-                }
-                if let Some(sp) = speeder.as_deref_mut() {
-                    sp.complete_field_repair(false);
+            Some(None)
+        }
+        SCRIPT_SPEEDER_REPAIR_STD => {
+            if ctx.baodur_in_party && (ctx.has_repair_parts() || ctx.can_scavenge_broken()) {
+                ensure_speeder_globals(runner);
+                if get_speeder_global(runner, GLOBAL_TELOS_SPEEDER_STATE) < SPEEDER_GLOBAL_REPAIRED
+                {
+                    set_speeder_global(runner, GLOBAL_TELOS_SPEEDER_STATE, SPEEDER_GLOBAL_REPAIRED);
+                    award_exile_xp(runner, XP_SPEEDER_REPAIR_STANDARD);
                 }
                 play_sfx_2d(SFX_SPEEDER_WELD, 98);
                 play_sfx_2d(SFX_SPEEDER_POWER_UP, 105);
                 play_sfx_2d(SFX_SPEEDER_REPAIR_DONE, 96);
-                self.beat = Some(RepairBeat::RepairComplete);
-                SpeederDialogueOutcome::RepairedStandard {
-                    baodur_present: ctx.baodur_in_party,
-                }
             }
-            // Ask Bao-Dur where to find salvageable regulator -> hints enemy wrecks & exits cleanly
-            8 => {
-                self.beat = None;
-                SpeederDialogueOutcome::Closed
-            }
-            _ => {
-                self.beat = None;
-                SpeederDialogueOutcome::Closed
-            }
+            Some(None)
         }
+        SCRIPT_SPEEDER_REPAIR_COLLAB => {
+            if ctx.can_baodur_collab_influence()
+                && (ctx.has_repair_parts() || ctx.can_scavenge_broken())
+            {
+                ensure_speeder_globals(runner);
+                if get_speeder_global(runner, GLOBAL_TELOS_SPEEDER_STATE) < SPEEDER_GLOBAL_REPAIRED
+                {
+                    set_speeder_global(runner, GLOBAL_TELOS_SPEEDER_STATE, SPEEDER_GLOBAL_REPAIRED);
+                    award_exile_xp(runner, XP_SPEEDER_REPAIR_COLLAB);
+                }
+                let fl = get_speeder_global(runner, GLOBAL_TELOS_SPEEDER_FLAGS);
+                if (fl & SPEEDER_FLAG_BAODUR_INFLUENCE) == 0 {
+                    set_speeder_global(
+                        runner,
+                        GLOBAL_TELOS_SPEEDER_FLAGS,
+                        fl | SPEEDER_FLAG_BAODUR_INFLUENCE,
+                    );
+                    apply_baodur_repair_influence(runner, BAODUR_REPAIR_INFLUENCE_GAIN);
+                }
+                play_sfx_2d(SFX_SPEEDER_WELD, 100);
+                play_sfx_2d(SFX_SPEEDER_POWER_UP, 108);
+                play_sfx_2d(SFX_SPEEDER_REPAIR_DONE, 100);
+            }
+            Some(None)
+        }
+        SCRIPT_SPEEDER_REPAIR_COMLINK => {
+            if ctx.baodur_on_comlink && (ctx.has_repair_parts() || ctx.can_scavenge_broken()) {
+                ensure_speeder_globals(runner);
+                if get_speeder_global(runner, GLOBAL_TELOS_SPEEDER_STATE) < SPEEDER_GLOBAL_REPAIRED
+                {
+                    set_speeder_global(runner, GLOBAL_TELOS_SPEEDER_STATE, SPEEDER_GLOBAL_REPAIRED);
+                    award_exile_xp(runner, XP_SPEEDER_REPAIR_COMLINK);
+                }
+                let fl = get_speeder_global(runner, GLOBAL_TELOS_SPEEDER_FLAGS);
+                set_speeder_global(
+                    runner,
+                    GLOBAL_TELOS_SPEEDER_FLAGS,
+                    fl | SPEEDER_FLAG_SOLO_OR_COMLINK,
+                );
+                play_sfx_2d(SFX_SPEEDER_WELD, 96);
+                play_sfx_2d(SFX_SPEEDER_POWER_UP, 102);
+                play_sfx_2d(SFX_SPEEDER_REPAIR_DONE, 96);
+            }
+            Some(None)
+        }
+        SCRIPT_SPEEDER_REPAIR_SOLO => {
+            if ctx.can_solo_juryrig() && (ctx.has_repair_parts() || ctx.can_scavenge_broken()) {
+                ensure_speeder_globals(runner);
+                if get_speeder_global(runner, GLOBAL_TELOS_SPEEDER_STATE) < SPEEDER_GLOBAL_REPAIRED
+                {
+                    set_speeder_global(runner, GLOBAL_TELOS_SPEEDER_STATE, SPEEDER_GLOBAL_REPAIRED);
+                    award_exile_xp(runner, XP_SPEEDER_REPAIR_SOLO);
+                }
+                let fl = get_speeder_global(runner, GLOBAL_TELOS_SPEEDER_FLAGS);
+                set_speeder_global(
+                    runner,
+                    GLOBAL_TELOS_SPEEDER_FLAGS,
+                    fl | SPEEDER_FLAG_SOLO_OR_COMLINK,
+                );
+                play_sfx_2d(SFX_SPEEDER_WELD, 96);
+                play_sfx_2d(SFX_SPEEDER_POWER_UP, 104);
+                play_sfx_2d(SFX_SPEEDER_REPAIR_DONE, 96);
+            }
+            Some(None)
+        }
+        _ => None,
     }
 }
 
-/// Builds a native KOTOR II [`Dlg`] tree for `pr_baodur_spdr` so it can be registered directly
-/// into the in-memory dialogue host with zero retail file edits.
-pub fn build_baodur_speeder_dlg(ctx: &SpeederDialogueContext) -> Dlg {
-    let mut sess = SpeederDialogueSession::new();
-    sess.beat = Some(RepairBeat::InspectChassis);
-    let n_inspect = sess.current_node(ctx).expect("inspect beat");
-    sess.beat = Some(RepairBeat::ScavengedDiagnosis);
-    let n_scav = sess.current_node(ctx).expect("scavenged beat");
-    sess.beat = Some(RepairBeat::BaoDurOffer);
-    let n_offer = sess.current_node(ctx).expect("offer beat");
-    sess.beat = Some(RepairBeat::BaoDurCollabPraise);
-    let n_collab = sess.current_node(ctx).expect("collab praise beat");
-    sess.beat = Some(RepairBeat::ComlinkWalkthrough);
-    let n_comlink = sess.current_node(ctx).expect("comlink beat");
-    sess.beat = Some(RepairBeat::SoloJuryRigDone);
-    let n_solo = sess.current_node(ctx).expect("solo beat");
-    sess.beat = Some(RepairBeat::RepairComplete);
-    let n_done = sess.current_node(ctx).expect("repair complete beat");
-
-    // Entry indices:
-    // 0: InspectChassis, 1: ScavengedDiagnosis, 2: BaoDurOffer,
-    // 3: BaoDurCollabPraise, 4: ComlinkWalkthrough, 5: SoloJuryRigDone, 6: RepairComplete
-    let mut replies = Vec::new();
-    let mut make_links = |src: &[SpeederDialogueReply], next_for: &dyn Fn(u8) -> Option<u32>| {
-        let mut links = Vec::new();
-        for r in src {
-            let idx = replies.len() as u32;
-            let out_links = if r.is_exit {
-                Vec::new()
-            } else if let Some(target_entry) = next_for(r.id) {
-                vec![dlg_link(target_entry)]
-            } else {
-                Vec::new()
-            };
-            replies.push(dlg_node("", &r.label, out_links));
-            links.push(dlg_link(idx));
+/// Convenience boolean dispatcher for `tsl-sim::dialogue::run_vm` or live runtime callers:
+/// - For `pr_spdr_c_*` conditionals: updates `runner.server.dialogue.vm_result` and returns `v != 0`.
+/// - For `pr_spdr_*` action scripts: executes the action and returns `true`.
+/// - For any unrelated script name: returns `false`.
+pub fn run_speeder_dialogue_script(runner: &mut Runner, script_name: &str) -> bool {
+    match eval_speeder_dialogue_script(runner, script_name) {
+        Some(Some(v)) => {
+            runner.server.dialogue.vm_result = (3, v as u32);
+            v != 0
         }
-        links
-    };
+        Some(None) => true,
+        None => false,
+    }
+}
 
-    let l_inspect = make_links(&n_inspect.replies, &|id| match id {
-        1 => Some(if ctx.baodur_in_party { 2 } else { 1 }),
-        2 => Some(2),
-        3 => Some(1),
-        _ => None,
-    });
-    let l_scav = make_links(&n_scav.replies, &|id| match id {
-        2 => Some(2),
-        4 => Some(4),
-        5 => Some(5),
-        _ => None,
-    });
-    let l_offer = make_links(&n_offer.replies, &|id| match id {
-        6 => Some(3),
-        7 => Some(6),
-        _ => None,
-    });
-    let l_collab = make_links(&n_collab.replies, &|_| None);
-    let l_comlink = make_links(&n_comlink.replies, &|_| None);
-    let l_solo = make_links(&n_solo.replies, &|_| None);
-    let l_done = make_links(&n_done.replies, &|_| None);
-
-    let entries = vec![
-        dlg_node(n_inspect.speaker_tag, &n_inspect.text, l_inspect),
-        dlg_node(n_scav.speaker_tag, &n_scav.text, l_scav),
-        dlg_node(n_offer.speaker_tag, &n_offer.text, l_offer),
-        dlg_node(n_collab.speaker_tag, &n_collab.text, l_collab),
-        dlg_node(n_comlink.speaker_tag, &n_comlink.text, l_comlink),
-        dlg_node(n_solo.speaker_tag, &n_solo.text, l_solo),
-        dlg_node(n_done.speaker_tag, &n_done.text, l_done),
-    ];
-    let start_entry = if ctx.condition == SpeederCondition::Scavenged || ctx.has_repair_parts() {
-        if ctx.baodur_in_party { 2 } else { 1 }
+/// Builds the complete native KOTOR II [`Dlg`] tree for `pr_baodur_spdr` with real
+/// `<= 16`-byte lowercase ASCII NWScript conditionals (`Link::active`) and action scripts
+/// (`DlgNode::script`) bound onto every scavenge/repair/collab choice node.
+///
+/// Pressing Escape (`end_abort`) or selecting any exit/leave reply runs zero mutating scripts.
+pub fn build_baodur_speeder_dlg(ctx: &SpeederDialogueContext) -> Dlg {
+    let inspect_text = if ctx.baodur_in_party {
+        "This standard-issue Old Republic utility speeder lies grounded askew on its skids. Blue arcs snap across a cracked forward repulsor shroud while dark smoke curls from the starboard vent. Bao-Dur crouches beside the cowling, his remote scanning the burned conduit bus."
     } else {
-        0
+        "This standard-issue Old Republic utility speeder lies grounded askew on its skids. Blue arcs snap across a cracked forward repulsor shroud, dark smoke curls from the vent, and its repulsor coils sputter with a dead low hum."
     };
-    finish_dlg(entries, replies, vec![dlg_link(start_entry)])
+
+    let scav_text = if ctx.has_wreck_regulator {
+        "The salvaged mercenary repulsor regulator and power cell match this Czerka-built Republic surplus chassis bolt for bolt. With the fused harness cleared out, the twin nose blasters and hover thrusters are ready to be bridged back online."
+    } else {
+        "You pull a handful of intact harness couplings and isolate the shorted coil bus. The primary repulsor regulator is scorched, though the frame, deflector emitters, and twin utility blasters are still sound. Either a skilled tech can bridge the surplus manifold or an intact regulator from a downed mercenary speeder would drop straight in."
+    };
+
+    let offer_text = if ctx.has_wreck_regulator {
+        "General, that regulator you pulled off the mercenary wreck is a clean match. These are standard-issue Republic surplus frames -- Czerka stamps the same modular repulsor coils into half the utility bikes in the sector. Give me a minute with the hydrospanner and we will have steady hover, shield bracing, and live nose blasters."
+    } else if ctx.already_scavenged_broken || ctx.can_scavenge_broken() {
+        "Easy fix, General. Standard-issue Old Republic utility frame -- Czerka and Republic surplus coils use the exact same three-pin bridge. It will not outrun a swoop racer, and I would not want it to on these cliffs, but I can bring the repulsors, shields, and light twin blasters back online."
+    } else {
+        "The frame is solid, General, just standard-issue Republic surplus. Problem is the primary repulsor regulator fused straight through the housing. If we knock down one of the mercenary speeders patrolling the zone and scavenge its intact regulator -- or clear the shorted relays with some field Repair -- I can bridge these coils in no time."
+    };
+
+    let solo_dc = if ctx.has_wreck_regulator {
+        REPAIR_SOLO_WITH_WRECK_DC
+    } else {
+        REPAIR_SOLO_JURYRIG_DC
+    };
+
+    // Replies (indices 0..=16) -- ONLY actual scavenge/repair/collab replies carry action scripts!
+    let replies = vec![
+        // 0: [Repair 6] Scavenge broken speeder -> pr_spdr_scav -> Entry 2 (Bao-Dur) or Entry 1
+        dlg_node_script(
+            "",
+            &format!(
+                "[Repair {}] Strip the fused relays and salvage intact manifold couplings.",
+                REPAIR_SCAVENGE_DC
+            ),
+            SCRIPT_SPEEDER_SCAVENGE,
+            vec![
+                dlg_link_active(2, COND_SPEEDER_BAODUR_IN_PARTY),
+                dlg_link_active(1, COND_SPEEDER_NOT_BAODUR),
+            ],
+        ),
+        // 1: Ask Bao-Dur directly -> Entry 2 (non-mutating)
+        dlg_node_script(
+            "",
+            "Bao-Dur, take a look at this frame. Can you get it airborne?",
+            "",
+            vec![dlg_link(2)],
+        ),
+        // 2: [Comlink] Patch Bao-Dur in -> Entry 1 (non-mutating)
+        dlg_node_script(
+            "",
+            "[Comlink] Patch Bao-Dur in and transmit the chassis diagnostic.",
+            "",
+            vec![dlg_link(1)],
+        ),
+        // 3: Leave wreck (non-mutating exit -> zero state change, zero Influence!)
+        dlg_node_script("", "Leave the wreck for now.", "", Vec::new()),
+        // 4: From ScavengedDiagnosis -> Ask Bao-Dur (non-mutating)
+        dlg_node_script(
+            "",
+            "We have usable parts now. Bao-Dur, can you bridge the coils?",
+            "",
+            vec![dlg_link(2)],
+        ),
+        // 5: [Comlink] Repair via Bao-Dur comlink -> pr_spdr_com -> Entry 4
+        dlg_node_script(
+            "",
+            "[Comlink] Call Bao-Dur to walk through bridging the repulsor regulator.",
+            SCRIPT_SPEEDER_REPAIR_COMLINK,
+            vec![dlg_link(4)],
+        ),
+        // 6: [Repair 10/12] Solo field jury-rig -> pr_spdr_solo -> Entry 5
+        dlg_node_script(
+            "",
+            &format!(
+                "[Repair {}] Field-jury-rig the repulsor manifold and bypass the blown shunt solo.",
+                solo_dc
+            ),
+            SCRIPT_SPEEDER_REPAIR_SOLO,
+            vec![dlg_link(5)],
+        ),
+        // 7: Step back (non-mutating exit)
+        dlg_node_script("", "Step back for now.", "", Vec::new()),
+        // 8: [Repair 10] High-Repair collaborative rebuild w/ Bao-Dur -> pr_spdr_col -> Entry 3
+        dlg_node_script(
+            "",
+            &format!(
+                "[Repair {}] The stabilizer relay is lagging half a cycle behind the main coil. Let me bridge the secondary shunt while you weld the manifold.",
+                REPAIR_BAODUR_INFLUENCE_DC
+            ),
+            SCRIPT_SPEEDER_REPAIR_COLLAB,
+            vec![dlg_link(3)],
+        ),
+        // 9: Standard Bao-Dur repair -> pr_spdr_rep -> Entry 6 (0 Bao-Dur Influence)
+        dlg_node_script(
+            "",
+            "Do it, Bao-Dur. Patch the coils and get us a ride.",
+            SCRIPT_SPEEDER_REPAIR_STD,
+            vec![dlg_link(6)],
+        ),
+        // 10: Ask Bao-Dur where to find parts -> Entry 7 (non-mutating)
+        dlg_node_script(
+            "",
+            "Where do we find an intact regulator out here?",
+            "",
+            vec![dlg_link(7)],
+        ),
+        // 11: Hold off on repairs (non-mutating exit -> zero state change, zero Influence!)
+        dlg_node_script("", "Hold off on repairs for now.", "", Vec::new()),
+        // 12..16: Closing acknowledgements (non-mutating exits)
+        dlg_node_script("", "Good work, Bao-Dur. Let us move.", "", Vec::new()),
+        dlg_node_script("", "Repulsors are holding. Thanks, Bao-Dur.", "", Vec::new()),
+        dlg_node_script("", "Ready to ride.", "", Vec::new()),
+        dlg_node_script("", "Mount up when ready.", "", Vec::new()),
+        dlg_node_script(
+            "",
+            "We will scavenge one from the mercenaries and come back.",
+            "",
+            Vec::new(),
+        ),
+    ];
+
+    // Entries (indices 0..=7)
+    let entries = vec![
+        // 0: InspectChassis (marks inspected flag only via pr_spdr_insp)
+        dlg_node_script(
+            "",
+            inspect_text,
+            SCRIPT_SPEEDER_INSPECT,
+            vec![
+                dlg_link_active(0, COND_SPEEDER_CAN_SCAV),
+                dlg_link_active(1, COND_SPEEDER_BAODUR_IN_PARTY),
+                dlg_link_active(2, COND_SPEEDER_HAS_COMLINK),
+                dlg_link(3),
+            ],
+        ),
+        // 1: ScavengedDiagnosis
+        dlg_node_script(
+            "",
+            scav_text,
+            "",
+            vec![
+                dlg_link_active(4, COND_SPEEDER_BAODUR_IN_PARTY),
+                dlg_link_active(5, COND_SPEEDER_COMLINK_READY),
+                dlg_link_active(6, COND_SPEEDER_CAN_SOLO),
+                dlg_link(7),
+            ],
+        ),
+        // 2: BaoDurOffer
+        dlg_node_script(
+            "baodur",
+            offer_text,
+            "",
+            vec![
+                dlg_link_active(8, COND_SPEEDER_CAN_COLLAB_R10),
+                dlg_link_active(9, COND_SPEEDER_CAN_REPAIR_BAO),
+                dlg_link_active(10, COND_SPEEDER_NEED_PARTS),
+                dlg_link(11),
+            ],
+        ),
+        // 3: BaoDurCollabPraise
+        dlg_node_script(
+            "baodur",
+            "Not bad, General... you still know your way around a repulsor manifold. Most people fry the coil bus on the first pass. Hold that shunt steady while I weld the brace -- there. Hover balance is rock-steady, deflector shield is holding an extra charge, and the twin blasters cycled green. She is ready whenever you want to mount up.",
+            "",
+            vec![dlg_link(12)],
+        ),
+        // 4: ComlinkWalkthrough
+        dlg_node_script(
+            "baodur",
+            "I read the telemetry, General. Standard-issue Czerka-Republic surplus coils -- easy to bridge if you bypass the third pin first. Clamp the regulator lead to the auxiliary capacitor and cycle the ignition twice... there it is. I can hear the repulsors catching from here. Keep it steady on the turns and watch the base blast doors.",
+            "",
+            vec![dlg_link(13)],
+        ),
+        // 5: SoloJuryRigDone
+        dlg_node_script(
+            "",
+            "Working methodically with hydrospanner and solder, you bypass the scorched regulator shunt and bridge the modular Old Republic repulsor coils. The chassis shudders, lifts off its skids into a steady 0.85 m hover, and the twin nose blasters cycle online with a crisp green charge indicator.",
+            "",
+            vec![dlg_link(14)],
+        ),
+        // 6: RepairComplete
+        dlg_node_script(
+            "baodur",
+            "Repulsors are balanced, General. Keep it at utility speed around the cliffs -- you can fire the twin blasters, lob grenades, or channel the Force right from the saddle while we cover your flanks. Just park it outside before we head into the military base.",
+            "",
+            vec![dlg_link(15)],
+        ),
+        // 7: BaoDurSalvageHint
+        dlg_node_script(
+            "baodur",
+            "The mercenary patrols down toward the beach and canyon ridge run the exact same Republic surplus frames. Knock one of their speeders out of the air and strip its repulsor regulator -- bring it back here and I will have this chassis hovering in under a minute.",
+            "",
+            vec![dlg_link(16)],
+        ),
+    ];
+
+    // Live conditional starting list (evaluated dynamically by CSWSDialog::GetStartingEntry!)
+    let starting = vec![
+        dlg_link_active(2, COND_SPEEDER_STATE_SCAV_BAO),
+        dlg_link_active(1, COND_SPEEDER_STATE_SCAV),
+        dlg_link_active(0, COND_SPEEDER_STATE_BROKEN),
+        dlg_link(0),
+    ];
+    finish_dlg(entries, replies, starting)
 }
 
 // ============================================================================
@@ -1401,7 +1323,7 @@ struct SpeederEmitters {
 }
 
 // ============================================================================
-// 5. PartySpeederState — Complete Rideable Utility Speeder Controller
+// 5. PartySpeederState -- Complete Rideable Utility Speeder Controller
 // ============================================================================
 
 /// Owns the broken Camp #1 speeder, enemy-wreck salvage registry, Bao-Dur repair state,
@@ -2001,6 +1923,34 @@ impl PartySpeederState {
         Some(bike_index)
     }
 
+    /// Synchronizes live speeder condition and Bao-Dur tuning strictly from authoritative
+    /// `GLOBALVARS.res` state (`PR_TEL_SPEEDER_ST` / `PR_TEL_SPEEDER_FL`) after `pr_baodur_spdr`
+    /// closes (or after any external NWScript mutation).
+    ///
+    /// Never guesses or auto-repairs on close: if the player pressed Escape or chose an exit reply,
+    /// `PR_TEL_SPEEDER_ST` is unchanged and `condition` remains untouched.
+    pub fn sync_from_runner(&mut self, runner: &Runner) {
+        let st = get_speeder_global(runner, GLOBAL_TELOS_SPEEDER_STATE);
+        let fl = get_speeder_global(runner, GLOBAL_TELOS_SPEEDER_FLAGS);
+        let tuned = (fl & SPEEDER_FLAG_BAODUR_INFLUENCE) != 0;
+        self.has_salvaged_wreck_part = (fl & SPEEDER_FLAG_SALVAGED_WRECK) != 0;
+        self.scavenged_broken_parts = (fl & SPEEDER_FLAG_SCAVENGED_BROKEN) != 0;
+
+        if st >= SPEEDER_GLOBAL_REPAIRED {
+            if matches!(
+                self.condition,
+                SpeederCondition::Broken | SpeederCondition::Scavenged
+            ) {
+                self.complete_field_repair(tuned);
+            } else {
+                self.baodur_tuned |= tuned;
+                self.apply_tuning_caps();
+            }
+        } else if st == SPEEDER_GLOBAL_SCAVENGED && self.condition == SpeederCondition::Broken {
+            self.condition = SpeederCondition::Scavenged;
+        }
+    }
+
     /// Transitions `Broken -> Scavenged` (called by dialogue or wreck salvage).
     pub fn mark_scavenged(&mut self, from_enemy_wreck: bool) {
         if from_enemy_wreck {
@@ -2244,7 +2194,7 @@ impl PartySpeederState {
 
     /// Applies incoming enemy blaster/grenade/melee damage while the speeder is active.
     /// Deflector shield absorbs first; chassis hull absorbs `75%` of overflow while rider takes
-    /// only `25%` splash. If hull hits `0`, NEVER insta-kills the Exile — smokes and performs a
+    /// only `25%` splash. If hull hits `0`, NEVER insta-kills the Exile -- smokes and performs a
     /// safe emergency eject onto valid walkmesh ground!
     pub fn apply_incoming_damage(
         &mut self,
@@ -2857,7 +2807,7 @@ impl PartySpeederState {
         self.last_surface_kind =
             classify_surface_kind(Vec3::new(next_pos.x, next_pos.y, surf_z), surf_mat, self.water_level_z);
 
-        // Swoop-race centripetal banking roll (`±28 deg`) & acceleration/braking pitch!
+        // Swoop-race centripetal banking roll (`+/-28 deg`) & acceleration/braking pitch!
         let bank_factor = (0.35 + 0.65 * (self.speed_mps / SPEEDER_MAX_CRUISE_SPEED_MPS).clamp(0.0, 1.2))
             .clamp(0.0, 1.0);
         let target_roll = ((self.yaw_rate / SPEEDER_MAX_YAW_RATE_RAD_S)
@@ -4442,8 +4392,12 @@ fn loc_text(text: &str) -> Option<LocText> {
 }
 
 fn dlg_link(index: u32) -> Link {
+    dlg_link_active(index, "")
+}
+
+fn dlg_link_active(index: u32, active_script: &str) -> Link {
     Link {
-        active: [0; 16],
+        active: res(active_script),
         index,
         params: [0; 5],
         active2: [0; 16],
@@ -4457,12 +4411,12 @@ fn dlg_link(index: u32) -> Link {
     }
 }
 
-fn dlg_node(speaker: &str, text: &str, links: Vec<Link>) -> DlgNode {
+fn dlg_node_script(speaker: &str, text: &str, script_name: &str, links: Vec<Link>) -> DlgNode {
     let link_count = links.len() as u32;
     DlgNode {
         speaker: speaker.as_bytes().to_vec(),
         text: loc_text(text),
-        script: res(""),
+        script: res(script_name),
         params: [0; 5],
         script2: [0; 16],
         params2: [0; 5],
@@ -4686,6 +4640,131 @@ mod tests {
         Runner::new(server, Definitions::parse("").unwrap())
     }
 
+    fn res_str(r: &Res) -> String {
+        let len = r.iter().position(|&b| b == 0).unwrap_or(r.len());
+        String::from_utf8_lossy(&r[..len]).to_ascii_lowercase()
+    }
+
+    fn eval_dlg_start_entry(dlg: &Dlg, runner: &mut Runner) -> usize {
+        for link in &dlg.starting {
+            let cond = res_str(&link.active);
+            if cond.is_empty() || run_speeder_dialogue_script(runner, &cond) {
+                let entry_idx = link.index as usize;
+                let entry_script = res_str(&dlg.entries[entry_idx].script);
+                if !entry_script.is_empty() {
+                    assert!(run_speeder_dialogue_script(runner, &entry_script));
+                }
+                return entry_idx;
+            }
+        }
+        panic!("no active starting entry in pr_baodur_spdr");
+    }
+
+    fn active_reply_indices(dlg: &Dlg, entry_idx: usize, runner: &mut Runner) -> Vec<usize> {
+        let mut out = Vec::new();
+        for link in &dlg.entries[entry_idx].links {
+            let cond = res_str(&link.active);
+            if cond.is_empty() || run_speeder_dialogue_script(runner, &cond) {
+                out.push(link.index as usize);
+            }
+        }
+        out
+    }
+
+    fn choose_dlg_reply(dlg: &Dlg, reply_idx: usize, runner: &mut Runner) -> Option<usize> {
+        let r_script = res_str(&dlg.replies[reply_idx].script);
+        if !r_script.is_empty() {
+            assert!(run_speeder_dialogue_script(runner, &r_script));
+        }
+        for link in &dlg.replies[reply_idx].links {
+            let cond = res_str(&link.active);
+            if cond.is_empty() || run_speeder_dialogue_script(runner, &cond) {
+                let next_entry = link.index as usize;
+                let e_script = res_str(&dlg.entries[next_entry].script);
+                if !e_script.is_empty() {
+                    assert!(run_speeder_dialogue_script(runner, &e_script));
+                }
+                return Some(next_entry);
+            }
+        }
+        None
+    }
+
+    #[test]
+    fn escape_and_leave_replies_grant_zero_repair_and_zero_baodur_influence() {
+        // High-Repair Exile + Bao-Dur in active party: worst-case exploit scenario!
+        let mut runner = test_runner_with_exile_and_baodur(8, 14, true, true);
+        let (mut scene, _exile_inst) = test_scene();
+        let mut speeder = PartySpeederState::new();
+        speeder.init_for_module("231tel", Some(&runner), &mut scene, None);
+
+        let dctx = SpeederDialogueContext::from_runner(&runner);
+        let dlg = build_baodur_speeder_dlg(&dctx);
+        assert!(res_str(&dlg.end_abort).is_empty(), "Escape abort must run no mutating script");
+        assert!(res_str(&dlg.end_conversation).is_empty(), "Dialog close must run no mutating script");
+
+        // 1. Open dialogue -> immediately press Escape (no reply clicked) -> sync_from_runner
+        let entry0 = eval_dlg_start_entry(&dlg, &mut runner);
+        assert_eq!(entry0, 0, "Broken speeder opens on InspectChassis");
+        speeder.sync_from_runner(&runner);
+        assert_eq!(get_speeder_global(&runner, GLOBAL_TELOS_SPEEDER_STATE), SPEEDER_GLOBAL_BROKEN);
+        assert_eq!(
+            get_speeder_global(&runner, GLOBAL_TELOS_SPEEDER_FLAGS) & SPEEDER_FLAG_BAODUR_INFLUENCE,
+            0
+        );
+        assert_eq!(runner.server.party.table.as_ref().unwrap().influence[NPC_BAODUR as usize], 50);
+        assert!(runner.server.summary_events.is_empty(), "Escape must emit 0 XP/Influence events");
+        assert_eq!(speeder.condition(), SpeederCondition::Broken);
+
+        // 2. Open dialogue -> click "Leave the wreck for now." (reply 3) -> zero state change!
+        let replies0 = active_reply_indices(&dlg, entry0, &mut runner);
+        assert!(replies0.contains(&3));
+        assert!(res_str(&dlg.replies[3].script).is_empty());
+        assert_eq!(choose_dlg_reply(&dlg, 3, &mut runner), None);
+        speeder.sync_from_runner(&runner);
+        assert_eq!(get_speeder_global(&runner, GLOBAL_TELOS_SPEEDER_STATE), SPEEDER_GLOBAL_BROKEN);
+        assert_eq!(runner.server.party.table.as_ref().unwrap().influence[NPC_BAODUR as usize], 50);
+        assert_eq!(speeder.condition(), SpeederCondition::Broken);
+
+        // 3. Open -> ask Bao-Dur (reply 1 -> Entry 2) -> click "Hold off on repairs for now." (reply 11)
+        let entry2 = choose_dlg_reply(&dlg, 1, &mut runner).expect("BaoDurOffer");
+        assert_eq!(entry2, 2);
+        let replies2 = active_reply_indices(&dlg, entry2, &mut runner);
+        assert!(replies2.contains(&8), "High-Repair collab reply offered");
+        assert!(replies2.contains(&9), "Standard Bao-Dur repair reply offered");
+        assert!(replies2.contains(&11), "Hold off exit reply offered");
+        assert!(res_str(&dlg.replies[11].script).is_empty());
+        assert_eq!(choose_dlg_reply(&dlg, 11, &mut runner), None);
+        speeder.sync_from_runner(&runner);
+        assert_eq!(get_speeder_global(&runner, GLOBAL_TELOS_SPEEDER_STATE), SPEEDER_GLOBAL_BROKEN);
+        assert_eq!(runner.server.party.table.as_ref().unwrap().influence[NPC_BAODUR as usize], 50);
+        assert!(runner.server.summary_events.is_empty());
+        assert_eq!(speeder.condition(), SpeederCondition::Broken);
+
+        // 4. Standard Bao-Dur repair (reply 9 -> pr_spdr_rep) repairs speeder with 0 Bao-Dur Influence!
+        let mut runner_std = test_runner_with_exile_and_baodur(8, 14, true, true);
+        let mut sp_std = PartySpeederState::new();
+        sp_std.init_for_module("231tel", Some(&runner_std), &mut scene, None);
+        let entry6 = choose_dlg_reply(&dlg, 9, &mut runner_std).expect("RepairComplete");
+        assert_eq!(entry6, 6);
+        sp_std.sync_from_runner(&runner_std);
+        assert_eq!(get_speeder_global(&runner_std, GLOBAL_TELOS_SPEEDER_STATE), SPEEDER_GLOBAL_REPAIRED);
+        assert_eq!(
+            runner_std.server.party.table.as_ref().unwrap().influence[NPC_BAODUR as usize],
+            50,
+            "Standard Bao-Dur repair must NOT grant the High-Repair Influence bonus"
+        );
+        assert_eq!(sp_std.condition(), SpeederCondition::Operational);
+        assert_eq!(sp_std.hull_hp(), (SPEEDER_BASE_MAX_HULL_HP, SPEEDER_BASE_MAX_HULL_HP));
+
+        // 5. Low-Repair Exile cannot spoof pr_spdr_col even if script is called directly!
+        let mut runner_low = test_runner_with_exile_and_baodur(2, 10, true, true);
+        assert!(run_speeder_dialogue_script(&mut runner_low, SCRIPT_SPEEDER_REPAIR_COLLAB));
+        assert_eq!(get_speeder_global(&runner_low, GLOBAL_TELOS_SPEEDER_STATE), SPEEDER_GLOBAL_BROKEN);
+        assert_eq!(runner_low.server.party.table.as_ref().unwrap().influence[NPC_BAODUR as usize], 50);
+        assert!(!run_speeder_dialogue_script(&mut runner_low, "unrelated_script"));
+    }
+
     #[test]
     fn broken_scavenge_baodur_high_repair_influence_and_persistence() {
         // High-Repair Exile (rank 8 + INT 14 mod +2 = 10 effective Repair) + Bao-Dur in party
@@ -4722,24 +4801,25 @@ mod tests {
         // Scavenge intact repulsor regulator from a destroyed enemy mercenary swoop wreck!
         let wreck_pos = Vec3::new(374.0, 248.0, 93.4);
         speeder.register_enemy_wreck(7, wreck_pos);
-        assert_eq!(speeder.try_salvage_wreck(wreck_pos + Vec3::new(1.5, 0.0, 0.0), Some(&mut runner)), Some(7));
+        assert_eq!(
+            speeder.try_salvage_wreck(wreck_pos + Vec3::new(1.5, 0.0, 0.0), Some(&mut runner)),
+            Some(7)
+        );
         assert_eq!(speeder.condition(), SpeederCondition::Scavenged);
         assert_eq!(get_speeder_global(&runner, GLOBAL_TELOS_SPEEDER_STATE), SPEEDER_GLOBAL_SCAVENGED);
 
-        // Open Bao-Dur repair dialogue and choose High-Repair collaborative rebuild (`[Repair 10]`)
+        // Open native pr_baodur_spdr Dlg and select the actual [Repair 10] collab reply (reply 8 -> pr_spdr_col)
         let dlg_ctx = SpeederDialogueContext::from_runner(&runner);
         assert!(dlg_ctx.can_baodur_collab_influence());
-        let mut sess = SpeederDialogueSession::new();
-        sess.open(&dlg_ctx, Some(&mut runner));
-        let node = sess.current_node(&dlg_ctx).expect("offer node");
-        assert_eq!(node.speaker_tag, "baodur");
-        let collab_idx = node
-            .replies
-            .iter()
-            .position(|r| r.id == 6)
-            .expect("High-Repair Bao-Dur collab reply must be offered");
-        let outcome = sess.select_reply(collab_idx, &dlg_ctx, Some(&mut runner), Some(&mut speeder));
-        assert_eq!(outcome, SpeederDialogueOutcome::RepairedHighRepairBaoDurInfluence);
+        let dlg = build_baodur_speeder_dlg(&dlg_ctx);
+        let start_entry = eval_dlg_start_entry(&dlg, &mut runner);
+        assert_eq!(start_entry, 2, "Scavenged + Bao-Dur opens directly on BaoDurOffer");
+        let active = active_reply_indices(&dlg, start_entry, &mut runner);
+        assert!(active.contains(&8), "[Repair 10] collab reply must be active");
+        assert_eq!(res_str(&dlg.replies[8].script), SCRIPT_SPEEDER_REPAIR_COLLAB);
+        let praise_entry = choose_dlg_reply(&dlg, 8, &mut runner).expect("BaoDurCollabPraise");
+        assert_eq!(praise_entry, 3);
+        speeder.sync_from_runner(&runner);
 
         // Verify Bao-Dur influence gain + persistent globals + tuned shield/hull upgrade
         assert_eq!(get_speeder_global(&runner, GLOBAL_TELOS_SPEEDER_STATE), SPEEDER_GLOBAL_REPAIRED);
@@ -4747,16 +4827,28 @@ mod tests {
             runner.server.party.table.as_ref().unwrap().influence[NPC_BAODUR as usize],
             50 + i64::from(BAODUR_REPAIR_INFLUENCE_GAIN)
         );
-        assert!(
+        assert_eq!(
             runner
                 .server
                 .summary_events
-                .contains(&(SUMMARY_EVENT_INFLUENCE_GAINED, NPC_BAODUR)),
-            "High-Repair rebuild with Bao-Dur must queue Influence Gained: Bao-Dur"
+                .iter()
+                .filter(|&&(k, n)| k == SUMMARY_EVENT_INFLUENCE_GAINED && n == NPC_BAODUR)
+                .count(),
+            1,
+            "High-Repair rebuild with Bao-Dur must queue Influence Gained: Bao-Dur exactly once"
         );
         assert_eq!(speeder.condition(), SpeederCondition::Operational);
         assert_eq!(speeder.hull_hp(), (SPEEDER_TUNED_MAX_HULL_HP, SPEEDER_TUNED_MAX_HULL_HP));
         assert_eq!(speeder.shield_hp(), (SPEEDER_TUNED_MAX_SHIELD_HP, SPEEDER_TUNED_MAX_SHIELD_HP));
+
+        // Re-running pr_spdr_col is strictly idempotent (zero duplicate Influence or XP!)
+        let xp_before = runner.creature_of(100).unwrap().data.stats.experience;
+        assert!(run_speeder_dialogue_script(&mut runner, SCRIPT_SPEEDER_REPAIR_COLLAB));
+        assert_eq!(
+            runner.server.party.table.as_ref().unwrap().influence[NPC_BAODUR as usize],
+            50 + i64::from(BAODUR_REPAIR_INFLUENCE_GAIN)
+        );
+        assert_eq!(runner.creature_of(100).unwrap().data.stats.experience, xp_before);
 
         // Verify save/load persistence when reloading onto `233tel`
         let mut reloaded = PartySpeederState::new();
@@ -4768,44 +4860,87 @@ mod tests {
 
     #[test]
     fn solo_high_repair_and_comlink_fallback_paths_work_without_baodur_in_party() {
-        // Case A: Bao-Dur recruited (off-party) -> Comlink assist works
+        // Case A: Broken bike -> [Repair 6] scavenge (reply 0 -> pr_spdr_scav) -> Comlink assist (reply 5 -> pr_spdr_com)
         let mut runner_com = test_runner_with_exile_and_baodur(6, 10, false, true);
+        let (mut scene, _exile_inst) = test_scene();
         let mut sp_com = PartySpeederState::new();
-        sp_com.mark_scavenged(false);
-        set_speeder_global(&mut runner_com, GLOBAL_TELOS_SPEEDER_STATE, SPEEDER_GLOBAL_SCAVENGED);
-        set_speeder_global(&mut runner_com, GLOBAL_TELOS_SPEEDER_FLAGS, SPEEDER_FLAG_SCAVENGED_BROKEN);
+        sp_com.init_for_module("231tel", Some(&runner_com), &mut scene, None);
 
         let ctx_com = SpeederDialogueContext::from_runner(&runner_com);
         assert!(!ctx_com.baodur_in_party && ctx_com.baodur_on_comlink);
-        let mut sess = SpeederDialogueSession::new();
-        sess.open(&ctx_com, Some(&mut runner_com));
-        let node = sess.current_node(&ctx_com).unwrap();
-        let com_idx = node.replies.iter().position(|r| r.id == 4).expect("comlink reply");
-        assert_eq!(
-            sess.select_reply(com_idx, &ctx_com, Some(&mut runner_com), Some(&mut sp_com)),
-            SpeederDialogueOutcome::RepairedViaComlink
-        );
+        let dlg_com = build_baodur_speeder_dlg(&ctx_com);
+        let e0 = eval_dlg_start_entry(&dlg_com, &mut runner_com);
+        assert_eq!(e0, 0);
+        let active0 = active_reply_indices(&dlg_com, e0, &mut runner_com);
+        assert!(active0.contains(&0), "[Repair 6] scavenge reply must be active");
+        assert_eq!(res_str(&dlg_com.replies[0].script), SCRIPT_SPEEDER_SCAVENGE);
+        let e1 = choose_dlg_reply(&dlg_com, 0, &mut runner_com).expect("ScavengedDiagnosis");
+        assert_eq!(e1, 1);
+        assert_eq!(get_speeder_global(&runner_com, GLOBAL_TELOS_SPEEDER_STATE), SPEEDER_GLOBAL_SCAVENGED);
+
+        let active1 = active_reply_indices(&dlg_com, e1, &mut runner_com);
+        assert!(active1.contains(&5), "Comlink walkthrough reply must be active");
+        assert_eq!(res_str(&dlg_com.replies[5].script), SCRIPT_SPEEDER_REPAIR_COMLINK);
+        let e4 = choose_dlg_reply(&dlg_com, 5, &mut runner_com).expect("ComlinkWalkthrough");
+        assert_eq!(e4, 4);
+        sp_com.sync_from_runner(&runner_com);
         assert_eq!(get_speeder_global(&runner_com, GLOBAL_TELOS_SPEEDER_STATE), SPEEDER_GLOBAL_REPAIRED);
         assert_eq!(sp_com.condition(), SpeederCondition::Operational);
+        assert_eq!(runner_com.server.party.table.as_ref().unwrap().influence[NPC_BAODUR as usize], 50);
 
-        // Case B: No Bao-Dur at all, Exile Repair 12 -> solo jury-rig works!
+        // Case B: No Bao-Dur at all, Exile Repair 12 -> solo jury-rig (reply 6 -> pr_spdr_solo) works!
         let mut runner_solo = test_runner_with_exile_and_baodur(10, 14, false, false);
         let mut sp_solo = PartySpeederState::new();
-        sp_solo.mark_scavenged(false);
+        sp_solo.init_for_module("231tel", Some(&runner_solo), &mut scene, None);
         set_speeder_global(&mut runner_solo, GLOBAL_TELOS_SPEEDER_STATE, SPEEDER_GLOBAL_SCAVENGED);
         set_speeder_global(&mut runner_solo, GLOBAL_TELOS_SPEEDER_FLAGS, SPEEDER_FLAG_SCAVENGED_BROKEN);
 
         let ctx_solo = SpeederDialogueContext::from_runner(&runner_solo);
         assert!(ctx_solo.can_solo_juryrig());
-        let mut sess_solo = SpeederDialogueSession::new();
-        sess_solo.open(&ctx_solo, Some(&mut runner_solo));
-        let node_solo = sess_solo.current_node(&ctx_solo).unwrap();
-        let solo_idx = node_solo.replies.iter().position(|r| r.id == 5).expect("solo reply");
-        assert_eq!(
-            sess_solo.select_reply(solo_idx, &ctx_solo, Some(&mut runner_solo), Some(&mut sp_solo)),
-            SpeederDialogueOutcome::RepairedSoloJuryRig
-        );
+        let dlg_solo = build_baodur_speeder_dlg(&ctx_solo);
+        let e_scav = eval_dlg_start_entry(&dlg_solo, &mut runner_solo);
+        assert_eq!(e_scav, 1);
+        let active_solo = active_reply_indices(&dlg_solo, e_scav, &mut runner_solo);
+        assert!(active_solo.contains(&6), "Solo Repair 12 reply must be active");
+        assert_eq!(res_str(&dlg_solo.replies[6].script), SCRIPT_SPEEDER_REPAIR_SOLO);
+        let e5 = choose_dlg_reply(&dlg_solo, 6, &mut runner_solo).expect("SoloJuryRigDone");
+        assert_eq!(e5, 5);
+        sp_solo.sync_from_runner(&runner_solo);
+        assert_eq!(get_speeder_global(&runner_solo, GLOBAL_TELOS_SPEEDER_STATE), SPEEDER_GLOBAL_REPAIRED);
         assert_eq!(sp_solo.condition(), SpeederCondition::Operational);
+    }
+
+    #[test]
+    fn source_file_is_strictly_pure_ascii_and_all_scripts_valid_resrefs() {
+        let src = include_str!("player_speeder.rs");
+        assert!(src.is_ascii(), "player_speeder.rs must contain 0 non-ASCII bytes");
+        for s in [
+            DLG_BAODUR_SPEEDER,
+            SCRIPT_SPEEDER_INSPECT,
+            SCRIPT_SPEEDER_SCAVENGE,
+            SCRIPT_SPEEDER_REPAIR_STD,
+            SCRIPT_SPEEDER_REPAIR_COLLAB,
+            SCRIPT_SPEEDER_REPAIR_COMLINK,
+            SCRIPT_SPEEDER_REPAIR_SOLO,
+            COND_SPEEDER_STATE_BROKEN,
+            COND_SPEEDER_STATE_SCAV,
+            COND_SPEEDER_STATE_SCAV_BAO,
+            COND_SPEEDER_CAN_SCAV,
+            COND_SPEEDER_BAODUR_IN_PARTY,
+            COND_SPEEDER_NOT_BAODUR,
+            COND_SPEEDER_HAS_COMLINK,
+            COND_SPEEDER_COMLINK_READY,
+            COND_SPEEDER_CAN_REPAIR_BAO,
+            COND_SPEEDER_CAN_COLLAB_R10,
+            COND_SPEEDER_NEED_PARTS,
+            COND_SPEEDER_CAN_SOLO,
+        ] {
+            assert!(s.len() <= 16, "ResRef `{s}` exceeds 16 bytes");
+            assert!(
+                s.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'),
+                "ResRef `{s}` must be strictly lowercase ASCII/digits/underscore"
+            );
+        }
     }
 
     #[test]
