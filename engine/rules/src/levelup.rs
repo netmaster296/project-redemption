@@ -18,6 +18,455 @@ pub const NO_ABILITY: u8 = 6;
 /// bound: a creature whose experience covers the next level but can't take it - the level
 /// cap, dead - loops forever there; here it is Left).
 pub const AUTO_LEVEL_CAP: u32 = 60;
+/// Minimum character level required to unlock any KOTOR II prestige class (`0xb..=0x10`).
+pub const PRESTIGE_MIN_LEVEL: u8 = 15;
+/// Canonical Undivided (Purple) balance band (`good_evil` on KOTOR II's `0..=100` scale) within
+/// which an Undivided Exile (`undivided_tier >= 1` or `PR_UND_PRESTIGE != 0`) may select any of
+/// the 3 Undivided Echo disciplines or 6 classic prestige disciplines (`0xb..=0x10`) at level `>= 15`.
+pub const UNDIVIDED_PRESTIGE_ALIGN_MIN: i16 = 30;
+pub const UNDIVIDED_PRESTIGE_ALIGN_MAX: i16 = 70;
+/// Tighter Undivided Mastery alignment band (`35..=65`) granting Base `+3 CHA` + Prestige `+3` (`+6` total).
+pub const UNDIVIDED_MASTERY_ALIGN_MIN: i16 = 35;
+pub const UNDIVIDED_MASTERY_ALIGN_MAX: i16 = 65;
+
+/// Custom animation clip identifier shared by Echo Duelist crit stagger and heavy enemy staggers.
+pub const ECHO_STAGGER_ANIM_NAME: &str = "echo_stagger";
+/// Force Points recovered by an Echo Duelist on critical hit or melee parry.
+pub const ECHO_DUELIST_CRIT_PARRY_FP: i16 = 8;
+/// Polarity Cadence Force DC bonus granted to an Echo Manipulator when alternating polarities.
+pub const ECHO_MANIPULATOR_CADENCE_DC: i32 = 2;
+
+/// Finalized Section 7.4 Undivided (Purple) Prestige specialization encoded in `PR_UND_PRESTIGE`
+/// (`Image::extended`, 0 vanilla `GLOBALVARS.res` slots consumed):
+/// - `1`: Classic Jedi/Sith prestige class (`0xb..=0x10`) unlocked via Undivided Level 15 path
+/// - `2`: **Echo Duelist** (Body -- chassis `0x0b`, Prestige Mastery `+3 INT`)
+/// - `3`: **Echo Historian** (Mind -- chassis `0x0d`, Prestige Mastery `+3 WIS`)
+/// - `4`: **Echo Manipulator** (Force -- chassis `0x0c`, Prestige Mastery `+3 CHA`)
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[repr(u8)]
+pub enum UndividedPrestigeArchetype {
+    ClassicViaUndivided = 1,
+    EchoDuelist = 2,
+    EchoHistorian = 3,
+    EchoManipulator = 4,
+}
+
+/// Exact Section 7.4 chassis & mastery metadata for each Undivided Echo prestige specialization.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UndividedChassisSpec {
+    pub archetype: UndividedPrestigeArchetype,
+    pub pillar: &'static str,
+    pub name: &'static str,
+    pub underlying_class_id: u8,
+    pub hit_die: u8,
+    pub force_die: u8,
+    /// BAB progression numerator/denominator (`1/1` = 1.0x, `3/4` = 0.75x).
+    pub bab_num: u8,
+    pub bab_den: u8,
+    pub good_fort: bool,
+    pub good_ref: bool,
+    pub good_will: bool,
+    pub skill_points_base: u8,
+    pub mastery_ability: Ability,
+    pub mastery_bonus: i8,
+}
+
+pub const ECHO_DUELIST_SPEC: UndividedChassisSpec = UndividedChassisSpec {
+    archetype: UndividedPrestigeArchetype::EchoDuelist,
+    pillar: "Body",
+    name: "Echo Duelist",
+    underlying_class_id: 0x0b,
+    hit_die: 10,
+    force_die: 6,
+    bab_num: 1,
+    bab_den: 1,
+    good_fort: true,
+    good_ref: false,
+    good_will: false,
+    skill_points_base: 2,
+    mastery_ability: Ability::Int,
+    mastery_bonus: 3,
+};
+
+pub const ECHO_HISTORIAN_SPEC: UndividedChassisSpec = UndividedChassisSpec {
+    archetype: UndividedPrestigeArchetype::EchoHistorian,
+    pillar: "Mind",
+    name: "Echo Historian",
+    underlying_class_id: 0x0d,
+    hit_die: 8,
+    force_die: 6,
+    bab_num: 3,
+    bab_den: 4,
+    good_fort: true,
+    good_ref: true,
+    good_will: true,
+    skill_points_base: 4,
+    mastery_ability: Ability::Wis,
+    mastery_bonus: 3,
+};
+
+pub const ECHO_MANIPULATOR_SPEC: UndividedChassisSpec = UndividedChassisSpec {
+    archetype: UndividedPrestigeArchetype::EchoManipulator,
+    pillar: "Force",
+    name: "Echo Manipulator",
+    underlying_class_id: 0x0c,
+    hit_die: 6,
+    force_die: 10,
+    bab_num: 3,
+    bab_den: 4,
+    good_fort: false,
+    good_ref: false,
+    good_will: true,
+    skill_points_base: 2,
+    mastery_ability: Ability::Cha,
+    mastery_bonus: 3,
+};
+
+impl UndividedPrestigeArchetype {
+    #[inline]
+    pub const fn from_global(value: u8) -> Option<Self> {
+        match value {
+            1 => Some(Self::ClassicViaUndivided),
+            2 => Some(Self::EchoDuelist),
+            3 => Some(Self::EchoHistorian),
+            4 => Some(Self::EchoManipulator),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    pub const fn as_global(self) -> u8 {
+        self as u8
+    }
+
+    #[inline]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::ClassicViaUndivided => "Undivided Classic Prestige",
+            Self::EchoDuelist => "Echo Duelist",
+            Self::EchoHistorian => "Echo Historian",
+            Self::EchoManipulator => "Echo Manipulator",
+        }
+    }
+
+    #[inline]
+    pub const fn chassis_spec(self) -> Option<UndividedChassisSpec> {
+        match self {
+            Self::ClassicViaUndivided => None,
+            Self::EchoDuelist => Some(ECHO_DUELIST_SPEC),
+            Self::EchoHistorian => Some(ECHO_HISTORIAN_SPEC),
+            Self::EchoManipulator => Some(ECHO_MANIPULATOR_SPEC),
+        }
+    }
+
+    #[inline]
+    pub const fn underlying_class_id(self) -> Option<u8> {
+        match self.chassis_spec() {
+            Some(spec) => Some(spec.underlying_class_id),
+            None => None,
+        }
+    }
+}
+
+/// Combined Base + Prestige Undivided Mastery stat bonuses (1:1 parity with vanilla LS/DS `+3/+3 = +6`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UndividedMasteryBonus {
+    pub base_cha: i8,
+    pub prestige_int: i8,
+    pub prestige_wis: i8,
+    pub prestige_cha: i8,
+}
+
+impl UndividedMasteryBonus {
+    #[inline]
+    pub const fn total_int(self) -> i8 {
+        self.prestige_int
+    }
+    #[inline]
+    pub const fn total_wis(self) -> i8 {
+        self.prestige_wis
+    }
+    #[inline]
+    pub const fn total_cha(self) -> i8 {
+        self.base_cha + self.prestige_cha
+    }
+    #[inline]
+    pub const fn total_stat_points(self) -> i8 {
+        self.base_cha + self.prestige_int + self.prestige_wis + self.prestige_cha
+    }
+}
+
+/// Computes the exact Section 7.3 + 7.4 Undivided Balance & Prestige Mastery bonuses:
+/// - **Base Baseline (`30..=70`, `undivided_tier >= 1 || total_ls_ds >= 6`):** `+1 CHA` only.
+/// - **Base Undivided Mastery (`35..=65`, `undivided_tier >= 2`):** `+3 CHA` total (replaces `+1`).
+/// - **Prestige Undivided Mastery (`35..=65`, `undivided_tier >= 2`):**
+///   - `EchoDuelist`: `+3 INT` (`+6` total w/ Base `+3 CHA`)
+///   - `EchoHistorian`: `+3 WIS` (`+6` total w/ Base `+3 CHA`)
+///   - `EchoManipulator`: `+3 CHA` (`+6 CHA` total w/ Base `+3 CHA`)
+///   - `ClassicViaUndivided` / `None`: `0` custom Undivided prestige bonus.
+#[inline]
+pub const fn undivided_mastery_bonus(
+    align: i16,
+    undivided_tier: u8,
+    total_ls_ds_points: u32,
+    archetype: Option<UndividedPrestigeArchetype>,
+) -> UndividedMasteryBonus {
+    let in_baseline_band = align >= UNDIVIDED_PRESTIGE_ALIGN_MIN && align <= UNDIVIDED_PRESTIGE_ALIGN_MAX;
+    let in_mastery_band = align >= UNDIVIDED_MASTERY_ALIGN_MIN && align <= UNDIVIDED_MASTERY_ALIGN_MAX;
+    let is_mastery = in_mastery_band && undivided_tier >= 2;
+    let base_cha = if is_mastery {
+        3
+    } else if in_baseline_band && (undivided_tier >= 1 || total_ls_ds_points >= 6) {
+        1
+    } else {
+        0
+    };
+    let (prestige_int, prestige_wis, prestige_cha) = if is_mastery {
+        match archetype {
+            Some(UndividedPrestigeArchetype::EchoDuelist) => (3, 0, 0),
+            Some(UndividedPrestigeArchetype::EchoHistorian) => (0, 3, 0),
+            Some(UndividedPrestigeArchetype::EchoManipulator) => (0, 0, 3),
+            Some(UndividedPrestigeArchetype::ClassicViaUndivided) | None => (0, 0, 0),
+        }
+    } else {
+        (0, 0, 0)
+    };
+    UndividedMasteryBonus { base_cha, prestige_int, prestige_wis, prestige_cha }
+}
+
+/// Echo Duelist (Body): Force Points gained on a critical hit or melee parry (`+8 FP`).
+#[inline]
+pub const fn echo_duelist_fp_gain(archetype: Option<UndividedPrestigeArchetype>, trigger_crit_or_parry: bool) -> i16 {
+    if matches!(archetype, Some(UndividedPrestigeArchetype::EchoDuelist)) && trigger_crit_or_parry {
+        ECHO_DUELIST_CRIT_PARRY_FP
+    } else {
+        0
+    }
+}
+
+/// Echo Duelist (Body): Save DC for Echo Stagger on Critical Hits (`10 + level/2 + max(0, INT_mod)`).
+#[inline]
+pub const fn echo_duelist_stagger_dc(exile_level: u8, int_mod: i32) -> i32 {
+    let bonus = if int_mod > 0 { int_mod } else { 0 };
+    10 + (exile_level as i32 / 2) + bonus
+}
+
+/// Echo Duelist (Body): Returns `true` when an Echo Duelist critical hit triggers Echo Stagger
+/// (strictly save-gated: target resists when `target_save_total >= dc`).
+#[inline]
+pub const fn echo_duelist_crit_stagger_triggers(
+    archetype: Option<UndividedPrestigeArchetype>,
+    is_critical_hit: bool,
+    target_save_total: i32,
+    dc: i32,
+) -> bool {
+    matches!(archetype, Some(UndividedPrestigeArchetype::EchoDuelist))
+        && is_critical_hit
+        && target_save_total < dc
+}
+
+/// Echo Historian (Mind): Passive Force-Veil state.
+/// Permanently hides the Exile's Force presence out of combat (`passive_stealth_active`), shifting
+/// cleanly to Force blur in combat (`combat_blur_active`, `passive_stealth_active = false`) so
+/// enemy AI never breaks targeting once engaged while granting scaled Defense/AC and Save bonuses.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ForceVeilState {
+    pub passive_stealth_active: bool,
+    pub combat_blur_active: bool,
+    pub defense_bonus: i32,
+    pub save_bonus: i32,
+}
+
+#[inline]
+pub const fn echo_historian_force_veil(
+    archetype: Option<UndividedPrestigeArchetype>,
+    prestige_level: u8,
+    in_combat: bool,
+) -> ForceVeilState {
+    if !matches!(archetype, Some(UndividedPrestigeArchetype::EchoHistorian)) || prestige_level == 0 {
+        return ForceVeilState {
+            passive_stealth_active: false,
+            combat_blur_active: false,
+            defense_bonus: 0,
+            save_bonus: 0,
+        };
+    }
+    let defense_bonus = match prestige_level {
+        1..=4 => 1,
+        5..=9 => 2,
+        10..=14 => 3,
+        _ => 4,
+    };
+    let save_bonus = match prestige_level {
+        1..=5 => 1,
+        6..=11 => 2,
+        _ => 3,
+    };
+    ForceVeilState {
+        passive_stealth_active: !in_combat,
+        combat_blur_active: in_combat,
+        defense_bonus,
+        save_bonus,
+    }
+}
+
+/// Force power alignment polarity for Echo Manipulator's **Polarity Cadence**.
+/// Neutral / Universal powers count as BOTH Light AND Dark for triggering AND consuming Cadence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ForcePolarity {
+    Light,
+    Dark,
+    NeutralUniversal,
+}
+
+impl ForcePolarity {
+    /// Maps KOTOR II `spells.2da` `spell_side` byte (`'G'`/`'L'` -> Light, `'E'`/`'D'` -> Dark,
+    /// universal/neutral -> `NeutralUniversal`).
+    #[inline]
+    pub const fn from_spell_side(side: i8) -> Self {
+        match side as u8 {
+            b'G' | b'g' | b'L' | b'l' => Self::Light,
+            b'E' | b'e' | b'D' | b'd' => Self::Dark,
+            _ => Self::NeutralUniversal,
+        }
+    }
+}
+
+/// Tracks Echo Manipulator's **Polarity Cadence** across casts.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PolarityCadenceState {
+    #[default]
+    Empty,
+    /// Previous cast was Light; next Dark or Neutral/Universal power consumes `+2 DC`.
+    AfterLight,
+    /// Previous cast was Dark; next Light or Neutral/Universal power consumes `+2 DC`.
+    AfterDark,
+    /// Previous cast was Neutral/Universal (counts as BOTH Light & Dark); next Light, Dark, or
+    /// Neutral/Universal power consumes `+2 DC`.
+    AfterEither,
+}
+
+impl PolarityCadenceState {
+    /// Evaluates the Polarity Cadence DC bonus (`0` or `+2`) for casting `cast` and advances the
+    /// cadence state. Non-`EchoManipulator` characters always receive `0`.
+    #[inline]
+    pub const fn evaluate_cast(
+        self,
+        archetype: Option<UndividedPrestigeArchetype>,
+        cast: ForcePolarity,
+    ) -> (i32, Self) {
+        if !matches!(archetype, Some(UndividedPrestigeArchetype::EchoManipulator)) {
+            return (0, Self::Empty);
+        }
+        let bonus = match (self, cast) {
+            (Self::Empty, _) => 0,
+            (Self::AfterLight, ForcePolarity::Light) => 0,
+            (Self::AfterDark, ForcePolarity::Dark) => 0,
+            (Self::AfterLight, ForcePolarity::Dark | ForcePolarity::NeutralUniversal) => ECHO_MANIPULATOR_CADENCE_DC,
+            (Self::AfterDark, ForcePolarity::Light | ForcePolarity::NeutralUniversal) => ECHO_MANIPULATOR_CADENCE_DC,
+            (Self::AfterEither, ForcePolarity::Light | ForcePolarity::Dark | ForcePolarity::NeutralUniversal) => {
+                ECHO_MANIPULATOR_CADENCE_DC
+            }
+        };
+        let next = match cast {
+            ForcePolarity::Light => Self::AfterLight,
+            ForcePolarity::Dark => Self::AfterDark,
+            ForcePolarity::NeutralUniversal => Self::AfterEither,
+        };
+        (bonus, next)
+    }
+}
+
+/// Echo Manipulator (Force): **`Manipulate Others I-V`** always-on passive Battle Meditation aura.
+/// Scales cleanly across prestige levels `1 / 5 / 9 / 13 / 17` and **stacks** with active Battle Meditation.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ManipulateOthersAura {
+    pub tier: u8,
+    pub ally_attack_bonus: i32,
+    pub ally_damage_bonus: i32,
+    pub ally_will_bonus: i32,
+    pub enemy_attack_penalty: i32,
+    pub enemy_will_penalty: i32,
+    pub stacks_with_battle_meditation: bool,
+}
+
+#[inline]
+pub const fn manipulate_others_tier(
+    archetype: Option<UndividedPrestigeArchetype>,
+    prestige_level: u8,
+) -> u8 {
+    if !matches!(archetype, Some(UndividedPrestigeArchetype::EchoManipulator)) || prestige_level == 0 {
+        return 0;
+    }
+    match prestige_level {
+        1..=4 => 1,
+        5..=8 => 2,
+        9..=12 => 3,
+        13..=16 => 4,
+        _ => 5,
+    }
+}
+
+#[inline]
+pub const fn manipulate_others_aura(
+    archetype: Option<UndividedPrestigeArchetype>,
+    prestige_level: u8,
+) -> ManipulateOthersAura {
+    let tier = manipulate_others_tier(archetype, prestige_level);
+    if tier == 0 {
+        return ManipulateOthersAura {
+            tier: 0,
+            ally_attack_bonus: 0,
+            ally_damage_bonus: 0,
+            ally_will_bonus: 0,
+            enemy_attack_penalty: 0,
+            enemy_will_penalty: 0,
+            stacks_with_battle_meditation: false,
+        };
+    }
+    let t = tier as i32;
+    ManipulateOthersAura {
+        tier,
+        ally_attack_bonus: t,
+        ally_damage_bonus: t,
+        ally_will_bonus: t,
+        enemy_attack_penalty: -t,
+        enemy_will_penalty: -t,
+        stacks_with_battle_meditation: true,
+    }
+}
+
+/// Stacks active Battle Meditation attack/will/damage bonus cleanly atop `Manipulate Others I-V`.
+#[inline]
+pub const fn combined_battle_meditation_bonus(active_battle_meditation: i32, aura: ManipulateOthersAura) -> i32 {
+    active_battle_meditation + aura.ally_attack_bonus
+}
+
+/// Returns `true` when `class` is legal to take as a new class for a character at `cur_level`
+/// with alignment `align` (`0..=100`).
+///
+/// - Non-prestige classes (`!(0xb..=0x10)`) are always permitted here.
+/// - Prestige classes (`0xb..=0x10`) always require `cur_level >= 15`.
+/// - When `undivided_unlocked` is `false` (vanilla behavior), Light prestige classes
+///   (`0xb..=0xd`) require `align >= 60` and Dark prestige classes (`0xe..=0x10`) require
+///   `align <= 40` (rejecting all 6 prestige classes across neutral `41..=59`).
+/// - When `undivided_unlocked` is `true` and `align` lies inside the Undivided balance band
+///   (`30..=70`), all 6 prestige disciplines (`0xb..=0x10`) are permitted. Outside `30..=70`,
+///   vanilla alignment side rules still govern.
+#[inline]
+pub const fn prestige_class_allowed(class: u8, cur_level: u8, align: i16, undivided_unlocked: bool) -> bool {
+    if class < 0xb || class > 0x10 {
+        return true;
+    }
+    if cur_level < PRESTIGE_MIN_LEVEL {
+        return false;
+    }
+    if undivided_unlocked && align >= UNDIVIDED_PRESTIGE_ALIGN_MIN && align <= UNDIVIDED_PRESTIGE_ALIGN_MAX {
+        return true;
+    }
+    let light_prestige = class <= 0xd;
+    if light_prestige { align >= 60 } else { align <= 40 }
+}
 
 /// The party NPC tags the level-up code compares (CExoString::CompareNoCase on the creature's
 /// tag).
@@ -156,6 +605,12 @@ pub trait LevelUp: EffectLists + LevelTables {
     /// CSWPartyTable::GetNPCObject(npc, 0, 1): the NPC's object while it is available and
     /// spawned (OBJECT_INVALID otherwise; the call doesn't make one).
     fn party_npc_object(&self, npc: i32) -> u32;
+    /// Project Redemption: returns `true` when `s` has unlocked Undivided (Purple) Level 15
+    /// prestige class selection (`PR_UND_PRESTIGE != 0` or `undivided_tier >= 1` inside `30..=70`).
+    /// Defaults to `false`, preserving 100% vanilla KOTOR II behavior for all existing adapters.
+    fn undivided_prestige_unlocked(&self, _s: Self::Stats) -> bool {
+        false
+    }
 
     // --- writes ---------------------------------------------------------------------------------
     /// CExoArrayList<CSWLevelStats*>::Add on the stats' (the caller's record).
@@ -542,6 +997,18 @@ pub struct MessageOutcome {
 /// 4th-level ability increase eligibility, skill-point budgets & rank caps, feat counts &
 /// prerequisites, and Force power counts & prerequisites.
 pub fn validate_level_up<W: LevelUp + ?Sized>(w: &W, s: W::Stats, record: &LevelStats) -> Answer<bool> {
+    validate_level_up_with_undivided(w, s, record, w.undivided_prestige_unlocked(s))
+}
+
+/// Like [`validate_level_up`], allowing callers that track campaign globals outside the
+/// `LevelUp` world view (e.g. `tsl-sim`) to pass explicit Undivided Level 15 prestige unlock
+/// eligibility (`PR_UND_PRESTIGE != 0` or `undivided_tier >= 1` inside `30..=70`).
+pub fn validate_level_up_with_undivided<W: LevelUp + ?Sized>(
+    w: &W,
+    s: W::Stats,
+    record: &LevelStats,
+    undivided_prestige: bool,
+) -> Answer<bool> {
     if !can_level_up(w, s)? {
         return Ok(false);
     }
@@ -556,23 +1023,14 @@ pub fn validate_level_up<W: LevelUp + ?Sized>(w: &W, s: W::Stats, record: &Level
     let next_level = cur_level.wrapping_add(1);
 
     // Class legality: adding a brand-new class requires an available slot, and new prestige
-    // classes (0xb..=0x10) require character level >= 15 and matching alignment side.
+    // classes (0xb..=0x10) require character level >= 15 and either matching vanilla alignment
+    // side (>= 60 Light / <= 40 Dark) or Project Redemption's Undivided prestige unlock (30..=70).
     if existing_slot.is_none() {
         if count >= 3 {
             return Ok(false);
         }
-        if (0xb..=0x10).contains(&record.class) {
-            if cur_level < 15 {
-                return Ok(false);
-            }
-            let align = w.alignment(s);
-            let light_prestige = (0xb..=0xd).contains(&record.class);
-            if light_prestige && align < 60 {
-                return Ok(false);
-            }
-            if !light_prestige && align > 40 {
-                return Ok(false);
-            }
+        if !prestige_class_allowed(record.class, cur_level, w.alignment(s), undivided_prestige) {
+            return Ok(false);
         }
     }
 
@@ -809,7 +1267,19 @@ pub fn validate_level_up<W: LevelUp + ?Sized>(w: &W, s: W::Stats, record: &Level
 /// client's level-up choices server-side, applies the level when valid, invokes `reply`,
 /// sends "you can level up" again when it still can, and refreshes spawned party NPCs.
 pub fn handle_message<W: LevelUp + ?Sized>(w: &mut W, s: W::Stats, record: &LevelStats, reply: &mut dyn FnMut(&mut W, bool)) -> Answer<MessageOutcome> {
-    let valid = validate_level_up(w, s, record)?;
+    let undivided_prestige = w.undivided_prestige_unlocked(s);
+    handle_message_with_undivided(w, s, record, undivided_prestige, reply)
+}
+
+/// Like [`handle_message`], accepting an explicit Undivided Level 15 prestige unlock flag.
+pub fn handle_message_with_undivided<W: LevelUp + ?Sized>(
+    w: &mut W,
+    s: W::Stats,
+    record: &LevelStats,
+    undivided_prestige: bool,
+    reply: &mut dyn FnMut(&mut W, bool),
+) -> Answer<MessageOutcome> {
+    let valid = validate_level_up_with_undivided(w, s, record, undivided_prestige)?;
     let levelled = if valid { level_up(w, s, record)? } else { false };
     reply(w, levelled);
     let c = creature_of(w, s)?;
@@ -1463,4 +1933,536 @@ pub fn auto_level_up<W: LevelUp + ?Sized>(w: &mut W, s: W::Stats, notify: bool) 
         w.notify_client_level(id, at);
     }
     Ok(done)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct MockLevelWorld {
+        align: i16,
+        class_count: u8,
+        classes: [(u8, u8); 3],
+        xp: u32,
+        undivided_unlocked: bool,
+        base_abilities: [u8; 6],
+        ability_mods: [i8; 6],
+        max_hp: i16,
+        cur_hp: i16,
+        base_fp: i16,
+        cur_fp: i16,
+        skill_points: u16,
+        level_records: Vec<LevelStats>,
+    }
+
+    impl MockLevelWorld {
+        fn new(cur_level: u8, align: i16, undivided_unlocked: bool) -> Self {
+            let mut base_rec = LevelStats::new(8);
+            base_rec.class = 4;
+            base_rec.hit_die = 6;
+            base_rec.force_die = 10;
+            Self {
+                align,
+                class_count: 1,
+                classes: [(4, cur_level), (0xff, 0), (0xff, 0)],
+                xp: 500_000,
+                undivided_unlocked,
+                base_abilities: [10; 6],
+                ability_mods: [0; 6],
+                max_hp: 100,
+                cur_hp: 100,
+                base_fp: 100,
+                cur_fp: 100,
+                skill_points: 0,
+                level_records: vec![base_rec; cur_level as usize],
+            }
+        }
+    }
+
+    impl Handles for MockLevelWorld {
+        type Stats = u32;
+        type Creature = u32;
+        type Object = u32;
+        type Item = u32;
+        type Inventory = u32;
+        type BaseItem = u32;
+        type Class = u8;
+        type Spell = i32;
+        type Feat = u16;
+        type Effect = u32;
+        type Round = u32;
+        type Attack = u32;
+        type Property = u32;
+        type LevelRecord = usize;
+        type Visible = u32;
+        type Placeable = u32;
+    }
+
+    impl Tables for MockLevelWorld {
+        fn rules(&self) -> Answer<()> { Ok(()) }
+        fn feat_count(&self) -> Answer<u16> { Ok(0) }
+        fn feat_entry(&self, id: u16) -> u16 { id }
+        fn feat_defined(&self, _feat: u16) -> bool { false }
+        fn feat_uses_per_day(&self, _feat: u16) -> u8 { 0 }
+        fn race_count(&self) -> Answer<u8> { Ok(8) }
+        fn skill_count(&self) -> Answer<u8> { Ok(8) }
+        fn class(&self, id: u8) -> Answer<Option<u8>> { Ok((id <= 0x10).then_some(id)) }
+        fn race_adjustment(&self, _race: u16, _ability: Ability) -> Answer<i8> { Ok(0) }
+        fn skill_key_ability(&self, _skill: u16) -> Answer<Option<i32>> { Ok(Some(0)) }
+        fn skill_flags(&self, _skill: u16) -> Answer<Option<u32>> { Ok(Some(0x1f)) }
+        fn spell(&self, _id: i32) -> Option<i32> { None }
+        fn spell_force_cost(&self, _spell: i32) -> u8 { 0 }
+        fn spell_side(&self, _spell: i32) -> i8 { 0 }
+        fn spell_user_type(&self, _spell: i32) -> u8 { 0 }
+        fn force_adjust(&self, _row: i32, _light: bool) -> Answer<f32> { Ok(1.0) }
+        fn experience_for_level(&self, level: u8) -> Answer<u32> {
+            let n = level as u32 + 1;
+            Ok(n * n.saturating_sub(1) * 500)
+        }
+        fn difficulty_option(&self, _option: u32, _level: u32) -> Answer<u8> { Ok(0) }
+        fn autobalance(&self, _set: u8, _column: &[u8]) -> Answer<f32> { Ok(1.0) }
+        fn class_table_byte(&self, _class: u8, _table: ClassTable, _level: u8) -> u8 { 0 }
+        fn class_natural_ac(&self, _class: u8, _level: u8) -> Option<i8> { None }
+        fn class_skill_count(&self, _class: u8) -> u16 { 0 }
+        fn class_skill(&self, _class: u8, _i: u16) -> u16 { 0 }
+        fn class_skill_value(&self, _class: u8, _i: u16) -> u32 { 0 }
+    }
+
+    impl CreatureStats for MockLevelWorld {
+        fn stats_creature(&self, s: u32) -> Option<u32> { Some(s) }
+        fn is_pc(&self, _s: u32) -> i32 { 1 }
+        fn experience(&self, _s: u32) -> u32 { self.xp }
+        fn class_count(&self, _s: u32) -> u8 { self.class_count }
+        fn slot_class(&self, _s: u32, slot: u8) -> u8 { self.classes[slot as usize].0 }
+        fn slot_level(&self, _s: u32, slot: u8) -> u8 { self.classes[slot as usize].1 }
+        fn slot_drained(&self, _s: u32, _slot: u8) -> u8 { 0 }
+        fn known_count(&self, _s: u32, _slot: u8, _kind: u8) -> u16 { 0 }
+        fn known(&self, _s: u32, _slot: u8, _kind: u8, _i: u16) -> i32 { -1 }
+        fn race(&self, _s: u32) -> u16 { 6 }
+        fn ability_base(&self, _s: u32, ability: Ability) -> u8 { self.base_abilities[ability.index() as usize] }
+        fn ability_modifier(&self, _s: u32, ability: Ability) -> i8 { self.ability_mods[ability.index() as usize] }
+        fn ac_part(&self, _s: u32, _part: AcPart) -> i8 { 0 }
+        fn fixed_attack_bonus(&self, _s: u32) -> u8 { 0 }
+        fn flat_damage_bonus(&self, _s: u32) -> i8 { -1 }
+        fn combat_info_byte(&self, _s: u32, _i: u8) -> u8 { 0 }
+        fn base_max_force_points(&self, _s: u32) -> i16 { self.base_fp }
+        fn force_points(&self, _s: u32) -> i16 { self.cur_fp }
+        fn force_points_bonus(&self, _s: u32) -> u16 { 0 }
+        fn first_effect(&self, _s: u32, _group: EffectGroup) -> u16 { 0 }
+        fn spell_like_count(&self, _s: u32) -> Option<i32> { Some(0) }
+        fn spell_like(&self, _s: u32, _i: usize) -> SpellLike { SpellLike { spell: -1, ready: 0, uses: 0 } }
+        fn has_skill_ranks(&self, _s: u32) -> bool { true }
+        fn skill_rank(&self, _s: u32, _skill: u8) -> i8 { 0 }
+        fn armor_check_penalty(&self, _s: u32, _i: u8) -> i8 { 0 }
+        fn alignment(&self, _s: u32) -> i16 { self.align }
+        fn save_bonus(&self, _s: u32, _save: Save) -> i8 { 0 }
+        fn feat_list_len(&self, _s: u32, _list: FeatList) -> i32 { 0 }
+        fn feat_list_at(&self, _s: u32, _list: FeatList, _i: usize) -> u16 { 0 }
+        fn feat_use_count(&self, _s: u32) -> i32 { 0 }
+        fn feat_use_feat(&self, _s: u32, _i: usize) -> u16 { 0 }
+        fn feat_use_used(&self, _s: u32, _i: usize) -> u8 { 0 }
+        fn level_record_count(&self, _s: u32) -> i32 { self.level_records.len() as i32 }
+        fn level_record(&self, _s: u32, i: usize) -> Option<usize> { (i < self.level_records.len()).then_some(i) }
+        fn level_record_hit_points(&self, r: usize) -> u8 { self.level_records[r].hit_die }
+        fn level_record_force_points(&self, r: usize) -> u8 { self.level_records[r].force_die }
+    }
+
+    impl Creatures for MockLevelWorld {
+        fn creature_stats(&self, c: u32) -> Option<u32> { Some(c) }
+        fn creature_id(&self, c: u32) -> u32 { c }
+        fn creature_object(&self, c: u32) -> Answer<Option<u32>> { Ok(Some(c)) }
+        fn position(&self, _c: u32) -> [f32; 3] { [0.0; 3] }
+        fn base_max_hit_points(&self, _c: u32) -> i16 { self.max_hp }
+        fn current_hit_points(&self, _c: u32) -> Answer<i16> { Ok(self.cur_hp) }
+        fn dead(&self, _c: u32) -> Answer<bool> { Ok(false) }
+        fn own_max_hit_points(&self, _c: u32) -> bool { true }
+        fn effect_count(&self, _c: u32) -> i32 { 0 }
+        fn effect(&self, _c: u32, _i: usize) -> u32 { 0 }
+        fn multiplier_set(&self, _c: u32) -> u8 { 0 }
+        fn level_at_spawn(&self, _c: u32) -> u8 { 0 }
+        fn stance(&self, _c: u32) -> u8 { 0 }
+        fn size(&self, _c: u32) -> i32 { 3 }
+        fn attack_target(&self, _c: u32) -> u32 { INVALID }
+        fn attempted_attack_target(&self, _c: u32) -> u32 { INVALID }
+        fn sight_and_armor_flags(&self, _c: u32) -> u8 { 0 }
+        fn held_state(&self, _c: u32) -> u8 { 0 }
+        fn visible_entry(&self, _c: u32, _id: u32) -> Answer<Option<u32>> { Ok(None) }
+        fn visible_seen(&self, _v: u32) -> bool { false }
+        fn combat_round(&self, _c: u32) -> Option<u32> { None }
+        fn dying(&self, _c: u32) -> i32 { 0 }
+        fn state_flag(&self, _c: u32) -> u8 { 0 }
+        fn active_form(&self, _c: u32) -> i32 { -1 }
+        fn inventory(&self, _c: u32) -> Option<u32> { None }
+        fn party_member(&self, _c: u32) -> i32 { 1 }
+        fn force_points_bonus_max(&self, _c: u32) -> i32 { 0 }
+        fn conversation(&self, _c: u32) -> u32 { INVALID }
+        fn area_has_alignment_zones(&self, _c: u32) -> Answer<bool> { Ok(false) }
+        fn object_creature(&self, o: u32) -> Answer<Option<u32>> { Ok(Some(o)) }
+        fn effect_type(&self, _e: u32) -> u16 { 0 }
+        fn effect_creator(&self, _e: u32) -> u32 { INVALID }
+        fn effect_spell(&self, _e: u32) -> i32 { -1 }
+        fn effect_int(&self, _e: u32, _n: usize) -> i32 { 0 }
+    }
+
+    impl Items for MockLevelWorld {
+        fn item_in_slot(&self, _inv: u32, _slot: u32) -> Answer<Option<u32>> { Ok(None) }
+        fn item_base(&self, _item: u32) -> Answer<Option<u32>> { Ok(None) }
+        fn item_base_type(&self, _item: u32) -> i32 { 0 }
+        fn item_id(&self, _item: u32) -> u32 { 0 }
+        fn item_dex_bonus(&self, _item: u32) -> i32 { 0 }
+        fn item_special(&self, _item: u32, _which: u8) -> i32 { 0 }
+        fn item_upgrades(&self, _item: u32) -> u32 { 0 }
+        fn property_count(&self, _item: u32, _list: u8) -> i32 { 0 }
+        fn property(&self, _item: u32, _list: u8, _i: usize) -> u32 { 0 }
+        fn property_type(&self, _p: u32) -> u16 { 0 }
+        fn property_subtype(&self, _p: u32) -> u16 { 0 }
+        fn property_value(&self, _p: u32) -> u16 { 0 }
+        fn property_upgrade_slot(&self, _p: u32) -> u8 { 0xff }
+        fn base_field(&self, _b: u32, _field: BaseItemField) -> u32 { 0 }
+    }
+
+    impl CombatRounds for MockLevelWorld {
+        fn round_creature(&self, _r: u32) -> Option<u32> { None }
+        fn round_field(&self, _r: u32, _field: RoundField) -> u32 { 0 }
+        fn attack(&self, _r: u32, _i: u8) -> u32 { 0 }
+        fn attack_kind(&self, _a: u32) -> u8 { 0 }
+        fn attack_ranged(&self, _a: u32) -> i32 { 0 }
+        fn attack_special(&self, _a: u32) -> u16 { 0 }
+        fn note(&self, _a: u32, _note: Note) -> u8 { 0 }
+        fn set_note(&mut self, _a: u32, _note: Note, _value: u32) {}
+        fn set_offhand_attacks(&mut self, _r: u32, _value: u32) {}
+    }
+
+    impl Server for MockLevelWorld {
+        fn creature_by_id(&self, id: u32) -> Answer<Option<u32>> { Ok((id == 1).then_some(1)) }
+        fn item_by_id(&self, _id: u32) -> Answer<Option<u32>> { Ok(None) }
+        fn placeable_by_id(&self, _id: u32) -> Answer<Option<u32>> { Ok(None) }
+        fn placeable_skill_bonus(&self, _p: u32) -> i32 { 0 }
+        fn pc_level(&self) -> Answer<i32> { Ok(15) }
+        fn played_npc(&self) -> Answer<i32> { Ok(-1) }
+        fn party_count(&self) -> Answer<i32> { Ok(0) }
+        fn party_member_npc(&self, _i: usize) -> u32 { 0 }
+        fn npc_available(&self, _npc: u32) -> u32 { 0 }
+        fn npc_object(&self, _npc: u32) -> u32 { INVALID }
+        fn client_party_count(&self) -> Answer<i32> { Ok(1) }
+        fn client_party_id(&self, _i: usize) -> u32 { 1 }
+        fn client_party_creature(&self, _i: usize) -> Answer<u32> { Ok(1) }
+        fn max_level(&self) -> Answer<i32> { Ok(50) }
+        fn difficulty_level(&self) -> Answer<u32> { Ok(1) }
+        fn combat_debug_log(&self) -> bool { false }
+        fn skill_achievement_unlocked(&self) -> bool { false }
+        fn rand_seed(&self) -> Answer<u32> { Ok(1) }
+        fn set_rand_seed(&mut self, _seed: u32) {}
+    }
+
+    impl Effects for MockLevelWorld {
+        fn effect_id(&self, _e: u32) -> u64 { 0 }
+        fn effect_subtype(&self, _e: u32) -> u16 { 0 }
+        fn effect_duration(&self, _e: u32) -> u32 { 0 }
+        fn effect_with_id(&self, _e: u32) -> u32 { 0 }
+        fn effect_integer(&self, _e: u32, _i: usize) -> Answer<i32> { Ok(0) }
+        fn set_effect_integer(&mut self, _e: u32, _i: usize, _value: i32) {}
+        fn set_effect_flag_88(&mut self, _e: u32, _value: u32) {}
+        fn effect_expiry(&self, _e: u32) -> [u32; 2] { [0, 0] }
+        fn set_effect_expiry(&mut self, _e: u32, _expiry: [u32; 2]) {}
+        fn object_of(&self, c: u32) -> u32 { c }
+        fn object_id(&self, o: u32) -> u32 { o }
+        fn object_plot(&self, _o: u32) -> i32 { 0 }
+        fn object_is_creature(&self, _o: u32) -> bool { true }
+        fn object_effects(&self, _o: u32) -> Answer<Vec<u32>> { Ok(Vec::new()) }
+        fn object_flag_214(&self, _o: u32) -> u32 { 0 }
+        fn only_visuals(&self, _o: u32) -> u32 { 0 }
+        fn set_only_visuals(&mut self, _o: u32, _value: u32) {}
+        fn damage_immunities_native(&self, _o: u32) -> bool { false }
+        fn damage_immunity_by_flags_native(&self, _o: u32) -> bool { false }
+        fn damage_immunity_raw(&self, _o: u32, _bit: u8) -> i8 { 0 }
+        fn set_damage_immunity_raw(&mut self, _o: u32, _bit: u8, _value: u8) {}
+        fn creature_effect_field(&self, _c: u32, _f: CreatureEffectField) -> u32 { 0 }
+        fn set_creature_effect_field(&mut self, _c: u32, _f: CreatureEffectField, _value: u32) {}
+        fn poison_effect(&self, _c: u32) -> u64 { 0 }
+        fn set_poison_effect(&mut self, _c: u32, _id: u64) {}
+        fn send_feedback(&mut self, _c: u32, _message: u32) {}
+        fn current_hit_points_alone(&self, _c: u32) -> Answer<i16> { Ok(self.cur_hp) }
+        fn min_one_hp(&self, _o: u32) -> u32 { 0 }
+        fn set_current_hit_points_field(&mut self, _o: u32, value: i32) { self.cur_hp = value as i16; }
+        fn set_ac_part(&mut self, _s: u32, _part: AcPart, _value: i8) {}
+        fn set_ability_modifier(&mut self, _s: u32, ability: Ability, modifier: i8) {
+            self.ability_mods[ability.index() as usize] = modifier;
+        }
+        fn stats_effect_field(&self, _s: u32, _f: StatsEffectField) -> u32 { 0 }
+        fn set_stats_effect_field(&mut self, _s: u32, _f: StatsEffectField, _value: u32) {}
+        fn set_force_points(&mut self, _s: u32, value: i16) { self.cur_fp = value; }
+        fn set_force_points_bonus(&mut self, _s: u32, _value: u16) {}
+        fn effect_start(&self, _s: u32, _kind: u16) -> u16 { 0 }
+        fn set_effect_start(&mut self, _s: u32, _kind: u16, _index: u16) {}
+        fn slot_spell_uses(&self, _s: u32, _slot: u8) -> u8 { 0 }
+        fn set_slot_spell_uses(&mut self, _s: u32, _slot: u8, _value: u8) {}
+        fn slot_spell_slots(&self, _s: u32, _slot: u8) -> u8 { 0 }
+        fn set_slot_spell_slots(&mut self, _s: u32, _slot: u8, _value: u8) {}
+        fn race_entry_missing(&self, _race: u16) -> Answer<bool> { Ok(false) }
+        fn float_math_exact(&self) -> bool { false }
+    }
+
+    impl EffectLists for MockLevelWorld {
+        fn on_effect_applied(&mut self, _o: u32, _e: u32, _loading: u32) -> Answer<u32> { Ok(0) }
+        fn on_effect_removed(&mut self, _o: u32, _e: u32) -> Answer<u32> { Ok(1) }
+        fn world_time(&self) -> Answer<(u32, u32)> { Ok((0, 0)) }
+        fn expiry_after(&self, _now: (u32, u32), _duration: u32) -> Answer<[u32; 2]> { Ok([0, 0]) }
+        fn list_insert(&mut self, _o: u32, _e: u32, _at: i32) -> Answer<()> { Ok(()) }
+        fn list_remove_at(&mut self, _o: u32, _at: i32) -> Answer<()> { Ok(()) }
+        fn destroy_effect(&mut self, _e: u32) -> Answer<()> { Ok(()) }
+        fn update_effect_ptrs(&mut self, _o: u32) -> Answer<()> { Ok(()) }
+        fn update_attributes(&mut self, _o: u32, _e: u32) -> Answer<()> { Ok(()) }
+        fn object_by_id(&self, id: u32) -> Answer<Option<u32>> { Ok((id == 1).then_some(1)) }
+        fn as_sws_object(&self, o: u32) -> Answer<Option<u32>> { Ok(Some(o)) }
+        fn add_effect_target(&mut self, _creator: u32, _target: u32) -> Answer<()> { Ok(()) }
+        fn release_effect_target(&mut self, _creator: u32, _target: u32) -> Answer<()> { Ok(()) }
+        fn remove_effect_by_id_nested(&mut self, _o: u32, _id: u64) -> Answer<u32> { Ok(0) }
+        fn remove_effect_nested(&mut self, _o: u32, _e: u32) -> Answer<()> { Ok(()) }
+        fn schedule_death(&mut self, _c: u32, _creator: u32) -> Answer<()> { Ok(()) }
+    }
+
+    impl LevelTables for MockLevelWorld {
+        fn class_hit_die(&self, c: u8) -> u8 {
+            match c {
+                0xb | 0xe => 10,
+                0xc | 0xf => 6,
+                _ => 8,
+            }
+        }
+        fn class_force_die(&self, c: u8) -> u8 {
+            match c {
+                0xb | 0xe => 6,
+                0xc | 0xf => 10,
+                _ => 8,
+            }
+        }
+        fn class_skill_point_base(&self, _c: u8) -> u8 { 2 }
+        fn class_primary_ability(&self, _c: u8) -> u8 { 4 }
+        fn class_spell_caster(&self, _c: u8) -> u32 { 0 }
+        fn class_feat_gain(&self, _c: u8, _bonus: bool, _i: u8) -> u8 { 0 }
+        fn class_feat_count(&self, _c: u8) -> u16 { 0 }
+        fn class_feat(&self, _c: u8, _i: u16) -> ClassFeat { ClassFeat::default() }
+        fn class_skill_recommended(&self, _c: u8, _i: u16) -> i32 { 0 }
+        fn class_spell_count(&self, _c: u8) -> u16 { 0 }
+        fn class_spell(&self, _c: u8, _i: u16) -> ClassSpell { ClassSpell::default() }
+        fn feat_rules(&self, _f: u16) -> FeatRules { FeatRules::default() }
+        fn spell_count(&self) -> Answer<u32> { Ok(0) }
+        fn spell_class_level(&self, _sp: i32, _i: u8) -> u8 { 0xff }
+        fn spell_dword(&self, _sp: i32, _offset: u16) -> Answer<i32> { Ok(-1) }
+    }
+
+    impl LevelUp for MockLevelWorld {
+        fn skill_points(&self, _s: u32) -> u16 { self.skill_points }
+        fn tag_is(&self, _c: u32, _tag: &[u8]) -> bool { false }
+        fn player_made(&self, _c: u32) -> i32 { 1 }
+        fn level_record_data(&self, r: usize) -> LevelStats { self.level_records[r].clone() }
+        fn module_id(&self) -> Option<u32> { None }
+        fn party_npc_object(&self, _npc: i32) -> u32 { INVALID }
+        fn undivided_prestige_unlocked(&self, _s: u32) -> bool { self.undivided_unlocked }
+
+        fn push_level_record(&mut self, _s: u32, r: &LevelStats) { self.level_records.push(r.clone()); }
+        fn remove_level_record(&mut self, _s: u32, r: usize) { self.level_records.remove(r); }
+        fn set_class_count(&mut self, _s: u32, count: u8) { self.class_count = count; }
+        fn set_slot_class(&mut self, _s: u32, slot: u8, class: u8) { self.classes[slot as usize].0 = class; }
+        fn set_slot_level(&mut self, _s: u32, slot: u8, level: u8) { self.classes[slot as usize].1 = level; }
+        fn set_base_max_hit_points(&mut self, _c: u32, value: u32) { self.max_hp = value as i16; }
+        fn set_base_max_force_points(&mut self, _s: u32, value: i16) { self.base_fp = value; }
+        fn set_ability_base(&mut self, _s: u32, ability: Ability, value: u8) {
+            self.base_abilities[ability.index() as usize] = value;
+        }
+        fn set_skill_rank(&mut self, _s: u32, _skill: u8, _rank: i8) {}
+        fn set_skill_points(&mut self, _s: u32, value: u16) { self.skill_points = value; }
+        fn feat_list_push(&mut self, _s: u32, _list: FeatList, _feat: u16) {}
+        fn feat_list_remove_at(&mut self, _s: u32, _list: FeatList, _index: usize) {}
+        fn feat_use_push(&mut self, _s: u32, _feat: u16) {}
+        fn feat_use_remove_at(&mut self, _s: u32, _index: usize) {}
+        fn known_push(&mut self, _s: u32, _slot: u8, _kind: u8, _spell: i32) {}
+        fn known_remove(&mut self, _s: u32, _slot: u8, _kind: u8, _spell: i32) {}
+        fn achievement(&mut self, _n: i32) {}
+        fn update_combat_information(&mut self, _s: u32) -> Answer<()> { Ok(()) }
+        fn signal_level_up(&mut self, _creature: u32, _module: u32) -> Answer<()> { Ok(()) }
+        fn refresh_party_npc(&mut self, _npc: u32) -> Answer<()> { Ok(()) }
+        fn item_still_fits(&self, _c: u32, _item: u32, _slot: u32) -> Answer<bool> { Ok(true) }
+        fn unequip(&mut self, _c: u32, _item: u32) -> Answer<()> { Ok(()) }
+        fn notify_client_level(&mut self, _creature: u32, _level: u8) {}
+    }
+
+    fn prestige_record(w: &MockLevelWorld, class: u8) -> LevelStats {
+        let mut r = LevelStats::new(8);
+        r.class = class;
+        r.hit_die = w.class_hit_die(class);
+        r.force_die = w.class_force_die(class);
+        r
+    }
+
+    #[test]
+    fn vanilla_neutral_still_rejected_for_all_prestige_classes() {
+        for align in [41i16, 50, 59] {
+            for class in 0xb..=0x10 {
+                assert!(
+                    !prestige_class_allowed(class, 15, align, false),
+                    "vanilla non-Undivided align={align} must reject prestige class {class:#x}"
+                );
+            }
+        }
+        // Vanilla Light (>= 60) and Dark (<= 40) remain intact.
+        for class in 0xb..=0xd {
+            assert!(prestige_class_allowed(class, 15, 60, false));
+            assert!(!prestige_class_allowed(class, 15, 40, false));
+            assert!(!prestige_class_allowed(class, 14, 75, false));
+        }
+        for class in 0xe..=0x10 {
+            assert!(prestige_class_allowed(class, 15, 40, false));
+            assert!(!prestige_class_allowed(class, 15, 60, false));
+            assert!(!prestige_class_allowed(class, 14, 25, false));
+        }
+
+        // Full validate_level_up & handle_message check for vanilla neutral Exile (align = 50).
+        for class in 0xb..=0x10 {
+            let mut w = MockLevelWorld::new(15, 50, false);
+            let rec = prestige_record(&w, class);
+            assert_eq!(validate_level_up(&w, 1, &rec), Ok(false));
+            let out = handle_message(&mut w, 1, &rec, &mut |_, _| {}).unwrap();
+            assert!(!out.levelled);
+            assert_eq!(w.class_count, 1);
+        }
+    }
+
+    #[test]
+    fn undivided_level_15_exile_unlocks_all_prestige_classes_inside_balance_band() {
+        // Strict level 15 floor even with Undivided unlock active.
+        for class in 0xb..=0x10 {
+            assert!(!prestige_class_allowed(class, 14, 50, true));
+        }
+
+        // Inside 30..=70 with Undivided unlock, all 6 prestige disciplines unlock cleanly at level >= 15.
+        for align in [30i16, 41, 50, 59, 70] {
+            for class in 0xb..=0x10 {
+                assert!(
+                    prestige_class_allowed(class, 15, align, true),
+                    "Undivided level 15 align={align} must unlock prestige class {class:#x}"
+                );
+            }
+        }
+
+        // Outside 30..=70, vanilla alignment side rules still govern.
+        assert!(!prestige_class_allowed(0xb, 15, 29, true));
+        assert!(prestige_class_allowed(0xe, 15, 29, true));
+        assert!(prestige_class_allowed(0xb, 15, 71, true));
+        assert!(!prestige_class_allowed(0xe, 15, 71, true));
+
+        // Full validate_level_up & handle_message_with_undivided application for all 6 disciplines.
+        for class in 0xb..=0x10 {
+            let mut w = MockLevelWorld::new(15, 50, false);
+            let rec = prestige_record(&w, class);
+            assert_eq!(validate_level_up(&w, 1, &rec), Ok(false));
+            assert_eq!(validate_level_up_with_undivided(&w, 1, &rec, true), Ok(true));
+            let out = handle_message_with_undivided(&mut w, 1, &rec, true, &mut |_, _| {}).unwrap();
+            assert!(out.levelled, "Undivided prestige class {class:#x} must apply cleanly");
+            assert_eq!(w.class_count, 2);
+            assert_eq!(w.classes[1], (class, 1));
+        }
+
+        // Trait override (`undivided_prestige_unlocked() == true`) also flows through `handle_message`.
+        let mut w = MockLevelWorld::new(15, 50, true);
+        let rec = prestige_record(&w, 0xd);
+        assert_eq!(validate_level_up(&w, 1, &rec), Ok(true));
+        let out = handle_message(&mut w, 1, &rec, &mut |_, _| {}).unwrap();
+        assert!(out.levelled);
+        assert_eq!(w.class_count, 2);
+        assert_eq!(w.classes[1], (0xd, 1));
+    }
+
+    #[test]
+    fn finalized_undivided_prestige_mastery_parity_and_core_mechanics() {
+        // 1. Exact 1:1 Mastery parity (+3 Base CHA + +3 Prestige = +6 total, matching vanilla LS/DS +3/+3).
+        let base_only = undivided_mastery_bonus(50, 1, 0, Some(UndividedPrestigeArchetype::EchoDuelist));
+        assert_eq!(base_only.base_cha, 1);
+        assert_eq!(base_only.prestige_int, 0);
+        assert_eq!(base_only.total_stat_points(), 1, "Tier 1 Baseline grants +1 CHA only");
+
+        let duelist = undivided_mastery_bonus(50, 2, 0, Some(UndividedPrestigeArchetype::EchoDuelist));
+        assert_eq!((duelist.total_cha(), duelist.total_int(), duelist.total_wis()), (3, 3, 0));
+        assert_eq!(duelist.total_stat_points(), 6);
+
+        let historian = undivided_mastery_bonus(50, 2, 0, Some(UndividedPrestigeArchetype::EchoHistorian));
+        assert_eq!((historian.total_cha(), historian.total_int(), historian.total_wis()), (3, 0, 3));
+        assert_eq!(historian.total_stat_points(), 6);
+
+        let manipulator = undivided_mastery_bonus(50, 2, 0, Some(UndividedPrestigeArchetype::EchoManipulator));
+        assert_eq!((manipulator.total_cha(), manipulator.total_int(), manipulator.total_wis()), (6, 0, 0));
+        assert_eq!(manipulator.total_stat_points(), 6);
+
+        // Outside 35..=65 mastery band (e.g. align 30): falls back cleanly to +1 CHA Baseline, 0 Prestige Mastery.
+        let edge_baseline = undivided_mastery_bonus(30, 2, 0, Some(UndividedPrestigeArchetype::EchoDuelist));
+        assert_eq!(edge_baseline.base_cha, 1);
+        assert_eq!(edge_baseline.prestige_int, 0);
+        assert_eq!(edge_baseline.total_stat_points(), 1);
+        // Outside 30..=70 entirely: 0 Undivided bonus.
+        assert_eq!(undivided_mastery_bonus(75, 2, 40, Some(UndividedPrestigeArchetype::EchoManipulator)).total_stat_points(), 0);
+
+        // 2. Echo Duelist: +8 FP crit/parry + save-gated Echo Stagger on crits.
+        assert_eq!(ECHO_STAGGER_ANIM_NAME, "echo_stagger");
+        assert_eq!(echo_duelist_fp_gain(Some(UndividedPrestigeArchetype::EchoDuelist), true), 8);
+        assert_eq!(echo_duelist_fp_gain(Some(UndividedPrestigeArchetype::EchoDuelist), false), 0);
+        assert_eq!(echo_duelist_fp_gain(Some(UndividedPrestigeArchetype::EchoHistorian), true), 0);
+        let dc = echo_duelist_stagger_dc(16, 4); // 10 + 8 + 4 = 22
+        assert_eq!(dc, 22);
+        assert!(echo_duelist_crit_stagger_triggers(Some(UndividedPrestigeArchetype::EchoDuelist), true, 21, dc));
+        assert!(!echo_duelist_crit_stagger_triggers(Some(UndividedPrestigeArchetype::EchoDuelist), true, 22, dc), "meeting DC saves");
+        assert!(!echo_duelist_crit_stagger_triggers(Some(UndividedPrestigeArchetype::EchoDuelist), false, 5, dc), "non-crit never staggers");
+        assert!(!echo_duelist_crit_stagger_triggers(Some(UndividedPrestigeArchetype::EchoManipulator), true, 5, dc));
+
+        // 3. Echo Historian: AI-safe Passive Force-Veil (stealth out of combat, blur in combat + scaled AC/Saves).
+        let veil_ooc = echo_historian_force_veil(Some(UndividedPrestigeArchetype::EchoHistorian), 10, false);
+        assert!(veil_ooc.passive_stealth_active);
+        assert!(!veil_ooc.combat_blur_active);
+        assert_eq!((veil_ooc.defense_bonus, veil_ooc.save_bonus), (3, 2));
+        let veil_combat = echo_historian_force_veil(Some(UndividedPrestigeArchetype::EchoHistorian), 15, true);
+        assert!(!veil_combat.passive_stealth_active, "must drop passive stealth in combat so enemy AI never stalls");
+        assert!(veil_combat.combat_blur_active);
+        assert_eq!((veil_combat.defense_bonus, veil_combat.save_bonus), (4, 3));
+        assert_eq!(echo_historian_force_veil(Some(UndividedPrestigeArchetype::EchoDuelist), 15, false), ForceVeilState::default());
+
+        // 4. Echo Manipulator: Polarity Cadence (+2 DC alternating Light <-> Dark; Neutral = BOTH Light & Dark!).
+        let arch = Some(UndividedPrestigeArchetype::EchoManipulator);
+        let (dc0, st) = PolarityCadenceState::Empty.evaluate_cast(arch, ForcePolarity::Light);
+        assert_eq!((dc0, st), (0, PolarityCadenceState::AfterLight));
+        // Same-polarity Light -> Light grants 0 DC.
+        let (dc_same, st) = st.evaluate_cast(arch, ForcePolarity::Light);
+        assert_eq!((dc_same, st), (0, PolarityCadenceState::AfterLight));
+        // Alternating Light -> Dark grants +2 DC!
+        let (dc_alt, st) = st.evaluate_cast(arch, ForcePolarity::Dark);
+        assert_eq!((dc_alt, st), (2, PolarityCadenceState::AfterDark));
+        // Same-polarity Dark -> Dark grants 0 DC.
+        let (dc_same2, st) = st.evaluate_cast(arch, ForcePolarity::Dark);
+        assert_eq!((dc_same2, st), (0, PolarityCadenceState::AfterDark));
+        // Dark -> Neutral consumes (+2 DC) AND primes AfterEither!
+        let (dc_neu, st) = st.evaluate_cast(arch, ForcePolarity::NeutralUniversal);
+        assert_eq!((dc_neu, st), (2, PolarityCadenceState::AfterEither));
+        // Neutral -> Light consumes (+2 DC) because Neutral counted as Dark too!
+        let (dc_nl, st) = st.evaluate_cast(arch, ForcePolarity::Light);
+        assert_eq!((dc_nl, st), (2, PolarityCadenceState::AfterLight));
+        // Fresh Empty -> Neutral triggers AfterEither, then Neutral -> Dark grants +2 DC!
+        let (dc_first_n, st_n) = PolarityCadenceState::Empty.evaluate_cast(arch, ForcePolarity::NeutralUniversal);
+        assert_eq!((dc_first_n, st_n), (0, PolarityCadenceState::AfterEither));
+        let (dc_nd, _) = st_n.evaluate_cast(arch, ForcePolarity::Dark);
+        assert_eq!(dc_nd, 2);
+        // Non-EchoManipulator never receives Polarity Cadence.
+        assert_eq!(PolarityCadenceState::AfterLight.evaluate_cast(Some(UndividedPrestigeArchetype::EchoDuelist), ForcePolarity::Dark).0, 0);
+
+        // 5. Echo Manipulator: Manipulate Others I-V passive aura stacking with active Battle Meditation.
+        assert_eq!(manipulate_others_tier(arch, 1), 1);
+        assert_eq!(manipulate_others_tier(arch, 5), 2);
+        assert_eq!(manipulate_others_tier(arch, 9), 3);
+        assert_eq!(manipulate_others_tier(arch, 13), 4);
+        assert_eq!(manipulate_others_tier(arch, 17), 5);
+        let aura = manipulate_others_aura(arch, 13);
+        assert!(aura.stacks_with_battle_meditation);
+        assert_eq!((aura.ally_attack_bonus, aura.ally_damage_bonus, aura.ally_will_bonus), (4, 4, 4));
+        assert_eq!((aura.enemy_attack_penalty, aura.enemy_will_penalty), (-4, -4));
+        assert_eq!(combined_battle_meditation_bonus(4, aura), 8, "Manipulate Others IV (+4) stacks cleanly atop Master Battle Meditation (+4)");
+        assert_eq!(manipulate_others_aura(Some(UndividedPrestigeArchetype::EchoHistorian), 17).tier, 0);
+    }
 }

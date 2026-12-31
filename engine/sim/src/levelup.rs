@@ -90,11 +90,12 @@ fn with_view(runner: &mut Runner, f: impl FnOnce(&mut RulesView) -> Answer<Done>
 /// still can, the party NPCs' update for a player-made character.
 pub fn message(runner: &mut Runner, id: u32, m: &LevelUpMessage) -> Option<Answer<Report>> {
     let m = m.clone();
+    let undivided_prestige = crate::undivided_prestige::is_undivided_prestige_eligible(&runner.server, id);
     with_view(runner, move |v| {
         let s = ObjectId(id);
         v.creature(s).ok_or(Left)?;
         let record = levelup::record_from_message(v, &m)?;
-        let out = levelup::handle_message(v, s, &record, &mut |_, _| {})?;
+        let out = levelup::handle_message_with_undivided(v, s, &record, undivided_prestige, &mut |_, _| {})?;
         Ok((out.levelled, Vec::new(), s))
     })
 }
