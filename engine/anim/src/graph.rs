@@ -159,6 +159,47 @@ fn left_jacobian_inv(r: Vec3, omega: Vec3) -> Vec3 {
 /// - `x(t1) = 0`, `x'(t1) = 0`, `x''(t1) = 0` (exact C² smooth arrival!)
 /// - Zero overshoot past `0.0` via Bolsover's `t1 = min(duration, -5*x0/v0)` and acceleration clamp
 /// - Exact reduction to Perlin's C² smootherstep `(1 - smootherstep(u)) * x0` when `v0 == 0`!
+const RUN_TO_STANCE_MIN_BRAKE_S: f32 = 0.28;
+const BRAKE_MAX_ROT_OVERSHOOT_RAD: f32 = 0.14;
+const BRAKE_MAX_POS_OVERSHOOT_M: f32 = 0.025;
+
+#[inline]
+fn is_run_locomotion_clip(name: &str) -> bool {
+    let low = name.trim().to_ascii_lowercase();
+    low.contains("run") && !low.contains("stance") && !low.contains("guard") && !low.contains("shoot")
+}
+
+/// Matches KOTOR II ready/form stances (`g1r1`, `g2r1..g2r7`, `g3r1`, `g4r1`, `g8r1`, `g10r1`,
+/// `b5r1..b7r1`) in addition to authored `*stance*`, `pause*`, `cpause*`, `ready*`, and stealth
+/// crouch idles (`cwalk`, `stealth`).
+#[inline]
+fn is_kotor_ready_stance_code(low: &str) -> bool {
+    let bytes = low.as_bytes();
+    if bytes.len() < 4 || (bytes[0] != b'g' && bytes[0] != b'b') {
+        return false;
+    }
+    let Some(r_pos) = bytes[1..].iter().position(|&b| b == b'r').map(|i| i + 1) else {
+        return false;
+    };
+    if r_pos <= 1 || r_pos + 1 >= bytes.len() {
+        return false;
+    }
+    bytes[1..r_pos].iter().all(|b| b.is_ascii_digit())
+        && bytes[r_pos + 1..].iter().all(|b| b.is_ascii_digit())
+}
+
+#[inline]
+fn is_stance_or_idle_clip(name: &str) -> bool {
+    let low = name.trim().to_ascii_lowercase();
+    low.contains("stance")
+        || low.starts_with("pause")
+        || low.starts_with("cpause")
+        || low.starts_with("ready")
+        || low == "cwalk"
+        || low == "stealth"
+        || is_kotor_ready_stance_code(&low)
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 struct QuinticChannel {
     t1: f32,
@@ -169,13 +210,34 @@ struct QuinticChannel {
     d: f32,
     e: f32,
     f: f32,
+    clamp_zero: bool,
 }
 
 impl QuinticChannel {
-    const ZERO: Self = Self { t1: 0.0, sign: 1.0, a: 0.0, b: 0.0, c: 0.0, d: 0.0, e: 0.0, f: 0.0 };
+    const ZERO: Self = Self {
+        t1: 0.0,
+        sign: 1.0,
+        a: 0.0,
+        b: 0.0,
+        c: 0.0,
+        d: 0.0,
+        e: 0.0,
+        f: 0.0,
+        clamp_zero: true,
+    };
 
     #[inline]
     fn from_initial(x0: f32, v0: f32, duration: f32) -> Self {
+        Self::from_initial_inner(x0, v0, duration, None)
+    }
+
+    #[inline]
+    fn from_initial_weighted_brake(x0: f32, v0: f32, duration: f32, max_overshoot: f32) -> Self {
+        Self::from_initial_inner(x0, v0, duration, Some(max_overshoot))
+    }
+
+    #[inline]
+    fn from_initial_inner(x0: f32, v0: f32, duration: f32, max_overshoot: Option<f32>) -> Self {
         if !x0.is_finite() || !v0.is_finite() || !duration.is_finite() || duration <= 1e-5 {
             return Self::ZERO;
         }
@@ -184,18 +246,45 @@ impl QuinticChannel {
         }
         let sign = if x0 != 0.0 { x0.signum() } else { v0.signum() };
         let x = (x0 * sign).max(0.0);
-        let v = v0 * sign;
+        let mut v = v0 * sign;
+        let mut clamp_zero = true;
 
         let (t1, a_norm) = if x > 0.0 && v < 0.0 {
-            // Exact Bolsover zero-overshoot clamp when outgoing velocity moves toward zero.
-            let t1_eff = duration.min(-5.0 * x / v);
-            if t1_eff <= 1e-5 {
-                return Self::ZERO;
+            let t1_bolsover = -5.0 * x / v;
+            if let Some(cap) = max_overshoot
+                && cap.is_finite()
+                && cap > 0.0
+                && t1_bolsover < duration * 0.55
+            {
+                // Weighted momentum-carry braking (C2 quintic with f''(0) = 0 over full duration):
+                // eliminates Bolsover's sub-frame brick-wall deceleration spike when a sprinting
+                // limb crosses near stance while bounding peak overshoot strictly <= `cap`
+                // (exact closed-form max at u = 1/3 is (16/81) * |v| * duration).
+                let v_cap = (cap * (81.0 / 16.0)) / duration;
+                v = v.max(-v_cap);
+                clamp_zero = false;
+                (duration, 0.0)
+            } else {
+                // Exact Bolsover zero-overshoot clamp when outgoing velocity moves toward zero.
+                let t1_eff = duration.min(t1_bolsover);
+                if t1_eff <= 1e-5 {
+                    return Self::ZERO;
+                }
+                let v_norm = v * t1_eff;
+                let a_n = (-8.0 * v_norm - 20.0 * x).max(0.0);
+                (t1_eff, a_n)
             }
-            let v_norm = v * t1_eff;
-            let a_n = (-8.0 * v_norm - 20.0 * x).max(0.0);
-            (t1_eff, a_n)
         } else {
+            if let Some(cap) = max_overshoot
+                && cap.is_finite()
+                && cap > 0.0
+                && v > 0.0
+            {
+                // Cap outward velocity excursion on weighted braking so a sprinting limb moving
+                // away from stance at stop time never flings more than `cap` past its start pose.
+                let v_cap = (cap * (81.0 / 16.0)) / duration;
+                v = v.min(v_cap);
+            }
             (duration, 0.0)
         };
 
@@ -209,6 +298,7 @@ impl QuinticChannel {
             d: 0.5 * a_norm,
             e: v_norm,
             f: x,
+            clamp_zero,
         }
     }
 
@@ -223,8 +313,8 @@ impl QuinticChannel {
             return 0.0;
         }
         let u = (elapsed / self.t1).clamp(0.0, 1.0);
-        let val = (((((self.a * u + self.b) * u + self.c) * u + self.d) * u + self.e) * u + self.f)
-            .max(0.0);
+        let raw = ((((self.a * u + self.b) * u + self.c) * u + self.d) * u + self.e) * u + self.f;
+        let val = if self.clamp_zero { raw.max(0.0) } else { raw };
         self.sign * val
     }
 }
@@ -262,6 +352,7 @@ impl BoneInertialOffset {
 struct PendingInertial {
     duration: f32,
     elapsed: f32,
+    weighted_brake: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -308,6 +399,7 @@ impl InertialState {
         in_ang_vel: &[Vec3],
         duration: f32,
         initial_elapsed: f32,
+        weighted_brake: bool,
         cloth_flags: &[bool],
         rootdummy_node: Option<usize>,
     ) {
@@ -353,11 +445,19 @@ impl InertialState {
             }
             dv0 = dv0.clamp_length_max(MAX_INERTIAL_LINEAR_VEL_M_S * 2.0);
 
-            let pos = [
-                QuinticChannel::from_initial(dx0.x, dv0.x, duration),
-                QuinticChannel::from_initial(dx0.y, dv0.y, duration),
-                QuinticChannel::from_initial(dx0.z, dv0.z, duration),
-            ];
+            let pos = if weighted_brake {
+                [
+                    QuinticChannel::from_initial_weighted_brake(dx0.x, dv0.x, duration, BRAKE_MAX_POS_OVERSHOOT_M),
+                    QuinticChannel::from_initial_weighted_brake(dx0.y, dv0.y, duration, BRAKE_MAX_POS_OVERSHOOT_M),
+                    QuinticChannel::from_initial_weighted_brake(dx0.z, dv0.z, duration, BRAKE_MAX_POS_OVERSHOOT_M),
+                ]
+            } else {
+                [
+                    QuinticChannel::from_initial(dx0.x, dv0.x, duration),
+                    QuinticChannel::from_initial(dx0.y, dv0.y, duration),
+                    QuinticChannel::from_initial(dx0.z, dv0.z, duration),
+                ]
+            };
 
             // Orientation offset (shortest-arc hemisphere checked) & exact SO(3) tangent velocity.
             let q_out = if out_pose.local[i].1.length_squared() > 1e-12 {
@@ -393,11 +493,19 @@ impl InertialState {
             }
             dr0 = dr0.clamp_length_max(MAX_INERTIAL_ANGULAR_VEL_RAD_S * 2.0);
 
-            let rot = [
-                QuinticChannel::from_initial(r0.x, dr0.x, duration),
-                QuinticChannel::from_initial(r0.y, dr0.y, duration),
-                QuinticChannel::from_initial(r0.z, dr0.z, duration),
-            ];
+            let rot = if weighted_brake {
+                [
+                    QuinticChannel::from_initial_weighted_brake(r0.x, dr0.x, duration, BRAKE_MAX_ROT_OVERSHOOT_RAD),
+                    QuinticChannel::from_initial_weighted_brake(r0.y, dr0.y, duration, BRAKE_MAX_ROT_OVERSHOOT_RAD),
+                    QuinticChannel::from_initial_weighted_brake(r0.z, dr0.z, duration, BRAKE_MAX_ROT_OVERSHOOT_RAD),
+                ]
+            } else {
+                [
+                    QuinticChannel::from_initial(r0.x, dr0.x, duration),
+                    QuinticChannel::from_initial(r0.y, dr0.y, duration),
+                    QuinticChannel::from_initial(r0.z, dr0.z, duration),
+                ]
+            };
 
             let ds0 = out_pose.scale.get(i).copied().unwrap_or(1.0)
                 - in_pose_0.scale.get(i).copied().unwrap_or(1.0);
@@ -869,6 +977,10 @@ impl PoseGraph {
         blend_mode: Option<BlendMode>,
     ) {
         let slot_idx = slot as usize;
+        let full_action_active = self
+            .layers
+            .get(LayerSlot::FullAction as usize)
+            .is_some_and(|fa| fa.weight > 0.0 || fa.target_weight > 0.0);
         let Some(layer) = self.layers.get_mut(slot_idx) else {
             return;
         };
@@ -879,7 +991,19 @@ impl PoseGraph {
             layer.blend_mode = mode;
         }
         let was_active = layer.weight > 0.0 && layer.incoming.is_some();
-        let trans = transition_s.max(0.0);
+        let weighted_brake = slot == LayerSlot::BaseLocomotion
+            && !full_action_active
+            && transition_s > 0.0
+            && layer
+                .incoming
+                .as_ref()
+                .is_some_and(|prev| is_run_locomotion_clip(&prev.clip_name))
+            && is_stance_or_idle_clip(&playback.clip_name);
+        let trans = if weighted_brake {
+            transition_s.max(RUN_TO_STANCE_MIN_BRAKE_S)
+        } else {
+            transition_s.max(0.0)
+        };
         layer.play(playback, trans);
 
         if trans <= 0.0 {
@@ -897,8 +1021,15 @@ impl PoseGraph {
                 Some(prev) => PendingInertial {
                     duration: prev.duration.min(trans),
                     elapsed: prev.elapsed,
+                    // Never contaminate a strict zero-overshoot FullAction attack/dodge inertialization
+                    // with BaseLocomotion weighted braking when both transition in the same frame!
+                    weighted_brake: prev.weighted_brake && weighted_brake,
                 },
-                None => PendingInertial { duration: trans, elapsed: 0.0 },
+                None => PendingInertial {
+                    duration: trans,
+                    elapsed: 0.0,
+                    weighted_brake,
+                },
             });
         } else {
             self.inertial_handles_layer[slot_idx] = false;
@@ -1038,6 +1169,7 @@ impl PoseGraph {
                 &self.scratch_in_ang_vel,
                 pending.duration,
                 pending.elapsed,
+                pending.weighted_brake,
                 &self.cloth_bone_flags,
                 self.rootdummy_node,
             );
@@ -1690,5 +1822,178 @@ mod tests {
             let p = graph.evaluate(&model, &[&model]);
             assert!(p.local[rhand].1.is_finite() && p.local[rhand].1.is_normalized());
         }
+    }
+
+    #[test]
+    fn run_to_stance_weighted_brake_eliminates_subframe_snap_and_bounds_overshoot() {
+        // Direct channel comparison: when a sprinting limb crosses within 0.02 rad of stance
+        // at -8.0 rad/s, standard Bolsover collapses t1 to 0.0125 s (< 1 frame), whereas
+        // weighted braking keeps the full 0.28 s C2 settle and bounds overshoot <= 0.14 rad.
+        let strict = QuinticChannel::from_initial(0.02, -8.0, 0.28);
+        assert!(strict.t1 < 0.02, "baseline Bolsover collapses t1 on small offset / high vel");
+
+        let brake = QuinticChannel::from_initial_weighted_brake(
+            0.02,
+            -8.0,
+            RUN_TO_STANCE_MIN_BRAKE_S,
+            BRAKE_MAX_ROT_OVERSHOOT_RAD,
+        );
+        assert!((brake.t1 - RUN_TO_STANCE_MIN_BRAKE_S).abs() < 1e-6);
+        let mut min_val = f32::INFINITY;
+        for i in 0..=200 {
+            let t = brake.t1 * (i as f32 / 200.0);
+            let v = brake.eval(t);
+            assert!(v.is_finite());
+            min_val = min_val.min(v);
+        }
+        assert!(
+            min_val < 0.0 && min_val >= -BRAKE_MAX_ROT_OVERSHOOT_RAD - 1e-4,
+            "weighted brake must allow natural bounded follow-through overshoot in [-0.14, 0): got {min_val}"
+        );
+        assert_eq!(brake.eval(brake.t1), 0.0);
+
+        // Outward-swinging sprinting limb (+15 rad/s away from stance) MUST also stay bounded
+        // within x0 + BRAKE_MAX_ROT_OVERSHOOT_RAD (never flinging 40+ deg past sprint peak!).
+        let outward = QuinticChannel::from_initial_weighted_brake(
+            0.05,
+            15.0,
+            RUN_TO_STANCE_MIN_BRAKE_S,
+            BRAKE_MAX_ROT_OVERSHOOT_RAD,
+        );
+        let mut max_out = 0.0f32;
+        for i in 0..=200 {
+            let t = outward.t1 * (i as f32 / 200.0);
+            max_out = max_out.max(outward.eval(t));
+        }
+        assert!(
+            max_out <= 0.05 + BRAKE_MAX_ROT_OVERSHOOT_RAD + 1e-3,
+            "outward weighted brake excursion must stay bounded <= x0 + 0.14: got {max_out}"
+        );
+        assert_eq!(outward.eval(outward.t1), 0.0);
+
+        // End-to-end PoseGraph run -> stance test on BaseLocomotion: upgrades 0.22 s -> 0.28 s
+        // and delivers C2 smooth convergence with zero brick-wall stop across rk_dwm_run -> rk_dwm_stance.
+        let mut model = test_humanoid_model();
+        let dt = 1.0 / 60.0;
+        let run_samples: Vec<(f32, Quat)> = (0..=30)
+            .map(|i| {
+                let t = i as f32 * dt;
+                (t, Quat::from_rotation_x(0.45 - 8.0 * t))
+            })
+            .collect();
+        model.animations.push(clip("rk_dwm_run", 0.5, vec![sampled_rot_node("rthigh_g", &run_samples)]));
+        model.animations.push(clip(
+            "rk_dwm_stance",
+            1.0,
+            vec![rot_node("rthigh_g", Quat::IDENTITY, Quat::IDENTITY, 1.0)],
+        ));
+
+        let mut graph = PoseGraph::new(&model);
+        let rthigh = model.find("rthigh_g").unwrap();
+        graph.play(LayerSlot::BaseLocomotion, "rk_dwm_run", 0.0, true);
+        let _ = graph.evaluate(&model, &[&model]);
+        // Step 3 frames (t = 0.05 s -> angle = 0.05 rad, vel = -8.0 rad/s heading straight into stance!).
+        for _ in 0..3 {
+            graph.step(dt);
+            let _ = graph.evaluate(&model, &[&model]);
+        }
+        graph.play(LayerSlot::BaseLocomotion, "rk_dwm_stance", 0.22, true);
+        assert!(
+            graph.layer(LayerSlot::BaseLocomotion).unwrap().crossfade_duration >= RUN_TO_STANCE_MIN_BRAKE_S - 1e-5,
+            "run -> stance transition must enforce >= 0.28 s weighted braking duration"
+        );
+        graph.step(dt);
+        let p1 = graph.evaluate(&model, &[&model]);
+        assert!(graph.is_inertializing(), "weighted brake must stay active beyond 1 frame");
+        assert!(p1.local[rthigh].1.is_normalized());
+        // Still actively settling smoothly past frame 6 (0.10 s) instead of brick-wall snapping in 1 frame!
+        for _ in 0..5 {
+            graph.step(dt);
+            let p = graph.evaluate(&model, &[&model]);
+            assert!(p.local[rthigh].1.is_finite() && p.local[rthigh].1.is_normalized());
+        }
+        assert!(graph.is_inertializing(), "weighted brake must still smoothly settle at 0.10 s");
+        for _ in 0..20 {
+            graph.step(dt);
+            let p = graph.evaluate(&model, &[&model]);
+            assert!(p.local[rthigh].1.is_finite() && p.local[rthigh].1.is_normalized());
+        }
+        assert!(!graph.is_inertializing(), "weighted brake must converge cleanly to exact stance");
+        let done = graph.evaluate(&model, &[&model]);
+        assert!(done.local[rthigh].1.angle_between(Quat::IDENTITY) < 1e-4);
+    }
+
+    #[test]
+    fn weighted_brake_covers_kotor_form_stances_stealth_and_never_contaminates_full_action() {
+        // 1. All 7 single-lightsaber form stances, vanilla 1H/2H/DW/unarmed/blaster ready stances,
+        //    and stealth crouch idles MUST trigger weighted braking; attacks/runs MUST NOT.
+        for stance in [
+            "g2r1", "g2r2", "g2r3", "g2r4", "g2r5", "g2r6", "g2r7",
+            "g1r1", "g3r1", "g4r1", "g8r1", "g10r1",
+            "b5r1", "b6r1", "b7r1",
+            "cwalk", "stealth", "rk_dwm_stance", "pause1", "cpause1",
+        ] {
+            assert!(is_stance_or_idle_clip(stance), "expected stance/idle match for {stance}");
+        }
+        for non_stance in [
+            "g2a1", "rk_dwm_l1", "rk_run_saber", "runss", "rk_evade_fwd", "rk_echo_stagger",
+        ] {
+            assert!(!is_stance_or_idle_clip(non_stance), "unexpected stance match for {non_stance}");
+        }
+        assert!(is_run_locomotion_clip("rk_run_saber"));
+        assert!(is_run_locomotion_clip("runss"));
+        assert!(is_run_locomotion_clip("crun"));
+        assert!(!is_run_locomotion_clip("rk_gf_pistol_run_shoot"));
+
+        // 2. End-to-end single-saber sprint -> Juyo form stance (`rk_run_saber -> g2r7`) and
+        //    vanilla vibrosword sprint -> ready stance (`runss -> g2r1`) both trigger weighted brake.
+        let mut model = test_humanoid_model();
+        let dt = 1.0 / 60.0;
+        let run_samples: Vec<(f32, Quat)> = (0..=30)
+            .map(|i| (i as f32 * dt, Quat::from_rotation_x(0.45 - 8.0 * (i as f32 * dt))))
+            .collect();
+        model.animations.push(clip("rk_run_saber", 0.5, vec![sampled_rot_node("rthigh_g", &run_samples)]));
+        model.animations.push(clip("runss", 0.5, vec![sampled_rot_node("rthigh_g", &run_samples)]));
+        model.animations.push(clip("g2r7", 1.0, vec![rot_node("rthigh_g", Quat::IDENTITY, Quat::IDENTITY, 1.0)]));
+        model.animations.push(clip("g2r1", 1.0, vec![rot_node("rthigh_g", Quat::IDENTITY, Quat::IDENTITY, 1.0)]));
+        model.animations.push(clip("rk_dwm_l1", 0.6, vec![rot_node("rthigh_g", Quat::IDENTITY, Quat::IDENTITY, 0.6)]));
+
+        for (run_clip, stance_clip) in [("rk_run_saber", "g2r7"), ("runss", "g2r1")] {
+            let mut g = PoseGraph::new(&model);
+            g.play(LayerSlot::BaseLocomotion, run_clip, 0.0, true);
+            let _ = g.evaluate(&model, &[&model]);
+            for _ in 0..3 {
+                g.step(dt);
+                let _ = g.evaluate(&model, &[&model]);
+            }
+            g.play(LayerSlot::BaseLocomotion, stance_clip, 0.14, true);
+            assert!(
+                g.layer(LayerSlot::BaseLocomotion).unwrap().crossfade_duration >= RUN_TO_STANCE_MIN_BRAKE_S - 1e-5,
+                "{run_clip} -> {stance_clip} must engage >= 0.28 s weighted braking"
+            );
+            assert!(g.pending_inertial.is_some_and(|p| p.weighted_brake));
+        }
+
+        // 3. Same-frame Run -> FullAction Attack + BaseLocomotion Stance MUST NOT contaminate the
+        //    0.06 s FullAction attack transition with weighted braking or inflate BaseLocomotion!
+        let mut g = PoseGraph::new(&model);
+        g.play(LayerSlot::BaseLocomotion, "rk_run_saber", 0.0, true);
+        let _ = g.evaluate(&model, &[&model]);
+        for _ in 0..3 {
+            g.step(dt);
+            let _ = g.evaluate(&model, &[&model]);
+        }
+        // Frame of attack press (matches redeemed_playtest.rs:32879-32886):
+        // FullAction plays tight 0.06 s attack, and same frame BaseLocomotion shifts run -> stance.
+        g.play(LayerSlot::FullAction, "rk_dwm_l1", 0.06, false);
+        g.play(LayerSlot::BaseLocomotion, "g2r7", 0.12, true);
+        assert!(
+            g.layer(LayerSlot::BaseLocomotion).unwrap().crossfade_duration <= 0.13,
+            "BaseLocomotion must NOT inflate to 0.28 s while FullAction is active"
+        );
+        assert!(
+            g.pending_inertial.is_none_or(|p| !p.weighted_brake),
+            "FullAction attack inertialization must remain strict zero-overshoot Bolsover"
+        );
     }
 }

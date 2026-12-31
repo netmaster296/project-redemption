@@ -4749,7 +4749,7 @@ impl Viewer {
             {
                 if self.is_solo_ring_bout_active() {
                     if let Some(o) = self.overlay.as_mut() {
-                        o.show_bark("1V1 RING BOUT — PARTY SWITCH LOCKED!", 1.5);
+                        o.show_bark("1V1 RING BOUT -- PARTY SWITCH LOCKED!", 1.5);
                     }
                 } else if self.playtest.as_ref().is_some_and(|pt| pt.allow_pad_party_switch())
                     && let Some(o) = self.overlay.as_mut()
@@ -4851,7 +4851,7 @@ impl Viewer {
                             0x29 => {
                                 if self.is_solo_ring_bout_active() {
                                     if let Some(o) = self.overlay.as_mut() {
-                                        o.show_bark("1V1 RING BOUT — PARTY SWITCH LOCKED!", 1.5);
+                                        o.show_bark("1V1 RING BOUT -- PARTY SWITCH LOCKED!", 1.5);
                                     }
                                 } else if let Some(o) = self.overlay.as_mut() {
                                     o.switch_party(true);
@@ -4908,7 +4908,7 @@ impl Viewer {
             if rt_pressed {
                 if class == Class::Play && self.is_solo_ring_bout_active() {
                     if let Some(o) = self.overlay.as_mut() {
-                        o.show_bark("1V1 RING BOUT — PARTY SWITCH LOCKED!", 1.5);
+                        o.show_bark("1V1 RING BOUT -- PARTY SWITCH LOCKED!", 1.5);
                     }
                 } else if let Some(o) = self.overlay.as_mut() {
                     o.switch_party(true);
@@ -5761,7 +5761,7 @@ impl Viewer {
             && self.is_solo_ring_bout_active()
         {
             if let Some(o) = self.overlay.as_mut() {
-                o.show_bark("1V1 RING BOUT — PARTY SWITCH LOCKED!", 1.5);
+                o.show_bark("1V1 RING BOUT -- PARTY SWITCH LOCKED!", 1.5);
             }
             return false;
         }
@@ -8613,7 +8613,7 @@ mod redeemed_platform_tests {
         // 1. Keyboard Tab during active solo ring bout MUST NOT reach overlay `o.key(Tab)`.
         viewer.handle_key(KeyCode::Tab, true, false, None);
         assert!(keys.borrow().is_empty(), "Tab must be blocked during active solo ring bout");
-        assert_eq!(barks.borrow().last().map(String::as_str), Some("1V1 RING BOUT — PARTY SWITCH LOCKED!"));
+        assert_eq!(barks.borrow().last().map(String::as_str), Some("1V1 RING BOUT -- PARTY SWITCH LOCKED!"));
 
         // 2. Classic mode (`consumed == false`): Gamepad X (0x29) MUST NOT call `switch_party`!
         viewer.pad = Some(Box::new(crate::gamepad::FakePad::holding(crate::gamepad::PadFrame {
