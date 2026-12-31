@@ -455,22 +455,22 @@ fn set_revan_shadow_cycle_bit(runner: &mut Runner) {
     }
 }
 
-fn active_speaker(runner: &Runner) -> Option<u32> {
+/// Returns the Exile PC's ObjectId strictly when the Exile is BOTH present and the currently
+/// controlled party leader (prevents companions such as Kreia, T3-M4, or HK-47 from passing the
+/// Exile's personal Cycles checks or triggering Exile-addressed Korriban dialogues).
+fn controlled_exile(runner: &Runner) -> Option<u32> {
+    let exile = crate::disturbances::exile_pc(runner)?;
     let controlled = runner.server.party.controlled_creature();
-    if runner.creature_of(controlled).is_some() {
-        Some(controlled)
-    } else {
-        crate::disturbances::exile_pc(runner)
-    }
+    (controlled == exile && runner.creature_of(exile).is_some()).then_some(exile)
 }
 
-fn speaker_effective_ability(runner: &Runner, gff_idx: usize, nw_subtype: u16) -> i32 {
+fn exile_effective_ability(runner: &Runner, gff_idx: usize, nw_subtype: u16) -> i32 {
     const EFFECT_ABILITY_INCREASE: u16 = 36;
     const EFFECT_ABILITY_DECREASE: u16 = 37;
-    let Some(s) = active_speaker(runner) else {
+    let Some(exile) = crate::disturbances::exile_pc(runner) else {
         return 0;
     };
-    let Some(c) = runner.creature_of(s) else {
+    let Some(c) = runner.creature_of(exile) else {
         return 0;
     };
     let nw_ability = i32::from(nw_subtype);
@@ -503,9 +503,9 @@ fn speaker_effective_ability(runner: &Runner, gff_idx: usize, nw_subtype: u16) -
     if has_races
         && let Some(crate::script::Answer::Push(vals)) = crate::creature_stats::answer(
             runner,
-            s,
+            exile,
             "GetAbilityScore",
-            &[Value::Object(s), Value::Int(nw_ability), Value::Int(0)],
+            &[Value::Object(exile), Value::Int(nw_ability), Value::Int(0)],
         )
         && let Some(Value::Int(score)) = vals.first()
     {
@@ -514,17 +514,17 @@ fn speaker_effective_ability(runner: &Runner, gff_idx: usize, nw_subtype: u16) -
     i32::from(c.data.stats.abilities[gff_idx]) + effect_delta + unhydrated_item_delta
 }
 
-pub fn speaker_effective_int(runner: &Runner) -> i32 {
-    speaker_effective_ability(runner, GFF_ABILITY_INT, NW_ABILITY_INT_SUBTYPE)
+pub fn exile_effective_intelligence(runner: &Runner) -> i32 {
+    exile_effective_ability(runner, GFF_ABILITY_INT, NW_ABILITY_INT_SUBTYPE)
 }
 
-pub fn speaker_effective_wis(runner: &Runner) -> i32 {
-    speaker_effective_ability(runner, GFF_ABILITY_WIS, NW_ABILITY_WIS_SUBTYPE)
+pub fn exile_effective_wisdom(runner: &Runner) -> i32 {
+    exile_effective_ability(runner, GFF_ABILITY_WIS, NW_ABILITY_WIS_SUBTYPE)
 }
 
-pub fn speaker_effective_skill(runner: &mut Runner, skill: u8) -> i32 {
+pub fn exile_effective_skill(runner: &mut Runner, skill: u8) -> i32 {
     use tsl_world::rules::Rules as _;
-    let Some(s) = active_speaker(runner) else {
+    let Some(exile) = crate::disturbances::exile_pc(runner) else {
         return 0;
     };
     let has_skills_2da = runner
@@ -533,9 +533,9 @@ pub fn speaker_effective_skill(runner: &mut Runner, skill: u8) -> i32 {
         .rule_tables()
         .is_some_and(|t| usize::from(skill) < t.skills.len());
     let rank = if has_skills_2da {
-        crate::bench::skill_rank(runner, s, skill)
+        crate::bench::skill_rank(runner, exile, skill)
     } else {
-        crate::bench::rank(runner, s, skill)
+        crate::bench::rank(runner, exile, skill)
     };
     i32::from(rank)
 }
@@ -1213,7 +1213,11 @@ pub fn run_custom_object_script(runner: &mut Runner, name: &str, self_object: u3
         _ => return false,
     };
     register_dialogues(runner);
-    let Some(speaker) = active_speaker(runner) else {
+    let Some(speaker) = controlled_exile(runner) else {
+        if runner.server.dialogue.dialogs.is_empty() {
+            runner.server.dialogue.gui_state = 0;
+            runner.server.dialogue.action_conversation = false;
+        }
         return true;
     };
     let mut quiet = crate::script::Quiet;
@@ -1236,9 +1240,10 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
         S_VLT_IS_ARC => Some(Some(i32::from((kor_mask(runner) & KOR_BIT_RES_ARCHIVE) != 0))),
         S_VLT_IS_SHD => Some(Some(i32::from((kor_mask(runner) & KOR_BIT_RES_SHADOW) != 0))),
         S_VLT_SHAD_OK => Some(Some(i32::from(
-            can_resolve_vault(runner)
-                && (speaker_effective_skill(runner, SKILL_COMPUTER_USE) >= 12
-                    || speaker_effective_int(runner) >= 16),
+            controlled_exile(runner).is_some()
+                && can_resolve_vault(runner)
+                && (exile_effective_skill(runner, SKILL_COMPUTER_USE) >= 12
+                    || exile_effective_intelligence(runner) >= 16),
         ))),
         S_DEB_OPEN => {
             let m = kor_mask(runner);
@@ -1247,10 +1252,14 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
             )))
         }
         S_C_KOR_WIS16 => Some(Some(i32::from(
-            (kor_mask(runner) & KOR_BIT_WIS_CYCLE) == 0 && speaker_effective_wis(runner) >= 16,
+            controlled_exile(runner).is_some()
+                && (kor_mask(runner) & KOR_BIT_WIS_CYCLE) == 0
+                && exile_effective_wisdom(runner) >= 16,
         ))),
         S_C_KOR_INT16 => Some(Some(i32::from(
-            (kor_mask(runner) & KOR_BIT_INT_CYCLE) == 0 && speaker_effective_int(runner) >= 16,
+            controlled_exile(runner).is_some()
+                && (kor_mask(runner) & KOR_BIT_INT_CYCLE) == 0
+                && exile_effective_intelligence(runner) >= 16,
         ))),
 
         // --- Escape-Safe Commit Actions ---
@@ -1387,8 +1396,9 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
             Some(None)
         }
         S_A_VLT_SHAD => {
-            let qualified = speaker_effective_skill(runner, SKILL_COMPUTER_USE) >= 12
-                || speaker_effective_int(runner) >= 16;
+            let qualified = controlled_exile(runner).is_some()
+                && (exile_effective_skill(runner, SKILL_COMPUTER_USE) >= 12
+                    || exile_effective_intelligence(runner) >= 16);
             if qualified && can_resolve_vault(runner) && set_kor_bit(runner, KOR_BIT_RES_SHADOW) {
                 adjust_rep_with_notice(
                     runner,
@@ -1415,7 +1425,10 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
             Some(None)
         }
         S_A_KOR_WIS16 => {
-            if speaker_effective_wis(runner) >= 16 && set_kor_bit(runner, KOR_BIT_WIS_CYCLE) {
+            if controlled_exile(runner).is_some()
+                && exile_effective_wisdom(runner) >= 16
+                && set_kor_bit(runner, KOR_BIT_WIS_CYCLE)
+            {
                 set_revan_shadow_cycle_bit(runner);
                 adjust_rep_with_notice(
                     runner,
@@ -1423,13 +1436,15 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
                     4,
                     "Perceived Revan's Rim-Crucible Echo on Korriban",
                 );
-                crate::disturbances::award_undivided_alignment(runner, 1);
                 award_xp(runner, owner, 400);
             }
             Some(None)
         }
         S_A_KOR_INT16 => {
-            if speaker_effective_int(runner) >= 16 && set_kor_bit(runner, KOR_BIT_INT_CYCLE) {
+            if controlled_exile(runner).is_some()
+                && exile_effective_intelligence(runner) >= 16
+                && set_kor_bit(runner, KOR_BIT_INT_CYCLE)
+            {
                 set_revan_shadow_cycle_bit(runner);
                 adjust_rep_with_notice(
                     runner,
@@ -1437,7 +1452,6 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
                     4,
                     "Deduced Revan's Inoculation Strategy on Korriban",
                 );
-                crate::disturbances::award_undivided_alignment(runner, 1);
                 award_xp(runner, owner, 400);
             }
             Some(None)
@@ -1944,8 +1958,8 @@ mod tests {
         {
             c.data.equipment.push((0x200, wis_imp));
         }
-        assert_eq!(speaker_effective_wis(&r_e2e), 16);
-        assert_eq!(speaker_effective_int(&r_e2e), 12);
+        assert_eq!(exile_effective_wisdom(&r_e2e), 16);
+        assert_eq!(exile_effective_intelligence(&r_e2e), 12);
         assert_eq!(run_custom_dialogue_script(&mut r_e2e, S_C_KOR_WIS16, 0), Some(Some(1)));
         assert_eq!(run_custom_dialogue_script(&mut r_e2e, S_C_KOR_INT16, 0), Some(Some(0)));
         assert_eq!(ensure_module_hooks(&mut r_e2e), 1);
@@ -1953,6 +1967,79 @@ mod tests {
         let mut quiet = crate::script::Quiet;
         assert!(r_e2e.run_script(S_OBJ_KOR_VLT.as_bytes(), v_id, &mut quiet).is_some());
         assert!(crate::dialogue::running(&r_e2e).is_some());
+
+        // 6. Anti-cheese companion leader guard (Entry #50 Blocker #5):
+        //    High-WIS Kreia & high-INT/Comp T3-M4 MUST NEVER pass the Exile's personal WIS 16 /
+        //    INT 16 / Shadow Seizure checks or open Exile-addressed Korriban dialogues!
+        let mut r_party = make_runner("701kor", 10, 10, 4);
+        let exile_id = crate::disturbances::exile_pc(&r_party).unwrap();
+        let kreia_id = r_party.server.ids.allocate(false);
+        let mut kreia = tsl_world::Creature::new(kreia_id);
+        kreia.object.tag = b"kreia".to_vec();
+        kreia.party_member = 1;
+        kreia.stats.abilities = [10, 12, 18, 20, 12, 14];
+        kreia.stats.rules.skill_ranks = vec![16, 0, 0, 16, 16, 0, 0, 0];
+        r_party.server.register_creature(kreia, None);
+        let t3_id = r_party.server.ids.allocate(false);
+        let mut t3 = tsl_world::Creature::new(t3_id);
+        t3.object.tag = b"t3m4".to_vec();
+        t3.party_member = 1;
+        t3.stats.abilities = [10, 14, 20, 10, 14, 10];
+        t3.stats.rules.skill_ranks = vec![20, 0, 0, 12, 0, 0, 0, 0];
+        r_party.server.register_creature(t3, None);
+        r_party.server.party.creatures.push(kreia_id.0);
+        r_party.server.party.creatures.push(t3_id.0);
+        assert_eq!(ensure_module_hooks(&mut r_party), 2);
+        let solis_id = find_creature_by_tag(&r_party, TAG_KOR_SCAV).unwrap();
+
+        for comp_id in [kreia_id.0, t3_id.0] {
+            r_party.server.party.controlled = Some(comp_id);
+            assert_eq!(exile_effective_wisdom(&r_party), 10);
+            assert_eq!(exile_effective_intelligence(&r_party), 10);
+            assert_eq!(run_custom_dialogue_script(&mut r_party, S_C_KOR_WIS16, 0), Some(Some(0)));
+            assert_eq!(run_custom_dialogue_script(&mut r_party, S_C_KOR_INT16, 0), Some(Some(0)));
+            assert_eq!(run_custom_dialogue_script(&mut r_party, S_VLT_SHAD_OK, 0), Some(Some(0)));
+            run_custom_dialogue_script(&mut r_party, S_A_KOR_WIS16, 0);
+            run_custom_dialogue_script(&mut r_party, S_A_KOR_INT16, 0);
+            run_custom_dialogue_script(&mut r_party, S_A_VLT_SHAD, 0);
+            assert_eq!(read_raw_u8(&r_party, GLOBAL_KOR_ECHO_M), 0);
+            assert_eq!(read_raw_u8(&r_party, GLOBAL_CYCLE_MASK_A), 0);
+            r_party.server.dialogue.gui_state = 1;
+            r_party.server.dialogue.action_conversation = true;
+            assert!(run_custom_object_script(&mut r_party, S_OBJ_KOR_SCV, solis_id));
+            assert!(
+                crate::dialogue::running(&r_party).is_none(),
+                "Companions must NEVER trigger Exile-addressed Archivist Solis dialogue"
+            );
+            assert_eq!(
+                r_party.server.dialogue.gui_state, 0,
+                "Refused companion talk must clear dialogue gui_state cleanly"
+            );
+        }
+
+        // Even with a high-stat Exile (WIS 18, INT 18), companion leader stays blocked until Exile leads;
+        // and factual WIS 16 / INT 16 Cycles deductions stay alignment-neutral (0 Undivided center-pull)!
+        if let Some(Thing::Creature(c)) = r_party
+            .server
+            .area
+            .as_mut()
+            .unwrap()
+            .objects
+            .get_mut(&ObjectId(exile_id))
+        {
+            c.data.stats.abilities[GFF_ABILITY_WIS] = 18;
+            c.data.stats.abilities[GFF_ABILITY_INT] = 18;
+            c.data.stats.good_evil = 95;
+        }
+        r_party.server.party.controlled = Some(kreia_id.0);
+        assert_eq!(run_custom_dialogue_script(&mut r_party, S_C_KOR_WIS16, 0), Some(Some(0)));
+        r_party.server.party.controlled = Some(exile_id);
+        assert_eq!(run_custom_dialogue_script(&mut r_party, S_C_KOR_WIS16, 0), Some(Some(1)));
+        run_custom_dialogue_script(&mut r_party, S_A_KOR_WIS16, 0);
+        run_custom_dialogue_script(&mut r_party, S_A_KOR_INT16, 0);
+        assert_eq!(read_raw_u8(&r_party, GLOBAL_CYCLE_MASK_A), CYCLE_A_KOR_REVAN_SHADOW);
+        assert_eq!(read_raw_u8(&r_party, crate::phase_a::GLOBAL_UNDIVIDED_PTS), 0);
+        assert_eq!(r_party.creature_of(exile_id).unwrap().data.stats.good_evil, 95);
     }
 
     #[test]
