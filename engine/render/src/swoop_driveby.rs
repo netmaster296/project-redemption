@@ -130,13 +130,13 @@ const LASER_BOLT_POOL_LEN: usize = 18;
 const TELEGRAPH_GLOW_POOL_LEN: usize = MAX_ACTIVE_SWOOPS * 2;
 const MAX_PARTICLES_PER_EMITTER: usize = 160;
 
-/// Verified retail KOTOR II audio resrefs (`sounds.bif` / `StreamSounds`).
+/// Verified retail KOTOR II audio resrefs (`sounds.bif` via `chitin.key`).
 const SFX_SWOOP_ENGINE_LOOP: &str = "mgs_engine_03l";
 const SFX_SWOOP_HIT: &str = "mgs_bike_dmg";
-const SFX_SWOOP_LASER_SHOT: &str = "w_blstrrfl_s1";
-const SFX_SWOOP_LASER_HIT: &str = "cb_ht_laser1";
-const SFX_SWOOP_FORCE_PUSH: &str = "v_forcepush";
-const SFX_SWOOP_EXPLOSION: &str = "g_expl_frag";
+const SFX_SWOOP_LASER_SHOT: &str = "cb_sh_hvybl1";
+const SFX_SWOOP_LASER_HIT: &str = "cb_ht_blastmetal";
+const SFX_SWOOP_FORCE_PUSH: &str = "v_imp_frcpush";
+const SFX_SWOOP_EXPLOSION: &str = "v_drdexpld_01";
 
 /// `231tel` rock/boulder obstacle exclusion cylinders `(cx, cy, radius_with_margin)` from `@scout` #23.
 const OBSTACLE_CYLINDERS_231TEL: [(f32, f32, f32); 3] = [
@@ -3744,5 +3744,21 @@ mod tests {
                 .unwrap_or(false),
             "snapped dismount point {snapped:?} must be strictly walkable on real 231tel WOK!"
         );
+
+        // 3. Verify EVERY retail SFX resref resolves to a non-empty WAV in retail `chitin.key`/`sounds.bif`!
+        for sfx in [
+            SFX_SWOOP_ENGINE_LOOP,
+            SFX_SWOOP_HIT,
+            SFX_SWOOP_LASER_SHOT,
+            SFX_SWOOP_LASER_HIT,
+            SFX_SWOOP_FORCE_PUSH,
+            SFX_SWOOP_EXPLOSION,
+        ] {
+            let wav = res.read(sfx, "wav").ok().flatten();
+            assert!(
+                wav.as_ref().is_some_and(|b| !b.is_empty()),
+                "retail SFX resref `{sfx}.wav` must exist in KOTOR II chitin.key / sounds.bif!"
+            );
+        }
     }
 }
