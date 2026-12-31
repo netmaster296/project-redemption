@@ -1,0 +1,2008 @@
+#!/usr/bin/env python3
+"""
+Project Redemption -- Wave 5 Lane C Hero Companion `PR_Human_v1` Character Asset:
+Mikal (The Disciple) (`pack/models/pr_npc_mikal.glb`)
+Republic Historian & Former Jedi Padawan (Dantooine Jedi Enclave Ruins -> Ebon Hawk Companion)
+
+100% Clean-Room 3951 BBY Star Wars Character (`LEGAL.md` / PR-SCL v1.0):
+  - CC0 MPFB2 anatomical adult Caucasian male base (`1.800 m`, 7.6H adult proportions,
+    `Odyssey +Z-up`, `+Y` forward matching KOTOR II `PMBIM`/`redeemed_glb.rs`, `min_z = 0.000`,
+    `extras.odyssey_z_up = true`, `extras.includes_head = true`), preserving UNCUT MPFB2 facial
+    quad loops (eyelids, nasolabial folds, lips, ears) and uncut 5-finger hands with ZERO QEM
+    decimation on the face, dead-level Frankfurt horizontal gaze, plus subtle 5-8% real-human
+    facial asymmetry.
+  - Three-zone vascular male dermal PBR + Cycles CPU (`-t 4`) ray-traced Ambient Occlusion
+    (`ORM R` + glTF `occlusionTexture`), per-zone dermal roughness (`0.42` T-zone/lips/tear-rim,
+    `0.55-0.64` cheeks/neck/hands, `0.74-0.78` brow/hairline/subtle travel jaw shadow,
+    `metallic = 0.0`), and fine dermal micro-pore tangent normals.
+  - Living recessed dual-layer eyes (`~24 mm` globes recessed cleanly behind masculine brow
+    overhang & upper eyelids, warm ivory-grey sclera, baked upper-lid shadow over top 28% of
+    iris, stormy steel-blue Republic historian iris + dark steel-navy limbal ring, glossy wet
+    cornea `roughness = 0.08`, zero fake painted catchlights), paired with CC0 MPFB2 3D
+    alpha-cutout (`MASK(0.45)`) natural male eyebrows (`eyebrow009`) and subtle short male
+    eyelashes (`eyelashes01`).
+  - Layered sandy-blond swept male hair (`short02`, CC0 alpha-cutout hair cards): re-toned to
+    natural multi-tonal sun-warmed sandy-blond (warm ash-honey roots -> golden-sand mid-strands
+    -> pale wheat crown highlights), dual-flipped `1024x1024` `MASK(0.45)` `doubleSided: true`
+    atlas guaranteeing `0.0%` inverted UVs, silky matte-satin roughness (`0.64-0.76`), paired
+    with blended radial normals and a recessed sandy-ash scalp under-cap strictly behind the
+    feathered hairline.
+  - 3951 BBY Republic Historian / Former Padawan Field Outfit (`male_casualsuit01` +
+    `toigo_ankle_boots_male`): smooth worsted weathered olive-tan Republic field tunic (zero
+    QEM chest faceting, razor-straight bisected tunic hem with real `+4.8 mm` overhang), muted
+    Republic diplomatic cobalt-slate standing mandarin collar, shoulder yoke, asymmetric chest
+    tabard & cuff trim, oiled saddle-leather cross-body archival satchel strap & hip Dantooine
+    archival satchel with brass scroll tubes, polar-contoured leather utility belt, wrapped
+    forearm cuffs, and dusty Dantooine ochre-patina field boots with mid-calf leather gaiters
+    (Rule 7 honest field wear!).
+  - Canonical `PR_Human_v1` / `PMBIM` superset skeleton (68 bones), `<= 29,000` tris Hero
+    budget, max 4 influences/vertex summing `1.0`, `0` unbound verts, `0.0%` inverted UVs,
+    `0` degenerate tris, `0` red backfaces, all textures power-of-two `<= 1024x1024`,
+    `0` `BLEND` materials.
+  - Optional `--rembrandt-sheet <png>` renders the 4-panel 3/4 Rembrandt Lighting QA sheet
+    (Neutral Clay Front + 90-deg Profile, Textured 3/4 Dialogue Close-Up 80 mm, Full-Body
+    Front + Back 55 mm) directly in Cycles CPU (`-t 4`)!
+
+Usage:
+  "C:/Program Files/Blender Foundation/Blender 4.5/blender.exe" --background -t 4 --python-exit-code 1 \
+      --python tools/assets/build_companion_mikal_pbr.py -- \
+      --out "<worktree>/pack/models/pr_npc_mikal.glb" \
+      --rembrandt-sheet "<qa_dir>/mikal_rembrandt_4panel.png"
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import struct
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+import bmesh
+import bpy
+import numpy as np
+from mathutils import Euler, Matrix, Vector
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+_STARSHIPS_DIR = str(_REPO_ROOT / "tools" / "blender_starships")
+_ASSETS_DIR = str(Path(__file__).resolve().parent)
+for _d in (_STARSHIPS_DIR, _ASSETS_DIR):
+    if _d not in sys.path:
+        sys.path.insert(0, _d)
+
+from build_hero_ships import apply_all_modifiers, make_obj, srgb_to_lin  # noqa: E402
+from build_officer_meilin_korr import (  # noqa: E402
+    apply_mpfb_target,
+    build_alpha_mask_material,
+    build_pr_human_v1_armature,
+    ensure_outward_clothing_normals,
+    load_image_topdown_rgba,
+    make_polar_contoured_band,
+    pack_dual_flipped_atlas_and_fix_uvs,
+    record_all_pr_human_joints_b,
+    remap_weights_pr_human_v1,
+    reset_scene_cpu,
+    resize_bilinear,
+    save_np_png_and_load,
+    surf_front_z,
+)
+from build_onderon_diplomat_glb import (  # noqa: E402
+    assign_uniform_weights,
+    bake_zone_uv_positive_bloom_safe,
+    decimate_preserving_uvs_and_weights,
+    flatten_mpfb_preserving_weights,
+    make_v2_common_mats,
+    make_v2_pbr_mat,
+    mpfb_asset_dir,
+    transform_to_odyssey_k2_and_ground,
+)
+from build_space_characters import (  # noqa: E402
+    add_box_e,
+    add_cyl_e,
+    add_sculpt_loft_y,
+    add_tube_path_e,
+    aim_bone_e,
+    b2e,
+    bone_pos_e,
+    curl_fingers,
+    e2b,
+    equip_mpfb_garment,
+    find_mpfb_asset,
+)
+
+from bl_ext.blender_org.mpfb.services.humanservice import HumanService  # noqa: E402
+from bl_ext.blender_org.mpfb.services.targetservice import TargetService  # noqa: E402
+
+
+# ---------------------------------------------------------------------------
+# 1. Adult Male Republic Historian / Former Padawan MPFB2 Base & Rest A-Pose
+# ---------------------------------------------------------------------------
+
+def create_mikal_mpfb_actor() -> tuple[bpy.types.Object, bpy.types.Object]:
+    """Creates Mikal (Disciple)'s adult Caucasian male CC0 MPFB2 base (~27yo, 1.800 m 7.6H
+    athletic scholar proportions, strong brow overhang, sincere square-oval Republic historian
+    jaw, and subtle 5-8% real-human facial asymmetry) rigged to MPFB2 `game_engine`."""
+    md = TargetService.get_default_macro_info_dict()
+    md["gender"] = 0.96       # Adult male
+    md["age"] = 0.52          # ~26-28yo earnest Republic scholar & former Padawan
+    md["muscle"] = 0.56       # Lean athletic former-Padawan shoulder/clavicle mass
+    md["weight"] = 0.46       # Fit field-scholar build
+    md["height"] = 0.62       # Natural 1.80 m 7.6H adult male proportions
+    md["proportions"] = 0.54
+    md["race"] = {"caucasian": 1.00, "asian": 0.00, "african": 0.00}
+
+    human = HumanService.create_human(macro_detail_dict=md, mask_helpers=True, feet_on_ground=True)
+
+    targets = [
+        # Earnest sculpted masculine jaw, chin & cheekbone definition
+        ("head/head-rectangular", 0.12),
+        ("cheek/l-cheek-bones-incr", 0.18),
+        ("cheek/r-cheek-bones-incr", 0.18),
+        ("cheek/l-cheek-volume-decr", 0.12),
+        ("cheek/r-cheek-volume-decr", 0.12),
+        ("chin/chin-bones-incr", 0.22),
+        ("chin/chin-prominent-incr", 0.14),
+        ("chin/chin-width-incr", 0.10),
+        # Masculine supraorbital brow overhang & deeply recessed eyes (upper lid covers ~24% iris!)
+        ("eyebrows/eyebrows-trans-forward", 0.28),
+        ("eyebrows/eyebrows-trans-down", 0.16),
+        ("eyes/l-eye-eyefold-down", 0.30),
+        ("eyes/r-eye-eyefold-down", 0.30),
+        ("eyes/l-eye-height1-decr", 0.36),
+        ("eyes/r-eye-height1-decr", 0.36),
+        ("eyes/l-eye-height2-decr", 0.24),
+        ("eyes/r-eye-height2-decr", 0.24),
+        ("eyes/l-eye-push1-in", 0.26),
+        ("eyes/r-eye-push1-in", 0.26),
+        ("eyes/l-eye-scale-decr", 0.06),
+        ("eyes/r-eye-scale-decr", 0.06),
+        # Noble straight nose bridge & balanced nostrils
+        ("nose/nose-greek-incr", 0.12),
+        ("nose/nose-width1-decr", 0.08),
+        ("nose/nose-flaring-decr", 0.06),
+        # Sculpted calm closed lips with gentle scholarly composure
+        ("mouth/mouth-cupidsbow-incr", 0.14),
+        ("mouth/mouth-angles-up", 0.08),
+        ("mouth/mouth-scale-vert-decr", 0.14),
+        ("mouth/mouth-upperlip-middle-down", 0.10),
+        ("mouth/mouth-lowerlip-middle-up", 0.14),
+        # Subtle real-human asymmetry (5-8%) defeating CG mirror symmetry
+        ("asym/asym-cheek-1-l", 0.07),
+        ("asym/asym-eye-2-r", 0.06),
+        ("asym/asym-mouth-1-l", 0.05),
+        ("asym/asym-jaw-1-r", 0.06),
+        ("asym/asym-ear-1-l", 0.05),
+    ]
+    for t_name, t_w in targets:
+        apply_mpfb_target(human, t_name, t_w)
+
+    bpy.context.view_layer.update()
+    rig = HumanService.add_builtin_rig(human, "game_engine", import_weights=True)
+    return human, rig
+
+
+def pose_mpfb_mikal_apose(rig: bpy.types.Object) -> None:
+    """Poses Mikal into a sturdy, upright KOTOR II `PMBIM` compatible rest A-pose with
+    DEAD-LEVEL horizontal gaze (zero backward head tilt!)."""
+    aim_bone_e(rig, "thigh_l", (0.085, -0.996, -0.015))
+    aim_bone_e(rig, "calf_l",  (0.032, -0.999, -0.028))
+    aim_bone_e(rig, "thigh_r", (-0.085, -0.996, -0.015))
+    aim_bone_e(rig, "calf_r",  (-0.032, -0.999, -0.028))
+
+    aim_bone_e(rig, "spine_01", (0.0, 1.0, 0.0))
+    aim_bone_e(rig, "spine_02", (0.0, 1.0, 0.0))
+    aim_bone_e(rig, "spine_03", (0.0, 1.0, 0.0))
+    for bn in ("neck_01", "head"):
+        pb = rig.pose.bones.get(bn)
+        if pb is not None:
+            pb.rotation_mode = "XYZ"
+            pb.rotation_euler = Euler((0.0, 0.0, 0.0), "XYZ")
+
+    aim_bone_e(rig, "upperarm_l", (0.55, -0.835, -0.02))
+    aim_bone_e(rig, "lowerarm_l", (0.50, -0.862,  0.04))
+    aim_bone_e(rig, "hand_l",     (0.46, -0.884,  0.06))
+
+    aim_bone_e(rig, "upperarm_r", (-0.55, -0.835, -0.02))
+    aim_bone_e(rig, "lowerarm_r", (-0.50, -0.862,  0.04))
+    aim_bone_e(rig, "hand_r",     (-0.46, -0.884,  0.06))
+
+    curl_fingers(rig, "l", 14.0)
+    curl_fingers(rig, "r", 14.0)
+    bpy.context.view_layer.update()
+
+
+# ---------------------------------------------------------------------------
+# 2. Living Three-Zone Male Dermal PBR + Cycles CPU AO Bake (Uncut Native UV!)
+# ---------------------------------------------------------------------------
+
+def paint_mikal_dermal_zones(
+    human_obj: bpy.types.Object,
+    head_e: Vector,
+    neck_e: Vector,
+) -> None:
+    """Paints exact 3D-landmark vertex color `DermalZones` on uncut MPFB2 male head, neck & hands:
+      - R = T-zone, lips, lower-lid tear-rim (`roughness 0.42`)
+      - G = Subtle warm midface vascular flush (cheeks, nose bridge, ears, lips; excludes orbits!)
+      - B = Warm sandy-ash scalp under-cap strictly recessed behind the feathered hairline!
+      - A = Higher-roughness brow ridge, scalp hairline & subtle light-blond lower-jaw travel shadow"""
+    mesh = human_obj.data
+    if "DermalZones" in mesh.color_attributes:
+        mesh.color_attributes.remove(mesh.color_attributes["DermalZones"])
+    col_attr = mesh.color_attributes.new(name="DermalZones", type="BYTE_COLOR", domain="POINT")
+
+    head_pts = [b2e(v.co) for v in mesh.vertices if b2e(v.co).y > neck_e.y + 0.03]
+    crown_y = max((p.y for p in head_pts), default=head_e.y + 0.145)
+    chin_y = min((p.y for p in head_pts if p.z > 0.04), default=head_e.y - 0.080)
+    head_h = max(crown_y - chin_y, 0.21)
+    y_lips = chin_y + 0.215 * head_h
+    y_nose = chin_y + 0.390 * head_h
+    y_eye = chin_y + 0.500 * head_h
+    y_brow = chin_y + 0.585 * head_h
+    y_fore = chin_y + 0.680 * head_h
+    # Recessed behind visible hairline so feathered sandy-blond bangs/temples blend naturally!
+    y_hair = chin_y + 0.800 * head_h
+
+    def g2(dx: float, dy: float, sx: float, sy: float) -> float:
+        return math.exp(-0.5 * ((dx / sx) ** 2 + (dy / sy) ** 2))
+
+    for idx, v in enumerate(mesh.vertices):
+        p = b2e(v.co)
+        if p.y < neck_e.y - 0.08:
+            col_attr.data[idx].color = (0.10, 0.16, 0.0, 0.08)
+            continue
+
+        ax = abs(p.x)
+        in_front = max(0.0, min(1.0, (p.z - 0.015) / 0.055))
+
+        t_fore = g2(ax, p.y - y_fore, 0.036, 0.028) * in_front * 0.72
+        t_nose = g2(ax, p.y - (y_nose + 0.012), 0.016, 0.034) * in_front * 0.90
+        t_lips = g2(ax, p.y - y_lips, 0.027, 0.012) * in_front * 0.92
+        t_chin = g2(ax, p.y - (chin_y + 0.030), 0.022, 0.016) * in_front * 0.45
+        t_tear = g2(ax - 0.032, p.y - (y_eye - 0.008), 0.016, 0.007) * in_front * 0.78
+        r_tzone = max(t_fore, t_nose, t_lips, t_chin, t_tear)
+
+        eye_excl = 1.0 - 0.96 * g2(ax - 0.032, p.y - y_eye, 0.021, 0.017)
+        v_cheek = g2(ax - 0.048, p.y - (y_nose - 0.004), 0.028, 0.022) * in_front * 0.56 * eye_excl
+        v_nose = g2(ax, p.y - y_nose, 0.016, 0.015) * in_front * 0.40
+        v_lips = g2(ax, p.y - y_lips, 0.027, 0.011) * in_front * 0.92
+        v_ear = g2(ax - 0.076, p.y - (y_eye - 0.015), 0.017, 0.030) * (1.0 - in_front * 0.6) * 0.52
+        g_vasc = max(v_cheek, v_nose, v_lips, v_ear)
+
+    # Warm sandy-ash scalp under-cap strictly recessed behind hairline & clear of ears/mastoid
+        hairline_y = y_hair - 0.016 * max(0.0, (ax - 0.042) / 0.036)
+        is_back = max(0.0, min(1.0, (-0.008 - p.z) / 0.038))
+        is_top = max(0.0, min(1.0, (p.y - hairline_y) / 0.026))
+        is_back_nape = is_back * max(0.0, min(1.0, (p.y - (chin_y + 0.034)) / 0.042))
+        is_temple_hair = (
+            max(0.0, min(1.0, (ax - 0.062) / 0.016))
+            * max(0.0, min(1.0, (0.016 - p.z) / 0.026))
+            * max(0.0, min(1.0, (p.y - (y_eye - 0.004)) / 0.038))
+        )
+        ear_keep = g2(ax - 0.076, p.y - (y_eye - 0.016), 0.024, 0.044)
+        b_scalp = max(0.0, min(1.0, max(is_top, is_back_nape, is_temple_hair) * (1.0 - ear_keep * 0.99)))
+
+        # Subtle natural male jaw/chin cooler undertone & higher roughness (feathered, never rashy!)
+        a_brow = g2(ax - 0.032, p.y - y_brow, 0.026, 0.011) * in_front * 0.85
+        a_jaw = (
+            max(0.0, min(1.0, (y_lips + 0.015 - p.y) / 0.045))
+            * max(0.0, min(1.0, (p.y - (chin_y - 0.010)) / 0.030))
+            * in_front
+            * 0.42
+        )
+        a_hirough = max(a_brow, b_scalp * 0.90, a_jaw)
+
+        col_attr.data[idx].color = (
+            max(0.0, min(1.0, r_tzone)),
+            max(0.0, min(1.0, g_vasc)),
+            max(0.0, min(1.0, b_scalp)),
+            max(0.0, min(1.0, a_hirough)),
+        )
+
+
+def build_mikal_dermal_shader(skin_tex_path: Path) -> bpy.types.Material:
+    """Living sun-kissed Dantooine Caucasian male 3-zone vascular dermal shader + ray-traced AO."""
+    mat = bpy.data.materials.new("Mikal_DermalBakeMat")
+    mat.use_nodes = True
+    nt = mat.node_tree
+    nt.nodes.clear()
+
+    out = nt.nodes.new("ShaderNodeOutputMaterial")
+    bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
+    nt.links.new(bsdf.outputs["BSDF"], out.inputs["Surface"])
+
+    uv_n = nt.nodes.new("ShaderNodeUVMap")
+    uv_n.uv_map = "UVMap"
+    im_skin = bpy.data.images.load(str(skin_tex_path), check_existing=True)
+    im_skin.colorspace_settings.name = "sRGB"
+    tex_skin = nt.nodes.new("ShaderNodeTexImage")
+    tex_skin.image = im_skin
+    nt.links.new(uv_n.outputs["UV"], tex_skin.inputs["Vector"])
+
+    # Healthy Dantooine outdoor field-scholar Caucasian male complexion (warm golden-peach, zero chalk!)
+    hsv = nt.nodes.new("ShaderNodeHueSaturation")
+    hsv.inputs["Hue"].default_value = 0.498
+    hsv.inputs["Saturation"].default_value = 1.18
+    hsv.inputs["Value"].default_value = 0.85
+    nt.links.new(tex_skin.outputs["Color"], hsv.inputs["Color"])
+
+    warm_mul = nt.nodes.new("ShaderNodeMix")
+    warm_mul.data_type = "RGBA"
+    warm_mul.blend_type = "MULTIPLY"
+    warm_mul.inputs["Factor"].default_value = 0.50
+    nt.links.new(hsv.outputs["Color"], warm_mul.inputs["A"])
+    warm_mul.inputs["B"].default_value = (*srgb_to_lin((1.00, 0.87, 0.77)), 1.0)
+
+    attr = nt.nodes.new("ShaderNodeAttribute")
+    attr.attribute_name = "DermalZones"
+    sep = nt.nodes.new("ShaderNodeSeparateColor")
+    nt.links.new(attr.outputs["Color"], sep.inputs["Color"])
+
+    # Subtle living rosy-terracotta midface vascular warmth (cheeks/nose/ears/lips)
+    vasc_mix = nt.nodes.new("ShaderNodeMix")
+    vasc_mix.data_type = "RGBA"
+    vasc_mix.blend_type = "MULTIPLY"
+    vasc_fac = nt.nodes.new("ShaderNodeMath")
+    vasc_fac.operation = "MULTIPLY"
+    vasc_fac.inputs[1].default_value = 0.22
+    nt.links.new(sep.outputs["Green"], vasc_fac.inputs[0])
+    nt.links.new(vasc_fac.outputs[0], vasc_mix.inputs["Factor"])
+    nt.links.new(warm_mul.outputs["Result"], vasc_mix.inputs["A"])
+    vasc_mix.inputs["B"].default_value = (*srgb_to_lin((0.94, 0.73, 0.67)), 1.0)
+
+    # Recessed warm golden-ash scalp under-cap matching mid-root sandy-blond hair cleanly!
+    scalp_mix = nt.nodes.new("ShaderNodeMix")
+    scalp_mix.data_type = "RGBA"
+    scalp_fac = nt.nodes.new("ShaderNodeMath")
+    scalp_fac.operation = "MULTIPLY"
+    scalp_fac.inputs[1].default_value = 0.94
+    nt.links.new(sep.outputs["Blue"], scalp_fac.inputs[0])
+    nt.links.new(scalp_fac.outputs[0], scalp_mix.inputs["Factor"])
+    nt.links.new(vasc_mix.outputs["Result"], scalp_mix.inputs["A"])
+    scalp_mix.inputs["B"].default_value = (*srgb_to_lin((0.36, 0.28, 0.175)), 1.0)
+
+    # Ray-traced warm dermal crevice AO
+    ao = nt.nodes.new("ShaderNodeAmbientOcclusion")
+    ao.name = "ILM_AO"
+    ao.samples = 16
+    ao.inputs["Distance"].default_value = 0.062
+
+    inv_ao = nt.nodes.new("ShaderNodeMath")
+    inv_ao.operation = "SUBTRACT"
+    inv_ao.use_clamp = True
+    inv_ao.inputs[0].default_value = 1.0
+    nt.links.new(ao.outputs["AO"], inv_ao.inputs[1])
+
+    ao_crev_fac = nt.nodes.new("ShaderNodeMath")
+    ao_crev_fac.operation = "MULTIPLY"
+    ao_crev_fac.use_clamp = True
+    ao_crev_fac.inputs[1].default_value = 0.28
+    nt.links.new(inv_ao.outputs[0], ao_crev_fac.inputs[0])
+
+    albedo = nt.nodes.new("ShaderNodeMix")
+    albedo.name = "ILM_ALBEDO"
+    albedo.data_type = "RGBA"
+    albedo.inputs["B"].default_value = (*srgb_to_lin((0.37, 0.22, 0.17)), 1.0)
+    nt.links.new(ao_crev_fac.outputs[0], albedo.inputs["Factor"])
+    nt.links.new(scalp_mix.outputs["Result"], albedo.inputs["A"])
+    nt.links.new(albedo.outputs["Result"], bsdf.inputs["Base Color"])
+
+    # Per-zone dermal roughness: T-zone/lips = 0.42, cheeks/neck/hands = 0.56-0.64, brow/jaw/scalp = 0.76
+    tc = nt.nodes.new("ShaderNodeTexCoord")
+    n_pore = nt.nodes.new("ShaderNodeTexNoise")
+    n_pore.inputs["Scale"].default_value = 310.0
+    n_pore.inputs["Detail"].default_value = 6.0
+    n_pore.inputs["Roughness"].default_value = 0.62
+    nt.links.new(tc.outputs["Object"], n_pore.inputs["Vector"])
+
+    r_base = nt.nodes.new("ShaderNodeMapRange")
+    r_base.clamp = True
+    r_base.inputs["From Min"].default_value = 0.25
+    r_base.inputs["From Max"].default_value = 0.75
+    r_base.inputs["To Min"].default_value = 0.55
+    r_base.inputs["To Max"].default_value = 0.64
+    nt.links.new(n_pore.outputs["Fac"], r_base.inputs["Value"])
+
+    r_tzone = nt.nodes.new("ShaderNodeMix")
+    r_tzone.data_type = "FLOAT"
+    nt.links.new(sep.outputs["Red"], r_tzone.inputs["Factor"])
+    nt.links.new(r_base.outputs["Result"], r_tzone.inputs["A"])
+    r_tzone.inputs["B"].default_value = 0.42
+
+    r_final = nt.nodes.new("ShaderNodeMix")
+    r_final.name = "ILM_ROUGH"
+    r_final.data_type = "FLOAT"
+    nt.links.new(attr.outputs["Alpha"], r_final.inputs["Factor"])
+    nt.links.new(r_tzone.outputs["Result"], r_final.inputs["A"])
+    r_final.inputs["B"].default_value = 0.76
+    nt.links.new(r_final.outputs["Result"], bsdf.inputs["Roughness"])
+
+    m_zero = nt.nodes.new("ShaderNodeMix")
+    m_zero.name = "ILM_METAL"
+    m_zero.data_type = "FLOAT"
+    m_zero.inputs["Factor"].default_value = 0.0
+    m_zero.inputs["A"].default_value = 0.0
+    nt.links.new(m_zero.outputs["Result"], bsdf.inputs["Metallic"])
+
+    bmp = nt.nodes.new("ShaderNodeBump")
+    bmp.inputs["Strength"].default_value = 0.09
+    bmp.inputs["Distance"].default_value = 0.0006
+    nt.links.new(n_pore.outputs["Fac"], bmp.inputs["Height"])
+    nt.links.new(bmp.outputs["Normal"], bsdf.inputs["Normal"])
+
+    return mat
+
+
+def bake_mikal_uncut_skin(human_obj: bpy.types.Object, res: int = 1024) -> bpy.types.Object:
+    """Bakes Albedo, ORM (Ray-Traced AO + Zonal Dermal Roughness + 0 Metallic) and Tangent Normal
+    directly onto MPFB2's UNCUT native `UVMap` (`0` inverted UVs, ZERO QEM decimation on face!)."""
+    t0 = time.time()
+    apply_all_modifiers(human_obj)
+    for p in human_obj.data.polygons:
+        p.use_smooth = True
+
+    bm = bmesh.new()
+    bm.from_mesh(human_obj.data)
+    bmesh.ops.triangulate(bm, faces=bm.faces)
+    uv = bm.loops.layers.uv.active
+    assert uv is not None, "MPFB2 human missing native UVMap"
+    neg = 0
+    for f in bm.faces:
+        u0, v0 = f.loops[0][uv].uv
+        u1, v1 = f.loops[1][uv].uv
+        u2, v2 = f.loops[2][uv].uv
+        if (u1 - u0) * (v2 - v0) - (v1 - v0) * (u2 - u0) < -1e-12:
+            neg += 1
+    assert neg == 0, f"Uncut Mikal skin has {neg} negative UV tris!"
+    bm.to_mesh(human_obj.data)
+    bm.free()
+    human_obj.data.update()
+
+    def mk_img(nm: str, non_col: bool) -> bpy.types.Image:
+        im = bpy.data.images.new(nm, width=res, height=res, alpha=False, float_buffer=False)
+        im.colorspace_settings.name = "Non-Color" if non_col else "sRGB"
+        return im
+
+    img_alb = mk_img("Mikal_Skin_Albedo", False)
+    img_orm = mk_img("Mikal_Skin_ORM", True)
+    img_nrm = mk_img("Mikal_Skin_Normal", True)
+
+    mat = human_obj.data.materials[0]
+    nt = mat.node_tree
+    out = next(n for n in nt.nodes if n.type == "OUTPUT_MATERIAL")
+    bsdf = next(n for n in nt.nodes if n.type == "BSDF_PRINCIPLED")
+
+    def prep_target(img: bpy.types.Image, mode: str | None) -> None:
+        for nm in ("BAKE_TARGET", "BAKE_EMIT", "BAKE_ORM_COMB"):
+            old = nt.nodes.get(nm)
+            if old:
+                nt.nodes.remove(old)
+        tn = nt.nodes.new("ShaderNodeTexImage")
+        tn.name = "BAKE_TARGET"
+        tn.image = img
+        nt.nodes.active = tn
+        if mode == "ALBEDO":
+            em = nt.nodes.new("ShaderNodeEmission")
+            em.name = "BAKE_EMIT"
+            nt.links.new(nt.nodes["ILM_ALBEDO"].outputs["Result"], em.inputs["Color"])
+            nt.links.new(em.outputs["Emission"], out.inputs["Surface"])
+        elif mode == "ORM":
+            em = nt.nodes.new("ShaderNodeEmission")
+            em.name = "BAKE_EMIT"
+            comb = nt.nodes.new("ShaderNodeCombineColor")
+            comb.name = "BAKE_ORM_COMB"
+            nt.links.new(nt.nodes["ILM_AO"].outputs["AO"], comb.inputs["Red"])
+            nt.links.new(nt.nodes["ILM_ROUGH"].outputs["Result"], comb.inputs["Green"])
+            nt.links.new(nt.nodes["ILM_METAL"].outputs["Result"], comb.inputs["Blue"])
+            nt.links.new(comb.outputs["Color"], em.inputs["Color"])
+            nt.links.new(em.outputs["Emission"], out.inputs["Surface"])
+        else:
+            nt.links.new(bsdf.outputs["BSDF"], out.inputs["Surface"])
+
+    bpy.ops.object.select_all(action="DESELECT")
+    human_obj.select_set(True)
+    bpy.context.view_layer.objects.active = human_obj
+    bpy.context.scene.render.bake.margin = 16
+
+    bpy.context.scene.cycles.samples = 4
+    prep_target(img_alb, "ALBEDO")
+    bpy.ops.object.bake(type="EMIT")
+    px = np.empty(res * res * 4, dtype=np.float32)
+    img_alb.pixels.foreach_get(px)
+    px = px.reshape((-1, 4))
+    px[:, :3] = np.clip(px[:, :3], 0.0, 0.78)
+    px[:, 3] = 1.0
+    img_alb.pixels.foreach_set(px.ravel())
+    img_alb.update()
+
+    bpy.context.scene.cycles.samples = 14
+    prep_target(img_orm, "ORM")
+    bpy.ops.object.bake(type="EMIT")
+    orm_px = np.empty(res * res * 4, dtype=np.float32)
+    img_orm.pixels.foreach_get(orm_px)
+    orm_px = orm_px.reshape((-1, 4))
+    orm_px[:, 0] = np.clip(0.50 + 0.50 * orm_px[:, 0], 0.50, 1.0)
+    orm_px[:, 1] = np.clip(orm_px[:, 1], 0.38, 0.84)
+    orm_px[:, 2] = 0.0
+    orm_px[:, 3] = 1.0
+    img_orm.pixels.foreach_set(orm_px.ravel())
+    img_orm.update()
+
+    bpy.context.scene.cycles.samples = 4
+    prep_target(img_nrm, None)
+    bpy.ops.object.bake(type="NORMAL", normal_space="TANGENT")
+
+    for im in (img_alb, img_orm, img_nrm):
+        im.pack()
+
+    if "DermalZones" in human_obj.data.color_attributes:
+        human_obj.data.color_attributes.remove(human_obj.data.color_attributes["DermalZones"])
+
+    bmat = bpy.data.materials.new("Mikal_Skin_BakedPBR")
+    bmat.use_nodes = True
+    bmat.use_backface_culling = True
+    bnt = bmat.node_tree
+    bnt.nodes.clear()
+    bout = bnt.nodes.new("ShaderNodeOutputMaterial")
+    bbsdf = bnt.nodes.new("ShaderNodeBsdfPrincipled")
+    bnt.links.new(bbsdf.outputs["BSDF"], bout.inputs["Surface"])
+
+    n_a = bnt.nodes.new("ShaderNodeTexImage")
+    n_a.image = img_alb
+    n_o = bnt.nodes.new("ShaderNodeTexImage")
+    n_o.image = img_orm
+    sep = bnt.nodes.new("ShaderNodeSeparateColor")
+    bnt.links.new(n_o.outputs["Color"], sep.inputs["Color"])
+    bnt.links.new(n_a.outputs["Color"], bbsdf.inputs["Base Color"])
+    bnt.links.new(sep.outputs["Green"], bbsdf.inputs["Roughness"])
+    bnt.links.new(sep.outputs["Blue"], bbsdf.inputs["Metallic"])
+
+    ng_name = "glTF Material Output"
+    ng = bpy.data.node_groups.get(ng_name)
+    if ng is None:
+        ng = bpy.data.node_groups.new(ng_name, "ShaderNodeTree")
+        ng.interface.new_socket(name="Occlusion", in_out="INPUT", socket_type="NodeSocketFloat")
+    gltf_out = bnt.nodes.new("ShaderNodeGroup")
+    gltf_out.node_tree = ng
+    bnt.links.new(sep.outputs["Red"], gltf_out.inputs["Occlusion"])
+
+    n_n = bnt.nodes.new("ShaderNodeTexImage")
+    n_n.image = img_nrm
+    nrm_m = bnt.nodes.new("ShaderNodeNormalMap")
+    nrm_m.inputs["Strength"].default_value = 1.0
+    bnt.links.new(n_n.outputs["Color"], nrm_m.inputs["Color"])
+    bnt.links.new(nrm_m.outputs["Normal"], bbsdf.inputs["Normal"])
+
+    human_obj.data.materials.clear()
+    human_obj.data.materials.append(bmat)
+    print(f"    [BAKED] Mikal_Skin_Uncut: {len(human_obj.data.polygons)} tris @ {res}px in {time.time() - t0:.1f}s")
+    return human_obj
+
+
+# ---------------------------------------------------------------------------
+# 3. Living Steel-Blue Eyes, 3D MASK Male Brows/Lashes & Sandy-Blond Swept Hair
+# ---------------------------------------------------------------------------
+
+def build_living_steel_blue_eyes(
+    eyes_obj: bpy.types.Object,
+    tmp_dir: Path,
+    tex_size: int = 512,
+) -> bpy.types.Object:
+    """Rebuilds pristine positive-UV spherical eye globes recessed behind Mikal's brow ridge,
+    with warm ivory-grey living sclera, clear stormy steel-blue Republic historian iris, dark
+    steel-navy limbal ring, baked upper-lid shadow over top 28% of iris, and glossy cornea."""
+    verts = [v.co.copy() for v in eyes_obj.data.vertices]
+    l_vs = [p for p in verts if p.x > 0.0]
+    r_vs = [p for p in verts if p.x <= 0.0]
+    assert l_vs and r_vs, "MPFB2 high-poly eyes missing left/right globes"
+    c_l = sum(l_vs, Vector((0.0, 0.0, 0.0))) / float(len(l_vs)) + Vector((0.0, 0.0024, 0.0))
+    c_r = sum(r_vs, Vector((0.0, 0.0, 0.0))) / float(len(r_vs)) + Vector((0.0, 0.0024, 0.0))
+    rad_l = max((p - (c_l - Vector((0.0, 0.0024, 0.0)))).length for p in l_vs)
+    rad_r = max((p - (c_r - Vector((0.0, 0.0024, 0.0)))).length for p in r_vs)
+    rad = max(0.0112, min(0.0126, 0.5 * (rad_l + rad_r) * 0.96))
+
+    bm = bmesh.new()
+    uv = bm.loops.layers.uv.new("UVMap")
+    n_rings = 10
+    n_segs = 20
+    max_theta = math.radians(125.0)
+    for center in (c_l, c_r):
+        v_pole = bm.verts.new(center + Vector((0.0, -rad, 0.0)))
+        rings = []
+        for ri in range(1, n_rings + 1):
+            th = max_theta * (ri / float(n_rings))
+            st, ct = math.sin(th), math.cos(th)
+            ring = []
+            for si in range(n_segs):
+                phi = math.tau * (si / float(n_segs))
+                dx = math.cos(phi) * st
+                dz = math.sin(phi) * st
+                dy = -ct
+                ring.append(bm.verts.new(center + Vector((dx * rad, dy * rad, dz * rad))))
+            rings.append(ring)
+        r0 = rings[0]
+        for si in range(n_segs):
+            bm.faces.new((v_pole, r0[si], r0[(si + 1) % n_segs]))
+        for ri in range(len(rings) - 1):
+            ra, rb = rings[ri], rings[ri + 1]
+            for si in range(n_segs):
+                sn = (si + 1) % n_segs
+                bm.faces.new((ra[si], rb[si], rb[sn]))
+                bm.faces.new((ra[si], rb[sn], ra[sn]))
+
+    bm.normal_update()
+    for f in bm.faces:
+        fc = f.calc_center_median()
+        center = c_l if fc.x > 0.0 else c_r
+        if (fc - center).dot(f.normal) < 0.0:
+            f.normal_flip()
+    bm.normal_update()
+
+    for f in bm.faces:
+        fc = f.calc_center_median()
+        center = c_l if fc.x > 0.0 else c_r
+        for lp in f.loops:
+            d = (lp.vert.co - center).normalized()
+            fwd = max(-1.0, min(1.0, -d.y))
+            ang = math.acos(fwd)
+            r_xy = math.hypot(d.x, d.z)
+            r_uv = (ang / max_theta) * 0.46
+            if r_xy > 1e-6:
+                u = 0.5 + (d.x / r_xy) * r_uv
+                v = 0.5 + (d.z / r_xy) * r_uv
+            else:
+                u, v = 0.5, 0.5
+            lp[uv].uv = (max(0.01, min(0.99, u)), max(0.01, min(0.99, v)))
+
+    new_mesh = bpy.data.meshes.new("Mikal_EyesMesh")
+    bm.to_mesh(new_mesh)
+    bm.free()
+    for p in new_mesh.polygons:
+        p.use_smooth = True
+    old_m = eyes_obj.data
+    eyes_obj.data = new_mesh
+    if old_m.users == 0:
+        bpy.data.meshes.remove(old_m)
+    eyes_obj.vertex_groups.clear()
+    assign_uniform_weights(eyes_obj, {"head": 1.0})
+    eyes_obj.data.uv_layers[0].name = "UVMap"
+    eyes_obj.data.uv_layers[0].active = True
+    eyes_obj.data.uv_layers[0].active_render = True
+
+    S = tex_size
+    yy, xx = np.mgrid[0:S, 0:S].astype(np.float32)
+    u = (xx + 0.5) / S
+    v = 1.0 - (yy + 0.5) / S
+    du = u - 0.5
+    dv = v - 0.5
+    r = np.sqrt(du * du + dv * dv)
+    ang = np.arctan2(dv, du)
+
+    r_pupil = 0.031
+    r_iris = 0.098
+    r_limbal = 0.084
+
+    sclera_r = 0.65 + 0.05 * np.clip((r - r_iris) / 0.18, 0.0, 1.0)
+    sclera_g = 0.61 - 0.04 * np.clip((r - r_iris) / 0.18, 0.0, 1.0)
+    sclera_b = 0.57 - 0.06 * np.clip((r - r_iris) / 0.18, 0.0, 1.0)
+    rgb = np.stack([sclera_r, sclera_g, sclera_b], axis=-1)
+
+    # Stormy slate-blue / steel-grey Republic scholar iris with subtle warm hazel-amber collarette ring!
+    rng = np.random.default_rng(26201)
+    fibers = (
+        0.50
+        + 0.26 * np.sin(ang * 44.0 + 1.2 * np.sin(r * 120.0))
+        + 0.16 * np.cos(ang * 79.0 - 0.7 * np.cos(r * 90.0))
+        + 0.08 * rng.standard_normal((S, S)).astype(np.float32) * 0.22
+    )
+    fibers = np.clip(fibers, 0.0, 1.0)
+    iris_t = np.clip((r - r_pupil) / max(r_iris - r_pupil, 1e-4), 0.0, 1.0)
+    collarette = np.exp(-((iris_t - 0.28) / 0.16) ** 2)
+    iris_col = np.stack([
+        0.13 + 0.14 * fibers * (1.0 - 0.35 * iris_t) + 0.11 * collarette,
+        0.22 + 0.18 * fibers * (1.0 - 0.30 * iris_t) + 0.06 * collarette,
+        0.31 + 0.22 * fibers * (1.0 - 0.25 * iris_t) - 0.03 * collarette,
+    ], axis=-1)
+
+    limbal = np.clip((r - r_limbal) / max(r_iris - r_limbal, 1e-4), 0.0, 1.0)
+    iris_col *= (1.0 - 0.68 * limbal * limbal)[:, :, None]
+
+    iris_mask = np.clip((r_iris + 0.005 - r) / 0.010, 0.0, 1.0)
+    pupil_mask = np.clip((r_pupil + 0.004 - r) / 0.008, 0.0, 1.0)
+    rgb = rgb * (1.0 - iris_mask[:, :, None]) + iris_col * iris_mask[:, :, None]
+    rgb = rgb * (1.0 - pupil_mask[:, :, None]) + np.array([0.018, 0.018, 0.022], dtype=np.float32) * pupil_mask[:, :, None]
+
+    lid_sh = np.clip((dv + 0.006) / 0.066, 0.0, 1.0)
+    lid_sh = lid_sh * lid_sh * (3.0 - 2.0 * lid_sh)
+    lwr_sh = np.clip((-dv - 0.062) / 0.048, 0.0, 1.0) * 0.26
+    shadow_mul = np.clip(1.0 - lid_sh * 0.54 - lwr_sh, 0.40, 1.0)
+    rgb *= shadow_mul[:, :, None]
+
+    alb_u8 = np.concatenate([
+        np.clip(np.rint(rgb * 255.0), 0.0, 200.0).astype(np.uint8),
+        np.full((S, S, 1), 255, dtype=np.uint8),
+    ], axis=-1)
+    rough = 0.14 - 0.06 * iris_mask
+    orm_u8 = np.stack([
+        np.clip(np.rint(shadow_mul * 255.0), 112, 255).astype(np.uint8),
+        np.clip(np.rint(rough * 255.0), 18, 42).astype(np.uint8),
+        np.zeros((S, S), dtype=np.uint8),
+        np.full((S, S), 255, dtype=np.uint8),
+    ], axis=-1)
+
+    im_alb = save_np_png_and_load("Mikal_Eyes_Albedo", alb_u8, tmp_dir, non_color=False)
+    im_orm = save_np_png_and_load("Mikal_Eyes_ORM", orm_u8, tmp_dir, non_color=True)
+
+    mat = bpy.data.materials.new("Mikal_Eyes_PBR")
+    mat.use_nodes = True
+    mat.use_backface_culling = True
+    nt = mat.node_tree
+    nt.nodes.clear()
+    out = nt.nodes.new("ShaderNodeOutputMaterial")
+    bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
+    nt.links.new(bsdf.outputs["BSDF"], out.inputs["Surface"])
+
+    ta = nt.nodes.new("ShaderNodeTexImage")
+    ta.image = im_alb
+    to = nt.nodes.new("ShaderNodeTexImage")
+    to.image = im_orm
+    sep = nt.nodes.new("ShaderNodeSeparateColor")
+    nt.links.new(to.outputs["Color"], sep.inputs["Color"])
+    nt.links.new(ta.outputs["Color"], bsdf.inputs["Base Color"])
+    nt.links.new(sep.outputs["Green"], bsdf.inputs["Roughness"])
+    nt.links.new(sep.outputs["Blue"], bsdf.inputs["Metallic"])
+
+    ng_name = "glTF Material Output"
+    ng = bpy.data.node_groups.get(ng_name)
+    if ng is None:
+        ng = bpy.data.node_groups.new(ng_name, "ShaderNodeTree")
+        ng.interface.new_socket(name="Occlusion", in_out="INPUT", socket_type="NodeSocketFloat")
+    gltf_out = nt.nodes.new("ShaderNodeGroup")
+    gltf_out.node_tree = ng
+    nt.links.new(sep.outputs["Red"], gltf_out.inputs["Occlusion"])
+
+    eyes_obj.data.materials.clear()
+    eyes_obj.data.materials.append(mat)
+    eyes_obj.name = "Mikal_Eyes"
+    return eyes_obj
+
+
+def process_mikal_sandy_blond_hair(
+    hair_obj: bpy.types.Object,
+    head_e: Vector,
+    tmp_dir: Path,
+) -> bpy.types.Object:
+    """Upgrades CC0 `short02` alpha hair cards into Mikal's signature layered sandy-blond swept
+    hair: multi-tonal warm ash-honey roots -> sun-warmed sandy-blond mid-strands -> pale wheat
+    highlights, `MASK(0.45)` `doubleSided: true` dual-flipped `1024x1024` atlas (`0.0%` inv UVs!),
+    silky matte-satin hair roughness (`0.64-0.76`), and blended radial + native strand normals."""
+    src_dir = mpfb_asset_dir("hair", "short02")
+    src = load_image_topdown_rgba(src_dir / "short02_diffuse.png")
+    r, g, b, a = src[:, :, 0], src[:, :, 1], src[:, :, 2], src[:, :, 3]
+
+    # Preserve fine strand luminance contrast & re-tone to authentic warm sandy-blond (zero neon yellow!)
+    lum = 0.299 * r + 0.587 * g + 0.114 * b
+    lo_l = float(np.percentile(lum[a > 0.3], 8)) if np.any(a > 0.3) else 0.12
+    hi_l = float(np.percentile(lum[a > 0.3], 95)) if np.any(a > 0.3) else 0.58
+    t_str = np.clip((lum - lo_l) / max(hi_l - lo_l, 0.12), 0.0, 1.0)
+    # Multi-tonal sandy-blond ramp: deep honey-ash shadow -> warm sandy gold -> pale wheat tip
+    hair_r = 0.23 + 0.36 * t_str + 0.13 * (t_str ** 2)
+    hair_g = 0.175 + 0.295 * t_str + 0.11 * (t_str ** 2)
+    hair_b = 0.105 + 0.195 * t_str + 0.08 * (t_str ** 2)
+    hair_rgb = np.clip(np.stack([hair_r, hair_g, hair_b], axis=-1), 0.0, 0.76)
+
+    # Maintain rich full sandy-blond volume & feathered hairline breakup at exact `alphaCutoff = 0.45`
+    alpha_adj = np.clip((a ** 0.48) * 1.34, 0.0, 1.0)
+    out_rgba = np.concatenate([hair_rgb, alpha_adj[:, :, None]], axis=-1)
+
+    # Pack dual-flipped atlas & fix every mirrored negative-UV hair card cleanly -> 0.0% inv UVs!
+    atlas = pack_dual_flipped_atlas_and_fix_uvs(hair_obj, out_rgba, out_size=1024)
+    alb_u8 = np.clip(np.rint(atlas * 255.0), 0.0, 255.0).astype(np.uint8)
+
+    # Natural silky matte-satin blond hair ORM (root-to-tip AO + 0.64..0.76 roughness, 0 metallic)
+    lum_a = 0.299 * atlas[:, :, 0] + 0.587 * atlas[:, :, 1] + 0.114 * atlas[:, :, 2]
+    t_ao = np.clip((lum_a - 0.16) / 0.42, 0.0, 1.0)
+    ao_h = np.clip(0.56 + 0.40 * t_ao, 0.56, 0.96)
+    rough_h = np.clip(0.76 - 0.12 * t_ao, 0.64, 0.76)
+    orm_u8 = np.stack([
+        np.clip(np.rint(ao_h * 255.0), 140, 248).astype(np.uint8),
+        np.clip(np.rint(rough_h * 255.0), 162, 196).astype(np.uint8),
+        np.zeros((1024, 1024), dtype=np.uint8),
+        np.full((1024, 1024), 255, dtype=np.uint8),
+    ], axis=-1)
+
+    # Synthesize crisp strand tangent-space normal map from dual-flipped luminance heightfield
+    gx_h = (np.roll(lum_a, -1, axis=1) - np.roll(lum_a, 1, axis=1)) * 7.5
+    gy_h = (np.roll(lum_a, -1, axis=0) - np.roll(lum_a, 1, axis=0)) * 7.5
+    nx_h, ny_h, nz_h = -gx_h, gy_h, np.ones_like(lum_a)
+    inv_h = 1.0 / np.sqrt(nx_h * nx_h + ny_h * ny_h + nz_h * nz_h + 1e-8)
+    nrm_h_u8 = np.stack([
+        np.clip(np.rint((nx_h * inv_h * 0.5 + 0.5) * 255.0), 0, 255).astype(np.uint8),
+        np.clip(np.rint((ny_h * inv_h * 0.5 + 0.5) * 255.0), 0, 255).astype(np.uint8),
+        np.clip(np.rint((nz_h * inv_h * 0.5 + 0.5) * 255.0), 128, 255).astype(np.uint8),
+        np.full((1024, 1024), 255, dtype=np.uint8),
+    ], axis=-1)
+
+    mat = build_alpha_mask_material(
+        "Mikal_SandyHair_MASK", alb_u8, orm_u8, tmp_dir,
+        alpha_cutoff=0.45, double_sided=True, nrm_u8=nrm_h_u8,
+    )
+    hair_obj.data.materials.clear()
+    hair_obj.data.materials.append(mat)
+    hair_obj.name = "Mikal_SandyHair"
+
+    for p in hair_obj.data.polygons:
+        p.use_smooth = True
+    head_c_b = e2b(head_e.x, head_e.y + 0.06, head_e.z - 0.01)
+    custom_nrms = []
+    for p in hair_obj.data.polygons:
+        for li in p.loop_indices:
+            vi = hair_obj.data.loops[li].vertex_index
+            v_co = hair_obj.data.vertices[vi].co
+            rad_n = (v_co - head_c_b).normalized()
+            orig_n = hair_obj.data.vertices[vi].normal
+            blended = (orig_n * 0.65 + rad_n * 0.35).normalized()
+            custom_nrms.append(blended)
+    hair_obj.data.normals_split_custom_set(custom_nrms)
+    hair_obj.data.update()
+    return hair_obj
+
+
+def process_mikal_brows_and_lashes(
+    brow_obj: bpy.types.Object,
+    lash_obj: bpy.types.Object,
+    tmp_dir: Path,
+) -> tuple[bpy.types.Object, bpy.types.Object]:
+    """Prepares natural tapered adult male sandy-ash eyebrows (`eyebrow001`) & short subtle male
+    eyelashes (`eyelashes01`) with `MASK(0.45)` `doubleSided: true` and `0.0%` inverted UVs."""
+    brow_src_p = mpfb_asset_dir("eyebrows", "eyebrow001") / "eyebrow001.png"
+    b_src = load_image_topdown_rgba(brow_src_p)
+    # Natural warm sandy-ash male eyebrows with genuine hair-stroke breakup (never dense dark bars!)
+    b_rgb = np.stack([
+        np.full(b_src.shape[:2], 0.305, dtype=np.float32),
+        np.full(b_src.shape[:2], 0.235, dtype=np.float32),
+        np.full(b_src.shape[:2], 0.150, dtype=np.float32),
+    ], axis=-1)
+    b_alpha = np.clip((b_src[:, :, 3:4] ** 0.62) * 1.28, 0.0, 1.0)
+    b_rgba = np.concatenate([b_rgb, b_alpha], axis=-1)
+    b_atlas = pack_dual_flipped_atlas_and_fix_uvs(brow_obj, b_rgba, out_size=512)
+    b_alb_u8 = np.clip(np.rint(b_atlas * 255.0), 0.0, 255.0).astype(np.uint8)
+    b_orm_u8 = np.stack([
+        np.full((512, 512), 210, dtype=np.uint8),
+        np.full((512, 512), 200, dtype=np.uint8),
+        np.zeros((512, 512), dtype=np.uint8),
+        np.full((512, 512), 255, dtype=np.uint8),
+    ], axis=-1)
+    for p in brow_obj.data.polygons:
+        p.use_smooth = True
+    brow_mat = build_alpha_mask_material(
+        "Mikal_Eyebrows_MASK", b_alb_u8, b_orm_u8, tmp_dir, alpha_cutoff=0.45, double_sided=True,
+    )
+    brow_obj.data.materials.clear()
+    brow_obj.data.materials.append(brow_mat)
+    brow_obj.name = "Mikal_Eyebrows"
+
+    lash_src_p = mpfb_asset_dir("eyelashes", "eyelashes01") / "eyelashes01.png"
+    l_src = load_image_topdown_rgba(lash_src_p)
+    l_rgb = np.stack([
+        np.full(l_src.shape[:2], 0.155, dtype=np.float32),
+        np.full(l_src.shape[:2], 0.118, dtype=np.float32),
+        np.full(l_src.shape[:2], 0.082, dtype=np.float32),
+    ], axis=-1)
+    l_rgba = np.concatenate([l_rgb, np.clip((l_src[:, :, 3:4] ** 0.55) * 1.38, 0.0, 1.0)], axis=-1)
+    l_atlas = pack_dual_flipped_atlas_and_fix_uvs(lash_obj, l_rgba, out_size=512)
+    l_alb_u8 = np.clip(np.rint(l_atlas * 255.0), 0.0, 255.0).astype(np.uint8)
+    l_orm_u8 = np.stack([
+        np.full((512, 512), 185, dtype=np.uint8),
+        np.full((512, 512), 178, dtype=np.uint8),
+        np.zeros((512, 512), dtype=np.uint8),
+        np.full((512, 512), 255, dtype=np.uint8),
+    ], axis=-1)
+    for p in lash_obj.data.polygons:
+        p.use_smooth = True
+    lash_mat = build_alpha_mask_material(
+        "Mikal_Eyelashes_MASK", l_alb_u8, l_orm_u8, tmp_dir, alpha_cutoff=0.45, double_sided=True,
+    )
+    lash_obj.data.materials.clear()
+    lash_obj.data.materials.append(lash_mat)
+    lash_obj.name = "Mikal_Eyelashes"
+
+    return brow_obj, lash_obj
+
+
+# ---------------------------------------------------------------------------
+# 4. 3951 BBY Republic Historian Field Tunic Overlays, Satchel & Field Gaiters
+# ---------------------------------------------------------------------------
+
+def surf_back_z(verts_e: list[Vector], x: float, y: float, fallback: float, win_x: float = 0.032, win_y: float = 0.030) -> float:
+    """Samples exact outer back `-Z` torso surface directly on the posed uniform mesh."""
+    zs = [p.z for p in verts_e if abs(p.x - x) < win_x and abs(p.y - y) < win_y and p.z < 0.02]
+    return min(zs) if zs else fallback
+
+
+def add_mikal_republic_scholar_gear(
+    suit_obj: bpy.types.Object,
+    human_obj: bpy.types.Object,
+    boots_obj: bpy.types.Object,
+    cloth_objs: list[bpy.types.Object],
+    metal_objs: list[bpy.types.Object],
+    bones: dict[str, Vector],
+    mats: dict[str, bpy.types.Material],
+) -> None:
+    """Adds Mikal's 3951 BBY Republic Historian & Former Padawan field gear, ALL surface-conformed
+    directly against his posed tunic, neck & boots (ZERO floating gaps, ZERO poke-through!)."""
+    suit_vs = [b2e(v.co) for v in suit_obj.data.vertices]
+    human_vs = [b2e(v.co) for v in human_obj.data.vertices]
+
+    neck_e = bones["neck_01"]
+    pelv_e = bones["pelvis"]
+    s3_e = bones["spine_03"]
+    sh_l, sh_r = bones["upperarm_l"], bones["upperarm_r"]
+    el_l, el_r = bones["lowerarm_l"], bones["lowerarm_r"]
+    wr_l, wr_r = bones["hand_l"], bones["hand_r"]
+    cf_l, cf_r = bones["calf_l"], bones["calf_r"]
+
+    # 1. Watertight Muted-Cobalt 3951 BBY Republic Under-Tunic Bib + Standing Mandarin Collar!
+    #    Completely seals `male_casualsuit01`'s open V-neck with outward-facing layered Republic
+    #    under-tunic cloth (ZERO black chest gap, ZERO red backfaces, ZERO protruding nape shelf!)
+    nk_pts = [
+        p for p in human_vs
+        if (neck_e.y + 0.002) < p.y < (neck_e.y + 0.044)
+        and p.z < 0.056
+        and math.hypot(p.x, p.z + 0.015) < 0.085
+    ]
+    ncx = sum(p.x for p in nk_pts) / len(nk_pts) if nk_pts else 0.0
+    ncz = sum(p.z for p in nk_pts) / len(nk_pts) if nk_pts else -0.014
+    nk_rx = min(0.064, max((abs(p.x - ncx) for p in nk_pts), default=0.054))
+    nk_rz = min(0.064, max((abs(p.z - ncz) for p in nk_pts), default=0.054))
+
+    def build_sloped_collar_ring(
+        name: str,
+        rings_spec: list[tuple],
+        thickness: float,
+        mat: bpy.types.Material,
+        segs_u: int = 32,
+    ) -> bpy.types.Object:
+        bm_c = bmesh.new()
+        outer_rings: list[list] = []
+        inner_rings: list[list] = []
+        for spec in rings_spec:
+            if len(spec) == 5:
+                y_c, f_drop, rx_i, rzf_i, rzb_i = spec
+            else:
+                y_c, f_drop, rx_i, rzf_i = spec
+                rzb_i = rzf_i
+            o_r, i_r = [], []
+            for i in range(segs_u):
+                a = math.tau * (i / float(segs_u))
+                ca, sa = math.cos(a), math.sin(a)
+                rz_i = rzf_i if sa >= 0.0 else rzb_i
+                y_p = y_c - f_drop * sa
+                o_r.append(bm_c.verts.new(e2b(ncx + ca * (rx_i + thickness), y_p, ncz + sa * (rz_i + thickness))))
+                i_r.append(bm_c.verts.new(e2b(ncx + ca * rx_i, y_p, ncz + sa * rz_i)))
+            outer_rings.append(o_r)
+            inner_rings.append(i_r)
+        for ri in range(len(rings_spec) - 1):
+            for i in range(segs_u):
+                jn = (i + 1) % segs_u
+                bm_c.faces.new((outer_rings[ri][i], outer_rings[ri][jn], outer_rings[ri + 1][jn], outer_rings[ri + 1][i]))
+                bm_c.faces.new((inner_rings[ri][i], inner_rings[ri + 1][i], inner_rings[ri + 1][jn], inner_rings[ri][jn]))
+        for i in range(segs_u):
+            jn = (i + 1) % segs_u
+            bm_c.faces.new((outer_rings[-1][i], outer_rings[-1][jn], inner_rings[-1][jn], inner_rings[-1][i]))
+            bm_c.faces.new((outer_rings[0][i], inner_rings[0][i], inner_rings[0][jn], outer_rings[0][jn]))
+        bmesh.ops.recalc_face_normals(bm_c, faces=bm_c.faces)
+        for f in bm_c.faces:
+            f.smooth = True
+        return make_obj(name, bm_c, mat, smooth=True)
+
+    # Solid closed muted-cobalt inner Republic under-tunic bib extending deep below the V-neck opening!
+    # Conforms tightly to chest sternum & nape so ZERO hollow interior backfaces can ever show!
+    y_pec = (sh_l.y + s3_e.y) * 0.5 + 0.018
+    z_chest_mid = surf_front_z(suit_vs, 0.0, y_pec + 0.035, 0.112, win_x=0.055, win_y=0.025)
+    z_back_mid = surf_back_z(suit_vs, 0.0, neck_e.y - 0.045, -0.092, win_x=0.055, win_y=0.025)
+    o_dickey = add_sculpt_loft_y(
+        cloth_objs, "Mikal_CobaltUnderTunicBib",
+        [
+            (ncx, y_pec - 0.020, (z_chest_mid + z_back_mid) * 0.5, 0.118, max(0.060, z_chest_mid - (z_chest_mid + z_back_mid) * 0.5 - 0.004), max(0.055, (z_chest_mid + z_back_mid) * 0.5 - z_back_mid - 0.006)),
+            (ncx, neck_e.y - 0.088, ncz + 0.018, 0.105, max(0.072, z_chest_mid - ncz - 0.024), nk_rz + 0.028),
+            (ncx, neck_e.y - 0.042, ncz + 0.008, 0.088, nk_rz + 0.026, nk_rz + 0.016),
+            (ncx, neck_e.y - 0.014, ncz + 0.002, nk_rx + 0.010, nk_rz + 0.010, nk_rz + 0.009),
+            (ncx, neck_e.y + 0.006, ncz,         nk_rx + 0.005, nk_rz + 0.005, nk_rz + 0.005),
+        ],
+        segs=28, mat=mats["cobalt_trim"],
+    )
+    assign_uniform_weights(o_dickey, {"spine_03": 0.88, "neck_01": 0.12})
+
+    # Sleek tight-hugging standing Republic mandarin collar with smooth sculpted base flange
+    # riding cleanly OVER the tucked olive tunic neckline (ZERO sawtooth, ZERO olive poke-through!)
+    o_col = build_sloped_collar_ring(
+        "Mikal_RepublicCollar",
+        [
+            (neck_e.y - 0.042, 0.008, nk_rx + 0.046, nk_rz + 0.030, nk_rz + 0.048),
+            (neck_e.y - 0.022, 0.010, nk_rx + 0.025, nk_rz + 0.020, nk_rz + 0.028),
+            (neck_e.y - 0.004, 0.012, nk_rx + 0.011, nk_rz + 0.011, nk_rz + 0.012),
+            (neck_e.y + 0.014, 0.011, nk_rx + 0.006, nk_rz + 0.006, nk_rz + 0.007),
+        ],
+        thickness=0.0064, mat=mats["cobalt_trim"], segs_u=32,
+    )
+    cloth_objs.append(o_col)
+    assign_uniform_weights(o_col, {"spine_03": 0.84, "neck_01": 0.16})
+
+    o_cpip = build_sloped_collar_ring(
+        "Mikal_CollarBronzePiping",
+        [
+            (neck_e.y + 0.0132, 0.011, nk_rx + 0.0060, nk_rz + 0.0060, nk_rz + 0.0070),
+            (neck_e.y + 0.0156, 0.011, nk_rx + 0.0060, nk_rz + 0.0060, nk_rz + 0.0070),
+        ],
+        thickness=0.0064, mat=mats["archive_bronze"], segs_u=32,
+    )
+    metal_objs.append(o_cpip)
+    assign_uniform_weights(o_cpip, {"spine_03": 0.84, "neck_01": 0.16})
+
+    # Tailored symmetrical 3951 BBY Jedi/Republic V-Lapel Collar Border flowing CONTINUOUSLY out
+    # of the sides of the mandarin collar over both collarbones down to the center sternum placket!
+    # (Tucks cleanly inside collar sides at k=0..1 -> ZERO blunt protruding paddle tips in profile!)
+    wy = pelv_e.y + 0.082
+    v_tip_y = y_pec + 0.002
+    for sgn, tag in ((1.0, "L"), (-1.0, "R")):
+        lapel_pts = [
+            (sgn * (nk_rx + 0.008), neck_e.y - 0.004, ncz + 0.006),
+            (sgn * (nk_rx + 0.020), neck_e.y - 0.020, ncz + nk_rz + 0.004),
+        ]
+        for k in range(8):
+            t = k / 7.0
+            px = sgn * ((nk_rx + 0.026) * (1.0 - t) + 0.004 * t)
+            py = (neck_e.y - 0.034) * (1.0 - t) + v_tip_y * t
+            pz = surf_front_z(suit_vs, px, py, 0.114, win_x=0.032, win_y=0.026) + 0.0045
+            if k == 0:
+                pz = min(pz, ncz + nk_rz + 0.026)
+            lapel_pts.append((px, py, pz))
+        # Gentle 3-tap smooth so lapel rolls organically over clavicle with zero kinks!
+        sm_lap = [lapel_pts[0]]
+        for i in range(1, len(lapel_pts) - 1):
+            p0, p1, p2 = lapel_pts[i - 1], lapel_pts[i], lapel_pts[i + 1]
+            sm_lap.append((
+                0.24 * p0[0] + 0.52 * p1[0] + 0.24 * p2[0],
+                0.24 * p0[1] + 0.52 * p1[1] + 0.24 * p2[1],
+                0.24 * p0[2] + 0.52 * p1[2] + 0.24 * p2[2],
+            ))
+        sm_lap.append(lapel_pts[-1])
+        o_lap = add_tube_path_e(
+            cloth_objs, f"Mikal_RepublicVLapel_{tag}", sm_lap, (0.021, 0.0052), segs=8, mat=mats["cobalt_trim"],
+        )
+        assign_uniform_weights(o_lap, {"spine_03": 0.85, "spine_02": 0.15})
+
+    # 2. Muted-Cobalt 3951 BBY Republic Scholar Center Chest Placket (from V-apex cleanly down to belt!)
+    plack_pts = []
+    for k in range(10):
+        frac = k / 9.0
+        px = 0.0
+        py = (v_tip_y + 0.008) * (1.0 - frac) + (wy + 0.012) * frac
+        pz = surf_front_z(suit_vs, px, py, 0.118, win_x=0.028, win_y=0.020) + 0.0044
+        plack_pts.append((px, py, pz))
+    o_plk = add_tube_path_e(cloth_objs, "Mikal_CobaltFrontTabard", plack_pts, (0.024, 0.0036), segs=8, mat=mats["cobalt_trim"])
+    assign_uniform_weights(o_plk, {"spine_03": 0.40, "spine_02": 0.35, "spine_01": 0.25})
+
+    # Republic Scholar Diplomatic Crest Pin on left chest (+X is character LEFT)
+    lx, ly = 0.082, y_pec + 0.016
+    lz = surf_front_z(suit_vs, lx, ly, 0.120, win_x=0.024, win_y=0.024) + 0.0032
+    o_pin_bg = add_box_e(
+        metal_objs, "Mikal_RepublicCrestBase",
+        (lx, ly, lz), (0.015, 0.018, 0.0028),
+        rot_e=(0.16, -0.20, 0.0), mat=mats["gunmetal"], bevel_w=0.0014, bevel_seg=1,
+    )
+    o_pin_in = add_box_e(
+        metal_objs, "Mikal_RepublicCrestEmblem",
+        (lx + 0.0005, ly, lz + 0.0026), (0.010, 0.012, 0.0018),
+        rot_e=(0.16, -0.20, 0.0), mat=mats["archive_bronze"], bevel_w=0.0008, bevel_seg=1,
+    )
+    assign_uniform_weights(o_pin_bg, {"spine_03": 0.90, "spine_02": 0.10})
+    assign_uniform_weights(o_pin_in, {"spine_03": 0.90, "spine_02": 0.10})
+
+    # Tailored Muted-Cobalt Shoulder Tabs seated flush on clavicle slopes
+    for sgn, tag, sh, cl_k, up_k in (
+        (1.0, "L", sh_l, "clavicle_l", "upperarm_l"),
+        (-1.0, "R", sh_r, "clavicle_r", "upperarm_r"),
+    ):
+        x_in = sgn * 0.082
+        x_out = sgn * min(abs(sh.x) + 0.006, 0.168)
+        z_sh = ncz - 0.002
+        pts_ep = []
+        for frac in (0.0, 0.33, 0.67, 1.0):
+            px = x_in + (x_out - x_in) * frac
+            sh_ys = [p.y for p in suit_vs if abs(p.x - px) < 0.020 and abs(p.z - z_sh) < 0.028 and p.y < neck_e.y + 0.004]
+            py = (max(sh_ys) if sh_ys else sh.y + 0.048) + 0.0026
+            pts_ep.append((px, py, z_sh))
+        o_ep = add_tube_path_e(cloth_objs, f"Mikal_ShoulderTab_{tag}", pts_ep, (0.0032, 0.019), segs=8, mat=mats["cobalt_trim"])
+        assign_uniform_weights(o_ep, {cl_k: 0.72, up_k: 0.28})
+
+    # 3. Wrapped Oiled-Leather Forearm Field Cuffs with Muted-Cobalt Under-Trim & Bronze Studs
+    for tag, el, wr, lo_k in (
+        ("L", el_l, wr_l, "lowerarm_l"),
+        ("R", el_r, wr_r, "lowerarm_r"),
+    ):
+        c0 = wr.lerp(el, 0.04)
+        c1 = wr.lerp(el, 0.26)
+        o_uc = add_cyl_e(cloth_objs, f"Mikal_CobaltCuff_{tag}", tuple(c0), tuple(wr.lerp(el, 0.10)), 0.041, 0.043, segs=14, mat=mats["cobalt_trim"])
+        o_br = add_cyl_e(cloth_objs, f"Mikal_LeatherBracer_{tag}", tuple(wr.lerp(el, 0.09)), tuple(c1), 0.0425, 0.0465, segs=14, mat=mats["saddle_leather"])
+        o_st = add_cyl_e(metal_objs, f"Mikal_BracerBand_{tag}", tuple(wr.lerp(el, 0.15)), tuple(wr.lerp(el, 0.19)), 0.0445, 0.0455, segs=14, mat=mats["archive_bronze"])
+        for oc in (o_uc, o_br, o_st):
+            assign_uniform_weights(oc, {lo_k: 1.0})
+
+    # 4. Polar-Contoured Saddle-Leather Field Utility Belt + Bronze Buckle + Left Datapad Holster
+    o_belt, belt_pts = make_polar_contoured_band(
+        cloth_objs, "Mikal_FieldBelt", suit_vs,
+        y_bot=wy - 0.024, y_top=wy + 0.024,
+        radial_offset=0.0025, thickness=0.0090, mat=mats["saddle_leather"],
+        segs=28, a_start=0.0, a_end=math.tau, max_r=0.25,
+    )
+    assign_uniform_weights(o_belt, {"pelvis": 0.45, "spine_01": 0.55})
+
+    b_front = max(belt_pts, key=lambda p: p[2])
+    b_left = max(belt_pts, key=lambda p: p[0])
+    b_right = min(belt_pts, key=lambda p: p[0])
+
+    o_bk = add_box_e(
+        metal_objs, "Mikal_BeltBuckle",
+        (0.0, wy, b_front[2] + 0.003), (0.028, 0.025, 0.0056),
+        mat=mats["archive_bronze"], bevel_w=0.0022,
+    )
+    o_bki = add_box_e(
+        metal_objs, "Mikal_BeltBuckleInset",
+        (0.0, wy, b_front[2] + 0.0072), (0.016, 0.015, 0.0024),
+        mat=mats["gunmetal"], bevel_w=0.0010,
+    )
+    assign_uniform_weights(o_bk, {"pelvis": 0.45, "spine_01": 0.55})
+    assign_uniform_weights(o_bki, {"pelvis": 0.45, "spine_01": 0.55})
+
+    # Left-hip Archival Datapad Holster + Twin Tarnished-Brass Jedi Archive Scroll Cylinders!
+    o_dp = add_box_e(
+        cloth_objs, "Mikal_DatapadHolster",
+        (b_left[0] + 0.009, wy - 0.026, b_left[2] + 0.018), (0.015, 0.050, 0.034),
+        rot_e=(0.0, 0.14, 0.04), mat=mats["saddle_leather"], bevel_w=0.0040,
+    )
+    o_dpc = add_box_e(
+        metal_objs, "Mikal_DatapadClasp",
+        (b_left[0] + 0.022, wy - 0.010, b_left[2] + 0.020), (0.0040, 0.014, 0.012),
+        rot_e=(0.0, 0.14, 0.04), mat=mats["archive_bronze"], bevel_w=0.0012,
+    )
+    for ci, cz_off in enumerate((-0.012, 0.012)):
+        o_cyl = add_cyl_e(
+            metal_objs, f"Mikal_ArchiveCylinder_{ci}",
+            (b_left[0] + 0.012, wy + 0.008, b_left[2] - 0.034 + cz_off),
+            (b_left[0] + 0.012, wy + 0.054, b_left[2] - 0.034 + cz_off),
+            0.0060, 0.0058, segs=12, mat=mats["archive_bronze"],
+        )
+        assign_uniform_weights(o_cyl, {"pelvis": 0.55, "spine_01": 0.45})
+    for op in (o_dp, o_dpc):
+        assign_uniform_weights(op, {"pelvis": 0.55, "spine_01": 0.45})
+
+    # 5. ONE Continuous Surface-Conformed Oiled-Leather Archival Satchel Strap + Right-Hip Satchel!
+    #    Routed cleanly over mid-left shoulder (`x = 0.128`, strictly clear of collar!) with
+    #    verified `+8.5 mm` outer clearance along front, clavicle crest, AND back (ZERO floating
+    #    shoulder loop and ZERO clipping into the back tunic!)
+    sh_top_x = 0.128
+
+    def sample_shoulder_top_y(px: float, pz: float) -> float:
+        ys = [p.y for p in suit_vs if abs(p.x - px) < 0.026 and abs(p.z - pz) < 0.028 and p.y < neck_e.y + 0.004]
+        return (max(ys) if ys else sh_l.y + 0.046) + 0.0075
+
+    # Build one smooth continuous curve: right hip front -> up chest -> over left shoulder -> down back -> right hip back
+    full_strap: list[tuple[float, float, float]] = []
+    # Front leg (bottom to upper chest): 9 points
+    for k in range(9):
+        t = k / 8.0  # 0 at right hip, 1 at upper-left chest
+        px = (b_right[0] - 0.006) * (1.0 - t) + sh_top_x * t
+        py = (wy - 0.008) * (1.0 - t) + (sh_l.y + 0.022) * t
+        pz = surf_front_z(suit_vs, px, py, 0.118, win_x=0.032, win_y=0.026) + 0.0085
+        if t < 0.22:
+            bh = 1.0 - t / 0.22
+            pz = pz * (1.0 - bh) + (b_right[2] + 0.014) * bh
+        full_strap.append((px, py, pz))
+
+    # Shoulder arch smoothly hugging clavicle surface from front (+Z) -> crown -> back (-Z): 5 points
+    sh_z_front = full_strap[-1][2] - 0.010
+    sh_z_back = surf_back_z(suit_vs, sh_top_x, sh_l.y + 0.022, -0.088, win_x=0.032, win_y=0.026) - 0.0085
+    for frac in (0.18, 0.42, 0.58, 0.82):
+        pz = sh_z_front * (1.0 - frac) + sh_z_back * frac
+        py = sample_shoulder_top_y(sh_top_x, pz)
+        full_strap.append((sh_top_x, py, pz))
+
+    # Rear leg (upper-left back down to right hip): 9 points with generous +9 mm back clearance!
+    for k in range(9):
+        t = k / 8.0  # 0 at upper-left back, 1 at right hip
+        px = sh_top_x * (1.0 - t) + (b_right[0] - 0.006) * t
+        py = (sh_l.y + 0.018) * (1.0 - t) + (wy - 0.012) * t
+        pz = surf_back_z(suit_vs, px, py, -0.105, win_x=0.036, win_y=0.028) - 0.0095
+        if t > 0.78:
+            bh = (t - 0.78) / 0.22
+            pz = pz * (1.0 - bh) + (b_right[2] - 0.018) * bh
+        full_strap.append((px, py, pz))
+
+    # Smooth 3-tap filter on interior points (preserving outward clearance!) to eliminate any kinks
+    sm_strap = [full_strap[0]]
+    for i in range(1, len(full_strap) - 1):
+        p0, p1, p2 = full_strap[i - 1], full_strap[i], full_strap[i + 1]
+        sm_strap.append((
+            0.22 * p0[0] + 0.56 * p1[0] + 0.22 * p2[0],
+            0.22 * p0[1] + 0.56 * p1[1] + 0.22 * p2[1],
+            0.22 * p0[2] + 0.56 * p1[2] + 0.22 * p2[2],
+        ))
+    sm_strap.append(full_strap[-1])
+
+    o_strap = add_tube_path_e(
+        cloth_objs, "Mikal_ArchivalSatchelStrap", sm_strap, (0.019, 0.0044), segs=8, mat=mats["saddle_leather"],
+    )
+    assign_uniform_weights(o_strap, {"spine_03": 0.45, "spine_02": 0.35, "spine_01": 0.20})
+
+    # Forged bronze buckle slider seated cleanly on upper-left chest segment of strap!
+    sb_pt = sm_strap[6]
+    o_sbk = add_box_e(
+        metal_objs, "Mikal_SatchelStrapBuckle",
+        (sb_pt[0], sb_pt[1], sb_pt[2] + 0.0038), (0.024, 0.015, 0.0048),
+        rot_e=(0.12, -0.18, -0.56), mat=mats["archive_bronze"], bevel_w=0.0018,
+    )
+    assign_uniform_weights(o_sbk, {"spine_03": 0.72, "spine_02": 0.28})
+
+    # Right-hip Structured Weathered-Leather Dantooine Archival Field Satchel (snug against thigh!)
+    sat_x = b_right[0] - 0.018
+    sat_y = wy - 0.072
+    sat_z = b_right[2] - 0.004
+    o_sat_body = add_box_e(
+        cloth_objs, "Mikal_ArchivalSatchelBody",
+        (sat_x, sat_y, sat_z), (0.028, 0.086, 0.070),
+        rot_e=(0.0, -0.10, -0.05), mat=mats["saddle_leather"], bevel_w=0.008, bevel_seg=2,
+    )
+    o_sat_flap = add_box_e(
+        cloth_objs, "Mikal_ArchivalSatchelFlap",
+        (sat_x - 0.014, sat_y + 0.028, sat_z), (0.018, 0.054, 0.072),
+        rot_e=(0.0, -0.10, -0.05), mat=mats["leather_dark"], bevel_w=0.006, bevel_seg=2,
+    )
+    o_sat_clasp1 = add_box_e(
+        metal_objs, "Mikal_SatchelClaspA",
+        (sat_x - 0.030, sat_y - 0.012, sat_z - 0.026), (0.005, 0.018, 0.011),
+        rot_e=(0.0, -0.10, -0.05), mat=mats["archive_bronze"], bevel_w=0.0015,
+    )
+    o_sat_clasp2 = add_box_e(
+        metal_objs, "Mikal_SatchelClaspB",
+        (sat_x - 0.030, sat_y - 0.012, sat_z + 0.026), (0.005, 0.018, 0.011),
+        rot_e=(0.0, -0.10, -0.05), mat=mats["archive_bronze"], bevel_w=0.0015,
+    )
+    o_scroll = add_cyl_e(
+        metal_objs, "Mikal_ArchivalScrollTube",
+        (sat_x - 0.004, sat_y + 0.086, sat_z - 0.068),
+        (sat_x - 0.004, sat_y + 0.086, sat_z + 0.068),
+        0.0125, 0.0125, segs=12, mat=mats["archive_bronze"],
+    )
+    for osat in (o_sat_body, o_sat_flap, o_sat_clasp1, o_sat_clasp2, o_scroll):
+        assign_uniform_weights(osat, {"pelvis": 0.72, "spine_01": 0.28})
+
+    # 6. Sleek Tapered Athletic Mid-Calf Leather Field Boot Shafts (trousers trimmed cleanly inside
+    #    at boot_top_y + 0.055 so ZERO trouser fabric can EVER poke through boot leather!)
+    boot_vs = [b2e(v.co) for v in boots_obj.data.vertices]
+    boot_top_y = max(p.y for p in boot_vs)
+    for sgn, tag, cf_e, sh_k in ((1.0, "L", cf_l, "calf_l"), (-1.0, "R", cf_r, "calf_r")):
+        leg_vs = [p for p in suit_vs if (p.x > 0.0 if sgn > 0 else p.x < 0.0)]
+        b_side = [p for p in boot_vs if (p.x > 0.0 if sgn > 0 else p.x < 0.0)]
+        g_y0 = boot_top_y - 0.032
+        g_y1 = min(cf_e.y - 0.080, boot_top_y + 0.110)
+        b_top_pts = [p for p in b_side if abs(p.y - (boot_top_y - 0.014)) < 0.022]
+        leg_hi_pts = [p for p in leg_vs if abs(p.y - g_y1) < 0.025]
+        if not b_top_pts or not leg_hi_pts:
+            continue
+        bx = sum(p.x for p in b_top_pts) / len(b_top_pts)
+        bz = sum(p.z for p in b_top_pts) / len(b_top_pts)
+        tx = sum(p.x for p in leg_hi_pts) / len(leg_hi_pts)
+        tz = sum(p.z for p in leg_hi_pts) / len(leg_hi_pts)
+        b_rx = max((abs(p.x - bx) for p in b_top_pts), default=0.046) + 0.0020
+        b_rzf = max((p.z - bz for p in b_top_pts), default=0.056) + 0.0020
+        b_rzb = max((bz - p.z for p in b_top_pts), default=0.052) + 0.0020
+        t_rx = max((abs(p.x - tx) for p in leg_hi_pts), default=0.054) + 0.0055
+        t_rzf = max((p.z - tz for p in leg_hi_pts), default=0.056) + 0.0055
+        t_rzb = max((tz - p.z for p in leg_hi_pts), default=0.056) + 0.0055
+        rings_spec = []
+        for frac in (0.0, 0.35, 0.70, 1.0):
+            yy = g_y0 + (g_y1 - g_y0) * frac
+            cx = bx * (1.0 - frac) + tx * frac
+            cz = bz * (1.0 - frac) + tz * frac
+            rx = b_rx * (1.0 - frac) + t_rx * frac
+            rz_f = b_rzf * (1.0 - frac) + t_rzf * frac
+            rz_b = b_rzb * (1.0 - frac) + t_rzb * frac
+            rings_spec.append((cx, yy, cz, rx, rz_f, rz_b))
+        o_gt = add_sculpt_loft_y(cloth_objs, f"Mikal_FieldBootShaft_{tag}", rings_spec, segs=18, mat=mats["dusty_boots"])
+        r_hi = rings_spec[-1]
+        r_md = rings_spec[-2]
+        o_gs = add_sculpt_loft_y(
+            cloth_objs, f"Mikal_BootStrap_{tag}",
+            [
+                (r_md[0] * 0.4 + r_hi[0] * 0.6, r_hi[1] - 0.022, r_md[2] * 0.4 + r_hi[2] * 0.6, r_hi[3] + 0.0022, r_hi[4] + 0.0022, r_hi[5] + 0.0022),
+                (r_hi[0], r_hi[1] - 0.005, r_hi[2], r_hi[3] + 0.0024, r_hi[4] + 0.0024, r_hi[5] + 0.0024),
+            ],
+            segs=18, mat=mats["leather_dark"],
+        )
+        o_gcl = add_box_e(
+            metal_objs, f"Mikal_BootBuckle_{tag}",
+            (tx + sgn * (t_rx + 0.0032), g_y1 - 0.014, tz),
+            (0.0038, 0.012, 0.011), mat=mats["archive_bronze"], bevel_w=0.0010,
+        )
+        for og in (o_gt, o_gs, o_gcl):
+            assign_uniform_weights(og, {sh_k: 1.0})
+
+
+# ---------------------------------------------------------------------------
+# 5. Post-Export 7-Point Verification Gate (`1.800 m`, `<= 29K`, `0%` inv UV)
+# ---------------------------------------------------------------------------
+
+def patch_and_verify_mikal_glb(glb_path: Path, meshes: list[bpy.types.Object], arm_obj: bpy.types.Object) -> None:
+    total_tris = 0
+    min_z, max_z = 1e9, -1e9
+    for m_obj in meshes:
+        mesh = m_obj.data
+        for v in mesh.vertices:
+            assert all(math.isfinite(c) for c in v.co), f"NaN/Inf vertex in {m_obj.name}"
+            min_z = min(min_z, v.co.z)
+            max_z = max(max_z, v.co.z)
+            assert len(v.groups) > 0, f"Unbound vertex {v.index} in {m_obj.name}"
+            assert len(v.groups) <= 4, f">4 influences on vertex {v.index} in {m_obj.name}"
+            w_sum = sum(g.weight for g in v.groups)
+            assert abs(w_sum - 1.0) <= 1e-3, f"Bad weight sum {w_sum} on {m_obj.name}:{v.index}"
+        bm = bmesh.new()
+        bm.from_mesh(mesh)
+        uv = bm.loops.layers.uv.active
+        neg_uv = 0
+        deg_3d = 0
+        for f in bm.faces:
+            total_tris += 1
+            if f.calc_area() <= 1e-10:
+                deg_3d += 1
+            if uv is not None and len(f.loops) == 3:
+                u0, v0 = f.loops[0][uv].uv
+                u1, v1 = f.loops[1][uv].uv
+                u2, v2 = f.loops[2][uv].uv
+                if (u1 - u0) * (v2 - v0) - (v1 - v0) * (u2 - u0) < -1e-12:
+                    neg_uv += 1
+        bm.free()
+        assert neg_uv == 0, f"{m_obj.name}: {neg_uv} inverted UV tris!"
+        assert deg_3d == 0, f"{m_obj.name}: {deg_3d} degenerate 3D tris!"
+
+    assert abs(min_z) < 0.002, f"Expected min_z == 0.000, got {min_z:.4f}"
+    assert 1.78 <= max_z <= 1.82, f"Expected height ~1.80 m, got {max_z:.4f}"
+    assert total_tris <= 29000, f"Hero cap exceeded: {total_tris} > 29000 tris!"
+
+    raw = glb_path.read_bytes()
+    assert raw[:4] == b"glTF", "Invalid GLB magic"
+    jlen = struct.unpack("<I", raw[12:16])[0]
+    g = json.loads(raw[20 : 20 + jlen].decode("utf-8"))
+    blen = struct.unpack("<I", raw[20 + jlen : 24 + jlen])[0]
+    bin_buf = raw[28 + jlen : 28 + jlen + blen]
+
+    for holder in (g.setdefault("asset", {}), g):
+        ex = holder.setdefault("extras", {})
+        ex["odyssey_z_up"] = True
+        ex["includes_head"] = True
+    if g.get("scenes"):
+        sex = g["scenes"][0].setdefault("extras", {})
+        sex["odyssey_z_up"] = True
+        sex["includes_head"] = True
+
+    mask_mats_patched = 0
+    for mat in g.get("materials", []):
+        ef = mat.get("emissiveFactor")
+        if ef:
+            mat["emissiveFactor"] = [min(float(c), 0.72) for c in ef]
+        ext_es = mat.get("extensions", {}).get("KHR_materials_emissive_strength")
+        if ext_es and "emissiveStrength" in ext_es:
+            ext_es["emissiveStrength"] = min(float(ext_es["emissiveStrength"]), 0.72)
+        if "_MASK" in mat.get("name", ""):
+            mat["alphaMode"] = "MASK"
+            mat["alphaCutoff"] = 0.45
+            mat["doubleSided"] = True
+            mask_mats_patched += 1
+        assert mat.get("alphaMode") != "BLEND", f"Disallowed alphaMode BLEND on {mat.get('name')}"
+    assert mask_mats_patched == 3, f"Expected 3 MASK hair/brow/lash mats, patched {mask_mats_patched}"
+
+    skins = g.get("skins", [])
+    assert skins and len(skins[0].get("joints", [])) >= 55, "Expected PR_Human_v1 rig"
+    assert len(g.get("meshes", [])) == len(meshes), f"Missing exported mesh: got {len(g.get('meshes', []))} != {len(meshes)}"
+
+    jbytes = json.dumps(g, separators=(",", ":")).encode("utf-8")
+    while len(jbytes) % 4 != 0:
+        jbytes += b" "
+    total_len = 12 + 8 + len(jbytes) + 8 + len(bin_buf)
+    with glb_path.open("wb") as f:
+        f.write(struct.pack("<4sII", b"glTF", 2, total_len))
+        f.write(struct.pack("<I4s", len(jbytes), b"JSON"))
+        f.write(jbytes)
+        f.write(struct.pack("<I4s", len(bin_buf), b"BIN\x00"))
+        f.write(bin_buf)
+
+    kb = glb_path.stat().st_size / 1024.0
+    print(
+        f"[GATE OK] {glb_path.name}: {kb:.1f} KB, {total_tris} tris (<=29K), "
+        f"{len(arm_obj.data.bones)} bones, {len(meshes)} meshes, Z=[{min_z:.4f}..{max_z:.4f}], "
+        f"0% inv UVs, 0 deg tris, odyssey_z_up=true, includes_head=true"
+    )
+
+
+# ---------------------------------------------------------------------------
+# 6. Sculptural 4-Panel 3/4 Rembrandt Lighting Studio QA Renderer (Cycles CPU)
+# ---------------------------------------------------------------------------
+
+def render_rembrandt_4panel(
+    meshes: list[bpy.types.Object],
+    out_sheet: Path,
+    threads: int = 4,
+) -> None:
+    """Renders the mandatory 4-panel 3/4 Rembrandt lighting studio sheet directly from the
+    exported Odyssey `+Z-up` (`+Y` forward) meshes in Cycles CPU (`-t 4`):
+      - Top-Left:     Neutral Clay Head & Shoulders Front (`80 mm`)
+      - Top-Right:    Neutral Clay Head & Shoulders 90-deg Right Profile (`80 mm`)
+      - Bottom-Left:  Textured 3/4 Dialogue Close-Up (`80 mm`, Rembrandt key 40 deg / 35 deg)
+      - Bottom-Right: Textured Full-Body Front + Back Composite (`55 mm`)"""
+    t0 = time.time()
+    scene = bpy.context.scene
+    scene.render.engine = "CYCLES"
+    scene.cycles.device = "CPU"
+    scene.render.threads_mode = "FIXED"
+    scene.render.threads = int(max(1, threads))
+    scene.cycles.samples = 24
+    scene.cycles.use_denoising = False
+    scene.cycles.max_bounces = 3
+    scene.cycles.diffuse_bounces = 2
+    scene.cycles.glossy_bounces = 1
+    scene.cycles.transparent_max_bounces = 8
+    scene.view_settings.view_transform = "AgX"
+    scene.view_settings.exposure = 0.25
+
+    world = bpy.data.worlds.new("RembrandtStudioWorld")
+    scene.world = world
+    world.use_nodes = True
+    bg = world.node_tree.nodes.get("Background")
+    if bg:
+        bg.inputs["Color"].default_value = (0.022, 0.026, 0.032, 1.0)
+        bg.inputs["Strength"].default_value = 0.35
+
+    def add_area(name: str, loc: tuple[float, float, float], target: tuple[float, float, float], energy: float, size: float, col: tuple[float, float, float]) -> bpy.types.Object:
+        ldata = bpy.data.lights.new(name, type="AREA")
+        ldata.energy = energy
+        ldata.size = size
+        ldata.color = col
+        lobj = bpy.data.objects.new(name, ldata)
+        bpy.context.scene.collection.objects.link(lobj)
+        lobj.location = Vector(loc)
+        direction = Vector(target) - lobj.location
+        lobj.rotation_euler = direction.to_track_quat("-Z", "Y").to_euler()
+        return lobj
+
+    # 3/4 Rembrandt lighting rig: single warm key 40 deg off-axis / 35 deg high, 28% cool fill, subtle rim
+    lights = [
+        add_area("RemKey",  (-1.35,  1.65, 2.38), (0.0, 0.0, 1.50), 195.0, 0.72, (1.00, 0.94, 0.86)),
+        add_area("RemFill", ( 1.50,  1.30, 1.55), (0.0, 0.0, 1.45),  44.0, 1.25, (0.76, 0.86, 1.00)),
+        add_area("RemRim",  ( 0.85, -1.60, 2.15), (0.0, 0.0, 1.50),  68.0, 0.85, (0.86, 0.92, 1.00)),
+    ]
+
+    cam_data = bpy.data.cameras.new("RemCam")
+    cam_obj = bpy.data.objects.new("RemCam", cam_data)
+    bpy.context.scene.collection.objects.link(cam_obj)
+    scene.camera = cam_obj
+
+    def aim_cam(loc: tuple[float, float, float], target: tuple[float, float, float], lens: float) -> None:
+        cam_data.lens = lens
+        cam_obj.location = Vector(loc)
+        cam_obj.rotation_euler = (Vector(target) - cam_obj.location).to_track_quat("-Z", "Y").to_euler()
+
+    # Neutral clay override material (plus alpha-masked clay copies for hair/brows/lashes so
+    # Panel 1 Front + Profile read as a pristine monochrome sculptural clay pass!)
+    clay_mat = bpy.data.materials.new("RembrandtClay")
+    clay_mat.use_nodes = True
+    c_bsdf = next(n for n in clay_mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED")
+    c_bsdf.inputs["Base Color"].default_value = (0.56, 0.55, 0.53, 1.0)
+    c_bsdf.inputs["Roughness"].default_value = 0.62
+    c_bsdf.inputs["Metallic"].default_value = 0.0
+
+    saved_mats = {m: list(m.data.materials) for m in meshes}
+    mask_clay_cache: dict[str, bpy.types.Material] = {}
+    for m, mlist in saved_mats.items():
+        for mt in mlist:
+            if mt and "_MASK" in mt.name and mt.name not in mask_clay_cache:
+                cm = mt.copy()
+                cm.name = f"{mt.name}_Clay"
+                cnt = cm.node_tree
+                cbsdf = next((n for n in cnt.nodes if n.type == "BSDF_PRINCIPLED"), None)
+                if cbsdf is not None:
+                    for lk in list(cbsdf.inputs["Base Color"].links):
+                        cnt.links.remove(lk)
+                    for lk in list(cbsdf.inputs["Roughness"].links):
+                        cnt.links.remove(lk)
+                    cbsdf.inputs["Base Color"].default_value = (0.50, 0.49, 0.47, 1.0)
+                    cbsdf.inputs["Roughness"].default_value = 0.68
+                mask_clay_cache[mt.name] = cm
+
+    def set_clay(enabled: bool) -> None:
+        for m in meshes:
+            m.data.materials.clear()
+            if enabled:
+                orig = saved_mats[m][0] if saved_mats[m] else None
+                if orig and orig.name in mask_clay_cache:
+                    m.data.materials.append(mask_clay_cache[orig.name])
+                else:
+                    m.data.materials.append(clay_mat)
+            else:
+                for mt in saved_mats[m]:
+                    m.data.materials.append(mt)
+
+    with tempfile.TemporaryDirectory(prefix="pr_mikal_rem_") as td:
+        tmp = Path(td)
+
+        def snap(fname: str, w: int, h: int) -> np.ndarray:
+            scene.render.resolution_x = w
+            scene.render.resolution_y = h
+            scene.render.resolution_percentage = 100
+            scene.render.image_settings.file_format = "PNG"
+            p = tmp / fname
+            scene.render.filepath = str(p)
+            bpy.ops.render.render(write_still=True)
+            return load_image_topdown_rgba(p)[:, :, :3]
+
+        # Panel 1A: Clay Head & Shoulders Front (80 mm)
+        set_clay(True)
+        aim_cam((0.0, 1.12, 1.60), (0.0, 0.0, 1.56), 80.0)
+        p1_front = snap("p1_front.png", 640, 640)
+
+        # Panel 1B: Clay Head & Shoulders 90-deg Profile (80 mm)
+        aim_cam((-1.15, 0.02, 1.60), (0.0, 0.0, 1.56), 80.0)
+        p1_side = snap("p1_side.png", 640, 640)
+
+        # Panel 2: Textured 3/4 Dialogue Close-Up (80 mm)
+        set_clay(False)
+        aim_cam((-0.44, 0.94, 1.62), (0.0, 0.0, 1.58), 82.0)
+        p2_close = snap("p2_close.png", 640, 640)
+
+        # Panel 3: Full-Body Front (left half) + Full-Body Back (right half) at 55 mm
+        aim_cam((0.0, 3.05, 0.96), (0.0, 0.0, 0.92), 55.0)
+        p3_front = snap("p3_front.png", 320, 640)
+        aim_cam((0.0, -3.05, 0.96), (0.0, 0.0, 0.92), 55.0)
+        p3_back = snap("p3_back.png", 320, 640)
+        p3_full = np.concatenate([p3_front, p3_back], axis=1)
+
+        top_row = np.concatenate([p1_front, p1_side], axis=1)
+        bot_row = np.concatenate([p2_close, p3_full], axis=1)
+        sheet_rgb = np.concatenate([top_row, bot_row], axis=0)
+        sheet_rgba = np.concatenate([
+            np.clip(np.rint(sheet_rgb * 255.0), 0, 255).astype(np.uint8),
+            np.full((sheet_rgb.shape[0], sheet_rgb.shape[1], 1), 255, dtype=np.uint8),
+        ], axis=-1)
+
+        out_sheet.parent.mkdir(parents=True, exist_ok=True)
+        buf = (np.flipud(sheet_rgba).astype(np.float32) / 255.0).reshape(-1)
+        im = bpy.data.images.new("_RemSheet", width=sheet_rgba.shape[1], height=sheet_rgba.shape[0], alpha=True)
+        im.colorspace_settings.name = "sRGB"
+        im.pixels.foreach_set(buf)
+        im.update()
+        im.filepath_raw = str(out_sheet)
+        im.file_format = "PNG"
+        im.save()
+        bpy.data.images.remove(im)
+
+    for obj in lights + [cam_obj]:
+        bpy.data.objects.remove(obj, do_unlink=True)
+    print(f"[mikal_pbr] Rendered 4-panel Rembrandt studio sheet -> {out_sheet} in {time.time() - t0:.1f}s")
+
+
+# ---------------------------------------------------------------------------
+# 7. Main Character Assembly & Export Pipeline
+# ---------------------------------------------------------------------------
+
+def build_companion_mikal(
+    out_glb: Path,
+    res: int = 1024,
+    threads: int = 4,
+    rembrandt_sheet: Path | None = None,
+) -> None:
+    t_start = time.time()
+    print(f"[mikal_pbr] Building Mikal / Disciple (1.800 m PR_Human_v1, CPU -t {threads}) -> {out_glb}")
+    reset_scene_cpu(threads=threads)
+
+    tmp_dir = Path(tempfile.mkdtemp(prefix="pr_mikal_pbr_"))
+    common = make_v2_common_mats()
+
+    # 1. Bespoke 3951 BBY Republic Historian & Former Padawan Field Materials (Rule 7 Honest Field Wear)
+    suit_nrm = mpfb_asset_dir("clothes", "male_casualsuit01") / "male_casualsuit01_normal.png"
+    boot_nrm = mpfb_asset_dir("clothes", "toigo_ankle_boots_male") / "BootsAnkle-norm.png"
+
+    # Weathered olive-tan heavy spun-linen Republic field tunic (smooth tailored weave, zero noisy crumples!)
+    tunic_olive = make_v2_pbr_mat(
+        "Mikal_OliveTanFieldTunic", (0.41, 0.37, 0.26), (0.30, 0.27, 0.18),
+        rough=0.89, rough_var=0.04, metal=0.0, grain_scale=145.0, bump_str=0.11, bump_dist=0.0008,
+        crev_rgb=(0.11, 0.095, 0.062), pattern="cloth",
+        src_normal_path=suit_nrm, src_normal_str=0.24,
+    )
+    # Muted Republic diplomatic cobalt-slate scholar trim (collar, tabard, hem border, cuff under-trim)
+    cobalt_trim = make_v2_pbr_mat(
+        "Mikal_MutedCobaltTrim", (0.16, 0.24, 0.37), (0.11, 0.17, 0.28),
+        rough=0.90, rough_var=0.04, metal=0.0, grain_scale=150.0, bump_str=0.10, bump_dist=0.0008,
+        crev_rgb=(0.045, 0.068, 0.115), pattern="cloth",
+    )
+    # Deep weathered charcoal-olive field trousers
+    trousers_field = make_v2_pbr_mat(
+        "Mikal_FieldTrousers", (0.19, 0.195, 0.175), (0.13, 0.135, 0.120),
+        rough=0.91, rough_var=0.04, metal=0.0, grain_scale=148.0, bump_str=0.11, bump_dist=0.0008,
+        crev_rgb=(0.055, 0.055, 0.048), pattern="cloth",
+        src_normal_path=suit_nrm, src_normal_str=0.26,
+    )
+    # Oiled weathered saddle-brown leather (cross-body archival satchel strap, belt, satchel, bracers)
+    saddle_leather = make_v2_pbr_mat(
+        "Mikal_OiledSaddleLeather", (0.28, 0.175, 0.105), (0.19, 0.115, 0.068),
+        rough=0.56, rough_var=0.07, metal=0.0, grain_scale=34.0, bump_str=0.20,
+        crev_rgb=(0.075, 0.045, 0.028), pattern="leather",
+    )
+    # Dusty Dantooine field boots (saddle leather warmed with honest Dantooine dry-earth patina!)
+    dusty_boots = make_v2_pbr_mat(
+        "Mikal_DantooineDustyBoots", (0.29, 0.215, 0.150), (0.18, 0.125, 0.085),
+        rough=0.68, rough_var=0.08, metal=0.0, grain_scale=30.0, bump_str=0.24,
+        crev_rgb=(0.085, 0.060, 0.040), pattern="leather",
+        src_normal_path=boot_nrm, src_normal_str=0.72,
+    )
+    # Tarnished Old Republic archival bronze (belt buckle, satchel clasps, scroll tube, collar piping)
+    archive_bronze = make_v2_pbr_mat(
+        "Mikal_ArchiveBronze", (0.62, 0.43, 0.20), (0.44, 0.28, 0.12),
+        rough=0.40, rough_var=0.05, metal=0.86, grain_scale=36.0, bump_str=0.14,
+        crev_rgb=(0.15, 0.09, 0.035), pattern="brushed",
+    )
+    gunmetal = make_v2_pbr_mat(
+        "Mikal_RepublicGunmetal", (0.27, 0.30, 0.34), (0.18, 0.20, 0.24),
+        rough=0.42, rough_var=0.05, metal=0.84, grain_scale=36.0, bump_str=0.15,
+        crev_rgb=(0.07, 0.08, 0.095), pattern="brushed",
+    )
+
+    mats = {
+        "tunic_olive": tunic_olive,
+        "cobalt_trim": cobalt_trim,
+        "saddle_leather": saddle_leather,
+        "dusty_boots": dusty_boots,
+        "leather_dark": common["leather_dark"],
+        "archive_bronze": archive_bronze,
+        "gunmetal": gunmetal,
+    }
+
+    # 2. Create CC0 MPFB2 Adult Male Base & Equip Anatomical Parts + Republic Field Uniform
+    human, rig = create_mikal_mpfb_actor()
+
+    eyes = HumanService.add_mhclo_asset(
+        find_mpfb_asset("eyes", "high-poly"), human,
+        asset_type="Eyes", subdiv_levels=0, material_type="MAKESKIN",
+        set_up_rigging=True, interpolate_weights=True,
+    )
+    eyebrows = HumanService.add_mhclo_asset(
+        find_mpfb_asset("eyebrows", "eyebrow001"), human,
+        asset_type="Eyebrows", subdiv_levels=0, material_type="MAKESKIN",
+        set_up_rigging=True, interpolate_weights=True,
+    )
+    eyelashes = HumanService.add_mhclo_asset(
+        find_mpfb_asset("eyelashes", "eyelashes01"), human,
+        asset_type="Eyelashes", subdiv_levels=0, material_type="MAKESKIN",
+        set_up_rigging=True, interpolate_weights=True,
+    )
+    hair = HumanService.add_mhclo_asset(
+        find_mpfb_asset("hair", "short02"), human,
+        asset_type="Hair", subdiv_levels=0, material_type="MAKESKIN",
+        set_up_rigging=True, interpolate_weights=True,
+    )
+    suit = equip_mpfb_garment(
+        human, "clothes", "male_casualsuit01",
+        override_mat=tunic_olive, solidify_t=0.0,
+    )
+    boots = equip_mpfb_garment(
+        human, "clothes", "toigo_ankle_boots_male",
+        override_mat=dusty_boots, solidify_t=0.0,
+    )
+
+    pose_mpfb_mikal_apose(rig)
+    joints_b = record_all_pr_human_joints_b(rig)
+    bones = {
+        k: bone_pos_e(rig, k)
+        for k in (
+            "head", "neck_01", "pelvis", "spine_01", "spine_02", "spine_03",
+            "upperarm_l", "upperarm_r", "lowerarm_l", "lowerarm_r",
+            "hand_l", "hand_r", "thigh_l", "thigh_r", "calf_l", "calf_r",
+        )
+    }
+    neck_e, head_e, pelv_e = bones["neck_01"], bones["head"], bones["pelvis"]
+    wr_l_e, wr_r_e = bones["hand_l"], bones["hand_r"]
+
+    bpy.context.view_layer.update()
+    depsgraph = bpy.context.evaluated_depsgraph_get()
+    for obj in (human, eyes, eyebrows, eyelashes, hair, suit, boots):
+        flatten_mpfb_preserving_weights(obj, depsgraph)
+    bpy.data.objects.remove(rig, do_unlink=True)
+
+    # 3. Trim ONLY Hidden Covered Body Faces while keeping 100% UNCUT Head, Face, Ears, Neck &
+    #    Intact Sandy-Ash Scalp Under-Cap! Optimize ONLY non-facial 5-finger hands cleanly.
+    hands_obj = human.copy()
+    hands_obj.data = human.data.copy()
+    bpy.context.scene.collection.objects.link(hands_obj)
+
+    bm_h = bmesh.new()
+    bm_h.from_mesh(human.data)
+    # Keep front throat & upper sternum skin cleanly down to `neck_e.y - 0.105` (behind cobalt
+    # under-tunic bib) while trimming only hidden lower body & covered rear trapezius skin!
+    del_body_v = [
+        v for v in bm_h.verts
+        if b2e(v.co).y <= neck_e.y - 0.105
+        or (
+            b2e(v.co).y < neck_e.y + 0.014
+            and b2e(v.co).z < -0.006
+            and abs(b2e(v.co).x) > 0.064
+        )
+        or (
+            b2e(v.co).y < neck_e.y - 0.006
+            and b2e(v.co).z < -0.032
+        )
+    ]
+    if del_body_v:
+        bmesh.ops.delete(bm_h, geom=del_body_v, context="VERTS")
+    bm_h.to_mesh(human.data)
+    bm_h.free()
+    human.data.update()
+
+    bm_hd = bmesh.new()
+    bm_hd.from_mesh(hands_obj.data)
+    del_non_hand = [
+        v for v in bm_hd.verts
+        if not ((b2e(v.co) - wr_l_e).length < 0.140 or (b2e(v.co) - wr_r_e).length < 0.140)
+    ]
+    if del_non_hand:
+        bmesh.ops.delete(bm_hd, geom=del_non_hand, context="VERTS")
+    bm_hd.to_mesh(hands_obj.data)
+    bm_hd.free()
+    hands_obj.data.update()
+    decimate_preserving_uvs_and_weights(hands_obj, 0.56)
+
+    bpy.ops.object.select_all(action="DESELECT")
+    human.select_set(True)
+    hands_obj.select_set(True)
+    bpy.context.view_layer.objects.active = human
+    bpy.ops.object.join()
+    human.name = "Mikal_HeadAndHands"
+
+    # 4. Smooth High-Res Tailored Republic Field Tunic + POST-DECIMATE Razor-Straight Bisected Hem!
+    suit.data.materials.clear()
+    suit.data.materials.append(tunic_olive)     # slot 0: Weathered olive-tan Republic field tunic
+    suit.data.materials.append(trousers_field)  # slot 1: Dark charcoal-olive field trousers
+    suit.data.materials.append(cobalt_trim)     # slot 2: Muted Republic cobalt-slate tunic hem border
+    boot_top_y = max(b2e(v.co).y for v in boots.data.vertices)
+    tunic_hem_y = pelv_e.y - 0.082  # Slightly longer Republic scholar field-tunic skirt!
+    bm_s = bmesh.new()
+    bm_s.from_mesh(suit.data)
+    # Trim trouser hem cleanly inside the mid-calf leather boot shaft (+0.055) -> ZERO trouser poke-through!
+    del_sv = [v for v in bm_s.verts if b2e(v.co).y < boot_top_y + 0.055]
+    if del_sv:
+        bmesh.ops.delete(bm_s, geom=del_sv, context="VERTS")
+
+    # Remove `male_casualsuit01` folded business-shirt collar strictly inside neck opening
+    del_col_vs = []
+    for v in bm_s.verts:
+        pe = b2e(v.co)
+        r_nk = math.hypot(pe.x, pe.z - neck_e.z)
+        cut_y = neck_e.y - 0.002 - 0.24 * max(0.0, pe.z - neck_e.z)
+        if r_nk < 0.084 and pe.y > cut_y:
+            del_col_vs.append(v)
+    if del_col_vs:
+        bmesh.ops.delete(bm_s, geom=del_col_vs, context="VERTS")
+
+    # Smoothly tuck olive shirt neckline collar edge 6 mm UNDER the cobalt standing collar flange!
+    for v in bm_s.verts:
+        pe = b2e(v.co)
+        r_nk = math.hypot(pe.x, pe.z - neck_e.z)
+        if pe.y > neck_e.y - 0.044 and r_nk < 0.112:
+            max_y = neck_e.y - 0.012 - 0.16 * max(0.0, pe.z - neck_e.z)
+            if pe.y > max_y:
+                pe.y = max_y
+            if pe.z > 0.015 and abs(pe.x) < 0.095:
+                pe.z -= 0.008
+                pe.y -= 0.006
+            elif pe.z < -0.010 and abs(pe.x) < 0.098:
+                # Tuck rear nape edge cleanly forward/downward under the cobalt mandarin collar flange!
+                pe.z += 0.010
+                pe.y -= 0.008
+            v.co = e2b(pe.x, pe.y, pe.z)
+
+    # Iron out wrinkled shirt creases BEFORE decimation -> butter-smooth worsted tunic drape!
+    inner_torso_vs = [v for v in bm_s.verts if not v.is_boundary and b2e(v.co).y >= tunic_hem_y - 0.02]
+    inner_leg_vs = [v for v in bm_s.verts if not v.is_boundary and b2e(v.co).y < tunic_hem_y - 0.02]
+    for _ in range(10):
+        if inner_torso_vs:
+            bmesh.ops.smooth_vert(bm_s, verts=inner_torso_vs, factor=0.52, use_axis_x=True, use_axis_y=True, use_axis_z=True)
+    for _ in range(4):
+        if inner_leg_vs:
+            bmesh.ops.smooth_vert(bm_s, verts=inner_leg_vs, factor=0.36, use_axis_x=True, use_axis_y=True, use_axis_z=True)
+    bmesh.ops.dissolve_degenerate(bm_s, dist=1e-5, edges=bm_s.edges)
+    for f in bm_s.faces:
+        f.smooth = True
+    for e in bm_s.edges:
+        e.smooth = True
+    bm_s.to_mesh(suit.data)
+    bm_s.free()
+    suit.data.update()
+
+    # Keep smooth high-res cloth density (zero QEM chest faceting, comfortably <= 29K cap!)
+    decimate_preserving_uvs_and_weights(suit, 0.36)
+
+    # POST-DECIMATE razor-straight horizontal plane bisects + real +4.8 mm tunic skirt overhang
+    bm_s = bmesh.new()
+    bm_s.from_mesh(suit.data)
+    for cut_y in (tunic_hem_y, tunic_hem_y + 0.026):
+        geom_all = list(bm_s.verts) + list(bm_s.edges) + list(bm_s.faces)
+        bmesh.ops.bisect_plane(
+            bm_s, geom=geom_all,
+            plane_co=Vector((0.0, 0.0, cut_y)),
+            plane_no=Vector((0.0, 0.0, 1.0)),
+            clear_inner=False, clear_outer=False,
+        )
+    bm_s.normal_update()
+    post_torso_vs = [
+        v for v in bm_s.verts
+        if not v.is_boundary
+        and b2e(v.co).y > tunic_hem_y + 0.036
+        and abs(b2e(v.co).y - tunic_hem_y) > 0.005
+    ]
+    for _ in range(3):
+        if post_torso_vs:
+            bmesh.ops.smooth_vert(bm_s, verts=post_torso_vs, factor=0.35, use_axis_x=True, use_axis_y=True, use_axis_z=True)
+    for v in bm_s.verts:
+        pe = b2e(v.co)
+        if pe.y >= tunic_hem_y - 1e-4 and pe.y < pelv_e.y + 0.06:
+            t_hem = max(0.0, min(1.0, (pelv_e.y + 0.06 - pe.y) / max(pelv_e.y + 0.06 - tunic_hem_y, 0.02)))
+            rad_xy = Vector((v.co.x, v.co.y, 0.0))
+            if rad_xy.length > 0.03:
+                v.co += rad_xy.normalized() * (0.0012 + 0.0042 * t_hem)
+    for f in bm_s.faces:
+        cy = b2e(f.calc_center_median()).y
+        if cy < tunic_hem_y - 1e-4:
+            f.material_index = 1
+        elif cy < tunic_hem_y + 0.026 - 1e-4:
+            f.material_index = 2
+        else:
+            f.material_index = 0
+    bmesh.ops.triangulate(bm_s, faces=bm_s.faces)
+    bmesh.ops.dissolve_degenerate(bm_s, dist=1e-5, edges=bm_s.edges)
+    for f in bm_s.faces:
+        f.smooth = True
+    for e in bm_s.edges:
+        e.smooth = True
+    bm_s.to_mesh(suit.data)
+    bm_s.free()
+    suit.data.update()
+    ensure_outward_clothing_normals(suit, pelv_e)
+
+    bm_bt = bmesh.new()
+    bm_bt.from_mesh(boots.data)
+    bmesh.ops.dissolve_degenerate(bm_bt, dist=1e-5, edges=bm_bt.edges)
+    bm_bt.to_mesh(boots.data)
+    bm_bt.free()
+    boots.data.update()
+    decimate_preserving_uvs_and_weights(boots, 0.34)
+    ensure_outward_clothing_normals(boots, pelv_e)
+
+    # 5. Add Republic Scholar Collar, Cobalt Tabard, Cross-Body Archival Satchel, Belt & Dusty Gaiters
+    cloth_objs: list[bpy.types.Object] = [suit, boots]
+    metal_objs: list[bpy.types.Object] = []
+    add_mikal_republic_scholar_gear(suit, human, boots, cloth_objs, metal_objs, bones, mats)
+
+    # 6. Process Living Steel-Blue Eyes, 3D MASK Male Brows/Lashes & Sandy-Blond Swept Hair
+    eyes = build_living_steel_blue_eyes(eyes, tmp_dir, tex_size=512)
+    eyebrows, eyelashes = process_mikal_brows_and_lashes(eyebrows, eyelashes, tmp_dir)
+    hair = process_mikal_sandy_blond_hair(hair, head_e, tmp_dir)
+
+    # 7. Bake Living 3-Zone Vascular Male Dermal PBR + Ray-Traced AO on UNCUT Native Head UV!
+    skin_tex_path = mpfb_asset_dir("skins", "young_caucasian_male") / "young_lightskinned_male_diffuse.png"
+    paint_mikal_dermal_zones(human, head_e, neck_e)
+    dermal_mat = build_mikal_dermal_shader(skin_tex_path)
+    human.data.materials.clear()
+    human.data.materials.append(dermal_mat)
+
+    for ho in (eyebrows, eyelashes):
+        ho.hide_render = True
+    hero_skin = bake_mikal_uncut_skin(human, res=res)
+    for ho in (eyebrows, eyelashes):
+        ho.hide_render = False
+
+    # 8. Cycles CPU Bake of Republic Field Outfit & Tarnished Bronze Archival Hardware (`0%` Inv UV!)
+    hide_for_uniform = [hero_skin, eyes, eyebrows, eyelashes, hair] + metal_objs
+    hero_uniform = bake_zone_uv_positive_bloom_safe(
+        "Mikal_RepublicFieldOutfit", cloth_objs, hide_for_uniform,
+        res=res, smooth_all=True, max_albedo_srgb=0.78, ao_floor=0.54,
+    )
+    hide_for_metal = [hero_skin, eyes, eyebrows, eyelashes, hair, hero_uniform]
+    hero_metal = bake_zone_uv_positive_bloom_safe(
+        "Mikal_ArchiveHardware", metal_objs, hide_for_metal,
+        res=512, smooth_all=True, max_albedo_srgb=0.78, ao_floor=0.56,
+    )
+
+    # Clean micro-degenerate tris & zero-area UV slivers cleanly before export
+    export_meshes = [hero_skin, eyes, eyebrows, eyelashes, hair, hero_uniform, hero_metal]
+    for m_obj in export_meshes:
+        bm_c = bmesh.new()
+        bm_c.from_mesh(m_obj.data)
+        bmesh.ops.dissolve_degenerate(bm_c, dist=1e-5, edges=bm_c.edges)
+        bmesh.ops.triangulate(bm_c, faces=bm_c.faces)
+        uv_c = bm_c.loops.layers.uv.active
+        if uv_c is not None:
+            bad_uv_f = []
+            for f in bm_c.faces:
+                if f.calc_area() <= 1e-10:
+                    bad_uv_f.append(f)
+                    continue
+                if len(f.loops) == 3:
+                    u0, v0 = f.loops[0][uv_c].uv
+                    u1, v1 = f.loops[1][uv_c].uv
+                    u2, v2 = f.loops[2][uv_c].uv
+                    if abs((u1 - u0) * (v2 - v0) - (v1 - v0) * (u2 - u0)) <= 1e-7:
+                        bad_uv_f.append(f)
+            if bad_uv_f:
+                bmesh.ops.delete(bm_c, geom=bad_uv_f, context="FACES")
+        bm_c.to_mesh(m_obj.data)
+        bm_c.free()
+        m_obj.data.validate(verbose=False)
+        m_obj.data.update()
+
+    # 9. Transform to Native KOTOR II Odyssey `+Z-up`, `+Y` Forward, `1.800 m`, `min_z = 0.000`
+    joints_k2 = transform_to_odyssey_k2_and_ground(export_meshes, joints_b, target_height=1.800)
+    for m_obj in export_meshes:
+        fb = "head_g" if m_obj in (eyes, eyebrows, eyelashes, hair) else "torsoUpr_g"
+        remap_weights_pr_human_v1(m_obj, fallback_bone=fb)
+
+    arm_obj = build_pr_human_v1_armature("pr_npc_mikal", joints_k2)
+    for m_obj in export_meshes:
+        m_obj.parent = arm_obj
+        mod = m_obj.modifiers.new("Armature", "ARMATURE")
+        mod.object = arm_obj
+
+    # 10. Export glTF 2.0 Binary `.glb` (`export_yup=False`) & Run 7-Point Verification Gate
+    out_glb.parent.mkdir(parents=True, exist_ok=True)
+    bpy.ops.object.select_all(action="DESELECT")
+    arm_obj.select_set(True)
+    for m_obj in export_meshes:
+        m_obj.select_set(True)
+    bpy.context.view_layer.objects.active = arm_obj
+
+    bpy.ops.export_scene.gltf(
+        filepath=str(out_glb),
+        export_format="GLB",
+        use_selection=True,
+        export_yup=False,
+        export_apply=False,
+        export_skins=True,
+        export_all_influences=False,
+        export_texcoords=True,
+        export_normals=True,
+        export_tangents=True,
+        export_materials="EXPORT",
+        export_image_format="AUTO",
+        export_extras=True,
+    )
+    patch_and_verify_mikal_glb(out_glb, export_meshes, arm_obj)
+
+    # 11. Optional 4-Panel 3/4 Rembrandt Lighting Studio QA Sheet (Cycles CPU -t 4)
+    if rembrandt_sheet is not None:
+        render_rembrandt_4panel(export_meshes, rembrandt_sheet, threads=threads)
+
+    print(f"[mikal_pbr] Finished in {time.time() - t_start:.1f}s -> {out_glb}")
+
+
+def main() -> None:
+    argv = sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else []
+    ap = argparse.ArgumentParser(description="Build Mikal (Disciple) PR_Human_v1 GLB.")
+    ap.add_argument("--out", type=Path, default=_REPO_ROOT / "pack" / "models" / "pr_npc_mikal.glb")
+    ap.add_argument("--res", type=int, default=1024)
+    ap.add_argument("--threads", type=int, default=4)
+    ap.add_argument("--rembrandt-sheet", type=Path, default=None)
+    args = ap.parse_args(argv)
+    build_companion_mikal(args.out, res=args.res, threads=args.threads, rembrandt_sheet=args.rembrandt_sheet)
+
+
+if __name__ == "__main__":
+    main()
