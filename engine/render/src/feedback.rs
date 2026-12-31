@@ -919,8 +919,19 @@ impl AlignmentGainKind {
     /// Infers the alignment gain icon from a HUD banner or choice badge string (e.g., `"LIGHT SIDE"`,
     /// `"DARK SIDE"`, `"UNDIVIDED"`, `"PURPLE"`). Returns `None` for non-alignment banners.
     pub fn infer_from_banner_text(text: &str) -> Option<Self> {
+        Self::infer_from_banner_text_with_undivided(text, 0)
+    }
+
+    /// Like [`Self::infer_from_banner_text`], respecting active Undivided mastery (`undivided_tier > 0`)
+    /// so balanced Undivided characters seeing equilibrium/balance notices route to Purple instead
+    /// of Light Side blue.
+    pub fn infer_from_banner_text_with_undivided(text: &str, undivided_tier: u8) -> Option<Self> {
         let up = text.to_ascii_uppercase();
-        if up.contains("UNDIVIDED") || up.contains("PURPLE") {
+        if up.contains("UNDIVIDED")
+            || up.contains("PURPLE")
+            || up.contains("SOVEREIGN BALANCE")
+            || (undivided_tier > 0 && (up.contains("EQUILIBRIUM") || up.contains("BALANCE")))
+        {
             Some(Self::Purple)
         } else if up.contains("DARK SIDE") || up.contains("[DARK") {
             Some(Self::Dark)
@@ -928,6 +939,16 @@ impl AlignmentGainKind {
             Some(Self::Light)
         } else {
             None
+        }
+    }
+}
+
+impl From<tsl_sim::alignment_choices::AlignmentChoicePolarity> for AlignmentGainKind {
+    fn from(polarity: tsl_sim::alignment_choices::AlignmentChoicePolarity) -> Self {
+        match polarity {
+            tsl_sim::alignment_choices::AlignmentChoicePolarity::Light => Self::Light,
+            tsl_sim::alignment_choices::AlignmentChoicePolarity::Dark => Self::Dark,
+            tsl_sim::alignment_choices::AlignmentChoicePolarity::Purple => Self::Purple,
         }
     }
 }
@@ -1003,6 +1024,12 @@ impl AlignmentGainToast {
             age_s: 0.0,
             duration_s: ALIGNMENT_TOAST_DURATION_S,
         }
+    }
+
+    /// Converts a pure-sim [`tsl_sim::alignment_choices::AlignmentChoiceToast`] into a HUD toast
+    /// carrying its exact Blue / Red / Purple icon routing.
+    pub fn from_sim_choice(choice: &tsl_sim::alignment_choices::AlignmentChoiceToast) -> Self {
+        Self::new(AlignmentGainKind::from(choice.polarity), choice.points, Some(choice.detail))
     }
 
     /// Smooth alpha envelope (`0.0..=1.0`) with crisp ease-in and smooth fade-out.
@@ -1540,6 +1567,36 @@ mod tests {
         assert_eq!(q.active().len(), 1);
         assert_eq!(q.active()[0].points, 3);
         assert_eq!(q.active()[0].detail, "+3  //  Korriban Tomb");
+    }
+
+    #[test]
+    fn sim_alignment_choice_toast_maps_cleanly_to_blue_red_and_purple_hud_icons() {
+        let kor = tsl_sim::alignment_choices::script_alignment_toast(
+            tsl_sim::alignment_choices::SCRIPT_KORRIBAN_KREIA_PURPLE,
+        )
+        .expect("Korriban Purple spec");
+        let hud_toast = AlignmentGainToast::from_sim_choice(&kor);
+        assert_eq!(hud_toast.kind, AlignmentGainKind::Purple);
+        assert_eq!(hud_toast.kind.icon_png_file(), "pr_align_purple.png");
+        assert_eq!(hud_toast.points, tsl_sim::alignment_choices::KORRIBAN_KREIA_PURPLE_POINTS);
+
+        let dm = tsl_sim::alignment_choices::script_alignment_toast(
+            tsl_sim::alignment_choices::SCRIPT_DROID_MASTER_DARK_MED,
+        )
+        .expect("Droid Master Dark spec");
+        let dm_toast = AlignmentGainToast::from_sim_choice(&dm);
+        assert_eq!(dm_toast.kind, AlignmentGainKind::Dark);
+        assert_eq!(dm_toast.kind.icon_png_file(), "pr_align_dark.png");
+
+        // Undivided tier > 0 keeps balanced/equilibrium banners strictly Purple (never Light blue)
+        assert_eq!(
+            AlignmentGainKind::infer_from_banner_text_with_undivided("FORCE EQUILIBRIUM", 1),
+            Some(AlignmentGainKind::Purple)
+        );
+        assert_eq!(
+            AlignmentGainKind::infer_from_banner_text_with_undivided("UNDIVIDED BALANCE (LIGHT/DARK)", 2),
+            Some(AlignmentGainKind::Purple)
+        );
     }
 
     #[test]

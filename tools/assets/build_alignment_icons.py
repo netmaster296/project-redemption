@@ -10,7 +10,7 @@ high-contrast directional metallic PBR shading + recessed plasma energy channels
 4x Lanczos supersampled to razor-sharp 256x256 RGBA PNG and uncompressed 32-bit BGRA TGA
 (matching KOTOR II's bottom-left origin `img_type=2, bpp=32, desc=0x08` convention).
 
-Zero flat circles, zero recolored clones, zero clipped edges — unmistakably distinct
+Zero flat circles, zero recolored clones, zero clipped edges -- unmistakably distinct
 silhouettes at both 32px HUD toast scale and 256px macro!
 """
 
@@ -384,7 +384,7 @@ def linear_to_srgb_u8(rgb_lin: np.ndarray, alpha: np.ndarray) -> np.ndarray:
 
 
 # ---------------------------------------------------------------------------
-# 1. BLUE — LIGHT SIDE GAIN: Jedi Ascending Winged Starburst Crest
+# 1. BLUE - LIGHT SIDE GAIN: Jedi Ascending Winged Starburst Crest
 # ---------------------------------------------------------------------------
 
 def render_light_icon(dim: int = RENDER_DIM) -> Image.Image:
@@ -558,7 +558,7 @@ def render_light_icon(dim: int = RENDER_DIM) -> Image.Image:
 
 
 # ---------------------------------------------------------------------------
-# 2. RED — DARK SIDE GAIN: Sith Jagged Fang-Crown & Fractured Crimson Rift
+# 2. RED - DARK SIDE GAIN: Sith Jagged Fang-Crown & Fractured Crimson Rift
 # ---------------------------------------------------------------------------
 
 def render_dark_icon(dim: int = RENDER_DIM) -> Image.Image:
@@ -582,7 +582,7 @@ def render_dark_icon(dim: int = RENDER_DIM) -> Image.Image:
     ) * env
     rgb, alpha = add_glow(rgb, alpha, np.array([1.0, 0.02, 0.03], dtype=np.float32), halo, alpha_weight=0.80)
 
-    # 2. Predatory Sith Downward-Striking Horned Fang-Blades (INVERTED M-arch war-fangs —
+    # 2. Predatory Sith Downward-Striking Horned Fang-Blades (INVERTED M-arch war-fangs --
     #    dramatically opposite silhouette from Light's open upward U-wings!)
     #    High jagged horned predator shoulders curving violently DOWN into razor obsidian talons!
     predator_fang = sd_polygon(
@@ -762,7 +762,7 @@ def render_dark_icon(dim: int = RENDER_DIM) -> Image.Image:
 
 
 # ---------------------------------------------------------------------------
-# 3. PURPLE — UNDIVIDED / CONVICTION GAIN: Blade-Pierced Eclipse Fulcrum
+# 3. PURPLE - UNDIVIDED / CONVICTION GAIN: Blade-Pierced Eclipse Fulcrum
 # ---------------------------------------------------------------------------
 
 def render_purple_icon(dim: int = RENDER_DIM) -> Image.Image:

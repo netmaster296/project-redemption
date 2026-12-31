@@ -106,7 +106,6 @@ pub mod dress;
 pub mod effects;
 pub mod fb_effects;
 pub mod feedback;
-pub mod alignment_choices;
 pub mod floaty;
 pub mod flares;
 pub mod follow;

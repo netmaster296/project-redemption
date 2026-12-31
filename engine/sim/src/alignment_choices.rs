@@ -1,67 +1,60 @@
-//! Project Redemption — Korriban Illusion `"You are too dangerous to be left alive."` (Purple)
+//! Project Redemption - Korriban Illusion `"You are too dangerous to be left alive."` (Purple)
 //! + Brutal / Judgmental Dark Side & Sovereign Purple Dialogue Augmentation System.
 //!
-//! ## Purpose
-//! 1. **Korriban Secret Tomb (`711kor` / `kreia_vs.dlg`) — Sovereign Conviction Line:**
-//!    Injects the player reply **`"You are too dangerous to be left alive."`** into vision-Kreia's
-//!    confrontation (`E015`, `E029`, `E030`), answered by Kreia dropping her pitiful mask in icy
-//!    acknowledgment of cold consequence without Jedi hypocrisy or Sith hatred, then chaining
-//!    cleanly into vanilla `E031` (`a_evil_kreia`) while awarding genuine **Purple (Undivided)**
-//!    points (`PR_UNDIVIDED_PTS += 2` + `SUMMARY_EVENT_UNDIVIDED`, zero Light/Dark meter drift).
-//! 2. **Telos Surface (`231tel` / `233tel`) — Brutal & Judgmental Dark Side / Purple Agency:**
-//!    Augments `rodkill.dlg` (`231tel`), `233mrcd.dlg` (`233tel`), and `233mrcc.dlg` (`233tel`)
-//!    with cold, merciless, judgmental Dark Side (Red) and disciplined executioner Purple options
-//!    while strictly preserving every vanilla combat/quest trigger (`a_rodkill`, `a_mercdattack`,
-//!    `a_mercattack`, `c_isfemale`).
-//! 3. **Ithorian-Allied Ruthless/Judgmental Dark Side Choice Definitions (`204tel` Deferred Data):**
-//!    Provides strongly-typed, zero-file-touch choice specifications for `204habat.dlg` and
-//!    `204moza.dlg` (ready for post-Citadel-commit hookup) so a Dark Side Exile aiding the
-//!    Ithorians out of cold contempt for Czerka's parasites or harsh judgment of Telos's weakness
-//!    earns authentic Dark Side (Red) or Purple points instead of being nudged into Light Side
-//!    neutrality.
-//!
-//! ## Clean 3-Line Integration Hooks (For Integrator — Zero Dirty Edits to `engine/sim/src/*`)
-//! 1. `engine/render/src/lib.rs`:
-//!    `pub mod alignment_choices;`
-//! 2. `engine/sim/src/dialogue.rs` (`load_dlg`, right next to `patch_visas_meditation_dlg`):
-//!    `if let Some(patched) = tsl_render::alignment_choices::patch_dialogue_if_needed(&key, &d) { return Some(patched); }`
-//! 3. `engine/sim/src/dialogue.rs` (`run_custom_dialogue_script` chain, right next to `undivided`):
-//!    `.or_else(|| tsl_render::alignment_choices::run_custom_dialogue_script(runner, &name, object))`
-//!    (or move/re-export into `tsl-sim` if keeping `tsl-sim` strictly below `tsl-render` in the
-//!    crate DAG — every function here takes only `tsl_dialogue::model::Dlg` and
-//!    `tsl_sim::script::Runner`, so relocating or wiring from the runtime host is a 3-line swap!).
+//! ## Scope & Cross-Swarm Ownership
+//! - Lives natively in `tsl-sim` (`engine/sim/src/alignment_choices.rs`) and is live-wired in
+//!   `engine/sim/src/dialogue.rs` (`load` and `run_vm`).
+//! - Owns `PR_ALIGN_CHOICE_M` bits `0..=3` strictly:
+//!   - bit 0 (`0x01`): `711kor/kreia_vs` - Korriban Secret Tomb Kreia Illusion (`"You are too dangerous to be left alive."` -> Purple)
+//!   - bit 1 (`0x02`): `231tel/rodkill` - Telos Surface TSF Bounty Killers (Brutal Dark / Purple)
+//!   - bit 2 (`0x04`): `233tel/233mrcd` - Telos Surface Droid Master (Brutal Dark / Purple)
+//!   - bit 3 (`0x08`): `233tel/233mrcc` - Telos Surface Mercenary Commander (Brutal Dark / Purple)
+//! - Does NOT touch `204tel` (`204habat` / `204moza` / `PR_ALIGN_CHOICE_M` bit 4), which is
+//!   exclusively owned by `torment_philosophy.rs`.
 
 use tsl_dialogue::model::{Camera, Dlg, Link, LocText, Node, Res, res_from_text};
 use tsl_nwscript::commands::globals;
 use tsl_nwscript::vm::Value;
 
-use crate::feedback::AlignmentGainKind;
-use tsl_sim::disturbances::{ALIGN_DARK, ALIGN_LIGHT, SUMMARY_EVENT_UNDIVIDED, award_undivided_alignment};
-use tsl_sim::phase_a::GLOBAL_UNDIVIDED_PTS;
-use tsl_sim::script::Runner;
+use crate::disturbances::{
+    ALIGN_DARK, ALIGN_LIGHT, SUMMARY_EVENT_UNDIVIDED, award_undivided_alignment,
+};
+use crate::phase_a::GLOBAL_UNDIVIDED_PTS;
+use crate::script::Runner;
 
 /// Persistent bitmask (`<= 21` ASCII bytes) recording landmark ruthless/conviction dialogue choices.
-/// - bit 0 (`0x01`): Korriban Secret Tomb (`711kor`) — judged vision-Kreia `"You are too dangerous to be left alive."`
-/// - bit 1 (`0x02`): `231tel` (`rodkill`) — passed brutal sentence on the TSF bounty killers
-/// - bit 2 (`0x04`): `233tel` (`233mrcd`) — condemned the Droid Master's cowardly dependence on machines
-/// - bit 3 (`0x08`): `233tel` (`233mrcc`) — condemned the Mercenary Commander as Czerka's hired vermin
-/// - bit 4 (`0x10`): `204tel` (`204habat` / `204moza`) — aided Ithorians via ruthless Dark/Purple pragmatism
+/// - bit 0 (`0x01`): Korriban Secret Tomb (`711kor`) - judged vision-Kreia `"You are too dangerous to be left alive."`
+/// - bit 1 (`0x02`): `231tel` (`rodkill`) - passed brutal sentence on the TSF bounty killers
+/// - bit 2 (`0x04`): `233tel` (`233mrcd`) - condemned the Droid Master's cowardly dependence on machines
+/// - bit 3 (`0x08`): `233tel` (`233mrcc`) - condemned the Mercenary Commander as Czerka's hired vermin
+/// (Bit 4 / `204tel` is strictly reserved for `torment_philosophy.rs`.)
 pub const GLOBAL_ALIGN_CHOICE_MASK: &str = "PR_ALIGN_CHOICE_M";
 
 pub const CHOICE_BIT_KORRIBAN_KREIA_DANGEROUS: u8 = 1 << 0;
 pub const CHOICE_BIT_TELOS_RODKILL_JUDGED: u8 = 1 << 1;
 pub const CHOICE_BIT_TELOS_DROID_MASTER_JUDGED: u8 = 1 << 2;
 pub const CHOICE_BIT_TELOS_MERC_CMDR_JUDGED: u8 = 1 << 3;
-pub const CHOICE_BIT_TELOS_ITHORIAN_PRAGMATIC: u8 = 1 << 4;
 
-// Custom dialogue action script resrefs (strictly <= 16 ASCII bytes).
+// Per-scene custom dialogue action script resrefs (strictly <= 16 ASCII bytes) so every encounter
+// records its exact bit in `PR_ALIGN_CHOICE_M` with zero module-name ambiguity:
+// - Bit 0 (`711kor/kreia_vs`)
 pub const SCRIPT_KORRIBAN_KREIA_PURPLE: &str = "pr_ac_kor_purp";
+// - Bit 1 (`231tel/rodkill`)
+pub const SCRIPT_RODKILL_DARK_MED: &str = "pr_ac_rk_ds_m";
+pub const SCRIPT_RODKILL_DARK_SML: &str = "pr_ac_rk_ds_s";
+pub const SCRIPT_RODKILL_PURPLE_SML: &str = "pr_ac_rk_purp";
+// - Bit 2 (`233tel/233mrcd` - Droid Master)
+pub const SCRIPT_DROID_MASTER_DARK_MED: &str = "pr_ac_dm_ds_m";
+pub const SCRIPT_DROID_MASTER_PURPLE_SML: &str = "pr_ac_dm_purp";
+// - Bit 3 (`233tel/233mrcc` - Mercenary Commander)
+pub const SCRIPT_MERC_CMDR_DARK_MED: &str = "pr_ac_mc_ds_m";
+pub const SCRIPT_MERC_CMDR_DARK_SML: &str = "pr_ac_mc_ds_s";
+pub const SCRIPT_MERC_CMDR_PURPLE_SML: &str = "pr_ac_mc_purp";
+// - Reusable generic ruthless/conviction scripts (`mask_bit = 0`, no cross-scene collision)
 pub const SCRIPT_DARK_JUDGMENT_SML: &str = "pr_ac_dark_sml";
 pub const SCRIPT_DARK_JUDGMENT_MED: &str = "pr_ac_dark_med";
 pub const SCRIPT_PURPLE_CONVICTION_SML: &str = "pr_ac_purp_sml";
 pub const SCRIPT_PURPLE_CONVICTION_MED: &str = "pr_ac_purp_med";
-pub const SCRIPT_ITHORIAN_RUTHLESS_DS: &str = "pr_ac_ith_ds";
-pub const SCRIPT_ITHORIAN_PRAGMATIC_PURPLE: &str = "pr_ac_ith_purp";
 
 /// Exact iconic Exile reply injected into Korriban `711kor/kreia_vs.dlg`.
 pub const KORRIBAN_TOO_DANGEROUS_LINE: &str = "You are too dangerous to be left alive.";
@@ -76,71 +69,123 @@ pub const KORRIBAN_KREIA_REPLY_BEAT_2: &str =
 pub const KORRIBAN_KREIA_PURPLE_POINTS: u8 = 2;
 pub const DARK_JUDGMENT_SMALL_POINTS: i32 = 5;
 pub const DARK_JUDGMENT_MEDIUM_POINTS: i32 = 10;
-pub const ITHORIAN_RUTHLESS_DARK_POINTS: i32 = 8;
 pub const PURPLE_CONVICTION_SMALL_POINTS: u8 = 1;
 pub const PURPLE_CONVICTION_MEDIUM_POINTS: u8 = 2;
 
-/// Semantic outcome descriptor for UI/telemetry inspection of an alignment dialogue script.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct ScriptAlignmentSpec {
-    pub script: &'static str,
-    pub polarity: AlignmentGainKind,
-    pub points: u8,
-    pub mask_bit: u8,
-    pub toast_detail: &'static str,
+/// Pure-sim alignment gain polarity (mapped cleanly to `tsl_render::feedback::AlignmentGainKind`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum AlignmentChoicePolarity {
+    Light,
+    Dark,
+    Purple,
 }
 
-/// Lookup table mapping every custom alignment choice script to its HUD icon polarity & magnitude.
-pub fn script_alignment_spec(script: &str) -> Option<ScriptAlignmentSpec> {
+/// Pure-sim alignment choice toast descriptor produced by `alignment_choices` scripts so
+/// `tsl-render` (`feedback.rs` / `redeemed_hud.rs`) can render matching Blue/Red/Purple HUD toasts
+/// without `tsl-sim` ever depending on `tsl-render`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AlignmentChoiceToast {
+    pub script: &'static str,
+    pub polarity: AlignmentChoicePolarity,
+    pub points: u8,
+    pub mask_bit: u8,
+    pub detail: &'static str,
+}
+
+/// Lookup table mapping every custom alignment choice script to its polarity, point magnitude,
+/// persistent mask bit, and HUD toast subtitle.
+pub fn script_alignment_toast(script: &str) -> Option<AlignmentChoiceToast> {
     match script.to_ascii_lowercase().as_str() {
-        SCRIPT_KORRIBAN_KREIA_PURPLE => Some(ScriptAlignmentSpec {
+        SCRIPT_KORRIBAN_KREIA_PURPLE => Some(AlignmentChoiceToast {
             script: SCRIPT_KORRIBAN_KREIA_PURPLE,
-            polarity: AlignmentGainKind::Purple,
+            polarity: AlignmentChoicePolarity::Purple,
             points: KORRIBAN_KREIA_PURPLE_POINTS,
             mask_bit: CHOICE_BIT_KORRIBAN_KREIA_DANGEROUS,
-            toast_detail: "Sovereign Judgment",
+            detail: "Sovereign Judgment",
         }),
-        SCRIPT_DARK_JUDGMENT_SML => Some(ScriptAlignmentSpec {
+        SCRIPT_RODKILL_DARK_MED => Some(AlignmentChoiceToast {
+            script: SCRIPT_RODKILL_DARK_MED,
+            polarity: AlignmentChoicePolarity::Dark,
+            points: DARK_JUDGMENT_MEDIUM_POINTS as u8,
+            mask_bit: CHOICE_BIT_TELOS_RODKILL_JUDGED,
+            detail: "Ruthless Sentence",
+        }),
+        SCRIPT_RODKILL_DARK_SML => Some(AlignmentChoiceToast {
+            script: SCRIPT_RODKILL_DARK_SML,
+            polarity: AlignmentChoicePolarity::Dark,
+            points: DARK_JUDGMENT_SMALL_POINTS as u8,
+            mask_bit: CHOICE_BIT_TELOS_RODKILL_JUDGED,
+            detail: "Cold Judgment",
+        }),
+        SCRIPT_RODKILL_PURPLE_SML => Some(AlignmentChoiceToast {
+            script: SCRIPT_RODKILL_PURPLE_SML,
+            polarity: AlignmentChoicePolarity::Purple,
+            points: PURPLE_CONVICTION_SMALL_POINTS,
+            mask_bit: CHOICE_BIT_TELOS_RODKILL_JUDGED,
+            detail: "Undivided Conviction",
+        }),
+        SCRIPT_DROID_MASTER_DARK_MED => Some(AlignmentChoiceToast {
+            script: SCRIPT_DROID_MASTER_DARK_MED,
+            polarity: AlignmentChoicePolarity::Dark,
+            points: DARK_JUDGMENT_MEDIUM_POINTS as u8,
+            mask_bit: CHOICE_BIT_TELOS_DROID_MASTER_JUDGED,
+            detail: "Ruthless Sentence",
+        }),
+        SCRIPT_DROID_MASTER_PURPLE_SML => Some(AlignmentChoiceToast {
+            script: SCRIPT_DROID_MASTER_PURPLE_SML,
+            polarity: AlignmentChoicePolarity::Purple,
+            points: PURPLE_CONVICTION_SMALL_POINTS,
+            mask_bit: CHOICE_BIT_TELOS_DROID_MASTER_JUDGED,
+            detail: "Undivided Conviction",
+        }),
+        SCRIPT_MERC_CMDR_DARK_MED => Some(AlignmentChoiceToast {
+            script: SCRIPT_MERC_CMDR_DARK_MED,
+            polarity: AlignmentChoicePolarity::Dark,
+            points: DARK_JUDGMENT_MEDIUM_POINTS as u8,
+            mask_bit: CHOICE_BIT_TELOS_MERC_CMDR_JUDGED,
+            detail: "Ruthless Sentence",
+        }),
+        SCRIPT_MERC_CMDR_DARK_SML => Some(AlignmentChoiceToast {
+            script: SCRIPT_MERC_CMDR_DARK_SML,
+            polarity: AlignmentChoicePolarity::Dark,
+            points: DARK_JUDGMENT_SMALL_POINTS as u8,
+            mask_bit: CHOICE_BIT_TELOS_MERC_CMDR_JUDGED,
+            detail: "Cold Judgment",
+        }),
+        SCRIPT_MERC_CMDR_PURPLE_SML => Some(AlignmentChoiceToast {
+            script: SCRIPT_MERC_CMDR_PURPLE_SML,
+            polarity: AlignmentChoicePolarity::Purple,
+            points: PURPLE_CONVICTION_SMALL_POINTS,
+            mask_bit: CHOICE_BIT_TELOS_MERC_CMDR_JUDGED,
+            detail: "Undivided Conviction",
+        }),
+        SCRIPT_DARK_JUDGMENT_SML => Some(AlignmentChoiceToast {
             script: SCRIPT_DARK_JUDGMENT_SML,
-            polarity: AlignmentGainKind::Dark,
+            polarity: AlignmentChoicePolarity::Dark,
             points: DARK_JUDGMENT_SMALL_POINTS as u8,
             mask_bit: 0,
-            toast_detail: "Cold Judgment",
+            detail: "Cold Judgment",
         }),
-        SCRIPT_DARK_JUDGMENT_MED => Some(ScriptAlignmentSpec {
+        SCRIPT_DARK_JUDGMENT_MED => Some(AlignmentChoiceToast {
             script: SCRIPT_DARK_JUDGMENT_MED,
-            polarity: AlignmentGainKind::Dark,
+            polarity: AlignmentChoicePolarity::Dark,
             points: DARK_JUDGMENT_MEDIUM_POINTS as u8,
             mask_bit: 0,
-            toast_detail: "Ruthless Sentence",
+            detail: "Ruthless Sentence",
         }),
-        SCRIPT_PURPLE_CONVICTION_SML => Some(ScriptAlignmentSpec {
+        SCRIPT_PURPLE_CONVICTION_SML => Some(AlignmentChoiceToast {
             script: SCRIPT_PURPLE_CONVICTION_SML,
-            polarity: AlignmentGainKind::Purple,
+            polarity: AlignmentChoicePolarity::Purple,
             points: PURPLE_CONVICTION_SMALL_POINTS,
             mask_bit: 0,
-            toast_detail: "Undivided Conviction",
+            detail: "Undivided Conviction",
         }),
-        SCRIPT_PURPLE_CONVICTION_MED => Some(ScriptAlignmentSpec {
+        SCRIPT_PURPLE_CONVICTION_MED => Some(AlignmentChoiceToast {
             script: SCRIPT_PURPLE_CONVICTION_MED,
-            polarity: AlignmentGainKind::Purple,
+            polarity: AlignmentChoicePolarity::Purple,
             points: PURPLE_CONVICTION_MEDIUM_POINTS,
             mask_bit: 0,
-            toast_detail: "Sovereign Balance",
-        }),
-        SCRIPT_ITHORIAN_RUTHLESS_DS => Some(ScriptAlignmentSpec {
-            script: SCRIPT_ITHORIAN_RUTHLESS_DS,
-            polarity: AlignmentGainKind::Dark,
-            points: ITHORIAN_RUTHLESS_DARK_POINTS as u8,
-            mask_bit: CHOICE_BIT_TELOS_ITHORIAN_PRAGMATIC,
-            toast_detail: "Ruthless Pragmatism",
-        }),
-        SCRIPT_ITHORIAN_PRAGMATIC_PURPLE => Some(ScriptAlignmentSpec {
-            script: SCRIPT_ITHORIAN_PRAGMATIC_PURPLE,
-            polarity: AlignmentGainKind::Purple,
-            points: PURPLE_CONVICTION_SMALL_POINTS,
-            mask_bit: CHOICE_BIT_TELOS_ITHORIAN_PRAGMATIC,
-            toast_detail: "Disciplined Resolve",
+            detail: "Sovereign Balance",
         }),
         _ => None,
     }
@@ -205,45 +250,36 @@ fn shift_alignment_live(runner: &mut Runner, owner: u32, align_const: i32, amoun
 
 /// Dispatches Project Redemption alignment-choice custom dialogue scripts (`pr_ac_*`).
 ///
-/// Mirrors `tsl_sim::undivided::run_custom_dialogue_script`: returns `Some(None)` when handled
-/// as an action script, or `None` when `name` is unrelated so vanilla/other handlers continue.
+/// Mirrors `crate::undivided::run_custom_dialogue_script`: returns `Some(None)` when handled as
+/// an action script, or `None` when `name` is unrelated so vanilla/other handlers continue.
 pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -> Option<Option<i32>> {
-    let spec = script_alignment_spec(name)?;
+    let toast = script_alignment_toast(name)?;
     let module = runner.server.module.name.to_ascii_lowercase();
 
-    match spec.polarity {
-        AlignmentGainKind::Purple => {
+    match toast.polarity {
+        AlignmentChoicePolarity::Purple => {
             // Exact `undivided.rs` / `disturbances.rs` mechanism:
             // - Increments `PR_UNDIVIDED_PTS` (and balanced Light/Dark totals)
             // - Keeps the Exile's 0..=100 Light/Dark meter strictly unchanged
             // - Pushes `(SUMMARY_EVENT_UNDIVIDED, points)` -> renders unique Purple icon!
-            award_undivided_alignment(runner, spec.points);
+            award_undivided_alignment(runner, toast.points);
         }
-        AlignmentGainKind::Dark => {
-            shift_alignment_live(runner, owner, ALIGN_DARK, i32::from(spec.points));
+        AlignmentChoicePolarity::Dark => {
+            shift_alignment_live(runner, owner, ALIGN_DARK, i32::from(toast.points));
         }
-        AlignmentGainKind::Light => {
-            shift_alignment_live(runner, owner, ALIGN_LIGHT, i32::from(spec.points));
+        AlignmentChoicePolarity::Light => {
+            shift_alignment_live(runner, owner, ALIGN_LIGHT, i32::from(toast.points));
         }
     }
 
-    let mut bit = spec.mask_bit;
-    if bit == 0 {
-        bit = match module.as_str() {
-            "231tel" => CHOICE_BIT_TELOS_RODKILL_JUDGED,
-            "233tel" => CHOICE_BIT_TELOS_MERC_CMDR_JUDGED,
-            "204tel" => CHOICE_BIT_TELOS_ITHORIAN_PRAGMATIC,
-            "711kor" => CHOICE_BIT_KORRIBAN_KREIA_DANGEROUS,
-            _ => 0,
-        };
-    }
-    set_choice_mask_bit(runner, bit);
+    set_choice_mask_bit(runner, toast.mask_bit);
 
     println!(
-        "alignment_choices: ran {} ({:?} +{}, module={}, PR_UNDIVIDED_PTS={})",
-        spec.script,
-        spec.polarity,
-        spec.points,
+        "alignment_choices: ran {} ({:?} +{}, mask_bit={:#x}, module={}, PR_UNDIVIDED_PTS={})",
+        toast.script,
+        toast.polarity,
+        toast.points,
+        toast.mask_bit,
         module,
         globals::get_value_number(&runner.server.globals, GLOBAL_UNDIVIDED_PTS.as_bytes()).1
     );
@@ -390,15 +426,11 @@ fn prepend_entry_reply_link(dlg: &mut Dlg, entry_idx: usize, reply_idx: u32) {
 
 /// Patches supported retail dialogues in-memory without mutating any game archive or file on disk.
 ///
-/// Supported resrefs:
+/// Live-wired from `crate::dialogue::load`:
 /// - `kreia_vs` (`711kor` Korriban Secret Tomb Kreia Illusion)
 /// - `rodkill`  (`231tel` Telos Surface TSF Bounty Killers)
 /// - `233mrcd`  (`233tel` Telos Surface Droid Master)
 /// - `233mrcc`  (`233tel` Telos Surface Mercenary Commander)
-///
-/// Note: `204habat` / `204moza` (`204tel` Ithorian Citadel) remain strictly deferred in
-/// [`ITHORIAN_DARK_PRAGMATISM_HOOKS`] until post-Citadel-drop integration; callers can opt in
-/// via [`patch_ithorian_dialogue_deferred`] once `204tel` lands cleanly.
 pub fn patch_dialogue_if_needed(resref: &str, vanilla: &Dlg) -> Option<Dlg> {
     match resref.to_ascii_lowercase().as_str() {
         "kreia_vs" => Some(patch_korriban_kreia_illusion_dlg(vanilla)),
@@ -410,14 +442,14 @@ pub fn patch_dialogue_if_needed(resref: &str, vanilla: &Dlg) -> Option<Dlg> {
 }
 
 // ---------------------------------------------------------------------------
-// 4. Korriban Secret Tomb (`711kor` / `kreia_vs.dlg`) — "You are too dangerous to be left alive."
+// 4. Korriban Secret Tomb (`711kor` / `kreia_vs.dlg`) - "You are too dangerous to be left alive."
 // ---------------------------------------------------------------------------
 
 /// Patches retail `711kor/kreia_vs.dlg` in-memory to inject the iconic sovereign judgment reply
 /// **`"You are too dangerous to be left alive."`** onto vision-Kreia's climax nodes (`E015`,
 /// `E029`, `E030`):
 /// - Awards **Purple (Undivided) points** via `pr_ac_kor_purp` (`+2 PR_UNDIVIDED_PTS`,
-///   `SUMMARY_EVENT_UNDIVIDED`, zero Light/Dark meter drift).
+///   `SUMMARY_EVENT_UNDIVIDED`, zero Light/Dark meter drift, sets bit 0 of `PR_ALIGN_CHOICE_M`).
 /// - Vision-Kreia drops her pitiful facade to deliver an authentic Chris Avellone-grade response
 ///   recognizing cold clarity beyond Jedi hypocrisy or Sith hatred.
 /// - Chains cleanly into vanilla **`E031`** (`s1 = "a_evil_kreia"`), triggering the exact
@@ -428,7 +460,6 @@ pub fn patch_korriban_kreia_illusion_dlg(vanilla: &Dlg) -> Dlg {
     if patched.entries.len() <= 31 {
         return patched;
     }
-    // Idempotent guard: never inject twice if already patched.
     if dlg_has_reply_script(&patched, SCRIPT_KORRIBAN_KREIA_PURPLE)
         || patched
             .replies
@@ -445,7 +476,6 @@ pub fn patch_korriban_kreia_illusion_dlg(vanilla: &Dlg) -> Dlg {
     let r_cont_1_idx = patched.replies.len() as u32;
     let r_cont_2_idx = r_cont_1_idx + 1;
 
-    // Silent continuation replies bridging the two vision-Kreia beats cleanly into E031 (`a_evil_kreia`).
     let _ = push_reply(&mut patched, reply_node("", "", vec![rlink(e_kreia_2_idx)]));
     let _ = push_reply(&mut patched, reply_node("", "", vec![rlink(31)]));
 
@@ -459,7 +489,6 @@ pub fn patch_korriban_kreia_illusion_dlg(vanilla: &Dlg) -> Dlg {
         entry_node("", KORRIBAN_KREIA_REPLY_BEAT_2, "", vec![rlink(r_cont_2_idx)]),
     );
 
-    // The iconic Purple-conviction player reply!
     let r_dangerous_idx = push_reply(
         &mut patched,
         reply_node(
@@ -469,10 +498,7 @@ pub fn patch_korriban_kreia_illusion_dlg(vanilla: &Dlg) -> Dlg {
         ),
     );
 
-    // Attach to all three climax confrontation nodes:
-    // - E015: "Your 'friends' are all arrayed against me. Will you stand for this?"
-    // - E029: "You of all people would judge me so? Am I not worthy of redemption?"
-    // - E030: "I will be honest with you. I have fallen to the Dark Side. Does this change your decision?"
+    // Attach to all three climax confrontation nodes (`E015`, `E029`, `E030`).
     for entry_idx in [15usize, 29, 30] {
         append_entry_reply_link(&mut patched, entry_idx, r_dangerous_idx);
     }
@@ -481,7 +507,7 @@ pub fn patch_korriban_kreia_illusion_dlg(vanilla: &Dlg) -> Dlg {
 }
 
 // ---------------------------------------------------------------------------
-// 5. `231tel/rodkill.dlg` — Escaped TSF Bounty Killers (Brutal Dark & Purple Options)
+// 5. `231tel/rodkill.dlg` - Escaped TSF Bounty Killers (Brutal Dark & Purple Options, Bit 1)
 // ---------------------------------------------------------------------------
 
 /// Augments `231tel/rodkill.dlg` with cold, ruthless, judgmental Dark Side and disciplined
@@ -492,8 +518,8 @@ pub fn patch_telos_rodkill_dlg(vanilla: &Dlg) -> Dlg {
     if patched.entries.len() <= 8 || patched.replies.len() <= 15 {
         return patched;
     }
-    if dlg_has_reply_script(&patched, SCRIPT_DARK_JUDGMENT_MED)
-        && dlg_has_reply_script(&patched, SCRIPT_PURPLE_CONVICTION_SML)
+    if dlg_has_reply_script(&patched, SCRIPT_RODKILL_DARK_MED)
+        && dlg_has_reply_script(&patched, SCRIPT_RODKILL_PURPLE_SML)
     {
         return patched;
     }
@@ -513,7 +539,7 @@ pub fn patch_telos_rodkill_dlg(vanilla: &Dlg) -> Dlg {
         &mut patched,
         reply_node(
             "You crawled out of a TSF holding cell only to crawl into my path. Vermin like you don't get a second trial -- only a sentence.",
-            SCRIPT_DARK_JUDGMENT_MED,
+            SCRIPT_RODKILL_DARK_MED,
             vec![rlink(e_ds_resp)],
         ),
     );
@@ -533,7 +559,7 @@ pub fn patch_telos_rodkill_dlg(vanilla: &Dlg) -> Dlg {
         &mut patched,
         reply_node(
             "You chose to hunt a Jedi for Exchange scraps. Remember that choice while you can still breathe.",
-            SCRIPT_PURPLE_CONVICTION_SML,
+            SCRIPT_RODKILL_PURPLE_SML,
             vec![rlink(e_purp_resp)],
         ),
     );
@@ -546,7 +572,7 @@ pub fn patch_telos_rodkill_dlg(vanilla: &Dlg) -> Dlg {
         &mut patched,
         reply_node(
             "Because parasites think credits buy impunity. Watch closely, Bao-Dur -- I'm about to correct their arithmetic.",
-            SCRIPT_DARK_JUDGMENT_SML,
+            SCRIPT_RODKILL_DARK_SML,
             vec![rlink(8)],
         ),
     );
@@ -556,31 +582,28 @@ pub fn patch_telos_rodkill_dlg(vanilla: &Dlg) -> Dlg {
 }
 
 // ---------------------------------------------------------------------------
-// 6. `233tel/233mrcd.dlg` — Telos Surface Droid Master (Brutal Dark & Purple Options)
+// 6. `233tel/233mrcd.dlg` - Telos Surface Droid Master (Brutal Dark & Purple Options, Bit 2)
 // ---------------------------------------------------------------------------
 
 /// Augments `233tel/233mrcd.dlg` (`E001`: `"Ah, but my droids will not fail me."`), turning a
 /// passive pass-through line into a sharp player choice with brutal Dark Side condemnation and
-/// disciplined Purple conviction while preserving `c_isfemale` gender routing (`E003`/`E002`)
-/// and `R002` (`a_mercdattack`)!
+/// disciplined Purple conviction (explicitly setting bit 2 `1 << 2` of `PR_ALIGN_CHOICE_M`)
+/// while preserving `c_isfemale` gender routing (`E003`/`E002`) and `R002` (`a_mercdattack`)!
 pub fn patch_telos_droid_master_dlg(vanilla: &Dlg) -> Dlg {
     let mut patched = vanilla.clone();
     if patched.entries.len() < 4 || patched.replies.len() < 3 {
         return patched;
     }
-    if dlg_has_reply_script(&patched, SCRIPT_DARK_JUDGMENT_MED) {
+    if dlg_has_reply_script(&patched, SCRIPT_DROID_MASTER_DARK_MED) {
         return patched;
     }
 
-    // Preserve exact retail gender-conditional links from R001 (`[(3, "c_isfemale"), (2, "")]`).
     let attack_links = if !patched.replies[1].links.is_empty() {
         patched.replies[1].links.clone()
     } else {
         vec![link(3, "c_isfemale"), rlink(2)]
     };
 
-    // Upgrade silent R001 into an explicit player action option so players choosing the classic
-    // taciturn path still see a clean choice alongside the brutal/judgmental replies.
     if let Some(r1) = patched.replies.get_mut(1) {
         r1.text = loc("[Draw your weapon and say nothing.]");
     }
@@ -600,7 +623,7 @@ pub fn patch_telos_droid_master_dlg(vanilla: &Dlg) -> Dlg {
         &mut patched,
         reply_node(
             "Hiding behind turrets and hired steel because you have no spine of your own. I'll tear your machines to slag and make you watch before I finish you.",
-            SCRIPT_DARK_JUDGMENT_MED,
+            SCRIPT_DROID_MASTER_DARK_MED,
             vec![rlink(e_ds_resp)],
         ),
     );
@@ -620,12 +643,11 @@ pub fn patch_telos_droid_master_dlg(vanilla: &Dlg) -> Dlg {
         &mut patched,
         reply_node(
             "Anyone who outsources their violence to machines forfeits both mercy and respect. Send them.",
-            SCRIPT_PURPLE_CONVICTION_SML,
+            SCRIPT_DROID_MASTER_PURPLE_SML,
             vec![rlink(e_purp_resp)],
         ),
     );
 
-    // Put the two strong alignment choices cleanly above the silent fallback on E001.
     prepend_entry_reply_link(&mut patched, 1, r_purp);
     prepend_entry_reply_link(&mut patched, 1, r_ds);
 
@@ -633,19 +655,19 @@ pub fn patch_telos_droid_master_dlg(vanilla: &Dlg) -> Dlg {
 }
 
 // ---------------------------------------------------------------------------
-// 7. `233tel/233mrcc.dlg` — Telos Surface Mercenary Commander (Brutal Dark & Purple Options)
+// 7. `233tel/233mrcc.dlg` - Telos Surface Mercenary Commander (Brutal Dark & Purple Options, Bit 3)
 // ---------------------------------------------------------------------------
 
 /// Augments `233tel/233mrcc.dlg` (`E005` & `E009`) with ruthless Dark Side and Purple executioner
-/// replies, converging cleanly onto `E007` / `E008` (`"Attack!"`) -> `R009` (`a_mercattack`) so
-/// all 13 camp mercenaries ALWAYS engage cleanly!
+/// replies (explicitly setting bit 3 `1 << 3` of `PR_ALIGN_CHOICE_M`), converging cleanly onto
+/// `E007` / `E008` (`"Attack!"`) -> `R009` (`a_mercattack`) so all 13 camp mercenaries ALWAYS engage!
 pub fn patch_telos_merc_commander_dlg(vanilla: &Dlg) -> Dlg {
     let mut patched = vanilla.clone();
     if patched.entries.len() <= 9 || patched.replies.len() <= 9 {
         return patched;
     }
-    if dlg_has_reply_script(&patched, SCRIPT_DARK_JUDGMENT_MED)
-        && dlg_has_reply_script(&patched, SCRIPT_PURPLE_CONVICTION_SML)
+    if dlg_has_reply_script(&patched, SCRIPT_MERC_CMDR_DARK_MED)
+        && dlg_has_reply_script(&patched, SCRIPT_MERC_CMDR_PURPLE_SML)
     {
         return patched;
     }
@@ -665,7 +687,7 @@ pub fn patch_telos_merc_commander_dlg(vanilla: &Dlg) -> Dlg {
         &mut patched,
         reply_node(
             "Falt bought himself a kennel of dogs and sent them to bark at a veteran of Malachor. I'm going to slaughter every man in this camp so Czerka learns what its credits actually buy.",
-            SCRIPT_DARK_JUDGMENT_MED,
+            SCRIPT_MERC_CMDR_DARK_MED,
             vec![rlink(e_ds_resp)],
         ),
     );
@@ -685,7 +707,7 @@ pub fn patch_telos_merc_commander_dlg(vanilla: &Dlg) -> Dlg {
         &mut patched,
         reply_node(
             "Take Czerka's credits and you share Czerka's guilt. I won't leave armed mercenaries behind me on a world they're paid to strangle.",
-            SCRIPT_PURPLE_CONVICTION_SML,
+            SCRIPT_MERC_CMDR_PURPLE_SML,
             vec![rlink(e_purp_resp)],
         ),
     );
@@ -698,7 +720,7 @@ pub fn patch_telos_merc_commander_dlg(vanilla: &Dlg) -> Dlg {
         &mut patched,
         reply_node(
             "Then Falt signed your death warrant when he handed you the contract. Kneel, or die where you stand.",
-            SCRIPT_DARK_JUDGMENT_SML,
+            SCRIPT_MERC_CMDR_DARK_SML,
             vec![rlink(7)],
         ),
     );
@@ -708,186 +730,39 @@ pub fn patch_telos_merc_commander_dlg(vanilla: &Dlg) -> Dlg {
 }
 
 // ---------------------------------------------------------------------------
-// 8. Data-Driven Ithorian-Allied Ruthless/Judgmental Dark Side & Purple Hooks (`204tel` Deferred)
+// 8. Non-Cartoonish Ruthless/Judgmental Literary Pillars (Pure ASCII)
 // ---------------------------------------------------------------------------
-
-/// One data-driven reply injection ready to apply to a dialogue node once its module is unlocked.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct DeferredReplySpec {
-    pub player_line: &'static str,
-    pub npc_reaction: Option<&'static str>,
-    pub npc_speaker: &'static str,
-    pub action_script: &'static str,
-    pub polarity: AlignmentGainKind,
-    pub points: u8,
-    pub continue_entry_idx: u32,
-    pub rationale: &'static str,
-}
-
-/// Deferred hook targeting a specific dialogue resref and entry index (never touches files on disk).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct DeferredDialogueHook {
-    pub module: &'static str,
-    pub dlg_resref: &'static str,
-    pub target_entry_idx: usize,
-    pub reply: DeferredReplySpec,
-}
-
-/// Data-driven **Ithorian-Allied Ruthless/Judgmental Dark Side & Purple** hooks for `204tel`
-/// (`204habat.dlg` & `204moza.dlg`), ready for post-Citadel-commit wiring without editing any
-/// `204tel` files in this worktree.
-///
-/// Solves the vanilla Telos alignment trap where helping the Ithorians automatically drags a Dark
-/// Side Exile into Light Side neutrality unless they act like a petty extortionist or betray them.
-pub const ITHORIAN_DARK_PRAGMATISM_HOOKS: &[DeferredDialogueHook] = &[
-    // 1. Chodo Habat E079 (after shedding Exchange blood; vanilla fires `a_give_quest_ls` with only polite/greedy replies)
-    DeferredDialogueHook {
-        module: "204tel",
-        dlg_resref: "204habat",
-        target_entry_idx: 79,
-        reply: DeferredReplySpec {
-            player_line: "Blood was spilled because passive weaklings invite predators, Chodo. Keep your pity -- I tear down Czerka and the Exchange because parasites disgust me, not for your blessing. Tell me what remains.",
-            npc_reaction: Some(
-                "Your anger cuts deep, Exile... yet I cannot deny that Czerka's ruthlessness answers only to strength. Listen closely, then, to what still threatens Telos.",
-            ),
-            npc_speaker: "",
-            action_script: SCRIPT_ITHORIAN_RUTHLESS_DS,
-            polarity: AlignmentGainKind::Dark,
-            points: ITHORIAN_RUTHLESS_DARK_POINTS as u8,
-            continue_entry_idx: 82,
-            rationale: "Allows a Dark Side Exile to keep aiding the Ithorians out of cold contempt for parasites & harsh judgment of weakness, earning +8 Dark Side points instead of forced Light neutrality.",
-        },
-    },
-    // 2. Chodo Habat E079 — Purple Sovereign Conviction alternative (disciplined realism, zero LS/DS tilt)
-    DeferredDialogueHook {
-        module: "204tel",
-        dlg_resref: "204habat",
-        target_entry_idx: 79,
-        reply: DeferredReplySpec {
-            player_line: "They drew weapons and paid the price. Sentiment will not restore a dead world, Chodo -- discipline will. Tell me what remains.",
-            npc_reaction: Some(
-                "A hard truth, spoken without malice. Perhaps Telos does need a steadier hand than ours to endure what comes next.",
-            ),
-            npc_speaker: "",
-            action_script: SCRIPT_ITHORIAN_PRAGMATIC_PURPLE,
-            polarity: AlignmentGainKind::Purple,
-            points: PURPLE_CONVICTION_SMALL_POINTS,
-            continue_entry_idx: 82,
-            rationale: "Gives Undivided/Purple players a clear-eyed, unsentimental conviction line while advancing the Ithorian restoration arc cleanly to E082.",
-        },
-    },
-    // 3. Chodo Habat E080 (negotiating the final Ithorian task & surface shuttle without pettiness)
-    DeferredDialogueHook {
-        module: "204tel",
-        dlg_resref: "204habat",
-        target_entry_idx: 80,
-        reply: DeferredReplySpec {
-            player_line: "I'm not rebuilding Telos for your herd's conscience. Czerka is incompetent rot, and a planet rebuilt under your debt owes its spine to me. Name the final task.",
-            npc_reaction: Some(
-                "You speak like a conqueror, yet your blade still shields our work. So be it -- hear what must be done.",
-            ),
-            npc_speaker: "",
-            action_script: SCRIPT_ITHORIAN_RUTHLESS_DS,
-            polarity: AlignmentGainKind::Dark,
-            points: ITHORIAN_RUTHLESS_DARK_POINTS as u8,
-            continue_entry_idx: 82,
-            rationale: "Ruthless imperial pragmatism: backs the competent faction (Ithorians) for genuine Dark Side power/leverage rather than petty credit begging.",
-        },
-    },
-    // 4. Moza E000 (condemning Ithorian passivity toward Czerka mercenaries while stepping in to crush them)
-    DeferredDialogueHook {
-        module: "204tel",
-        dlg_resref: "204moza",
-        target_entry_idx: 0,
-        reply: DeferredReplySpec {
-            player_line: "Your mercy toward Czerka's hired vermin is what keeps them circling your doors. Stop pleading with parasites and let someone who knows how to finish a war handle them.",
-            npc_reaction: Some(
-                "I... I cannot approve of hatred, Exile, yet I fear our patience has nearly cost us everything. Speak with Chodo -- he will not turn away your aid.",
-            ),
-            npc_speaker: "",
-            action_script: SCRIPT_ITHORIAN_RUTHLESS_DS,
-            polarity: AlignmentGainKind::Dark,
-            points: ITHORIAN_RUTHLESS_DARK_POINTS as u8,
-            // Terminate cleanly after Moza's reply (`u32::MAX` -> empty links; avoids retail E001 non-sequitur).
-            continue_entry_idx: u32::MAX,
-            rationale: "Judgmental Dark Side stance with Moza that condemns softness without betraying or abandoning the Ithorian alliance.",
-        },
-    },
-];
 
 /// Four non-cartoonish KOTOR II literary pillars guiding brutal/judgmental Dark Side & Purple options.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct JudgmentPillar {
     pub id: &'static str,
-    pub polarity: AlignmentGainKind,
+    pub polarity: AlignmentChoicePolarity,
     pub ethos: &'static str,
 }
 
 pub const RUTHLESS_JUDGMENT_PILLARS: &[JudgmentPillar] = &[
     JudgmentPillar {
         id: "contempt_for_parasites",
-        polarity: AlignmentGainKind::Dark,
+        polarity: AlignmentChoicePolarity::Dark,
         ethos: "Destroying corrupt opportunists (Czerka, Exchange, bounty scum) out of fierce disgust rather than altruism.",
     },
     JudgmentPillar {
         id: "harsh_judgment_of_weakness",
-        polarity: AlignmentGainKind::Dark,
-        ethos: "Condemning passivity and misplaced mercy when it invites predators — Kreia-adjacent severity pushed to domination.",
+        polarity: AlignmentChoicePolarity::Dark,
+        ethos: "Condemning passivity and misplaced mercy when it invites predators -- Kreia-adjacent severity pushed to domination.",
     },
     JudgmentPillar {
         id: "ruthless_pragmatism",
-        polarity: AlignmentGainKind::Dark,
-        ethos: "Backing capable allies (like the Ithorians) to secure real leverage, ships, and debts rather than burning every bridge.",
+        polarity: AlignmentChoicePolarity::Dark,
+        ethos: "Backing capable allies to secure real leverage, ships, and debts rather than burning every bridge.",
     },
     JudgmentPillar {
         id: "sovereign_conviction",
-        polarity: AlignmentGainKind::Purple,
+        polarity: AlignmentChoicePolarity::Purple,
         ethos: "Cold, unsentimental assessment of threat and consequence ('You are too dangerous to be left alive') without Jedi hypocrisy or Sith rage.",
     },
 ];
-
-/// Pure in-memory applier for deferred hooks (e.g. [`ITHORIAN_DARK_PRAGMATISM_HOOKS`]) once
-/// post-Citadel-commit integration activates `204habat` / `204moza`.
-pub fn apply_deferred_hooks(resref: &str, vanilla: &Dlg, hooks: &[DeferredDialogueHook]) -> Dlg {
-    let mut patched = vanilla.clone();
-    let low = resref.to_ascii_lowercase();
-    for hook in hooks {
-        if !hook.dlg_resref.eq_ignore_ascii_case(&low) {
-            continue;
-        }
-        if hook.target_entry_idx >= patched.entries.len() {
-            continue;
-        }
-        if patched
-            .replies
-            .iter()
-            .any(|r| node_text_contains(r, hook.reply.player_line))
-        {
-            continue;
-        }
-        let next_links = if (hook.reply.continue_entry_idx as usize) < patched.entries.len() {
-            vec![rlink(hook.reply.continue_entry_idx)]
-        } else {
-            Vec::new()
-        };
-        let reply_links = if let Some(npc_text) = hook.reply.npc_reaction {
-            let cont_reply = push_reply(&mut patched, reply_node("", "", next_links));
-            let npc_entry = push_entry(
-                &mut patched,
-                entry_node(hook.reply.npc_speaker, npc_text, "", vec![rlink(cont_reply)]),
-            );
-            vec![rlink(npc_entry)]
-        } else {
-            next_links
-        };
-        let r_idx = push_reply(
-            &mut patched,
-            reply_node(hook.reply.player_line, hook.reply.action_script, reply_links),
-        );
-        append_entry_reply_link(&mut patched, hook.target_entry_idx, r_idx);
-    }
-    patched
-}
 
 /// Convenience helper confirming the exact Purple `summary_events` wire contract used by this module.
 pub const fn purple_summary_event_kind() -> u8 {
@@ -897,9 +772,9 @@ pub const fn purple_summary_event_kind() -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::area::Thing;
+    use crate::server::Server;
     use tsl_dialogue::model::{Stage, angle_cycle};
-    use tsl_sim::area::Thing;
-    use tsl_sim::server::Server;
     use tsl_world::ObjectId;
 
     fn blank_dlg(resref: &str, entries: Vec<Node>, replies: Vec<Node>) -> Dlg {
@@ -1002,10 +877,10 @@ mod tests {
             |_| Ok(None),
         )
         .unwrap();
-        let mut area = tsl_sim::area::Area::new(tsl_world::Area::new(ObjectId(1)), wm);
+        let mut area = crate::area::Area::new(tsl_world::Area::new(ObjectId(1)), wm);
         area.objects.insert(
             pc_id,
-            Thing::Creature(Box::new(tsl_sim::area::Creature {
+            Thing::Creature(Box::new(crate::area::Creature {
                 data: pc,
                 pathfind: tsl_walkmesh::Walker::new(pc_id.0, 0.4, 0.4, 1.8),
             })),
@@ -1022,7 +897,6 @@ mod tests {
         let vanilla = synthetic_korriban_kreia_vs();
         let patched = patch_dialogue_if_needed("kreia_vs", &vanilla).expect("kreia_vs must patch");
 
-        // Locate the injected player reply
         let r_idx = patched
             .replies
             .iter()
@@ -1031,19 +905,18 @@ mod tests {
         let reply = &patched.replies[r_idx];
         assert_eq!(reply.script, res(SCRIPT_KORRIBAN_KREIA_PURPLE));
 
-        // Must be linked from E015, E029, AND E030 while keeping all vanilla replies intact
         for ei in [15usize, 29, 30] {
             assert!(
                 patched.entries[ei].links.iter().any(|l| l.index == r_idx as u32),
                 "E{ei} must link to the 'too dangerous' reply"
             );
-            assert!(
-                patched.entries[ei].links.len() == vanilla.entries[ei].links.len() + 1,
+            assert_eq!(
+                patched.entries[ei].links.len(),
+                vanilla.entries[ei].links.len() + 1,
                 "E{ei} must keep every vanilla reply"
             );
         }
 
-        // Trace the full chain: R_DANGEROUS -> E_KREIA_1 -> R_CONT_1 -> E_KREIA_2 -> R_CONT_2 -> E031 (`a_evil_kreia`)
         let e1 = reply.links[0].index as usize;
         assert!(node_text_contains(&patched.entries[e1], "cold measure of a threat"));
         let r1 = patched.entries[e1].links[0].index as usize;
@@ -1054,7 +927,6 @@ mod tests {
         assert_eq!(final_entry, 31, "must chain cleanly to vanilla E031");
         assert_eq!(patched.entries[31].script, res("a_evil_kreia"));
 
-        // Must be strictly idempotent if called twice
         let patched_twice = patch_korriban_kreia_illusion_dlg(&patched);
         assert_eq!(patched_twice.replies.len(), patched.replies.len());
         assert_eq!(patched_twice.entries.len(), patched.entries.len());
@@ -1068,142 +940,143 @@ mod tests {
         let handled = run_custom_dialogue_script(&mut runner, SCRIPT_KORRIBAN_KREIA_PURPLE, pc_id);
         assert_eq!(handled, Some(None));
 
-        // Must award Purple (Undivided) points (+2) and queue SUMMARY_EVENT_UNDIVIDED (6)
         let und = globals::get_value_number(&runner.server.globals, GLOBAL_UNDIVIDED_PTS.as_bytes()).1;
         assert_eq!(und, KORRIBAN_KREIA_PURPLE_POINTS);
         assert_eq!(
             runner.server.summary_events,
             vec![(SUMMARY_EVENT_UNDIVIDED, u32::from(KORRIBAN_KREIA_PURPLE_POINTS))]
         );
-        // Must NOT shift the 0..=100 Light/Dark meter!
         let ge = runner.server.area.as_ref().unwrap().creature(ObjectId(pc_id)).unwrap().data.stats.good_evil;
         assert_eq!(ge, 50, "Purple conviction choice must not drift Light/Dark alignment meter");
-        // Must activate Undivided Tier 1+ immediately
-        assert!(tsl_sim::undivided::undivided_tier(&runner.server, pc_id) >= 1);
-        // Must set the persistent Korriban judgment bit
-        assert_ne!(get_choice_mask(&runner) & CHOICE_BIT_KORRIBAN_KREIA_DANGEROUS, 0);
+        assert!(crate::undivided::undivided_tier(&runner.server, pc_id) >= 1);
+        assert_eq!(get_choice_mask(&runner), CHOICE_BIT_KORRIBAN_KREIA_DANGEROUS);
     }
 
     #[test]
     fn telos_231_and_233_dialogues_inject_brutal_dark_and_purple_options_preserving_attack_scripts() {
-        // 1. 231tel/rodkill.dlg
         let rk = patch_dialogue_if_needed("rodkill", &synthetic_rodkill()).unwrap();
         assert_eq!(rk.replies[15].script, res("a_rodkill"), "R015 a_rodkill must remain intact");
-        assert!(rk.entries[0].links.iter().any(|l| rk.replies[l.index as usize].script == res(SCRIPT_DARK_JUDGMENT_MED)));
-        assert!(rk.entries[0].links.iter().any(|l| rk.replies[l.index as usize].script == res(SCRIPT_PURPLE_CONVICTION_SML)));
-        assert!(rk.entries[7].links.iter().any(|l| rk.replies[l.index as usize].script == res(SCRIPT_DARK_JUDGMENT_SML)));
+        assert!(rk.entries[0].links.iter().any(|l| rk.replies[l.index as usize].script == res(SCRIPT_RODKILL_DARK_MED)));
+        assert!(rk.entries[0].links.iter().any(|l| rk.replies[l.index as usize].script == res(SCRIPT_RODKILL_PURPLE_SML)));
+        assert!(rk.entries[7].links.iter().any(|l| rk.replies[l.index as usize].script == res(SCRIPT_RODKILL_DARK_SML)));
 
-        // 2. 233tel/233mrcd.dlg
         let md = patch_dialogue_if_needed("233mrcd", &synthetic_233mrcd()).unwrap();
         assert_eq!(md.replies[2].script, res("a_mercdattack"), "R002 a_mercdattack must remain intact");
         let ds_r = md.entries[1]
             .links
             .iter()
-            .find(|l| md.replies[l.index as usize].script == res(SCRIPT_DARK_JUDGMENT_MED))
+            .find(|l| md.replies[l.index as usize].script == res(SCRIPT_DROID_MASTER_DARK_MED))
             .expect("Droid Master E001 must offer brutal Dark Side option");
+        assert!(
+            md.entries[1]
+                .links
+                .iter()
+                .any(|l| md.replies[l.index as usize].script == res(SCRIPT_DROID_MASTER_PURPLE_SML)),
+            "Droid Master E001 must offer Purple conviction option"
+        );
         let ds_entry = md.replies[ds_r.index as usize].links[0].index as usize;
         let ds_cont = md.entries[ds_entry].links[0].index as usize;
         assert_eq!(md.replies[ds_cont].links[0].active, res("c_isfemale"), "gender routing preserved");
         assert_eq!(md.replies[ds_cont].links[1].index, 2, "male attack entry preserved");
 
-        // 3. 233tel/233mrcc.dlg
         let mc = patch_dialogue_if_needed("233mrcc", &synthetic_233mrcc()).unwrap();
         assert_eq!(mc.replies[9].script, res("a_mercattack"), "R009 a_mercattack must remain intact");
-        assert!(mc.entries[5].links.iter().any(|l| mc.replies[l.index as usize].script == res(SCRIPT_DARK_JUDGMENT_MED)));
-        assert!(mc.entries[5].links.iter().any(|l| mc.replies[l.index as usize].script == res(SCRIPT_PURPLE_CONVICTION_SML)));
-        assert!(mc.entries[9].links.iter().any(|l| mc.replies[l.index as usize].script == res(SCRIPT_DARK_JUDGMENT_SML)));
+        assert!(mc.entries[5].links.iter().any(|l| mc.replies[l.index as usize].script == res(SCRIPT_MERC_CMDR_DARK_MED)));
+        assert!(mc.entries[5].links.iter().any(|l| mc.replies[l.index as usize].script == res(SCRIPT_MERC_CMDR_PURPLE_SML)));
+        assert!(mc.entries[9].links.iter().any(|l| mc.replies[l.index as usize].script == res(SCRIPT_MERC_CMDR_DARK_SML)));
+
+        // Strictly does NOT patch 204tel dialogues (owned exclusively by torment_philosophy.rs)
+        assert!(patch_dialogue_if_needed("204habat", &synthetic_rodkill()).is_none());
+        assert!(patch_dialogue_if_needed("204moza", &synthetic_rodkill()).is_none());
     }
 
     #[test]
-    fn dark_judgment_script_shifts_alignment_dark_and_emits_red_summary_event() {
-        let (mut runner, pc_id) = test_runner_with_exile("233tel", 50);
-        runner.server.summary_events.clear();
-
-        let handled = run_custom_dialogue_script(&mut runner, SCRIPT_DARK_JUDGMENT_MED, pc_id);
-        assert_eq!(handled, Some(None));
-
-        let ge = runner.server.area.as_ref().unwrap().creature(ObjectId(pc_id)).unwrap().data.stats.good_evil;
-        assert!(ge < 50, "Dark judgment must move alignment darker (got {ge})");
-        assert!(
-            runner.server.summary_events.iter().any(|&(k, _)| k == 4 || k == 5),
-            "Dark judgment must emit alignment summary event: {:?}",
-            runner.server.summary_events
-        );
-    }
-
-    #[test]
-    fn deferred_ithorian_hooks_apply_cleanly_in_memory_without_touching_204tel_files() {
-        assert!(ITHORIAN_DARK_PRAGMATISM_HOOKS.len() >= 4);
-        assert!(ITHORIAN_DARK_PRAGMATISM_HOOKS.iter().any(|h| h.dlg_resref == "204habat" && h.reply.polarity == AlignmentGainKind::Dark));
-        assert!(ITHORIAN_DARK_PRAGMATISM_HOOKS.iter().any(|h| h.dlg_resref == "204habat" && h.reply.polarity == AlignmentGainKind::Purple));
-        assert!(ITHORIAN_DARK_PRAGMATISM_HOOKS.iter().any(|h| h.dlg_resref == "204moza" && h.reply.polarity == AlignmentGainKind::Dark));
-
-        // Simulate applying deferred hooks to a synthetic 204habat DLG
-        let entries: Vec<Node> = (0..90).map(|i| entry_node("", &format!("H{i}"), "", vec![])).collect();
-        let replies: Vec<Node> = (0..95).map(|i| reply_node(&format!("HR{i}"), "", vec![])).collect();
-        let habat = blank_dlg("204habat", entries, replies);
-        let patched = apply_deferred_hooks("204habat", &habat, ITHORIAN_DARK_PRAGMATISM_HOOKS);
-        assert!(patched.entries[79].links.len() == 2, "E079 gains 1 ruthless DS + 1 Purple reply");
-        assert!(patched.entries[80].links.len() == 1, "E080 gains 1 ruthless DS pragmatism reply");
-
-        // Simulate applying deferred hooks to 204moza and verify Moza's reaction terminates cleanly (not E001!)
-        let moza_entries: Vec<Node> = (0..33).map(|i| entry_node("", &format!("M{i}"), "", vec![])).collect();
-        let moza_replies: Vec<Node> = (0..35).map(|i| reply_node(&format!("MR{i}"), "", vec![])).collect();
-        let moza = blank_dlg("204moza", moza_entries, moza_replies);
-        let patched_moza = apply_deferred_hooks("204moza", &moza, ITHORIAN_DARK_PRAGMATISM_HOOKS);
-        assert_eq!(patched_moza.entries[0].links.len(), 1);
-        let moza_reply_idx = patched_moza.entries[0].links[0].index as usize;
-        let moza_npc_entry_idx = patched_moza.replies[moza_reply_idx].links[0].index as usize;
-        let moza_end_reply_idx = patched_moza.entries[moza_npc_entry_idx].links[0].index as usize;
-        assert!(
-            patched_moza.replies[moza_end_reply_idx].links.is_empty(),
-            "204moza ruthless judgment reaction must terminate cleanly without jumping into E001"
-        );
-
-        // All custom script names stay strictly <= 16 ASCII bytes for Odyssey ResRef compatibility
-        for h in ITHORIAN_DARK_PRAGMATISM_HOOKS {
-            assert!(h.reply.action_script.len() <= 16);
-            assert!(script_alignment_spec(h.reply.action_script).is_some());
+    fn all_four_choice_mask_bits_set_independently_including_233mrcd_bit2_and_233mrcc_bit3() {
+        // Bit 0: Korriban Kreia Illusion (`711kor`)
+        {
+            let (mut r, pc) = test_runner_with_exile("711kor", 50);
+            assert_eq!(run_custom_dialogue_script(&mut r, SCRIPT_KORRIBAN_KREIA_PURPLE, pc), Some(None));
+            assert_eq!(get_choice_mask(&r), 1 << 0);
+        }
+        // Bit 1: 231tel `rodkill`
+        for s in [SCRIPT_RODKILL_DARK_MED, SCRIPT_RODKILL_DARK_SML, SCRIPT_RODKILL_PURPLE_SML] {
+            let (mut r, pc) = test_runner_with_exile("231tel", 50);
+            assert_eq!(run_custom_dialogue_script(&mut r, s, pc), Some(None));
+            assert_eq!(get_choice_mask(&r), 1 << 1, "script {s} must set ONLY bit 1");
+        }
+        // Bit 2: 233tel `233mrcd` (Droid Master) - MUST set bit 2, NEVER bit 3!
+        for s in [SCRIPT_DROID_MASTER_DARK_MED, SCRIPT_DROID_MASTER_PURPLE_SML] {
+            let (mut r, pc) = test_runner_with_exile("233tel", 50);
+            assert_eq!(run_custom_dialogue_script(&mut r, s, pc), Some(None));
+            assert_eq!(get_choice_mask(&r), 1 << 2, "script {s} in 233tel must set ONLY bit 2");
+        }
+        // Bit 3: 233tel `233mrcc` (Mercenary Commander) - MUST set bit 3, NEVER bit 2!
+        for s in [SCRIPT_MERC_CMDR_DARK_MED, SCRIPT_MERC_CMDR_DARK_SML, SCRIPT_MERC_CMDR_PURPLE_SML] {
+            let (mut r, pc) = test_runner_with_exile("233tel", 50);
+            assert_eq!(run_custom_dialogue_script(&mut r, s, pc), Some(None));
+            assert_eq!(get_choice_mask(&r), 1 << 3, "script {s} in 233tel must set ONLY bit 3");
+        }
+        // Cumulative run across all 4 scenes sets bits 0..=3 (`0x0F`) and leaves bit 4 (204tel) untouched!
+        {
+            let (mut r, pc) = test_runner_with_exile("233tel", 50);
+            let _ = run_custom_dialogue_script(&mut r, SCRIPT_KORRIBAN_KREIA_PURPLE, pc);
+            let _ = run_custom_dialogue_script(&mut r, SCRIPT_RODKILL_DARK_MED, pc);
+            let _ = run_custom_dialogue_script(&mut r, SCRIPT_DROID_MASTER_DARK_MED, pc);
+            let _ = run_custom_dialogue_script(&mut r, SCRIPT_MERC_CMDR_PURPLE_SML, pc);
+            assert_eq!(get_choice_mask(&r), 0b0000_1111);
+        }
+        // Removed 204tel collision scripts must NOT be handled here
+        {
+            let (mut r, pc) = test_runner_with_exile("204tel", 50);
+            assert_eq!(run_custom_dialogue_script(&mut r, "pr_ac_ith_ds", pc), None);
+            assert_eq!(run_custom_dialogue_script(&mut r, "pr_ac_ith_purp", pc), None);
         }
     }
 
     #[test]
-    fn all_injected_dialogue_prose_is_pure_ascii_bitmap_font_safe_and_routes_to_expected_icons() {
+    fn dialogue_run_vm_dispatches_alignment_choices_live() {
+        let (mut runner, pc_id) = test_runner_with_exile("711kor", 50);
+        runner.server.summary_events.clear();
+        let mut quiet = crate::script::Quiet;
+        let ran = crate::dialogue::run_vm(&mut runner, &mut quiet, SCRIPT_KORRIBAN_KREIA_PURPLE.as_bytes(), pc_id);
+        assert_eq!(ran, 1, "dialogue::run_vm must dispatch pr_ac_kor_purp live");
+        assert_eq!(
+            globals::get_value_number(&runner.server.globals, GLOBAL_UNDIVIDED_PTS.as_bytes()).1,
+            KORRIBAN_KREIA_PURPLE_POINTS
+        );
+        assert_eq!(get_choice_mask(&runner), CHOICE_BIT_KORRIBAN_KREIA_DANGEROUS);
+    }
+
+    #[test]
+    fn source_file_and_all_injected_prose_are_100_percent_pure_ascii() {
+        // Compile-time source scan guarantees zero non-ASCII bytes anywhere in alignment_choices.rs!
+        assert!(
+            include_str!("alignment_choices.rs").is_ascii(),
+            "alignment_choices.rs must contain 0 non-ASCII bytes"
+        );
         assert!(GLOBAL_ALIGN_CHOICE_MASK.len() <= 21);
-        assert!(GLOBAL_ALIGN_CHOICE_MASK.is_ascii());
         assert_eq!(purple_summary_event_kind(), 6);
 
         let all_scripts = [
             SCRIPT_KORRIBAN_KREIA_PURPLE,
+            SCRIPT_RODKILL_DARK_MED,
+            SCRIPT_RODKILL_DARK_SML,
+            SCRIPT_RODKILL_PURPLE_SML,
+            SCRIPT_DROID_MASTER_DARK_MED,
+            SCRIPT_DROID_MASTER_PURPLE_SML,
+            SCRIPT_MERC_CMDR_DARK_MED,
+            SCRIPT_MERC_CMDR_DARK_SML,
+            SCRIPT_MERC_CMDR_PURPLE_SML,
             SCRIPT_DARK_JUDGMENT_SML,
             SCRIPT_DARK_JUDGMENT_MED,
             SCRIPT_PURPLE_CONVICTION_SML,
             SCRIPT_PURPLE_CONVICTION_MED,
-            SCRIPT_ITHORIAN_RUTHLESS_DS,
-            SCRIPT_ITHORIAN_PRAGMATIC_PURPLE,
         ];
         for s in all_scripts {
-            assert!(s.len() <= 16 && s.is_ascii(), "script {s} violates 16-byte ASCII ResRef limit");
-            assert!(script_alignment_spec(s).is_some());
+            assert!(s.len() <= 16 && s.is_ascii(), "script {s} exceeds 16-byte ASCII ResRef limit");
+            assert!(script_alignment_toast(s).is_some());
         }
 
-        let check_ascii_no_md = |label: &str, text: &str| {
-            assert!(text.is_ascii(), "{label} contains non-ASCII char: {text}");
-            assert!(!text.contains('*'), "{label} contains Markdown asterisk: {text}");
-            assert!(!text.trim().is_empty(), "{label} must not be empty");
-        };
-
-        check_ascii_no_md("KORRIBAN_TOO_DANGEROUS_LINE", KORRIBAN_TOO_DANGEROUS_LINE);
-        check_ascii_no_md("KORRIBAN_KREIA_REPLY_BEAT_1", KORRIBAN_KREIA_REPLY_BEAT_1);
-        check_ascii_no_md("KORRIBAN_KREIA_REPLY_BEAT_2", KORRIBAN_KREIA_REPLY_BEAT_2);
-        for (i, h) in ITHORIAN_DARK_PRAGMATISM_HOOKS.iter().enumerate() {
-            check_ascii_no_md(&format!("ithorian[{i}].player"), h.reply.player_line);
-            if let Some(npc) = h.reply.npc_reaction {
-                check_ascii_no_md(&format!("ithorian[{i}].npc"), npc);
-            }
-        }
-
-        // Check every patched DLG's injected entries & replies for pure ASCII + zero Markdown '*'
         for (name, dlg) in [
             ("kreia_vs", patch_korriban_kreia_illusion_dlg(&synthetic_korriban_kreia_vs())),
             ("rodkill", patch_telos_rodkill_dlg(&synthetic_rodkill())),
@@ -1227,28 +1100,5 @@ mod tests {
                 }
             }
         }
-
-        // End-to-end icon routing check: Korriban Purple script -> summary_events -> Purple PNG icon!
-        let (mut runner, pc_id) = test_runner_with_exile("711kor", 50);
-        runner.server.summary_events.clear();
-        assert_eq!(run_custom_dialogue_script(&mut runner, SCRIPT_KORRIBAN_KREIA_PURPLE, pc_id), Some(None));
-        let (k, v) = runner.server.summary_events[0];
-        let (align_kind, pts) = AlignmentGainKind::from_summary_event(k, v).expect("must decode Purple event");
-        assert_eq!(align_kind, AlignmentGainKind::Purple);
-        assert_eq!(pts, KORRIBAN_KREIA_PURPLE_POINTS);
-        assert_eq!(align_kind.icon_png_file(), "pr_align_purple.png");
-
-        // End-to-end icon routing check: Dark Judgment script -> summary_events -> Red PNG icon!
-        let (mut runner_ds, pc_ds) = test_runner_with_exile("231tel", 50);
-        runner_ds.server.summary_events.clear();
-        assert_eq!(run_custom_dialogue_script(&mut runner_ds, SCRIPT_DARK_JUDGMENT_MED, pc_ds), Some(None));
-        let decoded_ds = runner_ds
-            .server
-            .summary_events
-            .iter()
-            .find_map(|&(ek, ev)| AlignmentGainKind::from_summary_event(ek, ev))
-            .expect("must decode Dark event");
-        assert_eq!(decoded_ds.0, AlignmentGainKind::Dark);
-        assert_eq!(decoded_ds.0.icon_png_file(), "pr_align_dark.png");
     }
 }

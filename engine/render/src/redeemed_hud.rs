@@ -1837,6 +1837,7 @@ impl RedeemedUiRenderer {
             self.alignment_icons[1].is_some(),
             self.alignment_icons[2].is_some(),
         ];
+        let undivided_tier = crate::feedback_play::hud_undivided_tier();
         let aspect = size.0.max(1) as f32 / size.1.max(1) as f32;
 
         if has_surrender {
@@ -1863,6 +1864,7 @@ impl RedeemedUiRenderer {
                 font,
                 icon_atlas,
                 align_loaded,
+                undivided_tier,
                 &mut solid_under,
                 &mut icon_quads,
                 &mut solid_over,
@@ -2277,6 +2279,7 @@ fn build_combat_hud(
     font: Option<&FontAtlasData>,
     icon_atlas: Option<&KotorIconAtlas>,
     align_loaded: [bool; 3],
+    undivided_tier: u8,
     under: &mut Vec<UiVertex>,
     icons: &mut Vec<UiVertex>,
     over: &mut Vec<UiVertex>,
@@ -2292,7 +2295,7 @@ fn build_combat_hud(
     let crimson = [0.90, 0.24, 0.24, 1.0];
     let crimson_dim = [0.42, 0.10, 0.12, 0.85];
     let emerald = [0.18, 0.88, 0.64, 1.0];
-    let force_blue = [0.16, 0.76, 0.84, 1.0];
+    let force_blue = force_bar_color_for_undivided(undivided_tier);
     let amber = [0.96, 0.78, 0.34, 1.0];
     let violet = [0.56, 0.76, 0.96, 1.0];
     let text_hi = [0.86, 0.99, 0.96, 1.0];
@@ -2313,6 +2316,7 @@ fn build_combat_hud(
             font,
             icon_atlas,
             align_loaded,
+            undivided_tier,
             under,
             icons,
             over,
@@ -2335,6 +2339,7 @@ fn build_combat_hud(
             font,
             icon_atlas,
             align_loaded,
+            undivided_tier,
             under,
             icons,
             over,
@@ -2543,7 +2548,7 @@ fn build_combat_hud(
         && *alpha > 0.02
     {
         let a = alpha.clamp(0.0, 1.0);
-        let align_kind = AlignmentGainKind::infer_from_banner_text(msg);
+        let align_kind = AlignmentGainKind::infer_from_banner_text_with_undivided(msg, undivided_tier);
         let icon_pad = if align_kind.is_some() { 30.0 } else { 0.0 };
         let tw = measure_text(font, msg, 13.5, 0.7);
         let bw = (tw + 38.0 + icon_pad).max(240.0);
@@ -3530,6 +3535,7 @@ fn build_vanilla_integrated_hud(
     font: Option<&FontAtlasData>,
     icon_atlas: Option<&KotorIconAtlas>,
     align_loaded: [bool; 3],
+    undivided_tier: u8,
     under: &mut Vec<UiVertex>,
     icons: &mut Vec<UiVertex>,
     over: &mut Vec<UiVertex>,
@@ -3644,7 +3650,7 @@ fn build_vanilla_integrated_hud(
         && *alpha > 0.02
     {
         let a = alpha.clamp(0.0, 1.0);
-        let align_kind = AlignmentGainKind::infer_from_banner_text(msg);
+        let align_kind = AlignmentGainKind::infer_from_banner_text_with_undivided(msg, undivided_tier);
         let icon_pad = if align_kind.is_some() { 26.0 } else { 0.0 };
         let tw = measure_text(font, msg, 11.4, 0.45);
         let bw = (tw + 28.0 + icon_pad).max(170.0);
@@ -5075,6 +5081,7 @@ fn build_minimal_hud(
     font: Option<&FontAtlasData>,
     icon_atlas: Option<&KotorIconAtlas>,
     align_loaded: [bool; 3],
+    undivided_tier: u8,
     under: &mut Vec<UiVertex>,
     icons: &mut Vec<UiVertex>,
     over: &mut Vec<UiVertex>,
@@ -5089,7 +5096,7 @@ fn build_minimal_hud(
     let crimson = [0.88, 0.22, 0.22, 0.96];
     let crimson_dim = [0.34, 0.08, 0.10, 0.80];
     let emerald = [0.18, 0.86, 0.62, 0.96];
-    let force_blue = [0.16, 0.72, 0.86, 0.96];
+    let force_blue = force_bar_color_for_undivided(undivided_tier);
     let amber = [0.96, 0.78, 0.30, 0.98];
     let violet = [0.62, 0.74, 0.98, 0.96];
     let text_hi = [0.90, 0.99, 0.97, 0.98];
@@ -5160,7 +5167,7 @@ fn build_minimal_hud(
         && *alpha > 0.02
     {
         let a = alpha.clamp(0.0, 1.0);
-        let align_kind = AlignmentGainKind::infer_from_banner_text(msg);
+        let align_kind = AlignmentGainKind::infer_from_banner_text_with_undivided(msg, undivided_tier);
         let icon_pad = if align_kind.is_some() { 26.0 } else { 0.0 };
         let tw = measure_text(font, msg, 12.0, 0.55);
         let bw = (tw + 28.0 + icon_pad).max(170.0);
@@ -8974,6 +8981,17 @@ fn draw_boss_surrender_cutscene_overlay(
     }
 }
 
+/// Returns the HUD Force bar tint for the active player's Undivided tier (`0` = classic KOTOR II
+/// Force cyan-blue, `1` = Awakened Undivided amethyst, `2+` = Deep Sovereign amethyst) so balanced
+/// Undivided characters never flash Light Side blue on their Force bar.
+pub fn force_bar_color_for_undivided(undivided_tier: u8) -> [f32; 4] {
+    match undivided_tier {
+        0 => [0.16, 0.76, 0.84, 1.0],
+        1 => [0.64, 0.34, 0.96, 1.0],
+        _ => [0.76, 0.42, 1.00, 1.0],
+    }
+}
+
 /// Computes the virtual `1280x720` card rectangle `[x, y, w, h]` for stacked alignment gain toast
 /// slot `slot_idx` (`0..3`), positioned strictly clear of the vanilla top-right menu strip,
 /// bottom-right party portraits, top-center enemy bar, and bottom-left action bar.
@@ -9717,5 +9735,29 @@ mod alignment_hud_tests {
         assert_eq!(align_buckets[AlignmentGainKind::Dark.index()].len(), 6);
         assert_eq!(align_buckets[AlignmentGainKind::Purple.index()].len(), 6);
         assert!(!over.is_empty(), "toast frames & glow discs must render");
+    }
+
+    #[test]
+    fn undivided_hud_parity_tints_force_bar_amethyst_and_never_flashes_light_blue() {
+        let base = force_bar_color_for_undivided(0);
+        let t1 = force_bar_color_for_undivided(1);
+        let t2 = force_bar_color_for_undivided(2);
+        // Pure neutral/Light/Dark keeps classic cyan-blue Force bar (G > R)
+        assert!(base[1] > base[0]);
+        // Undivided Tier 1 & Tier 2 shift decisively to royal amethyst (R > G and B > G)
+        assert!(t1[0] > t1[1] && t1[2] > t1[1], "Tier 1 Force bar must be royal amethyst: {t1:?}");
+        assert!(t2[0] > t2[1] && t2[2] > t2[1], "Tier 2 Force bar must be sovereign amethyst: {t2:?}");
+
+        // Purple toast renders strictly in bucket 2 (`pr_align_purple.png`), never bucket 0 (Light blue)
+        let mut q = AlignmentToastQueue::default();
+        q.push(AlignmentGainKind::Purple, 2, Some("Sovereign Judgment"));
+        q.step(0.25);
+        let mut over = Vec::new();
+        let mut buckets: [Vec<UiVertex>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+        let mut text = Vec::new();
+        draw_alignment_gain_toasts(q.active(), true, None, [true, true, true], &mut over, &mut buckets, &mut text);
+        assert!(buckets[AlignmentGainKind::Light.index()].is_empty());
+        assert!(buckets[AlignmentGainKind::Dark.index()].is_empty());
+        assert_eq!(buckets[AlignmentGainKind::Purple.index()].len(), 6);
     }
 }

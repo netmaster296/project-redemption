@@ -48,6 +48,7 @@ pub mod onderon_diplomat;
 pub mod ithorian_attack;
 pub mod polar_vision;
 pub mod undivided;
+pub mod alignment_choices;
 pub mod create;
 pub mod creature_events;
 pub mod creature_ops;
