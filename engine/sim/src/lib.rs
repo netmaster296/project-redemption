@@ -49,6 +49,8 @@ pub mod telos_tsf_dispatch;
 pub mod onderon_diplomat;
 pub mod polar_vision;
 pub mod undivided;
+pub mod faction_bridge;
+pub mod telos_surface_politics;
 pub mod create;
 pub mod creature_events;
 pub mod creature_ops;
