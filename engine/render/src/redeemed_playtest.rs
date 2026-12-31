@@ -26902,9 +26902,7 @@ impl RedeemedPlaytest {
             pad.buttons = 1u32 << pad_btn::RIGHT_SHOULDER;
             let fw_ctx = self.build_force_wheel_context();
             let _ = self.force_wheel.step_pad(&pad, 0.05, &fw_ctx);
-            let hold_s = tsl_render::force_wheel::live_rb_hold_threshold_secs() + 0.01;
-            let _ = self.force_wheel.step_pad(&pad, hold_s, &fw_ctx);
-            self.rb_held = self.force_wheel.is_rb_held();
+            self.arm_force_wheel_hold_open(&pad);
             return true;
         }
         if let Some(num) = lower.strip_prefix("form=") {
@@ -30620,6 +30618,30 @@ impl RedeemedPlaytest {
             mounted_on_speeder: self.telos_live.speeder_mounted,
             spell_cooldowns,
         }
+    }
+
+    /// Advances `fw.step_pad` in `<= 0.20 s` chunks until `fw.hold_threshold_secs() + 0.01` has
+    /// elapsed, avoiding `step_pad`'s per-call `0.25 s` dt clamp so keyboard/debug hold shortcuts
+    /// arm cleanly across every Options preset (`0.05..=1.00 s`).
+    fn step_force_wheel_hold_open_chunks(
+        fw: &mut tsl_render::force_wheel::ForceWheelState,
+        pad: &PadFrame,
+        ctx: &tsl_render::force_wheel::ForceWheelCastContext,
+    ) {
+        let mut remaining = fw.hold_threshold_secs() + 0.01;
+        while remaining > 0.0 {
+            let chunk = remaining.min(0.20);
+            let _ = fw.step_pad(pad, chunk, ctx);
+            remaining -= chunk;
+        }
+    }
+
+    /// Arms `self.force_wheel` open cleanly across `<= 0.20 s` chunks for instant debug/keyboard
+    /// open shortcuts (`Backquote` and `force_wheel=open`).
+    fn arm_force_wheel_hold_open(&mut self, pad: &PadFrame) {
+        let fw_ctx = self.build_force_wheel_context();
+        Self::step_force_wheel_hold_open_chunks(&mut self.force_wheel, pad, &fw_ctx);
+        self.rb_held = self.force_wheel.is_rb_held();
     }
 
     /// Steps the Hold-`RB` Radial Force Wheel (`force_wheel.rs`) and dispatches quick-casts,
@@ -43566,9 +43588,7 @@ impl PlaytestHook for RedeemedPlaytest {
             }
             let _ = self.step_force_wheel_pad(&fake_pad, !self.combat_mode, scene, play.as_deref_mut());
             if pressed {
-                let fw_ctx = self.build_force_wheel_context();
-                let hold_s = tsl_render::force_wheel::live_rb_hold_threshold_secs() + 0.01;
-                let _ = self.force_wheel.step_pad(&fake_pad, hold_s, &fw_ctx);
+                self.arm_force_wheel_hold_open(&fake_pad);
             }
             return true;
         }
@@ -57128,5 +57148,42 @@ difficulty = 1.00
             assert_ne!(d.open_state, tsl_sim::door::CLOSED, "Victory must open DOR_TEL14");
         }
         println!("round11 live 207tel telos arena end-to-end PASS!");
+    }
+
+    #[test]
+    fn arm_force_wheel_hold_open_chunks_open_at_300ms_default_and_500ms_preset() {
+        let mut rb_pad = PadFrame::default();
+        rb_pad.buttons = 1u32 << pad_btn::RIGHT_SHOULDER;
+        let ctx = tsl_render::force_wheel::ForceWheelCastContext::default();
+
+        for threshold_ms in [300u32, 500, 1000] {
+            let mut fw = tsl_render::force_wheel::ForceWheelState::new();
+            fw.set_hold_threshold_ms(threshold_ms);
+            fw.sync_known_powers(&[26, 29, 35, 37]);
+
+            // Initial 60 FPS (0.016 s) press must NOT prematurely arm the wheel.
+            let _ = fw.step_pad(&rb_pad, 0.016, &ctx);
+            assert!(
+                !fw.is_open(),
+                "threshold {threshold_ms} ms must stay closed after initial 16 ms frame"
+            );
+
+            // Chunked helper advances past the threshold without hitting step_pad's 0.25 s dt clamp.
+            RedeemedPlaytest::step_force_wheel_hold_open_chunks(&mut fw, &rb_pad, &ctx);
+            assert!(
+                fw.is_open(),
+                "chunked hold helper must arm force_wheel open at {threshold_ms} ms"
+            );
+            assert!(fw.is_rb_held());
+            assert_eq!(
+                fw.requested_time_scale(),
+                tsl_render::force_wheel::FORCE_WHEEL_TIME_SCALE
+            );
+
+            // Releasing RB closes cleanly and restores 1.0x time scale.
+            let _ = fw.step_pad(&PadFrame::default(), 0.016, &ctx);
+            assert!(!fw.is_open());
+            assert!(!fw.is_rb_held());
+        }
     }
 }
