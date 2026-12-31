@@ -1687,10 +1687,10 @@ impl InGameMenu {
             let classes: Vec<(u8, u8)> = (0..rules.class_count.min(2)).map(|i| (rules.classes[i as usize].class, rules.classes[i as usize].level)).collect();
             for slot in 0..2 {
                 let (n, l) = match classes.get(slot) {
-                    Some(&(class, level)) => {
-                        let strref = self.tables.int(&w.host, "classes", class as i32, "name").unwrap_or(-1);
-                        (if strref >= 0 { w.host.talk(strref as u32) } else { Vec::new() }, level.to_string().into_bytes())
-                    }
+                    Some(&(_, level)) => (
+                        menu_data::class_name_for_runner(&w.host, &mut self.tables, runner, c, slot),
+                        level.to_string().into_bytes(),
+                    ),
                     None => (Vec::new(), Vec::new()),
                 };
                 set_text(w, top, &format!("LBL_TOP_CLASS{}", slot + 1), &n)?;
@@ -1732,7 +1732,25 @@ impl InGameMenu {
         let name = member_name(runner, id).into_bytes();
         let portrait = menu_data::alignment_portrait(runner, &c);
         let und_tier = tsl_sim::undivided::undivided_tier(&runner.server, id);
-        match crate::gui_chargen::Chargen::level_up_with_undivided(w, &c, name, &portrait, sheet.vitality.1 as i16, sheet.force.map_or(0, |f| f.1) as i16, sheet.defense as i16, und_tier) {
+        let is_exile = tsl_sim::undivided::exile_id(&runner.server) == Some(id);
+        let und_prestige = tsl_sim::undivided_prestige::is_undivided_prestige_eligible(&runner.server, id);
+        let und_archetype = if is_exile {
+            tsl_sim::undivided_prestige::active_undivided_prestige(&runner.server)
+        } else {
+            None
+        };
+        match crate::gui_chargen::Chargen::level_up_with_undivided_prestige(
+            w,
+            &c,
+            name,
+            &portrait,
+            sheet.vitality.1 as i16,
+            sheet.force.map_or(0, |f| f.1) as i16,
+            sheet.defense as i16,
+            und_tier,
+            und_prestige,
+            und_archetype,
+        ) {
             Ok(l) => {
                 self.log.extend(l.said.iter().map(|s| format!("levelup: {s}")));
                 self.levelup = Some(Box::new(l));
