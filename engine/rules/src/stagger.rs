@@ -55,11 +55,12 @@ use crate::{Answer, Save, World};
 /// Shared custom Echo Stagger animation clip in `pack/s_redeemed_combat.mdl`.
 pub const ECHO_STAGGER_CLIP_NAME: &str = "rk_echo_stagger";
 
-/// Full playback duration of `rk_echo_stagger` in seconds.
-pub const ECHO_STAGGER_DURATION_S: f32 = 0.78;
+/// Full playback duration of `rk_echo_stagger` in seconds (`23f @ 30fps`).
+pub const ECHO_STAGGER_DURATION_S: f32 = 0.767;
 
-/// Elapsed time (seconds) at which a staggered actor may cancel recovery with an Evade.
-pub const ECHO_STAGGER_EVADE_CANCEL_AT_S: f32 = 0.58;
+/// Elapsed time (seconds) at which a staggered actor may cancel recovery with an Evade
+/// (`cc:evade@0.567s`, `73.9%` of clip).
+pub const ECHO_STAGGER_EVADE_CANCEL_AT_S: f32 = 0.567;
 
 /// Unconditional Force Point refund granted to an `Echo Duelist` on critical hit or perfect parry
 /// (Spec Section 7.4).
@@ -697,7 +698,7 @@ impl StaggerCooldownTracker {
     /// (`2.0 s` standard / `4.0 s` boss).
     ///
     /// Intended for early `cc:evade` recovery cancels at [`ECHO_STAGGER_EVADE_CANCEL_AT_S`]
-    /// (`0.58 s`), trimming the unplayed tail of `rk_echo_stagger` (`0.20 s`) while preserving
+    /// (`0.567 s`), trimming the unplayed tail of `rk_echo_stagger` (`0.200 s`) while preserving
     /// the full post-stagger grace window from the moment the actor regains control.
     #[inline]
     pub fn reset_to_post_stagger_grace(&mut self, actor_id: u32, is_boss: bool) {
@@ -760,8 +761,8 @@ mod tests {
     fn constants_match_spec_contract() {
         assert_eq!(ECHO_STAGGER_CLIP_NAME, "rk_echo_stagger");
         assert!(ECHO_STAGGER_CLIP_NAME.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'));
-        assert_eq!(ECHO_STAGGER_DURATION_S, 0.78);
-        assert_eq!(ECHO_STAGGER_EVADE_CANCEL_AT_S, 0.58);
+        assert_eq!(ECHO_STAGGER_DURATION_S, 0.767);
+        assert_eq!(ECHO_STAGGER_EVADE_CANCEL_AT_S, 0.567);
         assert_eq!(ECHO_DUELIST_CRIT_PARRY_FP_BONUS, 8);
         assert_eq!(STAGGER_IMMUNITY_GRACE_S, 2.0);
         assert_eq!(BOSS_STAGGER_IMMUNITY_S, 4.0);
@@ -1103,8 +1104,8 @@ mod tests {
         assert!(fail_res.staggered);
         assert_eq!(fail_res.attacker_fp_refund, 8);
         assert_eq!(fail_res.clip_name, "rk_echo_stagger");
-        assert_eq!(fail_res.duration_s, 0.78);
-        assert_eq!(fail_res.evade_cancel_at_s, 0.58);
+        assert_eq!(fail_res.duration_s, 0.767);
+        assert_eq!(fail_res.evade_cancel_at_s, 0.567);
 
         // Target resists Will save -> NOT staggered, STILL grants +8 FP on crit!
         let resist_req = StaggerRequest::new(
@@ -1182,7 +1183,7 @@ mod tests {
         assert!(!tracker.is_immune(exile_id));
         assert_eq!(tracker.tracked_count(), 0);
 
-        // Failed save triggers stagger and arms 0.78 + 2.0 = 2.78 s immunity.
+        // Failed save triggers stagger and arms 0.767 + 2.0 = 2.767 s immunity.
         let fail_req = StaggerRequest::new(
             StaggerSource::EnemyHeavyHit,
             6,
@@ -1193,7 +1194,7 @@ mod tests {
         let r1 = tracker.resolve_and_track(exile_id, &fail_req);
         assert!(r1.staggered);
         assert!(tracker.is_immune(exile_id));
-        assert!((tracker.remaining_immunity_s(exile_id) - 2.78).abs() < 1e-5);
+        assert!((tracker.remaining_immunity_s(exile_id) - 2.767).abs() < 1e-5);
 
         // Immediate follow-up (even Natural 1!) is blocked as ResistedImmune.
         let nat1_followup = StaggerRequest::new(
@@ -1220,10 +1221,10 @@ mod tests {
         assert!(!r2_echo.staggered);
         assert_eq!(r2_echo.outcome, StaggerOutcome::ResistedImmune);
         assert_eq!(r2_echo.attacker_fp_refund, 8);
-        assert!((tracker.remaining_immunity_s(exile_id) - 2.78).abs() < 1e-5);
+        assert!((tracker.remaining_immunity_s(exile_id) - 2.767).abs() < 1e-5);
 
-        // After stagger finishes (0.78 s), full 2.0 s grace remains.
-        tracker.tick(0.78);
+        // After stagger finishes (0.767 s), full 2.0 s grace remains.
+        tracker.tick(ECHO_STAGGER_DURATION_S);
         assert!(tracker.is_immune(exile_id));
         assert!((tracker.remaining_immunity_s(exile_id) - 2.0).abs() < 1e-5);
 
@@ -1245,7 +1246,7 @@ mod tests {
         edge_tracker.record_stagger(inf_actor, f32::NAN, false);
         assert!((edge_tracker.remaining_immunity_s(inf_actor) - STAGGER_IMMUNITY_GRACE_S).abs() < 1e-5);
 
-        // Early cc:evade cancel at 0.58 s trims unplayed stagger tail (0.20 s) to exact 2.0 s grace.
+        // Early cc:evade cancel at 0.567 s trims unplayed stagger tail (0.200 s) to exact 2.0 s grace.
         let evade_actor = 55u32;
         let ev_res = edge_tracker.resolve_and_track(evade_actor, &fail_req);
         assert!(ev_res.staggered);
@@ -1269,17 +1270,17 @@ mod tests {
         assert!(r3.staggered);
         assert!(tracker.is_immune(exile_id));
 
-        // Boss actor gets 0.78 + 4.0 = 4.78 s immunity independently of Exile.
+        // Boss actor gets 0.767 + 4.0 = 4.767 s immunity independently of Exile.
         let boss_req = fail_req.with_boss_defender(true);
         let b1 = tracker.resolve_and_track(boss_id, &boss_req);
         assert!(b1.staggered);
-        assert!((tracker.remaining_immunity_s(boss_id) - 4.78).abs() < 1e-5);
+        assert!((tracker.remaining_immunity_s(boss_id) - 4.767).abs() < 1e-5);
         assert_eq!(tracker.tracked_count(), 2);
 
         tracker.tick(3.0);
         assert!(!tracker.is_immune(exile_id));
         assert!(tracker.is_immune(boss_id));
-        assert!((tracker.remaining_immunity_s(boss_id) - 1.78).abs() < 1e-5);
+        assert!((tracker.remaining_immunity_s(boss_id) - 1.767).abs() < 1e-5);
 
         tracker.tick(1.80);
         assert!(!tracker.is_immune(boss_id));
