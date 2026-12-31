@@ -2033,4 +2033,131 @@ mod tests {
         assert!(find_creature_by_tag(&live_r, b"handmaiden").is_some());
         assert!(find_creature_by_tag(&live_r, b"disciple").is_some());
     }
+
+    #[test]
+    fn cross_module_mikal_tactical_precognition_int_crit_and_extended_globals_e2e() {
+        use tsl_rules::combat::{critical_threat, melee_attack_bonus, ranged_attack_bonus};
+        use tsl_world::rules_view::RulesView;
+
+        // 1. High-INT Exile (INT 18 -> +4 modifier) aboard 003ebo with live RuleTables.
+        let mut r = bare_runner("003ebo", 1, 18, 12);
+        let tables = tsl_world::tables::RuleTables::load(|_| None);
+        r.server.rules.rule_tables = Some(tables);
+
+        // Register ALL three Wave 5 PR_* global families (dual_companions + cycles_echoes + kreia_telepathy)
+        // on a fresh Runner and prove 0 vanilla KIND_NUMBER slots are consumed.
+        let _ = ensure_module_hooks(&mut r);
+        let _ = crate::cycles_echoes::ensure_module_hooks(&mut r);
+        crate::kreia_telepathy::ensure_module_hooks(&mut r);
+
+        assert_eq!(
+            r.server.globals.counts()[KIND_NUMBER as usize],
+            0,
+            "PR_MIKAL_TEACH + PR_CYCLE_* + PR_KREIA_TELE_* must consume 0 vanilla KIND_NUMBER slots"
+        );
+        for key in [
+            GLOBAL_HAND_JOINED,
+            GLOBAL_MIKAL_JOINED,
+            GLOBAL_MIKAL_TEACH,
+            crate::cycles_echoes::GLOBAL_CYCLE_MASK_A,
+            crate::cycles_echoes::GLOBAL_CYCLE_MASK_B,
+            crate::cycles_echoes::GLOBAL_CYCLE_TIER,
+            crate::cycles_echoes::GLOBAL_EMP_UNLOCK,
+            crate::cycles_echoes::GLOBAL_EMP_OUTCOME,
+            crate::kreia_telepathy::GLOBAL_KREIA_TELE_A,
+            crate::kreia_telepathy::GLOBAL_KREIA_TELE_B,
+        ] {
+            let slot = globals::find(&r.server.globals, key.as_bytes())
+                .unwrap_or_else(|| panic!("{key} must be registered in Image::extended"));
+            assert!(
+                slot >= EXTENDED_SLOT_BASE,
+                "{key} resolved to vanilla slot {slot} instead of Image::extended"
+            );
+        }
+
+        // Now recruit Mikal and spawn him in Medical Bay on 003ebo for live teaching dialogue.
+        assert!(recruit_companion_by_template(&mut r, NPC_DISCIPLE, TPL_DISCIPLE));
+        let _ = ensure_module_hooks(&mut r);
+
+        let pc_id = exile_pc(&r).expect("Exile PC");
+        let pc_oid = ObjectId(pc_id);
+        let mikal_id = find_creature_by_tag(&r, b"disciple").expect("Mikal on 003ebo");
+
+        // Helper to evaluate live tsl-rules combat formulas over Runner's current state.
+        let eval_combat = |runner: &Runner| -> (i32, i32, i32, i32, i32) {
+            let tables = runner.server.rules.rule_tables.as_ref().expect("rule_tables");
+            let creatures: Vec<&tsl_world::Creature> = runner
+                .server
+                .area
+                .as_ref()
+                .expect("area")
+                .objects
+                .values()
+                .filter_map(|t| match t {
+                    Thing::Creature(c) => Some(&c.data),
+                    _ => None,
+                })
+                .collect();
+            let view = RulesView::new(tables, creatures, crate::creature_stats::rules_server(runner));
+            let melee_with_base = melee_attack_bonus(&view, pc_oid, false, true, true, false).unwrap();
+            let melee_no_base = melee_attack_bonus(&view, pc_oid, false, false, true, false).unwrap();
+            let ranged_with_base = ranged_attack_bonus(&view, pc_oid, false, true).unwrap();
+            let ranged_no_base = ranged_attack_bonus(&view, pc_oid, false, false).unwrap();
+            let crit = critical_threat(&view, pc_oid, false).unwrap();
+            (melee_with_base, melee_no_base, ranged_with_base, ranged_no_base, crit)
+        };
+
+        // 2. Vanilla INT 10 baseline: unarmed threat is 20 (range 1), melee/ranged AB = 0.
+        if let Some(Thing::Creature(c)) = r.server.area.as_mut().unwrap().objects.get_mut(&pc_oid) {
+            c.data.stats.rules.ability_modifiers = [0, 0, 0, 0, 1, 0]; // INT mod = 0
+        }
+        assert_eq!(eval_combat(&r), (0, 0, 0, 0, 20));
+
+        // 3. Raise Exile to INT 18 (+4 modifier) BEFORE Mikal's lesson:
+        //    +2 Critical Threat bonus applies immediately (20 -> 18), while AB stays 0 without 0x10f.
+        if let Some(Thing::Creature(c)) = r.server.area.as_mut().unwrap().objects.get_mut(&pc_oid) {
+            c.data.stats.rules.ability_modifiers = [0, 0, 0, 4, 1, 0]; // INT mod = +4
+        }
+        assert_eq!(eval_combat(&r), (0, 0, 0, 0, 18));
+
+        // 4. Complete Mikal's real pr_mikal_teach conversation to earn FEAT_TACTICAL_INSIGHT (0x10f)!
+        let mut q = Quiet;
+        assert!(crate::dialogue::start(&mut r, &mut q, mikal_id, pc_id, DLG_MIKAL_TEACH, 0));
+        step_dlg(&mut r, &mut q, mikal_id);
+        let v = crate::dialogue::view(&mut r).expect("intro view");
+        crate::dialogue::reply(&mut r, &mut q, mikal_id, crate::dialogue::PLAYER, v.replies[0].0);
+        step_dlg(&mut r, &mut q, mikal_id);
+        let v = crate::dialogue::view(&mut r).expect("branch view");
+        let int_link = v.replies.iter().find(|rep| rep.3).expect("live INT reply").0;
+        crate::dialogue::reply(&mut r, &mut q, mikal_id, crate::dialogue::PLAYER, int_link);
+        step_dlg(&mut r, &mut q, mikal_id);
+        let v = crate::dialogue::view(&mut r).expect("commit view");
+        let commit_link = v.replies.iter().find(|rep| rep.3).expect("live commit reply").0;
+        crate::dialogue::reply(&mut r, &mut q, mikal_id, crate::dialogue::PLAYER, commit_link);
+
+        assert_eq!(get_global(&r, GLOBAL_MIKAL_TEACH), 1);
+        assert!(exile_has_tactical_precognition(&r));
+
+        // 5. End-to-end live RulesView check AFTER Mikal grants 0x10f:
+        //    BOTH melee_attack_bonus AND ranged_attack_bonus gain +4 (with_base=true only),
+        //    AND critical_threat simultaneously reflects +2 Critical Threat bonus (20 -> 18)!
+        let (melee_ab, melee_nb, ranged_ab, ranged_nb, crit_after) = eval_combat(&r);
+        assert_eq!(melee_ab, 4, "melee_attack_bonus must gain +4 from Mikal 0x10f at INT 18");
+        assert_eq!(melee_nb, 0, "melee_attack_bonus(with_base=false) must not double-count 0x10f");
+        assert_eq!(ranged_ab, 4, "ranged_attack_bonus must gain +4 from Mikal 0x10f at INT 18");
+        assert_eq!(ranged_nb, 0, "ranged_attack_bonus(with_base=false) must not double-count 0x10f");
+        assert_eq!(crit_after, 18, "critical_threat must simultaneously reflect +2 bonus at INT 18");
+
+        // 6. Verify Undivided Balance Mastery (+3 CHA) coexists cleanly with 0x10f + INT crit!
+        if let Some(Thing::Creature(c)) = r.server.area.as_mut().unwrap().objects.get_mut(&pc_oid) {
+            c.data.stats.good_evil = 50;
+        }
+        crate::disturbances::award_undivided_alignment(&mut r, 3);
+        assert_eq!(
+            crate::creature_stats::rules_server(&r).balance_cha_bonus,
+            Some((pc_id, 3)),
+            "Undivided Balance Mastery (+3 CHA) must activate cleanly alongside Mikal 0x10f"
+        );
+        assert_eq!(eval_combat(&r), (4, 0, 4, 0, 18));
+    }
 }

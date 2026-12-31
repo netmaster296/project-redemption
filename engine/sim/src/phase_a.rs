@@ -490,9 +490,7 @@ fn shift_alignment(runner: &mut Runner, owner: u32, align_const: i32, amount: i3
 }
 
 fn award_undivided_point(runner: &mut Runner) {
-    ensure_number_global(runner, GLOBAL_UNDIVIDED_PTS);
-    let next = get_global(runner, GLOBAL_UNDIVIDED_PTS).saturating_add(1);
-    set_global(runner, GLOBAL_UNDIVIDED_PTS, next);
+    crate::disturbances::award_undivided_alignment(runner, 1);
 }
 
 fn give_party_item(runner: &mut Runner, template: &str) {
@@ -4231,14 +4229,25 @@ mod tests {
             assert_eq!(get_global(&r, GLOBAL_NAR_PICKPOCK), PICKPOCK_DARK);
             assert_eq!(r.creature_of(pikk).unwrap().data.object.current_hit_points(), 0);
         }
-        // Undivided (Force Persuade -> credits returned + Undivided point)
+        // Undivided (Force Persuade -> credits returned + Undivided point + center-pull toward 50)
         {
             let mut r = minimal_runner("301nar");
             ensure_module_spawns(&mut r);
+            let exile = crate::disturbances::exile_pc(&r).unwrap();
+            if let Some(Thing::Creature(c)) =
+                r.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(exile))
+            {
+                c.data.stats.good_evil = 80;
+            }
             let pikk = find_creature_by_tag(&r, TAG_PICKPOCK).unwrap();
             run_custom_dialogue_script(&mut r, S_PK_ACT_UND, pikk);
             assert_eq!(get_global(&r, GLOBAL_NAR_PICKPOCK), PICKPOCK_UNDIVIDED);
             assert_eq!(get_global(&r, GLOBAL_UNDIVIDED_PTS), 1);
+            assert_eq!(
+                r.creature_of(exile).unwrap().data.stats.good_evil,
+                76,
+                "phase_a Undivided award must pull alignment toward center 50"
+            );
             assert_eq!(run_custom_dialogue_script(&mut r, S_PK_IS_UND, pikk), Some(Some(1)));
         }
     }

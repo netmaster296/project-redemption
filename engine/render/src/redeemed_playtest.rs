@@ -26902,7 +26902,8 @@ impl RedeemedPlaytest {
             pad.buttons = 1u32 << pad_btn::RIGHT_SHOULDER;
             let fw_ctx = self.build_force_wheel_context();
             let _ = self.force_wheel.step_pad(&pad, 0.05, &fw_ctx);
-            let _ = self.force_wheel.step_pad(&pad, 0.30, &fw_ctx);
+            let hold_s = tsl_render::force_wheel::live_rb_hold_threshold_secs() + 0.01;
+            let _ = self.force_wheel.step_pad(&pad, hold_s, &fw_ctx);
             self.rb_held = self.force_wheel.is_rb_held();
             return true;
         }
@@ -43566,7 +43567,8 @@ impl PlaytestHook for RedeemedPlaytest {
             let _ = self.step_force_wheel_pad(&fake_pad, !self.combat_mode, scene, play.as_deref_mut());
             if pressed {
                 let fw_ctx = self.build_force_wheel_context();
-                let _ = self.force_wheel.step_pad(&fake_pad, 0.16, &fw_ctx);
+                let hold_s = tsl_render::force_wheel::live_rb_hold_threshold_secs() + 0.01;
+                let _ = self.force_wheel.step_pad(&fake_pad, hold_s, &fw_ctx);
             }
             return true;
         }
