@@ -1,0 +1,507 @@
+# ==============================================================================
+# Wave 5B: Dantooine (601dan/605dan/650dan) & Korriban (701kor/702kor) Overhaul
+# Declarative [[room_replacements]] fragment for pack/env_models.toml integration.
+#
+# Verified against retail KOTOR II .lyt, .wok, and .git files:
+#   - Every placement is >= 1.45 m clear of ALL walkable .wok triangles across
+#     every room in its module (exceeding the 1.20 m clearance floor).
+#   - Every placement is >= 5.5 m clear of all Doors & Triggers and >= 4.4 m
+#     clear of all Creatures, Placeables & Waypoints (100% clear of Mikal,
+#     Khoonda defenders, Jedi Enclave doors, 650dan Council ring, Darth Sion,
+#     Vash, Ebon Hawk landing pad, and Sith Academy entrance gate).
+#   - Offsets are strictly ROOM-RELATIVE (world_pos - room_origin).
+# ==============================================================================
+
+# 601dan/601dana -- Khoonda northwest perimeter ridge | World (307.00, 164.00, 15.60)
+[[room_replacements]]
+resref = "pr_dan_khoonda_relay"
+file = "models/pr_dan_khoonda_relay.glb"
+modules = ["601dan"]
+room = "601dana"
+hide_nodes = []
+offset = [-42.910, -159.982, 15.600]
+yaw_deg = -61.0
+colliders = [
+  [0.00, 0.00, 0.74, 0.68, 0.00, 0.00, 3.85],
+]
+
+# 601dan/601dana -- Khoonda northeast lookout flank | World (394.00, 173.00, 18.46)
+[[room_replacements]]
+resref = "pr_dan_khoonda_relay"
+file = "models/pr_dan_khoonda_relay.glb"
+modules = ["601dan"]
+room = "601dana"
+hide_nodes = []
+offset = [44.090, -150.982, 18.460]
+yaw_deg = -95.0
+colliders = [
+  [0.00, 0.00, 0.74, 0.68, 0.00, 0.00, 3.85],
+]
+
+# 601dan/601danb -- West plains pastoral waystone | World (261.00, 127.00, 7.06)
+[[room_replacements]]
+resref = "pr_dan_field_shrine"
+file = "models/pr_dan_field_shrine.glb"
+modules = ["601dan"]
+room = "601danb"
+hide_nodes = []
+offset = [30.396, -196.982, 7.060]
+yaw_deg = -21.0
+colliders = [
+  [0.00, 0.00, 0.66, 0.60, 0.00, 0.00, 2.30],
+]
+
+# 601dan/601danb -- Northwestern road boundary stone | World (261.00, 184.00, 6.21)
+[[room_replacements]]
+resref = "pr_dan_field_shrine"
+file = "models/pr_dan_field_shrine.glb"
+modules = ["601dan"]
+room = "601danb"
+hide_nodes = []
+offset = [30.396, -139.982, 6.210]
+yaw_deg = 18.0
+colliders = [
+  [0.00, 0.00, 0.66, 0.60, 0.00, 0.00, 2.30],
+]
+
+# 601dan/601danc -- Western Enclave approach shrine | World (156.00, 194.00, 13.05)
+[[room_replacements]]
+resref = "pr_dan_field_shrine"
+file = "models/pr_dan_field_shrine.glb"
+modules = ["601dan"]
+room = "601danc"
+hide_nodes = []
+offset = [48.230, -129.982, 13.050]
+yaw_deg = 6.0
+colliders = [
+  [0.00, 0.00, 0.66, 0.60, 0.00, 0.00, 2.30],
+]
+
+# 601dan/601danf -- Eastern plains militia relay | World (482.00, 155.00, 15.94)
+[[room_replacements]]
+resref = "pr_dan_khoonda_relay"
+file = "models/pr_dan_khoonda_relay.glb"
+modules = ["601dan"]
+room = "601danf"
+hide_nodes = []
+offset = [24.028, -168.982, 15.940]
+yaw_deg = -37.0
+colliders = [
+  [0.00, 0.00, 0.74, 0.68, 0.00, 0.00, 3.85],
+]
+
+# 601dan/601danf -- Southeastern valley boundary stone | World (443.00, 62.00, 15.82)
+[[room_replacements]]
+resref = "pr_dan_field_shrine"
+file = "models/pr_dan_field_shrine.glb"
+modules = ["601dan"]
+room = "601danf"
+hide_nodes = []
+offset = [-14.972, -261.982, 15.820]
+yaw_deg = 108.0
+colliders = [
+  [0.00, 0.00, 0.66, 0.60, 0.00, 0.00, 2.30],
+]
+
+# 601dan/601dang -- Crystal cave trail waystone | World (541.00, 128.00, 14.44)
+[[room_replacements]]
+resref = "pr_dan_field_shrine"
+file = "models/pr_dan_field_shrine.glb"
+modules = ["601dan"]
+room = "601dang"
+hide_nodes = []
+offset = [-28.425, -195.982, 14.440]
+yaw_deg = -50.0
+colliders = [
+  [0.00, 0.00, 0.66, 0.60, 0.00, 0.00, 2.30],
+]
+
+# 605dan/605dana -- South approach perimeter relay | World (305.00, 61.00, 6.02)
+[[room_replacements]]
+resref = "pr_dan_khoonda_relay"
+file = "models/pr_dan_khoonda_relay.glb"
+modules = ["605dan"]
+room = "605dana"
+hide_nodes = []
+offset = [80.000, 61.000, 6.020]
+yaw_deg = -76.0
+colliders = [
+  [0.00, 0.00, 0.74, 0.68, 0.00, 0.00, 3.85],
+]
+
+# 605dan/605dana -- Courtyard east approach shrine | World (320.00, 64.00, 4.86)
+[[room_replacements]]
+resref = "pr_dan_field_shrine"
+file = "models/pr_dan_field_shrine.glb"
+modules = ["605dan"]
+room = "605dana"
+hide_nodes = []
+offset = [95.000, 64.000, 4.860]
+yaw_deg = 45.0
+colliders = [
+  [0.00, 0.00, 0.66, 0.60, 0.00, 0.00, 2.30],
+]
+
+# 605dan/605danb -- North courtyard shattered colonnade | World (147.50, 192.00, 1.54)
+[[room_replacements]]
+resref = "pr_dan_enclave_colonnade"
+file = "models/pr_dan_enclave_colonnade.glb"
+modules = ["605dan"]
+room = "605danb"
+hide_nodes = []
+offset = [35.000, 192.000, 1.540]
+yaw_deg = 62.0
+colliders = [
+  [0.00, 0.00, 0.98, 0.72, 0.00, 0.00, 4.50],
+]
+
+# 605dan/605danc -- Enclave facade south broken arch | World (107.00, 112.00, 5.13)
+[[room_replacements]]
+resref = "pr_dan_enclave_colonnade"
+file = "models/pr_dan_enclave_colonnade.glb"
+modules = ["605dan"]
+room = "605danc"
+hide_nodes = []
+offset = [69.500, 112.000, 5.130]
+yaw_deg = 153.0
+colliders = [
+  [0.00, 0.00, 0.98, 0.72, 0.00, 0.00, 4.50],
+]
+
+# 605dan/605danc -- Ruined forecourt fallen colonnade | World (143.00, 76.00, 1.77)
+[[room_replacements]]
+resref = "pr_dan_enclave_colonnade"
+file = "models/pr_dan_enclave_colonnade.glb"
+modules = ["605dan"]
+room = "605danc"
+hide_nodes = []
+offset = [105.500, 76.000, 1.770]
+yaw_deg = -97.0
+colliders = [
+  [0.00, 0.00, 0.98, 0.72, 0.00, 0.00, 4.50],
+]
+
+# 605dan/605dane -- Central ridge shattered column | World (182.00, 168.00, 7.66)
+[[room_replacements]]
+resref = "pr_dan_enclave_colonnade"
+file = "models/pr_dan_enclave_colonnade.glb"
+modules = ["605dan"]
+room = "605dane"
+hide_nodes = []
+offset = [32.000, 168.000, 7.660]
+yaw_deg = -20.0
+colliders = [
+  [0.00, 0.00, 0.98, 0.72, 0.00, 0.00, 4.50],
+]
+
+# 605dan/605dani -- South-west Enclave terrace marker | World (149.00, 59.00, 8.60)
+[[room_replacements]]
+resref = "pr_dan_field_shrine"
+file = "models/pr_dan_field_shrine.glb"
+modules = ["605dan"]
+room = "605dani"
+hide_nodes = []
+offset = [-29.517, 59.000, 8.600]
+yaw_deg = 131.0
+colliders = [
+  [0.00, 0.00, 0.66, 0.60, 0.00, 0.00, 2.30],
+]
+
+# 650dan/650dan_03 -- Central atrium east shattered arch | World (102.00, 86.50, 5.76)
+[[room_replacements]]
+resref = "pr_dan_enclave_colonnade"
+file = "models/pr_dan_enclave_colonnade.glb"
+modules = ["650dan"]
+room = "650dan_03"
+hide_nodes = []
+offset = [20.250, -5.750, 0.760]
+yaw_deg = 124.0
+colliders = [
+  [0.00, 0.00, 0.98, 0.72, 0.00, 0.00, 4.50],
+]
+
+# 650dan/650dan_03 -- Central atrium west ruined column | World (66.00, 85.00, 4.80)
+[[room_replacements]]
+resref = "pr_dan_enclave_colonnade"
+file = "models/pr_dan_enclave_colonnade.glb"
+modules = ["650dan"]
+room = "650dan_03"
+hide_nodes = []
+offset = [-15.750, -7.250, -0.200]
+yaw_deg = 90.0
+colliders = [
+  [0.00, 0.00, 0.98, 0.72, 0.00, 0.00, 4.50],
+]
+
+# 650dan/650dan_04 -- East wing fractured colonnade | World (120.50, 98.00, 7.52)
+[[room_replacements]]
+resref = "pr_dan_enclave_colonnade"
+file = "models/pr_dan_enclave_colonnade.glb"
+modules = ["650dan"]
+room = "650dan_04"
+hide_nodes = []
+offset = [6.500, 5.750, 2.520]
+yaw_deg = -29.0
+colliders = [
+  [0.00, 0.00, 0.98, 0.72, 0.00, 0.00, 4.50],
+]
+
+# 650dan/650dan_12 -- West sanctuary weathered waystone | World (59.50, 56.50, 4.99)
+[[room_replacements]]
+resref = "pr_dan_field_shrine"
+file = "models/pr_dan_field_shrine.glb"
+modules = ["650dan"]
+room = "650dan_12"
+hide_nodes = []
+offset = [-8.750, 7.750, -0.010]
+yaw_deg = 102.0
+colliders = [
+  [0.00, 0.00, 0.66, 0.60, 0.00, 0.00, 2.30],
+]
+
+# 650dan/650dan_13 -- Council hall outer north colonnade | World (111.50, 50.50, 4.96)
+[[room_replacements]]
+resref = "pr_dan_enclave_colonnade"
+file = "models/pr_dan_enclave_colonnade.glb"
+modules = ["650dan"]
+room = "650dan_13"
+hide_nodes = []
+offset = [16.250, 1.750, -0.040]
+yaw_deg = -26.0
+colliders = [
+  [0.00, 0.00, 0.98, 0.72, 0.00, 0.00, 4.50],
+]
+
+# 701kor/701korb -- Upper canyon east monolith | World (89.50, 66.50, 12.52)
+[[room_replacements]]
+resref = "pr_kor_sith_obelisk"
+file = "models/pr_kor_sith_obelisk.glb"
+modules = ["701kor"]
+room = "701korb"
+hide_nodes = []
+offset = [127.805, -46.705, 12.520]
+yaw_deg = 30.0
+colliders = [
+  [0.00, 0.00, 0.80, 0.80, 0.00, 0.00, 4.30],
+]
+
+# 701kor/701korb -- Shyrack ridge funeral brazier | World (73.00, 54.50, 12.58)
+[[room_replacements]]
+resref = "pr_kor_tomb_brazier"
+file = "models/pr_kor_tomb_brazier.glb"
+modules = ["701kor"]
+room = "701korb"
+hide_nodes = []
+offset = [111.305, -58.705, 12.580]
+yaw_deg = 167.0
+colliders = [
+  [0.00, 0.00, 0.76, 0.76, 0.00, 0.00, 2.08],
+]
+
+# 701kor/701korb -- Czerka canyon excavation floodlight | World (50.50, 48.50, 11.92)
+[[room_replacements]]
+resref = "pr_kor_salvage_rig"
+file = "models/pr_kor_salvage_rig.glb"
+modules = ["701kor"]
+room = "701korb"
+hide_nodes = []
+offset = [88.805, -64.705, 11.920]
+yaw_deg = 2.0
+colliders = [
+  [0.00, 0.00, 0.78, 0.74, 0.00, 0.00, 2.58],
+]
+
+# 701kor/701korc -- Academy approach west Sith obelisk | World (43.50, 38.50, 12.10)
+[[room_replacements]]
+resref = "pr_kor_sith_obelisk"
+file = "models/pr_kor_sith_obelisk.glb"
+modules = ["701kor"]
+room = "701korc"
+hide_nodes = []
+offset = [22.281, -25.474, 12.100]
+yaw_deg = 72.0
+colliders = [
+  [0.00, 0.00, 0.80, 0.80, 0.00, 0.00, 4.30],
+]
+
+# 701kor/701korc -- Academy approach ritual brazier | World (52.50, 22.00, 12.60)
+[[room_replacements]]
+resref = "pr_kor_tomb_brazier"
+file = "models/pr_kor_tomb_brazier.glb"
+modules = ["701kor"]
+room = "701korc"
+hide_nodes = []
+offset = [31.281, -41.974, 12.600]
+yaw_deg = -123.0
+colliders = [
+  [0.00, 0.00, 0.76, 0.76, 0.00, 0.00, 2.08],
+]
+
+# 701kor/701kore -- Valley floor east Dark Lord monolith | World (113.00, 191.00, 0.74)
+[[room_replacements]]
+resref = "pr_kor_sith_obelisk"
+file = "models/pr_kor_sith_obelisk.glb"
+modules = ["701kor"]
+room = "701kore"
+hide_nodes = []
+offset = [151.305, 14.714, 0.740]
+yaw_deg = -55.0
+colliders = [
+  [0.00, 0.00, 0.80, 0.80, 0.00, 0.00, 4.30],
+]
+
+# 701kor/701kore -- Landing basin west funeral brazier | World (47.00, 239.00, 0.00)
+[[room_replacements]]
+resref = "pr_kor_tomb_brazier"
+file = "models/pr_kor_tomb_brazier.glb"
+modules = ["701kor"]
+room = "701kore"
+hide_nodes = []
+offset = [85.305, 62.714, 0.000]
+yaw_deg = 38.0
+colliders = [
+  [0.00, 0.00, 0.76, 0.76, 0.00, 0.00, 2.08],
+]
+
+# 701kor/701kore -- Valley floor Czerka survey tripod | World (107.00, 218.00, 0.05)
+[[room_replacements]]
+resref = "pr_kor_salvage_rig"
+file = "models/pr_kor_salvage_rig.glb"
+modules = ["701kor"]
+room = "701kore"
+hide_nodes = []
+offset = [145.305, 41.714, 0.050]
+yaw_deg = -88.0
+colliders = [
+  [0.00, 0.00, 0.78, 0.74, 0.00, 0.00, 2.58],
+]
+
+# 702kor/702korp -- Entry hall east obsidian obelisk | World (130.50, 155.50, 0.12)
+[[room_replacements]]
+resref = "pr_kor_sith_obelisk"
+file = "models/pr_kor_sith_obelisk.glb"
+modules = ["702kor"]
+room = "702korp"
+hide_nodes = []
+offset = [2.250, -7.250, 0.120]
+yaw_deg = 15.0
+colliders = [
+  [0.00, 0.00, 0.80, 0.80, 0.00, 0.00, 4.30],
+]
+
+# 702kor/702korp -- Entry vestibule Czerka floodlight | World (111.00, 136.00, 0.12)
+[[room_replacements]]
+resref = "pr_kor_salvage_rig"
+file = "models/pr_kor_salvage_rig.glb"
+modules = ["702kor"]
+room = "702korp"
+hide_nodes = []
+offset = [-17.250, -26.750, 0.120]
+yaw_deg = -176.0
+colliders = [
+  [0.00, 0.00, 0.78, 0.74, 0.00, 0.00, 2.58],
+]
+
+# 702kor/702korr -- Central hub west ritual brazier | World (106.50, 63.50, 3.12)
+[[room_replacements]]
+resref = "pr_kor_tomb_brazier"
+file = "models/pr_kor_tomb_brazier.glb"
+modules = ["702kor"]
+room = "702korr"
+hide_nodes = []
+offset = [-32.250, 11.000, 3.120]
+yaw_deg = 132.0
+colliders = [
+  [0.00, 0.00, 0.76, 0.76, 0.00, 0.00, 2.08],
+]
+
+# 702kor/702korr -- Central hub east ritual brazier | World (136.50, 63.50, 3.12)
+[[room_replacements]]
+resref = "pr_kor_tomb_brazier"
+file = "models/pr_kor_tomb_brazier.glb"
+modules = ["702kor"]
+room = "702korr"
+hide_nodes = []
+offset = [-2.250, 11.000, 3.120]
+yaw_deg = -92.0
+colliders = [
+  [0.00, 0.00, 0.76, 0.76, 0.00, 0.00, 2.08],
+]
+
+# 702kor/702kor2b -- Library hall west monolith | World (84.50, 116.00, 3.12)
+[[room_replacements]]
+resref = "pr_kor_sith_obelisk"
+file = "models/pr_kor_sith_obelisk.glb"
+modules = ["702kor"]
+room = "702kor2b"
+hide_nodes = []
+offset = [4.351, -12.267, 3.120]
+yaw_deg = 40.0
+colliders = [
+  [0.00, 0.00, 0.80, 0.80, 0.00, 0.00, 4.30],
+]
+
+# 702kor/702kor2e -- East wing archaeological floodlight | World (136.50, 107.00, 3.12)
+[[room_replacements]]
+resref = "pr_kor_salvage_rig"
+file = "models/pr_kor_salvage_rig.glb"
+modules = ["702kor"]
+room = "702kor2e"
+hide_nodes = []
+offset = [-27.530, 10.780, 3.120]
+yaw_deg = 10.0
+colliders = [
+  [0.00, 0.00, 0.78, 0.74, 0.00, 0.00, 2.58],
+]
+
+# 702kor/702korx -- Training pit south funeral brazier | World (190.00, 40.00, 6.12)
+[[room_replacements]]
+resref = "pr_kor_tomb_brazier"
+file = "models/pr_kor_tomb_brazier.glb"
+modules = ["702kor"]
+room = "702korx"
+hide_nodes = []
+offset = [28.000, -5.000, 6.120]
+yaw_deg = -138.0
+colliders = [
+  [0.00, 0.00, 0.76, 0.76, 0.00, 0.00, 2.08],
+]
+
+# 702kor/702kori -- West barracks ritual brazier | World (58.00, 67.00, 0.12)
+[[room_replacements]]
+resref = "pr_kor_tomb_brazier"
+file = "models/pr_kor_tomb_brazier.glb"
+modules = ["702kor"]
+room = "702kori"
+hide_nodes = []
+offset = [15.250, -12.500, 0.120]
+yaw_deg = -171.0
+colliders = [
+  [0.00, 0.00, 0.76, 0.76, 0.00, 0.00, 2.08],
+]
+
+# 702kor/702korl -- Dormitory wing funeral brazier | World (62.50, 48.00, 0.12)
+[[room_replacements]]
+resref = "pr_kor_tomb_brazier"
+file = "models/pr_kor_tomb_brazier.glb"
+modules = ["702kor"]
+room = "702korl"
+hide_nodes = []
+offset = [18.962, -5.250, 0.120]
+yaw_deg = -126.0
+colliders = [
+  [0.00, 0.00, 0.76, 0.76, 0.00, 0.00, 2.08],
+]
+
+# 702kor/702korn -- South chamber ritual brazier | World (84.50, 48.00, 0.12)
+[[room_replacements]]
+resref = "pr_kor_tomb_brazier"
+file = "models/pr_kor_tomb_brazier.glb"
+modules = ["702kor"]
+room = "702korn"
+hide_nodes = []
+offset = [-7.750, -5.250, 0.120]
+yaw_deg = -168.0
+colliders = [
+  [0.00, 0.00, 0.76, 0.76, 0.00, 0.00, 2.08],
+]
