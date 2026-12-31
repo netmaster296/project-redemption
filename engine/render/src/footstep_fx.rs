@@ -181,6 +181,13 @@ pub enum AreaFootstepBiome {
 /// Note: in `231tel`, dry beach (`mat 1`, `Z=93.99..94.24`) and shallow coastal bay water
 /// (`mat 13`, `Z=94.02..94.16`) overlap in Z, so walkmesh material ID ALWAYS governs the
 /// shoreline boundary — dry `mat 1` sand is never falsely promoted to water!
+/// Exact scalloped `231telD` coastal bay shoreline Y(x) matching `telos_surface.rs::telos_bay_shore_y`
+/// so shallow-water ripple rings ONLY fire inside visible translucent water (never on dry beach sand!).
+#[inline]
+pub fn telos_bay_shore_y(world_x: f32) -> f32 {
+    299.0 + 5.8 * ((world_x - 360.0) * 0.024).sin() - 3.6 * ((world_x - 360.0) * 0.045).cos()
+}
+
 pub fn classify_surface_material(
     surface_row: i32,
     surfacemat: Option<&TwoDA>,
@@ -190,6 +197,15 @@ pub fn classify_surface_material(
 ) -> SurfaceKind {
     let is_telos_surface = biome == AreaFootstepBiome::TelosSurface;
     let is_telos_polar_outdoors = biome == AreaFootstepBiome::TelosPolar && world_pos[0] < 500.0;
+    // On `231telD` coastal bay, `WOK mat 13` extends slightly south onto dry beach sand at some cove
+    // points; keep steps strictly south of the visible ocean waterline classified as beach `Sand`!
+    let dry_beach_edge_on_bay = is_telos_surface
+        && surface_row == 13
+        && world_pos[1] > 270.0
+        && world_pos[1] < telos_bay_shore_y(world_pos[0]);
+    if dry_beach_edge_on_bay {
+        return SurfaceKind::Sand;
+    }
 
     // 1. Check explicit `surfacemat.2da` Label / Name strings first (supports mods & custom rows).
     if let Some(table) = surfacemat

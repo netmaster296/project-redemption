@@ -128,7 +128,7 @@ const SWOOP_SFX_GROUP: u8 = 14;
 const SWOOP_BOLT_GROUP: u8 = 15;
 const LASER_BOLT_POOL_LEN: usize = 18;
 const TELEGRAPH_GLOW_POOL_LEN: usize = MAX_ACTIVE_SWOOPS * 2;
-const MAX_PARTICLES_PER_EMITTER: usize = 160;
+const MAX_PARTICLES_PER_EMITTER: usize = 320;
 
 /// Verified retail KOTOR II audio resrefs (`sounds.bif` via `chitin.key`).
 const SFX_SWOOP_ENGINE_LOOP: &str = "mgs_engine_03l";
@@ -1202,6 +1202,18 @@ impl SwoopDrivebyState {
             .collect()
     }
 
+    /// Returns the world position of the nearest active airborne mounted swoop bike to `from`.
+    pub fn nearest_mounted_swoop_pos(&self, from: Vec3) -> Option<Vec3> {
+        self.riders
+            .iter()
+            .filter(|r| {
+                !r.rider_resolved
+                    && !matches!(r.phase, SwoopPhase::CrashSlide { .. } | SwoopPhase::Wrecked { .. })
+            })
+            .map(|r| r.pos)
+            .min_by(|a, b| a.distance_squared(from).total_cmp(&b.distance_squared(from)))
+    }
+
     /// Number of currently airborne / launching / strafing swoop bikes.
     pub fn active_mounted_count(&self) -> usize {
         self.riders
@@ -2216,14 +2228,14 @@ impl SwoopDrivebyState {
         };
         let rot = swoop_orientation_quat(yaw, pitch, roll);
 
-        // 1. Repulsor surface plumes (sunlit sand dust OR turquoise/white coastal water spray wake!)
+        // 1. Repulsor surface plumes (lush billowing sunlit sand/turf dust clouds OR coastal water spray wake!)
         self.riders[idx].plume_accum_s += dt;
-        if self.riders[idx].plume_accum_s >= 0.035 {
+        if self.riders[idx].plume_accum_s >= 0.015 {
             self.riders[idx].plume_accum_s = 0.0;
             for rep_local in SWOOP_REPULSOR_LOCAL {
                 let rep_w = pos + rot * rep_local;
-                let ground_pt = Vec3::new(rep_w.x, rep_w.y, surf_z + 0.08);
-                self.spawn_surface_plume_burst(ground_pt, vel, surf_kind, 2);
+                let ground_pt = Vec3::new(rep_w.x, rep_w.y, surf_z + 0.14);
+                self.spawn_surface_plume_burst(ground_pt, vel, surf_kind, 3);
             }
         }
 
@@ -2645,18 +2657,18 @@ impl SwoopDrivebyState {
                     1.6,
                 ),
                 SurfacePlumeKind::SandDust => (
-                    1.8 + self.next_rand01() * 2.8,
-                    1.3 + self.next_rand01() * 1.9,
-                    0.75 + self.next_rand01() * 0.45,
-                    1.6,
-                    2.4,
+                    2.0 + self.next_rand01() * 3.0,
+                    1.6 + self.next_rand01() * 2.2,
+                    0.95 + self.next_rand01() * 0.50,
+                    1.2,
+                    2.1,
                 ),
                 SurfacePlumeKind::TurfDust => (
-                    1.4 + self.next_rand01() * 2.2,
-                    1.1 + self.next_rand01() * 1.5,
-                    0.65 + self.next_rand01() * 0.35,
-                    2.0,
-                    2.6,
+                    1.7 + self.next_rand01() * 2.6,
+                    1.4 + self.next_rand01() * 1.9,
+                    0.85 + self.next_rand01() * 0.45,
+                    1.4,
+                    2.2,
                 ),
             };
             let v_xy = aft * (out_spd * 0.75) + right * (side * out_spd);
@@ -2823,12 +2835,12 @@ impl SwoopDrivebyState {
                 soft_puff.clone(),
                 ParticleBlend::Normal,
                 Render::Normal,
-                [0.92, 0.80, 0.56],
-                [0.84, 0.71, 0.46],
-                [0.74, 0.62, 0.40],
-                [0.52, 0.34, 0.0],
-                [0.52, 1.28, 1.85],
-                1.0,
+                [0.84, 0.74, 0.52],
+                [0.78, 0.68, 0.46],
+                [0.70, 0.60, 0.40],
+                [0.64, 0.46, 0.0],
+                [0.62, 1.55, 2.35],
+                1.20,
             )),
             water_spray: Some(add_managed_emitter(
                 scene,
@@ -2836,12 +2848,12 @@ impl SwoopDrivebyState {
                 crisp_drop.clone(),
                 ParticleBlend::Normal,
                 Render::Normal,
-                [0.74, 0.96, 0.98],
-                [0.42, 0.88, 0.94],
-                [0.92, 0.98, 1.00],
-                [0.68, 0.44, 0.0],
-                [0.42, 1.05, 1.48],
-                0.75,
+                [0.72, 0.86, 0.88],
+                [0.44, 0.78, 0.84],
+                [0.80, 0.86, 0.88],
+                [0.74, 0.52, 0.0],
+                [0.48, 1.24, 1.78],
+                0.85,
             )),
             turf_dust: Some(add_managed_emitter(
                 scene,
@@ -2849,12 +2861,12 @@ impl SwoopDrivebyState {
                 soft_puff.clone(),
                 ParticleBlend::Normal,
                 Render::Normal,
-                [0.64, 0.58, 0.42],
-                [0.56, 0.50, 0.36],
-                [0.48, 0.44, 0.32],
-                [0.42, 0.25, 0.0],
-                [0.40, 0.92, 1.32],
-                0.85,
+                [0.68, 0.62, 0.46],
+                [0.60, 0.54, 0.40],
+                [0.52, 0.47, 0.34],
+                [0.58, 0.38, 0.0],
+                [0.52, 1.28, 1.92],
+                1.05,
             )),
             thruster: Some(add_managed_emitter(
                 scene,

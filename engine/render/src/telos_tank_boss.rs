@@ -60,7 +60,9 @@ pub const RESREF_TANK_DROID: &str = "c_drdmkfour001";
 pub const MODEL_TANK_DROID: &str = "c_tankdroid";
 
 /// Canonical `232tel` Shuttle Hangar arena rectangle (`WP_DrdTank_01..08` patrol perimeter).
-pub const HANGAR_ARENA_MIN_XY: [f32; 2] = [52.5, 74.5];
+/// South boundary kept cleanly inside the Hangar (`Y >= 79.0`) so `DrdTank` NEVER clips into
+/// `TelosDoor3T`'s bulkhead frame!
+pub const HANGAR_ARENA_MIN_XY: [f32; 2] = [53.5, 79.0];
 pub const HANGAR_ARENA_MAX_XY: [f32; 2] = [85.0, 115.0];
 pub const HANGAR_FLOOR_Z: f32 = 6.88;
 /// Shuttle hull center & horizontal keepout radius inside `232tel14` (`plc_tel_shuttle`).
@@ -108,7 +110,7 @@ const SFX_EXPLODE_1: &str = "v_drdexpld_01";
 const SFX_EXPLODE_2: &str = "v_drdexpld_02";
 
 /// Bounded 3D Scene VFX pool capacities.
-pub const FLAME_PARTICLE_POOL_SIZE: usize = 44;
+pub const FLAME_PARTICLE_POOL_SIZE: usize = 72;
 pub const GRENADE_POOL_SIZE: usize = 8;
 pub const TELEGRAPH_RING_POOL_SIZE: usize = 10;
 pub const SHOCKWAVE_RING_POOL_SIZE: usize = 4;
@@ -907,11 +909,13 @@ impl TelosTankBossState {
             return actions;
         }
 
-        // Keep boss position synced while dormant; once engaged, drive hangar pursuit cleanly.
+        // Keep boss position synced while dormant; once engaged, step cleanly inside the Hangar
+        // arena bounds (`Y >= 79.0`, clear of `TelosDoor3T`!) and drive pursuit cleanly.
         if self.phase == TankBossPhase::Dormant {
             self.pos = input.pos;
             self.facing = input.facing;
             if input.is_hostile && input.is_alive {
+                self.pos = clamp_to_hangar_floor(self.pos);
                 self.phase = TankBossPhase::Phase1Armored;
                 self.max_hp = Self::scaled_max_hp(input.pc_level);
                 self.hp = self.max_hp;
@@ -1167,6 +1171,17 @@ impl TelosTankBossState {
         let living_targets: Vec<&TankPartyTarget> =
             input.party.iter().filter(|t| t.is_alive).collect();
         if living_targets.is_empty() {
+            // Party is downed: halt pursuit & active weapon barrages immediately so the boss
+            // NEVER keeps marching over or through the camera after `PARTY MEMBER FALLEN`!
+            self.active_attack = ActiveAttackState::None;
+            if let Some(sim_id) = self.bound_sim_id {
+                actions.push(TankBossAction::SyncBossPose {
+                    sim_id,
+                    pos: self.pos,
+                    facing: self.facing,
+                    anim_clip: "cpause1",
+                });
+            }
             return;
         }
 
@@ -1219,8 +1234,8 @@ impl TelosTankBossState {
                     anim_clip = "castout1";
                     self.turn_toward(nearest.pos, dt, 3.2);
                     *center_yaw = self.facing;
-                    // Build bright orange-amber ignition glow at chassis nozzle!
-                    let nozzle = self.resolve_hardpoint(scene, "handconjure", FALLBACK_LOCAL_FLAMER_NOZZLE);
+                    // Build bright orange-amber ignition glow dead-center at front chassis nozzle!
+                    let nozzle = self.pos + Quat::from_rotation_z(self.facing) * FALLBACK_LOCAL_FLAMER_NOZZLE;
                     self.set_boss_light(
                         scene,
                         nozzle,
@@ -1233,7 +1248,7 @@ impl TelosTankBossState {
                     let cur_yaw =
                         *center_yaw + *sweep_sign * (-*sweep_half_rad + 2.0 * *sweep_half_rad * sweep_t);
                     self.facing = cur_yaw;
-                    let nozzle = self.resolve_hardpoint(scene, "handconjure", FALLBACK_LOCAL_FLAMER_NOZZLE);
+                    let nozzle = self.pos + Quat::from_rotation_z(cur_yaw) * FALLBACK_LOCAL_FLAMER_NOZZLE;
                     let dir_xy = yaw_forward_xy(cur_yaw);
 
                     if !*ignited {
@@ -1254,17 +1269,24 @@ impl TelosTankBossState {
                         13.5,
                     );
 
-                    // Emit dense billowing fire jet cone sprites continuously (`~36/s`).
-                    *particle_accum_s += dt * 36.0;
+                    // Emit dense, continuous volumetric fire-jet cone puffs (`~75/s`) straight from
+                    // the chassis nozzle so the flamethrower reads as a roaring expanding wall of
+                    // fire (`0.38 m -> 1.85 m`) rather than sparse beads!
+                    *particle_accum_s += dt * 75.0;
                     let mut emitted = 0u32;
-                    while *particle_accum_s >= 1.0 && emitted < 4 {
+                    while *particle_accum_s >= 1.0 && emitted < 6 {
                         *particle_accum_s -= 1.0;
-                        let spread = (self.rng_f32() - 0.5) * 0.24;
+                        let spread = (self.rng_f32() - 0.5) * 0.30;
                         let (s, c) = spread.sin_cos();
                         let d2 = Vec2::new(dir_xy.x * c - dir_xy.y * s, dir_xy.x * s + dir_xy.y * c);
-                        let speed = 11.5 + self.rng_f32() * 3.2;
-                        let vz = -1.6 + self.rng_f32() * 0.9;
-                        self.spawn_flame_particle(nozzle, Vec3::new(d2.x * speed, d2.y * speed, vz));
+                        let speed = 9.5 + self.rng_f32() * 3.8;
+                        let vz = -1.45 + self.rng_f32() * 1.15;
+                        let jitter = Vec3::new(
+                            (self.rng_f32() - 0.5) * 0.16,
+                            (self.rng_f32() - 0.5) * 0.16,
+                            (self.rng_f32() - 0.5) * 0.16,
+                        );
+                        self.spawn_flame_particle(nozzle + jitter, Vec3::new(d2.x * speed, d2.y * speed, vz));
                         emitted += 1;
                     }
 
@@ -1327,7 +1349,9 @@ impl TelosTankBossState {
             } => {
                 *elapsed_s += dt;
                 anim_clip = "castout2";
-                self.turn_toward(*target_center, dt, 3.6);
+                // Keep the barrage locked to `target_center` (set to live party coordinates at
+                // barrage start) so players who spot the glowing ground rings can fairly dodge!
+                self.turn_toward(*target_center, dt, 4.4);
 
                 if *salvo_remaining > 0 && *elapsed_s >= *next_launch_s {
                     let pod_origin = self.resolve_hardpoint(
@@ -1338,19 +1362,21 @@ impl TelosTankBossState {
                     let kind = self.next_grenade_kind;
                     self.next_grenade_kind = kind.next();
 
-                    // First grenade targets the live threat directly; subsequent salvo grenades
-                    // bracket/lead nearby party positions inside hangar bounds!
                     let salvo_idx = self.grenades_fired_total;
                     let base_target = if *salvo_remaining == 1 && living_targets.len() > 1 {
                         living_targets[(salvo_idx as usize) % living_targets.len()].pos
                     } else {
                         *target_center
                     };
-                    let scatter = if salvo_idx % 3 == 0 {
+                    // First grenade of every salvo targets live player coordinates dead-center;
+                    // follow-up grenades bracket tightly (`<= 1.6 m`) inside the Hangar arena!
+                    let is_first_of_salvo = (*salvo_remaining >= 3 && self.is_enraged())
+                        || (*salvo_remaining >= 2 && !self.is_enraged());
+                    let scatter = if is_first_of_salvo {
                         Vec2::ZERO
                     } else {
                         let a = (salvo_idx as f32) * 2.15;
-                        Vec2::new(a.cos() * 2.4, a.sin() * 2.4)
+                        Vec2::new(a.cos() * 1.5, a.sin() * 1.5)
                     };
                     let land_pos = clamp_to_hangar_floor(
                         base_target + Vec3::new(scatter.x, scatter.y, 0.0),
@@ -1841,8 +1867,8 @@ impl TelosTankBossState {
             return;
         };
         let roll = self.rng_f32() * TAU;
-        let max_age = 0.55 + self.rng_f32() * 0.28;
-        let scale = 0.55 + self.rng_f32() * 0.35;
+        let max_age = 0.65 + self.rng_f32() * 0.28;
+        let scale = 0.62 + self.rng_f32() * 0.34;
         self.flames[slot] = FlameParticle {
             active: true,
             pos: origin,
@@ -1999,8 +2025,8 @@ impl TelosTankBossState {
             f.vel *= 1.0 - (dt * 1.15).min(0.4);
             f.roll_rad += 2.2 * dt;
 
-            let scale = f.base_scale * (0.75 + 2.35 * t01);
-            let alpha = ((1.0 - t01).powf(0.85) * 0.92).clamp(0.0, 0.95);
+            let scale = f.base_scale * (0.58 + 2.45 * t01);
+            let alpha = ((1.0 - t01).powf(0.80) * 0.94).clamp(0.0, 0.96);
             // Hot white-yellow nozzle core -> incandescent orange -> deep crimson tip!
             let color = if t01 < 0.35 {
                 Vec3::new(1.0, 0.94, 0.55).lerp(Vec3::new(1.0, 0.48, 0.06), t01 / 0.35)

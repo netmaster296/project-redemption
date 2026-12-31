@@ -26372,6 +26372,16 @@ impl RedeemedPlaytest {
         }
     }
 
+    /// Headless `--drive hp=N` helper keeping Redeemed combat HP synced with the driven sim HP.
+    pub fn set_pc_hp_for_drive(&mut self, hp: i32) {
+        let clamped = hp.max(1) as f32;
+        self.stats.max_hp = self.stats.max_hp.max(clamped);
+        self.stats.hp = clamped;
+        self.player_dead = false;
+        self.player_death_timer_s = 0.0;
+        self.last_synced_sim_hp = Some(hp.clamp(1, i32::from(i16::MAX)) as i16);
+    }
+
     /// Executes a `--drive` combat token (`form=1..7`, `fform=none|channel|affinity|potency|mastery`,
     /// `upgrade=push|lightning|speed|valor|heal`, `unarmed`, `light`, `heavy`, `sweep`,
     /// `guard=on|off`, `parry`, `evade_l`, `evade_r`, `evade_b`, `hitstop`, `saber=on|off`,

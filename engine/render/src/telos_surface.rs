@@ -1064,14 +1064,17 @@ fn fresnel_schlick(cos_t: f32, f0: vec3<f32>) -> vec3<f32> {
     return f0 + (vec3<f32>(1.0) - f0) * pow(clamp(1.0 - cos_t, 0.0, 1.0), 5.0);
 }
 
+// Exact scalloped `231telD` coastal bay shoreline curve Y(x) matching WOK mat 13 (`Y=293.9..324.9`)
+// & `Box02`/`Box12` beach cove so visible water, wet swash, seabed caustics, and footstep ripples
+// align to the centimeter with zero dry-sand ripples or seam gaps!
+fn telos_bay_shore_y(world_x: f32) -> f32 {
+    return 299.0 + 5.8 * sin((world_x - 360.0) * 0.024) - 3.6 * cos((world_x - 360.0) * 0.045);
+}
+
 // Computes smooth world-space normalized coastal bay depth [0 = beach shoreline, 1 = deep sapphire horizon].
 fn coastal_bay_depth01(world_xy: vec2<f32>) -> f32 {
-    let bay_dir = surf.shore_params.xy;
-    let shore_dot = surf.shore_params.z;
     let ramp = max(surf.shore_params.w, 10.0);
-    // Gentle organic coastal cove curve matching `231telD`'s scalloped bay shoreline (`X=280..440`)
-    let cove_curve = 6.5 * sin((world_xy.x - 360.0) * 0.024) - 4.0 * cos((world_xy.x - 360.0) * 0.045);
-    let dist_offshore = dot(world_xy, bay_dir) - (shore_dot + cove_curve);
+    let dist_offshore = world_xy.y - telos_bay_shore_y(world_xy.x);
     return clamp(dist_offshore / ramp, 0.0, 1.0);
 }
 
@@ -1123,10 +1126,13 @@ fn vs_telos_ocean_deep(v: VertexIn) -> SurfaceOut {
     var world = draw.model * vec4<f32>(v.position, 1.0);
     let depth01 = coastal_bay_depth01(world.xy);
     let wv = eval_ocean_waves(world.xy, t, depth01);
-    // Smoothly lift `Plane02new` offshore (`Z=93.53` -> `Z=94.09`) once past `Box02` seabed (`Y > 346`)
-    // so it aligns flush with `Box12` shallow bay water (eliminating any vertical step/seam line!).
-    let offshore = smoothstep(344.0, 372.0, world.y);
-    world.z += (0.55 + wv.x * 0.55) * offshore;
+    let dyn = eval_dynamic_ripples(world.xy);
+    // Lift `Plane02new` (`Z=93.527`) UNIFORMLY to `Z=94.255` (`+0.728 m`, cleanly above `Box02`
+    // seabed `Z_max=94.129` AND the eastern reef edge `Z~94.20` beside the sea stack!) so ONE
+    // single continuous water sheet spans seamlessly from lapping beach shallows all the way to
+    // the sapphire horizon with ZERO two-plane step, ZERO murky shelf seam, and ZERO Z-fighting!
+    let shore_env = smoothstep(0.0, 0.10, depth01);
+    world.z += 0.728 + max(wv.x, 0.0) * 0.45 * shore_env + max(dyn.x, 0.0) * 0.85;
     out.world_pos = world.xyz;
     out.world_normal = vec3<f32>(0.0, 0.0, 1.0);
     out.clip = globals.view_proj * world;
@@ -1163,21 +1169,22 @@ fn shade_telos_ocean_water(in: SurfaceOut, is_shallow_overlay: bool) -> vec4<f32
     let base_tex = textureSample(diffuse_tex, tex_sampler, in.uv0);
     let t = globals.misc.x;
     let p_xy = in.world_pos.xy;
+    let shore_y = telos_bay_shore_y(p_xy.x);
+    let shore_dist = p_xy.y - shore_y;
     let depth01 = coastal_bay_depth01(p_xy);
 
-    // On `Box12` shallow bay overlay, honor KOTOR's painted shoreline alpha feather on the south
-    // beach AND smoothly feather its northern polygon edge (`Y=358..400`) into `Plane02new`
-    // (NOTE: WGSL smoothstep strictly requires edge0 < edge1 -> `1.0 - smoothstep(lo, hi, x)`!).
-    let shore_edge = select(1.0, smoothstep(0.03, 0.72, base_tex.a), is_shallow_overlay);
-    let north_feather = select(1.0, 1.0 - smoothstep(358.0, 400.0, p_xy.y), is_shallow_overlay);
-    let edge_alpha = shore_edge * north_feather;
-    if (is_shallow_overlay && edge_alpha <= 0.01) {
-        discard;
+    // Unified single-sheet ocean architecture: `Plane02new` (`OceanDeepOpen`) is lifted uniformly
+    // to `Z = 94.165` and spans continuously from the scalloped sandy beach (`shore_dist >= 0`) all
+    // the way to the deep sapphire horizon (`Y = 779.6`). Discard `Box12` (`OceanShallowBay`) cleanly
+    // so there is ZERO two-layer overlap, ZERO murky green shelf, and ZERO curved bay seam!
+    if (is_shallow_overlay) {
+        if (base_tex.a >= -1.0) {
+            discard;
+        }
     }
-    // On `Plane02new` deep ocean, fade smoothly in right past `Box02`'s northern seabed edge (`Y=348.6`)
-    // so `Plane02new` is already 100% opaque underneath before `Box12` begins feathering out at `Y=358`!
-    let deep_vis = select(smoothstep(349.0, 366.0, p_xy.y), 1.0, is_shallow_overlay);
-    if (!is_shallow_overlay && deep_vis <= 0.01) {
+    let shore_swash = 0.85 * sin(t * 1.45 + p_xy.x * 0.14) + 0.45 * cos(t * 2.10 - p_xy.x * 0.23);
+    let shore_vis = smoothstep(-0.35 + shore_swash * 0.35, 3.8 + shore_swash * 0.35, shore_dist);
+    if (shore_vis <= 0.008) {
         discard;
     }
 
@@ -1203,14 +1210,14 @@ fn shade_telos_ocean_water(in: SurfaceOut, is_shallow_overlay: bool) -> vec4<f32
 
     // Super Mario Sunshine / Isle Delfino crystal-clear Beer-Lambert ocean depth palette!
     // Translucent aqua-mint shallows -> luminous electric turquoise -> radiant cerulean -> deep royal sapphire!
-    let shallow_aqua = vec3<f32>(0.065, 0.78, 0.80);
-    let mid_turquoise = vec3<f32>(0.022, 0.56, 0.74);
-    let coastal_cerulean = vec3<f32>(0.014, 0.30, 0.74);
-    let deep_sapphire = vec3<f32>(0.007, 0.095, 0.36);
+    let shallow_aqua = vec3<f32>(0.052, 0.72, 0.80);
+    let mid_turquoise = vec3<f32>(0.022, 0.52, 0.78);
+    let coastal_cerulean = vec3<f32>(0.015, 0.30, 0.76);
+    let deep_sapphire = vec3<f32>(0.008, 0.11, 0.40);
 
-    let col_a = mix(shallow_aqua, mid_turquoise, smoothstep(0.02, 0.26, depth01));
-    let col_b = mix(col_a, coastal_cerulean, smoothstep(0.22, 0.58, depth01));
-    var body_col = mix(col_b, deep_sapphire, smoothstep(0.52, 0.96, depth01));
+    let col_a = mix(shallow_aqua, mid_turquoise, smoothstep(0.02, 0.24, depth01));
+    let col_b = mix(col_a, coastal_cerulean, smoothstep(0.20, 0.56, depth01));
+    var body_col = mix(col_b, deep_sapphire, smoothstep(0.50, 0.96, depth01));
 
     // Sun + radiant coastal sky illumination
     let has_sun = globals.misc.w > 0.5 && max(globals.sun_colour.r, max(globals.sun_colour.g, globals.sun_colour.b)) > 0.001;
@@ -1218,37 +1225,32 @@ fn shade_telos_ocean_water(in: SurfaceOut, is_shallow_overlay: bool) -> vec4<f32
     let sun_lin = select(vec3<f32>(0.78, 0.80, 0.70), srgb_to_linear(globals.sun_colour.rgb), has_sun);
     let sky_lin = srgb_to_linear(max(globals.hemi_sky.rgb, vec3<f32>(0.18, 0.30, 0.44)));
     let sun_vis = sample_sun_shadow(in.world_pos, vec3<f32>(0.0, 0.0, 1.0));
-    let water_light = sun_lin * (0.48 + 0.52 * sun_vis) * 0.75 + sky_lin * 1.15 + vec3<f32>(0.10, 0.16, 0.22);
+    let water_light = sun_lin * (0.48 + 0.52 * sun_vis) * 0.74 + sky_lin * 1.12 + vec3<f32>(0.09, 0.15, 0.22);
 
-    // Chromatic Voronoi caustics glowing visibly inside the translucent shallow-to-mid turquoise volume!
+    // Chromatic Voronoi caustics glowing gently inside the translucent shallow-to-mid turquoise volume!
     let caust = ocean_caustics_rgb(p_xy + n.xy * 0.85, t * 0.95);
-    let shallow_vis = 1.0 - smoothstep(0.0, 0.68, depth01);
-    let opt_d = 0.15 + depth01 * 5.2;
+    let shallow_vis = 1.0 - smoothstep(0.02, 0.58, depth01);
+    let opt_d = 0.18 + depth01 * 5.0;
     let beer = exp(-opt_d * vec3<f32>(1.35, 0.30, 0.14));
-    // Translucent emerald-cyan subsurface wave-crest glow when backlit by the radiant Telos sun!
     let back_sss = pow(clamp(dot(v, -sun_dir + n * 0.45), 0.0, 1.0), 3.0) * (0.35 + 0.65 * wv.w);
     body_col = body_col * water_light
-             + caust * vec3<f32>(0.34, 0.92, 1.02) * beer * (0.52 * shallow_vis * surf.water_params.z * (0.35 + 0.65 * sun_vis))
-             + vec3<f32>(0.04, 0.58, 0.66) * (wv.w * 0.22 + back_sss * 0.36) * (0.35 + 0.65 * sun_vis);
+             + caust * vec3<f32>(0.24, 0.68, 0.78) * beer * (0.36 * shallow_vis * surf.water_params.z * (0.35 + 0.65 * sun_vis))
+             + vec3<f32>(0.03, 0.46, 0.56) * (wv.w * 0.20 + back_sss * 0.32) * (0.35 + 0.65 * sun_vis);
 
     // Animated coastal surf & lacy shoreline foam bands + offshore swell whitecaps + live ripple rings!
     let foam_n = fbm3(vec3<f32>(p_xy * 0.52 - n.xy * 0.65, t * 0.55));
     let foam_fine = noise3(vec3<f32>(p_xy * 2.15 + n.xy * 0.9, t * 1.15));
-    let lacy = smoothstep(0.32, 0.78, foam_n * 0.58 + foam_fine * 0.42);
+    let lacy = smoothstep(0.34, 0.78, foam_n * 0.58 + foam_fine * 0.42);
 
-    // Rhythmic coastal surf wave trains washing toward shore along the shallow bay beach!
-    let shore_prox = select(
-        1.0 - smoothstep(0.0, 0.16, depth01),
-        max(1.0 - smoothstep(0.0, 0.18, depth01), (1.0 - smoothstep(0.12, 0.68, base_tex.a)) * smoothstep(0.03, 0.16, base_tex.a)),
-        is_shallow_overlay
-    );
-    let surf_phase = depth01 * 38.0 + t * 2.35 + foam_n * 3.6;
-    let surf_bands = pow(0.5 + 0.5 * sin(surf_phase), 2.4);
-    let shore_foam = shore_prox * smoothstep(0.20, 0.74, surf_bands * 0.68 + lacy * 0.58) * surf.water_params.w;
-    // Delicate foam lacy streaks near shallow coastal rock reefs (eastern/western bay flanks)
-    let crest_foam = smoothstep(0.68, 0.94, wv.w * (0.62 + 0.58 * foam_n)) * smoothstep(0.15, 0.55, depth01) * 0.38;
+    // Delicate lacy surf ribbons washing gently across the sandy beach shallows (`shore_dist = 0..14m`)
+    let shore_prox = 1.0 - smoothstep(0.0, 14.0, max(shore_dist, 0.0));
+    let surf_phase = max(shore_dist, 0.0) * 0.95 + t * 2.25 + foam_n * 3.4;
+    let surf_bands = pow(0.5 + 0.5 * sin(surf_phase), 2.6);
+    let lap_edge = smoothstep(0.0, 1.4, shore_dist) * (1.0 - smoothstep(1.4, 4.8, shore_dist));
+    let shore_foam = (shore_prox * smoothstep(0.26, 0.78, surf_bands * 0.65 + lacy * 0.55) * 0.78 + lap_edge * (0.35 + 0.55 * lacy)) * surf.water_params.w;
+    let crest_foam = smoothstep(0.68, 0.94, wv.w * (0.62 + 0.58 * foam_n)) * smoothstep(0.15, 0.55, depth01) * 0.36;
     let dyn_foam = clamp(dyn.w * (0.55 + 0.75 * lacy), 0.0, 1.0);
-    let foam = clamp(shore_foam * 0.92 + crest_foam + dyn_foam * 0.95, 0.0, 1.0);
+    let foam = clamp(shore_foam * 0.88 + crest_foam + dyn_foam * 0.95, 0.0, 1.0);
 
     // Crisp GGX sun specular + glittering Super Mario Sunshine diamond wave sparkles!
     let h_raw = v + sun_dir;
@@ -1263,37 +1265,36 @@ fn shade_telos_ocean_water(in: SurfaceOut, is_shallow_overlay: bool) -> vec4<f32
     let ggx_spec = ((ggx_ndf(ndh, a2_w) * smith_ggx(ndv, max(ndl, 0.01), w_rough) * fresnel_schlick(hdv, vec3<f32>(0.02)))
                  / max(4.0 * ndv * max(ndl, 0.01), 1e-4)) * ndl;
 
-    // Glittering razor-sharp sunlit diamond micro-sparkles dancing across wave facets along sun path!
     let sp_n1 = noise3(vec3<f32>(p_xy * 3.8 + n.xy * 2.2, t * 2.4));
     let sp_n2 = noise3(vec3<f32>(p_xy * 8.4 - n.xy * 3.1, t * 3.6 + 4.3));
     let sparkle_gate = smoothstep(0.56, 0.90, sp_n1 * 0.55 + sp_n2 * 0.45);
-    let sun_glint = pow(ndh, 220.0) * 1.40 + pow(ndh, 520.0) * sparkle_gate * 4.20;
-    let spec_col = (sun_lin * 1.25 + vec3<f32>(0.32, 0.34, 0.28))
-                 * ((ggx_spec * 0.55 + sun_glint * surf.ripple_meta.z) * (0.20 + 0.80 * sun_vis) * (1.0 - foam * 0.85));
+    let sun_glint = pow(ndh, 220.0) * 1.15 + pow(ndh, 520.0) * sparkle_gate * 3.40;
+    let spec_col = (sun_lin * 1.15 + vec3<f32>(0.26, 0.28, 0.24))
+                 * ((ggx_spec * 0.48 + sun_glint * surf.ripple_meta.z) * (0.20 + 0.80 * sun_vis) * (1.0 - foam * 0.85));
 
     // Vibrant coastal Telos sky & golden sun-horizon reflection
     let refl = reflect(-v, n);
     let sky_t = smoothstep(-0.08, 0.55, refl.z);
-    let horiz_glow = pow(max(dot(refl, sun_dir), 0.0), 14.0) * 0.45;
+    let horiz_glow = pow(max(dot(refl, sun_dir), 0.0), 14.0) * 0.40;
     let refl_sky = mix(
-        vec3<f32>(0.16, 0.44, 0.62) + sky_lin * 0.55,
-        vec3<f32>(0.12, 0.38, 0.72) + sky_lin * 1.35,
+        vec3<f32>(0.14, 0.42, 0.62) + sky_lin * 0.52,
+        vec3<f32>(0.11, 0.36, 0.70) + sky_lin * 1.28,
         sky_t
     ) + sun_lin * horiz_glow;
 
-    let refl_w = clamp(fres * 1.12, 0.0, 0.90) * (1.0 - foam * 0.78);
+    let refl_w = clamp(fres * 1.05, 0.0, 0.86) * (1.0 - foam * 0.78);
     let clear_ocean = mix(body_col, refl_sky, refl_w) + spec_col;
 
-    // Bright frothy sunlit coastal surf foam (bloom-safe crisp sea-foam ivory-aqua!)
-    let foam_albedo = vec3<f32>(0.88, 0.96, 0.98);
-    let foam_lit = foam_albedo * (sun_lin * (0.35 + 0.65 * sun_vis) * 0.65 + sky_lin * 0.75 + vec3<f32>(0.22, 0.26, 0.28));
+    // Crisp sunlit sea-foam ivory-aqua (bloom-safe!)
+    let foam_albedo = vec3<f32>(0.80, 0.88, 0.90);
+    let foam_lit = foam_albedo * (sun_lin * (0.35 + 0.65 * sun_vis) * 0.58 + sky_lin * 0.68 + vec3<f32>(0.18, 0.22, 0.24));
     var lin_col = mix(clear_ocean, foam_lit, foam);
 
-    // Gentle shoulder roll-off keeps ocean vivid & crisp while preventing muddy glow.rs bloom washout
+    // Smooth shoulder + bloom-safe ceiling keeping ocean luminous & crisp without glow.rs cyan washout!
     let peak = max(lin_col.r, max(lin_col.g, lin_col.b));
-    lin_col = lin_col / (1.0 + 0.26 * peak);
+    lin_col = lin_col / (1.0 + 0.34 * peak);
 
-    var rgb = linear_to_srgb(lin_col);
+    var rgb = min(linear_to_srgb(lin_col), vec3<f32>(0.805));
     if (globals.misc.z > 0.5) {
         let luma = dot(rgb, vec3<f32>(0.30, 0.59, 0.11)) * 0.65;
         rgb = vec3<f32>(luma);
@@ -1301,12 +1302,12 @@ fn shade_telos_ocean_water(in: SurfaceOut, is_shallow_overlay: bool) -> vec4<f32
     rgb = apply_telos_fog(rgb, in.fog_distance);
 
     // Crystal-clear transparency in the shallow wading bay (shows sunlit sand & chromatic caustics
-    // straight underneath!), deepening smoothly BEFORE `Box02` seabed ends (`Y=348.6`) into lush
-    // opaque turquoise/sapphire so the cross-fade from `Box12` to `Plane02new` is 100% invisible!
+    // straight underneath!), deepening smoothly BEFORE `Box02` seabed ends (`Y=348.6`) into rich
+    // opaque turquoise/cerulean/sapphire so the dropoff past `Box02` is 100% invisible!
     let spec_luma = clamp(max(spec_col.r, max(spec_col.g, spec_col.b)), 0.0, 1.0);
-    let seabed_cover = smoothstep(322.0, 347.0, p_xy.y);
-    let base_alpha = max(0.20 + 0.72 * smoothstep(0.0, 0.55, depth01), 0.92 * seabed_cover);
-    let out_alpha = clamp((base_alpha + 0.50 * fres + 0.36 * spec_luma + foam * 0.74) * edge_alpha * deep_vis, 0.0, 0.98);
+    let seabed_cover = smoothstep(316.0, 344.0, p_xy.y);
+    let base_alpha = max(0.24 + 0.68 * smoothstep(0.0, 0.42, depth01), 0.95 * seabed_cover);
+    let out_alpha = clamp((base_alpha + 0.44 * fres + 0.32 * spec_luma + foam * 0.72) * shore_vis, 0.0, 0.98);
     return vec4<f32>(rgb, out_alpha);
 }
 
@@ -1392,37 +1393,42 @@ fn fs_telos_seabed(in: SurfaceOut) -> @location(0) vec4<f32> {
     let p_xy = in.world_pos.xy;
     let depth01 = coastal_bay_depth01(p_xy);
 
-    // Combine base sand albedo with warm sunlit coastal ivory-gold grading while preserving any
-    // vanilla grass-to-sand transition tint (`tel_sand04`/`tel_sand05`)!
-    var base_srgb = base_s.rgb;
-    let is_sand_pixel = 1.0 - smoothstep(0.05, 0.18, base_srgb.g - base_srgb.r);
-    let warm_sand_boost = mix(vec3<f32>(1.0), vec3<f32>(1.14, 1.09, 0.96), is_sand_pixel);
-    var albedo = srgb_to_linear(clamp(base_srgb * warm_sand_boost, vec3<f32>(0.0), vec3<f32>(0.92)));
-    let ao = mix(0.82, 1.0, sand_orm.r);
-    var rough = clamp(sand_orm.g, 0.42, 0.92);
+    // Harmonize sand color/brightness seamlessly across `Object09` (`TEL_sand01`), `Object12`
+    // (`tel_sand04`), and `Box02` (`TEL_sand05`) so ZERO straight-line two-tone seam ever splits
+    // the foreground beach, while strictly preserving grass-to-sand transitions along the inland rim!
+    let base_srgb = base_s.rgb;
+    let is_sand_pixel = 1.0 - smoothstep(0.04, 0.16, base_srgb.g - base_srgb.r);
+    let dune_var = fbm3(vec3<f32>(p_xy * 0.11, 0.7));
+    let fine_grain = noise3(vec3<f32>(p_xy * 4.5, 2.1)) - 0.5;
+    let unified_sand = vec3<f32>(0.71, 0.62, 0.48) * (0.91 + 0.15 * dune_var + 0.06 * fine_grain);
+    let sand_blended = mix(base_srgb, unified_sand, is_sand_pixel * 0.86);
+    var albedo = srgb_to_linear(clamp(sand_blended, vec3<f32>(0.0), vec3<f32>(0.84)));
+    let ao = mix(0.84, 1.0, sand_orm.r);
+    var rough = clamp(sand_orm.g, 0.45, 0.92);
 
-    // Swash-zone wet sand darkening + mirror-like receding wave gloss!
-    // CRITICAL (`231telD` geometry): Dry coastal beach sand (`Object09` `TEL_sand01` Y=285.4..313.6,
-    // `Object12` `tel_sand04` Y=291.9..317.3) sits at Z=94.02..94.24 — overlapping `water_z = 94.12`!
-    // Therefore wetness MUST be gated to either the coastal bay swash/shoreline (`bay_wet`, Y >= 298.5 + swash)
-    // OR genuinely deep underwater seabed (`world_pos.z < water_z - 0.45`, e.g. `Object39` at Z=73.68) so dry
-    // beach sand inland of the waterline stays warm, sunlit, matte, and 100% free of wet sheen!
-    let swash_wave = 1.8 * sin(t * 1.45 + p_xy.x * 0.12) + 0.8 * cos(t * 2.1 - p_xy.x * 0.23);
-    let bay_wet = smoothstep(298.5 + swash_wave, 307.5 + swash_wave, p_xy.y)
+    // Swash-zone wet sand darkening + mirror-like receding wave gloss aligned 1:1 with
+    // `telos_bay_shore_y(p_xy.x)` so wet swash hugs the lapping water edge cleanly and dry inland
+    // sand stays warm, sunlit, and matte!
+    let shore_y = telos_bay_shore_y(p_xy.x);
+    let swash_wave = 0.85 * sin(t * 1.45 + p_xy.x * 0.14) + 0.45 * cos(t * 2.10 - p_xy.x * 0.23);
+    let shore_dist = p_xy.y - shore_y;
+    let bay_wet = smoothstep(-2.6 + swash_wave, 2.2 + swash_wave, shore_dist)
                 * (1.0 - smoothstep(water_z + 0.25, water_z + 0.85, in.world_pos.z));
     let deep_z_wet = smoothstep(0.45, 0.90, water_z - in.world_pos.z);
     let wet_mask = clamp(max(bay_wet, deep_z_wet), 0.0, 1.0);
 
-    albedo = mix(albedo, albedo * vec3<f32>(0.58, 0.65, 0.70), wet_mask * 0.85);
-    rough = mix(rough, 0.14, wet_mask * 0.82);
+    albedo = mix(albedo, albedo * vec3<f32>(0.60, 0.66, 0.70), wet_mask * 0.82);
+    rough = mix(rough, 0.15, wet_mask * 0.80);
 
-    // Directional sun + 9-tap PCF shadows + subtle baked lightmap grounding
+    // Directional sun + 9-tap PCF shadows + harmonized lightmap grounding (clamped on beach sand
+    // so mismatched vanilla lightmap seams between `Object09`/`Object12`/`Box02` never show!)
     let sun_dir = normalize(globals.sun_dir.xyz);
     let sun_lin = srgb_to_linear(max(globals.sun_colour.rgb, vec3<f32>(0.72, 0.74, 0.65)));
     let sky_lin = srgb_to_linear(max(globals.hemi_sky.rgb, vec3<f32>(0.22, 0.32, 0.42)));
     let gnd_lin = srgb_to_linear(max(globals.hemi_ground.rgb, vec3<f32>(0.14, 0.18, 0.14)));
     let sun_vis = sample_sun_shadow(in.world_pos, n_geom);
-    let lm_gate = select(1.0, clamp(dot(lm_s.rgb, vec3<f32>(0.30, 0.59, 0.11)) * 1.65, 0.38, 1.05), draw.params.x > 0.5);
+    let raw_lm = select(1.0, clamp(dot(lm_s.rgb, vec3<f32>(0.30, 0.59, 0.11)) * 1.65, 0.44, 1.04), draw.params.x > 0.5);
+    let lm_gate = mix(raw_lm, mix(raw_lm, 0.92, 0.72), is_sand_pixel);
 
     let ndl = max(dot(n, sun_dir), 0.0);
     let h_v = normalize(v + sun_dir);
@@ -1435,42 +1441,42 @@ fn fs_telos_seabed(in: SurfaceOut) -> @location(0) vec4<f32> {
              / max(4.0 * ndv * max(ndl, 0.01), 1e-4)) * ndl;
 
     let hemi_env = mix(gnd_lin, sky_lin, clamp(n.z * 0.5 + 0.5, 0.0, 1.0));
-    var lin = albedo * (hemi_env * 0.92 * ao + sun_lin * (ndl * sun_vis * 0.92)) * lm_gate
-            + sun_lin * spec * (0.35 + 1.15 * wet_mask) * sun_vis;
+    var lin = albedo * (hemi_env * 0.90 * ao + sun_lin * (ndl * sun_vis * 0.88)) * lm_gate
+            + sun_lin * spec * (0.30 + 1.05 * wet_mask) * sun_vis;
 
     // Wet swash-zone sky reflection sheen as ocean surf recedes over smooth wet beach sand!
     if (wet_mask > 0.02) {
         let fres_wet = 0.02 + 0.98 * pow(clamp(1.0 - ndv, 0.0, 1.0), 4.5);
-        lin += sky_lin * (fres_wet * wet_mask * 0.58);
+        lin += sky_lin * (fres_wet * wet_mask * 0.48);
     }
 
     // SUPER MARIO SUNSHINE PROJECTED CHROMATIC VORONOI UNDERWATER CAUSTICS ON SUNLIT SEABED!
-    // Strictly gated to the actual submerged shallow wading bay (`Box02`/`Box12` Y >= 301.5) OR genuinely
-    // deep underwater seabed (`world_pos.z < water_z - 0.45`, covering `Object39` at Z=73.68) so dry beach
-    // sand (`Object09`/`Object12` at Y=285..300, Z=94.02..94.24) NEVER receives underwater caustics!
-    let bay_sub = smoothstep(301.5 + swash_wave * 0.4, 310.0 + swash_wave * 0.4, p_xy.y)
-                * (1.0 - smoothstep(water_z + 0.06, water_z + 0.30, in.world_pos.z));
+    // Strictly gated to submerged sand underneath visible translucent water (`shore_dist >= 0.4`)
+    // OR deep seabed (`world_pos.z < water_z - 0.45`) with crisp bloom-safe intensity (`<= 0.80`)!
+    let bay_sub = smoothstep(0.35 + swash_wave * 0.35, 5.2 + swash_wave * 0.35, shore_dist)
+                * (1.0 - smoothstep(water_z + 0.12, water_z + 0.35, in.world_pos.z));
     let deep_z_sub = smoothstep(0.45, 0.90, water_z - in.world_pos.z);
     let sub_mask = clamp(max(bay_sub, deep_z_sub), 0.0, 1.0);
     if (sub_mask > 0.005) {
         let ow_c = eval_ocean_waves(p_xy, t, depth01);
         let dyn_c = eval_dynamic_ripples(p_xy);
-        // Live wave & footstep/swoop ripple refraction shifts the projected caustic web across the sand!
         let refr_xy = p_xy + (ow_c.yz * 0.72 + dyn_c.yz * 1.10);
-        let caust = ocean_caustics_rgb(refr_xy, t * 0.95);
+        let caust_raw = ocean_caustics_rgb(refr_xy, t * 0.95);
+        // Sharpen filaments so caustics read as crisp shimmering sunlit webs rather than a cyan wash!
+        let caust = pow(clamp(caust_raw * 0.92, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(1.35));
         let sub_depth = max(water_z - in.world_pos.z, depth01 * 2.4);
-        let beer_sub = exp(-sub_depth * vec3<f32>(0.55, 0.16, 0.09));
+        let beer_sub = exp(-sub_depth * vec3<f32>(0.55, 0.18, 0.10));
         let up_fac = clamp(n.z * 0.80 + 0.20, 0.0, 1.0);
         let caust_gain = surf.water_params.z * (0.28 + 0.72 * sun_vis) * sub_mask * up_fac;
-        let caust_rad = caust * vec3<f32>(0.42, 0.98, 1.08) * beer_sub * (caust_gain * 1.48);
-        lin += (albedo * 1.55 + vec3<f32>(0.10, 0.22, 0.26)) * caust_rad;
-        // Subtle turquoise water tint over submerged seabed so water-to-sand depth reads crystal-clear
-        lin = mix(lin, lin * vec3<f32>(0.76, 1.02, 1.08), sub_mask * 0.45);
+        let caust_rad = caust * vec3<f32>(0.36, 0.74, 0.82) * beer_sub * (caust_gain * 0.76);
+        lin += (albedo * 1.25 + vec3<f32>(0.06, 0.14, 0.16)) * caust_rad;
+        lin = mix(lin, lin * vec3<f32>(0.78, 0.96, 1.02), sub_mask * 0.38);
     }
 
     let peak = max(lin.r, max(lin.g, lin.b));
-    lin = lin / (1.0 + 0.26 * peak);
-    var rgb = linear_to_srgb(lin);
+    lin = lin / (1.0 + 0.32 * peak);
+    // Strict bloom-safe clamp (`<= 0.80`, safely below `glow.rs` 0.847 threshold -> ZERO neon-cyan bloom!)
+    var rgb = min(linear_to_srgb(lin), vec3<f32>(0.80));
     if (globals.misc.z > 0.5) {
         rgb = vec3<f32>(dot(rgb, vec3<f32>(0.30, 0.59, 0.11)) * 0.65);
     }

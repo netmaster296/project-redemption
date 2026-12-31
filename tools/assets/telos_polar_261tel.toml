@@ -14,8 +14,10 @@
 #     `From_262TEL` (`[-13.85, -53.76]`) 100% clear!
 # ==============================================================================
 
-# 1. Overhauled Well-Hidden Polar Academy Entrance Door & Glacier Portal Surround
-#    Replaces vanilla 40-face `hut2` cleanly while tucking under `hut1`'s Z=20.82 snowdrift mound.
+# 1. Overhauled Well-Hidden Polar Academy Entrance Door & Full Seamless Snowdrift Bunker
+#    Replaces BOTH vanilla 6-poly `hut1` pyramid AND 40-face `hut2` portal, and hides the
+#    ugly 2004 flat-topped vertical cylinder monoliths (`Object189`) in favor of our sculpted
+#    `pr_tel_polar_glacier_crag` basalt/ice formations and 4K Arctic mountain sky dome!
 #    NOTE: `261tel.lyt` room `261teld` has layout origin `[-414.769, -416.266, 18.1116]`!
 #    `offset` is room-relative (`world - room_origin`):
 #      [-14.00, -47.91, 18.11] - [-414.769, -416.266, 18.1116] = [400.769, 368.356, -0.002]
@@ -24,7 +26,7 @@ resref = "pr_tel_polar_door"
 file = "models/pr_tel_polar_door.glb"
 modules = ["261tel"]
 room = "261teld"
-hide_nodes = ["hut2"]
+hide_nodes = ["hut1", "hut2", "Object189"]
 offset = [400.769, 368.356, -0.002]
 yaw_deg = 0.0
 # Solid OBB colliders strictly on left/right glacier buttresses & closed blast leaves (alcove X=[-1.50,+1.50], Y=[-1.21,+0.42] 100% open!)
@@ -88,6 +90,28 @@ yaw_deg = -124.0
 colliders = [
   [0.0, 0.0, 4.4, 2.9, 0.0, 0.0, 7.2],
 ]
+
+#    Northern Horizon Glacier Outcrop flanking HK-50 ambush (`Y > 86.88` outside walkable WOK!)
+#    World [-46.00, 94.00, 17.40] -> offset [368.769, 510.266, -0.712]
+[[room_replacements]]
+resref = "pr_tel_polar_glacier_crag"
+file = "models/pr_tel_polar_glacier_crag.glb"
+modules = ["261tel"]
+room = "261teld"
+hide_nodes = []
+offset = [368.769, 510.266, -0.712]
+yaw_deg = 148.0
+
+#    North-Central Glacier Escarpment Peak framing plateau skyline (`Y > 86.88` outside WOK!)
+#    World [8.00, 95.00, 17.40] -> offset [422.769, 511.266, -0.712]
+[[room_replacements]]
+resref = "pr_tel_polar_glacier_crag"
+file = "models/pr_tel_polar_glacier_crag.glb"
+modules = ["261tel"]
+room = "261teld"
+hide_nodes = []
+offset = [422.769, 511.266, -0.712]
+yaw_deg = -162.0
 
 # ==============================================================================
 # Room-Scoped `261teld` Diffuse Override Mapping (for Final Integration)

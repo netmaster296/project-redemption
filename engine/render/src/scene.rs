@@ -1127,6 +1127,7 @@ impl Scene {
         let t_after_upgrade = std::time::Instant::now();
 
         crate::env_overhaul::apply_sky_dome(&mut scene, res, area);
+        let _ = crate::polar_snow::apply_polar_plateau_ground_patch(&mut scene, area);
         let shield_state = crate::restoration_shields::apply_telos_surface_sky_and_shields(&mut scene, res, area);
         if shield_state.sky_swapped
             || shield_state.canopy_beams_added > 0
@@ -1141,19 +1142,6 @@ impl Scene {
                 crate::gpu::telos_surface::DEFAULT_TELOS_SURFACE_WATER_Z,
             );
             scene.set_water_level_z(crate::gpu::telos_surface::DEFAULT_TELOS_SURFACE_WATER_Z);
-        }
-        if crate::weather::polar_snow::is_polar_plateau_module(&area.module)
-            && !crate::planetary_lighting::vanilla_lighting_override_disabled()
-        {
-            // Keep `261teld`'s camouflaged snowdrift bunker (`hut1`) blended cleanly with the
-            // surrounding Arctic snow terrain without triggering `glow.rs` cyan bloom on its north face.
-            for item in &mut scene.items {
-                if !item.is_object && item.name.eq_ignore_ascii_case("hut1") {
-                    item.material.self_illum = Vec3::ZERO;
-                    item.material.diffuse = item.material.diffuse.min(Vec3::splat(0.76));
-                    item.material.ambient = item.material.ambient.min(Vec3::splat(0.62));
-                }
-            }
         }
         crate::nar_shaddaa::apply_nar_shaddaa(&mut scene, res, area);
         let env_keys = crate::env_overhaul::active_env_override_keys();

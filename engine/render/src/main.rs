@@ -1808,16 +1808,29 @@ fn run(mut args: Args) -> Result<(), String> {
                     }
                     if let Some(u) = ui.as_mut() {
                         u.sim.jump_player(pos);
+                        let mut comp_moves: Vec<(u32, glam::Vec3)> = Vec::new();
                         if let Some(area) = u.sim.runner.server.area.as_mut() {
+                            let fwd = glam::Vec3::new(p.player.facing.cos(), p.player.facing.sin(), 0.0);
+                            let right = glam::Vec3::new(p.player.facing.sin(), -p.player.facing.cos(), 0.0);
+                            let mut comp_idx = 0usize;
                             for &cid in &u.sim.runner.server.party.creatures {
                                 if cid != u.sim.pc {
-                                    let off = glam::Vec3::new(pos.x - 1.4, pos.y - 1.1, pos.z);
+                                    let side = if comp_idx % 2 == 0 { -1.35 } else { 1.35 };
+                                    let back = 1.45 + (comp_idx / 2) as f32 * 1.1;
+                                    let off = pos - fwd * back + right * side;
                                     area.set_position(
                                         tsl_world::ObjectId(cid),
                                         off.to_array().map(f32::to_bits),
                                         true,
                                     );
+                                    comp_moves.push((cid, off));
+                                    comp_idx += 1;
                                 }
+                            }
+                        }
+                        for (cid, off) in comp_moves {
+                            if let Some(cinst) = u.sim.instance_of(cid) {
+                                scene.set_transform(cinst, off, p.player.facing - std::f32::consts::FRAC_PI_2);
                             }
                         }
                     }
@@ -1898,6 +1911,107 @@ fn run(mut args: Args) -> Result<(), String> {
                             cr.data.current_hit_points_read = clamped as i16;
                         }
                     }
+                }
+                if let Some(pt) = redeemed_pt.as_mut() {
+                    pt.set_pc_hp_for_drive(clamped);
+                }
+                continue;
+            }
+            if let Some(gear_spec) = keys.strip_prefix("qa_gear=")
+                && let Some(u) = ui.as_mut()
+            {
+                u.sim.equip_qa_showcase_party(&mut scene, p, gear_spec);
+                if let Some(pt) = redeemed_pt.as_mut()
+                    && let Some(snap) = u.redeemed_sim_snapshot(&scene)
+                {
+                    use tsl_render::window::PlaytestHook as _;
+                    pt.sync_sim_snapshot(&snap);
+                }
+                continue;
+            }
+            if keys == "forcepush_swoop"
+                && let Some(u) = ui.as_mut()
+            {
+                use tsl_render::overlay::Overlay as _;
+                let target_pos = u
+                    .sim
+                    .telos
+                    .nearest_mounted_swoop_pos(p.player.pos)
+                    .unwrap_or(p.player.pos + glam::Vec3::new(p.player.facing.cos() * 10.0, p.player.facing.sin() * 10.0, 0.5));
+                let delta = (target_pos - p.player.pos).truncate();
+                let fwd = if delta.length_squared() > 1e-4 {
+                    glam::Vec3::new(delta.x, delta.y, 0.0).normalize()
+                } else {
+                    glam::Vec3::new(p.player.facing.cos(), p.player.facing.sin(), 0.0)
+                };
+                p.player.facing = fwd.y.atan2(fwd.x);
+                if let Some(inst) = p.instance {
+                    scene.set_transform(inst, p.player.pos, p.player.facing - std::f32::consts::FRAC_PI_2);
+                    let _ = scene.set_animation(inst, &["castout1", "fpush", "fwave", "cpause1"]);
+                }
+                u.on_redeemed_force_push(
+                    tsl_render::window::RedeemedForcePushEvent {
+                        origin: p.player.pos,
+                        forward: fwd,
+                        radius: 42.0,
+                        cone_cos: 0.25,
+                        force_strength: 1.0,
+                    },
+                    &mut scene,
+                );
+                continue;
+            }
+            if keys == "purge_gas"
+                && let Some(u) = ui.as_mut()
+            {
+                let sec_ids: Vec<u32> = u
+                    .sim
+                    .runner
+                    .server
+                    .area
+                    .as_ref()
+                    .map(|area| {
+                        area.list
+                            .iter()
+                            .copied()
+                            .filter(|&oid| {
+                                matches!(
+                                    area.get(oid),
+                                    Some(tsl_sim::area::Thing::Placeable(pl))
+                                        if String::from_utf8_lossy(&pl.object.tag).trim().eq_ignore_ascii_case("security")
+                                            || String::from_utf8_lossy(&pl.template).trim_end_matches('\0').trim().eq_ignore_ascii_case("pnltel002")
+                                )
+                            })
+                            .map(|o| o.0)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                for sid in sec_ids {
+                    let _ = u.sim.runner.engine_call(
+                        "SetLocalBoolean",
+                        &[
+                            tsl_nwscript::vm::Value::Object(sid),
+                            tsl_nwscript::vm::Value::Int(30),
+                            tsl_nwscript::vm::Value::Int(1),
+                        ],
+                        sid,
+                    );
+                }
+                continue;
+            }
+            if keys == "polar_door_open" {
+                let idxs: Vec<usize> = scene
+                    .instances
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, inst)| {
+                        inst.placed.model.eq_ignore_ascii_case("pr_tel_polar_door")
+                            || inst.placed.template.eq_ignore_ascii_case("pr_tel_polar_door")
+                    })
+                    .map(|(i, _)| i)
+                    .collect();
+                for i in idxs {
+                    let _ = scene.set_animation(i, &["open"]);
                 }
                 continue;
             }

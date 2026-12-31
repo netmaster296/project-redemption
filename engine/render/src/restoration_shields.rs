@@ -189,6 +189,41 @@ fn build_sun_shaft_texture() -> Rc<LoadedTexture> {
     )
 }
 
+/// Synthesizes a continuous horizontal stratospheric harmonic arc texture spanning cleanly from
+/// pylon crown (`v = 0`) to pylon crown (`v = 1`) with smooth Gaussian vertical cross-section across
+/// `u = 0..1` and gentle end tapers — eliminating detached wing-fin half-arcs!
+fn build_canopy_arc_texture() -> Rc<LoadedTexture> {
+    const W: u32 = 128;
+    const H: u32 = 256;
+    let mut rgba = vec![0u8; (W as usize) * (H as usize) * 4];
+    for y in 0..H as usize {
+        // v = 0..1 runs continuously along the full pylon-to-pylon bridge span.
+        let v = 1.0 - (y as f32 + 0.5) / (H as f32);
+        let end_fade = (v / 0.10).clamp(0.0, 1.0) * ((1.0 - v) / 0.10).clamp(0.0, 1.0);
+        let end_fade = end_fade * end_fade * (3.0 - 2.0 * end_fade);
+        let pulse = 0.74 + 0.26 * (0.5 + 0.5 * (v * TAU * 6.0).sin());
+        for x in 0..W as usize {
+            let u = (x as f32 + 0.5) / (W as f32);
+            let u_dist = (u - 0.5).abs() * 2.0;
+            let edge_u = ((1.0 - u_dist) / 0.38).clamp(0.0, 1.0);
+            let edge_u = edge_u * edge_u * (3.0 - 2.0 * edge_u);
+            // Delicate twin harmonic filaments nestled inside a silky translucent atmospheric ribbon
+            let core = (-(u_dist / 0.24).powi(2)).exp();
+            let halo = (-(u_dist / 0.62).powi(2)).exp();
+            let alpha = ((core * 0.44 + halo * 0.18) * pulse * end_fade * edge_u).clamp(0.0, 0.56);
+            let r = (0.18 + 0.46 * core) * alpha;
+            let g = (0.58 + 0.16 * core) * alpha;
+            let b = (0.68 + 0.08 * halo) * alpha;
+            let idx = (y * W as usize + x) * 4;
+            rgba[idx] = (r * 255.0).round().clamp(0.0, 178.0) as u8;
+            rgba[idx + 1] = (g * 255.0).round().clamp(0.0, 186.0) as u8;
+            rgba[idx + 2] = (b * 255.0).round().clamp(0.0, 192.0) as u8;
+            rgba[idx + 3] = (alpha * 255.0).round().clamp(0.0, 255.0) as u8;
+        }
+    }
+    Rc::new(make_rgba_loaded_texture("__pr_tel_surf_canopy_arc_proc", W, H, rgba))
+}
+
 fn build_procedural_beam_texture(
     name: &str,
     w: u32,
@@ -253,8 +288,8 @@ fn build_crossed_beam_geometry(z0: f32, z1: f32, w0: f32, w1: f32) -> Geometry {
             positions.push([hw * ca, hw * sa, z]);
             normals.push(n);
             normals.push(n);
-            uv0.push([0.0, tv]);
-            uv0.push([1.0, tv]);
+            uv0.push([0.0, 1.0 - tv]);
+            uv0.push([1.0, 1.0 - tv]);
         }
         for iv in 0..V_SEGS as u32 {
             let a = base_v + iv * 2;
@@ -342,10 +377,10 @@ fn build_sun_shaft_geometry(sun_dir: Vec3, length: f32, w_top: f32, w_bot: f32) 
         for _ in 0..4 {
             normals.push(n_vec.to_array());
         }
-        uv0.push([0.0, 0.0]);
-        uv0.push([1.0, 0.0]);
         uv0.push([0.0, 1.0]);
         uv0.push([1.0, 1.0]);
+        uv0.push([0.0, 0.0]);
+        uv0.push([1.0, 0.0]);
         indices.extend_from_slice(&[base_v, base_v + 1, base_v + 3, base_v, base_v + 3, base_v + 2]);
     }
 
@@ -411,6 +446,55 @@ fn apply_telos_surface_sky_and_shields_inner(
 
     // 2. High-altitude animated additive Restoration Shield canopy beams & stratospheric link arcs (`231tel`)
     if module == "231tel" {
+        // Permanently remove orphaned vanilla `231telD` additive `Water_misty*` pylon-base mist
+        // emitters AND any non-bird `231telSB` vanilla force-wall glow emitters (which otherwise
+        // cast blinding cyan-green bloom pillars along the shoreline/pylon bases!), hide any
+        // leftover vanilla `TEL_Force_Wall_1`/`TEL_Force_Wall_2` meshes, and clear nearby lens flares.
+        let instances_ref = &scene.instances;
+        scene.emitters.retain(|em| {
+            let Some(inst) = instances_ref.get(em.instance) else {
+                return true;
+            };
+            let node_low = inst
+                .model
+                .nodes
+                .get(em.node)
+                .map(|n| n.name.to_ascii_lowercase())
+                .unwrap_or_default();
+            if node_low.starts_with("water_misty") {
+                return false;
+            }
+            let mdl_low = inst.model.name.to_ascii_lowercase();
+            let tex_low = em.emitter.def.texture.trim().to_ascii_lowercase();
+            if mdl_low.ends_with("telsb") && !tex_low.contains("bird") {
+                return false;
+            }
+            true
+        });
+        for item in &mut scene.items {
+            let tex_low = item
+                .material
+                .diffuse_texture
+                .as_ref()
+                .map(|t| t.name.to_ascii_lowercase())
+                .unwrap_or_default();
+            if tex_low.contains("tel_force_wall") {
+                item.geometry = Rc::new(Geometry::default());
+            }
+        }
+        for light in &mut scene.lights {
+            if !light.flares.is_empty() || light.flare_radius > 0.0 {
+                let near_pylon = TELOS_231_PERIMETER_PYLONS.iter().any(|p| {
+                    let dx = light.position.x - p.world_pos[0];
+                    let dy = light.position.y - p.world_pos[1];
+                    dx * dx + dy * dy < 45.0 * 45.0
+                });
+                if near_pylon {
+                    light.flare_radius = 0.0;
+                    light.flares.clear();
+                }
+            }
+        }
 
         // Colossal vertical stratospheric energy plumes rising above every perimeter pylon (`Z_crown..+390 m`)
         let plume_geom = build_crossed_beam_geometry(0.0, 385.0, 14.0, 74.0);
@@ -441,12 +525,14 @@ fn apply_telos_surface_sky_and_shields_inner(
                 diffuse: Vec3::ZERO,
                 ambient: Vec3::ZERO,
                 self_illum: Vec3::ONE,
-                alpha: 0.78,
+                alpha: 0.72,
                 background: false,
                 two_sided: true,
                 uv_pulse_hz: 0.24 + (idx as f32 % 4.0) * 0.06,
-                neon_emissive_boost: 0.72,
-                linear_uv_scroll: Some([0.014, -0.24]),
+                neon_emissive_boost: 0.66,
+                // Azimuthal U-drift ONLY (`scroll_v = 0.0`) so `pr_tel_surf_shield_ray.png`'s
+                // top-28% alpha=0 sky fade never wraps its bright base flare onto upper beam rims!
+                linear_uv_scroll: Some([0.014, 0.0]),
                 receive_sun_shadow: false,
                 ..Default::default()
             };
@@ -455,13 +541,16 @@ fn apply_telos_surface_sky_and_shields_inner(
         }
 
         // High-altitude sweeping stratospheric harmonic arcs linking consecutive pylon crowns (`Z ~ 220..360 m`)
+        // Uses our dedicated continuous horizontal filament texture (`arc_tex`, NEVER `ray_tex`!) so
+        // arcs bridge seamlessly pylon-to-pylon with zero detached curved wing-fin flaps!
+        let arc_tex = build_canopy_arc_texture();
         for idx in 0..TELOS_231_PERIMETER_PYLONS.len().saturating_sub(1) {
             let a = &TELOS_231_PERIMETER_PYLONS[idx];
             let b = &TELOS_231_PERIMETER_PYLONS[idx + 1];
             let pa = Vec3::new(a.world_pos[0], a.world_pos[1], a.world_pos[2] + a.crown_height + 26.0);
             let pb = Vec3::new(b.world_pos[0], b.world_pos[1], b.world_pos[2] + b.crown_height + 26.0);
             let mid = (pa + pb) * 0.5;
-            let arc_geom = build_canopy_arc_geometry(pa - mid, pb - mid, 72.0, 14.0);
+            let arc_geom = build_canopy_arc_geometry(pa - mid, pb - mid, 68.0, 9.5);
             let name = format!("__pr_tel_surf_canopy_arc_{idx}");
             let placed = Placed {
                 kind: ObjectKind::Room,
@@ -479,17 +568,18 @@ fn apply_telos_surface_sky_and_shields_inner(
                 template: name.clone(),
             };
             let mat = Material {
-                diffuse_texture: Some(ray_tex.clone()),
+                diffuse_texture: Some(arc_tex.clone()),
                 blending: Blend::Additive,
                 diffuse: Vec3::ZERO,
                 ambient: Vec3::ZERO,
                 self_illum: Vec3::ONE,
-                alpha: 0.55,
+                alpha: 0.42,
                 background: false,
                 two_sided: true,
                 uv_pulse_hz: 0.19 + (idx as f32 % 3.0) * 0.05,
-                neon_emissive_boost: 0.56,
-                linear_uv_scroll: Some([0.020, -0.14]),
+                neon_emissive_boost: 0.46,
+                // Keep `scroll_v = 0.0` so end-tapers stay anchored cleanly at each pylon crown!
+                linear_uv_scroll: Some([0.010, 0.0]),
                 receive_sun_shadow: false,
                 ..Default::default()
             };
@@ -498,19 +588,21 @@ fn apply_telos_surface_sky_and_shields_inner(
         }
 
         // Localized pulsing cyan-emerald cliff-edge pylon bounce lights anchoring West_03 & West_04
+        // (seated cleanly on the basalt cliff edge away from translucent shield curtains and held
+        // strictly bloom-safe so cliffs glow softly without creating circular cyan orbs!)
         for (idx, &(pos, radius, phase)) in [
-            ([210.0, 225.9, 128.0], 46.0f32, 0.0f32),
-            ([210.0, 312.3, 124.0], 46.0f32, 1.9f32),
-            ([238.0, 388.0, 114.0], 54.0f32, 3.6f32),
+            ([224.0, 225.9, 118.0], 34.0f32, 0.0f32),
+            ([224.0, 312.3, 116.0], 34.0f32, 1.9f32),
+            ([252.0, 376.0, 104.0], 36.0f32, 3.6f32),
         ]
         .iter()
         .enumerate()
         {
-            let base_colour = Vec3::new(0.22, 0.70, 0.78);
+            let base_colour = Vec3::new(0.14, 0.42, 0.48);
             let light_idx = scene.lights.len();
             scene.lights.push(Light {
                 position: Vec3::from(pos),
-                colour: base_colour * 0.65,
+                colour: base_colour * 0.28,
                 plain: base_colour,
                 radius,
                 ambient_only: false,
@@ -525,7 +617,7 @@ fn apply_telos_surface_sky_and_shields_inner(
                 vertical: 0.0,
                 owner: 0,
                 node: None,
-                base: (base_colour, radius, 0.65),
+                base: (base_colour, radius, 0.28),
                 flare_radius: 0.0,
                 flares: Vec::new(),
             });
@@ -535,7 +627,7 @@ fn apply_telos_surface_sky_and_shields_inner(
                 base_radius: radius,
                 pulse_hz: 0.42 + (idx as f32) * 0.09,
                 phase_rad: phase,
-                depth: 0.22,
+                depth: 0.16,
             });
         }
     }
@@ -590,7 +682,7 @@ fn apply_telos_surface_sky_and_shields_inner(
             two_sided: true,
             uv_pulse_hz: 0.12 + (idx as f32 % 3.0) * 0.03,
             neon_emissive_boost: 0.34,
-            linear_uv_scroll: Some([0.006, 0.022]),
+            linear_uv_scroll: Some([0.006, 0.0]),
             receive_sun_shadow: false,
             ..Default::default()
         };

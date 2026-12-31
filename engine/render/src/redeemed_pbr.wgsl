@@ -594,46 +594,53 @@ fn apply_polar_snow(
     let feet_z = polar_snow.z;
     let frost_rim = clamp(polar_snow.w, 0.0, 1.0);
     let height_rel = max(world_pos.z - feet_z, 0.0);
-    let snow_n = pbr_fbm(local_pos * 11.0 + world_pos * 1.35);
-    let flake_n = pbr_noise3(world_pos * 42.0);
+    let snow_n = pbr_fbm(local_pos * 18.0 + world_pos * 2.2);
+    let flake_n = pbr_noise3(local_pos * 54.0 + vec3<f32>(3.1, 7.4, 1.9));
+    let flake_breakup = smoothstep(0.36, 0.74, snow_n * 0.62 + flake_n * 0.38);
     // Bias accumulation onto hair/crown/headgear/shoulders/HK-50 domes while sparing front face/eyes!
-    var up_lo = 0.18;
-    var up_hi = 0.62;
-    var region_mask = 0.94;
-    var max_cov = 0.80;
+    var up_lo = 0.38;
+    var up_hi = 0.82;
+    var region_mask = 0.90;
+    var max_cov = 0.58;
+    var flake_floor = 0.22;
     if (class_code == 1) {
-        let shoulder_bias = smoothstep(0.75, 1.35, height_rel);
-        let boot_cuff = (1.0 - smoothstep(0.05, 0.22, height_rel)) * 0.45;
-        region_mask = clamp(0.32 + 0.98 * shoulder_bias + boot_cuff, 0.0, 1.25);
+        let shoulder_bias = smoothstep(0.88, 1.38, height_rel);
+        let boot_cuff = (1.0 - smoothstep(0.05, 0.20, height_rel)) * 0.38;
+        region_mask = clamp(0.18 + 1.05 * shoulder_bias + boot_cuff, 0.0, 1.20);
     } else if (class_code == 2) {
-        // Head/hair: crown & rear hair collect powdery snow; spare front face/eyes!
-        let crown = smoothstep(0.020, 0.088, local_pos.z);
-        let back_hair = 1.0 - smoothstep(0.005, 0.060, local_pos.y);
-        let front_face = smoothstep(0.015, 0.065, local_pos.y) * (1.0 - smoothstep(0.055, 0.105, local_pos.z));
-        let hair_zone = clamp(crown * 0.92 + back_hair * 0.62, 0.0, 1.0) * (1.0 - front_face * 0.97);
-        region_mask = 0.10 + 1.24 * hair_zone;
-        up_lo = 0.14;
-        up_hi = 0.56;
-        max_cov = 0.78;
+        // Head/hair: crisp white powdery snow flecks ON visible dark hair strands; face spared!
+        let crown = smoothstep(0.032, 0.095, local_pos.z);
+        let back_hair = 1.0 - smoothstep(0.005, 0.058, local_pos.y);
+        let front_face = smoothstep(0.015, 0.062, local_pos.y) * (1.0 - smoothstep(0.058, 0.105, local_pos.z));
+        let hair_zone = clamp(crown * 0.94 + back_hair * 0.55, 0.0, 1.0) * (1.0 - front_face * 0.98);
+        region_mask = 0.06 + 1.18 * hair_zone;
+        up_lo = 0.38;
+        up_hi = 0.82;
+        max_cov = 0.54;
+        flake_floor = 0.20;
     } else if (class_code == 3) {
         // Headgear/helmets collect crisp snow caps across top crown
-        region_mask = 0.62 + 0.58 * smoothstep(-0.02, 0.06, local_pos.z);
-        up_lo = 0.14;
-        up_hi = 0.56;
-        max_cov = 0.84;
+        region_mask = 0.55 + 0.65 * smoothstep(-0.02, 0.06, local_pos.z);
+        up_lo = 0.30;
+        up_hi = 0.74;
+        max_cov = 0.68;
+        flake_floor = 0.36;
     } else if (class_code == 4) {
         // HK-50 droid chassis dome, shoulders, collar plates
-        region_mask = 0.48 + 0.86 * smoothstep(0.78, 1.42, height_rel);
-        up_lo = 0.14;
-        up_hi = 0.56;
-        max_cov = 0.86;
+        region_mask = 0.42 + 0.94 * smoothstep(0.84, 1.44, height_rel);
+        up_lo = 0.30;
+        up_hi = 0.72;
+        max_cov = 0.78;
+        flake_floor = 0.48;
     } else {
-        up_lo = 0.26;
-        up_hi = 0.70;
-        max_cov = 0.80;
+        up_lo = 0.34;
+        up_hi = 0.76;
+        max_cov = 0.72;
+        flake_floor = 0.42;
     }
-    let up = smoothstep(up_lo, up_hi, n_world.z + (snow_n - 0.5) * 0.24);
-    let snow_cov = clamp(up * accum * region_mask * (0.68 + 0.56 * snow_n), 0.0, max_cov);
+    let up = smoothstep(up_lo, up_hi, n_world.z + (snow_n - 0.5) * 0.22);
+    let breakup_w = flake_floor + (1.0 - flake_floor) * flake_breakup;
+    let snow_cov = clamp(up * accum * region_mask * breakup_w, 0.0, max_cov);
     // Linear powdery snow albedo (bloom-safe sRGB ~[0.78, 0.83, 0.86] -> linear ~[0.58, 0.66, 0.74]).
     let snow_alb = vec3<f32>(0.58, 0.66, 0.74) * (0.92 + 0.12 * flake_n);
     let ndv = max(dot(n_world, v_world), 0.0);
@@ -1453,6 +1460,14 @@ fn fs_pbr(in: PbrVertexOut, @builtin(front_facing) front_facing: bool) -> @locat
     linear_col = linear_col / (1.0 + 0.28 * peak);
 
     var rgb = linear_to_srgb(linear_col);
+    // Keep non-emissive Arctic sunlit snow/glacier PBR surfaces (`261tel`) strictly below KOTOR II's
+    // per-channel `glow.wgsl` LUT threshold (`0.847`) so cool blue-tinted snow highlights NEVER
+    // trigger an electric royal-blue bloom halo around `pr_tel_polar_door` or snowy outfits!
+    let max_emis = max(emissive.r, max(emissive.g, emissive.b));
+    let cool_arctic_sun = globals.misc.w > 0.5 && globals.sun_colour.b > globals.sun_colour.r * 1.05;
+    if ((draw.polar_snow.y > 0.5 || cool_arctic_sun) && max_emis < 0.12) {
+        rgb = min(rgb, vec3<f32>(0.805));
+    }
     // Match vanilla Force Sight monochrome luminance scaling (`SIGHT_SCALE = 0.65`) when active.
     if (globals.misc.z > 0.5) {
         let luma = dot(rgb, vec3<f32>(0.30, 0.59, 0.11)) * 0.65;

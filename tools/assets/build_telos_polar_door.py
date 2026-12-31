@@ -284,12 +284,13 @@ def build_polar_snow_pbr(size: int = 1024) -> tuple[np.ndarray, np.ndarray, np.n
 
     rng = np.random.default_rng(26309)
     sparkle = ((rng.random((size, size), dtype=np.float32) > 0.986) & (slope_lit > 0.42)).astype(np.float32)
-    r = np.clip(r + sparkle * 18.0, 92.0, 212.0)
-    g = np.clip(g + sparkle * 16.0, 112.0, 212.0)
-    b = np.clip(b + sparkle * 14.0, 140.0, 212.0)
+    # Bloom-safe polar snow albedo (<= 196/255 sRGB -> crisp sunlit Arctic snow without cyan bloom!)
+    r = np.clip(r * 0.94 + sparkle * 14.0, 88.0, 192.0)
+    g = np.clip(g * 0.94 + sparkle * 13.0, 106.0, 195.0)
+    b = np.clip(b * 0.94 + sparkle * 12.0, 130.0, 198.0)
     albedo = np.stack([r / 255.0, g / 255.0, b / 255.0], axis=-1).astype(np.float32)
 
-    rough = np.clip(0.86 - 0.18 * slope_lit - 0.54 * sparkle, 0.18, 0.92).astype(np.float32)
+    rough = np.clip(0.90 - 0.16 * slope_lit - 0.36 * sparkle, 0.42, 0.94).astype(np.float32)
     metal = np.zeros((size, size), dtype=np.float32)
     orm = np.stack([ao, rough, metal], axis=-1).astype(np.float32)
     return albedo, normal, orm
@@ -677,7 +678,7 @@ def add_organic_snow_mound_arch(
     100% watertight manifold (distinct top/bottom grids stitched around all 4 boundaries).
     """
     sub = bmesh.new()
-    nx, ny = 32, 22
+    nx, ny = 46, 38
     top_grid: list[list[bmesh.types.BMVert]] = []
     bot_grid: list[list[bmesh.types.BMVert]] = []
 
@@ -688,41 +689,49 @@ def add_organic_snow_mound_arch(
         for ix in range(nx + 1):
             tx = ix / nx
             ux = tx * 2.0 - 1.0  # -1..+1
-            # Curved organic oval footprint with strictly monotonic Y (`dy/dty > 0` everywhere ->
-            # ZERO corner self-fold, ZERO inverted normals on `recalc_face_normals`!)
-            x_lim = x_span * (1.0 - 0.22 * (ty ** 1.8))
+            # Curved organic scalloped footprint spanning full 15x15 m `hut1` bunker footprint
+            # with strictly monotonic Y (`dy/dty > 0` everywhere -> ZERO fold, ZERO red backfaces,
+            # ZERO rectangular plinth edges!).
+            scallop_x = 1.0 + 0.045 * math.sin(ty * math.pi * 2.2 + 0.5)
+            x_lim = x_span * (1.0 - 0.34 * (ty ** 1.75)) * scallop_x
             x = ux * x_lim
             ax = abs(x)
-            y_lim_front = y_front + 0.34 * smoothstep_s(portal_half_w + 0.35, x_span, ax)
-            y_lim_back = y_back - 1.45 * (ux * ux)
+            # Front brow curves gently forward at outer flank wings (`|X| > 2.2`) while staying clear of
+            # the south portal approach (`|X| <= 1.75`), strictly monotonic toward curved north tail!
+            y_lim_front = y_front - 0.85 * smoothstep_s(portal_half_w + 0.45, x_span * 0.72, ax) * (1.0 - 0.45 * smoothstep_s(x_span * 0.72, x_span, ax))
+            y_lim_back = y_back - 3.35 * (ux * ux) + 0.42 * math.sin(ux * math.pi * 2.5 + 0.4) * (1.0 - ux * ux)
             y = y_lim_front + ty * (y_lim_back - y_lim_front)
 
-            # Asymmetric natural wind-drifted ridge profile (peak shifted left/forward near X=-0.55,
-            # Y=-0.15, sweeping down in a long graceful concave wind-tail to rear & flanks — ZERO loaf!)
-            x_eff = (x + 0.45) / (x_lim * 1.04)
+            # Broad sweeping asymmetric wind-carved Arctic glacier ridge profile:
+            # Peaking softly near X=-0.55, Y=+1.6, curving down in a long graceful concave snow-tail
+            # all the way to `Z = 0.010 m` at `|X| = 7.6 m` and `Y = +10.45 m` (ZERO pyramid, ZERO loaf!)
+            x_eff = (x + 0.55) / (x_lim * 1.04)
             ax_eff = min(abs(x_eff), 1.0)
-            # Concave-flanked natural wind-drift bell curve (broad low feathering aprons at outer flanks!)
-            ridge_x = (math.cos(ax_eff * math.pi * 0.5) ** 1.35) * (1.0 - 0.16 * ax_eff)
+            ridge_x = (max(0.0, math.cos(ax_eff * math.pi * 0.5)) ** 1.55) * (1.0 - 0.14 * ax_eff)
 
-            # Forward cornice leans sharply over portal, then sweeps smoothly downward across Y -> y_back
-            if ty < 0.22:
-                ridge_y = 0.84 + 0.16 * smoothstep_s(0.0, 0.22, ty)
+            # Smooth rise from portal brow cornice to glacier crest (`ty ~ 0.18`), then long graceful
+            # concave wind-carved north drift slope down to flat plateau snow at `ty = 1.0`!
+            if ty < 0.18:
+                ridge_y = 0.86 + 0.14 * smoothstep_s(0.0, 0.18, ty)
             else:
-                yt = (ty - 0.22) / 0.78
-                ridge_y = (math.cos(yt * math.pi * 0.5) ** 1.45) * (1.0 - 0.18 * yt)
+                yt = min(1.0, max(0.0, (ty - 0.18) / 0.82))
+                ridge_y = (max(0.0, 1.0 - yt) ** 1.65) * (1.0 + 0.38 * yt * (1.0 - yt))
 
-            # Sharp asymmetric wind-scoured sastrugi crest waves breaking any geometric symmetry
-            drift_n = _fbm3(x * 0.48, y * 0.48, 1.1, seed)
-            sastrugi_crest = 0.22 * math.sin(x * 0.55 + y * 0.35 + 0.6) * ridge_x * ridge_y
-            z_top = (z_peak - 0.04) * ridge_x * ridge_y + drift_n * 0.16 * ridge_x * ridge_y + sastrugi_crest
+            # Organic multi-scale wind-scoured sastrugi snow swells across the 15x15 m ridge
+            drift_n = _fbm3(x * 0.34, y * 0.34, 1.1, seed)
+            sastrugi_crest = (
+                0.24 * math.sin(x * 0.42 + y * 0.28 + 0.7)
+                + 0.14 * math.cos(x * 0.78 - y * 0.46 + 0.3)
+            ) * ridge_x * ridge_y
+            z_top = (z_peak - 0.05) * ridge_x * ridge_y + drift_n * 0.18 * ridge_x * ridge_y + sastrugi_crest
 
-            # Minimal smooth architectural cover strictly over stone lintel & jamb tops (`|X|<=1.68, Y<=+1.52, Z<=2.19`)
+            # Minimal smooth architectural cover strictly over stone lintel & jamb tops (`|X|<=1.74, Y<=+1.52, Z<=2.19`)
             # & retracted leaf track (`|X|<=2.65, Y=[+0.48,+1.04], Z<=2.08`), blending organically into sloped snow!
-            in_alcove = (1.0 - smoothstep_s(1.74, 2.45, ax)) * (1.0 - smoothstep_s(1.48, 2.35, y))
+            in_alcove = (1.0 - smoothstep_s(1.74, 2.55, ax)) * (1.0 - smoothstep_s(1.48, 2.65, y))
             in_pocket = (
-                (1.0 - smoothstep_s(2.48, 3.35, ax))
-                * smoothstep_s(0.12, 0.50, y)
-                * (1.0 - smoothstep_s(1.06, 1.95, y))
+                (1.0 - smoothstep_s(2.48, 3.55, ax))
+                * smoothstep_s(0.08, 0.50, y)
+                * (1.0 - smoothstep_s(1.06, 2.25, y))
             )
             min_cover_z = max(2.35 * in_alcove, 2.18 * in_pocket)
             z_top = max(z_top, min_cover_z)
@@ -730,7 +739,7 @@ def add_organic_snow_mound_arch(
             is_outer_skirt = (ix == 0 or ix == nx or iy == ny)
             if is_outer_skirt:
                 z_bot = 0.0
-                z_top = 0.025
+                z_top = 0.012
             else:
                 in_portal_x = 1.0 - smoothstep_s(portal_half_w - 0.08, portal_half_w + 0.30, ax)
                 in_portal_y = 1.0 - smoothstep_s(portal_clear_y_back - 0.10, portal_clear_y_back + 0.32, y)
@@ -738,25 +747,26 @@ def add_organic_snow_mound_arch(
                 arch_lift = 0.09 * (1.0 - min(ax / max(portal_half_w, 0.1), 1.0) ** 2)
                 z_soffit = portal_clear_z + arch_lift
                 z_pocket_clear = 2.09 * in_pocket
-                z_bot_outside = max(z_pocket_clear, max(0.0, z_top - 0.38))
+                z_bot_outside = max(z_pocket_clear, max(0.0, z_top - 0.42))
                 z_bot = portal_mask * z_soffit + (1.0 - portal_mask) * z_bot_outside
-                z_top = max(z_top, z_bot + 0.10)
+                z_top = max(z_top, z_bot + 0.08)
 
             z_top = min(z_peak, z_top)
-            z_bot = min(z_bot, z_top - 0.025)
+            z_bot = min(z_bot, z_top - 0.012)
             z_bot = max(0.0, z_bot)
 
             # Organic snow cornice overhang lip strictly forward (-Y, NEVER crossing iy==1!)
             y_jit = y
             if iy == 0:
-                y_jit = y - 0.14 * ridge_x - 0.04 * (0.5 + 0.5 * math.sin(x * 1.9 + seed))
+                y_jit = y - 0.14 * ridge_x - 0.04 * (0.5 + 0.5 * math.sin(x * 1.6 + seed))
                 if ax < portal_half_w + 0.18:
                     z_bot = portal_clear_z + 0.06 * (1.0 - min(ax / (portal_half_w + 0.22), 1.0) ** 2)
                     z_top = min(z_peak, max(z_top, z_bot + 0.18 + 0.12 * math.cos((x + 0.4) * 0.7)))
                 elif not is_outer_skirt:
-                    flank_t = smoothstep_s(portal_half_w + 0.14, x_span, ax)
-                    z_bot = max(0.0, (1.0 - flank_t) ** 1.6 * 1.05)
-                    z_top = max(z_bot + 0.03, min(z_peak, z_top * (1.0 - 0.58 * flank_t)))
+                    # Outer front snowbank feathers seamlessly down to ground (`Z = 0.012`) along the south wings!
+                    flank_t = smoothstep_s(portal_half_w + 0.14, x_span * 0.88, ax)
+                    z_bot = 0.0
+                    z_top = max(0.012, min(z_peak, z_top * ((1.0 - flank_t) ** 1.45)))
 
             top_row.append(sub.verts.new(Vector((x, y_jit, z_top))))
             bot_row.append(sub.verts.new(Vector((x, y_jit, z_bot))))
@@ -1120,59 +1130,82 @@ def build_polar_door_scene(mats: dict[str, bpy.types.Material]) -> list[bpy.type
     )
 
     # ------------------------------------------------------------------
-    # A. Organic Camouflaged Glacier Mound & Snowdrift Hood (ZERO Boxy Roof!)
-    #    Walkable alcove X=[-1.35,+1.36], Y=[-1.21,+0.42], Z=[0.0,2.04] stays 100% OPEN!
-    #    Inner airlock vestibule Y=[+1.06,+1.56] stays 100% CLEAR of rear rock (ZERO open poke-through!)
+    # A. Full 15x15x2.75 m Concealed Glacier Ridge Replacing BOTH `hut1` & `hut2`!
+    #    Covers vanilla `hut1`'s exact X=[-7.5,+7.5], Y=[-4.59,+10.41], Z=[0,+2.71] footprint
+    #    with a seamless, feather-skirted wind-carved snowdrift mound & cleaved basalt ribs
+    #    (ZERO rectangular plinth, ZERO 6-poly pyramid, ZERO rock clipping inside OPEN T=1!).
+    #    Walkable recessed alcove X=[-1.35,+1.36], Y=[-1.21,+0.42] & south approach X=[-1.75,+1.75],
+    #    Y < -1.21 stay 100% OPEN & unobstructed!
     # ------------------------------------------------------------------
-    # 1. Sweeping asymmetric wind-carved glacier snowdrift ridge curving over the recessed portal
-    #    and tapering feather-thin into hut1's snowpack (`Z<=2.69 m` cleanly under hut1's 2.71 m!)
+    # 1. Sweeping 15x15 m asymmetric wind-carved glacier snowdrift dome tapering feather-thin to Z=0!
     add_organic_snow_mound_arch(
         bm_snow,
-        x_span=4.65,
-        y_front=-1.42,
-        y_back=+3.65,
-        z_peak=2.69,
+        x_span=7.55,
+        y_front=-1.44,
+        y_back=+10.35,
+        z_peak=2.75,
         portal_half_w=1.64,
         portal_clear_z=2.16,
         portal_clear_y_back=1.44,
         seed=210,
-        uv_scale=0.25,
+        uv_scale=0.18,
     )
 
-    # 2. Sharp flat-faceted cleaved Arctic basalt flank outcrops breaking boldly through the
-    #    drifting snow slopes (asymmetric left/right silhouettes, ZERO loaf walls!).
-    #    Strictly placed outside |X| >= 1.72 and rear behind Y >= +2.25 so ZERO rock clips
-    #    the open vestibule (`X=[-1.55,+1.55], Y<=+1.66`)!
+    # 2. Sharp flat-faceted cleaved Arctic basalt flank & northern spine outcrops breaking organically
+    #    through the 15x15 m snowdrift dome (asymmetric left/right/north silhouettes!).
+    #    Strictly clear of the recessed vestibule (`X=[-1.58,+1.58], Y<=+1.72`) and south approach!
     for sx, sd in ((-1.0, 111), (+1.0, 127)):
         h_var = 0.16 if sx < 0 else -0.10
-        add_jagged_alpine_spire(bm_cliff, (sx * 2.88, -0.15, 0.0), rx=1.18, ry=1.35, height=2.54 + h_var, seed=sd, n_ang=7, n_z=7, ridge_lean=(-sx * 0.34, 0.22), uv_scale=0.26)
-        add_jagged_alpine_spire(bm_cliff, (sx * 3.92, +0.72, 0.0), rx=1.22, ry=1.48, height=1.96 - h_var, seed=sd + 3, n_ang=7, n_z=7, ridge_lean=(-sx * 0.32, -0.08), uv_scale=0.26)
-        add_jagged_alpine_spire(bm_cliff, (sx * 3.02, +1.85, 0.0), rx=1.20, ry=1.15, height=2.42 + h_var * 0.5, seed=sd + 5, n_ang=7, n_z=7, ridge_lean=(-sx * 0.22, -0.14), uv_scale=0.26)
-        # Thin concave wind-swept snowdrift tongues feathering seamlessly to Z=0 at flank bases (ZERO pillows!)
-        add_sculpted_drift_wedge(bm_snow, (sx * 3.25, -1.05, 0.0), rx=1.65, ry=0.95, height=0.58, seed=sd + 9, uv_scale=0.32, yaw_rad=sx * -0.42)
-        add_sculpted_drift_wedge(bm_snow, (sx * 2.15, -1.28, 0.0), rx=0.82, ry=0.62, height=0.32, seed=sd + 11, uv_scale=0.38, yaw_rad=sx * -0.25)
+        # Portal shoulder basalt buttresses (hiding retracted blast-door pockets completely!)
+        add_jagged_alpine_spire(bm_cliff, (sx * 2.95, -0.05, 0.0), rx=1.22, ry=1.40, height=2.56 + h_var, seed=sd, n_ang=7, n_z=7, ridge_lean=(-sx * 0.34, 0.24), uv_scale=0.24)
+        add_jagged_alpine_spire(bm_cliff, (sx * 4.35, +0.95, 0.0), rx=1.42, ry=1.65, height=2.18 - h_var, seed=sd + 3, n_ang=7, n_z=7, ridge_lean=(-sx * 0.35, 0.12), uv_scale=0.24)
+        add_jagged_alpine_spire(bm_cliff, (sx * 5.65, +2.45, 0.0), rx=1.35, ry=1.55, height=1.56 + h_var * 0.4, seed=sd + 7, n_ang=7, n_z=6, ridge_lean=(-sx * 0.28, 0.18), uv_scale=0.24)
+        add_jagged_alpine_spire(bm_cliff, (sx * 3.35, +2.55, 0.0), rx=1.38, ry=1.45, height=2.48 + h_var * 0.5, seed=sd + 5, n_ang=7, n_z=7, ridge_lean=(-sx * 0.22, 0.25), uv_scale=0.24)
+        add_jagged_alpine_spire(bm_cliff, (sx * 3.95, +4.95, 0.0), rx=1.48, ry=1.52, height=1.92 - h_var * 0.5, seed=sd + 13, n_ang=7, n_z=6, ridge_lean=(-sx * 0.18, 0.32), uv_scale=0.24)
 
-    # Cleaved rear glacier basalt ridge strictly behind `Y >= +2.25` (ZERO intrusion into `Y<=+1.66` inner vestibule!)
-    add_jagged_alpine_spire(bm_cliff, (0.35, +2.78, 0.0), rx=2.25, ry=0.68, height=2.66, seed=141, n_ang=8, n_z=7, ridge_lean=(-0.22, 0.14), uv_scale=0.24)
-    add_jagged_alpine_spire(bm_cliff, (-1.95, +2.68, 0.0), rx=1.48, ry=0.66, height=2.44, seed=143, n_ang=7, n_z=7, ridge_lean=(0.24, 0.10), uv_scale=0.24)
-    add_jagged_alpine_spire(bm_cliff, (+2.05, +2.64, 0.0), rx=1.44, ry=0.66, height=2.36, seed=145, n_ang=7, n_z=7, ridge_lean=(-0.24, 0.10), uv_scale=0.24)
+        # Sweeping south-flanking wind-carved snowdrift aprons covering `hut1`'s south wings (`Y -> -4.4`)
+        # while curving cleanly AWAY from the center south portal approach (`|X| >= 1.85`!)
+        add_sculpted_drift_wedge(bm_snow, (sx * 3.85, -2.15, 0.0), rx=2.65, ry=1.65, height=0.96, seed=sd + 9, uv_scale=0.22, yaw_rad=sx * -0.58)
+        add_sculpted_drift_wedge(bm_snow, (sx * 5.45, -1.35, 0.0), rx=2.15, ry=1.48, height=0.62, seed=sd + 11, uv_scale=0.22, yaw_rad=sx * -0.35)
+        add_sculpted_drift_wedge(bm_snow, (sx * 2.55, -1.95, 0.0), rx=1.18, ry=0.72, height=0.44, seed=sd + 15, uv_scale=0.28, yaw_rad=sx * -0.78)
+        # Sweeping northern flank wind-tail snowdrifts merging invisibly into the snow plateau (`Y -> +10.2`)
+        add_sculpted_drift_wedge(bm_snow, (sx * 4.55, +6.65, 0.0), rx=3.10, ry=1.95, height=0.88, seed=sd + 17, uv_scale=0.20, yaw_rad=sx * 0.52)
+
+    # Cleaved northern/rear glacier bedrock spine (`Y = +2.85..+7.65`) — authentic craggy snow-drifted
+    # polar ridge from the north approach (`08a`), strictly clear of inner sanctum (`Y <= +1.70`)!
+    add_jagged_alpine_spire(bm_cliff, (-0.35, +3.15, 0.0), rx=2.35, ry=1.05, height=2.72, seed=141, n_ang=8, n_z=7, ridge_lean=(-0.25, 0.30), uv_scale=0.22)
+    add_jagged_alpine_spire(bm_cliff, (-2.15, +3.95, 0.0), rx=1.72, ry=1.18, height=2.48, seed=143, n_ang=7, n_z=7, ridge_lean=(0.20, 0.38), uv_scale=0.22)
+    add_jagged_alpine_spire(bm_cliff, (+2.15, +3.65, 0.0), rx=1.68, ry=1.12, height=2.38, seed=145, n_ang=7, n_z=7, ridge_lean=(-0.22, 0.35), uv_scale=0.22)
+    add_jagged_alpine_spire(bm_cliff, (+0.55, +5.85, 0.0), rx=2.10, ry=1.35, height=2.04, seed=147, n_ang=7, n_z=7, ridge_lean=(0.28, 0.45), uv_scale=0.22)
+    add_jagged_alpine_spire(bm_cliff, (-1.85, +6.65, 0.0), rx=1.65, ry=1.25, height=1.52, seed=149, n_ang=7, n_z=6, ridge_lean=(-0.18, 0.42), uv_scale=0.22)
+    # Feather-thin northern tail sastrugi snow tongue trailing seamlessly into the flat plateau (`Y -> +10.4`)
+    add_sculpted_drift_wedge(bm_snow, (-0.25, +8.15, 0.0), rx=3.65, ry=2.65, height=0.82, seed=151, uv_scale=0.18, yaw_rad=1.48)
 
     # 3. Recessed pale frosted glacial ice veins wedged organically inside cliff fissures (asymmetric, NOT toy crystals!)
-    add_jagged_alpine_spire(bm_ice, (-1.82, -0.96, 0.0), rx=0.28, ry=0.40, height=1.78, seed=311, n_ang=6, n_z=6, ridge_lean=(-0.12, -0.06), uv_scale=0.38)
-    add_jagged_alpine_spire(bm_ice, (+1.86, -0.88, 0.0), rx=0.26, ry=0.38, height=1.52, seed=323, n_ang=6, n_z=6, ridge_lean=(+0.14, -0.08), uv_scale=0.38)
-    add_jagged_alpine_spire(bm_ice, (-3.15, +0.35, 0.0), rx=0.34, ry=0.46, height=1.35, seed=315, n_ang=6, n_z=5, ridge_lean=(-0.16, 0.08), uv_scale=0.36)
-    add_jagged_alpine_spire(bm_ice, (+1.28, +2.92, 0.0), rx=0.52, ry=0.34, height=1.96, seed=327, n_ang=6, n_z=6, ridge_lean=(0.06, 0.12), uv_scale=0.34)
+    add_jagged_alpine_spire(bm_ice, (-1.84, -0.94, 0.0), rx=0.28, ry=0.40, height=1.78, seed=311, n_ang=6, n_z=6, ridge_lean=(-0.12, -0.06), uv_scale=0.38)
+    add_jagged_alpine_spire(bm_ice, (+1.88, -0.88, 0.0), rx=0.26, ry=0.38, height=1.52, seed=323, n_ang=6, n_z=6, ridge_lean=(+0.14, -0.08), uv_scale=0.38)
+    add_jagged_alpine_spire(bm_ice, (-3.65, +1.85, 0.0), rx=0.45, ry=0.58, height=1.68, seed=315, n_ang=6, n_z=6, ridge_lean=(-0.18, 0.14), uv_scale=0.32)
+    add_jagged_alpine_spire(bm_ice, (+1.45, +4.85, 0.0), rx=0.62, ry=0.52, height=1.92, seed=327, n_ang=6, n_z=6, ridge_lean=(0.12, 0.24), uv_scale=0.30)
+    add_jagged_alpine_spire(bm_ice, (-1.42, +5.45, 0.0), rx=0.56, ry=0.48, height=1.62, seed=329, n_ang=6, n_z=6, ridge_lean=(-0.14, 0.22), uv_scale=0.30)
 
-    # Hard mathematical clearance clamp: GUARANTEE ZERO glacier rock/ice vertices ever protrude into
-    # the open vestibule or inner Jedi sanctuary passage (`X in [-1.56,+1.56], Y in [-1.35,+1.68], Z < 2.12`)!
+    # Hard mathematical clearance clamp:
+    #   (a) GUARANTEE ZERO glacier rock/ice vertices protrude into the open vestibule or inner Jedi
+    #       sanctuary passage (`X in [-1.58,+1.58], Y in [-1.35,+1.72], Z < 2.12`)!
+    #   (b) GUARANTEE ZERO flank rock/ice/snow-wedge intrudes into the walkable south approach path
+    #       (`X in [-1.68,+1.68], Y < -1.20`)!
     for bm_env in (bm_cliff, bm_ice):
         for v in bm_env.verts:
-            if abs(v.co.x) < 1.56 and -1.35 < v.co.y < 1.68 and v.co.z < 2.12:
+            if abs(v.co.x) < 1.58 and -1.35 < v.co.y < 1.72 and v.co.z < 2.12:
                 if v.co.y > 0.85:
-                    v.co.y = 1.72
+                    v.co.y = 1.78
                 else:
-                    v.co.x = 1.62 if v.co.x >= 0.0 else -1.62
+                    v.co.x = 1.66 if v.co.x >= 0.0 else -1.66
+            elif abs(v.co.x) < 1.70 and v.co.y <= -1.35:
+                v.co.x = 1.74 if v.co.x >= 0.0 else -1.74
         bmesh.ops.recalc_face_normals(bm_env, faces=bm_env.faces)
+    for v in bm_snow.verts:
+        if abs(v.co.x) < 1.62 and v.co.y < -1.65 and v.co.z < 1.80:
+            v.co.x = 1.68 if v.co.x >= 0.0 else -1.68
 
     # 4. Crisp Silhouetted Hanging Glacial Icicles dangling cleanly BELOW the sculpted snow brow!
     #    Outer flanks: dramatic 0.42..0.68 m icicle spears; center doorway: delicate 0.14..0.22 m fringe (keeps >=1.96 m headroom!)
@@ -1474,7 +1507,7 @@ def main() -> int:
     tex_dir.mkdir(parents=True, exist_ok=True)
     models_dir.mkdir(parents=True, exist_ok=True)
 
-    print("[polar-door v7] Generating 4x 1024x1024 Polar Plateau PBR texture sets...")
+    print("[polar-door v8-hut1] Generating 4x 1024x1024 Polar Plateau PBR texture sets...")
     snow_alb, snow_nrm, snow_orm = build_polar_snow_pbr(1024)
     ice_alb, ice_nrm, ice_orm = build_polar_glacier_ice_pbr(1024)
     cliff_alb, cliff_nrm, cliff_orm = build_polar_cliff_pbr(1024)
@@ -1548,7 +1581,7 @@ def main() -> int:
         sx, sy, sz = bmax[0] - bmin[0], bmax[1] - bmin[1], bmax[2] - bmin[2]
         mb = out_door.stat().st_size / (1024.0 * 1024.0)
         print(
-            f"[polar-door v7] wrote {out_door.name} ({mb:.2f} MB) | "
+            f"[polar-door v8-hut1] wrote {out_door.name} ({mb:.2f} MB) | "
             f"size=({sx:.2f}, {sy:.2f}, {sz:.2f}) | "
             f"min=({bmin[0]:+.2f},{bmin[1]:+.2f},{bmin[2]:+.2f}) "
             f"max=({bmax[0]:+.2f},{bmax[1]:+.2f},{bmax[2]:+.2f})"
@@ -1561,7 +1594,7 @@ def main() -> int:
         cx, cy, cz = cmax[0] - cmin[0], cmax[1] - cmin[1], cmax[2] - cmin[2]
         cmb = out_crag.stat().st_size / (1024.0 * 1024.0)
         print(
-            f"[polar-door v7] wrote {out_crag.name} ({cmb:.2f} MB) | "
+            f"[polar-door v8-hut1] wrote {out_crag.name} ({cmb:.2f} MB) | "
             f"size=({cx:.2f}, {cy:.2f}, {cz:.2f}) | "
             f"min=({cmin[0]:+.2f},{cmin[1]:+.2f},{cmin[2]:+.2f}) "
             f"max=({cmax[0]:+.2f},{cmax[1]:+.2f},{cmax[2]:+.2f})"

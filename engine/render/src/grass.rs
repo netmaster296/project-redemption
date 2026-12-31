@@ -27,6 +27,10 @@ pub const CELL_SIZE: f32 = 2.6;
 pub const ALPHA_TEST: f32 = 0.4;
 pub const FADE_START: f32 = 225.0;
 pub const FADE_END: f32 = 900.0;
+/// Extended mid-distance grass draw range exclusively for Telos IV Surface (`231tel`/`233tel`):
+/// full lush emerald blades out to 32 m (`1024 m^2`), smoothly tapering to 68 m (`4624 m^2`)!
+pub const TELOS_FADE_START: f32 = 1024.0;
+pub const TELOS_FADE_END: f32 = 4624.0;
 
 /// The area's grass settings (.are Grass_*).
 #[derive(Clone, Debug, PartialEq)]
@@ -101,8 +105,8 @@ const HERO_BLADE_V_TIP: f32 = 0.855;
 /// Maximum per-face tuft cap for Telos surface upgraded meadows so huge walkmesh triangles stay
 /// smooth and bounded in vertex upload cost.
 const TELOS_MAX_TUFTS_PER_FACE: i32 = 420;
-/// Sway active radius squared for Telos surface coastal meadows (24 m = 576 m^2).
-const TELOS_SWAY_DIST2: f32 = 576.0;
+/// Sway active radius squared for Telos surface coastal meadows (30 m = 900 m^2).
+const TELOS_SWAY_DIST2: f32 = 900.0;
 
 /// Emits one lush 3D Telos Surface coastal meadow tuft at `point`:
 /// - 3 star-fanned, subtly canted multi-blade alpha-cutout tuft cards (~60 deg apart, varied
@@ -372,8 +376,8 @@ pub fn distance2(camera: Vec3, centre: Vec3, radius: f32) -> f32 {
     d * d
 }
 
-pub fn fade_at(d2: f32) -> f32 {
-    let (near, far) = (FADE_START as f64, FADE_END as f64);
+pub fn fade_at_range(d2: f32, near: f32, far: f32) -> f32 {
+    let (near, far) = (near as f64, far as f64);
     // `jne` on C0 | C3: a NaN distance falls through both tests to 0.
     if (d2 as f64) < near {
         1.0
@@ -384,8 +388,25 @@ pub fn fade_at(d2: f32) -> f32 {
     }
 }
 
+pub fn fade_at(d2: f32) -> f32 {
+    fade_at_range(d2, FADE_START, FADE_END)
+}
+
 pub fn fade(camera: Vec3, centre: Vec3, radius: f32) -> f32 {
     fade_at(distance2(camera, centre, radius))
+}
+
+/// Module-aware grass cell distance fade: uses extended `32–68 m` draw distance on Telos Surface
+/// (`231tel`/`233tel`) when clean-room upgrades are active, keeping vanilla `15–30 m` everywhere else.
+pub fn fade_for_module(module: &str, camera: Vec3, centre: Vec3, radius: f32) -> f32 {
+    let d2 = distance2(camera, centre, radius);
+    if !crate::planetary_lighting::vanilla_lighting_override_disabled()
+        && crate::gpu::telos_surface::is_telos_surface_module(module)
+    {
+        fade_at_range(d2, TELOS_FADE_START, TELOS_FADE_END)
+    } else {
+        fade_at(d2)
+    }
 }
 
 #[allow(clippy::neg_cmp_op_on_partial_ord)]

@@ -325,39 +325,46 @@ impl Weather {
         let mut snow = (settings.chance_snow != 0).then(|| gobs(scene, res, "fx_snow")).flatten();
         let polar_spindrift = if is_polar_261tel {
             polar_snow::reset_polar_snow_state();
-            // Elevate 261tel's primary 6-emitter Arctic snowfall: crisper birthrate, swirling
-            // wind coupling (vanilla 261tel.are has WindPower=0!), and cool icy crystalline tint.
+            // Elevate 261tel's primary 6-emitter Arctic snowfall: fine natural snowflakes (0.03-0.05m)
+            // using alpha-blended `ParticleBlend::Normal` instead of additive `Lighten` so overlapping
+            // flakes NEVER exceed glow.rs's 0.847 threshold or turn into glowing cyan bokeh orbs!
             if let Some(set) = snow.as_mut() {
-                for (_, base) in &mut set.emitters {
+                for (e, base) in &mut set.emitters {
+                    scene.emitters[*e].emitter.def.blend = particles::ParticleBlend::Normal;
                     let cur_birth = base.get(particles::key::BIRTHRATE).max(18.0);
-                    base.set(particles::key::BIRTHRATE, &[(cur_birth * 1.55).min(92.0)]);
+                    base.set(particles::key::BIRTHRATE, &[(cur_birth * 1.45).min(84.0)]);
                     let cur_rand = base.get(particles::key::RANDVEL).max(0.45);
-                    base.set(particles::key::RANDVEL, &[(cur_rand * 1.45).min(2.2)]);
-                    // Keep snow/spindrift strictly bloom-safe (<= 0.82 < glow.rs 0.847 threshold)
-                    // so individual flakes stay crisp instead of blowing out into glowing blue orbs.
-                    base.set(particles::key::COLOR_START, &[0.75, 0.79, 0.82]);
-                    base.set(particles::key::COLOR_MID, &[0.70, 0.76, 0.81]);
-                    base.set(particles::key::COLOR_END, &[0.62, 0.69, 0.77]);
+                    base.set(particles::key::RANDVEL, &[(cur_rand * 1.40).min(2.0)]);
+                    base.set(particles::key::SIZE_START, &[0.030]);
+                    base.set(particles::key::SIZE_MID, &[0.048]);
+                    base.set(particles::key::SIZE_END, &[0.024]);
+                    base.set(particles::key::ALPHA_START, &[0.0]);
+                    base.set(particles::key::ALPHA_MID, &[0.68]);
+                    base.set(particles::key::ALPHA_END, &[0.0]);
+                    base.set(particles::key::COLOR_START, &[0.75, 0.78, 0.81]);
+                    base.set(particles::key::COLOR_MID, &[0.72, 0.76, 0.80]);
+                    base.set(particles::key::COLOR_END, &[0.66, 0.71, 0.77]);
                 }
             }
             // Add low ground-hugging blowing spindrift emitters sweeping across the snowdrifts.
             let mut drift = gobs(scene, res, "fx_snow");
             if let Some(dset) = drift.as_mut() {
-                for (_, base) in &mut dset.emitters {
+                for (e, base) in &mut dset.emitters {
+                    scene.emitters[*e].emitter.def.blend = particles::ParticleBlend::Normal;
                     let cur_birth = base.get(particles::key::BIRTHRATE).max(12.0);
                     base.set(particles::key::BIRTHRATE, &[(cur_birth * 0.72).min(46.0)]);
                     base.set(particles::key::VELOCITY, &[2.65]);
                     base.set(particles::key::RANDVEL, &[1.85]);
                     base.set(particles::key::GRAV, &[0.18]);
-                    base.set(particles::key::SIZE_START, &[0.065]);
-                    base.set(particles::key::SIZE_MID, &[0.11]);
-                    base.set(particles::key::SIZE_END, &[0.045]);
+                    base.set(particles::key::SIZE_START, &[0.028]);
+                    base.set(particles::key::SIZE_MID, &[0.045]);
+                    base.set(particles::key::SIZE_END, &[0.020]);
                     base.set(particles::key::ALPHA_START, &[0.0]);
-                    base.set(particles::key::ALPHA_MID, &[0.36]);
+                    base.set(particles::key::ALPHA_MID, &[0.46]);
                     base.set(particles::key::ALPHA_END, &[0.0]);
-                    base.set(particles::key::COLOR_START, &[0.72, 0.77, 0.82]);
-                    base.set(particles::key::COLOR_MID, &[0.66, 0.72, 0.79]);
-                    base.set(particles::key::COLOR_END, &[0.58, 0.66, 0.75]);
+                    base.set(particles::key::COLOR_START, &[0.72, 0.76, 0.80]);
+                    base.set(particles::key::COLOR_MID, &[0.68, 0.73, 0.78]);
+                    base.set(particles::key::COLOR_END, &[0.62, 0.68, 0.74]);
                 }
             }
             drift

@@ -171,6 +171,10 @@ impl TelosOverhaulRuntime {
         self.swoop_driveby.is_creature_mounted(sim_id)
     }
 
+    pub fn nearest_mounted_swoop_pos(&self, from: Vec3) -> Option<Vec3> {
+        self.swoop_driveby.nearest_mounted_swoop_pos(from)
+    }
+
     /// Returns `true` when `sim_id` is the live `DrdTank` boss currently governed by `TelosTankBossState`.
     pub fn is_bound_tank_boss(&self, sim_id: u32) -> bool {
         self.bound_tank_sim_id == Some(sim_id) && self.tank_boss.hp() > 0
@@ -877,6 +881,18 @@ impl TelosOverhaulRuntime {
                 }
             }
 
+            // Suppress vanilla `tsl-sim` combat actions (`k_ai_master` / `SPELL_DROID_FLAME_THROWER`
+            // needle-ray & sideways vanilla grenades) while our multi-phase `TelosTankBossState`
+            // authoritatively pilots `DrdTank`!
+            if tank_input.is_hostile && tank_input.is_alive {
+                runner.clear_all_actions(tid, false);
+                if let Some(inst) = tank_input.scene_inst {
+                    scene.set_external_control(inst, true);
+                }
+            } else if let Some(inst) = tank_input.scene_inst {
+                scene.set_external_control(inst, false);
+            }
+
             let tank_actions = self.tank_boss.update(dt, &tank_input, scene);
             self.dispatch_tank_actions(&tank_actions, runner, pc_id, scene, instance_of);
 
@@ -1245,7 +1261,13 @@ impl TelosOverhaulRuntime {
         let hp = c.object.current_hit_points() as i32;
         let pos = Vec3::from(c.object.position());
         let o = c.object.orientation();
-        let facing = if o[0] == 0.0 && o[1] == 0.0 { 0.0 } else { o[1].atan2(o[0]) };
+        // Convert KOTOR forward unit vector `(o[0], o[1])` to `+Y`-forward yaw (`atan2(-x, y)`)
+        // matching `TelosTankBossState::facing` and `Scene::set_transform` 1:1!
+        let facing = if o[0] == 0.0 && o[1] == 0.0 {
+            0.0
+        } else {
+            (-o[0]).atan2(o[1])
+        };
         let is_hostile = creature_is_hostile(runner, oid.0, pc_id, c.stats.faction);
 
         let pc_level = area
@@ -1338,9 +1360,10 @@ impl TelosOverhaulRuntime {
                 } => {
                     if let Some(area) = runner.server.area.as_mut() {
                         if let Some(Thing::Creature(cr)) = area.objects.get_mut(&ObjectId(*sim_id)) {
-                            cr.data
-                                .object
-                                .set_orientation([facing.cos(), facing.sin(), 0.0].map(f32::to_bits));
+                            // `TelosTankBossState::facing` is `+Y`-forward (`fwd = (-sin, cos)`).
+                            cr.data.object.set_orientation(
+                                [-(*facing).sin(), (*facing).cos(), 0.0].map(f32::to_bits),
+                            );
                         }
                         area.set_position(
                             ObjectId(*sim_id),
@@ -1349,6 +1372,9 @@ impl TelosOverhaulRuntime {
                         );
                     }
                     if let Some(inst) = instance_of(*sim_id) {
+                        // `C_TankDroid.mdl`'s front twin-cannon chest & gun muzzles (`lbullet`/`rbullet`)
+                        // face local `-X`; `rot_z = facing - FRAC_PI_2` maps local `-X` -> `(-sin, cos)`,
+                        // aligning the visual chassis 1:1 with `TelosTankBossState::facing` (`+Y` forward)!
                         scene.set_transform(inst, *pos, *facing - std::f32::consts::FRAC_PI_2);
                         if !anim_clip.is_empty() {
                             let _ = scene.set_animation(inst, &[anim_clip, "cpause1", "pause1"]);

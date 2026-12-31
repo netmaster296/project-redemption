@@ -1133,6 +1133,175 @@ impl PlaySim {
         );
     }
 
+    /// Headless `--drive qa_gear=...` helper: equips the live PC with authentic KOTOR II Jedi robes,
+    /// optional headgear (`GoggleHook`), lightsaber, and party companions in formation so live QA
+    /// captures showcase proper costumed Jedi & party members instead of a lone underwear stand-in.
+    pub fn equip_qa_showcase_party(&mut self, scene: &mut Scene, play: &mut Play, spec: &str) {
+        if self.pc == INVALID {
+            return;
+        }
+        let tokens: Vec<String> = spec
+            .split('+')
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+            .collect();
+        let want_robe = tokens.iter().any(|t| matches!(t.as_str(), "robe" | "armor" | "all"));
+        let want_helm = tokens.iter().any(|t| matches!(t.as_str(), "helm" | "helmet" | "headgear" | "all"));
+        let want_saber = tokens.iter().any(|t| matches!(t.as_str(), "saber" | "lightsaber" | "all"));
+        let want_party = tokens.iter().any(|t| matches!(t.as_str(), "party" | "companions" | "all"));
+        let want_baodur = tokens.iter().any(|t| t == "baodur");
+
+        let pc_id = ObjectId(self.pc);
+        let load_item = |s: &mut Server, template: &str| -> Option<tsl_world::Item> {
+            let id = s.ids.allocate(false);
+            let mut item = tsl_world::Item::new(id);
+            let mut name = [0u8; 16];
+            let bytes = template.as_bytes();
+            let n = bytes.len().min(16);
+            name[..n].copy_from_slice(&bytes[..n]);
+            let (loaded, _made) = tsl_world::git::load_item_template(
+                &mut item,
+                &name,
+                &mut s.ids,
+                &s.resman,
+                &tsl_world::NoTalk,
+                &s.rules,
+            );
+            if loaded { Some(item) } else { None }
+        };
+        let robe_item = if want_robe {
+            load_item(&mut self.runner.server, "a_robe_09")
+                .or_else(|| load_item(&mut self.runner.server, "a_robe_04"))
+                .map(|mut r| {
+                    if r.body_variation == 0 {
+                        r.body_variation = 9;
+                    }
+                    if r.texture_variation == 0 {
+                        r.texture_variation = 1;
+                    }
+                    r
+                })
+        } else {
+            None
+        };
+        let helm_item = if want_helm {
+            load_item(&mut self.runner.server, "a_helmet_02")
+                .or_else(|| load_item(&mut self.runner.server, "a_helmet_05"))
+                .or_else(|| load_item(&mut self.runner.server, "a_helmet_01"))
+        } else {
+            None
+        };
+        let saber_item = if want_saber {
+            load_item(&mut self.runner.server, "g_w_lghtsbr01")
+                .or_else(|| load_item(&mut self.runner.server, "g_w_lghtsbr03"))
+        } else {
+            None
+        };
+
+        if let Some(Thing::Creature(cr)) = self
+            .runner
+            .server
+            .area
+            .as_mut()
+            .and_then(|a| a.objects.get_mut(&pc_id))
+        {
+            if let Some(robe) = robe_item {
+                cr.data.equipment.retain(|(slot, _)| *slot != tsl_render::dress::SLOT_BODY);
+                cr.data.equipment.push((tsl_render::dress::SLOT_BODY, robe));
+            }
+            if let Some(helm) = helm_item {
+                cr.data.equipment.retain(|(slot, _)| *slot != 0x01);
+                cr.data.equipment.push((0x01, helm));
+            }
+            if let Some(saber) = saber_item {
+                cr.data.equipment.retain(|(slot, _)| *slot != 0x10);
+                cr.data.equipment.push((0x10, saber));
+            }
+            cr.data.stats.experience = cr.data.stats.experience.max(55_000);
+            if !cr.data.stats.rules.classes.is_empty() && cr.data.stats.rules.classes[0].level < 12 {
+                cr.data.stats.rules.classes[0].level = 12;
+            }
+            if cr.data.object.max_hp < 320 {
+                cr.data.object.max_hp = 320;
+                cr.data.object.current_hp = 320;
+                cr.data.current_hit_points_read = 320;
+            }
+        }
+
+        if want_party && self.runner.server.party.creatures.len() < 2 {
+            let pos = play.player.pos;
+            let facing = play.player.facing;
+            let fwd = Vec3::new(facing.cos(), facing.sin(), 0.0);
+            let right = Vec3::new(facing.sin(), -facing.cos(), 0.0);
+            let dir = [fwd.x, fwd.y, 0.0];
+            let slots: [(i32, &str, Vec3); 2] = if want_baodur {
+                [
+                    (1, "p_baodur", pos - fwd * 1.4 - right * 1.35),
+                    (0, "p_atton", pos - fwd * 1.4 + right * 1.35),
+                ]
+            } else {
+                [
+                    (0, "p_atton", pos - fwd * 1.5 - right * 1.35),
+                    (4, "p_handmaiden", pos - fwd * 1.5 + right * 1.35),
+                ]
+            };
+            for (npc, tpl, spot) in slots {
+                let _ = self.runner.engine_call(
+                    "AddAvailableNPCByTemplate",
+                    &[
+                        tsl_nwscript::vm::Value::Int(npc),
+                        tsl_nwscript::vm::Value::String(tpl.to_string()),
+                    ],
+                    self.pc,
+                );
+                let cid = self.runner.spawn_available_npc(npc, spot.to_array(), dir);
+                if cid != INVALID {
+                    let _ = self.runner.add_party_member(npc, cid);
+                    if let Some(Thing::Creature(c)) = self
+                        .runner
+                        .server
+                        .area
+                        .as_mut()
+                        .and_then(|a| a.objects.get_mut(&ObjectId(cid)))
+                    {
+                        c.data.object.max_hp = c.data.object.max_hp.max(320);
+                        c.data.object.current_hp = c.data.object.max_hp;
+                        c.data.current_hit_points_read = c.data.object.max_hp as i16;
+                        c.data.party_member = 1;
+                        c.data.commandable = 1;
+                        c.data.stats.faction = 0;
+                    }
+                    self.runner.server.state_mut(cid).commandable = true;
+                    if !self.runner.server.ai.levels.contains_key(&cid) {
+                        self.runner.server.ai.add(cid, 4);
+                    }
+                    self.runner.clear_all_actions(cid, false);
+                    let _ = self.runner.engine_call("ActionFollowLeader", &[], cid);
+                    if let Some(data) = self.runner.creature_of(cid).map(|c| c.data.clone())
+                        && let Ok(inst_idx) = scene.add_sim_creature(&data)
+                    {
+                        self.instances.insert(cid, inst_idx);
+                        self.body_looks.insert(
+                            cid,
+                            self.creature_look_sig(cid)
+                                .unwrap_or((data.stats.appearance_type, None, None)),
+                        );
+                    }
+                }
+            }
+            tsl_sim::load::assemble_client_party(&mut self.runner);
+            tsl_sim::party_world::drop_follow_action(&mut self.runner, self.pc);
+        }
+
+        // Force visual body/headgear/weapon rebuild immediately in Scene!
+        // `follow_control` triggers `redraw_player` via `self.player_redraw = true` (whereas
+        // setting `self.pc_look = None` skips the diff match).
+        self.player_redraw = true;
+        for line in self.follow_control(scene, Some(play)) {
+            println!("{line}");
+        }
+    }
+
     /// Bootstraps an authentic solo Level 1 Jedi Exile when launching a campaign module directly
     /// (e.g. `101per` Peragus Medical Bay, `102per`, `001ebo`) via `--play --scripts --redeemed-pack`
     /// without `--save` or `--bic`. Spawns ZERO companions (you wake up alone on Peragus), equips
@@ -3125,7 +3294,8 @@ impl PlaySim {
             }
             if !in_minigame
                 && (self.external_combat_companions.contains_key(&id)
-                    || self.telos.is_creature_mounted(id))
+                    || self.telos.is_creature_mounted(id)
+                    || self.telos.is_bound_tank_boss(id))
             {
                 continue;
             }

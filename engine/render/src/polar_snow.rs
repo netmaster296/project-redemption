@@ -1104,6 +1104,119 @@ fn animate_polar_force_disturbance(
     }
 }
 
+/// Patches the vanilla `15m x 15m` square hole cut into `261teld.grund` directly underneath
+/// hidden vanilla `hut1` (`X=[-21.50,-6.50], Y=[-52.50,-37.50], Z=18.11`) using `grund`'s exact
+/// live diffuse snow texture (`261teld__tel_snw.png`) and UV tiling scale so `pr_tel_polar_door.glb`
+/// sits seamlessly on continuous Arctic snow with zero grey square cutout from any camera angle!
+pub fn apply_polar_plateau_ground_patch(scene: &mut Scene, area: &crate::area::Area) -> bool {
+    if vanilla_lighting_override_disabled() {
+        return false;
+    }
+    let module = if !scene.area_module.trim().is_empty() {
+        scene.area_module.trim().to_ascii_lowercase()
+    } else {
+        area.module.trim().to_ascii_lowercase()
+    };
+    if !is_polar_plateau_module(&module) {
+        return false;
+    }
+    if scene
+        .items
+        .iter()
+        .any(|it| it.name == "__pr_261_polar_door_ground_patch")
+    {
+        return false;
+    }
+    // Clone `261teld.grund`'s exact upgraded snow texture & material reflectance so lighting matches 1:1.
+    let (snow_tex, base_diff, base_amb) = scene
+        .items
+        .iter()
+        .find(|it| it.name.eq_ignore_ascii_case("grund") && it.material.diffuse_texture.is_some())
+        .map(|it| (it.material.diffuse_texture.clone(), it.material.diffuse, it.material.ambient))
+        .unwrap_or((None, Vec3::splat(0.86), Vec3::splat(0.76)));
+
+    // Build an 8x8 subdivided 15.6m x 15.6m terrain patch centered at `[-14.0, -45.0, 18.109]`
+    // spanning `X=[-21.8, -6.2], Y=[-52.8, -37.2]` — strictly sealing `hut1`'s exact `15m x 15m`
+    // cutout (`X=[-21.50,-6.50], Y=[-52.50,-37.50]`) without extending out over the sloping south
+    // approach (`Y < -53`), and matching `261teld.grund`'s bright lightmapped snow albedo 1:1!
+    const N: usize = 8;
+    const HALF: f32 = 7.8;
+    const UV_SCALE: f32 = 0.0625; // 16m snow tile matching `261teld.grund`
+    let cx = -14.0f32;
+    let cy = -45.0f32;
+    let mut positions = Vec::with_capacity((N + 1) * (N + 1));
+    let mut normals = Vec::with_capacity((N + 1) * (N + 1));
+    let mut uv0 = Vec::with_capacity((N + 1) * (N + 1));
+    let mut indices = Vec::with_capacity(N * N * 6);
+    for iy in 0..=N {
+        let fy = (iy as f32 / N as f32) * 2.0 - 1.0;
+        let ly = fy * HALF;
+        for ix in 0..=N {
+            let fx = (ix as f32 / N as f32) * 2.0 - 1.0;
+            let lx = fx * HALF;
+            let edge = lx.abs().max(ly.abs());
+            let rim_dip = ((edge - 7.45) / 0.35).clamp(0.0, 1.0) * 0.025;
+            positions.push([lx, ly, -rim_dip]);
+            normals.push([0.0, 0.0, 1.0]);
+            uv0.push([(cx + lx) * UV_SCALE, (cy + ly) * UV_SCALE]);
+        }
+    }
+    for iy in 0..N as u32 {
+        for ix in 0..N as u32 {
+            let row = (N as u32) + 1;
+            let a = iy * row + ix;
+            let b = a + 1;
+            let c = a + row;
+            let d = c + 1;
+            indices.extend_from_slice(&[a, b, d, a, d, c]);
+        }
+    }
+    let geom = Geometry {
+        positions,
+        normals,
+        uv0: uv0.clone(),
+        uv1: uv0,
+        indices,
+    };
+    let placed = Placed {
+        kind: ObjectKind::Room,
+        object: None,
+        model: "__pr_261_polar_door_ground_patch".to_string(),
+        position: [cx, cy, 18.108],
+        facing: 0.0,
+        head: None,
+        head_texture: None,
+        texture: None,
+        tweak_colour: None,
+        animation: None,
+        weapons: Vec::new(),
+        client: None,
+        template: "__pr_261_polar_door_ground_patch".to_string(),
+    };
+    let mat = Material {
+        diffuse_texture: snow_tex,
+        blending: Blend::Opaque,
+        diffuse: base_diff.max(Vec3::splat(0.92)),
+        ambient: base_amb.max(Vec3::splat(0.84)),
+        // Match `261teld.grund`'s baked snow lightmap brightness seamlessly (strictly bloom-safe < 0.80)!
+        self_illum: Vec3::new(0.46, 0.52, 0.58),
+        alpha: 1.0,
+        two_sided: false,
+        receive_sun_shadow: true,
+        ..Material::default()
+    };
+    scene.add_synthetic_item(
+        "__pr_261_polar_door_ground_patch",
+        placed,
+        geom,
+        mat,
+        false,
+        false,
+        false,
+    );
+    true
+}
+
 // ============================================================================
 // 3. Canonical CPU Reference Snow Shader Evaluator (1:1 Parity with `skin_vp.wgsl`)
 // ============================================================================
@@ -1202,58 +1315,57 @@ pub fn eval_polar_snow_surface(
     let s = sun_dir.normalize_or_zero();
     let up = n.z;
 
-    // Triplanar/3D world+local noise clumping so snow breaks up organically along cloth folds,
-    // hair locks, and droid armor seams (never a smooth plastic gradient!).
-    let sample_p = local_pos * 11.0 + world_pos * 1.35;
+    // High-frequency crisp flake-clump breakup so powdery snow flecks sit organically ON visible
+    // dark hair strands, cloth weave, and HK-50 armor ridges (ZERO smooth "swim-cap/bib" coating!).
+    let sample_p = local_pos * 18.0 + world_pos * 2.2;
     let n_clump = snow_fbm3(sample_p);
-    let n_grain = snow_noise3(local_pos * 34.0 + Vec3::new(3.1, 7.4, 1.9));
-    let clump_mod = 0.68 + 0.56 * n_clump;
+    let n_grain = snow_noise3(local_pos * 54.0 + Vec3::new(3.1, 7.4, 1.9));
+    let flake_breakup = smoothstep_cpu(0.36, 0.74, n_clump * 0.62 + n_grain * 0.38);
 
     let height_above_feet = (world_pos.z - feet_z).max(0.0);
 
-    // Per-class upward threshold, height bias, and maximum opacity cap (strictly < 1.0 so
-    // underlying hair strands, cloth weave, and HK-50 panel seams always remain readable!).
-    let (up_lo, up_hi, region_weight, max_cov) = if class_code < 1.5 {
-        // Class 1: Humanoid Body — strong snow on shoulders/collar/cowl (`z >= 1.05m`), light mid-torso,
-        // subtle boot-cuff snow near toes (`z < 0.16m`).
-        let shoulder_bias = smoothstep_cpu(0.75, 1.35, height_above_feet);
-        let boot_cuff = (1.0 - smoothstep_cpu(0.05, 0.22, height_above_feet)) * 0.45;
-        let w = (0.32 + 0.98 * shoulder_bias + boot_cuff).clamp(0.0, 1.25);
-        (0.18, 0.62, w, 0.80)
+    // Per-class upward threshold, height bias, flake breakup floor, and maximum opacity cap.
+    let (up_lo, up_hi, region_weight, max_cov, flake_floor) = if class_code < 1.5 {
+        // Class 1: Humanoid Body — crisp powdery dusting on shoulders/collar/cloak, subtle boot-cuff snow.
+        let shoulder_bias = smoothstep_cpu(0.88, 1.38, height_above_feet);
+        let boot_cuff = (1.0 - smoothstep_cpu(0.05, 0.20, height_above_feet)) * 0.38;
+        let w = (0.18 + 1.05 * shoulder_bias + boot_cuff).clamp(0.0, 1.20);
+        (0.38, 0.82, w, 0.58, 0.22)
     } else if class_code < 2.5 {
         // Class 2: Attached Head & Hair (`headhook`, ~0.22 m scale, +Y face, +Z crown/hair).
-        // Strictly protect eyes/nose/mouth/cheeks so skin NEVER gets painted like white chalk!
-        let crown_hair = smoothstep_cpu(0.020, 0.088, local_pos.z);
-        let back_hair = 1.0 - smoothstep_cpu(0.005, 0.060, local_pos.y);
+        // Powdery white snow flecks scattered ON visible dark hair strands — strictly sparing face/eyes!
+        let crown_hair = smoothstep_cpu(0.032, 0.095, local_pos.z);
+        let back_hair = 1.0 - smoothstep_cpu(0.005, 0.058, local_pos.y);
         let front_face_guard =
-            smoothstep_cpu(0.015, 0.065, local_pos.y) * (1.0 - smoothstep_cpu(0.055, 0.105, local_pos.z));
-        let hair_zone = (crown_hair * 0.92 + back_hair * 0.62).clamp(0.0, 1.0) * (1.0 - front_face_guard * 0.97);
-        (0.14, 0.56, 0.10 + 1.24 * hair_zone, 0.78)
+            smoothstep_cpu(0.015, 0.062, local_pos.y) * (1.0 - smoothstep_cpu(0.058, 0.105, local_pos.z));
+        let hair_zone = (crown_hair * 0.94 + back_hair * 0.55).clamp(0.0, 1.0) * (1.0 - front_face_guard * 0.98);
+        (0.38, 0.82, 0.06 + 1.18 * hair_zone, 0.54, 0.20)
     } else if class_code < 3.5 {
         // Class 3: Headgear / Helmets / Visors (`GoggleHook`): crisp powdery snow cap on top rim!
-        let top_cap = 0.62 + 0.58 * smoothstep_cpu(-0.02, 0.06, local_pos.z);
-        (0.14, 0.56, top_cap, 0.84)
+        let top_cap = 0.55 + 0.65 * smoothstep_cpu(-0.02, 0.06, local_pos.z);
+        (0.30, 0.74, top_cap, 0.68, 0.36)
     } else if class_code < 4.5 {
-        // Class 4: HK-50 Assassination Droid — crisp powdery frosting on head dome, sensor brow,
-        // collar plates & broad shoulder pauldrons (`z >= 1.10 m`), wind-scoured darker chassis below.
-        let upper_chassis = smoothstep_cpu(0.78, 1.42, height_above_feet);
-        let w = 0.48 + 0.86 * upper_chassis;
-        (0.14, 0.56, w, 0.86)
+        // Class 4: HK-50 Assassination Droid — sharp bright packed-snow ridges on head dome, optical
+        // brow, collar plates & broad shoulder pauldrons (`z >= 1.10 m`), wind-scoured metal below!
+        let upper_chassis = smoothstep_cpu(0.84, 1.44, height_above_feet);
+        let w = 0.42 + 0.94 * upper_chassis;
+        (0.30, 0.72, w, 0.78, 0.48)
     } else {
         // Class 5: Outdoor Polar Prop / Glacier Door Surround.
-        (0.26, 0.70, 0.94, 0.80)
+        (0.34, 0.76, 0.90, 0.72, 0.42)
     };
 
-    let raw_up = smoothstep_cpu(up_lo, up_hi, up + (n_clump - 0.5) * 0.24);
-    let coverage = (raw_up * accum * region_weight * clump_mod).clamp(0.0, max_cov);
+    let raw_up = smoothstep_cpu(up_lo, up_hi, up + (n_clump - 0.5) * 0.22);
+    let breakup_w = flake_floor + (1.0 - flake_floor) * flake_breakup;
+    let coverage = (raw_up * accum * region_weight * breakup_w).clamp(0.0, max_cov);
 
-    // Physically grounded polar snow colour: sunlit warm-pale Arctic snow vs. cool glacial-blue
+    // Physically grounded polar snow colour: sunlit crisp Arctic white vs. cool glacial-blue
     // shadow troughs (NEVER flat `(1, 1, 1)` chalk washout, strictly bloom-safe <= 0.835!).
     let ndl = (n.dot(s) * 0.5 + 0.5).clamp(0.0, 1.0);
-    let shadow_snow = Vec3::new(0.54, 0.65, 0.79);
-    let sunlit_snow = Vec3::new(0.80, 0.83, 0.84);
-    let grain_mod = 0.94 + 0.09 * n_grain;
-    let snow_srgb = (shadow_snow + (sunlit_snow - shadow_snow) * smoothstep_cpu(0.16, 0.84, ndl)) * grain_mod;
+    let shadow_snow = Vec3::new(0.56, 0.67, 0.80);
+    let sunlit_snow = Vec3::new(0.82, 0.835, 0.84);
+    let grain_mod = 0.94 + 0.08 * n_grain;
+    let snow_srgb = (shadow_snow + (sunlit_snow - shadow_snow) * smoothstep_cpu(0.14, 0.80, ndl)) * grain_mod;
 
     // Sparse view-dependent crystalline ice micro-sparkle glints (strictly bloom-safe!).
     let half_v = (v + s).normalize_or_zero();
@@ -1534,8 +1646,8 @@ mod tests {
             [0.82, PolarSnowClass::HeadAndHair.code(), 18.11, 0.68],
         );
         assert!(
-            hair_top.coverage > 0.42 && hair_top.coverage <= 0.78,
-            "Hair crown must collect rich non-chalk snow: {}",
+            hair_top.coverage > 0.18 && hair_top.coverage <= 0.54,
+            "Hair crown must collect crisp flecked non-swimcap snow: {}",
             hair_top.coverage
         );
         assert!(
@@ -1563,9 +1675,9 @@ mod tests {
             Vec3::new(0.0, 0.0, -0.95), view, sun,
             [0.88, PolarSnowClass::Hk50Droid.code(), 18.00, 0.95],
         );
-        assert!(helm_top.coverage > 0.50, "Headgear top must collect snow: {}", helm_top.coverage);
-        assert!(hk_dome.coverage > 0.55, "HK-50 dome/shoulders must collect snow: {}", hk_dome.coverage);
-        assert!(hk_dome.out_roughness > 0.58 && hk_dome.out_metallic < 0.45, "Snow on HK-50 metal must become powdery dielectric");
+        assert!(helm_top.coverage > 0.32, "Headgear top must collect snow: {}", helm_top.coverage);
+        assert!(hk_dome.coverage > 0.45, "HK-50 dome/shoulders must collect snow: {}", hk_dome.coverage);
+        assert!(hk_dome.out_roughness > 0.50 && hk_dome.out_metallic < 0.52, "Snow on HK-50 metal must become powdery dielectric");
         assert!(hk_underside.coverage < 0.001, "Downward undersides must collect zero snow: {}", hk_underside.coverage);
 
         // 4. Shaded vs. sunlit snow colour must have cool glacial-blue depth (NEVER flat 1,1,1 white).

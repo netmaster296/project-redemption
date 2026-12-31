@@ -372,7 +372,7 @@ class ShieldMaterialCache:
             assert nz_min <= 170.0, f"{k_mat} normal minZ {nz_min:.1f} too flat!"
 
         # -------------------------------------------------------------------
-        # 5. Recessed Ithorian Cyan/Emerald-Gold Plasma Emitter Core (256x256, shared albedo+emissive!)
+        # 5. Recessed Ithorian Cyan/Emerald-Gold Plasma Emitter Core (256x256, strictly bloom-safe!)
         # -------------------------------------------------------------------
         SE = 256
         ye, xe = np.mgrid[0:SE, 0:SE].astype(np.float32) / SE
@@ -383,129 +383,160 @@ class ShieldMaterialCache:
         v_rib = (0.5 + 0.5 * np.cos(xe * math.tau * 4.0)) ** 6
         gold_node = (pulse_band * v_rib) * (0.55 + 0.45 * turb_e)
 
-        er = np.clip(0.20 + 0.24 * fine_scan + 0.46 * gold_node + 0.10 * turb_e, 0.10, 0.78)
-        eg = np.clip(0.56 + 0.16 * pulse_band + 0.12 * fine_scan + 0.12 * gold_node, 0.32, 0.78)
-        eb = np.clip(0.68 + 0.09 * pulse_band + 0.08 * turb_e - 0.16 * gold_node, 0.34, 0.78)
+        # Strictly <= 0.72 sRGB & emissive_strength/boost <= 0.72 -> never triggers glow.rs bloom orbs!
+        er = np.clip(0.16 + 0.20 * fine_scan + 0.40 * gold_node + 0.08 * turb_e, 0.08, 0.72)
+        eg = np.clip(0.48 + 0.14 * pulse_band + 0.10 * fine_scan + 0.08 * gold_node, 0.28, 0.72)
+        eb = np.clip(0.58 + 0.08 * pulse_band + 0.06 * turb_e - 0.14 * gold_node, 0.30, 0.72)
         em_alb = np.stack([er, eg, eb], axis=-1).astype(np.float32)
         self._specs["emitter_core"] = dict(
             albedo=em_alb,
             emissive_same_as_albedo=True,
-            emissive_strength=1.25,
-            roughness=0.18,
+            emissive_strength=0.68,
+            roughness=0.22,
             metallic=0.05,
-            extras={"uv_scroll": [0.0, -0.22], "pulse_hz": 0.62, "emissive_boost": 1.25},
+            extras={"uv_scroll": [0.0, -0.18], "pulse_hz": 0.55, "emissive_boost": 0.70},
         )
 
         # -------------------------------------------------------------------
         # 6. Sky-Piercing Volumetric Shield Ray Core (512x1024, BLEND, doubleSided)
+        #    CRITICAL DX12 INVARIANTS:
+        #      - ZERO vertical uv_scroll (uv_scroll[1] == 0.0) so repeat-wrapping NEVER
+        #        pulls opaque base plasma onto the open upper rim!
+        #      - Smooth cubic fade reaching EXACT alpha == 0.000 by v = 0.72 (top 28%
+        #        completely invisible -> ZERO visible cylinder pipe rims from ANY angle!)
         # -------------------------------------------------------------------
         RH, RW = 1024, 512
         ry, rx = np.mgrid[0:RH, 0:RW].astype(np.float32)
         ru = rx / RW
-        rv = 1.0 - (ry / RH)  # v=0 at pylon emitter crown, v=1 at high-altitude dissipation!
+        rv = 1.0 - (ry / RH)  # v=0 at pylon emitter crown, v=1 at mesh top!
         t_ray = fbm(RH, RW, 23601, octaves=4)
-        # Crisp rising harmonic plasma filaments + periodic standing shockwaves
         fil_a = (0.5 + 0.5 * np.cos(ru * math.tau * 8.0 + t_ray * 1.4)) ** 3
         fil_b = (0.5 + 0.5 * np.cos(ru * math.tau * 16.0 - rv * math.tau * 4.0)) ** 4
         rise_ring = (0.5 + 0.5 * np.sin(rv * math.tau * 12.0)) ** 6
-        # Smooth organic atmospheric taper: strong radiant base -> gossamer sky dissipation (zero hard top cut!)
-        env_v = np.clip(rv / 0.04, 0.0, 1.0) * (np.clip((1.0 - rv) / 0.50, 0.0, 1.0) ** 1.85)
-        base_flare = np.exp(-((rv / 0.16) ** 2))
 
-        intensity = np.clip(0.30 + 0.38 * fil_a + 0.24 * fil_b + 0.26 * rise_ring + 0.48 * base_flare, 0.0, 1.0)
-        # Radiant pale solar-gold core at base transitioning upward into luminous cerulean-emerald atmospheric plasma!
-        rc_r = np.clip(0.24 + 0.52 * base_flare + 0.24 * fil_b + 0.18 * rise_ring, 0.12, 0.78)
-        rc_g = np.clip(0.62 + 0.14 * intensity + 0.08 * base_flare, 0.38, 0.78)
-        rc_b = np.clip(0.70 + 0.08 * intensity - 0.14 * base_flare, 0.40, 0.78)
-        rc_a = np.clip((0.16 + 0.32 * fil_a + 0.22 * fil_b + 0.20 * rise_ring + 0.38 * base_flare) * env_v, 0.0, 0.70)
+        # Smooth bottom entry + silky monotonic dissipation reaching exact alpha == 0.000 by rv = 0.72!
+        # Gentle power curve avoids any sudden horizontal cutoff line while leaving top 28% 100% transparent!
+        top_t = np.clip((0.72 - rv) / 0.64, 0.0, 1.0)
+        top_env = (top_t * top_t * (3.0 - 2.0 * top_t)) ** 1.85
+        bot_t = np.clip(rv / 0.045, 0.0, 1.0)
+        bot_env = bot_t * bot_t * (3.0 - 2.0 * bot_t)
+        env_v = bot_env * top_env
+        base_flare = np.exp(-((rv / 0.14) ** 2)) * top_env
+
+        intensity = np.clip(0.28 + 0.36 * fil_a + 0.24 * fil_b + 0.24 * rise_ring + 0.40 * base_flare, 0.0, 1.0)
+        rc_r = np.clip(0.20 + 0.42 * base_flare + 0.20 * fil_b + 0.14 * rise_ring, 0.10, 0.72)
+        rc_g = np.clip(0.54 + 0.12 * intensity + 0.06 * base_flare, 0.32, 0.72)
+        rc_b = np.clip(0.62 + 0.08 * intensity - 0.12 * base_flare, 0.34, 0.72)
+        rc_a = np.clip((0.12 + 0.24 * fil_a + 0.16 * fil_b + 0.14 * rise_ring + 0.26 * base_flare) * env_v, 0.0, 0.46)
         ray_core_rgba = np.stack([rc_r, rc_g, rc_b, rc_a], axis=-1).astype(np.float32)
         self._export_pack_tex("pr_tel_surf_shield_ray.png", ray_core_rgba)
         self._specs["ray_core"] = dict(
             albedo=ray_core_rgba,
             emissive_same_as_albedo=True,
-            emissive_strength=1.28,
-            roughness=0.14,
+            emissive_strength=0.72,
+            roughness=0.16,
             metallic=0.0,
             alpha_mode="BLEND",
             double_sided=True,
-            extras={"uv_scroll": [0.02, -0.30], "pulse_hz": 0.48, "emissive_boost": 1.24},
+            # Azimuthal spin ONLY (uv_scroll[1] == 0.0!) -> top fade stays 100% locked to Z!
+            extras={"uv_scroll": [0.042, 0.0], "pulse_hz": 0.48, "emissive_boost": 0.74},
         )
 
         # -------------------------------------------------------------------
         # 7. Outer Atmospheric Containment Halo Sheath (512x1024, true-hex + scanlines, BLEND)
+        #    Azimuthal spin ONLY + exact alpha == 0.000 by rv = 0.72!
         # -------------------------------------------------------------------
         hex_s = _true_hex_edge_dist(ru, rv, cols=10, rows=26)
         hex_line = np.clip(1.0 - hex_s / 0.16, 0.0, 1.0)
         scan_s = (0.5 + 0.5 * np.sin(rv * math.tau * 28.0)) ** 5
         t_sh = fbm(RH, RW, 23619, octaves=4)
-        env_sh = np.clip(rv / 0.05, 0.0, 1.0) * (np.clip((1.0 - rv) / 0.55, 0.0, 1.0) ** 2.0)
+        top_sh_t = np.clip((0.72 - rv) / 0.58, 0.0, 1.0)
+        env_sh = bot_env * ((top_sh_t * top_sh_t * (3.0 - 2.0 * top_sh_t)) ** 1.65)
 
-        rs_r = np.clip(0.14 + 0.26 * hex_line + 0.24 * scan_s + 0.20 * base_flare, 0.08, 0.74)
-        rs_g = np.clip(0.58 + 0.16 * hex_line + 0.10 * scan_s, 0.34, 0.78)
-        rs_b = np.clip(0.66 + 0.10 * hex_line + 0.08 * t_sh, 0.38, 0.78)
-        rs_a = np.clip((0.045 + 0.24 * hex_line + 0.12 * scan_s + 0.06 * t_sh + 0.18 * base_flare) * env_sh, 0.0, 0.42)
+        rs_r = np.clip(0.12 + 0.22 * hex_line + 0.20 * scan_s + 0.16 * base_flare, 0.06, 0.70)
+        rs_g = np.clip(0.52 + 0.14 * hex_line + 0.08 * scan_s, 0.30, 0.72)
+        rs_b = np.clip(0.60 + 0.09 * hex_line + 0.06 * t_sh, 0.34, 0.72)
+        rs_a = np.clip((0.032 + 0.18 * hex_line + 0.09 * scan_s + 0.04 * t_sh + 0.12 * base_flare) * env_sh, 0.0, 0.30)
         ray_sheath_rgba = np.stack([rs_r, rs_g, rs_b, rs_a], axis=-1).astype(np.float32)
         self._specs["ray_sheath"] = dict(
             albedo=ray_sheath_rgba,
             emissive_same_as_albedo=True,
-            emissive_strength=1.14,
-            roughness=0.14,
+            emissive_strength=0.68,
+            roughness=0.16,
             metallic=0.0,
             alpha_mode="BLEND",
             double_sided=True,
-            extras={"uv_scroll": [-0.022, -0.15], "pulse_hz": 0.32, "emissive_boost": 1.14},
+            extras={"uv_scroll": [-0.032, 0.0], "pulse_hz": 0.32, "emissive_boost": 0.70},
         )
 
         # -------------------------------------------------------------------
         # 8. Crossed Volumetric Ray Vane (Silky Gaussian Edge Feather -> ZERO Hard Quad Edges!)
+        #    ZERO uv_scroll so BOTH lateral u-fade AND top rv=0.72 fade stay 100% locked!
         # -------------------------------------------------------------------
         u_dist = np.abs(ru - 0.5) * 2.0
-        edge_u = np.clip((1.0 - u_dist) / 0.42, 0.0, 1.0)
+        edge_u = np.clip((1.0 - u_dist) / 0.44, 0.0, 1.0)
         edge_u = edge_u * edge_u * (3.0 - 2.0 * edge_u)
         core_u = np.exp(-((u_dist / 0.28) ** 2))
         halo_u = np.exp(-((u_dist / 0.64) ** 2))
-        streak_v = 0.72 + 0.28 * np.sin((rv * 14.0 + t_ray * 1.1) * math.tau)
-        rv_r = np.clip(0.30 + 0.46 * core_u + 0.20 * base_flare, 0.14, 0.78)
-        rv_g = np.clip(0.62 + 0.14 * core_u + 0.08 * halo_u, 0.36, 0.78)
-        rv_b = np.clip(0.68 + 0.09 * halo_u - 0.10 * core_u * base_flare, 0.40, 0.78)
-        rv_a = np.clip((0.34 * core_u + 0.15 * halo_u) * streak_v * env_v * edge_u, 0.0, 0.48)
+        streak_v = 0.74 + 0.26 * np.sin((rv * 14.0 + t_ray * 1.1) * math.tau)
+        rv_r = np.clip(0.24 + 0.40 * core_u + 0.16 * base_flare, 0.12, 0.72)
+        rv_g = np.clip(0.54 + 0.12 * core_u + 0.06 * halo_u, 0.32, 0.72)
+        rv_b = np.clip(0.62 + 0.08 * halo_u - 0.08 * core_u * base_flare, 0.36, 0.72)
+        rv_a = np.clip((0.24 * core_u + 0.10 * halo_u) * streak_v * env_v * edge_u, 0.0, 0.32)
         ray_vane_rgba = np.stack([rv_r, rv_g, rv_b, rv_a], axis=-1).astype(np.float32)
         self._specs["ray_vane"] = dict(
             albedo=ray_vane_rgba,
             emissive_same_as_albedo=True,
-            emissive_strength=1.22,
-            roughness=0.12,
-            metallic=0.0,
-            alpha_mode="BLEND",
-            double_sided=True,
-            extras={"uv_scroll": [0.0, -0.22], "pulse_hz": 0.42, "emissive_boost": 1.18},
-        )
-
-        # -------------------------------------------------------------------
-        # 8b. Soft Volumetric Harmonic Energy Collar Wave (ZERO Flat UFO Discs!)
-        #     Bell-shaped smooth vertical fade (v=0 -> 0, peak v=0.35, v=1 -> 0)
-        # -------------------------------------------------------------------
-        col_env = (np.maximum(np.sin(np.clip(rv, 0.0, 1.0) * math.pi), 0.0) ** 2.2) * (1.0 - 0.35 * rv)
-        col_hex = np.clip(1.0 - _true_hex_edge_dist(ru, rv, cols=12, rows=8) / 0.18, 0.0, 1.0)
-        col_band = (0.5 + 0.5 * np.sin(rv * math.tau * 5.0)) ** 3
-        cl_r = np.clip(0.24 + 0.36 * col_band + 0.22 * col_hex, 0.12, 0.76)
-        cl_g = np.clip(0.62 + 0.14 * col_band + 0.10 * col_hex, 0.38, 0.78)
-        cl_b = np.clip(0.70 + 0.08 * col_hex, 0.42, 0.78)
-        cl_a = np.clip((0.10 + 0.22 * col_band + 0.16 * col_hex) * col_env, 0.0, 0.36)
-        ray_collar_rgba = np.stack([cl_r, cl_g, cl_b, cl_a], axis=-1).astype(np.float32)
-        self._specs["ray_collar"] = dict(
-            albedo=ray_collar_rgba,
-            emissive_same_as_albedo=True,
-            emissive_strength=1.18,
+            emissive_strength=0.70,
             roughness=0.14,
             metallic=0.0,
             alpha_mode="BLEND",
             double_sided=True,
-            extras={"uv_scroll": [0.03, -0.20], "pulse_hz": 0.40, "emissive_boost": 1.16},
+            extras={"uv_scroll": [0.0, 0.0], "pulse_hz": 0.42, "emissive_boost": 0.72},
         )
 
         # -------------------------------------------------------------------
+        # 8b. Soft Volumetric Harmonic Energy Collar Wave (ZERO Flat UFO Discs, ZERO Top/Bot Rim!)
+        #     Azimuthal spin ONLY; exact alpha == 0.000 for rv <= 0.05 AND rv >= 0.72!
+        # -------------------------------------------------------------------
+        col_u = np.clip((rv - 0.06) / 0.64, 0.0, 1.0)
+        col_env = (np.maximum(np.sin(col_u * math.pi), 0.0) ** 3.2) * (1.0 - 0.35 * col_u)
+        col_hex = np.clip(1.0 - _true_hex_edge_dist(ru, rv, cols=12, rows=8) / 0.18, 0.0, 1.0)
+        col_band = (0.5 + 0.5 * np.sin(rv * math.tau * 5.0)) ** 3
+        cl_r = np.clip(0.20 + 0.28 * col_band + 0.16 * col_hex, 0.10, 0.70)
+        cl_g = np.clip(0.54 + 0.12 * col_band + 0.08 * col_hex, 0.32, 0.72)
+        cl_b = np.clip(0.62 + 0.08 * col_hex, 0.36, 0.72)
+        cl_a = np.clip((0.04 + 0.10 * col_band + 0.08 * col_hex) * col_env, 0.0, 0.14)
+        ray_collar_rgba = np.stack([cl_r, cl_g, cl_b, cl_a], axis=-1).astype(np.float32)
+        self._specs["ray_collar"] = dict(
+            albedo=ray_collar_rgba,
+            emissive_same_as_albedo=True,
+            emissive_strength=0.68,
+            roughness=0.16,
+            metallic=0.0,
+            alpha_mode="BLEND",
+            double_sided=True,
+            extras={"uv_scroll": [0.048, 0.0], "pulse_hz": 0.40, "emissive_boost": 0.70},
+        )
+
+        # Verify zero-rim & bloom-safe invariants mathematically on EVERY ray & emitter material!
+        for k_ray in ("ray_core", "ray_sheath", "ray_vane", "ray_collar"):
+            sp = self._specs[k_ray]
+            rgba = sp["albedo"]
+            top_alpha_max = float(np.max(rgba[rv >= 0.72, 3]))
+            rgb_max = float(np.max(rgba[:, :, :3]))
+            uv_scr = sp["extras"]["uv_scroll"]
+            assert uv_scr[1] == 0.0, f"{k_ray} must have uv_scroll[1]==0.0 (got {uv_scr})!"
+            assert top_alpha_max == 0.0, f"{k_ray} top alpha (v>=0.72) must be 0.0, got {top_alpha_max:.4f}!"
+            assert rgb_max <= 0.74, f"{k_ray} rgb_max {rgb_max:.3f} exceeds bloom-safe ceiling!"
+            assert sp["emissive_strength"] <= 0.76 and sp["extras"]["emissive_boost"] <= 0.76
+            print(f"    [RAY] {k_ray:10s} | top_a(v>=0.72)={top_alpha_max:.4f} | max_rgb={rgb_max:.3f} | uv_scroll={uv_scr}")
+        em_sp = self._specs["emitter_core"]
+        assert float(np.max(em_sp["albedo"])) <= 0.74 and em_sp["emissive_strength"] <= 0.72 and em_sp["extras"]["emissive_boost"] <= 0.72
+
+        # -------------------------------------------------------------------
         # 9. Atmospheric Shield Containment Curtain TRUE Equilateral Hex Lattice (1024x1024, BLEND)
+        #    ZERO uv_scroll so all 4 feathered edges stay 100% locked in live DX12!
         # -------------------------------------------------------------------
         # Curtain physical aspect is 98 m wide x 235 m tall -> H/W = 2.398.
         # For true equilateral hexagons: rows = round(cols * (H/W) / sqrt(3)) = round(20 * 2.398 / 1.732) = 28!
@@ -524,8 +555,8 @@ class ShieldMaterialCache:
         # Smooth lateral, bottom & upper sky feathering so the barrier dissolves seamlessly on ALL 4 edges!
         lat_fade = np.clip(np.minimum(cu, 1.0 - cu) / 0.09, 0.0, 1.0)
         lat_fade = lat_fade * lat_fade * (3.0 - 2.0 * lat_fade)
-        # Graceful arched upper fade (higher in center, slightly lower at ends -> atmospheric dome feel!)
-        arch_top = 0.96 - 0.10 * ((cu - 0.5) * 2.0) ** 2
+        # Graceful arched upper fade reaching exact alpha == 0.000 cleanly below top edge!
+        arch_top = 0.88 - 0.10 * ((cu - 0.5) * 2.0) ** 2
         top_fade = np.clip((arch_top - cv) / 0.42, 0.0, 1.0) ** 1.75
         # Smooth cubic Hermite bottom feather over bottom 6% -> ZERO bright bottom bar artifact!
         bf_t = np.clip((cv - 0.006) / 0.058, 0.0, 1.0)
@@ -533,27 +564,27 @@ class ShieldMaterialCache:
         bot_warmth = np.exp(-(((cv - 0.10) / 0.085) ** 2))
 
         cur_energy = np.clip(hex_sharp * 0.88 + hex_soft + scan_c * 0.55 + ribs_c * 0.42 + bot_warmth * 0.32, 0.0, 1.0)
-        ch_r = np.clip(0.14 + 0.28 * hex_sharp + 0.38 * scan_c + 0.20 * bot_warmth + 0.18 * ribs_c, 0.08, 0.76)
-        ch_g = np.clip(0.58 + 0.18 * cur_energy, 0.34, 0.78)
-        ch_b = np.clip(0.66 + 0.11 * cur_energy - 0.12 * scan_c, 0.38, 0.78)
-        # Crystal-clear interior cells (~0.032) + razor-crisp glowing equilateral hex edges (~0.34)
+        ch_r = np.clip(0.12 + 0.24 * hex_sharp + 0.30 * scan_c + 0.18 * bot_warmth + 0.16 * ribs_c, 0.06, 0.72)
+        ch_g = np.clip(0.52 + 0.16 * cur_energy, 0.30, 0.72)
+        ch_b = np.clip(0.60 + 0.10 * cur_energy - 0.10 * scan_c, 0.34, 0.72)
+        # Crystal-clear interior cells (~0.028) + razor-crisp glowing equilateral hex edges (~0.32)
         ch_a = np.clip(
-            (0.032 + 0.27 * hex_sharp + 0.048 * hex_soft + 0.14 * scan_c + 0.10 * ribs_c + 0.09 * bot_warmth + 0.025 * t_cur)
+            (0.028 + 0.25 * hex_sharp + 0.044 * hex_soft + 0.12 * scan_c + 0.09 * ribs_c + 0.08 * bot_warmth + 0.022 * t_cur)
             * lat_fade * top_fade * bot_fade,
             0.0,
-            0.44,
+            0.40,
         )
         cur_hex_rgba = np.stack([ch_r, ch_g, ch_b, ch_a], axis=-1).astype(np.float32)
         self._export_pack_tex("pr_tel_surf_shield_curtain.png", cur_hex_rgba)
         self._specs["curtain_hex"] = dict(
             albedo=cur_hex_rgba,
             emissive_same_as_albedo=True,
-            emissive_strength=1.20,
-            roughness=0.14,
+            emissive_strength=0.72,
+            roughness=0.16,
             metallic=0.0,
             alpha_mode="BLEND",
             double_sided=True,
-            extras={"uv_scroll": [0.010, -0.09], "pulse_hz": 0.30, "emissive_boost": 1.15},
+            extras={"uv_scroll": [0.0, 0.0], "pulse_hz": 0.30, "emissive_boost": 0.72},
         )
 
         # -------------------------------------------------------------------
@@ -566,24 +597,24 @@ class ShieldMaterialCache:
         diag_wave = (0.5 + 0.5 * np.sin((x5 * 3.0 + v5 * 5.0 + t5 * 0.4) * math.tau)) ** 4
         lat5 = np.clip(np.minimum(x5, 1.0 - x5) / 0.12, 0.0, 1.0)
         lat5 = lat5 * lat5 * (3.0 - 2.0 * lat5)
-        arch5 = 0.94 - 0.10 * ((x5 - 0.5) * 2.0) ** 2
+        arch5 = 0.86 - 0.10 * ((x5 - 0.5) * 2.0) ** 2
         top5 = np.clip((arch5 - v5) / 0.46, 0.0, 1.0) ** 1.85
         b5_t = np.clip((v5 - 0.008) / 0.065, 0.0, 1.0)
         bot5 = b5_t * b5_t * (3.0 - 2.0 * b5_t)
-        sh_r = np.clip(0.36 + 0.40 * diag_wave, 0.16, 0.76)
-        sh_g = np.clip(0.64 + 0.12 * diag_wave, 0.38, 0.78)
-        sh_b = np.clip(0.52 + 0.14 * t5, 0.30, 0.74)
-        sh_a = np.clip((0.020 + 0.14 * diag_wave * (0.5 + 0.5 * t5)) * lat5 * top5 * bot5, 0.0, 0.20)
+        sh_r = np.clip(0.32 + 0.34 * diag_wave, 0.14, 0.72)
+        sh_g = np.clip(0.56 + 0.12 * diag_wave, 0.34, 0.72)
+        sh_b = np.clip(0.48 + 0.12 * t5, 0.28, 0.70)
+        sh_a = np.clip((0.018 + 0.12 * diag_wave * (0.5 + 0.5 * t5)) * lat5 * top5 * bot5, 0.0, 0.18)
         cur_sh_rgba = np.stack([sh_r, sh_g, sh_b, sh_a], axis=-1).astype(np.float32)
         self._specs["curtain_shimmer"] = dict(
             albedo=cur_sh_rgba,
             emissive_same_as_albedo=True,
-            emissive_strength=1.12,
-            roughness=0.14,
+            emissive_strength=0.68,
+            roughness=0.16,
             metallic=0.0,
             alpha_mode="BLEND",
             double_sided=True,
-            extras={"uv_scroll": [-0.016, -0.15], "pulse_hz": 0.48, "emissive_boost": 1.12},
+            extras={"uv_scroll": [0.0, 0.0], "pulse_hz": 0.48, "emissive_boost": 0.70},
         )
 
 
@@ -1418,12 +1449,12 @@ def build_shield_ray(cache: ShieldMaterialCache) -> list[bpy.types.Object]:
     _add_open_flared_cone(bm_sheath, z0=0.0, z1=336.0, r0=6.50, r1=36.00, segs=32, v_rings=14, u_tiles=3.0, twist_rad=-0.55)
 
     # 3. Broad Outer Atmospheric Ionospheric Dispersion Halo (`r = 11.5 -> 60.0 m`, `Z = 0..326 m`)
-    _add_open_flared_cone(bm_collar, z0=0.0, z1=326.0, r0=11.50, r1=60.00, segs=32, v_rings=14, u_tiles=4.0, flare_pow=1.25)
+    _add_open_flared_cone(bm_sheath, z0=0.0, z1=326.0, r0=11.50, r1=60.00, segs=32, v_rings=14, u_tiles=4.0, flare_pow=1.25)
 
-    # 4. 3 Tall, Steeply-Tapered Volumetric Harmonic Wave Collars (48..76 m tall -> ZERO flat saucer discs!)
-    _add_volumetric_bell_collar(bm_collar, z0=18.0,  z1=78.0,  r0=6.2,  r1=15.0, belly_bulge=5.5, segs=32, v_rings=8, u_tiles=3.0)
-    _add_volumetric_bell_collar(bm_collar, z0=88.0,  z1=162.0, r0=12.5, r1=26.0, belly_bulge=7.5, segs=32, v_rings=8, u_tiles=3.0)
-    _add_volumetric_bell_collar(bm_collar, z0=172.0, z1=258.0, r0=21.0, r1=40.0, belly_bulge=9.5, segs=32, v_rings=8, u_tiles=3.0)
+    # 4. 2 Subtle Lower/Mid Harmonic Wave Collars tucked INSIDE the beam envelope (ZERO protruding upper cup/rim!)
+    #    Each collar fades strictly to alpha == 0.000 at BOTH bottom (v<=0.06) AND top (v>=0.70)!
+    _add_volumetric_bell_collar(bm_collar, z0=12.0, z1=96.0,  r0=5.0, r1=13.0, belly_bulge=2.2, segs=32, v_rings=8, u_tiles=3.0)
+    _add_volumetric_bell_collar(bm_collar, z0=68.0, z1=164.0, r0=9.5, r1=19.5, belly_bulge=2.8, segs=32, v_rings=8, u_tiles=3.0)
 
     # 5. 8 Radially Distributed 360-Deg Volumetric Light-Ray Vanes (22.5-deg intervals -> IDENTICAL colossal width from FRONT, 3/4, SIDE & REAR!)
     for k in range(8):

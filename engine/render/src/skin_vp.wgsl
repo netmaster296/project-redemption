@@ -223,58 +223,65 @@ fn polar_snow_eval_mask(
     let accum = clamp(polar_snow.x, 0.0, 1.0);
     let cls = polar_snow.y;
     let feet_z = polar_snow.z;
-    let n_clump = polar_snow_fbm3(local_pos * 11.0 + world_pos * 1.35);
-    let n_grain = polar_snow_noise3(local_pos * 34.0 + vec3<f32>(3.1, 7.4, 1.9));
-    let clump_mod = 0.68 + 0.56 * n_clump;
+    let n_clump = polar_snow_fbm3(local_pos * 18.0 + world_pos * 2.2);
+    let n_grain = polar_snow_noise3(local_pos * 54.0 + vec3<f32>(3.1, 7.4, 1.9));
+    let flake_breakup = smoothstep(0.36, 0.74, n_clump * 0.62 + n_grain * 0.38);
     let height_rel = max(world_pos.z - feet_z, 0.0);
 
-    var up_lo = 0.18;
-    var up_hi = 0.62;
-    var region_w = 0.94;
-    var max_cov = 0.80;
+    var up_lo = 0.38;
+    var up_hi = 0.82;
+    var region_w = 0.90;
+    var max_cov = 0.58;
+    var flake_floor = 0.22;
     if (cls < 1.5) {
-        // Class 1: Humanoid Body — strong snow on shoulders/collar/cloak, subtle boot-cuff dusting.
-        let shoulder_bias = smoothstep(0.75, 1.35, height_rel);
-        let boot_cuff = (1.0 - smoothstep(0.05, 0.22, height_rel)) * 0.45;
-        region_w = clamp(0.32 + 0.98 * shoulder_bias + boot_cuff, 0.0, 1.25);
-        up_lo = 0.18;
-        up_hi = 0.62;
-        max_cov = 0.80;
+        // Class 1: Humanoid Body — crisp powdery snow flecks on shoulders/collar/cloak, subtle boot-cuff dusting.
+        let shoulder_bias = smoothstep(0.88, 1.38, height_rel);
+        let boot_cuff = (1.0 - smoothstep(0.05, 0.20, height_rel)) * 0.38;
+        region_w = clamp(0.18 + 1.05 * shoulder_bias + boot_cuff, 0.0, 1.20);
+        up_lo = 0.38;
+        up_hi = 0.82;
+        max_cov = 0.58;
+        flake_floor = 0.22;
     } else if (cls < 2.5) {
-        // Class 2: Head & Hair (`headhook`) — crown & hair collect powdery snow; face/eyes spared!
-        let crown_hair = smoothstep(0.020, 0.088, local_pos.z);
-        let back_hair = 1.0 - smoothstep(0.005, 0.060, local_pos.y);
+        // Class 2: Head & Hair (`headhook`) — powdery white flecks ON visible dark hair strands; face spared!
+        let crown_hair = smoothstep(0.032, 0.095, local_pos.z);
+        let back_hair = 1.0 - smoothstep(0.005, 0.058, local_pos.y);
         let front_face_guard =
-            smoothstep(0.015, 0.065, local_pos.y) * (1.0 - smoothstep(0.055, 0.105, local_pos.z));
-        let hair_zone = clamp(crown_hair * 0.92 + back_hair * 0.62, 0.0, 1.0)
-            * (1.0 - front_face_guard * 0.97);
-        region_w = 0.10 + 1.24 * hair_zone;
-        up_lo = 0.14;
-        up_hi = 0.56;
-        max_cov = 0.78;
+            smoothstep(0.015, 0.062, local_pos.y) * (1.0 - smoothstep(0.058, 0.105, local_pos.z));
+        let hair_zone = clamp(crown_hair * 0.94 + back_hair * 0.55, 0.0, 1.0)
+            * (1.0 - front_face_guard * 0.98);
+        region_w = 0.06 + 1.18 * hair_zone;
+        up_lo = 0.38;
+        up_hi = 0.82;
+        max_cov = 0.54;
+        flake_floor = 0.20;
     } else if (cls < 3.5) {
         // Class 3: Headgear / Helmets / Visors (`GoggleHook`).
-        region_w = 0.62 + 0.58 * smoothstep(-0.02, 0.06, local_pos.z);
-        up_lo = 0.14;
-        up_hi = 0.56;
-        max_cov = 0.84;
+        region_w = 0.55 + 0.65 * smoothstep(-0.02, 0.06, local_pos.z);
+        up_lo = 0.30;
+        up_hi = 0.74;
+        max_cov = 0.68;
+        flake_floor = 0.36;
     } else if (cls < 4.5) {
-        // Class 4: HK-50 Assassination Droids — dome, optical brow, collar & broad shoulders.
-        let upper_chassis = smoothstep(0.78, 1.42, height_rel);
-        region_w = 0.48 + 0.86 * upper_chassis;
-        up_lo = 0.14;
-        up_hi = 0.56;
-        max_cov = 0.86;
+        // Class 4: HK-50 Assassination Droids — sharp bright packed-snow ridges on dome, brow & pauldrons!
+        let upper_chassis = smoothstep(0.84, 1.44, height_rel);
+        region_w = 0.42 + 0.94 * upper_chassis;
+        up_lo = 0.30;
+        up_hi = 0.72;
+        max_cov = 0.78;
+        flake_floor = 0.48;
     } else {
         // Class 5: Exposed Polar Plateau architectural prop.
-        region_w = 0.94;
-        up_lo = 0.26;
-        up_hi = 0.70;
-        max_cov = 0.80;
+        region_w = 0.90;
+        up_lo = 0.34;
+        up_hi = 0.76;
+        max_cov = 0.72;
+        flake_floor = 0.42;
     }
 
-    let raw_up = smoothstep(up_lo, up_hi, n.z + (n_clump - 0.5) * 0.24);
-    let coverage = clamp(raw_up * accum * region_w * clump_mod, 0.0, max_cov);
+    let raw_up = smoothstep(up_lo, up_hi, n.z + (n_clump - 0.5) * 0.22);
+    let breakup_w = flake_floor + (1.0 - flake_floor) * flake_breakup;
+    let coverage = clamp(raw_up * accum * region_w * breakup_w, 0.0, max_cov);
     return vec2<f32>(coverage, n_grain);
 }
 
@@ -307,9 +314,9 @@ fn apply_polar_snow_srgb(
     let n_grain = mg.y;
 
     let ndl = clamp(dot(n, s) * 0.5 + 0.5, 0.0, 1.0);
-    let shadow_snow = vec3<f32>(0.54, 0.65, 0.79);
-    let sunlit_snow = vec3<f32>(0.80, 0.83, 0.84);
-    let snow_col = mix(shadow_snow, sunlit_snow, smoothstep(0.16, 0.84, ndl)) * (0.94 + 0.09 * n_grain);
+    let shadow_snow = vec3<f32>(0.56, 0.67, 0.80);
+    let sunlit_snow = vec3<f32>(0.82, 0.835, 0.84);
+    let snow_col = mix(shadow_snow, sunlit_snow, smoothstep(0.14, 0.80, ndl)) * (0.94 + 0.08 * n_grain);
 
     let half_raw = v + s;
     let half_sq = dot(half_raw, half_raw);

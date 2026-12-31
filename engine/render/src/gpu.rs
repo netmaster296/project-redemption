@@ -3198,7 +3198,7 @@ impl Gpu {
                         Blend::Additive => PipelineKind::Additive,
                         Blend::PunchThrough | Blend::Opaque if two_sided => PipelineKind::PunchThroughTwoSided,
                         Blend::PunchThrough | Blend::Opaque => PipelineKind::PunchThrough,
-                        Blend::Normal if stage == 0 => PipelineKind::NormalNoDepthWrite,
+                        Blend::Normal if stage == 0 || item.name.starts_with("pr_232_gas_plume_") => PipelineKind::NormalNoDepthWrite,
                         Blend::Normal if two_sided => PipelineKind::NormalTwoSided,
                         Blend::Normal => PipelineKind::Normal,
                     },
@@ -3600,7 +3600,7 @@ impl Gpu {
                     Blend::Additive => PipelineKind::Additive,
                     Blend::PunchThrough | Blend::Opaque if two_sided => PipelineKind::PunchThroughTwoSided,
                     Blend::PunchThrough | Blend::Opaque => PipelineKind::PunchThrough,
-                    Blend::Normal if stage == 0 => PipelineKind::NormalNoDepthWrite,
+                    Blend::Normal if stage == 0 || item.name.starts_with("pr_232_gas_plume_") => PipelineKind::NormalNoDepthWrite,
                     Blend::Normal if two_sided => PipelineKind::NormalTwoSided,
                     Blend::Normal => PipelineKind::Normal,
                     },
@@ -4264,7 +4264,7 @@ fn draw_uniform<'a>(scene: &'a Scene, frame_lights: &crate::scene::FrameLights<'
     };
     // Grass: the cell's distance fade is the material diffuse alpha.
     let alpha = match item.grass {
-        Some((centre, radius)) => crate::grass::fade(camera, centre, radius),
+        Some((centre, radius)) => crate::grass::fade_for_module(&scene.area_module, camera, centre, radius),
         None => gob_alpha,
     };
     // ProceduralAnimateHierarchy's steps (src/uv_anim.rs), or linear marquee scroll when set.

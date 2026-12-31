@@ -184,14 +184,15 @@ hide_nodes = ["Tree_normal06", "Tree_normal_leaves06"]
 offset = [-106.5550, -54.8190, 121.8100]
 yaw_deg = 130.0
 
-# Valley tree_medium02 (world=[344.43, 206.15, 94.24])
+# Valley tree_medium02 (nudged NE onto open meadow clear of Box13 boulder, world=[346.60, 209.40, 94.15];
+# also hides vanilla floating cliffside grass sliver `Object07`!)
 [[room_replacements]]
 resref = "pr_tel_surf_tree_01"
 file = "models/pr_tel_surf_tree_01.glb"
 modules = ["231tel"]
 room = "231teld"
-hide_nodes = ["tree_medium02", "tree_medium_leaves02"]
-offset = [-19.2950, 50.3850, 94.2400]
+hide_nodes = ["tree_medium02", "tree_medium_leaves02", "Object07"]
+offset = [-17.1250, 53.6350, 94.1500]
 yaw_deg = 28.0
 colliders = [
     [0.08, 0.04, 0.48, 0.48, 0.0, 0.0, 2.8],
@@ -268,28 +269,28 @@ colliders = [
     [0.00, 0.02, 0.56, 0.56, 45.0, 0.0, 2.6],
 ]
 
-# Creek east bank Tree_Small11 (world=[391.54, 190.01, 93.99])
+# Creek east bank Tree_Small11 (nudged clear of newrock30, world=[395.20, 193.50, 94.00])
 [[room_replacements]]
 resref = "pr_tel_surf_tree_03"
 file = "models/pr_tel_surf_tree_03.glb"
 modules = ["231tel"]
 room = "231teld"
 hide_nodes = ["Tree_Small11", "Tree_Small_leaves12"]
-offset = [27.8150, 34.2450, 93.9900]
+offset = [31.4750, 37.7350, 94.0000]
 yaw_deg = 188.0
 colliders = [
     [0.00, 0.02, 0.56, 0.56, 0.0, 0.0, 2.6],
     [0.00, 0.02, 0.56, 0.56, 45.0, 0.0, 2.6],
 ]
 
-# Creek west bank Tree_Small12 (world=[381.94, 189.97, 93.69])
+# Creek west bank Tree_Small12 (nudged clear of walkrock09/uprock08, world=[379.20, 193.80, 93.80])
 [[room_replacements]]
 resref = "pr_tel_surf_tree_03"
 file = "models/pr_tel_surf_tree_03.glb"
 modules = ["231tel"]
 room = "231teld"
 hide_nodes = ["Tree_Small12", "Tree_Small_leaves13"]
-offset = [18.2150, 34.2050, 93.6900]
+offset = [15.4750, 38.0350, 93.8000]
 yaw_deg = 308.0
 colliders = [
     [0.00, 0.02, 0.56, 0.56, 0.0, 0.0, 2.6],
@@ -310,14 +311,14 @@ colliders = [
     [0.05, -0.02, 0.52, 0.52, 45.0, 0.0, 3.0],
 ]
 
-# Boulder-side Tree_Small08 (world=[360.25, 236.97, 93.92])
+# Boulder-side Tree_Small08 (nudged clear of Cylinder01, world=[357.80, 238.40, 93.92])
 [[room_replacements]]
 resref = "pr_tel_surf_tree_03"
 file = "models/pr_tel_surf_tree_03.glb"
 modules = ["231tel"]
 room = "231teld"
 hide_nodes = ["Tree_Small08", "Tree_Small_leaves09"]
-offset = [-3.4750, 81.2050, 93.9200]
+offset = [-5.9250, 82.6350, 93.9200]
 yaw_deg = 118.0
 colliders = [
     [0.00, 0.02, 0.56, 0.56, 0.0, 0.0, 2.6],
@@ -613,14 +614,14 @@ colliders = [
     [0.00, 0.02, 0.56, 0.56, 45.0, 0.0, 2.6],
 ]
 
-# Valley tree_medium02 root fern (world=[346.20, 204.80, 94.22])
+# Valley tree_medium02 root fern (nudged beside relocated tree_medium02, world=[348.10, 208.20, 94.15])
 [[room_replacements]]
 resref = "pr_tel_surf_fern_01"
 file = "models/pr_tel_surf_fern_01.glb"
 modules = ["231tel"]
 room = "231teld"
 hide_nodes = []
-offset = [-17.5250, 49.0350, 94.2200]
+offset = [-15.6250, 52.4350, 94.1500]
 yaw_deg = 22.0
 
 # West creek oasis wildflowers (world=[350.50, 199.60, 94.14])

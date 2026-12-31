@@ -852,18 +852,20 @@ impl TelosBaseDeathtrapState {
             })
             .collect();
 
-        // 2. Allocate pooled 3D toxic gas plume billboards (`Blend::Normal`, soft billowing puffs).
+        // 2. Allocate pooled 3D toxic gas plume billboards (`Blend::Normal`, depth-write disabled
+        // in `gpu.rs` via `pr_232_gas_plume_` so overlapping soft vapor puffs NEVER slice hard
+        // depth-buffer cutouts out of each other!).
         self.gas_plume_pool.clear();
         for i in 0..GAS_PLUME_POOL_SIZE {
             let mat = Material {
                 diffuse_texture: Some(gas_tex.clone()),
                 blending: Blend::Normal,
-                diffuse: Vec3::new(0.55, 0.92, 0.18),
-                ambient: Vec3::new(0.28, 0.55, 0.10),
-                self_illum: Vec3::new(0.24, 0.54, 0.08),
+                diffuse: Vec3::new(0.50, 0.84, 0.16),
+                ambient: Vec3::new(0.24, 0.48, 0.10),
+                self_illum: Vec3::new(0.22, 0.46, 0.08),
                 alpha: 0.0,
-                two_sided: true,
-                neon_emissive_boost: 1.25,
+                two_sided: false,
+                neon_emissive_boost: 1.0,
                 receive_sun_shadow: false,
                 ..Material::default()
             };
@@ -1268,19 +1270,19 @@ impl TelosBaseDeathtrapState {
             p.pos += (p.vel + swirl) * dt;
             p.roll_rad += p.roll_speed * dt;
 
-            // Smooth bell-curve alpha fade-in (0..0.18) and linger-out (0.65..1.0).
-            let fade_in = (life01 / 0.18).min(1.0);
-            let fade_out = ((1.0 - life01) / 0.35).min(1.0);
-            let alpha = (fade_in * fade_out * 0.62 * chamber_density).clamp(0.0, 0.72);
-            let scale = p.base_scale * (0.65 + 1.15 * life01);
+            // Smooth bell-curve alpha fade-in (0..0.22) and gentle dissolve-out (0.60..1.0).
+            let fade_in = (life01 / 0.22).min(1.0);
+            let fade_out = ((1.0 - life01) / 0.40).min(1.0);
+            let alpha = (fade_in * fade_out * 0.44 * chamber_density).clamp(0.0, 0.52);
+            let scale = p.base_scale * (0.62 + 0.92 * life01);
 
-            let green = Vec3::new(0.38, 0.90, 0.16);
-            let amber = Vec3::new(0.92, 0.78, 0.14);
+            let green = Vec3::new(0.36, 0.82, 0.16);
+            let amber = Vec3::new(0.84, 0.72, 0.14);
             let color = green.lerp(amber, p.amber_mix);
 
             let rot = billboard_orientation(p.pos, cam_pos, p.roll_rad);
             let mat4 = Mat4::from_scale_rotation_translation(Vec3::splat(scale), rot, p.pos);
-            update_pool_slot(scene, slot, mat4, color, color * 0.68, alpha, 1.35);
+            update_pool_slot(scene, slot, mat4, color, color * 0.58, alpha, 1.0);
         }
     }
 
@@ -1303,9 +1305,9 @@ impl TelosBaseDeathtrapState {
             1.7 + self.rng_f32() * 0.9
         };
         let base_scale = if sealed {
-            1.9 + self.rng_f32() * 0.9
+            1.45 + self.rng_f32() * 0.55
         } else {
-            1.35 + self.rng_f32() * 0.65
+            1.05 + self.rng_f32() * 0.45
         };
         let roll = self.rng_f32() * TAU;
         let roll_speed = (self.rng_f32() - 0.5) * 0.75;
@@ -1314,7 +1316,7 @@ impl TelosBaseDeathtrapState {
         self.gas_plumes[slot_idx] = GasPlumeParticle {
             active: true,
             chamber_idx,
-            pos: nozzle + Vec3::new(rx, ry, 0.25 + self.rng_f32() * 0.35),
+            pos: nozzle + Vec3::new(rx, ry, 0.55 + self.rng_f32() * 0.35),
             vel: Vec3::new(vx, vy, vz),
             age_s: 0.0,
             max_age_s: max_age,
@@ -2243,19 +2245,20 @@ fn build_unit_beam_cross_mesh() -> Geometry {
     }
 }
 
-/// Procedural `128x128` multi-lobe billowing toxic cloud puff texture (zero square card edges!).
+/// Procedural `128x128` silky radial-Gaussian toxic cloud puff texture (strictly `alpha = 0`
+/// by `r = 0.84`, leaving a 16% zero-alpha margin inside every quad edge -> ZERO clipped scraps!).
 fn build_toxic_gas_cloud_texture() -> LoadedTexture {
     const W: u32 = 128;
     const H: u32 = 128;
     let mut rgba = vec![0u8; (W * H * 4) as usize];
 
-    // Five overlapping organic soft vapor lobes forming a rich swirling toxic plume.
+    // Five compact overlapping vapor lobes strictly inside `r <= 0.62`.
     const LOBES: [(f32, f32, f32, f32); 5] = [
-        (0.00, 0.00, 0.44, 0.85),
-        (-0.16, 0.12, 0.30, 0.65),
-        (0.18, 0.08, 0.32, 0.62),
-        (-0.10, -0.15, 0.28, 0.58),
-        (0.14, -0.14, 0.26, 0.54),
+        (0.00, 0.00, 0.42, 0.80),
+        (-0.14, 0.10, 0.28, 0.58),
+        (0.15, 0.07, 0.28, 0.56),
+        (-0.09, -0.12, 0.26, 0.52),
+        (0.12, -0.11, 0.25, 0.48),
     ];
 
     for y in 0..H {
@@ -2263,7 +2266,10 @@ fn build_toxic_gas_cloud_texture() -> LoadedTexture {
         for x in 0..W {
             let nx = (x as f32 + 0.5) / W as f32 * 2.0 - 1.0;
             let r_outer = (nx * nx + ny * ny).sqrt();
-            let edge_mask = (1.0 - ((r_outer - 0.58) / 0.40).clamp(0.0, 1.0)).powf(1.8);
+            // Smooth Gaussian + cubic Hermite zero cutoff by r = 0.84 -> 0% rectangular edge bleed!
+            let t_edge = ((r_outer - 0.34) / 0.50).clamp(0.0, 1.0);
+            let edge_mask = (1.0 - t_edge * t_edge * (3.0 - 2.0 * t_edge))
+                * (-(r_outer / 0.58).powi(2)).exp();
 
             let mut density = 0.0f32;
             for &(lx, ly, lr, lw) in &LOBES {
@@ -2273,18 +2279,16 @@ fn build_toxic_gas_cloud_texture() -> LoadedTexture {
                     density += s * s * lw;
                 }
             }
-            // Subtle trigonometric wispy turbulence modulation.
-            let wisp = 0.78
-                + 0.14 * (nx * 7.5 + ny * 5.2).sin()
-                + 0.08 * (nx * 13.0 - ny * 11.4).cos();
+            let wisp = 0.80
+                + 0.12 * (nx * 6.5 + ny * 4.8).sin()
+                + 0.08 * (nx * 11.0 - ny * 9.8).cos();
             let a = (density * wisp * edge_mask).clamp(0.0, 1.0);
 
-            // Bright sickly chartreuse core fading into deeper toxic olive-green edges.
-            let core = (1.0 - r_outer).clamp(0.0, 1.0);
-            let r = (138.0 + 96.0 * core).clamp(0.0, 255.0) as u8;
-            let g = (205.0 + 48.0 * core).clamp(0.0, 255.0) as u8;
-            let b = (42.0 + 44.0 * core).clamp(0.0, 255.0) as u8;
-            let alpha = (a * 235.0).clamp(0.0, 255.0) as u8;
+            let core = (1.0 - (r_outer / 0.84).min(1.0)).powf(1.2);
+            let r = (132.0 + 76.0 * core).clamp(0.0, 212.0) as u8;
+            let g = (182.0 + 38.0 * core).clamp(0.0, 224.0) as u8;
+            let b = (38.0 + 34.0 * core).clamp(0.0, 140.0) as u8;
+            let alpha = (a * 220.0).clamp(0.0, 255.0) as u8;
 
             let i = ((y * W + x) * 4) as usize;
             rgba[i] = r;
