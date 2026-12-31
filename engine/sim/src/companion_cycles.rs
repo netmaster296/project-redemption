@@ -241,7 +241,7 @@ pub const COMPANION_CYCLES_EXCHANGES: [CompanionCycleExchange; 14] = [
         sets_cycle_a_mandalore: false,
         exile_opening: "[Intelligence 16] Look at the Mass Shadow Generator as a systems engineer, Bao-Dur. The gravity well crushed hulls physically, yet collapsing that many Force-sensitives simultaneously turned Malachor into a permanent resonance amplifier.",
         npc_counter_1: "I have run the field equations in my sleep for five years, General. The mass shadow should have decayed once the tectonic shelves settled -- yet the orbital readings never quieted. It behaves less like debris and more like a struck tuning fork.",
-        exile_press: "And every conflict since -- Telos, Katarr, Onderon -- vibrates at that same frequency, projecting an expanding Cycle outward past the Rim. Whatever listens out there heard Malachor ring.",
+        exile_press: "And every wound since -- from Telos's scarred surface to the fractured border worlds beyond -- vibrates at that same frequency, projecting an expanding Cycle outward past the Rim. Whatever listens out there heard Malachor ring.",
         npc_concession_2: "That thought chills me more than the battle itself. If my weapon turned a war wound into a beacon for something beyond Republic space, then I owe the galaxy one last piece of engineering to silence it.",
         vo_resref_beat1: "pr_w5_cc_bd03",
         vo_resref_beat2: "pr_w5_cc_bd04",
@@ -316,7 +316,7 @@ pub const COMPANION_CYCLES_EXCHANGES: [CompanionCycleExchange; 14] = [
         undivided_pts: 1,
         influence_delta: 6,
         sets_cycle_a_mandalore: true,
-        exile_opening: "[Wisdom 15] You wear that mask so the clans see an unbroken legend, Canderous. Beneath the iron, you already know the scattered clans cannot survive what is coming if they keep fighting the last war.",
+        exile_opening: "[Wisdom 15] You wear that mask so the clans see an unbroken legend, Mandalore. Beneath the iron, you already know the scattered clans cannot survive what is coming if they keep fighting the last war.",
         npc_counter_1: "Watch your tone, Jedi -- though you have earned the right to speak plain. Yes, half the warriors left in the Rim remember only the glory of the raids and forgot what it cost when Revan snapped our spine at Malachor.",
         exile_press: "And the border fracture on Onderon proves the war cycle is already restarting. If the clans march only for pride, whatever waits past the Rim will chew through Mandalorian and Republic armor alike.",
         npc_concession_2: "You sound uncomfortably like Revan before he vanished. Fine -- I am rebuilding the clans to endure the real enemy out in the dark, not to burn out in another pointless border feud. When the horn sounds, we will hold.",
@@ -344,7 +344,7 @@ pub const COMPANION_CYCLES_EXCHANGES: [CompanionCycleExchange; 14] = [
         exile_opening: "[Intelligence 16] Put Revan's final orders to you beside the Mandalorian Wars' start, Mandalore. Someone baited the clans into bleeding the Republic -- and Revan handed you that mask specifically to prepare a counter-vanguard against the power beyond the Rim.",
         npc_counter_1: "Smart eyes. Most Republic brass still think Mandalore the Ultimate woke up one morning hungry for Core worlds. He was pushed -- promised a glorious crusade by shadows from Unknown Space who wanted the galaxy weakened before they ever crossed the border.",
         exile_press: "Which means the Mandalorian Wars, the Jedi Civil War, and Onderon's secession are all turns of one engineered Cycle. Revan broke your conquest so he could reforge your survivors into a bulwark.",
-        npc_concession_2: "That is the exact truth Revan left with me on Rekkiad. The clans will never be anyone's bait again. We gather, we sharpen our steel, and when the True Sith step out of the dark, they meet a wall that remembers.",
+        npc_concession_2: "That is the exact warning Revan left with me before he vanished beyond the Rim. The clans will never be anyone's bait again. We gather, we sharpen our steel, and when the threat waiting in Unknown Space steps out of the dark, it meets a wall that remembers.",
         vo_resref_beat1: "pr_w5_cc_md03",
         vo_resref_beat2: "pr_w5_cc_md04",
         dramatic_stakes: "climactic",
@@ -419,7 +419,7 @@ pub const COMPANION_CYCLES_EXCHANGES: [CompanionCycleExchange; 14] = [
         influence_delta: 4,
         sets_cycle_a_mandalore: false,
         exile_opening: "You have been eyeing the cargo bay and the comm board all jump, Atton. Something about our growing passenger list or Citadel Station's heat bothering you?",
-        npc_counter_1: "Oh, nothing much -- just that this freighter keeps collecting Republic historians, Echani fighters, and half the Outer Rim's bounty notices at the same time. Between TSF transponders and Exchange runners lighting up our tail, I feel like I am flying a neon target.",
+        npc_counter_1: "Oh, nothing much -- just that this freighter keeps collecting Force-sensitives, stray specialists, and half the Outer Rim's bounty notices at the same time. Between TSF transponders and Exchange runners lighting up our tail, I feel like I am flying a neon target.",
         exile_press: "Every faction watching us is proof our choices carry weight beyond one sector. Keep the transponders clean and let them guess our next vector.",
         npc_concession_2: "Sure, easy for you to say -- you are not the one explaining to orbital traffic control why we have enough firepower in the hold to start a small republic. Still, beats flying empty.",
         vo_resref_beat1: "pr_w5_cc_at05",
@@ -471,7 +471,7 @@ pub const COMPANION_CYCLES_EXCHANGES: [CompanionCycleExchange; 14] = [
         influence_delta: 5,
         sets_cycle_a_mandalore: false,
         exile_opening: "The separate worlds we have crossed are starting to sound like one pattern, Visas. Do you feel the echoes aligning through the Force?",
-        npc_counter_1: "Yes. Telos, Nar Shaddaa, Onderon, Dantooine, Korriban -- at first they rang as scattered wounds. Now they pull together like strings drawn tight across an unseen frame, all vibrating toward the dark beyond the Outer Rim.",
+        npc_counter_1: "Yes. Across every world you have walked, at first those scars rang as scattered wounds. Now they pull together like strings drawn tight across an unseen frame, all vibrating toward the dark beyond the Outer Rim.",
         exile_press: "Then we are no longer reacting to isolated crises. Whatever waits past the frontier is already resonating with what we have uncovered.",
         npc_concession_2: "And for the first time since Katarr died, I do not dread what waits at the end of that chord. Walk forward, and I will witness it beside you.",
         vo_resref_beat1: "pr_w5_cc_vs05",
@@ -496,7 +496,7 @@ pub const COMPANION_CYCLES_EXCHANGES: [CompanionCycleExchange; 14] = [
         influence_delta: 5,
         sets_cycle_a_mandalore: false,
         exile_opening: "We have traced repeating Cycle patterns across multiple sectors now, HK-47. What does your tactical model make of the pattern?",
-        npc_counter_1: "Observation: Across three separate planetary collapse zones, the probability of one Jedi exile surviving both local factions and an ancient cosmic conspiracy should have dropped below two percent. Yet here we stand, steadily accumulating heavily armed associates.",
+        npc_counter_1: "Observation: Across multiple planetary collapse zones, the probability of one Jedi exile surviving both local factions and an ancient cosmic conspiracy should have dropped below two percent. Yet here we stand, steadily accumulating heavily armed associates.",
         exile_press: "Either the Force favors stubborn variables, or an independent mind is the one factor the Cycle never accounted for.",
         npc_concession_2: "Gleeful Affirmation: Let us continue introducing catastrophic variance into the enemy's century-long timetable, Master. Few things warm my power core like ruining an immortal mastermind's schedule.",
         vo_resref_beat1: "pr_w5_cc_hk05",
@@ -1059,6 +1059,40 @@ mod tests {
             assert!(n.acting_direction.is_ascii() && !n.acting_direction.is_empty());
             assert!(n.line_text.is_ascii() && !n.line_text.is_empty());
             assert!(!n.line_text.contains("PR_") && !n.line_text.contains("003ebo"));
+        }
+
+        // KOTOR II canon & continuity guards (#168): never leak Mandalore's hidden identity,
+        // never reference post-2004 SWTOR novel lore ("Rekkiad"), and never hardcode unvisited
+        // planet/companion lists into early-unlockable or >=3-planet convergence beats.
+        for ex in &COMPANION_CYCLES_EXCHANGES {
+            for txt in [ex.exile_opening, ex.npc_counter_1, ex.exile_press, ex.npc_concession_2] {
+                assert!(txt.is_ascii() && !txt.is_empty(), "{}: non-ASCII or empty line", ex.id);
+                assert!(!txt.contains("Canderous"), "{}: must not out Mandalore's identity", ex.id);
+                assert!(!txt.contains("Rekkiad"), "{}: must not cite SWTOR novel lore", ex.id);
+                assert!(!txt.contains("True Sith"), "{}: keep Mandalore grounded in KOTOR II phrasing", ex.id);
+            }
+            if ex.id == "visas_cross_convergence" {
+                for planet in ["Nar Shaddaa", "Onderon", "Dantooine", "Korriban"] {
+                    assert!(
+                        !ex.npc_counter_1.contains(planet),
+                        "{}: must not hardcode unvisited planet {planet}",
+                        ex.id
+                    );
+                }
+            }
+            if ex.id == "baodur_amplifier_int" {
+                for planet in ["Katarr", "Onderon"] {
+                    assert!(
+                        !ex.exile_press.contains(planet),
+                        "{}: must not assume unvisited {planet}",
+                        ex.id
+                    );
+                }
+            }
+            if ex.id == "atton_cross_crew" {
+                assert!(!ex.npc_counter_1.contains("Republic historians"));
+                assert!(!ex.npc_counter_1.contains("Echani fighters"));
+            }
         }
 
         let dlgs = [
