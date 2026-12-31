@@ -492,5 +492,9 @@ fn death_gate<H: AiHost + ?Sized>(h: &mut H) -> Gate {
     Gate { dead, pitch: Some(pitch), to_ground: !to_up }
 }
 
+/// Real military mercenary tactical combat AI controller for Telos Surface (`231tel` / `233tel` exterior).
+#[path = "telos_merc_ai.rs"]
+pub mod telos_merc_ai;
+
 #[cfg(test)]
 mod tests;

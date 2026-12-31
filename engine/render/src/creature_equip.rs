@@ -55,6 +55,19 @@ pub fn set_equipped_item_id<B: Block + ?Sized>(c: &mut B, slot: u32, id: u32) {
     }
 }
 
+/// Swaps the right-hand equipped item slot (`0x10`) with a backup weapon slot (typically weapon set 2
+/// right hand, `0x40000`) on a client creature block, returning `(new_right_id, stowed_id)`.
+pub fn swap_right_hand_with_backup<B: Block + ?Sized>(c: &mut B, backup_slot: u32) -> (u32, u32) {
+    let right = get_equipped_item_id(c, 0x10);
+    let backup = get_equipped_item_id(c, backup_slot);
+    if item_offset(backup_slot).is_none() || backup == INVALID {
+        return (right, backup);
+    }
+    set_equipped_item_id(c, 0x10, backup);
+    set_equipped_item_id(c, backup_slot, right);
+    (backup, right)
+}
+
 pub fn get_last_instant<B: Block + ?Sized>(c: &B, slot: u32) -> u32 {
     if slot == 0x40000 || slot == 0x80000 {
         return 0;
@@ -241,5 +254,18 @@ mod tests {
         assert_eq!(get_attacking_weapon(&m, 6), 0x1234);
         assert_eq!(get_attacking_weapon(&m, 7), INVALID);
         assert_eq!(get_attacking_weapon(&m, 0), INVALID);
+    }
+
+    #[test]
+    fn swap_right_hand_with_backup_exchanges_slot_10_and_weapon_set_2() {
+        let mut m = Mem(vec![INVALID; 0x300 / 4]);
+        set_equipped_item_id(&mut m, 0x10, 0x1111);
+        set_equipped_item_id(&mut m, 0x40000, 0x2222);
+        assert_eq!(swap_right_hand_with_backup(&mut m, 0x40000), (0x2222, 0x1111));
+        assert_eq!(get_equipped_item_id(&mut m, 0x10), 0x2222);
+        assert_eq!(get_equipped_item_id(&mut m, 0x40000), 0x1111);
+        // Invalid backup slot leaves hands untouched.
+        assert_eq!(swap_right_hand_with_backup(&mut m, 0x9999), (0x2222, INVALID));
+        assert_eq!(get_equipped_item_id(&mut m, 0x10), 0x2222);
     }
 }

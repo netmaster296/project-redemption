@@ -1254,6 +1254,18 @@ pub fn update_cast_visual<H: CombatHost + ?Sized>(h: &mut H) {
     h.set_dword(0x2d8, on);
 }
 
+/// Triggers [`switch_weapon_event`] immediately when a tactical dynamic weapon swap has updated
+/// right/left hand equipment slots (`0x10`/`0x20`), refreshing `rhand`/`lhand` visuals and weapon power.
+pub fn trigger_dynamic_weapon_switch<H: CombatHost + ?Sized>(h: &mut H) -> bool {
+    let right_id = eq::get_equipped_item_id(h, 0x10);
+    let left_id = eq::get_equipped_item_id(h, 0x20);
+    if h.dword(0x278) == right_id && h.dword(0x27c) == left_id {
+        return false;
+    }
+    switch_weapon_event(h, None);
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
