@@ -40,7 +40,7 @@ use tsl_world::ObjectId;
 
 use crate::area::Thing;
 use crate::barks::Said;
-use crate::disturbances::{award_undivided_alignment, exile_pc};
+use crate::disturbances::{PLANET_DANTOOINE, award_undivided_alignment, exile_pc};
 use crate::faction_bridge::{self, FactionId, adjust_rep_with_notice, is_goto_unlocked};
 use crate::script::Runner;
 use crate::torment_philosophy::{exile_effective_intelligence, exile_effective_wisdom};
@@ -85,8 +85,6 @@ pub const DAN_CYCLES_INT_DC: u8 = 16;
 
 /// Custom Journal plot tag (`<= 16` lowercase ASCII bytes).
 pub const JRL_DAN_POLITICS: &str = "pr_dan_pol";
-/// `planetary.2da` row `1` = Dantooine.
-const PLANET_DANTOOINE: i32 = 1;
 
 // --- Entity Tags, Templates, Dialogue & Script ResRefs (All <= 16 Lowercase ASCII Bytes) ------------
 
@@ -1659,12 +1657,12 @@ pub fn run_custom_dialogue_script(
         }
         S_ACT_CYCLES_WIS15 => {
             // Action-side DC re-verification prevents direct script bypass.
+            // Purely factual Cycles perception stays alignment-neutral (no center-pull on pure LS/DS).
             if (mask & DAN_POL_CYCLES_WIS15) == 0
                 && exile_effective_wisdom(runner) >= DAN_CYCLES_WIS_DC
             {
                 set_dan_pol_bits(runner, DAN_POL_CYCLES_WIS15);
                 let _ = record_dantooine_cadence_bit(runner);
-                let _ = award_undivided_alignment(runner, 1);
                 award_xp(runner, owner, 350);
                 push_system_notice(
                     runner,
@@ -1675,12 +1673,12 @@ pub fn run_custom_dialogue_script(
         }
         S_ACT_CYCLES_INT16 => {
             // Action-side DC re-verification prevents direct script bypass.
+            // Purely factual Cycles audit stays alignment-neutral (no center-pull on pure LS/DS).
             if (mask & DAN_POL_CYCLES_INT16) == 0
                 && exile_effective_intelligence(runner) >= DAN_CYCLES_INT_DC
             {
                 set_dan_pol_bits(runner, DAN_POL_CYCLES_INT16);
                 let _ = record_dantooine_cadence_bit(runner);
-                let _ = award_undivided_alignment(runner, 1);
                 award_xp(runner, owner, 400);
                 push_system_notice(
                     runner,
@@ -1705,7 +1703,6 @@ pub fn run_custom_dialogue_script(
                     4,
                     "Khoonda supply bottleneck flagged for routing",
                 );
-                let _ = award_undivided_alignment(runner, 1);
                 award_xp(runner, owner, 250);
                 push_system_notice(
                     runner,
@@ -2101,11 +2098,13 @@ mod tests {
             );
         }
 
-        // 3. Journal entries pure ASCII and zero leaked IDs.
+        // 3. Journal entries pure ASCII, planetary.2da row 0 (Dantooine), and zero leaked IDs.
+        assert_eq!(PLANET_DANTOOINE, 0);
         for state in [10, 20, 30] {
             let (title, body, _done, planet) =
                 custom_journal_entry(JRL_DAN_POLITICS, state).expect("journal entry");
             assert_eq!(planet, PLANET_DANTOOINE);
+            assert_eq!(planet, 0);
             assert!(title.is_ascii() && body.is_ascii());
             assert!(!body.contains("PR_") && !body.contains("601dan") && !body.contains("605dan"));
         }
@@ -2230,7 +2229,8 @@ mod tests {
         assert_eq!(faction_bridge::read_raw_u8(&r, GLOBAL_UNDIVIDED_PTS), 2);
         assert_eq!(r.creature_of(pc).unwrap().data.stats.experience - xp0, 450);
 
-        // 3. On E7 (post-commit), pick live [Wisdom 15] reply (active index 0) -> sets PR_CYCLE_MASK_A |= 0x20!
+        // 3. On E7 (post-commit), pick live [Wisdom 15] reply (active index 0) -> sets PR_CYCLE_MASK_A |= 0x20
+        //    while preserving alignment neutrality (no center-pull Undivided pts on factual Cycles checks)!
         let _ = crate::dialogue::advance(&mut r, &mut quiet, true, 60_000);
         assert_ne!(
             crate::dialogue::reply(&mut r, &mut quiet, trust_id, crate::dialogue::PLAYER, 0),
@@ -2239,7 +2239,7 @@ mod tests {
         );
         assert!(is_dantooine_cadence_recorded(&r));
         assert_ne!(read_dan_pol_mask(&r) & DAN_POL_CYCLES_WIS15, 0);
-        assert_eq!(faction_bridge::read_raw_u8(&r, GLOBAL_UNDIVIDED_PTS), 3);
+        assert_eq!(faction_bridge::read_raw_u8(&r, GLOBAL_UNDIVIDED_PTS), 2);
     }
 
     #[test]
@@ -2288,7 +2288,8 @@ mod tests {
         }
         assert_eq!(run_custom_dialogue_script(&mut r, S_CHK_WIS15, term_id), Some(Some(1)));
 
-        // 5. Commit WIS 15 & INT 16 via reply actions -> sets PR_CYCLE_MASK_A |= 0x20, +2 Undivided, +750 XP, strictly idempotent!
+        // 5. Commit WIS 15 & INT 16 via reply actions -> sets PR_CYCLE_MASK_A |= 0x20, +750 XP, strictly
+        //    idempotent, and alignment-neutral (0 Undivided pts on factual Cycles checks)!
         let _ = run_custom_dialogue_script(&mut r, S_ACT_CYCLES_WIS15, term_id);
         assert!(is_dantooine_cadence_recorded(&r));
         assert_eq!(read_dan_pol_mask(&r) & DAN_POL_CYCLES_WIS15, DAN_POL_CYCLES_WIS15);
@@ -2297,14 +2298,14 @@ mod tests {
         let _ = run_custom_dialogue_script(&mut r, S_ACT_CYCLES_INT16, term_id);
         assert_eq!(read_dan_pol_mask(&r) & DAN_POL_CYCLES_INT16, DAN_POL_CYCLES_INT16);
         assert_eq!(run_custom_dialogue_script(&mut r, S_CHK_INT16, term_id), Some(Some(0)));
-        assert_eq!(faction_bridge::read_raw_u8(&r, GLOBAL_UNDIVIDED_PTS), 2);
+        assert_eq!(faction_bridge::read_raw_u8(&r, GLOBAL_UNDIVIDED_PTS), 0);
         let xp_after = r.creature_of(pc).unwrap().data.stats.experience;
         assert_eq!(xp_after - xp0, 750);
 
         // Repeat invocations MUST be no-ops.
         let _ = run_custom_dialogue_script(&mut r, S_ACT_CYCLES_WIS15, term_id);
         let _ = run_custom_dialogue_script(&mut r, S_ACT_CYCLES_INT16, term_id);
-        assert_eq!(faction_bridge::read_raw_u8(&r, GLOBAL_UNDIVIDED_PTS), 2);
+        assert_eq!(faction_bridge::read_raw_u8(&r, GLOBAL_UNDIVIDED_PTS), 0);
         assert_eq!(r.creature_of(pc).unwrap().data.stats.experience, xp_after);
     }
 
