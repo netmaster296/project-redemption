@@ -38,6 +38,8 @@ use tsl_nwscript::vm::Value;
 use tsl_world::ObjectId;
 
 use crate::area::Thing;
+use crate::barks::Said;
+use crate::disturbances::{PLANET_DXUN, PLANET_ONDERON};
 use crate::faction_bridge::{
     self, FactionId, adjust_rep_with_notice, read_global_any, read_raw_u8, write_raw_u8,
 };
@@ -80,9 +82,6 @@ pub const OUTCOME_UNDIVIDED_CHARTER: u8 = 3;
 
 /// Custom Journal plot tag (`<= 16` lowercase ASCII bytes).
 pub const JRL_OND_POL: &str = "pr_ond_pol";
-/// `planetary.2da` row indices for Journal planet headers.
-const PLANET_DXUN: i32 = 2;
-const PLANET_ONDERON: i32 = 7;
 
 // --- Entity Tags, Dialogues & Script Names (All <= 16 Lowercase ASCII Bytes) ------------------------
 
@@ -621,22 +620,23 @@ pub fn is_iziz_riot_active(runner: &Runner) -> bool {
 }
 
 // ====================================================================================================
-// Effective Speaker Ability & Skill Checks (Zero INT/WIS Crossover!)
+// Effective Exile Ability & Skill Checks (Exile-Only, Zero Companion Cheese, Zero INT/WIS Crossover!)
 // ====================================================================================================
 
-fn active_speaker(runner: &Runner) -> Option<u32> {
-    let controlled = runner.server.party.controlled_creature();
-    if runner.creature_of(controlled).is_some() {
-        Some(controlled)
-    } else {
-        crate::disturbances::exile_pc(runner)
-    }
+/// Returns `true` strictly when the Exile PC is the active controlled party leader.
+/// Prevents companion/droid party leaders (Kreia, Bao-Dur, T3-M4) from passing the Exile's
+/// personal `WIS 15`/`INT 16` Cycles checks or being addressed as `"Jedi"` by Vesh Kal.
+pub fn is_exile_controlled(runner: &Runner) -> bool {
+    let Some(exile) = crate::disturbances::exile_pc(runner) else {
+        return false;
+    };
+    runner.server.party.controlled_creature() == exile
 }
 
-fn speaker_effective_ability(runner: &Runner, gff_idx: usize, nw_subtype: u16) -> i32 {
+fn exile_effective_ability(runner: &Runner, gff_idx: usize, nw_subtype: u16) -> i32 {
     const EFFECT_ABILITY_INCREASE: u16 = 36;
     const EFFECT_ABILITY_DECREASE: u16 = 37;
-    let Some(s) = active_speaker(runner) else {
+    let Some(s) = crate::disturbances::exile_pc(runner) else {
         return 0;
     };
     let Some(c) = runner.creature_of(s) else {
@@ -683,19 +683,22 @@ fn speaker_effective_ability(runner: &Runner, gff_idx: usize, nw_subtype: u16) -
     i32::from(c.data.stats.abilities[gff_idx]) + effect_delta + unhydrated_item_delta
 }
 
-/// Speaker's effective Intelligence (base + active effects + equipped implants + `GetAbilityScore`).
+/// Exile's effective Intelligence (base + active effects + equipped implants + `GetAbilityScore`).
+/// Strictly reads the Exile PC -- never a companion party leader.
 pub fn speaker_effective_int(runner: &Runner) -> i32 {
-    speaker_effective_ability(runner, GFF_ABILITY_INT, NW_ABILITY_INT_SUBTYPE)
+    exile_effective_ability(runner, GFF_ABILITY_INT, NW_ABILITY_INT_SUBTYPE)
 }
 
-/// Speaker's effective Wisdom (base + active effects + equipped implants + `GetAbilityScore`).
+/// Exile's effective Wisdom (base + active effects + equipped implants + `GetAbilityScore`).
+/// Strictly reads the Exile PC -- never a companion party leader.
 pub fn speaker_effective_wis(runner: &Runner) -> i32 {
-    speaker_effective_ability(runner, GFF_ABILITY_WIS, NW_ABILITY_WIS_SUBTYPE)
+    exile_effective_ability(runner, GFF_ABILITY_WIS, NW_ABILITY_WIS_SUBTYPE)
 }
 
+/// Exile's effective skill rank (strictly the Exile PC -- never a companion party leader).
 pub fn speaker_effective_skill(runner: &mut Runner, skill: u8) -> i32 {
     use tsl_world::rules::Rules as _;
-    let Some(s) = active_speaker(runner) else {
+    let Some(s) = crate::disturbances::exile_pc(runner) else {
         return 0;
     };
     let has_skills_2da = runner
@@ -712,9 +715,10 @@ pub fn speaker_effective_skill(runner: &mut Runner, skill: u8) -> i32 {
 }
 
 fn can_pass_audit(runner: &mut Runner) -> bool {
-    speaker_effective_int(runner) >= 14
-        || speaker_effective_skill(runner, SKILL_AWARENESS) >= 12
-        || speaker_effective_skill(runner, SKILL_COMPUTER_USE) >= 12
+    is_exile_controlled(runner)
+        && (speaker_effective_int(runner) >= 14
+            || speaker_effective_skill(runner, SKILL_AWARENESS) >= 12
+            || speaker_effective_skill(runner, SKILL_COMPUTER_USE) >= 12)
 }
 
 // ====================================================================================================
@@ -1533,8 +1537,8 @@ pub fn register_dialogues(runner: &mut Runner) {
 fn commit_arbitration(runner: &mut Runner, owner: u32, outcome: u8) {
     ensure_globals(runner);
     let m = pol_mask(runner);
-    // Require genuine trace AND single-shot idempotency (zero free-reward / double-payout exploit).
-    if (m & POL_WARHEADS_TRACED) == 0 || (m & POL_RESOLVED) != 0 {
+    // Require Exile leader, genuine trace, AND single-shot idempotency (zero companion / free-reward exploit).
+    if !is_exile_controlled(runner) || (m & POL_WARHEADS_TRACED) == 0 || (m & POL_RESOLVED) != 0 {
         return;
     }
     let encoded = (outcome & 0x03) << POL_OUTCOME_SHIFT;
@@ -1691,8 +1695,9 @@ fn commit_arbitration(runner: &mut Runner, owner: u32, outcome: u8) {
 }
 
 fn commit_cycle_wis15(runner: &mut Runner, owner: u32, from_dxun: bool) {
-    // Re-verify WIS >= 15 inside commit script so direct calls can never bypass DC!
-    if speaker_effective_wis(runner) < 15 {
+    // Re-verify Exile-controlled leader AND WIS >= 15 inside commit script (zero companion cheese!).
+    // Alignment-neutral factual deduction so pure LS/DS builds are never center-pulled.
+    if !is_exile_controlled(runner) || speaker_effective_wis(runner) < 15 {
         return;
     }
     if set_pol_bits(runner, POL_CYCLE_WIS_DONE) {
@@ -1712,14 +1717,14 @@ fn commit_cycle_wis15(runner: &mut Runner, owner: u32, from_dxun: bool) {
                 "Iziz Cycle Insight: Exposed the Siege Trauma Behind the Blockade",
             );
         }
-        crate::disturbances::award_undivided_alignment(runner, 1);
         award_xp(runner, owner, 250);
     }
 }
 
 fn commit_cycle_int16(runner: &mut Runner, owner: u32, from_dxun: bool) {
-    // Re-verify INT >= 16 inside commit script so direct calls can never bypass DC!
-    if speaker_effective_int(runner) < 16 {
+    // Re-verify Exile-controlled leader AND INT >= 16 inside commit script (zero companion cheese!).
+    // Alignment-neutral factual deduction so pure LS/DS builds are never center-pulled.
+    if !is_exile_controlled(runner) || speaker_effective_int(runner) < 16 {
         return;
     }
     if set_pol_bits(runner, POL_CYCLE_INT_DONE) {
@@ -1745,7 +1750,6 @@ fn commit_cycle_int16(runner: &mut Runner, owner: u32, from_dxun: bool) {
             2,
             "Onderon-Dxun Cycle: Correlated Rim Destabilization Vectors",
         );
-        crate::disturbances::award_undivided_alignment(runner, 1);
         award_xp(runner, owner, 275);
     }
 }
@@ -1761,12 +1765,25 @@ pub fn run_custom_object_script(runner: &mut Runner, name: &str, self_object: u3
         _ => return false,
     };
     register_dialogues(runner);
-    let Some(speaker) = active_speaker(runner) else {
+    let Some(exile) = crate::disturbances::exile_pc(runner) else {
         return true;
     };
+    if !is_exile_controlled(runner) {
+        if runner.server.dialogue.gui_state != 0 && crate::dialogue::running(runner).is_none() {
+            crate::dialogue::set_gui_state(
+                runner,
+                0,
+                "onderon_politics requires Exile as active leader".to_string(),
+            );
+        }
+        runner.server.barks.said.push(Said::Log {
+            line: b"Only the Exile can speak to arbitrate the Onderon-Dxun embargo.".to_vec(),
+        });
+        return true;
+    }
     let mut quiet = crate::script::Quiet;
-    if crate::dialogue::begin(runner, &mut quiet, self_object, dlg, speaker) == 0 {
-        let _ = crate::dialogue::start(runner, &mut quiet, self_object, speaker, dlg, 0);
+    if crate::dialogue::begin(runner, &mut quiet, self_object, dlg, exile) == 0 {
+        let _ = crate::dialogue::start(runner, &mut quiet, self_object, exile, dlg, 0);
     }
     true
 }
@@ -1842,10 +1859,14 @@ pub fn run_custom_dialogue_script(
             )))
         }
         S_C_WIS15 => Some(Some(i32::from(
-            (pol_mask(runner) & POL_CYCLE_WIS_DONE) == 0 && speaker_effective_wis(runner) >= 15,
+            is_exile_controlled(runner)
+                && (pol_mask(runner) & POL_CYCLE_WIS_DONE) == 0
+                && speaker_effective_wis(runner) >= 15,
         ))),
         S_C_INT16 => Some(Some(i32::from(
-            (pol_mask(runner) & POL_CYCLE_INT_DONE) == 0 && speaker_effective_int(runner) >= 16,
+            is_exile_controlled(runner)
+                && (pol_mask(runner) & POL_CYCLE_INT_DONE) == 0
+                && speaker_effective_int(runner) >= 16,
         ))),
 
         // --- Reply-Only Escape-Safe Commit Actions ---
@@ -2148,7 +2169,7 @@ mod tests {
     }
 
     fn equip_ability_implant(runner: &mut Runner, nw_subtype: u16, bonus: u16) {
-        let pc_id = active_speaker(runner).expect("pc");
+        let pc_id = crate::disturbances::exile_pc(runner).expect("pc");
         let item_id = runner.server.ids.allocate(false);
         let mut item = tsl_world::Item::new(item_id);
         item.properties[0].push(tsl_world::properties::ItemProperty {
@@ -2175,7 +2196,7 @@ mod tests {
     }
 
     fn add_ability_effect(runner: &mut Runner, kind: u16, nw_subtype: i32, amount: i32) {
-        let pc_id = active_speaker(runner).expect("pc");
+        let pc_id = crate::disturbances::exile_pc(runner).expect("pc");
         let mut ge = tsl_rules::game_effect::GameEffect::new(1, 1);
         ge.kind = kind;
         ge.count = 2;
@@ -2319,12 +2340,16 @@ mod tests {
             assert!(note.speaker_name.is_ascii() && !note.speaker_name.is_empty());
         }
 
-        // Verify all custom journal states are pure ASCII and leak no raw IDs.
+        // Verify all custom journal states are pure ASCII, use exact planetary.2da rows, and leak no raw IDs.
         for st in [10, 20, 30, 40, 50, 60, 70] {
-            let (title, body, done, _) =
+            let (title, body, done, planet) =
                 crate::phase_a::custom_journal_entry(JRL_OND_POL, st).expect("journal wired");
             assert!(title.is_ascii() && body.is_ascii());
             assert_eq!(done, st >= 40);
+            let expected_planet = if st == 20 { PLANET_DXUN } else { PLANET_ONDERON };
+            assert_eq!(planet, expected_planet, "journal state {st} wrong planetary.2da row");
+            assert_eq!(PLANET_DXUN, 1, "Dxun must be planetary.2da row 1");
+            assert_eq!(PLANET_ONDERON, 7, "Onderon must be planetary.2da row 7");
             for forbidden in raw_mod_ids {
                 assert!(!body.to_ascii_lowercase().contains(&forbidden.to_ascii_lowercase()));
             }
@@ -2450,18 +2475,54 @@ mod tests {
         assert_eq!(speaker_effective_wis(&r_imp), 15);
         assert_eq!(run_custom_dialogue_script(&mut r_imp, S_C_INT16, 0), Some(Some(1)));
 
-        // Non-Exile controlled party leader uses the controlled speaker's own WIS/INT!
-        let mut r_party = make_runner("502ond", 10, 10, 0, 0);
-        let comp_id = r_party.server.ids.allocate(false);
-        let mut comp = tsl_world::Creature::new(comp_id);
-        comp.object.tag = b"baodur".to_vec();
-        comp.party_member = 1;
-        comp.stats.abilities = [12, 12, 16, 15, 12, 10];
-        r_party.server.register_creature(comp, None);
-        r_party.server.party.creatures.push(comp_id.0);
-        r_party.server.party.controlled = Some(comp_id.0);
-        assert_eq!(speaker_effective_int(&r_party), 16);
-        assert_eq!(speaker_effective_wis(&r_party), 15);
+        // Companion/droid party-leader anti-cheese guard: Kreia/T3-M4 MUST NEVER pass Exile's
+        // WIS 15 / INT 16 Cycles checks or make Vesh Kal address a droid as "Jedi"!
+        let mut r_party = make_runner("401dxn", 10, 10, 0, 0);
+        assert_eq!(ensure_module_hooks(&mut r_party), 1);
+        let vesh_id = find_creature_by_tag(&r_party, TAG_DXN_VESH).expect("Vesh spawned");
+        let exile_id = crate::disturbances::exile_pc(&r_party).unwrap();
+        let droid_id = r_party.server.ids.allocate(false);
+        let mut droid = tsl_world::Creature::new(droid_id);
+        droid.object.tag = b"t3m4".to_vec();
+        droid.party_member = 1;
+        droid.stats.abilities = [10, 14, 18, 17, 10, 10];
+        r_party.server.register_creature(droid, None);
+        r_party.server.party.creatures.push(droid_id.0);
+        r_party.server.party.controlled = Some(droid_id.0);
+
+        assert!(!is_exile_controlled(&r_party));
+        assert_eq!(speaker_effective_int(&r_party), 10, "must read Exile INT, never T3-M4");
+        assert_eq!(speaker_effective_wis(&r_party), 10, "must read Exile WIS, never T3-M4");
+        assert_eq!(run_custom_dialogue_script(&mut r_party, S_C_WIS15, 0), Some(Some(0)));
+        assert_eq!(run_custom_dialogue_script(&mut r_party, S_C_INT16, 0), Some(Some(0)));
+        assert_eq!(run_custom_dialogue_script(&mut r_party, S_CAN_AUDIT, 0), Some(Some(0)));
+        // Direct commit attempts while companion is controlled MUST be no-ops!
+        run_custom_dialogue_script(&mut r_party, S_ACT_WIS_VSH, 0);
+        run_custom_dialogue_script(&mut r_party, S_ACT_INT_VSH, 0);
+        run_custom_dialogue_script(&mut r_party, S_ACT_AUDIT, 0);
+        assert_eq!(read_raw_u8(&r_party, GLOBAL_OND_POL_M), 0);
+        assert_eq!(read_raw_u8(&r_party, GLOBAL_CYCLE_MASK_A), 0);
+
+        // Clicking Vesh Kal while controlling T3-M4 refuses dialog cleanly & clears gui_state!
+        r_party.server.dialogue.gui_state = 1;
+        assert!(run_custom_object_script(&mut r_party, S_OBJ_VESH, vesh_id));
+        assert_eq!(crate::dialogue::running(&r_party), None);
+        assert_eq!(r_party.server.dialogue.gui_state, 0);
+
+        // Even with Exile at INT 16 / WIS 15, non-Exile leader blocks until Exile takes lead!
+        if let Some(Thing::Creature(c)) = r_party
+            .server
+            .area
+            .as_mut()
+            .and_then(|a| a.objects.get_mut(&ObjectId(exile_id)))
+        {
+            c.data.stats.abilities[GFF_ABILITY_INT] = 16;
+            c.data.stats.abilities[GFF_ABILITY_WIS] = 15;
+        }
+        assert_eq!(run_custom_dialogue_script(&mut r_party, S_C_WIS15, 0), Some(Some(0)));
+        assert_eq!(run_custom_dialogue_script(&mut r_party, S_C_INT16, 0), Some(Some(0)));
+        r_party.server.party.controlled = Some(exile_id);
+        assert!(is_exile_controlled(&r_party));
         assert_eq!(run_custom_dialogue_script(&mut r_party, S_C_WIS15, 0), Some(Some(1)));
         assert_eq!(run_custom_dialogue_script(&mut r_party, S_C_INT16, 0), Some(Some(1)));
     }
@@ -2473,7 +2534,7 @@ mod tests {
         write_raw_u8(&mut r, GLOBAL_CYCLE_MASK_A, 0x0C);
         assert_eq!(ensure_module_hooks(&mut r), 1);
         let sadek_id = find_creature_by_tag(&r, TAG_OND_SADEK).expect("Sadek spawned");
-        let pc_id = active_speaker(&r).unwrap();
+        let pc_id = crate::disturbances::exile_pc(&r).unwrap();
 
         // 1. Live object script via Runner::run_script -> script.rs -> phase_a -> onderon_politics!
         let mut quiet = crate::script::Quiet;
@@ -2581,6 +2642,8 @@ mod tests {
         assert!(sum.cycle_mask_bit4_set);
         assert_eq!(read_raw_u8(&r, GLOBAL_CYCLE_MASK_A), 0x0C | CYCLE_A_BIT_ONDERON_DXUN);
         assert_eq!(get_rep(&r, FactionId::OnderonRoyalists), 2);
+        // Factual WIS 15 deduction must stay alignment-neutral (0 Undivided pts -> zero center-pull!).
+        assert_eq!(read_raw_u8(&r, crate::phase_a::GLOBAL_UNDIVIDED_PTS), 0);
         assert_eq!(run_custom_dialogue_script(&mut r, S_C_WIS15, 0), Some(Some(0)));
         assert!(r.server.dialogue.start_trace.speaker_misses.is_empty());
 
@@ -2634,6 +2697,8 @@ mod tests {
         assert_eq!(read_raw_u8(&r_dxn, GLOBAL_CYCLE_MASK_A), CYCLE_A_BIT_ONDERON_DXUN);
         assert_eq!(get_rep(&r_dxn, FactionId::Mandalorians), 2);
         assert_eq!(get_rep(&r_dxn, FactionId::GotoShadowNetwork), 2);
+        // Factual INT 16 deduction must stay alignment-neutral (0 Undivided pts -> zero center-pull!).
+        assert_eq!(read_raw_u8(&r_dxn, crate::phase_a::GLOBAL_UNDIVIDED_PTS), 0);
         assert!(r_dxn.server.dialogue.start_trace.speaker_misses.is_empty());
         // Second call is idempotent!
         run_custom_dialogue_script(&mut r_dxn, S_ACT_INT_VSH, vesh_id);
