@@ -37,7 +37,6 @@ use tsl_rules::levelup::{
 };
 use tsl_world::ObjectId;
 
-use crate::area::Thing;
 use crate::phase_a::GLOBAL_UNDIVIDED_PTS;
 use crate::script::Runner;
 use crate::server::Server;
@@ -458,7 +457,15 @@ pub fn exile_manipulate_others(server: &Server) -> ManipulateOthersAura {
     )
 }
 
+const GFF_ABILITY_INT: usize = 2;
+const NW_ABILITY_INT: i32 = 3;
+const EFFECT_ABILITY_INCREASE: u16 = 36;
+const EFFECT_ABILITY_DECREASE: u16 = 37;
+const ITEM_PROP_ABILITY_BONUS: u16 = 0;
+
 /// Live query for Echo Duelist's save-gated Crit Echo Stagger DC (`10 + level/2 + max(0, INT_mod)`).
+/// Includes base INT, active `EFFECT_ABILITY_INCREASE`/`DECREASE` (`36`/`37`, `NW_ABILITY_INT = 3`),
+/// equipped `ITEM_PROP_ABILITY_BONUS` (`0`), and Echo Duelist's own `+3 INT` Mastery (`exile_undivided_mastery`).
 /// Returns `None` when the Exile is not an Echo Duelist.
 pub fn exile_echo_duelist_stagger_dc(server: &Server) -> Option<i32> {
     if active_undivided_prestige(server) != Some(UndividedPrestigeArchetype::EchoDuelist) {
@@ -467,9 +474,30 @@ pub fn exile_echo_duelist_stagger_dc(server: &Server) -> Option<i32> {
     let exile = exile_id(server)?;
     let cr = server.area.as_ref()?.creature(ObjectId(exile))?;
     let total_level = creature_total_level(&cr.data);
-    // `tsl-world` GFF ability index 2 is INT (`[STR, DEX, INT, WIS, CON, CHA]`).
-    let base_int = i32::from(cr.data.stats.abilities[2]);
-    let int_mod = (base_int - 10).div_euclid(2);
+    let base_int = i32::from(cr.data.stats.abilities[GFF_ABILITY_INT]);
+    let mut effect_delta: i32 = 0;
+    let mut has_effect_bonus = false;
+    for eff in &cr.data.effects {
+        if eff.kind == EFFECT_ABILITY_INCREASE && eff.int(0) == NW_ABILITY_INT {
+            effect_delta += eff.int(1);
+            has_effect_bonus = true;
+        } else if eff.kind == EFFECT_ABILITY_DECREASE && eff.int(0) == NW_ABILITY_INT {
+            effect_delta -= eff.int(1);
+        }
+    }
+    let mut item_delta: i32 = 0;
+    if !has_effect_bonus {
+        for (_slot, item) in &cr.data.equipment {
+            for prop in &item.properties[0] {
+                if prop.kind == ITEM_PROP_ABILITY_BONUS && i32::from(prop.subtype) == NW_ABILITY_INT {
+                    item_delta += i32::from(prop.cost_value);
+                }
+            }
+        }
+    }
+    let mastery_int = i32::from(exile_undivided_mastery(server).total_int());
+    let effective_int = (base_int + effect_delta + item_delta + mastery_int).clamp(3, 99);
+    let int_mod = (effective_int - 10).div_euclid(2);
     Some(echo_duelist_stagger_dc(total_level, int_mod))
 }
 
@@ -506,14 +534,16 @@ fn can_offer_undivided_prestige(runner: &Runner, allow_deferred: bool) -> bool {
     if cr.data.object.current_hp <= 0 {
         return false;
     }
-    // Never fire during active hostile combat.
-    let in_combat = area.objects.values().any(|t| match t {
-        Thing::Creature(c) => {
-            c.data.object.current_hp > 0 && c.data.stats.faction == 1 && c.data.party_member == 0
-        }
-        _ => false,
-    });
-    if in_combat {
+    // Never fire while the Exile or any active party member is actively engaged in combat
+    // (strictly per-creature engine combat state -- never locks out outdoor hubs with distant hostiles).
+    if crate::combat::in_combat(runner, exile)
+        || runner
+            .server
+            .party
+            .creatures
+            .iter()
+            .any(|&id| crate::combat::in_combat(runner, id))
+    {
         return false;
     }
     let total_level = creature_total_level(&cr.data);
@@ -1024,6 +1054,7 @@ pub fn patch_dialogue_if_needed(resref: &str, vanilla: &Dlg) -> Option<Dlg> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::area::Thing;
     use tsl_dialogue::model::{Stage, angle_cycle};
     use tsl_nwscript::commands::globals::Table;
     use tsl_rules::levelup::{LevelUpMessage, combined_battle_meditation_bonus};
@@ -1300,8 +1331,28 @@ mod tests {
         let mastery = exile_undivided_mastery(&r_ed.server);
         assert_eq!((mastery.total_cha(), mastery.total_int(), mastery.total_wis()), (3, 3, 0));
         assert_eq!(mastery.total_stat_points(), 6);
-        // Level 15, base INT 16 (+3 mod) -> stagger DC = 10 + 7 + 3 = 20.
-        assert_eq!(exile_echo_duelist_stagger_dc(&r_ed.server), Some(20));
+        // Level 15, base INT 16 + Echo Duelist Mastery (+3 INT) = 19 (+4 mod) -> DC = 10 + 7 + 4 = 21.
+        assert_eq!(exile_echo_duelist_stagger_dc(&r_ed.server), Some(21));
+
+        // Active INT buff (Force Valor +4 INT -> eff INT 23, +6 mod -> DC 23) & debuff (-2 INT -> 21, +5 mod -> DC 22).
+        let mut inc = tsl_world::effects::GameEffect::new(1, 0);
+        inc.kind = EFFECT_ABILITY_INCREASE;
+        inc.set_num_integers(2);
+        inc.set_int(0, NW_ABILITY_INT);
+        inc.set_int(1, 4);
+        if let Some(Thing::Creature(c)) = r_ed.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(pc_ed)) {
+            c.data.effects.push(tsl_world::effects::Effect::of(inc));
+        }
+        assert_eq!(exile_echo_duelist_stagger_dc(&r_ed.server), Some(23));
+        let mut dec = tsl_world::effects::GameEffect::new(2, 0);
+        dec.kind = EFFECT_ABILITY_DECREASE;
+        dec.set_num_integers(2);
+        dec.set_int(0, NW_ABILITY_INT);
+        dec.set_int(1, 2);
+        if let Some(Thing::Creature(c)) = r_ed.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(pc_ed)) {
+            c.data.effects.push(tsl_world::effects::Effect::of(dec));
+        }
+        assert_eq!(exile_echo_duelist_stagger_dc(&r_ed.server), Some(22));
 
         // 2. Echo Historian (`PR_UND_PRESTIGE = 3`, chassis `0x0d`, Mastery `+3 WIS`, AI-safe Force-Veil).
         let (mut r_eh, pc_eh, kreia_eh) = make_runner(15, 50, 3);
@@ -1392,6 +1443,55 @@ mod tests {
         assert_eq!(run_custom_dialogue_script(&mut r, SCRIPT_COMMIT_ECHO_MANIPULATOR, kreia), Some(None));
         assert_eq!(get_global(&r.server, GLOBAL_UND_PRESTIGE), 1);
         assert_eq!(r.creature_of(pc).unwrap().data.stats.rules.classes[1].class, 0x10);
+    }
+
+    #[test]
+    fn out_of_combat_hostile_in_area_does_not_block_kreia_but_in_combat_party_does() {
+        let (mut r, pc, kreia) = make_runner(15, 50, 1);
+
+        // Place an uncleared hostile creature elsewhere on the map (e.g., outdoor hub 601dan/401dxn/701kor),
+        // NOT engaged in active combat with the party: Kreia MUST still offer Undivided Prestige!
+        let hostile_id = ObjectId(0x8000_0099);
+        let mut hostile = tsl_world::Creature::new(hostile_id);
+        hostile.object.tag = b"distant_kath".to_vec();
+        hostile.object.current_hp = 60;
+        hostile.object.max_hp = 60;
+        hostile.stats.faction = 1;
+        hostile.party_member = 0;
+        if let Some(area) = r.server.area.as_mut() {
+            area.list.push(hostile_id);
+            area.objects.insert(
+                hostile_id,
+                Thing::Creature(Box::new(crate::area::Creature {
+                    data: hostile,
+                    pathfind: tsl_walkmesh::Walker::new(hostile_id.0, 0.4, 0.4, 1.8),
+                })),
+            );
+        }
+        assert_eq!(
+            run_custom_dialogue_script(&mut r, SCRIPT_COND_AUTO, kreia),
+            Some(Some(1)),
+            "distant out-of-combat hostile creature must NOT block Kreia on outdoor hubs"
+        );
+        assert_eq!(run_custom_dialogue_script(&mut r, SCRIPT_COND_HUB, kreia), Some(Some(1)));
+
+        // Engage Exile in active engine combat (`IN_COMBAT = 1`): Kreia MUST refuse!
+        crate::combat::set_field(&mut r, pc, tsl_combat::creature_field::IN_COMBAT, 1);
+        assert_eq!(
+            run_custom_dialogue_script(&mut r, SCRIPT_COND_AUTO, kreia),
+            Some(Some(0)),
+            "in-combat Exile must block Kreia prestige branch"
+        );
+        assert_eq!(run_custom_dialogue_script(&mut r, SCRIPT_COND_HUB, kreia), Some(Some(0)));
+
+        // Clear Exile combat, put party companion Kreia in combat: still blocks!
+        crate::combat::set_field(&mut r, pc, tsl_combat::creature_field::IN_COMBAT, 0);
+        crate::combat::set_field(&mut r, kreia, tsl_combat::creature_field::IN_COMBAT, 1);
+        assert_eq!(run_custom_dialogue_script(&mut r, SCRIPT_COND_AUTO, kreia), Some(Some(0)));
+
+        // Once combat ends cleanly, Kreia offers prestige again even with distant hostiles on map!
+        crate::combat::set_field(&mut r, kreia, tsl_combat::creature_field::IN_COMBAT, 0);
+        assert_eq!(run_custom_dialogue_script(&mut r, SCRIPT_COND_AUTO, kreia), Some(Some(1)));
     }
 
     #[test]

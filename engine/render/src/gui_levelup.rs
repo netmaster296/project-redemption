@@ -110,7 +110,11 @@ pub struct State {
 
 /// Returns `true` when `creature` is eligible to select prestige class `class` (`0xb..=0x10`)
 /// under either vanilla alignment rules or Project Redemption's Level 15 Undivided prestige unlock.
+/// Strictly rejects non-Exile party companions (such as Visas Marr via Force bond) on prestige classes.
 pub fn prestige_class_eligible(creature: &tsl_world::Creature, class: u8, undivided_unlocked: bool) -> bool {
+    if (0xb..=0x10).contains(&class) && creature.player_created == 0 && creature.stats.is_pc == 0 {
+        return false;
+    }
     let count = usize::from(creature.stats.rules.class_count).min(creature.stats.rules.classes.len());
     let total_level = creature.stats.rules.classes[..count]
         .iter()
@@ -155,11 +159,16 @@ pub fn standalone(w: &mut MemWorld<ResHost>, game: &std::path::Path, save: &std:
     let (max_hp, max_fp) = (sheet.vitality.1 as i16, sheet.force.map_or(0, |f| f.1) as i16);
     let portrait = crate::menu_data::alignment_portrait(&runner, &creature);
     let und_tier = tsl_sim::undivided::undivided_tier(&runner.server, id);
+    let is_exile = creature.player_created != 0 || creature.stats.is_pc != 0;
     let und_prestige = tsl_sim::undivided_prestige::is_undivided_prestige_eligible(&runner.server, id);
-    let und_archetype = tsl_sim::undivided_prestige::active_undivided_prestige(&runner.server);
+    let und_archetype = is_exile
+        .then(|| tsl_sim::undivided_prestige::active_undivided_prestige(&runner.server))
+        .flatten();
     let mut c = Chargen::level_up_with_undivided(w, &creature, name, &portrait, max_hp, max_fp, sheet.defense as i16, und_tier)?;
     if let Some(lu) = c.levelup.as_mut() {
-        lu.undivided_prestige_eligible = prestige_class_eligible(&creature, 0xb, und_prestige);
+        lu.undivided_prestige_eligible = is_exile
+            && und_prestige
+            && prestige_class_eligible(&creature, 0xb, true);
         lu.undivided_archetype = und_archetype;
         lu.runner = Some(Box::new(runner));
     }
@@ -189,7 +198,11 @@ impl Chargen {
         c.views_on = false;
         let l = LevelUp::begin(&c.tables, creature, max_hp, max_fp, defense);
         let spells = tsl_world::rules_load::load_spells(&mut tsl_world::rules_load::Files(|n: &str| w.host.res.read(n, "2da").ok().flatten())).unwrap_or_default();
-        let undivided_prestige_eligible = prestige_class_eligible(creature, 0xb, undivided_tier >= 1);
+        let is_exile = creature.player_created != 0 || creature.stats.is_pc != 0;
+        let undivided_prestige_eligible = is_exile
+            && undivided_tier >= 1
+            && (30..=70).contains(&creature.stats.good_evil)
+            && prestige_class_eligible(creature, 0xb, true);
         c.character = Some(Character { stats: l.new.clone(), ..Character::new(&c.tables) });
         c.say(format!(
             "levelup: {} to level {}: steps {:?}{}",
@@ -1041,6 +1054,8 @@ mod tests {
     #[test]
     fn undivided_level_15_prestige_eligibility_matches_rules_in_gui_levelup() {
         let mut exile = tsl_world::Creature::new(tsl_world::ObjectId(0x8000_0001));
+        exile.player_created = 1;
+        exile.stats.is_pc = 1;
         exile.stats.good_evil = 50;
         exile.stats.rules.class_count = 1;
         exile.stats.rules.classes[0].class = 4; // Jedi Consular
@@ -1068,6 +1083,24 @@ mod tests {
         exile.stats.rules.classes[0].level = 14;
         for class in 0xb..=0x10 {
             assert!(!prestige_class_eligible(&exile, class, true));
+        }
+
+        // Non-PC companion (e.g. Visas Marr with Force-bond undivided_tier >= 1) MUST NEVER unlock prestige!
+        let mut visas = tsl_world::Creature::new(tsl_world::ObjectId(0x8000_0002));
+        visas.object.tag = b"visasmarr".to_vec();
+        visas.player_created = 0;
+        visas.stats.is_pc = 0;
+        visas.stats.rules.class_count = 1;
+        visas.stats.rules.classes[0].class = 5; // Jedi Sentinel
+        visas.stats.rules.classes[0].level = 15;
+        for ge in [50u16, 80, 20] {
+            visas.stats.good_evil = ge;
+            for class in 0xb..=0x10 {
+                assert!(
+                    !prestige_class_eligible(&visas, class, true),
+                    "companion Visas (align={ge}) must NEVER unlock prestige class {class:#x}"
+                );
+            }
         }
     }
 
