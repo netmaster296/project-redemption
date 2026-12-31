@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Build Project Redemption's sculpted 'Cantina Brawler' feat icon (`pr_feat_brawler`).
 
-Generates:
-  - C:\\Users\\Jack\\project-redemption\\pack\\ui\\pr_feat_brawler.png  (256x256 RGBA master)
-  - C:\\Users\\Jack\\project-redemption\\pack\\ui\\pr_feat_brawler.tga  (256x256 uncompressed 32-bit BGRA, KOTOR II spec)
+Generates (inside `<repo>/pack/ui/` by default, or `--out-dir`):
+  - pack/ui/pr_feat_brawler.png  (256x256 RGBA master)
+  - pack/ui/pr_feat_brawler.tga  (256x256 uncompressed 32-bit BGRA, KOTOR II spec)
   - Optional multi-scale QA contact sheet (--sheet <path>) showing 256/64/48/32px,
     KOTOR II feat-frame preview, dark/light/checkerboard alpha checks, and pure silhouette.
 
@@ -24,7 +24,7 @@ from PIL import Image, ImageDraw, ImageFont
 MASTER_RES = 1024
 OUT_RES = 256
 
-DEFAULT_PACK_UI = Path(r"C:\Users\Jack\project-redemption\pack\ui")
+DEFAULT_PACK_UI = Path(__file__).resolve().parents[2] / "pack" / "ui"
 
 
 def clamp01(x: np.ndarray) -> np.ndarray:

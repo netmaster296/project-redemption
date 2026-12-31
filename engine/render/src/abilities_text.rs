@@ -282,27 +282,44 @@ mod tests {
         assert_eq!(icon_name, "pr_feat_brawler");
         assert!(icon_name.len() <= 16);
 
+        let worktree_tga = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("pack")
+            .join("ui")
+            .join(format!("{icon_name}.tga"));
         let candidates = [
+            Some(worktree_tga),
             crate::discover_pack_dir().map(|d| d.join("ui").join(format!("{icon_name}.tga"))),
-            Some(std::path::PathBuf::from(r"C:\Users\Jack\project-redemption\pack\ui").join(format!("{icon_name}.tga"))),
         ];
-        if let Some(path) = candidates.into_iter().flatten().find(|p| p.is_file()) {
-            let bytes = std::fs::read(&path).expect("read pr_feat_brawler.tga");
-            let tex = tsl_formats::texture::Texture::parse("tga", &bytes).expect("parse uncompressed 32-bit TGA");
-            assert_eq!((tex.width, tex.height), (256, 256));
-            assert_eq!(tex.format, tsl_formats::texture::PixelFormat::Bgra);
-            assert!(tex.uses_alpha(), "icon must carry an alpha silhouette");
-            let raw = &tex.layers[0][0];
-            let w = tex.width as usize;
-            let h = tex.height as usize;
-            let mut border_max_alpha = 0u8;
-            for x in 0..w {
-                border_max_alpha = border_max_alpha.max(raw[x * 4 + 3]).max(raw[((h - 1) * w + x) * 4 + 3]);
-            }
-            for y in 0..h {
-                border_max_alpha = border_max_alpha.max(raw[(y * w) * 4 + 3]).max(raw[(y * w + w - 1) * 4 + 3]);
-            }
-            assert_eq!(border_max_alpha, 0, "outer 1px border must be 100% transparent");
+        let path = candidates
+            .into_iter()
+            .flatten()
+            .find(|p| p.is_file())
+            .expect("pack/ui/pr_feat_brawler.tga must exist (run tools/assets/build_brawler_feat_icon.py)");
+        assert!(
+            path.with_extension("png").is_file(),
+            "pack/ui/pr_feat_brawler.png must exist alongside {}",
+            path.display()
+        );
+        let bytes = std::fs::read(&path).expect("read pr_feat_brawler.tga");
+        let tex = tsl_formats::texture::Texture::parse("tga", &bytes).expect("parse uncompressed 32-bit TGA");
+        assert_eq!((tex.width, tex.height), (256, 256));
+        assert_eq!(tex.format, tsl_formats::texture::PixelFormat::Bgra);
+        assert!(tex.uses_alpha(), "icon must carry an alpha silhouette");
+        let raw = &tex.layers[0][0];
+        let w = tex.width as usize;
+        let h = tex.height as usize;
+        assert_eq!(raw.len(), w * h * 4);
+        let mut border_max_alpha = 0u8;
+        for x in 0..w {
+            border_max_alpha = border_max_alpha.max(raw[x * 4 + 3]).max(raw[((h - 1) * w + x) * 4 + 3]);
         }
+        for y in 0..h {
+            border_max_alpha = border_max_alpha.max(raw[(y * w) * 4 + 3]).max(raw[(y * w + w - 1) * 4 + 3]);
+        }
+        assert_eq!(border_max_alpha, 0, "outer 1px border must be 100% transparent");
+        let opaque_pixels = raw.chunks_exact(4).filter(|px| px[3] > 24).count();
+        assert!(opaque_pixels > 10_000, "icon silhouette unexpectedly empty: {opaque_pixels}");
     }
 }
