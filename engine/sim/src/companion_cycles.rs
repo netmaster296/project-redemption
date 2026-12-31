@@ -14,9 +14,10 @@
 //!   exchanges into a hub entry so every Beat 2 concession returns cleanly to the companion's
 //!   exact original vanilla/TSLRCM replies.
 //! - **Escape-Safe 2nd-Beat Commits (Rule 8):** `PR_COMP_CYC_M`, `PR_CYCLE_MASK_A` bit 4 (`0x10`
-//!   on Mandalore), XP, Undivided (Purple) points, and companion influence commit strictly on
-//!   `r_press` (2nd-beat player pushback), re-verifying all stat/precondition gates inside the
-//!   action script -- NEVER on opening or Escape!
+//!   on Mandalore), XP, and companion influence commit strictly on `r_press` (2nd-beat player
+//!   pushback), re-verifying all stat/precondition gates inside the action script -- NEVER on
+//!   opening or Escape! Factual WIS/INT companion deductions stay strictly alignment-neutral (zero
+//!   unintended Purple center-pull on pure LS/DS builds).
 //! - **Rule 10 & Entry #42 Compliance:** Strictly `sound: [0; 16], no_vo: 1, sound_exists: 0` on
 //!   every injected entry and reply (ZERO canonical voice cloning; ZERO mismatched retail speech),
 //!   paired with structured pure-ASCII `VO_ACTING_NOTES` metadata flagging `canonical_no_clone: true`.
@@ -29,7 +30,7 @@ use tsl_world::object::ObjectId;
 
 use crate::area::Thing;
 use crate::barks::Said;
-use crate::disturbances::{award_undivided_alignment, exile_pc};
+use crate::disturbances::exile_pc;
 use crate::faction_bridge::{self, FactionId, read_raw_u8, write_raw_u8};
 use crate::phase_a::active_module_lower;
 use crate::script::Runner;
@@ -118,7 +119,6 @@ pub struct CompanionCycleExchange {
     pub cond_script: &'static str,
     pub act_script: &'static str,
     pub xp_reward: i32,
-    pub undivided_pts: u8,
     pub influence_delta: i32,
     pub sets_cycle_a_mandalore: bool,
     pub exile_opening: &'static str,
@@ -160,7 +160,6 @@ pub const COMPANION_CYCLES_EXCHANGES: [CompanionCycleExchange; 14] = [
         cond_script: "pr_cc_c0",
         act_script: "pr_cc_a0",
         xp_reward: 240,
-        undivided_pts: 1,
         influence_delta: 6,
         sets_cycle_a_mandalore: false,
         exile_opening: "[Wisdom 15] You run pazaak hands in your head whenever Kreia walks past the cockpit. You are not hiding petty secrets, Atton -- you are bracing against someone probing the guilt you never finished outrunning.",
@@ -185,7 +184,6 @@ pub const COMPANION_CYCLES_EXCHANGES: [CompanionCycleExchange; 14] = [
         cond_script: "pr_cc_c1",
         act_script: "pr_cc_a1",
         xp_reward: 260,
-        undivided_pts: 1,
         influence_delta: 6,
         sets_cycle_a_mandalore: false,
         exile_opening: "[Intelligence 15] Pazaak probability drills, deliberate emotional noise, and reflexive cover-stories -- that is formal anti-telepathy conditioning. The Sith wars did not just leave broken Jedi; they trained an entire generation of specialists to vanish inside the Cycle.",
@@ -211,7 +209,6 @@ pub const COMPANION_CYCLES_EXCHANGES: [CompanionCycleExchange; 14] = [
         cond_script: "pr_cc_c2",
         act_script: "pr_cc_a2",
         xp_reward: 250,
-        undivided_pts: 1,
         influence_delta: 6,
         sets_cycle_a_mandalore: false,
         exile_opening: "[Wisdom 15] Even in the quiet of this hold, you still brace whenever the hyperdrive hum drops pitch, Bao-Dur. Rebuilding Telos's shields was never just contract work -- you are trying to outbuild the echo of Malachor.",
@@ -236,7 +233,6 @@ pub const COMPANION_CYCLES_EXCHANGES: [CompanionCycleExchange; 14] = [
         cond_script: "pr_cc_c3",
         act_script: "pr_cc_a3",
         xp_reward: 280,
-        undivided_pts: 1,
         influence_delta: 6,
         sets_cycle_a_mandalore: false,
         exile_opening: "[Intelligence 16] Look at the Mass Shadow Generator as a systems engineer, Bao-Dur. The gravity well crushed hulls physically, yet collapsing that many Force-sensitives simultaneously turned Malachor into a permanent resonance amplifier.",
@@ -262,7 +258,6 @@ pub const COMPANION_CYCLES_EXCHANGES: [CompanionCycleExchange; 14] = [
         cond_script: "pr_cc_c4",
         act_script: "pr_cc_a4",
         xp_reward: 280,
-        undivided_pts: 1,
         influence_delta: 6,
         sets_cycle_a_mandalore: false,
         exile_opening: "[Wisdom 16] You see the galaxy solely through the Force, Visas. When you look past Darth Nihilus's hunger, tell me what lies even further out beyond the Rim -- is it silence, or a louder choir of echoes?",
@@ -287,7 +282,6 @@ pub const COMPANION_CYCLES_EXCHANGES: [CompanionCycleExchange; 14] = [
         cond_script: "pr_cc_c5",
         act_script: "pr_cc_a5",
         xp_reward: 260,
-        undivided_pts: 1,
         influence_delta: 6,
         sets_cycle_a_mandalore: false,
         exile_opening: "[Intelligence 15] Compare Katarr to Malachor, Visas. Two worlds stripped in a single stroke, separated by years -- yet both left surviving witnesses drawn into the exact same convergence over Telos.",
@@ -313,7 +307,6 @@ pub const COMPANION_CYCLES_EXCHANGES: [CompanionCycleExchange; 14] = [
         cond_script: "pr_cc_c6",
         act_script: "pr_cc_a6",
         xp_reward: 260,
-        undivided_pts: 1,
         influence_delta: 6,
         sets_cycle_a_mandalore: true,
         exile_opening: "[Wisdom 15] You wear that mask so the clans see an unbroken legend, Mandalore. Beneath the iron, you already know the scattered clans cannot survive what is coming if they keep fighting the last war.",
@@ -338,7 +331,6 @@ pub const COMPANION_CYCLES_EXCHANGES: [CompanionCycleExchange; 14] = [
         cond_script: "pr_cc_c7",
         act_script: "pr_cc_a7",
         xp_reward: 280,
-        undivided_pts: 1,
         influence_delta: 6,
         sets_cycle_a_mandalore: true,
         exile_opening: "[Intelligence 16] Put Revan's final orders to you beside the Mandalorian Wars' start, Mandalore. Someone baited the clans into bleeding the Republic -- and Revan handed you that mask specifically to prepare a counter-vanguard against the power beyond the Rim.",
@@ -364,7 +356,6 @@ pub const COMPANION_CYCLES_EXCHANGES: [CompanionCycleExchange; 14] = [
         cond_script: "pr_cc_c8",
         act_script: "pr_cc_a8",
         xp_reward: 250,
-        undivided_pts: 1,
         influence_delta: 6,
         sets_cycle_a_mandalore: false,
         exile_opening: "[Wisdom 15] You delight in talking about vaporizing meatbags, HK-47, yet look closely at why Revan built you. You were not an indiscriminate slaughter droid -- you were a surgical scalpel meant to remove corrupt choke points before entire worlds burned.",
@@ -389,7 +380,6 @@ pub const COMPANION_CYCLES_EXCHANGES: [CompanionCycleExchange; 14] = [
         cond_script: "pr_cc_c9",
         act_script: "pr_cc_a9",
         xp_reward: 280,
-        undivided_pts: 1,
         influence_delta: 6,
         sets_cycle_a_mandalore: false,
         exile_opening: "[Intelligence 16] Run the probability curve on galactic history, HK-47. Great Hyperspace War, Exar Kun, Mandalorian Wars, Jedi Civil War -- assassinations alter local leaders, yet the empire collapse cascade keeps recurring on an accelerating period.",
@@ -415,7 +405,6 @@ pub const COMPANION_CYCLES_EXCHANGES: [CompanionCycleExchange; 14] = [
         cond_script: "pr_cc_c10",
         act_script: "pr_cc_a10",
         xp_reward: 180,
-        undivided_pts: 0,
         influence_delta: 4,
         sets_cycle_a_mandalore: false,
         exile_opening: "You have been eyeing the cargo bay and the comm board all jump, Atton. Something about our growing passenger list or Citadel Station's heat bothering you?",
@@ -441,7 +430,6 @@ pub const COMPANION_CYCLES_EXCHANGES: [CompanionCycleExchange; 14] = [
         cond_script: "pr_cc_c11",
         act_script: "pr_cc_a11",
         xp_reward: 180,
-        undivided_pts: 0,
         influence_delta: 4,
         sets_cycle_a_mandalore: false,
         exile_opening: "You have been tracking the long-range Telos relay telemetry on the workbench, Bao-Dur. What is coming back from Citadel Station?",
@@ -467,7 +455,6 @@ pub const COMPANION_CYCLES_EXCHANGES: [CompanionCycleExchange; 14] = [
         cond_script: "pr_cc_c12",
         act_script: "pr_cc_a12",
         xp_reward: 240,
-        undivided_pts: 1,
         influence_delta: 5,
         sets_cycle_a_mandalore: false,
         exile_opening: "The separate worlds we have crossed are starting to sound like one pattern, Visas. Do you feel the echoes aligning through the Force?",
@@ -492,7 +479,6 @@ pub const COMPANION_CYCLES_EXCHANGES: [CompanionCycleExchange; 14] = [
         cond_script: "pr_cc_c13",
         act_script: "pr_cc_a13",
         xp_reward: 240,
-        undivided_pts: 1,
         influence_delta: 5,
         sets_cycle_a_mandalore: false,
         exile_opening: "We have traced repeating Cycle patterns across multiple sectors now, HK-47. What does your tactical model make of the pattern?",
@@ -608,8 +594,12 @@ fn is_gate_satisfied(runner: &Runner, gate: CompanionGate) -> bool {
     }
 }
 
+fn is_exile_controlling(runner: &Runner) -> bool {
+    exile_pc(runner).is_some_and(|pc| runner.server.party.controlled_creature() == pc)
+}
+
 fn is_exchange_available(runner: &Runner, ex: &CompanionCycleExchange) -> bool {
-    if active_module_lower(runner) != "003ebo" {
+    if active_module_lower(runner) != "003ebo" || !is_exile_controlling(runner) {
         return false;
     }
     if (read_raw_u8(runner, GLOBAL_COMP_CYC_M) & ex.bit) != 0 {
@@ -664,8 +654,11 @@ fn commit_exchange(runner: &mut Runner, owner: u32, ex: &CompanionCycleExchange)
     if (cur & ex.bit) != 0 {
         return;
     }
-    // Re-verify module + stat/cross-system gate strictly inside commit (zero raw-script cheese!).
-    if active_module_lower(runner) != "003ebo" || !is_gate_satisfied(runner, ex.gate) {
+    // Re-verify module + Exile leader + stat/cross-system gate strictly inside commit (zero raw-script cheese!).
+    if active_module_lower(runner) != "003ebo"
+        || !is_exile_controlling(runner)
+        || !is_gate_satisfied(runner, ex.gate)
+    {
         return;
     }
     write_raw_u8(runner, GLOBAL_COMP_CYC_M, cur | ex.bit);
@@ -675,9 +668,6 @@ fn commit_exchange(runner: &mut Runner, owner: u32, ex: &CompanionCycleExchange)
         write_raw_u8(runner, GLOBAL_CYCLE_MASK_A, cyc | CYCLE_A_MANDALORIAN_WAR);
     }
     award_xp_to_exile(runner, owner, ex.xp_reward);
-    if ex.undivided_pts > 0 {
-        award_undivided_alignment(runner, ex.undivided_pts);
-    }
     adjust_companion_influence(runner, ex.npc_slot, ex.influence_delta);
 
     runner.server.barks.said.push(Said::Log {
@@ -1163,8 +1153,20 @@ mod tests {
         assert_eq!(read_raw_u8(&r_low, GLOBAL_COMP_CYC_M), 0);
         assert_eq!(read_raw_u8(&r_low, GLOBAL_CYCLE_MASK_A), 0);
 
-        // 3. High WIS 16 / INT 16 aboard `003ebo`: Mandalore commit sets BOTH PR_COMP_CYC_M bit 3 AND PR_CYCLE_MASK_A bit 4!
+        // 3. High WIS 16 / INT 16 aboard `003ebo`: Mandalore commit sets BOTH PR_COMP_CYC_M bit 3 AND PR_CYCLE_MASK_A bit 4,
+        //    while staying strictly alignment-neutral (zero Purple center-pull on pure LS/DS builds!).
         let mut r = make_runner("003ebo", 16, 16);
+        let pc_id = exile_pc(&r).unwrap();
+        if let Some(Thing::Creature(c)) = r
+            .server
+            .area
+            .as_mut()
+            .unwrap()
+            .objects
+            .get_mut(&ObjectId(pc_id))
+        {
+            c.data.stats.good_evil = 95;
+        }
         assert_eq!(run_custom_dialogue_script(&mut r, "pr_cc_c7", 0), Some(Some(1)));
         assert_eq!(run_custom_dialogue_script(&mut r, "pr_cc_a7", 0), Some(None));
         assert_eq!(read_raw_u8(&r, GLOBAL_COMP_CYC_M) & BIT_MANDALORE_CYCLES, BIT_MANDALORE_CYCLES);
@@ -1173,7 +1175,16 @@ mod tests {
             CYCLE_A_MANDALORIAN_WAR
         );
         assert_eq!(r.server.party.table.as_ref().unwrap().influence[NPC_MANDALORE], 56);
-        assert_eq!(read_raw_u8(&r, GLOBAL_UNDIVIDED_PTS), 1);
+        assert_eq!(
+            read_raw_u8(&r, GLOBAL_UNDIVIDED_PTS),
+            0,
+            "factual companion Cycles WIS/INT deductions must stay alignment-neutral (zero Purple center-pull)"
+        );
+        assert_eq!(
+            r.creature_of(pc_id).unwrap().data.stats.good_evil,
+            95,
+            "pure LS Exile alignment must stay strictly untouched on factual companion deductions"
+        );
 
         // Strictly idempotent: both Mandalore WIS (`c6`) and INT (`c7`) lock out and re-running `a6` does nothing!
         assert_eq!(run_custom_dialogue_script(&mut r, "pr_cc_c6", 0), Some(Some(0)));
