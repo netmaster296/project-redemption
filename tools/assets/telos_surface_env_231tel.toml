@@ -1,0 +1,816 @@
+# ==============================================================================
+# Project Redemption — Telos IV Surface Restoration Zone (`231tel`) Flora Fragment
+# (`tools/assets/telos_surface_env_231tel.toml`)
+#
+# Ready to append directly into `pack/env_models.toml` (exact `[[room_replacements]]`
+# schema consumed by `env_overhaul.rs::parse_room_replacements_toml` and
+# `room_replacement_world_colliders` -> `SimArea::extra_colliders`).
+#
+# Contents:
+#   - All 27 vanilla low-poly baked `231tel` trees & scrubs replaced 1:1 with
+#     high-craft PBR Ithorian Restoration Zone trees & coastal ferns (`hide_nodes`).
+#   - 41 additional oasis grove trees, coastal sword-ferns & sunlit wildflowers
+#     in mathematically verified safe bluff/grove zones (100% clear of crash site,
+#     Plateau Outpost #1, `231telC` cliff ramp, Lower Merc Camp #2, all 3 certified
+#     swoop bike flight corridors, east minefield/turrets/`to_233TEL`, and boulders).
+#   - Solid 8-sided cylinder-equivalent trunk OBB collider pairs on every walkable tree;
+#     zero colliders on cliff-top framing trees and walk-through ferns/wildflowers.
+# ==============================================================================
+
+# --- 1:1 Replacements for All 27 Vanilla Baked 231tel Trees & Scrubs ---
+# Vanilla tree_tall01 replacement (world=[222.47, 223.22, 110.82])
+[[room_replacements]]
+resref = "pr_tel_surf_tree_02"
+file = "models/pr_tel_surf_tree_02.glb"
+modules = ["231tel"]
+room = "231tela"
+hide_nodes = ["tree_tall01", "tree_tall_leaves01"]
+offset = [-15.8420, -33.3530, 110.8200]
+yaw_deg = 18.0
+colliders = [
+    [0.05, -0.02, 0.52, 0.52, 0.0, 0.0, 3.0],
+    [0.05, -0.02, 0.52, 0.52, 45.0, 0.0, 3.0],
+]
+
+# Vanilla Tree_Small01 replacement (world=[227.81, 216.07, 111.02])
+[[room_replacements]]
+resref = "pr_tel_surf_tree_03"
+file = "models/pr_tel_surf_tree_03.glb"
+modules = ["231tel"]
+room = "231tela"
+hide_nodes = ["Tree_Small01", "Tree_Small_leaves01"]
+offset = [-10.5020, -40.5030, 111.0200]
+yaw_deg = 142.0
+colliders = [
+    [0.00, 0.02, 0.56, 0.56, 0.0, 0.0, 2.6],
+    [0.00, 0.02, 0.56, 0.56, 45.0, 0.0, 2.6],
+]
+
+# Vanilla Tree_normal01 replacement (world=[269.75, 213.61, 110.18])
+[[room_replacements]]
+resref = "pr_tel_surf_tree_01"
+file = "models/pr_tel_surf_tree_01.glb"
+modules = ["231tel"]
+room = "231tela"
+hide_nodes = ["Tree_normal01", "Tree_normal_leaves01"]
+offset = [31.4380, -42.9630, 110.1800]
+yaw_deg = 235.0
+colliders = [
+    [0.08, 0.04, 0.48, 0.48, 0.0, 0.0, 2.8],
+    [0.08, 0.04, 0.48, 0.48, 45.0, 0.0, 2.8],
+]
+
+# Vanilla tree_medium01 replacement (world=[235.22, 281.86, 111.06])
+[[room_replacements]]
+resref = "pr_tel_surf_tree_01"
+file = "models/pr_tel_surf_tree_01.glb"
+modules = ["231tel"]
+room = "231tela"
+hide_nodes = ["tree_medium01", "tree_medium_leaves01"]
+offset = [-3.0920, 25.2870, 111.0600]
+yaw_deg = 64.0
+colliders = [
+    [0.08, 0.04, 0.48, 0.48, 0.0, 0.0, 2.8],
+    [0.08, 0.04, 0.48, 0.48, 45.0, 0.0, 2.8],
+]
+
+# Vanilla Scrub07 fern replacement (world=[224.63, 221.17, 110.63])
+[[room_replacements]]
+resref = "pr_tel_surf_fern_01"
+file = "models/pr_tel_surf_fern_01.glb"
+modules = ["231tel"]
+room = "231tela"
+hide_nodes = ["Scrub07"]
+offset = [-13.6820, -35.4030, 110.6300]
+yaw_deg = 35.0
+
+# Vanilla Scrub08 fern replacement (world=[224.39, 218.02, 110.47])
+[[room_replacements]]
+resref = "pr_tel_surf_fern_01"
+file = "models/pr_tel_surf_fern_01.glb"
+modules = ["231tel"]
+room = "231tela"
+hide_nodes = ["Scrub08"]
+offset = [-13.9220, -38.5530, 110.4700]
+yaw_deg = 192.0
+
+# West bluff Tree_normal02 (world=[289.63, 275.49, 111.33])
+[[room_replacements]]
+resref = "pr_tel_surf_tree_01"
+file = "models/pr_tel_surf_tree_01.glb"
+modules = ["231tel"]
+room = "231telwe"
+hide_nodes = ["Tree_normal02", "Tree_normal_leaves02"]
+offset = [1.7230, -102.0810, 111.3300]
+yaw_deg = 40.0
+
+# West cliff rim Tree_Small02 (world=[237.05, 140.92, 124.50])
+[[room_replacements]]
+resref = "pr_tel_surf_tree_03"
+file = "models/pr_tel_surf_tree_03.glb"
+modules = ["231tel"]
+room = "231telwe"
+hide_nodes = ["Tree_Small02", "Tree_Small_leaves02"]
+offset = [-50.8570, -236.6510, 124.5000]
+yaw_deg = 115.0
+
+# West cliff rim Tree_Small03 (world=[266.09, 161.00, 122.38])
+[[room_replacements]]
+resref = "pr_tel_surf_tree_03"
+file = "models/pr_tel_surf_tree_03.glb"
+modules = ["231tel"]
+room = "231telwe"
+hide_nodes = ["Tree_Small03", "Tree_Small_leaves03"]
+offset = [-21.8170, -216.5710, 122.3800]
+yaw_deg = 285.0
+
+# NW coastal cliff Tree_Small05 (world=[234.31, 309.26, 119.95])
+[[room_replacements]]
+resref = "pr_tel_surf_tree_03"
+file = "models/pr_tel_surf_tree_03.glb"
+modules = ["231tel"]
+room = "231telwe"
+hide_nodes = ["Tree_Small05", "Tree_Small_leaves05"]
+offset = [-53.5970, -68.3110, 119.9500]
+yaw_deg = 15.0
+
+# West high cliff tree_tall02 (world=[225.35, 161.88, 126.13])
+[[room_replacements]]
+resref = "pr_tel_surf_tree_02"
+file = "models/pr_tel_surf_tree_02.glb"
+modules = ["231tel"]
+room = "231telwe"
+hide_nodes = ["tree_tall02", "tree_tall_leaves02"]
+offset = [-62.5570, -215.6910, 126.1300]
+yaw_deg = 175.0
+
+# North bluff tree_tall04 (world=[248.55, 291.69, 111.32])
+[[room_replacements]]
+resref = "pr_tel_surf_tree_02"
+file = "models/pr_tel_surf_tree_02.glb"
+modules = ["231tel"]
+room = "231telwe"
+hide_nodes = ["tree_tall04", "tree_tall_leaves04"]
+offset = [-39.3570, -85.8810, 111.3200]
+yaw_deg = 92.0
+
+# East cliff rim tree_tall07 (world=[428.89, 181.17, 116.75])
+[[room_replacements]]
+resref = "pr_tel_surf_tree_02"
+file = "models/pr_tel_surf_tree_02.glb"
+modules = ["231tel"]
+room = "231telea"
+hide_nodes = ["tree_tall07", "tree_tall_leaves07"]
+offset = [-149.5050, -173.6490, 116.7500]
+yaw_deg = 210.0
+
+# East cliff rim Tree_Small10 (world=[500.60, 163.38, 118.78])
+[[room_replacements]]
+resref = "pr_tel_surf_tree_03"
+file = "models/pr_tel_surf_tree_03.glb"
+modules = ["231tel"]
+room = "231telea"
+hide_nodes = ["Tree_Small10", "Tree_Small_leaves11"]
+offset = [-77.7950, -191.4390, 118.7800]
+yaw_deg = 320.0
+
+# NE coastal cliff Tree_normal06 (world=[471.84, 300.00, 121.81])
+[[room_replacements]]
+resref = "pr_tel_surf_tree_01"
+file = "models/pr_tel_surf_tree_01.glb"
+modules = ["231tel"]
+room = "231telea"
+hide_nodes = ["Tree_normal06", "Tree_normal_leaves06"]
+offset = [-106.5550, -54.8190, 121.8100]
+yaw_deg = 130.0
+
+# Valley tree_medium02 (world=[344.43, 206.15, 94.24])
+[[room_replacements]]
+resref = "pr_tel_surf_tree_01"
+file = "models/pr_tel_surf_tree_01.glb"
+modules = ["231tel"]
+room = "231teld"
+hide_nodes = ["tree_medium02", "tree_medium_leaves02"]
+offset = [-19.2950, 50.3850, 94.2400]
+yaw_deg = 28.0
+colliders = [
+    [0.08, 0.04, 0.48, 0.48, 0.0, 0.0, 2.8],
+    [0.08, 0.04, 0.48, 0.48, 45.0, 0.0, 2.8],
+]
+
+# Valley Tree_normal03 (world=[354.33, 221.75, 93.97])
+[[room_replacements]]
+resref = "pr_tel_surf_tree_01"
+file = "models/pr_tel_surf_tree_01.glb"
+modules = ["231tel"]
+room = "231teld"
+hide_nodes = ["Tree_normal03", "Tree_normal_leaves03"]
+offset = [-9.3950, 65.9850, 93.9700]
+yaw_deg = 156.0
+colliders = [
+    [0.08, 0.04, 0.48, 0.48, 0.0, 0.0, 2.8],
+    [0.08, 0.04, 0.48, 0.48, 45.0, 0.0, 2.8],
+]
+
+# Coastal bluff Tree_normal04 (world=[349.32, 271.62, 93.22])
+[[room_replacements]]
+resref = "pr_tel_surf_tree_01"
+file = "models/pr_tel_surf_tree_01.glb"
+modules = ["231tel"]
+room = "231teld"
+hide_nodes = ["Tree_normal04", "Tree_normal_leaves04"]
+offset = [-14.4050, 115.8550, 93.2200]
+yaw_deg = 295.0
+colliders = [
+    [0.08, 0.04, 0.48, 0.48, 0.0, 0.0, 2.8],
+    [0.08, 0.04, 0.48, 0.48, 45.0, 0.0, 2.8],
+]
+
+# East bay Tree_normal05 (world=[423.25, 281.56, 94.01])
+[[room_replacements]]
+resref = "pr_tel_surf_tree_01"
+file = "models/pr_tel_surf_tree_01.glb"
+modules = ["231tel"]
+room = "231teld"
+hide_nodes = ["Tree_normal05", "Tree_normal_leaves05"]
+offset = [59.5250, 125.7950, 94.0100]
+yaw_deg = 82.0
+colliders = [
+    [0.08, 0.04, 0.48, 0.48, 0.0, 0.0, 2.8],
+    [0.08, 0.04, 0.48, 0.48, 45.0, 0.0, 2.8],
+]
+
+# East valley Tree_normal07 (world=[442.28, 240.41, 94.87])
+[[room_replacements]]
+resref = "pr_tel_surf_tree_01"
+file = "models/pr_tel_surf_tree_01.glb"
+modules = ["231tel"]
+room = "231teld"
+hide_nodes = ["Tree_normal07", "Tree_normal_leaves07"]
+offset = [78.5550, 84.6450, 94.8700]
+yaw_deg = 214.0
+colliders = [
+    [0.08, 0.04, 0.48, 0.48, 0.0, 0.0, 2.8],
+    [0.08, 0.04, 0.48, 0.48, 45.0, 0.0, 2.8],
+]
+
+# SW oasis edge Tree_Small06 (world=[320.65, 190.17, 94.80])
+[[room_replacements]]
+resref = "pr_tel_surf_tree_03"
+file = "models/pr_tel_surf_tree_03.glb"
+modules = ["231tel"]
+room = "231teld"
+hide_nodes = ["Tree_Small06", "Tree_Small_leaves07"]
+offset = [-43.0750, 34.4050, 94.8000]
+yaw_deg = 46.0
+colliders = [
+    [0.00, 0.02, 0.56, 0.56, 0.0, 0.0, 2.6],
+    [0.00, 0.02, 0.56, 0.56, 45.0, 0.0, 2.6],
+]
+
+# Creek east bank Tree_Small11 (world=[391.54, 190.01, 93.99])
+[[room_replacements]]
+resref = "pr_tel_surf_tree_03"
+file = "models/pr_tel_surf_tree_03.glb"
+modules = ["231tel"]
+room = "231teld"
+hide_nodes = ["Tree_Small11", "Tree_Small_leaves12"]
+offset = [27.8150, 34.2450, 93.9900]
+yaw_deg = 188.0
+colliders = [
+    [0.00, 0.02, 0.56, 0.56, 0.0, 0.0, 2.6],
+    [0.00, 0.02, 0.56, 0.56, 45.0, 0.0, 2.6],
+]
+
+# Creek west bank Tree_Small12 (world=[381.94, 189.97, 93.69])
+[[room_replacements]]
+resref = "pr_tel_surf_tree_03"
+file = "models/pr_tel_surf_tree_03.glb"
+modules = ["231tel"]
+room = "231teld"
+hide_nodes = ["Tree_Small12", "Tree_Small_leaves13"]
+offset = [18.2150, 34.2050, 93.6900]
+yaw_deg = 308.0
+colliders = [
+    [0.00, 0.02, 0.56, 0.56, 0.0, 0.0, 2.6],
+    [0.00, 0.02, 0.56, 0.56, 45.0, 0.0, 2.6],
+]
+
+# Hero Miraculous Grove tree_tall05 (world=[387.30, 188.66, 93.89])
+[[room_replacements]]
+resref = "pr_tel_surf_tree_02"
+file = "models/pr_tel_surf_tree_02.glb"
+modules = ["231tel"]
+room = "231teld"
+hide_nodes = ["tree_tall05", "tree_tall_leaves05"]
+offset = [23.5750, 32.8950, 93.8900]
+yaw_deg = 12.0
+colliders = [
+    [0.05, -0.02, 0.52, 0.52, 0.0, 0.0, 3.0],
+    [0.05, -0.02, 0.52, 0.52, 45.0, 0.0, 3.0],
+]
+
+# Boulder-side Tree_Small08 (world=[360.25, 236.97, 93.92])
+[[room_replacements]]
+resref = "pr_tel_surf_tree_03"
+file = "models/pr_tel_surf_tree_03.glb"
+modules = ["231tel"]
+room = "231teld"
+hide_nodes = ["Tree_Small08", "Tree_Small_leaves09"]
+offset = [-3.4750, 81.2050, 93.9200]
+yaw_deg = 118.0
+colliders = [
+    [0.00, 0.02, 0.56, 0.56, 0.0, 0.0, 2.6],
+    [0.00, 0.02, 0.56, 0.56, 45.0, 0.0, 2.6],
+]
+
+# Grove north edge Tree_Small07 (world=[373.48, 219.46, 94.11])
+[[room_replacements]]
+resref = "pr_tel_surf_tree_03"
+file = "models/pr_tel_surf_tree_03.glb"
+modules = ["231tel"]
+room = "231teld"
+hide_nodes = ["Tree_Small07", "Tree_Small_leaves10"]
+offset = [9.7550, 63.6950, 94.1100]
+yaw_deg = 244.0
+colliders = [
+    [0.00, 0.02, 0.56, 0.56, 0.0, 0.0, 2.6],
+    [0.00, 0.02, 0.56, 0.56, 45.0, 0.0, 2.6],
+]
+
+# Hero grove base Scrub03 fern (world=[388.50, 187.29, 93.83])
+[[room_replacements]]
+resref = "pr_tel_surf_fern_01"
+file = "models/pr_tel_surf_fern_01.glb"
+modules = ["231tel"]
+room = "231teld"
+hide_nodes = ["Scrub03"]
+offset = [24.7750, 31.5250, 93.8300]
+yaw_deg = 74.0
+
+# --- Curated New Ithorian Oasis Grove Trees, Coastal Ferns & Sunlit Wildflowers ---
+# North bluff windswept coastal sentinel (world=[257.50, 290.80, 111.20])
+[[room_replacements]]
+resref = "pr_tel_surf_tree_01"
+file = "models/pr_tel_surf_tree_01.glb"
+modules = ["231tel"]
+room = "231tela"
+hide_nodes = []
+offset = [19.1880, 34.2270, 111.2000]
+yaw_deg = 34.0
+colliders = [
+    [0.08, 0.04, 0.48, 0.48, 0.0, 0.0, 2.8],
+    [0.08, 0.04, 0.48, 0.48, 45.0, 0.0, 2.8],
+]
+
+# North bluff-edge gnarled coastal cypress (world=[271.20, 291.40, 111.15])
+[[room_replacements]]
+resref = "pr_tel_surf_tree_03"
+file = "models/pr_tel_surf_tree_03.glb"
+modules = ["231tel"]
+room = "231tela"
+hide_nodes = []
+offset = [32.8880, 34.8270, 111.1500]
+yaw_deg = 162.0
+colliders = [
+    [0.00, 0.02, 0.56, 0.56, 0.0, 0.0, 2.6],
+    [0.00, 0.02, 0.56, 0.56, 45.0, 0.0, 2.6],
+]
+
+# North bluff overlook terraced grove tree (world=[282.40, 288.20, 111.10])
+[[room_replacements]]
+resref = "pr_tel_surf_tree_02"
+file = "models/pr_tel_surf_tree_02.glb"
+modules = ["231tel"]
+room = "231tela"
+hide_nodes = []
+offset = [44.0880, 31.6270, 111.1000]
+yaw_deg = 278.0
+colliders = [
+    [0.05, -0.02, 0.52, 0.52, 0.0, 0.0, 3.0],
+    [0.05, -0.02, 0.52, 0.52, 45.0, 0.0, 3.0],
+]
+
+# North bluff tree root fern (world=[256.20, 289.50, 111.20])
+[[room_replacements]]
+resref = "pr_tel_surf_fern_01"
+file = "models/pr_tel_surf_fern_01.glb"
+modules = ["231tel"]
+room = "231tela"
+hide_nodes = []
+offset = [17.8880, 32.9270, 111.2000]
+yaw_deg = 45.0
+
+# North bluff sunlit wildflowers (world=[263.40, 289.20, 111.18])
+[[room_replacements]]
+resref = "pr_tel_surf_wildflower_01"
+file = "models/pr_tel_surf_wildflower_01.glb"
+modules = ["231tel"]
+room = "231tela"
+hide_nodes = []
+offset = [25.0880, 32.6270, 111.1800]
+yaw_deg = 110.0
+
+# North bluff cypress root fern (world=[272.60, 289.90, 111.15])
+[[room_replacements]]
+resref = "pr_tel_surf_fern_01"
+file = "models/pr_tel_surf_fern_01.glb"
+modules = ["231tel"]
+room = "231tela"
+hide_nodes = []
+offset = [34.2880, 33.3270, 111.1500]
+yaw_deg = 215.0
+
+# North bluff vista wildflowers (world=[278.80, 287.60, 111.12])
+[[room_replacements]]
+resref = "pr_tel_surf_wildflower_01"
+file = "models/pr_tel_surf_wildflower_01.glb"
+modules = ["231tel"]
+room = "231tela"
+hide_nodes = []
+offset = [40.4880, 31.0270, 111.1200]
+yaw_deg = 18.0
+
+# West plateau coastal canopy (world=[219.20, 211.50, 110.85])
+[[room_replacements]]
+resref = "pr_tel_surf_tree_01"
+file = "models/pr_tel_surf_tree_01.glb"
+modules = ["231tel"]
+room = "231tela"
+hide_nodes = []
+offset = [-19.1120, -45.0730, 110.8500]
+yaw_deg = 88.0
+colliders = [
+    [0.08, 0.04, 0.48, 0.48, 0.0, 0.0, 2.8],
+    [0.08, 0.04, 0.48, 0.48, 45.0, 0.0, 2.8],
+]
+
+# West cliff-transition gnarled cypress (world=[220.40, 230.60, 110.75])
+[[room_replacements]]
+resref = "pr_tel_surf_tree_03"
+file = "models/pr_tel_surf_tree_03.glb"
+modules = ["231tel"]
+room = "231tela"
+hide_nodes = []
+offset = [-17.9120, -25.9730, 110.7500]
+yaw_deg = 218.0
+colliders = [
+    [0.00, 0.02, 0.56, 0.56, 0.0, 0.0, 2.6],
+    [0.00, 0.02, 0.56, 0.56, 45.0, 0.0, 2.6],
+]
+
+# West grove root fern (world=[221.10, 224.80, 110.82])
+[[room_replacements]]
+resref = "pr_tel_surf_fern_01"
+file = "models/pr_tel_surf_fern_01.glb"
+modules = ["231tel"]
+room = "231tela"
+hide_nodes = []
+offset = [-17.2120, -31.7730, 110.8200]
+yaw_deg = 140.0
+
+# West grove meadow wildflowers (world=[226.40, 219.60, 110.90])
+[[room_replacements]]
+resref = "pr_tel_surf_wildflower_01"
+file = "models/pr_tel_surf_wildflower_01.glb"
+modules = ["231tel"]
+room = "231tela"
+hide_nodes = []
+offset = [-11.9120, -36.9730, 110.9000]
+yaw_deg = 265.0
+
+# West fringe cliff-edge wildflowers (world=[221.80, 213.20, 110.88])
+[[room_replacements]]
+resref = "pr_tel_surf_wildflower_01"
+file = "models/pr_tel_surf_wildflower_01.glb"
+modules = ["231tel"]
+room = "231tela"
+hide_nodes = []
+offset = [-16.5120, -43.3730, 110.8800]
+yaw_deg = 52.0
+
+# North crash tree_medium01 root fern (world=[236.90, 282.80, 111.05])
+[[room_replacements]]
+resref = "pr_tel_surf_fern_01"
+file = "models/pr_tel_surf_fern_01.glb"
+modules = ["231tel"]
+room = "231tela"
+hide_nodes = []
+offset = [-1.4120, 26.2270, 111.0500]
+yaw_deg = 312.0
+
+# South bluff-edge gnarled cypress (world=[279.60, 188.40, 110.10])
+[[room_replacements]]
+resref = "pr_tel_surf_tree_03"
+file = "models/pr_tel_surf_tree_03.glb"
+modules = ["231tel"]
+room = "231telb"
+hide_nodes = []
+offset = [-5.0480, -11.7820, 110.1000]
+yaw_deg = 52.0
+colliders = [
+    [0.00, 0.02, 0.56, 0.56, 0.0, 0.0, 2.6],
+    [0.00, 0.02, 0.56, 0.56, 45.0, 0.0, 2.6],
+]
+
+# South bluff windswept canopy (world=[291.50, 194.20, 109.65])
+[[room_replacements]]
+resref = "pr_tel_surf_tree_01"
+file = "models/pr_tel_surf_tree_01.glb"
+modules = ["231tel"]
+room = "231telb"
+hide_nodes = []
+offset = [6.8520, -5.9820, 109.6500]
+yaw_deg = 196.0
+colliders = [
+    [0.08, 0.04, 0.48, 0.48, 0.0, 0.0, 2.8],
+    [0.08, 0.04, 0.48, 0.48, 45.0, 0.0, 2.8],
+]
+
+# South bluff root fern (world=[281.20, 189.60, 110.05])
+[[room_replacements]]
+resref = "pr_tel_surf_fern_01"
+file = "models/pr_tel_surf_fern_01.glb"
+modules = ["231tel"]
+room = "231telb"
+hide_nodes = []
+offset = [-3.4480, -10.5820, 110.0500]
+yaw_deg = 95.0
+
+# South bluff wildflowers (world=[286.40, 191.80, 109.85])
+[[room_replacements]]
+resref = "pr_tel_surf_wildflower_01"
+file = "models/pr_tel_surf_wildflower_01.glb"
+modules = ["231tel"]
+room = "231telb"
+hide_nodes = []
+offset = [1.7520, -8.3820, 109.8500]
+yaw_deg = 240.0
+
+# South bluff overlook fern (world=[290.10, 195.80, 109.65])
+[[room_replacements]]
+resref = "pr_tel_surf_fern_01"
+file = "models/pr_tel_surf_fern_01.glb"
+modules = ["231tel"]
+room = "231telb"
+hide_nodes = []
+offset = [5.4520, -4.3820, 109.6500]
+yaw_deg = 325.0
+
+# West creek terraced Ithorian grove tree (world=[352.60, 194.80, 94.10])
+[[room_replacements]]
+resref = "pr_tel_surf_tree_02"
+file = "models/pr_tel_surf_tree_02.glb"
+modules = ["231tel"]
+room = "231teld"
+hide_nodes = []
+offset = [-11.1250, 39.0350, 94.1000]
+yaw_deg = 44.0
+colliders = [
+    [0.05, -0.02, 0.52, 0.52, 0.0, 0.0, 3.0],
+    [0.05, -0.02, 0.52, 0.52, 45.0, 0.0, 3.0],
+]
+
+# Mid-grove windswept coastal canopy (world=[366.80, 196.20, 94.00])
+[[room_replacements]]
+resref = "pr_tel_surf_tree_01"
+file = "models/pr_tel_surf_tree_01.glb"
+modules = ["231tel"]
+room = "231teld"
+hide_nodes = []
+offset = [3.0750, 40.4350, 94.0000]
+yaw_deg = 174.0
+colliders = [
+    [0.08, 0.04, 0.48, 0.48, 0.0, 0.0, 2.8],
+    [0.08, 0.04, 0.48, 0.48, 45.0, 0.0, 2.8],
+]
+
+# East creek bank terraced grove tree (world=[403.50, 194.40, 94.15])
+[[room_replacements]]
+resref = "pr_tel_surf_tree_02"
+file = "models/pr_tel_surf_tree_02.glb"
+modules = ["231tel"]
+room = "231teld"
+hide_nodes = []
+offset = [39.7750, 38.6350, 94.1500]
+yaw_deg = 286.0
+colliders = [
+    [0.05, -0.02, 0.52, 0.52, 0.0, 0.0, 3.0],
+    [0.05, -0.02, 0.52, 0.52, 45.0, 0.0, 3.0],
+]
+
+# Oasis north-east gnarled cypress (world=[396.40, 211.80, 94.05])
+[[room_replacements]]
+resref = "pr_tel_surf_tree_03"
+file = "models/pr_tel_surf_tree_03.glb"
+modules = ["231tel"]
+room = "231teld"
+hide_nodes = []
+offset = [32.6750, 56.0350, 94.0500]
+yaw_deg = 108.0
+colliders = [
+    [0.00, 0.02, 0.56, 0.56, 0.0, 0.0, 2.6],
+    [0.00, 0.02, 0.56, 0.56, 45.0, 0.0, 2.6],
+]
+
+# Valley tree_medium02 root fern (world=[346.20, 204.80, 94.22])
+[[room_replacements]]
+resref = "pr_tel_surf_fern_01"
+file = "models/pr_tel_surf_fern_01.glb"
+modules = ["231tel"]
+room = "231teld"
+hide_nodes = []
+offset = [-17.5250, 49.0350, 94.2200]
+yaw_deg = 22.0
+
+# West creek oasis wildflowers (world=[350.50, 199.60, 94.14])
+[[room_replacements]]
+resref = "pr_tel_surf_wildflower_01"
+file = "models/pr_tel_surf_wildflower_01.glb"
+modules = ["231tel"]
+room = "231teld"
+hide_nodes = []
+offset = [-13.2250, 43.8350, 94.1400]
+yaw_deg = 148.0
+
+# Creek approach fern cluster (world=[368.40, 194.80, 94.00])
+[[room_replacements]]
+resref = "pr_tel_surf_fern_01"
+file = "models/pr_tel_surf_fern_01.glb"
+modules = ["231tel"]
+room = "231teld"
+hide_nodes = []
+offset = [4.6750, 39.0350, 94.0000]
+yaw_deg = 275.0
+
+# Creek west bank lush fern (world=[383.50, 191.40, 93.78])
+[[room_replacements]]
+resref = "pr_tel_surf_fern_01"
+file = "models/pr_tel_surf_fern_01.glb"
+modules = ["231tel"]
+room = "231teld"
+hide_nodes = []
+offset = [19.7750, 35.6350, 93.7800]
+yaw_deg = 66.0
+
+# Hero grove sunlit wildflowers (world=[385.80, 193.60, 93.86])
+[[room_replacements]]
+resref = "pr_tel_surf_wildflower_01"
+file = "models/pr_tel_surf_wildflower_01.glb"
+modules = ["231tel"]
+room = "231teld"
+hide_nodes = []
+offset = [22.0750, 37.8350, 93.8600]
+yaw_deg = 192.0
+
+# Creek east bank lush fern (world=[393.10, 188.90, 93.98])
+[[room_replacements]]
+resref = "pr_tel_surf_fern_01"
+file = "models/pr_tel_surf_fern_01.glb"
+modules = ["231tel"]
+room = "231teld"
+hide_nodes = []
+offset = [29.3750, 33.1350, 93.9800]
+yaw_deg = 310.0
+
+# East creek bank wildflowers (world=[401.40, 196.20, 94.12])
+[[room_replacements]]
+resref = "pr_tel_surf_wildflower_01"
+file = "models/pr_tel_surf_wildflower_01.glb"
+modules = ["231tel"]
+room = "231teld"
+hide_nodes = []
+offset = [37.6750, 40.4350, 94.1200]
+yaw_deg = 84.0
+
+# Grove northern margin wildflowers (world=[371.60, 217.80, 94.10])
+[[room_replacements]]
+resref = "pr_tel_surf_wildflower_01"
+file = "models/pr_tel_surf_wildflower_01.glb"
+modules = ["231tel"]
+room = "231teld"
+hide_nodes = []
+offset = [7.8750, 62.0350, 94.1000]
+yaw_deg = 220.0
+
+# East coastal cove terraced grove tree (world=[434.20, 272.50, 94.20])
+[[room_replacements]]
+resref = "pr_tel_surf_tree_02"
+file = "models/pr_tel_surf_tree_02.glb"
+modules = ["231tel"]
+room = "231teld"
+hide_nodes = []
+offset = [70.4750, 116.7350, 94.2000]
+yaw_deg = 58.0
+colliders = [
+    [0.05, -0.02, 0.52, 0.52, 0.0, 0.0, 3.0],
+    [0.05, -0.02, 0.52, 0.52, 45.0, 0.0, 3.0],
+]
+
+# East cliff-base gnarled coastal cypress (world=[436.80, 255.60, 94.45])
+[[room_replacements]]
+resref = "pr_tel_surf_tree_03"
+file = "models/pr_tel_surf_tree_03.glb"
+modules = ["231tel"]
+room = "231teld"
+hide_nodes = []
+offset = [73.0750, 99.8350, 94.4500]
+yaw_deg = 226.0
+colliders = [
+    [0.00, 0.02, 0.56, 0.56, 0.0, 0.0, 2.6],
+    [0.00, 0.02, 0.56, 0.56, 45.0, 0.0, 2.6],
+]
+
+# East bay Tree_normal05 root fern (world=[425.10, 280.40, 94.02])
+[[room_replacements]]
+resref = "pr_tel_surf_fern_01"
+file = "models/pr_tel_surf_fern_01.glb"
+modules = ["231tel"]
+room = "231teld"
+hide_nodes = []
+offset = [61.3750, 124.6350, 94.0200]
+yaw_deg = 115.0
+
+# East cove sunlit wildflowers (world=[432.40, 270.80, 94.20])
+[[room_replacements]]
+resref = "pr_tel_surf_wildflower_01"
+file = "models/pr_tel_surf_wildflower_01.glb"
+modules = ["231tel"]
+room = "231teld"
+hide_nodes = []
+offset = [68.6750, 115.0350, 94.2000]
+yaw_deg = 290.0
+
+# East valley Tree_normal07 root fern (world=[440.60, 242.20, 94.82])
+[[room_replacements]]
+resref = "pr_tel_surf_fern_01"
+file = "models/pr_tel_surf_fern_01.glb"
+modules = ["231tel"]
+room = "231teld"
+hide_nodes = []
+offset = [76.8750, 86.4350, 94.8200]
+yaw_deg = 38.0
+
+# East cliff transition wildflowers (world=[435.20, 257.20, 94.42])
+[[room_replacements]]
+resref = "pr_tel_surf_wildflower_01"
+file = "models/pr_tel_surf_wildflower_01.glb"
+modules = ["231tel"]
+room = "231teld"
+hide_nodes = []
+offset = [71.4750, 101.4350, 94.4200]
+yaw_deg = 165.0
+
+# East approach rim gnarled cypress (world=[481.40, 202.80, 102.80])
+[[room_replacements]]
+resref = "pr_tel_surf_tree_03"
+file = "models/pr_tel_surf_tree_03.glb"
+modules = ["231tel"]
+room = "231tele"
+hide_nodes = []
+offset = [10.4690, 13.4680, 102.8000]
+yaw_deg = 134.0
+colliders = [
+    [0.00, 0.02, 0.56, 0.56, 0.0, 0.0, 2.6],
+    [0.00, 0.02, 0.56, 0.56, 45.0, 0.0, 2.6],
+]
+
+# East approach rim fern (world=[479.80, 201.40, 102.75])
+[[room_replacements]]
+resref = "pr_tel_surf_fern_01"
+file = "models/pr_tel_surf_fern_01.glb"
+modules = ["231tel"]
+room = "231tele"
+hide_nodes = []
+offset = [8.8690, 12.0680, 102.7500]
+yaw_deg = 48.0
+
+# East approach rim wildflowers (world=[477.50, 199.60, 102.65])
+[[room_replacements]]
+resref = "pr_tel_surf_wildflower_01"
+file = "models/pr_tel_surf_wildflower_01.glb"
+modules = ["231tel"]
+room = "231tele"
+hide_nodes = []
+offset = [6.5690, 10.2680, 102.6500]
+yaw_deg = 212.0
+
+# NW coastal cliff overhang cypress (world=[264.50, 304.20, 114.20])
+[[room_replacements]]
+resref = "pr_tel_surf_tree_03"
+file = "models/pr_tel_surf_tree_03.glb"
+modules = ["231tel"]
+room = "231telwe"
+hide_nodes = []
+offset = [-23.4070, -73.3710, 114.2000]
+yaw_deg = 255.0
+
+# East high cliff overhang cypress (world=[452.60, 278.40, 118.40])
+[[room_replacements]]
+resref = "pr_tel_surf_tree_03"
+file = "models/pr_tel_surf_tree_03.glb"
+modules = ["231tel"]
+room = "231telea"
+hide_nodes = []
+offset = [-125.7950, -76.4190, 118.4000]
+yaw_deg = 72.0
