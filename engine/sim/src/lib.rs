@@ -43,6 +43,7 @@ pub mod phase_a;
 pub mod phase_b;
 pub mod phase_c;
 pub mod phase_d;
+pub mod citadel_orbital;
 pub mod telos_ambush;
 pub mod onderon_diplomat;
 pub mod polar_vision;

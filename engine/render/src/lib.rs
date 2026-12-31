@@ -13,6 +13,7 @@ pub mod env_overhaul;
 pub mod weapon_overhaul;
 pub mod nar_shaddaa;
 pub mod phase_d_arcade;
+pub mod citadel_flight;
 pub mod space_boarding;
 pub mod space_combat;
 pub mod space_models;
