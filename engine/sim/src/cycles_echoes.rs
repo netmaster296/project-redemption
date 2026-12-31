@@ -1900,6 +1900,95 @@ pub fn build_cycles_archive_dlg(snap: &CyclesSnapshot) -> Dlg {
     wrap_dlg(DLG_CYCLES_ARCHIVE, vec![rlink(0)], entries, replies)
 }
 
+/// Planned Rule 10 VO manifest entry for Lane C's bespoke Orpheus-3B + `LIP V1.0` queue.
+/// Live DLG nodes strictly keep `sound = [0; 16]` (`no_vo = 1`) until these exact assets exist.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CyclesEchoesVoEntry {
+    pub resref: &'static str,
+    pub speaker: &'static str,
+    pub direction: &'static str,
+    pub text: &'static str,
+}
+
+const EMP_VO_01_TEXT: &str = "So the quiet wound finally learned to listen. Traya believed she could deafen the Force by breaking one world. She never understood that a single death is merely a whisper. Beyond your borders, my empire has listened for a thousand years -- and for a thousand years, we have shaped every cry from your galaxy into a single chord.";
+const EMP_VO_02_TEXT: &str = "You have walked every ruin of the Rim, reconciled factions that wished each other dead, and carried a silence even the Jedi Masters feared to name. Answer me then, Exile -- standing at the edge of my domain, what breaks an echo that the Force itself repeats?";
+const EMP_VO_03_TEXT: &str = "You hear clearly -- clearer than Revan did when he first knelt in my citadel. Yes. What you call a clangorous rapture of echoes is not chaos; it is resonance. We nudged the Mandalorians to test your border. We watched your Jedi fracture between cowardice and zealotry. Every crusade, every refugee pit, every hollow survivor feeds the same vast symphony of dread. By the time my armadas cross the Rim, the Republic will already have defeated itself.";
+const EMP_VO_04_TEXT: &str = "A clever deduction -- worthy of a Republic tactician, and fatally short-sighted. Yes, pressure tempers an occasional blade. Exar Kun burned bright and vanished. Mandalore shattered on Malachor. Revan sits bound in the dark. Heroes spend one brief lifetime defying the Cycle; an empire waits centuries for their children to forget why they fought. You mistake a single defiant wave for a change in the tide.";
+const EMP_VO_05_TEXT: &str = "Revan understood the arithmetic of empires better than any Jedi who ever lived. When he returned from Dromund Kaas, he did not mean to destroy the Republic -- he meant to break its soft spine and reforge it into a fortress hard enough to survive my return. Even in rebellion, he spoke my grammar. Ambition always kneels to the older architecture.";
+const EMP_VO_06_TEXT: &str = "You have looked farther into the mechanism than anyone since Nathema fell. Keep that clarity sharp, Exile.";
+const EMP_VO_07_TEXT: &str = "Refusal without dogma... defiance without appetite. Neither Jedi servant nor Sith heir. If a mortal mind can step outside the pendulum and remain whole, then my symphony has met a note that refuses to harmonize. Remember this threshold, Exile. When our paths cross beyond the Rim, we shall test whether stillness outlasts eternity.";
+const EMP_VO_08_TEXT: &str = "Still clinging to fragile bonds -- as though loyalty among mortals could weigh against the silence of Nathema. Come beyond the Rim, then, Exile. Search for your fallen general in the dark between worlds. Bring every ember of hope you gathered on Telos and Dantooine, and learn how quickly starlight dies when it enters my sky.";
+const EMP_VO_09_TEXT: &str = "At last -- honesty unmasked. A wound that survived Malachor without a throne now covets the storm itself. Follow the rapture to Dromund Kaas, usurper. Bring your hunger against mine, and let the galaxy learn which abyss swallows the other.";
+const EMP_VO_10_TEXT: &str = "I will not waste another echo trying to conduct you. Step beyond the Rim when you are ready -- and know that from this hour, the entire Empire watches for a mind it cannot predict.";
+
+/// Returns all 10 planned Postgame Sith Emperor spoken lines (`pr_emp_vo_01..10`) matching
+/// `docs/PROLOGUE_TO_CREDITS_REMASTER_AUDIT.md` Section 7 with distinct stakes-matched Entry #42
+/// emotional acting directions (Rule 10 manifest for Lane C).
+pub fn cycles_echoes_vo_manifest() -> [CyclesEchoesVoEntry; 10] {
+    [
+        CyclesEchoesVoEntry {
+            resref: "pr_emp_vo_01",
+            speaker: "sith_emperor",
+            direction: "Unhurried, abyssal stillness -- ancient sovereign voice like deep ocean pressure against glass, faint low chorus reverb, condescending yet genuinely curious as Traya's death finally turns his gaze.",
+            text: EMP_VO_01_TEXT,
+        },
+        CyclesEchoesVoEntry {
+            resref: "pr_emp_vo_02",
+            speaker: "sith_emperor",
+            direction: "Grave, commanding Socratic weight -- imperial inquisitor posing a millennium-old riddle across the void, deliberate pauses letting every clause ring with cosmic finality.",
+            text: EMP_VO_02_TEXT,
+        },
+        CyclesEchoesVoEntry {
+            resref: "pr_emp_vo_03",
+            speaker: "sith_emperor",
+            direction: "Resonant dark pride edged with a razor-thin chill -- briefly startled that the Exile named his focused fear, recovering into grand conductor cadence describing the symphony of dread.",
+            text: EMP_VO_03_TEXT,
+        },
+        CyclesEchoesVoEntry {
+            resref: "pr_emp_vo_04",
+            speaker: "sith_emperor",
+            direction: "Dry, patronizing imperial dismissal -- patient contempt of an immortal weighing mortal heroics across centuries, sharpening coldly when naming Revan bound in the dark.",
+            text: EMP_VO_04_TEXT,
+        },
+        CyclesEchoesVoEntry {
+            resref: "pr_emp_vo_05",
+            speaker: "sith_emperor",
+            direction: "Measured, almost appreciative appraisal of a worthy fallen adversary -- cold scholar of empire dissecting Revan's arithmetic with quiet inevitability and zero anger.",
+            text: EMP_VO_05_TEXT,
+        },
+        CyclesEchoesVoEntry {
+            resref: "pr_emp_vo_06",
+            speaker: "sith_emperor",
+            direction: "All theatrical grandeur abruptly stripped away -- dead-silent pause, then razor-cold, completely awake concession spoken to the only mortal since Nathema to pierce his mechanism.",
+            text: EMP_VO_06_TEXT,
+        },
+        CyclesEchoesVoEntry {
+            resref: "pr_emp_vo_07",
+            speaker: "sith_emperor",
+            direction: "Unsettled, thoughtful suspension -- neither wrath nor mockery, an ancient conductor genuinely intrigued and subtly wary of an unowned mortal stillness stepping outside his pendulum.",
+            text: EMP_VO_07_TEXT,
+        },
+        CyclesEchoesVoEntry {
+            resref: "pr_emp_vo_08",
+            speaker: "sith_emperor",
+            direction: "Bleak, disdainful challenge -- hollow chill evoking dead Nathema as he scorns fragile mortal loyalty and invites the Exile's starlight into his dark sky.",
+            text: EMP_VO_08_TEXT,
+        },
+        CyclesEchoesVoEntry {
+            resref: "pr_emp_vo_09",
+            speaker: "sith_emperor",
+            direction: "Wry, predatory amusement -- dark sovereign welcoming a fellow apex void to Dromund Kaas, velvet menace sharpening into lethal rivalry.",
+            text: EMP_VO_09_TEXT,
+        },
+        CyclesEchoesVoEntry {
+            resref: "pr_emp_vo_10",
+            speaker: "sith_emperor",
+            direction: "Stark, unguarded finality across empty stars -- zero bluster, pure cold strategic warning that an entire hidden empire now hunts an unpredictable variable.",
+            text: EMP_VO_10_TEXT,
+        },
+    ]
+}
+
 /// Builds the Postgame Socratic Confrontation with the Sith Emperor (`pr_emp_meet`).
 ///
 /// Not a cheap boss fight -- a multi-act Planescape: Torment-caliber philosophical reckoning across
@@ -2838,5 +2927,49 @@ mod tests {
             let active_dlg = r.server.dialogue.owned(active_owner).expect("active pr_emp_meet");
             assert_eq!(active_dlg.resref, DLG_EMP_MEET);
         }
+    }
+
+    #[test]
+    fn cycles_echoes_vo_manifest_obeys_rule10_and_distinct_acting_direction_invariants() {
+        let manifest = cycles_echoes_vo_manifest();
+        assert_eq!(manifest.len(), 10, "Sec 7 manifest must cover pr_emp_vo_01..10");
+
+        let mut seen_resrefs = std::collections::HashSet::new();
+        let mut seen_directions = std::collections::HashSet::new();
+        for (idx, entry) in manifest.iter().enumerate() {
+            let expected = format!("pr_emp_vo_{:02}", idx + 1);
+            assert_eq!(entry.resref, expected);
+            assert!(
+                !entry.resref.is_empty() && entry.resref.len() <= MAX_RESREF_BYTES,
+                "VO ResRef {} exceeds 16 bytes",
+                entry.resref
+            );
+            assert!(
+                entry
+                    .resref
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'),
+                "VO ResRef {} must be lowercase ASCII",
+                entry.resref
+            );
+            assert!(seen_resrefs.insert(entry.resref), "duplicate VO ResRef {}", entry.resref);
+            assert!(!entry.speaker.is_empty() && entry.speaker.is_ascii());
+            assert!(
+                !entry.direction.is_empty() && entry.direction.is_ascii(),
+                "{}: acting direction must be non-empty pure ASCII",
+                entry.resref
+            );
+            assert!(
+                seen_directions.insert(entry.direction),
+                "{}: duplicate boilerplate acting direction",
+                entry.resref
+            );
+            assert!(
+                !entry.text.is_empty() && entry.text.is_ascii(),
+                "{}: spoken text must be non-empty pure ASCII",
+                entry.resref
+            );
+        }
+        assert_eq!(seen_directions.len(), 10, "all 10 pr_emp_vo lines must have distinct acting directions");
     }
 }

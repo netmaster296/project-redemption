@@ -2541,7 +2541,7 @@ pub fn poll_reputation_intro(runner: &mut Runner) -> bool {
     if is_pre_telos_locked_module(&module) {
         return false;
     }
-    if is_post_citadel_module(&module) {
+    if is_post_citadel_module(&module) || read_global_any(runner, "262TEL_Escape_Telos") > 0 {
         write_raw_u8(runner, GLOBAL_REP_INTRO_DONE, 1);
         return false;
     }
@@ -3580,6 +3580,24 @@ mod tests {
         let (mut late, _) = runner_with_pc("301nar");
         assert!(!poll_reputation_intro(&mut late));
         assert_eq!(read_raw_u8(&late, GLOBAL_REP_INTRO_DONE), 1);
+
+        // 6. Pre-Wave-5 late-campaign saves returning to Citadel Station (`202tel` / `204tel` with
+        //    `262TEL_Escape_Telos = 1`) MUST silently latch `PR_REP_INTRO_DONE = 1` without popping!
+        for ret_mod in ["202tel", "204tel"] {
+            let (mut ret, _) = runner_with_pc(ret_mod);
+            write_raw_u8(&mut ret, "262TEL_Escape_Telos", 1);
+            write_raw_u8(&mut ret, "203TEL_DroidInt_1", 4);
+            assert!(
+                !poll_reputation_intro(&mut ret),
+                "{ret_mod} with 262TEL_Escape_Telos=1 must not belatedly pop pr_rep_intro"
+            );
+            assert_eq!(
+                read_raw_u8(&ret, GLOBAL_REP_INTRO_DONE),
+                1,
+                "{ret_mod} with 262TEL_Escape_Telos=1 must silently latch PR_REP_INTRO_DONE = 1"
+            );
+            assert_eq!(ret.server.dialogue.gui_state, 0);
+        }
     }
 
     #[test]

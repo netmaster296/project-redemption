@@ -116,6 +116,8 @@ pub struct TelepathyReplySpec {
     pub kreia_rebuttal: &'static str,
     /// Planned bespoke Orpheus-3B VO ResRef (`<= 16` lowercase ASCII; NOT bound to `node.sound` yet!).
     pub planned_vo_resref: &'static str,
+    /// Stakes-matched Entry #42 acting direction for this exact rebuttal (pure ASCII).
+    pub planned_vo_direction: &'static str,
     /// Alignment or Undivided shift granted upon clicking this reply.
     pub alignment: AlignmentShift,
     /// Kreia influence delta (`NPC_KREIA = 6`, also feeds `PR_KREIA_INF_ABS`).
@@ -136,6 +138,8 @@ pub struct TelepathyBeatSpec {
     pub dlg_resref: &'static str,
     /// Planned bespoke Orpheus-3B VO ResRef for the opening entry (`<= 16` lowercase ASCII).
     pub opening_vo_resref: &'static str,
+    /// Stakes-matched Entry #42 acting direction for this beat's opening probe (pure ASCII).
+    pub opening_vo_direction: &'static str,
     /// Kreia's telepathic opening probe (pure ASCII, prefixed dynamically on build).
     pub opening_text: &'static str,
     /// Six structured player responses: `[WIS, INT, Light, Dark, Undivided, Guard Mind]`.
@@ -163,6 +167,7 @@ pub const TELEPATHY_BEATS_A: [TelepathyBeatSpec; 8] = [
         id: "citadel_habat_alliance",
         dlg_resref: DLG_KT_HABAT,
         opening_vo_resref: "pr_kt0_e0",
+        opening_vo_direction: "Icy, clipped contempt through the Force Bond (subtle cavernous whisper DSP) -- disapproving mentor cutting through Ithorian serenity to expose Habat's trembling panic.",
         opening_text: "You hand your strength to Chodo Habat as though gratitude were currency. Do you not hear what trembles beneath that serene Ithorian cadence? I brushed the edges of his mind while he praised you -- he is terrified that the Republic Senate has already written Telos off as a failed debt. Ally with desperate men if you must, Exile, but remember: gratitude is merely a softer leash.",
         replies: [
             TelepathyReplySpec {
@@ -171,6 +176,7 @@ pub const TELEPATHY_BEATS_A: [TelepathyBeatSpec; 8] = [
                 player_text: "[Wisdom 14] You are not uneasy about Chodo Habat, Kreia. You are afraid of what it means if something broken can genuinely be healed without a leash.",
                 kreia_rebuttal: "Careful. You listen too deeply along the bond, and hear echoes you are not yet ready to weigh. Even so... perhaps there is sharper sight in you than I expected. Watch Habat closely, and prove my doubt wrong if you can.",
                 planned_vo_resref: "pr_kt0_e1",
+                planned_vo_direction: "Momentarily caught off-guard -- tight warning edge softening into grudging, veiled fascination as the Exile reads Kreia's own fear along the Habat bond.",
                 alignment: AlignmentShift::Undivided(1),
                 kreia_influence: 8,
                 xp_reward: 350,
@@ -181,6 +187,7 @@ pub const TELEPATHY_BEATS_A: [TelepathyBeatSpec; 8] = [
                 player_text: "[Intelligence 14] Think two moves ahead. If Coruscant abandons Telos, the Ithorians will owe their survival -- and Citadel's restoration grid -- to me, not the Senate.",
                 kreia_rebuttal: "Ah... now that is the voice of one who remembers how wars are actually won. A desperate steward who owes you his domes will open doors no credit chit can buy. Good. Hold that edge, and never mistake utility for charity.",
                 planned_vo_resref: "pr_kt0_e2",
+                planned_vo_direction: "Low, pleased strategic warmth -- sly master approving a veteran general's realpolitik over Habat's restoration leverage.",
                 alignment: AlignmentShift::None,
                 kreia_influence: 8,
                 xp_reward: 350,
@@ -191,6 +198,7 @@ pub const TELEPATHY_BEATS_A: [TelepathyBeatSpec; 8] = [
                 player_text: "If Habat is desperate, that is all the more reason to stand with people trying to mend a dead world.",
                 kreia_rebuttal: "Always the shield raised for strangers who would fold the moment you turn your back. Compassion feels noble in the quiet of a conservatory -- wait until it costs you blood to see what their thanks weigh.",
                 planned_vo_resref: "pr_kt0_e3",
+                planned_vo_direction: "Withered, biting disdain -- dry scorn aimed at naive Jedi charity inside Habat's quiet conservatory.",
                 alignment: AlignmentShift::Light(6),
                 kreia_influence: -4,
                 xp_reward: 200,
@@ -201,6 +209,7 @@ pub const TELEPATHY_BEATS_A: [TelepathyBeatSpec; 8] = [
                 player_text: "Good. A frightened alien who thinks he owes me his restoration project is far easier to bend than a confident one.",
                 kreia_rebuttal: "Better. Fear bends steel faster than sermons ever will. Just see that you tighten the grip subtly -- break Habat openly, and you hand the station's trade ledgers straight to Czerka's parasites.",
                 planned_vo_resref: "pr_kt0_e4",
+                planned_vo_direction: "Cool, calculating endorsement tempered with a sharp tactical caution -- approving leverage while checking clumsy brutality against Habat.",
                 alignment: AlignmentShift::Dark(6),
                 kreia_influence: 4,
                 xp_reward: 200,
@@ -211,6 +220,7 @@ pub const TELEPATHY_BEATS_A: [TelepathyBeatSpec; 8] = [
                 player_text: "I did not bind myself to Habat's faith or Czerka's greed. A living planet is leverage worth keeping upright on my own terms.",
                 kreia_rebuttal: "Neither sentimental nor wasteful. If you can keep Telos breathing while remaining unowned by the men who tend it, you will have learned a lesson the Jedi Council never grasped.",
                 planned_vo_resref: "pr_kt0_e5",
+                planned_vo_direction: "Quiet, impressed equilibrium -- understated respect as the Exile refuses both Habat's dogma and Czerka's greed.",
                 alignment: AlignmentShift::Undivided(1),
                 kreia_influence: 6,
                 xp_reward: 250,
@@ -221,6 +231,7 @@ pub const TELEPATHY_BEATS_A: [TelepathyBeatSpec; 8] = [
                 player_text: "Stay out of Chodo Habat's mind -- and out of mine.",
                 kreia_rebuttal: "Close your doors if you wish, Exile. Truth does not vanish merely because you refuse to hear who whispers it.",
                 planned_vo_resref: "pr_kt0_e6",
+                planned_vo_direction: "Unbothered, frosty withdrawal -- crisp parting barb as she retreats from the Habat mental rebuke.",
                 alignment: AlignmentShift::None,
                 kreia_influence: -2,
                 xp_reward: 100,
@@ -236,6 +247,7 @@ pub const TELEPATHY_BEATS_A: [TelepathyBeatSpec; 8] = [
         id: "citadel_lorso_czerka_rot",
         dlg_resref: DLG_KT_LORSO,
         opening_vo_resref: "pr_kt1_e0",
+        opening_vo_direction: "Quiet predatory sharpness with disgusted amusement -- tasting Jana Lorso's corporate panic and coldly warning the Exile to keep their hand on the blade.",
         opening_text: "So you chose Czerka's table. Listen closely to Jana Lorso's thoughts -- they reek of petty greed and something far more useful: raw corporate terror. She is drowning in falsified surface ledgers, terrified her regional directors will audit Citadel and bury her career. Already she weighs how cheaply she can discard you once the droid is wired. If you use parasites, Exile, make certain it is your hand on the blade.",
         replies: [
             TelepathyReplySpec {
@@ -244,6 +256,7 @@ pub const TELEPATHY_BEATS_A: [TelepathyBeatSpec; 8] = [
                 player_text: "[Wisdom 14] You recognized her terror of failure instantly because it is the same hollow hunger that drives every petty Sith who mistakes greed for strength.",
                 kreia_rebuttal: "Well observed. Whether wrapped in a corporate tunic or a dark robe, small minds mistake hoarding for power. Remember that scent -- you will smell it again on far more dangerous worlds than Citadel Station.",
                 planned_vo_resref: "pr_kt1_e1",
+                planned_vo_direction: "Incisive, approving gravity -- quietly satisfied mentor linking Lorso's corporate hoarding to petty Sith weakness.",
                 alignment: AlignmentShift::Undivided(1),
                 kreia_influence: 8,
                 xp_reward: 350,
@@ -254,6 +267,7 @@ pub const TELEPATHY_BEATS_A: [TelepathyBeatSpec; 8] = [
                 player_text: "[Intelligence 14] An executive terrified of an audit signs reckless clearances. Lorso's panic gets me Czerka's surface shuttles and restricted manifests without firing a shot.",
                 kreia_rebuttal: "Precisely. Fear makes bureaucrats sloppy, and sloppy masters leave every vault unlocked. Drain every clearance her panic buys you, then leave her to answer to her board alone.",
                 planned_vo_resref: "pr_kt1_e2",
+                planned_vo_direction: "Crisp, razor-edged delight -- surgical approval of bleeding Czerka's clearances dry without firing a shot.",
                 alignment: AlignmentShift::None,
                 kreia_influence: 8,
                 xp_reward: 350,
@@ -264,6 +278,7 @@ pub const TELEPATHY_BEATS_A: [TelepathyBeatSpec; 8] = [
                 player_text: "I only took Czerka's offer to track down the Ebon Hawk. When the time comes, I will not let Lorso bleed Telos dry.",
                 kreia_rebuttal: "Half-measures, Exile. If you sup with carrion birds while pretending your hands stay clean, you inherit their filth without claiming their reach.",
                 planned_vo_resref: "pr_kt1_e3",
+                planned_vo_direction: "Impatient, cutting exasperation -- scolding timid half-measures when dealing with Czerka carrion birds.",
                 alignment: AlignmentShift::Light(5),
                 kreia_influence: -2,
                 xp_reward: 200,
@@ -274,6 +289,7 @@ pub const TELEPATHY_BEATS_A: [TelepathyBeatSpec; 8] = [
                 player_text: "Let her think she bought me. Once I have stripped Czerka's credits and shuttles, I will crush her career in front of her own directors.",
                 kreia_rebuttal: "Good. Let her smile behind her desk while you cut the floor out from beneath her chair. A parasite only deserves to live while it feeds its host.",
                 planned_vo_resref: "pr_kt1_e4",
+                planned_vo_direction: "Silky, venomous satisfaction -- dark relish in cutting the floor out from under Jana Lorso's desk.",
                 alignment: AlignmentShift::Dark(6),
                 kreia_influence: 6,
                 xp_reward: 200,
@@ -284,6 +300,7 @@ pub const TELEPATHY_BEATS_A: [TelepathyBeatSpec; 8] = [
                 player_text: "Czerka and the Ithorians are pieces on a board. I owe loyalty to neither -- only to finding who is hunting me.",
                 kreia_rebuttal: "Clarity, at last. Use their rivalry, refuse their creeds, and step off this station stronger than every faction scheming to own it.",
                 planned_vo_resref: "pr_kt1_e5",
+                planned_vo_direction: "Calm, resonant relief -- austere validation of detached clarity above Citadel's corporate and ecological factions.",
                 alignment: AlignmentShift::Undivided(1),
                 kreia_influence: 6,
                 xp_reward: 250,
@@ -294,6 +311,7 @@ pub const TELEPATHY_BEATS_A: [TelepathyBeatSpec; 8] = [
                 player_text: "I do not need your running commentary inside my head every time I strike a bargain.",
                 kreia_rebuttal: "Then learn to read the rot behind polite smiles yourself, and I shall have less reason to intrude.",
                 planned_vo_resref: "pr_kt1_e6",
+                planned_vo_direction: "Dry, acid composure -- coolly dismissive retort over the Exile brushing off her Czerka warning.",
                 alignment: AlignmentShift::None,
                 kreia_influence: -2,
                 xp_reward: 100,
@@ -309,6 +327,7 @@ pub const TELEPATHY_BEATS_A: [TelepathyBeatSpec; 8] = [
         id: "citadel_exchange_shadows",
         dlg_resref: DLG_KT_EXCH,
         opening_vo_resref: "pr_kt2_e0",
+        opening_vo_direction: "Hushed, conspiratorial tension -- dark intelligence briefing leaning close through the bond as she drops G0-T0's name like a cold weight.",
         opening_text: "Did you feel the tremor ripple through the station's Exchange minds just now? From Samhan Dobo's cramped stall to Loppak Slusk's guarded suite and Luxa's sharp little schemes, every last one of them hides the same cold dread behind their bluster. They are not afraid of the Telos Security Force. They are terrified of an unseen eye watching Citadel's credit streams from Nar Shaddaa -- a shadow named G0-T0 who never forgets a bounty.",
         replies: [
             TelepathyReplySpec {
@@ -317,6 +336,7 @@ pub const TELEPATHY_BEATS_A: [TelepathyBeatSpec; 8] = [
                 player_text: "[Wisdom 14] You are passing their fear of Nar Shaddaa through the bond to sharpen my focus on the bounty before we even leave Telos.",
                 kreia_rebuttal: "Of course I am. A hunter who knows the shape of the net before stepping onto the Smuggler's Moon rarely dies in a back alley. Remember that name when our course turns Rimward.",
                 planned_vo_resref: "pr_kt2_e1",
+                planned_vo_direction: "Matter-of-fact, flinty candor -- unsentimental strategist openly owning her lesson before Nar Shaddaa.",
                 alignment: AlignmentShift::None,
                 kreia_influence: 8,
                 xp_reward: 350,
@@ -327,6 +347,7 @@ pub const TELEPATHY_BEATS_A: [TelepathyBeatSpec; 8] = [
                 player_text: "[Intelligence 14] If a distant syndicate master monitors Citadel through frightened middlemen, disrupting his local cells starves his intelligence -- or forces him to reveal himself.",
                 kreia_rebuttal: "Exactly so. Pull hard enough on a web's outer threads and the spider must step into the light to repair it. You are beginning to read the galaxy as a single board.",
                 planned_vo_resref: "pr_kt2_e2",
+                planned_vo_direction: "Keen, quiet pride -- chessmaster watching her pupil tug the outer threads of G0-T0's syndicate web.",
                 alignment: AlignmentShift::Undivided(1),
                 kreia_influence: 8,
                 xp_reward: 350,
@@ -337,6 +358,7 @@ pub const TELEPATHY_BEATS_A: [TelepathyBeatSpec; 8] = [
                 player_text: "Whoever watches from Nar Shaddaa, breaking the Exchange's stranglehold here protects ordinary citizens on Citadel Station.",
                 kreia_rebuttal: "Another weed plucked while the root feasts untouched in Hutt space. Still, even blind blows leave bruises -- see that you survive the answer they send back.",
                 planned_vo_resref: "pr_kt2_e3",
+                planned_vo_direction: "Weary, sardonic realism -- faint sigh at surface-level heroics ending with a grim warning about Exchange retaliation.",
                 alignment: AlignmentShift::Light(5),
                 kreia_influence: -4,
                 xp_reward: 200,
@@ -347,6 +369,7 @@ pub const TELEPATHY_BEATS_A: [TelepathyBeatSpec; 8] = [
                 player_text: "Good. Let this unseen crime lord hear my name in his lieutenants' panic. Fear travels faster than any courier.",
                 kreia_rebuttal: "A loud threat draws sharp knives, yet fear well-aimed can make rivals turn on one another before you arrive. Just do not mistake noise for control.",
                 planned_vo_resref: "pr_kt2_e4",
+                planned_vo_direction: "Low, measured critique -- tempering the Exile's loud swagger with cool tactical restraint against syndicate knives.",
                 alignment: AlignmentShift::Dark(6),
                 kreia_influence: 4,
                 xp_reward: 200,
@@ -357,6 +380,7 @@ pub const TELEPATHY_BEATS_A: [TelepathyBeatSpec; 8] = [
                 player_text: "An unseen puppeteer only holds power while his strings stay hidden. Now I know where the threads lead.",
                 kreia_rebuttal: "Yes. Every shadow loses half its terror the moment you map the wall that casts it. Keep that name locked in your thoughts until we reach Nar Shaddaa.",
                 planned_vo_resref: "pr_kt2_e5",
+                planned_vo_direction: "Steady, hushed certainty -- quiet nod of respect as the Exile maps G0-T0's shadow without fear.",
                 alignment: AlignmentShift::Undivided(1),
                 kreia_influence: 6,
                 xp_reward: 250,
@@ -367,6 +391,7 @@ pub const TELEPATHY_BEATS_A: [TelepathyBeatSpec; 8] = [
                 player_text: "Keep your mind-reading to yourself until we actually set foot on Nar Shaddaa.",
                 kreia_rebuttal: "Suit yourself. Forewarning is wasted on those who prefer to meet every ambush blind.",
                 planned_vo_resref: "pr_kt2_e6",
+                planned_vo_direction: "Cool, clipped shrug -- dry dismissal of an Exile who chooses to walk into Hutt-space ambushes blind.",
                 alignment: AlignmentShift::None,
                 kreia_influence: -2,
                 xp_reward: 100,
@@ -382,6 +407,7 @@ pub const TELEPATHY_BEATS_A: [TelepathyBeatSpec; 8] = [
         id: "telos_surface_companion_minds",
         dlg_resref: DLG_KT_SURF,
         opening_vo_resref: "pr_kt3_e0",
+        opening_vo_direction: "Haunting, intimate clinical whisper -- mingling melancholy regret over Bao-Dur's Malachor shrapnel with dark fascination at Atton's frantic pazaak shields.",
         opening_text: "Walk quietly across this scarred crust and listen to the two minds trailing at your heels. Bao-Dur carries Malachor like shrapnel beneath his ribs -- every time he calls you General, he begs for absolution he knows you cannot grant. And our charming pilot? Whenever I brush his skull, he throws up frantic stacks of pazaak cards to bury bloodstained memories he prays you never uncover. How easily grief and guilt can be forged into obedient weapons.",
         replies: [
             TelepathyReplySpec {
@@ -390,6 +416,7 @@ pub const TELEPATHY_BEATS_A: [TelepathyBeatSpec; 8] = [
                 player_text: "[Wisdom 15] Stop! I felt you slip past Bao-Dur's quiet walls and press straight against Atton's shields. Leave their minds untouched, Kreia.",
                 kreia_rebuttal: "So... you caught the touch before I withdrew. Impressive. Do not flatter yourself with outrage, Exile -- you draw wounded souls to you like iron filings to a magnet. If you refuse to know what fractures your companions hide, those fractures will break you both.",
                 planned_vo_resref: "pr_kt3_e1",
+                planned_vo_direction: "Brief, genuine surprise giving way to intense, dark warning -- caught red-handed probing Atton and Bao-Dur yet fiercely defending her lesson.",
                 alignment: AlignmentShift::Undivided(1),
                 kreia_influence: 8,
                 xp_reward: 400,
@@ -400,6 +427,7 @@ pub const TELEPATHY_BEATS_A: [TelepathyBeatSpec; 8] = [
                 player_text: "[Intelligence 14] A pilot who drills mental card games against Force-sensitives was trained to hunt Jedi -- or hide from them. And Bao-Dur built the weapon at Malachor. I do not need you to read a room.",
                 kreia_rebuttal: "Excellent. You noticed the pazaak wall yourself and traced its training back to the war. Keep watching both of them with that cold eye, and neither guilt nor old allegiances will catch you off guard.",
                 planned_vo_resref: "pr_kt3_e2",
+                planned_vo_direction: "Sharp, admiring approval -- genuinely impressed that the Exile independently decoded Atton's pazaak discipline.",
                 alignment: AlignmentShift::None,
                 kreia_influence: 8,
                 xp_reward: 350,
@@ -410,6 +438,7 @@ pub const TELEPATHY_BEATS_A: [TelepathyBeatSpec; 8] = [
                 player_text: "Bao-Dur and Atton are companions, not levers for you to pry open. They have suffered enough without you digging through their scars.",
                 kreia_rebuttal: "Tender loyalty toward broken men -- how very Jedi of you. Remember those words when a buried past turns into a knife in the dark.",
                 planned_vo_resref: "pr_kt3_e3",
+                planned_vo_direction: "Mocking, frosty tenderness turning ominous -- scorning blind companion trust as a knife waiting in the dark.",
                 alignment: AlignmentShift::Light(6),
                 kreia_influence: -4,
                 xp_reward: 200,
@@ -420,6 +449,7 @@ pub const TELEPATHY_BEATS_A: [TelepathyBeatSpec; 8] = [
                 player_text: "A guilty engineer and a killer with secrets. Keep listening to them, Kreia -- every debt they hide is another chain I can pull.",
                 kreia_rebuttal: "Good. Sentiment blinds a commander, while knowing every secret your followers guard turns a ragged crew into instruments that never slip your hand.",
                 planned_vo_resref: "pr_kt3_e4",
+                planned_vo_direction: "Cold, approving commander's cadence -- chilling validation of forging crew secrets into obedient instruments.",
                 alignment: AlignmentShift::Dark(6),
                 kreia_influence: 6,
                 xp_reward: 200,
@@ -430,6 +460,7 @@ pub const TELEPATHY_BEATS_A: [TelepathyBeatSpec; 8] = [
                 player_text: "Everyone who survived Malachor carries fractures. Understanding their weight is clarity; twisting their grief into a leash is your game, not mine.",
                 kreia_rebuttal: "A narrow distinction -- yet you draw it with open eyes rather than blind faith. See that your understanding stays sharper than their ghosts.",
                 planned_vo_resref: "pr_kt3_e5",
+                planned_vo_direction: "Pensive, grudging gravity -- sober respect for an Exile who sees companions' scars clearly without turning cruel.",
                 alignment: AlignmentShift::Undivided(1),
                 kreia_influence: 6,
                 xp_reward: 250,
@@ -440,6 +471,7 @@ pub const TELEPATHY_BEATS_A: [TelepathyBeatSpec; 8] = [
                 player_text: "Watch the Czerka mercenaries ahead, not the private thoughts of my crew.",
                 kreia_rebuttal: "Mercenaries fire from the front, Exile. Secrets strike from behind.",
                 planned_vo_resref: "pr_kt3_e6",
+                planned_vo_direction: "Curt, bone-dry aphorism -- two-beat glacial warning hanging in the Telos wind.",
                 alignment: AlignmentShift::None,
                 kreia_influence: -2,
                 xp_reward: 100,
@@ -455,6 +487,7 @@ pub const TELEPATHY_BEATS_A: [TelepathyBeatSpec; 8] = [
         id: "polar_atris_brianna_secret",
         dlg_resref: DLG_KT_ATRIS,
         opening_vo_resref: "pr_kt4_e0",
+        opening_vo_direction: "Piercing, scalpel-cold intensity -- venomous scorn for Atris's hidden Sith holocrons contrasting with sharp clinical dissection of Brianna's divided heart.",
         opening_text: "Now that the ice of that tomb lies behind us, taste what lingered in the air of Atris's chamber. While she preaches purity in white robes, her mind coils around a hidden vault of Sith holocrons -- whispering dark relics she hoards in secret, drinking their poison while calling it vigilance. And the youngest Handmaiden who follows you? Her thoughts are split straight down the bone: sworn to spy on you for Atris, yet aching to learn the truth of her own Jedi mother.",
         replies: [
             TelepathyReplySpec {
@@ -463,6 +496,7 @@ pub const TELEPATHY_BEATS_A: [TelepathyBeatSpec; 8] = [
                 player_text: "[Wisdom 15] You recognized the whisper of Sith holocrons behind Atris's throne far too easily, Kreia. You know that cold hunger firsthand.",
                 kreia_rebuttal: "Every scholar who stares long enough into the dark learns the cadence of its voice. Do not waste your insight chasing shadows in my past when Atris's hypocrisy still waits in the snow to trap you.",
                 planned_vo_resref: "pr_kt4_e1",
+                planned_vo_direction: "Guarded, defensive steel beneath smooth composure -- deflecting a dangerously accurate strike at her own Sith past.",
                 alignment: AlignmentShift::Undivided(1),
                 kreia_influence: 8,
                 xp_reward: 400,
@@ -473,6 +507,7 @@ pub const TELEPATHY_BEATS_A: [TelepathyBeatSpec; 8] = [
                 player_text: "[Intelligence 14] If Atris dispatched a spy who already doubts her mistress, she handed me an asset, not a threat. Plain truth will turn Brianna faster than suspicion ever could.",
                 kreia_rebuttal: "Sharp. A spy bound by half-truths shatters the moment someone stronger speaks plainly. Give the girl the answers Atris withheld, and Atris's own watcher becomes her undoing.",
                 planned_vo_resref: "pr_kt4_e2",
+                planned_vo_direction: "Crisp, gleeful strategic precision -- relishing the irony of turning Atris's own Handmaiden watcher with plain truth.",
                 alignment: AlignmentShift::None,
                 kreia_influence: 8,
                 xp_reward: 350,
@@ -483,6 +518,7 @@ pub const TELEPATHY_BEATS_A: [TelepathyBeatSpec; 8] = [
                 player_text: "Then Brianna deserves honesty instead of another cage of secrets -- and Atris must be stopped before those relics finish consuming her.",
                 kreia_rebuttal: "You would still save the judge who cast you out, and gentle the blade sent to watch you sleep. Beware that mercy does not blind you when Atris finally drops her mask.",
                 planned_vo_resref: "pr_kt4_e3",
+                planned_vo_direction: "Bitter, incredulous caution -- half-mocking, half-urgent warning that mercy for Atris will invite a deadly ambush.",
                 alignment: AlignmentShift::Light(6),
                 kreia_influence: -2,
                 xp_reward: 200,
@@ -493,6 +529,7 @@ pub const TELEPATHY_BEATS_A: [TelepathyBeatSpec; 8] = [
                 player_text: "A hypocrite rotting in ice and a servant already cracking. When I return to that academy, I will take her holocrons and break her pride alike.",
                 kreia_rebuttal: "Let her drown in her own hollow virtue, then. Just remember that Sith holocrons whisper lies as sweetly as Jedi historians do -- take their knowledge without kneeling to their rot.",
                 planned_vo_resref: "pr_kt4_e4",
+                planned_vo_direction: "Dark, coldly pragmatic mentorship -- endorsing Atris's ruin while firmly warning against kneeling to Sith holocron lies.",
                 alignment: AlignmentShift::Dark(6),
                 kreia_influence: 4,
                 xp_reward: 200,
@@ -503,6 +540,7 @@ pub const TELEPATHY_BEATS_A: [TelepathyBeatSpec; 8] = [
                 player_text: "Atris hoards the Dark in secret while worshipping the Light in public. Both halves destroy her because she refuses to look at either cleanly.",
                 kreia_rebuttal: "At last, someone sees Atris as she truly is: a mirror cracked straight through the middle. Stand whole where she fractured, and neither her holocrons nor her Council will ever own you.",
                 planned_vo_resref: "pr_kt4_e5",
+                planned_vo_direction: "Deep, rare philosophical resonance -- quiet triumph as the Exile diagnoses Atris's split mirror with complete clarity.",
                 alignment: AlignmentShift::Undivided(1),
                 kreia_influence: 8,
                 xp_reward: 250,
@@ -513,6 +551,7 @@ pub const TELEPATHY_BEATS_A: [TelepathyBeatSpec; 8] = [
                 player_text: "We are off the ice, Kreia. Save your post-mortems on Atris for later.",
                 kreia_rebuttal: "She is not done with you, Exile -- and ignoring the rot behind her walls will not keep it from following us across the stars.",
                 planned_vo_resref: "pr_kt4_e6",
+                planned_vo_direction: "Low, prophetic chill -- lingering foreboding as she refuses to let Atris's threat be dismissed.",
                 alignment: AlignmentShift::None,
                 kreia_influence: -2,
                 xp_reward: 100,
@@ -528,6 +567,7 @@ pub const TELEPATHY_BEATS_A: [TelepathyBeatSpec; 8] = [
         id: "nar_shaddaa_psychic_din",
         dlg_resref: DLG_KT_NAR,
         opening_vo_resref: "pr_kt5_e0",
+        opening_vo_direction: "Expansive, oppressive gravity -- opening a floodgate of ten thousand desperate refugee voices, slow relentless cadence grinding like planetary gears.",
         opening_text: "Open your mind for one breath and hear this moon as I hear it. Ten thousand refugee minds pressed into rusted durasteel, screaming silent bargains for food, passage, or mercy -- while Exchange enforcers sell hope by the credit and an unseen puppeteer measures their suffering like ledger ink. Do you recognize the pattern? Mandalorian Wars, Jedi Civil War, endless Cycles of slaughter grinding the weak into the gears of the next cartel.",
         replies: [
             TelepathyReplySpec {
@@ -536,6 +576,7 @@ pub const TELEPATHY_BEATS_A: [TelepathyBeatSpec; 8] = [
                 player_text: "[Wisdom 14] You pushed that chorus of despair into my thoughts on purpose -- not so I would pity them, but so I would resent the Force for letting the Cycle grind on.",
                 kreia_rebuttal: "Would that more Jedi heard it clearly instead of hiding behind serene hymns. Yes, I opened the door so you could feel the weight of what the Force calls balance. Look without flinching, and decide whether such a wheel deserves to keep turning.",
                 planned_vo_resref: "pr_kt5_e1",
+                planned_vo_direction: "Raw, fierce conviction surfacing briefly -- unmasking her bitter hatred of the Force's cruel wheel with stark honesty.",
                 alignment: AlignmentShift::Undivided(1),
                 kreia_influence: 8,
                 xp_reward: 350,
@@ -546,6 +587,7 @@ pub const TELEPATHY_BEATS_A: [TelepathyBeatSpec; 8] = [
                 player_text: "[Intelligence 14] Cycles do not turn by mysticism, Kreia. They turn on credit flows, dock tariffs, and fear. Whoever pulls the Exchange's strings here is running a precision economic trap.",
                 kreia_rebuttal: "Good. Strip away the poetry and look straight at the machinery. Starve the overseers, read the choke points, and you will flush Nar Shaddaa's hidden master out of the dark.",
                 planned_vo_resref: "pr_kt5_e2",
+                planned_vo_direction: "Brisk, appreciative pragmatism -- approving the Exile's cold reduction of Nar Shaddaa's misery into solvable choke points.",
                 alignment: AlignmentShift::None,
                 kreia_influence: 8,
                 xp_reward: 350,
@@ -556,6 +598,7 @@ pub const TELEPATHY_BEATS_A: [TelepathyBeatSpec; 8] = [
                 player_text: "Then every life pulled out of that crush matters. Even if the Cycle turns across centuries, I will not walk past people drowning in front of me.",
                 kreia_rebuttal: "Hand a beggar five credits and watch who cuts his throat ten paces down the walkway. Still... if you insist on charity, at least watch what ripples follow your mercy.",
                 planned_vo_resref: "pr_kt5_e3",
+                planned_vo_direction: "Acidic, iconic Nar Shaddaa bitterness softening slightly into a stern lesson about watching mercy's unintended ripples.",
                 alignment: AlignmentShift::Light(6),
                 kreia_influence: -4,
                 xp_reward: 200,
@@ -566,6 +609,7 @@ pub const TELEPATHY_BEATS_A: [TelepathyBeatSpec; 8] = [
                 player_text: "A moon packed with desperate minds and weak overseers is not a tragedy -- it is dry tinder waiting for someone strong enough to burn it clean.",
                 kreia_rebuttal: "Fire clears brush quickly, Exile, yet ashes pay no tribute and answer no questions. Burn what blocks your path, not what could still be bent to your hand.",
                 planned_vo_resref: "pr_kt5_e4",
+                planned_vo_direction: "Severe, corrective disapproval of wasteful cruelty -- instructing a dark Exile to conserve leverage rather than torch assets.",
                 alignment: AlignmentShift::Dark(6),
                 kreia_influence: 4,
                 xp_reward: 200,
@@ -576,6 +620,7 @@ pub const TELEPATHY_BEATS_A: [TelepathyBeatSpec; 8] = [
                 player_text: "I hear the din without drowning in it. Neither charity nor slaughter breaks the Cycle -- only breaking the hand that profits from turning it.",
                 kreia_rebuttal: "Now you speak like an architect rather than a pilgrim or a butcher. Keep that stillness while we walk these docks, and the moon's puppeteer will find you impossible to read.",
                 planned_vo_resref: "pr_kt5_e5",
+                planned_vo_direction: "Quiet, glowing respect -- rare pride naming the Exile an architect walking steady through Nar Shaddaa's psychic storm.",
                 alignment: AlignmentShift::Undivided(1),
                 kreia_influence: 8,
                 xp_reward: 250,
@@ -586,6 +631,7 @@ pub const TELEPATHY_BEATS_A: [TelepathyBeatSpec; 8] = [
                 player_text: "Shut that psychic noise down, Kreia. I need my focus on the streets ahead.",
                 kreia_rebuttal: "Very well. Block out the chorus if you must -- the moon will shout loud enough on its own soon enough.",
                 planned_vo_resref: "pr_kt5_e6",
+                planned_vo_direction: "Restrained, knowing compliance -- quietly closing the mental channel with dark certainty that the docks will prove her right.",
                 alignment: AlignmentShift::None,
                 kreia_influence: -2,
                 xp_reward: 100,
@@ -601,6 +647,7 @@ pub const TELEPATHY_BEATS_A: [TelepathyBeatSpec; 8] = [
         id: "dantooine_mikal_republic_secret",
         dlg_resref: DLG_KT_MIKAL,
         opening_vo_resref: "pr_kt6_e0",
+        opening_vo_direction: "Cool, suspicious scrutiny with grudging scholarly intrigue -- dissecting Mikal's secret Onasi dispatches while admitting his Cycle research cuts dangerously close.",
         opening_text: "The earnest young scholar among these ruins hides more behind those polite Republic manners than he admits. I slipped past his tidy archival thoughts and found encrypted dispatches meant for Admiral Carth Onasi and Coruscant's Defense Ministry -- quiet reports tracking every surviving Jedi he encounters. Yet do not dismiss him too swiftly: his obsession with historical Cycles cuts remarkably close to the hidden currents driving this war.",
         replies: [
             TelepathyReplySpec {
@@ -609,6 +656,7 @@ pub const TELEPATHY_BEATS_A: [TelepathyBeatSpec; 8] = [
                 player_text: "[Wisdom 14] You resent him because his devotion to the Republic is sincere, yet his research into the Cycles gets uncomfortably close to what you are hiding.",
                 kreia_rebuttal: "An astute stab. Sincere scholars are dangerous precisely because they ask honest questions in rooms built on lies. Watch what patterns he uncovers -- and take care he does not deliver us straight onto a Republic leash.",
                 planned_vo_resref: "pr_kt6_e1",
+                planned_vo_direction: "Tight, wary acknowledgment -- admitting the Exile's stab hit home while keeping her own deeper endgame carefully veiled.",
                 alignment: AlignmentShift::Undivided(1),
                 kreia_influence: 8,
                 xp_reward: 350,
@@ -619,6 +667,7 @@ pub const TELEPATHY_BEATS_A: [TelepathyBeatSpec; 8] = [
                 player_text: "[Intelligence 15] A Republic historian reporting to Admiral Onasi is an open channel into fleet intelligence -- and his Cycle charts map where the Sith strike next. Keep him close.",
                 kreia_rebuttal: "Yes! Every spy is a bridge that carries traffic in both directions. Let him file his reports while you harvest his archives and shape what Coruscant believes about the war.",
                 planned_vo_resref: "pr_kt6_e2",
+                planned_vo_direction: "Sudden, energized intellectual thrill -- rare flash of brisk excitement as the Exile turns Onasi's intelligence channel two-way.",
                 alignment: AlignmentShift::None,
                 kreia_influence: 8,
                 xp_reward: 400,
@@ -629,6 +678,7 @@ pub const TELEPATHY_BEATS_A: [TelepathyBeatSpec; 8] = [
                 player_text: "Mikal is trying to hold a bleeding Republic together with honest work. If he reports to Carth Onasi, good -- we need allies who still care.",
                 kreia_rebuttal: "How comforting it must be to believe an Admiral's good intentions can mend a cracked galaxy. Just remember whose orders he obeys if Coruscant decides a Jedi Exile is an unacceptable risk.",
                 planned_vo_resref: "pr_kt6_e3",
+                planned_vo_direction: "Smooth, cynical irony -- gently puncturing Republic idealism with a chilling reminder of Coruscant's political ruthlessness.",
                 alignment: AlignmentShift::Light(6),
                 kreia_influence: -4,
                 xp_reward: 200,
@@ -639,6 +689,7 @@ pub const TELEPATHY_BEATS_A: [TelepathyBeatSpec; 8] = [
                 player_text: "A Republic spy wearing a historian's smile. I will let him send Onasi only the truths -- or lies -- I choose to feed him.",
                 kreia_rebuttal: "Well said. An unwitting courier is worth twice a hired assassin. Use his devotion to the Republic to steer Onasi's fleets wherever you require them.",
                 planned_vo_resref: "pr_kt6_e4",
+                planned_vo_direction: "Low, velvety Machiavellian approval -- savoring the craft of manipulating an honest courier to steer Republic fleets.",
                 alignment: AlignmentShift::Dark(6),
                 kreia_influence: 6,
                 xp_reward: 200,
@@ -649,6 +700,7 @@ pub const TELEPATHY_BEATS_A: [TelepathyBeatSpec; 8] = [
                 player_text: "Every observer serves some banner, Kreia -- even you. What matters is whether Mikal's Cycles expose the pattern before it swallows Dantooine again.",
                 kreia_rebuttal: "Fair enough. Measure every mind by what it reveals rather than the uniform it wears, and neither his Republic nor these dead Jedi ruins will surprise you.",
                 planned_vo_resref: "pr_kt6_e5",
+                planned_vo_direction: "Measured, understated concession -- quiet nod to an Exile who judges Kreia and Mikal by the same unsentimental standard.",
                 alignment: AlignmentShift::Undivided(1),
                 kreia_influence: 6,
                 xp_reward: 250,
@@ -659,6 +711,7 @@ pub const TELEPATHY_BEATS_A: [TelepathyBeatSpec; 8] = [
                 player_text: "I can weigh Mikal's loyalties myself without you rummaging through his head.",
                 kreia_rebuttal: "Then pay attention to whom he writes when he thinks no one is watching, Exile.",
                 planned_vo_resref: "pr_kt6_e6",
+                planned_vo_direction: "Soft, pointed parting needle -- leaving a quiet seed of suspicion about Mikal's private dispatches.",
                 alignment: AlignmentShift::None,
                 kreia_influence: -2,
                 xp_reward: 100,
@@ -674,6 +727,7 @@ pub const TELEPATHY_BEATS_A: [TelepathyBeatSpec; 8] = [
         id: "onderon_dxun_civil_war_cycle",
         dlg_resref: DLG_KT_OND,
         opening_vo_resref: "pr_kt7_e0",
+        opening_vo_direction: "Storm-heavy, tragic authority -- sweeping across Vaklu's Sith-fed ambition, Talia's secret terror, and Mandalore's aching Malachor ghosts with solemn weight.",
         opening_text: "Feel the storm coiling between this jungle moon and Onderon's throne. General Vaklu's mind burns with Sith-fed ambition -- whispering with dark emissaries while swearing to himself he fights only for Onderon's freedom. Across the palace, Queen Talia trembles in secret, terrified that clinging to a dying Republic will hollow out her world's soul. And behind Mandalore's iron mask? Old ghosts of Malachor, aching for a war grand enough to justify surviving. Civil war is merely the Cycle wearing a crown.",
         replies: [
             TelepathyReplySpec {
@@ -682,6 +736,7 @@ pub const TELEPATHY_BEATS_A: [TelepathyBeatSpec; 8] = [
                 player_text: "[Wisdom 15] You look at Vaklu, Talia, and Mandalore and see only puppets of the Cycle -- because you have already decided peace is impossible while the Force still speaks.",
                 kreia_rebuttal: "Look around you and tell me I am wrong. Every banner on Onderon and Dxun is woven from the ashes of the last crusade. Yet if you can see the whole board without kneeling to despair, perhaps you will carve a different ending than Revan did.",
                 planned_vo_resref: "pr_kt7_e1",
+                planned_vo_direction: "Weary challenge softening into fragile, unspoken hope -- longing for the Exile to succeed where Revan fell short.",
                 alignment: AlignmentShift::Undivided(1),
                 kreia_influence: 8,
                 xp_reward: 400,
@@ -692,6 +747,7 @@ pub const TELEPATHY_BEATS_A: [TelepathyBeatSpec; 8] = [
                 player_text: "[Intelligence 15] Onderon's secession would snap the Republic's frontier supply spine overnight. Whether the Sith back Vaklu out of malice or logistics, Iziz is a keystone -- not just a throne.",
                 kreia_rebuttal: "Exactly right. Lose Onderon, and Telos starves while the Outer Rim fractures into warlord fiefdoms. Strike with that strategic clarity, and you decide far more than who sits in Iziz's palace.",
                 planned_vo_resref: "pr_kt7_e2",
+                planned_vo_direction: "Crisp, commanding approval -- veteran war-room clarity praising the Exile's grand-strategic grasp of Onderon's supply spine.",
                 alignment: AlignmentShift::None,
                 kreia_influence: 8,
                 xp_reward: 400,
@@ -702,6 +758,7 @@ pub const TELEPATHY_BEATS_A: [TelepathyBeatSpec; 8] = [
                 player_text: "Queen Talia is trying to hold her people together without surrendering them to Sith manipulators. Defending a lawful peace is not weakness.",
                 kreia_rebuttal: "Peace bought by leaning on a Senate that cannot defend its own borders is a brittle reed. Still, if you mean to prop up her crown, see that you break the Sith claws reaching for her throne.",
                 planned_vo_resref: "pr_kt7_e3",
+                planned_vo_direction: "Skeptical, pragmatic counsel -- doubting Senate strength while firmly directing the Exile to sever the Sith claws behind Vaklu.",
                 alignment: AlignmentShift::Light(6),
                 kreia_influence: -2,
                 xp_reward: 200,
@@ -712,6 +769,7 @@ pub const TELEPATHY_BEATS_A: [TelepathyBeatSpec; 8] = [
                 player_text: "A frightened queen and a general hungry enough to deal with Sith. Let Onderon burn through its illusions -- the side that cuts deepest deserves the crown.",
                 kreia_rebuttal: "Strength tested in fire reveals what is hollow soon enough. Just remember: a general who rents Sith blades rarely remains master of his own palace once the blood dries.",
                 planned_vo_resref: "pr_kt7_e4",
+                planned_vo_direction: "Dark, seasoned caution -- nodding to crucible fire while warning coldly that renting Sith blades invites betrayal.",
                 alignment: AlignmentShift::Dark(6),
                 kreia_influence: 4,
                 xp_reward: 200,
@@ -722,6 +780,7 @@ pub const TELEPATHY_BEATS_A: [TelepathyBeatSpec; 8] = [
                 player_text: "Vaklu trades one master for a darker one, and Talia clings to a faltering Senate. Breaking the Cycle here means forcing Onderon to face what stands behind both banners.",
                 kreia_rebuttal: "Yes. Strip away both slogans -- royalist nostalgia and separatist pride -- and force the actors to face the real war closing in from the dark. That is worthy of you.",
                 planned_vo_resref: "pr_kt7_e5",
+                planned_vo_direction: "Resonant, deeply earned pride -- rare unguarded approval as the Exile tears away both Iziz banners to expose the true war.",
                 alignment: AlignmentShift::Undivided(1),
                 kreia_influence: 8,
                 xp_reward: 250,
@@ -732,6 +791,7 @@ pub const TELEPATHY_BEATS_A: [TelepathyBeatSpec; 8] = [
                 player_text: "Enough riddles, Kreia. Keep your voice quiet while we move through hostile territory.",
                 kreia_rebuttal: "Silence, then -- until the gunfire in Iziz speaks louder than I ever could.",
                 planned_vo_resref: "pr_kt7_e6",
+                planned_vo_direction: "Low, dry fatalism -- quiet retreat carrying the grim echo of imminent Iziz crossfire.",
                 alignment: AlignmentShift::None,
                 kreia_influence: -2,
                 xp_reward: 100,
@@ -790,6 +850,8 @@ const _: () = {
         assert_ascii_str(beat.id);
         assert_resref(beat.dlg_resref);
         assert_resref(beat.opening_vo_resref);
+        assert_ascii_str(beat.opening_vo_direction);
+        assert!(!beat.opening_vo_direction.is_empty());
         assert_ascii_str(beat.opening_text);
         let mut r = 0;
         while r < beat.replies.len() {
@@ -799,6 +861,8 @@ const _: () = {
             }
             assert_resref(rep.act_script);
             assert_resref(rep.planned_vo_resref);
+            assert_ascii_str(rep.planned_vo_direction);
+            assert!(!rep.planned_vo_direction.is_empty());
             assert_ascii_str(rep.player_text);
             assert_ascii_str(rep.kreia_rebuttal);
             r += 1;
@@ -808,21 +872,22 @@ const _: () = {
 };
 
 /// Returns the complete bespoke AI VO + LIP manifest (`56` Kreia telepathic lines across all 8
-/// Wave 1 beats) for Lane C (`7b4daae5` / `expressive-game-voice-acting` Orpheus-3B pipeline).
+/// Wave 1 beats) with distinct per-line stakes-matched Entry #42 emotional acting direction for
+/// Lane C (`7b4daae5` / `expressive-game-voice-acting` Orpheus-3B pipeline).
 pub fn kreia_telepathy_vo_manifest() -> Vec<KreiaVoManifestEntry> {
     let mut out = Vec::with_capacity(TELEPATHY_BEATS_A.len() * 7);
     for beat in &TELEPATHY_BEATS_A {
         out.push(KreiaVoManifestEntry {
             beat_id: beat.id,
             resref: beat.opening_vo_resref,
-            speaker_note: "Kreia (Force Bond telepathic whisper, subtle cavernous echo DSP)",
+            speaker_note: beat.opening_vo_direction,
             line_text: beat.opening_text,
         });
         for rep in &beat.replies {
             out.push(KreiaVoManifestEntry {
                 beat_id: beat.id,
                 resref: rep.planned_vo_resref,
-                speaker_note: "Kreia (Force Bond telepathic rebuttal, subtle cavernous echo DSP)",
+                speaker_note: rep.planned_vo_direction,
                 line_text: rep.kreia_rebuttal,
             });
         }
@@ -1707,13 +1772,43 @@ mod tests {
             "when Kreia is present in the area, she speaks directly as owner"
         );
 
-        // Audit every beat DLG & VO manifest for pure ASCII, empty speaker, and Rule 10 compliance.
+        // Audit every beat DLG & VO manifest for pure ASCII, empty speaker, Rule 10 compliance,
+        // and distinct per-line stakes-matched acting direction (zero boilerplate repetition!).
         let manifest = kreia_telepathy_vo_manifest();
         assert_eq!(manifest.len(), 56, "8 beats x (1 opening + 6 rebuttals) = 56 VO lines");
+        let mut seen_resrefs = std::collections::HashSet::new();
+        let mut seen_notes = std::collections::HashSet::new();
         for entry in &manifest {
-            assert!(entry.resref.len() <= 16 && entry.resref.is_ascii());
-            assert!(entry.line_text.is_ascii());
+            assert!(
+                !entry.resref.is_empty() && entry.resref.len() <= 16 && entry.resref.is_ascii()
+            );
+            assert!(
+                entry
+                    .resref
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'),
+                "VO ResRef {} must be lowercase ASCII",
+                entry.resref
+            );
+            assert!(seen_resrefs.insert(entry.resref), "duplicate VO ResRef {}", entry.resref);
+            assert!(
+                !entry.speaker_note.is_empty() && entry.speaker_note.is_ascii(),
+                "{}: acting note must be non-empty pure ASCII",
+                entry.resref
+            );
+            assert!(
+                seen_notes.insert(entry.speaker_note),
+                "{}: repeated boilerplate acting note: {}",
+                entry.resref,
+                entry.speaker_note
+            );
+            assert!(!entry.line_text.is_empty() && entry.line_text.is_ascii());
         }
+        assert_eq!(
+            seen_notes.len(),
+            56,
+            "all 56 Kreia telepathy lines must carry distinct per-line acting direction"
+        );
         for beat in &TELEPATHY_BEATS_A {
             for &present in &[false, true] {
                 let dlg = build_telepathy_dlg(beat, present);
