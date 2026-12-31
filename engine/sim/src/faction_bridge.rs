@@ -1450,10 +1450,10 @@ pub fn format_faction_dossier_summary(runner: &Runner) -> String {
     if q1 != 0 || q2 != 0 || q3 != 0 || court != 0 {
         lines.push(String::new());
         lines.push("== TELOS SURFACE DISPUTE RECORD ==".to_string());
-        lines.push(format!("- Shield Aquifer (231tel): {}", dispute_label(q1)));
-        lines.push(format!("- Canyon Markers (233tel): {}", dispute_label(q2)));
-        lines.push(format!("- Base Charter   (232tel): {}", dispute_label(q3)));
-        lines.push(format!("- Land Court Mediation   : {}", court_label(court)));
+        lines.push(format!("- Shield Aquifer (Landing Ridge)   : {}", dispute_label(q1)));
+        lines.push(format!("- Canyon Markers (Czerka Outskirts): {}", dispute_label(q2)));
+        lines.push(format!("- Base Charter   (Military Sublevel): {}", dispute_label(q3)));
+        lines.push(format!("- Land Court Mediation              : {}", court_label(court)));
     }
 
     if goto_open && read_raw_u8(runner, GLOBAL_ECON_INIT) != 0 {
@@ -1840,7 +1840,10 @@ mod tests {
         let summary = format_faction_dossier_summary(&r);
         assert!(summary.is_ascii());
         assert!(summary.contains("Ithorian Restoration Project"));
-        assert!(summary.contains("Shield Aquifer (231tel): Ithorian Restoration"));
+        assert!(summary.contains("Shield Aquifer (Landing Ridge)"));
+        for raw_mod in ["201tel", "231tel", "232tel", "233tel"] {
+            assert!(!summary.to_ascii_lowercase().contains(raw_mod));
+        }
         let dlg = build_faction_dossier_dlg(&r);
         assert!(dlg.ok);
         for node in dlg.entries.iter().chain(dlg.replies.iter()) {

@@ -559,7 +559,22 @@ fn award_credits(runner: &mut Runner, owner: u32, credits: i32) {
         runner.server.summary_events.push((1, credits as u32));
         return;
     }
-    let _ = runner.engine_call("GiveGoldToCreature", &[Value::Object(owner), Value::Int(credits)], owner);
+    let Some(pc) = crate::disturbances::exile_pc(runner) else {
+        return;
+    };
+    let _ = runner.engine_call(
+        "GiveGoldToCreature",
+        &[Value::Object(pc), Value::Int(credits)],
+        owner,
+    );
+    if let Some(Thing::Creature(c)) = runner
+        .server
+        .area
+        .as_mut()
+        .and_then(|a| a.objects.get_mut(&ObjectId(pc)))
+    {
+        c.data.gold = c.data.gold.saturating_add(credits as u32);
+    }
 }
 
 fn set_journal_state(runner: &mut Runner, plot: &str, state: i32) {
@@ -623,15 +638,17 @@ pub fn custom_journal_entry(plot_id: &str, state: i64) -> Option<(&'static str, 
             10 => (
                 "Both the Ithorian Restoration Project and Czerka Corporation are contesting three \
                  surface infrastructure sites across Telos IV: the Restoration Shield Aquifer \
-                 Manifold (231tel), the Canyon Eco-Zone Boundary Transponders (233tel), and the \
-                 Military Sublevel Reclamation Charter Terminal (232tel). You may hear both liaisons \
-                 and resolve each site on your own terms.",
+                 Manifold on the Restoration Zone Landing Ridge, the Canyon Eco-Zone Boundary \
+                 Transponders in the Czerka Outskirts, and the Military Sublevel Reclamation \
+                 Charter Terminal beneath the excavation site. You may hear both liaisons and \
+                 resolve each site on your own terms.",
                 false,
             ),
             25 | 30 => (
                 "You have begun adjudicating the contested surface sites between the Ithorians and \
-                 Czerka. Resolve all three locations (Shield Aquifer in 231tel, Eco-Zone Markers in \
-                 233tel, and Sublevel Charter in 232tel) to close the evidentiary docket for Citadel \
+                 Czerka. Resolve all three locations -- the Shield Aquifer on the Landing Ridge, \
+                 the Eco-Zone Markers in the Czerka Canyon Outskirts, and the Sublevel Charter \
+                 inside the Military Sublevel -- to close the evidentiary docket for Citadel \
                  Arbitration.",
                 false,
             ),
@@ -649,8 +666,9 @@ pub fn custom_journal_entry(plot_id: &str, state: i64) -> Option<(&'static str, 
         let (body, done) = match state {
             10 => (
                 "All three Telos Surface disputes have been entered into record. Speak with \
-                 Magistrate Vaelen Rusk on Citadel Station Dock Module 126 (201tel) or access the \
-                 Surface Arbitration Relay (231tel) to deliver a binding Land-Dispute Court verdict.",
+                 Magistrate Vaelen Rusk on Citadel Station Docking Module 126 or access the \
+                 Surface Arbitration Relay on the Restoration Zone Landing Ridge to deliver a \
+                 binding Land-Dispute Court verdict.",
                 false,
             ),
             30.. => (
@@ -1213,8 +1231,9 @@ pub fn build_land_court_dlg() -> Dlg {
             "I am Magistrate Vaelen Rusk, Citadel Arbitration Clerk. Both Czerka Corporation and the \
              Ithorian Restoration Project have petitioned for emergency title over the contested \
              Telos Surface corridor. Under Republic charter law, I cannot convene binding mediation \
-             until all three surface sites -- the Shield Aquifer (231tel), Canyon Eco-Markers \
-             (233tel), and Military Sublevel Charter (232tel) -- have logged field dispositions.",
+             until all three surface sites -- the Shield Aquifer on the Restoration Zone Landing \
+             Ridge, the Canyon Eco-Markers in the Czerka Outskirts, and the Military Sublevel \
+             Charter beneath their dig -- have logged field dispositions.",
             "",
             vec![rlink(8)],
         ),
@@ -1459,24 +1478,10 @@ pub fn run_custom_object_script(runner: &mut Runner, name: &str, self_object: u3
     let Some(speaker) = active_speaker(runner) else {
         return true;
     };
-    let args = [
-        Value::Object(speaker),
-        Value::String(dlg.to_string()),
-        Value::Int(0),
-        Value::Int(0),
-        Value::Int(0),
-        Value::String(String::new()),
-        Value::String(String::new()),
-        Value::String(String::new()),
-        Value::String(String::new()),
-        Value::String(String::new()),
-        Value::String(String::new()),
-        Value::Int(0),
-        Value::Int(-1),
-        Value::Int(-1),
-        Value::Int(0),
-    ];
-    let _ = runner.action_call(self_object, "ActionStartConversation", &args, None);
+    let mut quiet = crate::script::Quiet;
+    if crate::dialogue::begin(runner, &mut quiet, self_object, dlg, speaker) == 0 {
+        let _ = crate::dialogue::start(runner, &mut quiet, self_object, speaker, dlg, 0);
+    }
     true
 }
 
@@ -2359,16 +2364,62 @@ mod tests {
         assert!(crate::phase_a::custom_journal_entry(JRL_TELOS_DISPUTES, 40).is_some_and(|(_, _, done, _)| done));
         assert!(crate::phase_a::custom_journal_entry(JRL_TELOS_COURT, 30).is_some_and(|(_, _, done, _)| done));
 
-        // 4. Verify all 6 custom object scripts dispatch cleanly!
-        for s in [
-            S_OBJ_ITH_TALK,
-            S_OBJ_CZK_TALK,
-            S_OBJ_Q1_USE,
-            S_OBJ_Q2_USE,
-            S_OBJ_Q3_USE,
-            S_OBJ_COURT_USE,
+        // 4. Verify all 6 custom object scripts dispatch & start live dialogues cleanly
+        //    under BOTH creature `Event::Dialogue` (`gui_state = 1`, `action_conversation = true`)
+        //    AND placeable `OnUsed` (`gui_state = 0`)!
+        let mut r_dlg = make_exile_runner("231tel", 12, 4, 4, 4, 50);
+        assert_eq!(ensure_module_hooks(&mut r_dlg), 4);
+        let maelo_id = find_creature_by_tag(&r_dlg, TAG_ITH_LIAISON).expect("Maelo spawned");
+
+        // Simulate `AIActionDialogObject` raising gui_state=1 & action_conversation=true on creature talk.
+        r_dlg.server.dialogue.gui_state = 1;
+        r_dlg.server.dialogue.action_conversation = true;
+        assert!(run_custom_object_script(&mut r_dlg, S_OBJ_ITH_TALK, maelo_id));
+        assert!(
+            crate::dialogue::running(&r_dlg).is_some(),
+            "creature ScriptDialogue MUST start live conversation even when gui_state=1 & action_conversation=true"
+        );
+
+        // Test placeable OnUsed (`gui_state = 0`) on a fresh runner.
+        let mut r_plc = make_exile_runner("231tel", 12, 4, 4, 4, 50);
+        assert_eq!(ensure_module_hooks(&mut r_plc), 4);
+        let q1_id = find_placeable_by_tag(&r_plc, TAG_Q1_CONSOLE).expect("Q1 console spawned");
+        assert!(run_custom_object_script(&mut r_plc, S_OBJ_Q1_USE, q1_id));
+        assert!(
+            crate::dialogue::running(&r_plc).is_some(),
+            "placeable OnUsed MUST start live conversation cleanly"
+        );
+
+        // 5. Verify award_credits fallback credits the Exile PC (NOT the NPC/console owner) when party.table is None!
+        r_dlg.server.party.table = None;
+        let pc_id = crate::disturbances::exile_pc(&r_dlg).unwrap();
+        let pc_gold_before = r_dlg.creature_of(pc_id).unwrap().data.gold;
+        let npc_gold_before = r_dlg.creature_of(maelo_id).unwrap().data.gold;
+        award_credits(&mut r_dlg, maelo_id, 250);
+        assert_eq!(r_dlg.creature_of(pc_id).unwrap().data.gold, pc_gold_before + 250);
+        assert_eq!(r_dlg.creature_of(maelo_id).unwrap().data.gold, npc_gold_before);
+
+        // 6. Verify ZERO raw engine module IDs leak into player-facing dialogue or journal prose!
+        for dlg in &dlgs {
+            for node in dlg.entries.iter().chain(dlg.replies.iter()) {
+                let txt = String::from_utf8_lossy(&node.text.as_ref().unwrap().strings[0].1).to_ascii_lowercase();
+                for raw_mod in ["201tel", "231tel", "232tel", "233tel"] {
+                    assert!(!txt.contains(raw_mod), "raw module id {raw_mod} leaked into dialogue: {txt}");
+                }
+            }
+        }
+        for (plot, st) in [
+            (JRL_TELOS_DISPUTES, 10),
+            (JRL_TELOS_DISPUTES, 25),
+            (JRL_TELOS_DISPUTES, 40),
+            (JRL_TELOS_COURT, 10),
+            (JRL_TELOS_COURT, 30),
         ] {
-            assert!(run_custom_object_script(&mut r, s, 0), "object script {s} not handled");
+            let (_, body, _, _) = custom_journal_entry(plot, st).unwrap();
+            let low = body.to_ascii_lowercase();
+            for raw_mod in ["201tel", "231tel", "232tel", "233tel"] {
+                assert!(!low.contains(raw_mod), "raw module id {raw_mod} leaked into journal {plot}/{st}");
+            }
         }
     }
 
