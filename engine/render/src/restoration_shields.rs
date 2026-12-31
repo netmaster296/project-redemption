@@ -446,14 +446,16 @@ fn apply_telos_surface_sky_and_shields_inner(
 
     // 2. High-altitude animated additive Restoration Shield canopy beams & stratospheric link arcs (`231tel`)
     if module == "231tel" {
-        // Permanently remove orphaned vanilla `231telD` additive `Water_misty*` pylon-base mist
-        // emitters AND any non-bird `231telSB` vanilla force-wall glow emitters (which otherwise
-        // cast blinding cyan-green bloom pillars along the shoreline/pylon bases!), hide any
-        // leftover vanilla `TEL_Force_Wall_1`/`TEL_Force_Wall_2` meshes, and clear nearby lens flares.
+        // Silence orphaned vanilla `231telD` additive `Water_misty*` pylon-base mist emitters AND
+        // any non-bird `231telSB` vanilla force-wall glow emitters IN PLACE (never `retain`/`remove`
+        // from `scene.emitters`, because `SceneInstance::chunk_of` and weather/FX rigs hold raw
+        // `scene.emitters` indices — shifting indices glued `PLC_JunkBin01` plasteel cylinder
+        // shards onto `p_baodurbb:beamflame`!). Also hide leftover vanilla `TEL_Force_Wall_*`
+        // meshes and clear nearby pylon lens flares.
         let instances_ref = &scene.instances;
-        scene.emitters.retain(|em| {
+        for em in &mut scene.emitters {
             let Some(inst) = instances_ref.get(em.instance) else {
-                return true;
+                continue;
             };
             let node_low = inst
                 .model
@@ -461,16 +463,23 @@ fn apply_telos_surface_sky_and_shields_inner(
                 .get(em.node)
                 .map(|n| n.name.to_ascii_lowercase())
                 .unwrap_or_default();
-            if node_low.starts_with("water_misty") {
-                return false;
-            }
             let mdl_low = inst.model.name.to_ascii_lowercase();
             let tex_low = em.emitter.def.texture.trim().to_ascii_lowercase();
-            if mdl_low.ends_with("telsb") && !tex_low.contains("bird") {
-                return false;
+            let silence = node_low.starts_with("water_misty")
+                || (mdl_low.ends_with("telsb") && !tex_low.contains("bird"));
+            if silence {
+                em.emitter.def.update = crate::particles::Update::Explosion;
+                em.emitter.def.chunk = None;
+                em.emitter.base.set(crate::particles::key::BIRTHRATE, &[0.0]);
+                em.emitter.base.set(crate::particles::key::LIFE_EXP, &[0.0]);
+                em.emitter.values.set(crate::particles::key::BIRTHRATE, &[0.0]);
+                em.emitter.values.set(crate::particles::key::LIFE_EXP, &[0.0]);
+                em.emitter.particles.clear();
+                em.emitter.blasts.clear();
+                em.emitter.detonate = false;
+                em.texture = None;
             }
-            true
-        });
+        }
         for item in &mut scene.items {
             let tex_low = item
                 .material
@@ -869,5 +878,128 @@ mod tests {
         assert_eq!(st.canopy_beams_added, 0, "231tel-specific pylon plumes must NOT spawn in 233tel");
         assert_eq!(st.beacons.len(), 0);
         assert_eq!(st.sun_shafts_added, 2);
+    }
+
+    #[test]
+    fn telos_231_silences_water_misty_in_place_without_shifting_chunk_of_indices() {
+        use crate::particles::{Emitter, EmitterDef, Particle, ParticleBlend, Placement, Render, Update, Values, key};
+        use crate::scene::SceneEmitter;
+        use tsl_formats::mdl::Model;
+
+        let mut scene = Scene::blank();
+        scene.area_module = "231tel".to_string();
+
+        let add_dummy = |scene: &mut Scene, model_name: &str, node_name: &str, chunk_of: Option<usize>| -> usize {
+            let ascii = format!(
+                "newmodel {model_name}\n\
+                 beginmodelgeom {model_name}\n\
+                 node dummy {node_name}\n\
+                   parent NULL\n\
+                 endnode\n\
+                 endmodelgeom {model_name}\n\
+                 donemodel {model_name}\n"
+            );
+            let model = Model::parse_ascii(ascii.as_bytes()).expect("parse dummy mdl");
+            let placed = Placed {
+                kind: ObjectKind::Room,
+                object: None,
+                model: model_name.to_string(),
+                position: [0.0; 3],
+                facing: 0.0,
+                head: None,
+                head_texture: None,
+                texture: None,
+                tweak_colour: None,
+                animation: None,
+                weapons: Vec::new(),
+                client: None,
+                template: model_name.to_string(),
+            };
+            let idx = scene.add_instance_for_test(Rc::new(model), placed, None, false);
+            scene.instances[idx].chunk_of = chunk_of;
+            idx
+        };
+
+        // Inst 0: 231telD room holding `Water_misty01` (emitter idx 0)
+        // Inst 1: PLC_PlstcCrt holding `ChunkyEmitTech52` (emitter idx 1)
+        // Inst 2: PLC_JunkBin01 chunk mesh bound to `chunk_of = Some(1)`
+        // Inst 3: p_baodurbb holding `beamflame` (emitter idx 2)
+        let inst_room = add_dummy(&mut scene, "231telD", "Water_misty01", None);
+        let inst_crate = add_dummy(&mut scene, "PLC_PlstcCrt", "ChunkyEmitTech52", None);
+        let inst_chunk = add_dummy(&mut scene, "PLC_JunkBin01", "PLC_JunkBin01", Some(1));
+        let inst_baodur = add_dummy(&mut scene, "p_baodurbb", "beamflame", None);
+
+        let make_em = |inst: usize, update: Update, tex: &str, chunk: Option<&str>, birthrate: f32| {
+            let mut base = Values::default();
+            base.set(key::BIRTHRATE, &[birthrate]);
+            base.set(key::LIFE_EXP, &[2.0]);
+            let mut emitter = Emitter::new(
+                EmitterDef {
+                    update,
+                    render: Render::Normal,
+                    blend: ParticleBlend::Lighten,
+                    spawn_type: 0,
+                    flags: 0,
+                    grid: (1, 1),
+                    texture: tex.to_string(),
+                    chunk: chunk.map(str::to_string),
+                    two_sided: false,
+                    looping: true,
+                    render_order: 0,
+                    branch_count: 0,
+                    smoothing: false,
+                    frame_blending: false,
+                },
+                base,
+            );
+            emitter.particles.push(Particle {
+                pos: Vec3::new(1.0, 2.0, 3.0),
+                ..Default::default()
+            });
+            SceneEmitter {
+                instance: inst,
+                node: 0,
+                emitter,
+                texture: Some(Rc::new(make_rgba_loaded_texture(tex, 2, 2, vec![255; 16]))),
+                fogged: false,
+                anim_time: None,
+                target: None,
+            }
+        };
+
+        scene.emitters.push(make_em(inst_room, Update::Fountain, "fx_mist", None, 12.0));
+        scene.emitters.push(make_em(inst_crate, Update::Explosion, "", Some("PLC_JunkBin01"), 0.0));
+        scene.emitters.push(make_em(inst_baodur, Update::Fountain, "fx_baodur_arm", None, 8.0));
+        // Clear PLC_PlstcCrt unexploded chunk particles; keep Water_misty + Bao-Dur live.
+        scene.emitters[1].emitter.particles.clear();
+
+        let proc_ray = build_procedural_beam_texture("__test_ray", 32, 64, [0.24, 0.72, 0.78], [0.78, 0.70, 0.36], true);
+        let _ = apply_telos_surface_sky_and_shields_inner(&mut scene, "231tel", None, proc_ray);
+
+        // Emitter Vec length and chunk_of binding MUST NOT shift!
+        assert_eq!(scene.emitters.len(), 3, "scene.emitters must stay index-stable (append-only)");
+        assert_eq!(scene.instances[inst_chunk].chunk_of, Some(1));
+        assert_eq!(scene.emitters[1].instance, inst_crate, "index 1 must still be PLC_PlstcCrt, NOT Bao-Dur");
+        assert!(scene.emitters[1].emitter.particles.is_empty(), "unexploded plasteel crate must stay empty");
+        assert_eq!(scene.emitters[2].instance, inst_baodur, "Bao-Dur beamflame must remain at index 2");
+        assert_eq!(scene.emitters[2].emitter.particles.len(), 1, "Bao-Dur arm glow must remain intact");
+
+        // Water_misty01 at index 0 must be silenced in place and emit 0 particles when stepped.
+        assert_eq!(scene.emitters[0].emitter.def.update, Update::Explosion);
+        assert!(scene.emitters[0].emitter.particles.is_empty());
+        assert!(scene.emitters[0].texture.is_none());
+        assert_eq!(scene.emitters[0].emitter.base.get(key::BIRTHRATE), 0.0);
+        let mut rng = crate::grass::MsvcRand::seed(42);
+        let at = Placement {
+            world: glam::Mat4::IDENTITY,
+            gob: None,
+            scale: 1.0,
+            target: None,
+            local: glam::Quat::IDENTITY,
+            wind: None,
+            fade: None,
+        };
+        scene.emitters[0].emitter.step(&at, 0.5, &mut rng);
+        assert!(scene.emitters[0].emitter.particles.is_empty(), "silenced Water_misty01 must spawn 0 particles");
     }
 }
