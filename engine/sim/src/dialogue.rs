@@ -649,6 +649,9 @@ pub fn load(runner: &Runner, resref: &str) -> Option<Dlg> {
     if let Some(patched) = crate::citadel_hangar_shop::patch_dialogue_if_needed(&key, &d) {
         d = patched;
     }
+    if let Some(patched) = crate::dual_companions::patch_dialogue_if_needed(&key, &d, runner) {
+        d = patched;
+    }
     if let Some(patched) = crate::alignment_choices::patch_dialogue_if_needed(&key, &d) {
         return Some(patched);
     }
@@ -687,6 +690,7 @@ pub fn run_vm(runner: &mut Runner, observer: &mut dyn Observer, name: &[u8], obj
         .or_else(|| crate::midgame_factions::run_custom_dialogue_script(runner, &name, object))
         .or_else(|| crate::resonance_cascades::run_custom_dialogue_script(runner, &name, object))
         .or_else(|| crate::cycles_echoes::run_custom_dialogue_script(runner, &name, object))
+        .or_else(|| crate::dual_companions::run_custom_dialogue_script(runner, &name, object))
         .or_else(|| {
             let hooks = runner.server.dialogue.custom_script_hooks.clone();
             for hook in hooks {
@@ -720,6 +724,7 @@ pub fn run_vm(runner: &mut Runner, observer: &mut dyn Observer, name: &[u8], obj
         || crate::telos_palindrome::run_custom_object_script(runner, &name, object)
         || crate::kreia_telepathy::run_custom_object_script(runner, &name, object)
         || crate::cycles_echoes::run_custom_object_script(runner, &name, object)
+        || crate::dual_companions::run_custom_object_script(runner, &name, object)
     {
         runner.server.dialogue.notes.push(Note::Script { name, object, ran: 1, result: None });
         return 1;

@@ -39,6 +39,7 @@ pub mod dialogue;
 pub mod dialogue_start;
 pub mod dialogue_walk;
 pub mod disturbances;
+pub mod dual_companions;
 pub mod phase_a;
 pub mod phase_b;
 pub mod phase_c;
