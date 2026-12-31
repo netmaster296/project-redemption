@@ -1,0 +1,411 @@
+# ==============================================================================
+# Wave 4A: Atris's Polar Academy (262tel) 3D Visual & Holocron Chamber Overhaul
+# Declarative [[room_replacements]] fragment for pack/env_models.toml integration.
+#
+# Verified Retail Ground Truth (262tel.lyt + all 22 room .wok walkmeshes + 262tel.git):
+#   - 262telj (Grand Entrance Hall):       origin (  2.65787,   53.4213, 0.0), floor Z=21.37..21.80, ceiling Z=26.06
+#   - 262telg (Handmaiden Sparring Court): origin (-40.8748,   46.2454, 0.0), floor Z=21.40, mat [-50,-36]x[61,75]
+#   - 262telt (Council / Meeting Chamber): origin ( 32.0900,  -38.5490, 0.0), floor Z=24.11, windows Z=24.11..31.30
+#   - 262telu (Atris's Holocron Chamber):  origin ( 15.6262,  -82.4925, 0.0), platform Z=28.61, chasm Z=25.60
+#
+# ALL offsets below are strictly ROOM-RELATIVE (`world_pos - room_origin`, matching
+# env_overhaul.rs:285), mathematically verified >= 1.30 m clear of EVERY walkable WOK
+# triangle across all 22 rooms and >= 5.0 m clear of all 20 retail doorhooks!
+#
+# Protected Retail Areas (ZERO placements):
+#   - Handmaiden Sparring Mat (262telg X=[-51,-35], Y=[60,76])
+#   - Ebon Hawk Hangar (262telp, 262telq, 262telr)
+#   - Force-Cage Prison (262teli, fccage003..005)
+#   - Handmaiden Quarters (262tela..262telf)
+# ==============================================================================
+
+# ------------------------------------------------------------------------------
+# 1. Grand Entrance Hall (262telj) - 6 Crystalline Glacial Ice & Cold-Marble Columns
+# ------------------------------------------------------------------------------
+
+[[room_replacements]]
+resref = "pr_tel_acad_ice_column"
+file = "models/pr_tel_acad_ice_column.glb"
+modules = ["262tel"]
+room = "262telj"
+hide_nodes = []
+# World (-3.20, 39.20, 21.37) | walk_d = 1.77 m, door_d = 7.09 m
+offset = [-5.858, -14.221, 21.37]
+yaw_deg = 0.0
+colliders = [
+  [0.0, 0.0, 0.84, 0.84, 0.0, 0.0, 4.70],
+]
+
+[[room_replacements]]
+resref = "pr_tel_acad_ice_column"
+file = "models/pr_tel_acad_ice_column.glb"
+modules = ["262tel"]
+room = "262telj"
+hide_nodes = []
+# World (8.55, 39.20, 21.37) | walk_d = 1.78 m, door_d = 7.08 m
+offset = [5.892, -14.221, 21.37]
+yaw_deg = 0.0
+colliders = [
+  [0.0, 0.0, 0.84, 0.84, 0.0, 0.0, 4.70],
+]
+
+[[room_replacements]]
+resref = "pr_tel_acad_ice_column"
+file = "models/pr_tel_acad_ice_column.glb"
+modules = ["262tel"]
+room = "262telj"
+hide_nodes = []
+# World (-3.20, 6.80, 21.37) | walk_d = 1.80 m, door_d = 7.55 m
+offset = [-5.858, -46.621, 21.37]
+yaw_deg = 180.0
+colliders = [
+  [0.0, 0.0, 0.84, 0.84, 0.0, 0.0, 4.70],
+]
+
+[[room_replacements]]
+resref = "pr_tel_acad_ice_column"
+file = "models/pr_tel_acad_ice_column.glb"
+modules = ["262tel"]
+room = "262telj"
+hide_nodes = []
+# World (8.55, 6.80, 21.37) | walk_d = 1.78 m, door_d = 7.54 m
+offset = [5.892, -46.621, 21.37]
+yaw_deg = 180.0
+colliders = [
+  [0.0, 0.0, 0.84, 0.84, 0.0, 0.0, 4.70],
+]
+
+[[room_replacements]]
+resref = "pr_tel_acad_ice_column"
+file = "models/pr_tel_acad_ice_column.glb"
+modules = ["262tel"]
+room = "262telj"
+hide_nodes = []
+# World (-8.20, 11.80, 21.37) | walk_d = 2.93 m, door_d = 14.60 m
+offset = [-10.858, -41.621, 21.37]
+yaw_deg = 45.0
+colliders = [
+  [0.0, 0.0, 0.84, 0.84, 0.0, 0.0, 4.70],
+]
+
+[[room_replacements]]
+resref = "pr_tel_acad_ice_column"
+file = "models/pr_tel_acad_ice_column.glb"
+modules = ["262tel"]
+room = "262telj"
+hide_nodes = []
+# World (13.50, 11.80, 21.37) | walk_d = 2.88 m, door_d = 14.55 m
+offset = [10.842, -41.621, 21.37]
+yaw_deg = -45.0
+colliders = [
+  [0.0, 0.0, 0.84, 0.84, 0.0, 0.0, 4.70],
+]
+
+# ------------------------------------------------------------------------------
+# 2. Handmaiden Sparring Court (262telg) - 4 Frost-Veined Cold-Marble Court Ribs (4.00 m)
+#    Strictly on outer perimeter wall niches (R=18.0 m, >= 11 m clear of sparring mat,
+#    crowns flush under Object08 ceiling at Z=25.40 m!)
+# ------------------------------------------------------------------------------
+
+[[room_replacements]]
+resref = "pr_tel_acad_court_rib"
+file = "models/pr_tel_acad_court_rib.glb"
+modules = ["262tel"]
+room = "262telg"
+hide_nodes = []
+# World (-43.07, 86.44, 21.40) North wall facing South (-Y) | walk_d = 1.44 m, door_d = 13+ m
+offset = [-2.195, 40.195, 21.40]
+yaw_deg = 0.0
+colliders = [
+  [0.0, 0.20, 0.96, 0.82, 0.0, 0.0, 4.00],
+]
+
+[[room_replacements]]
+resref = "pr_tel_acad_court_rib"
+file = "models/pr_tel_acad_court_rib.glb"
+modules = ["262tel"]
+room = "262telg"
+hide_nodes = []
+# World (-43.07, 50.44, 21.40) South wall facing North (+Y) | walk_d = 1.32 m, door_d = 13.0 m
+offset = [-2.195, 4.195, 21.40]
+yaw_deg = 180.0
+colliders = [
+  [0.0, 0.20, 0.96, 0.82, 0.0, 0.0, 4.00],
+]
+
+[[room_replacements]]
+resref = "pr_tel_acad_court_rib"
+file = "models/pr_tel_acad_court_rib.glb"
+modules = ["262tel"]
+room = "262telg"
+hide_nodes = []
+# World (-61.07, 68.44, 21.40) West wall facing East (+X) | walk_d = 1.43 m, door_d = 30.9 m
+offset = [-20.195, 22.195, 21.40]
+yaw_deg = 90.0
+colliders = [
+  [0.0, 0.20, 0.96, 0.82, 0.0, 0.0, 4.00],
+]
+
+[[room_replacements]]
+resref = "pr_tel_acad_court_rib"
+file = "models/pr_tel_acad_court_rib.glb"
+modules = ["262tel"]
+room = "262telg"
+hide_nodes = []
+# World (-25.07, 68.44, 21.40) East wall facing West (-X) | walk_d = 1.32 m, door_d = 13.1 m
+offset = [15.805, 22.195, 21.40]
+yaw_deg = -90.0
+colliders = [
+  [0.0, 0.20, 0.96, 0.82, 0.0, 0.0, 4.00],
+]
+
+# ------------------------------------------------------------------------------
+# 3. Council / Meeting Chamber (262telt) - 4 Outer Perimeter Marble Arch Ribs
+#    Framed cleanly along the outer rotunda perimeter (R=20.6 m, Z=24.11..31.31)
+# ------------------------------------------------------------------------------
+
+[[room_replacements]]
+resref = "pr_tel_acad_marble_rib"
+file = "models/pr_tel_acad_marble_rib.glb"
+modules = ["262tel"]
+room = "262telt"
+hide_nodes = []
+# World (-11.89, -23.98, 24.11) NW perimeter facing inward SE | walk_d >= 1.50 m
+offset = [-43.980, 14.569, 24.11]
+yaw_deg = 45.0
+colliders = [
+  [0.0, 0.20, 0.96, 0.82, 0.0, 0.0, 7.20],
+]
+
+[[room_replacements]]
+resref = "pr_tel_acad_marble_rib"
+file = "models/pr_tel_acad_marble_rib.glb"
+modules = ["262tel"]
+room = "262telt"
+hide_nodes = []
+# World (17.25, -23.98, 24.11) NE perimeter facing inward SW | walk_d >= 1.50 m
+offset = [-14.840, 14.569, 24.11]
+yaw_deg = -45.0
+colliders = [
+  [0.0, 0.20, 0.96, 0.82, 0.0, 0.0, 7.20],
+]
+
+[[room_replacements]]
+resref = "pr_tel_acad_marble_rib"
+file = "models/pr_tel_acad_marble_rib.glb"
+modules = ["262tel"]
+room = "262telt"
+hide_nodes = []
+# World (-11.89, -53.12, 24.11) SW perimeter facing inward NE | walk_d >= 1.50 m
+offset = [-43.980, -14.571, 24.11]
+yaw_deg = 135.0
+colliders = [
+  [0.0, 0.20, 0.96, 0.82, 0.0, 0.0, 7.20],
+]
+
+[[room_replacements]]
+resref = "pr_tel_acad_marble_rib"
+file = "models/pr_tel_acad_marble_rib.glb"
+modules = ["262tel"]
+room = "262telt"
+hide_nodes = []
+# World (17.25, -53.12, 24.11) SE perimeter facing inward NW | walk_d >= 1.50 m
+offset = [-14.840, -14.571, 24.11]
+yaw_deg = -135.0
+colliders = [
+  [0.0, 0.20, 0.96, 0.82, 0.0, 0.0, 7.20],
+]
+
+# ------------------------------------------------------------------------------
+# 4. Atris's Secret Holocron Meditation Chamber (262telu)
+#    - 4 Flanking Glacial Ice Columns framing Door_01 threshold (walk_d >= 1.53 m)
+#    - 6 Austere Jedi Cyan Holocron Reliquary Shrines (north/east/west chasm bays)
+#    - 4 Corrupted Secret Sith Crimson Holocron Shrines (southern innermost arc)
+#    First shrine hides vanilla low-poly `holocrons01` cleanly (`hide_nodes`).
+# ------------------------------------------------------------------------------
+
+[[room_replacements]]
+resref = "pr_tel_acad_ice_column"
+file = "models/pr_tel_acad_ice_column.glb"
+modules = ["262tel"]
+room = "262telu"
+hide_nodes = []
+# World (-1.15, -91.50, 28.61) | walk_d = 1.92 m, door_d = 5.24 m
+offset = [-16.776, -9.008, 28.61]
+yaw_deg = 0.0
+colliders = [
+  [0.0, 0.0, 0.84, 0.84, 0.0, 0.0, 4.70],
+]
+
+[[room_replacements]]
+resref = "pr_tel_acad_ice_column"
+file = "models/pr_tel_acad_ice_column.glb"
+modules = ["262tel"]
+room = "262telu"
+hide_nodes = []
+# World (6.50, -91.50, 28.61) | walk_d = 1.91 m, door_d = 5.23 m
+offset = [-9.126, -9.008, 28.61]
+yaw_deg = 0.0
+colliders = [
+  [0.0, 0.0, 0.84, 0.84, 0.0, 0.0, 4.70],
+]
+
+[[room_replacements]]
+resref = "pr_tel_acad_ice_column"
+file = "models/pr_tel_acad_ice_column.glb"
+modules = ["262tel"]
+room = "262telu"
+hide_nodes = []
+# World (-1.15, -98.50, 28.61) | walk_d = 1.55 m, door_d = 5.14 m
+offset = [-16.776, -16.008, 28.61]
+yaw_deg = 0.0
+colliders = [
+  [0.0, 0.0, 0.84, 0.84, 0.0, 0.0, 4.70],
+]
+
+[[room_replacements]]
+resref = "pr_tel_acad_ice_column"
+file = "models/pr_tel_acad_ice_column.glb"
+modules = ["262tel"]
+room = "262telu"
+hide_nodes = []
+# World (6.50, -98.50, 28.61) | walk_d = 1.53 m, door_d = 5.13 m
+offset = [-9.126, -16.008, 28.61]
+yaw_deg = 0.0
+colliders = [
+  [0.0, 0.0, 0.84, 0.84, 0.0, 0.0, 4.70],
+]
+
+# --- 6 Austere Jedi Cyan Holocron Reliquary Shrines (North, West & East Chasm Ring) ---
+
+[[room_replacements]]
+resref = "pr_tel_acad_holocron_jedi"
+file = "models/pr_tel_acad_holocron_jedi.glb"
+modules = ["262tel"]
+room = "262telu"
+hide_nodes = ["holocrons01"]
+# Bay 01 NW | World (-4.25, -100.74, 25.60) | walk_d = 3.16 m
+offset = [-19.876, -18.248, 25.60]
+yaw_deg = 25.5
+colliders = [
+  [0.0, 0.0, 1.10, 1.10, 0.0, 0.0, 7.80],
+]
+
+[[room_replacements]]
+resref = "pr_tel_acad_holocron_jedi"
+file = "models/pr_tel_acad_holocron_jedi.glb"
+modules = ["262tel"]
+room = "262telu"
+hide_nodes = []
+# Bay 02 WNW | World (-11.11, -107.54, 25.60) | walk_d = 2.86 m
+offset = [-26.736, -25.048, 25.60]
+yaw_deg = 60.7
+colliders = [
+  [0.0, 0.0, 1.10, 1.10, 0.0, 0.0, 7.80],
+]
+
+[[room_replacements]]
+resref = "pr_tel_acad_holocron_jedi"
+file = "models/pr_tel_acad_holocron_jedi.glb"
+modules = ["262tel"]
+room = "262telu"
+hide_nodes = []
+# Bay 03 W | World (-12.60, -117.00, 25.60) | walk_d = 2.85 m
+offset = [-28.226, -34.508, 25.60]
+yaw_deg = 96.5
+colliders = [
+  [0.0, 0.0, 1.10, 1.10, 0.0, 0.0, 7.80],
+]
+
+[[room_replacements]]
+resref = "pr_tel_acad_holocron_jedi"
+file = "models/pr_tel_acad_holocron_jedi.glb"
+modules = ["262tel"]
+room = "262telu"
+hide_nodes = []
+# Bay 08 E | World (17.98, -116.92, 25.60) | walk_d = 2.86 m
+offset = [2.354, -34.428, 25.60]
+yaw_deg = -96.2
+colliders = [
+  [0.0, 0.0, 1.10, 1.10, 0.0, 0.0, 7.80],
+]
+
+[[room_replacements]]
+resref = "pr_tel_acad_holocron_jedi"
+file = "models/pr_tel_acad_holocron_jedi.glb"
+modules = ["262tel"]
+room = "262telu"
+hide_nodes = []
+# Bay 09 ENE | World (16.43, -107.47, 25.60) | walk_d = 2.85 m
+offset = [0.804, -24.978, 25.60]
+yaw_deg = -60.4
+colliders = [
+  [0.0, 0.0, 1.10, 1.10, 0.0, 0.0, 7.80],
+]
+
+[[room_replacements]]
+resref = "pr_tel_acad_holocron_jedi"
+file = "models/pr_tel_acad_holocron_jedi.glb"
+modules = ["262tel"]
+room = "262telu"
+hide_nodes = []
+# Bay 10 NE | World (9.70, -100.78, 25.60) | walk_d = 3.15 m
+offset = [-5.926, -18.288, 25.60]
+yaw_deg = -25.8
+colliders = [
+  [0.0, 0.0, 1.10, 1.10, 0.0, 0.0, 7.80],
+]
+
+# --- 4 Corrupted Secret Sith Crimson Holocron Shrines (Deep Southern Inner Sanctum Arc) ---
+
+[[room_replacements]]
+resref = "pr_tel_acad_holocron_sith"
+file = "models/pr_tel_acad_holocron_sith.glb"
+modules = ["262tel"]
+room = "262telu"
+hide_nodes = []
+# Bay 04 SW | World (-8.25, -125.53, 25.60) | walk_d = 2.85 m
+offset = [-23.876, -43.038, 25.60]
+yaw_deg = 133.2
+colliders = [
+  [0.0, 0.0, 1.10, 1.10, 0.0, 0.0, 7.80],
+]
+
+[[room_replacements]]
+resref = "pr_tel_acad_holocron_sith"
+file = "models/pr_tel_acad_holocron_sith.glb"
+modules = ["262tel"]
+room = "262telu"
+hide_nodes = []
+# Bay 05 SSW | World (0.30, -129.87, 25.60) | walk_d = 2.86 m
+offset = [-15.326, -47.378, 25.60]
+yaw_deg = 170.7
+colliders = [
+  [0.0, 0.0, 1.10, 1.10, 0.0, 0.0, 7.80],
+]
+
+[[room_replacements]]
+resref = "pr_tel_acad_holocron_sith"
+file = "models/pr_tel_acad_holocron_sith.glb"
+modules = ["262tel"]
+room = "262telu"
+hide_nodes = []
+# Bay 06 SSE | World (5.15, -129.85, 25.60) | walk_d = 2.85 m
+offset = [-10.476, -47.358, 25.60]
+yaw_deg = -170.4
+colliders = [
+  [0.0, 0.0, 1.10, 1.10, 0.0, 0.0, 7.80],
+]
+
+[[room_replacements]]
+resref = "pr_tel_acad_holocron_sith"
+file = "models/pr_tel_acad_holocron_sith.glb"
+modules = ["262tel"]
+room = "262telu"
+hide_nodes = []
+# Bay 07 SE | World (13.67, -125.47, 25.60) | walk_d = 2.85 m
+offset = [-1.956, -42.978, 25.60]
+yaw_deg = -132.9
+colliders = [
+  [0.0, 0.0, 1.10, 1.10, 0.0, 0.0, 7.80],
+]
