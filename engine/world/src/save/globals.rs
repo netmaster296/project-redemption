@@ -32,10 +32,20 @@ use crate::gff::{Reader, Reads, ResList};
 use super::gff::Builder;
 
 pub use tsl_nwscript::commands::globals::{
-    BOOLEAN_BYTES, BOOLEANS, COUNTS, CRC_TABLE_AT, ENTRIES, ENTRY_SIZE, ENTRY_WORD, Found, Image as GlobalTable, KIND_BOOLEAN, KIND_LOCATION, KIND_NUMBER, KIND_STRING, LIMITS,
-    LOCATION_SIZE, LOCATION_SLOTS, LOCATIONS, NUMBER_BYTES, NUMBERS, PROBES, SIZE, STRING_SIZE, STRING_SLOTS, STRINGS, Table, TableMut,
+    BOOLEAN_BYTES, BOOLEANS, COUNTS, CRC_TABLE_AT, ENTRIES, ENTRY_SIZE, ENTRY_WORD,
+    EXTENDED_INDEX_BASE, EXTENDED_SLOT_BASE, ExtendedEntry, Found, Image as GlobalTable,
+    KIND_BOOLEAN, KIND_LOCATION, KIND_NUMBER, KIND_STRING, LIMITS, LOCATION_SIZE, LOCATION_SLOTS,
+    LOCATIONS, NUMBER_BYTES, NUMBERS, PROBES, SIZE, STRING_SIZE, STRING_SLOTS, STRINGS, Table,
+    TableMut, is_extended_name,
 };
 use tsl_nwscript::commands::globals as table;
+
+/// Optional GFF fields inside `GLOBALVARS.res` storing Project Redemption's unlimited extended
+/// `PR_*` boolean and number variables without touching KOTOR II's 1,000-slot vanilla buffers.
+pub const EXT_CAT_BOOLEAN: &str = "PrCatBoolean";
+pub const EXT_VAL_BOOLEAN: &str = "PrValBoolean";
+pub const EXT_CAT_NUMBER: &str = "PrCatNumber";
+pub const EXT_VAL_NUMBER: &str = "PrValNumber";
 
 pub const SLOTS: usize = ENTRIES;
 pub const MAX_BOOLEANS: usize = 900;
@@ -255,16 +265,66 @@ fn index_of<T: Table + ?Sized>(t: &T, slot: Option<usize>) -> usize {
     (table::slot_word(t, slot) & 0x3fff) as usize
 }
 
+/// Reads optional Project Redemption extended `PR_*` GFF fields (`PrCatBoolean`/`PrValBoolean`
+/// and `PrCatNumber`/`PrValNumber`) into `t`'s extended store. Safe no-op on pure vanilla saves.
+fn read_extended_tables<T: TableMut + ?Sized, R: Reader + ?Sized>(t: &mut T, r: &R, s: u32) {
+    if !t.supports_extended() {
+        return;
+    }
+    if let Some(list) = r.list(s, EXT_CAT_BOOLEAN.as_bytes()) {
+        let count = r.list_count(&list);
+        if count > 0 {
+            let (found, bits) = r.void(s, EXT_VAL_BOOLEAN.as_bytes(), count.div_ceil(8));
+            if found != 0 {
+                for i in 0..count {
+                    let Some(e) = r.list_element(&list, i) else { continue };
+                    let (ok, name) = r.text(e, "Name", b"");
+                    if !ok || name.is_empty() {
+                        continue;
+                    }
+                    let idx = i as usize;
+                    let on = (bits[idx / 8] >> (7 - idx % 8)) & 1 != 0;
+                    if let Some(ext_idx) = t.ext_add(&name, KIND_BOOLEAN) {
+                        t.ext_set_value(ext_idx, u8::from(on));
+                    }
+                }
+            }
+        }
+    }
+    if let Some(list) = r.list(s, EXT_CAT_NUMBER.as_bytes()) {
+        let count = r.list_count(&list);
+        if count > 0 {
+            let (found, numbers) = r.void(s, EXT_VAL_NUMBER.as_bytes(), count);
+            if found != 0 {
+                for i in 0..count {
+                    let Some(e) = r.list_element(&list, i) else { continue };
+                    let (ok, name) = r.text(e, "Name", b"");
+                    if !ok || name.is_empty() {
+                        continue;
+                    }
+                    let value = numbers.get(i as usize).copied().unwrap_or(0);
+                    if let Some(ext_idx) = t.ext_add(&name, KIND_NUMBER) {
+                        t.ext_set_value(ext_idx, value);
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// CSWGlobalVariableTable::ReadTableWithCatalogue on a saved GLOBALVARS's struct `s`.
 ///
 /// The values are cleared. Then, for the booleans, numbers and locations in turn:
 /// the Val field read into a zeroed local buffer (0x71, 1000 and 0x960 bytes) and, if it was
 /// found, the Cat list walked: each element whose Name is found and not empty is looked up (or
 /// added: a type with no room gives slot -1), and the value at the element's position in the
-/// buffer stored at the index the slot's word gives. Then, if ValString is there, its first
-/// five Strings into five local CExoStrings, and CatString's names likewise, each string slot
-/// assigned the local string at the name's position. The CResList GetList fills is one for
-/// the four Cat lists: a list the file lacks reads the previous one's elements.
+/// buffer stored at the index the slot's word gives. Legacy `PR_*` entries saved inside vanilla
+/// `CatBoolean`/`CatNumber` are automatically migrated into the unlimited extended store without
+/// consuming vanilla slots, followed by reading any `PrCat*`/`PrVal*` extended fields.
+/// Then, if ValString is there, its first five Strings into five local CExoStrings, and
+/// CatString's names likewise, each string slot assigned the local string at the name's position.
+/// The CResList GetList fills is one for the four Cat lists: a list the file lacks reads the
+/// previous one's elements.
 pub fn read_table_with_catalogue<T: TableMut + ?Sized, R: Reader + ?Sized>(t: &mut T, r: &R, s: u32) -> Report {
     let mut report = Report::default();
     let mut walk = Walk { list: None, element: None };
@@ -274,6 +334,17 @@ pub fn read_table_with_catalogue<T: TableMut + ?Sized, R: Reader + ?Sized>(t: &m
         walk.get_list(r, s, b"CatBoolean");
         for (i, found, name) in walk.names(r, &mut report) {
             if !found || name.is_empty() {
+                continue;
+            }
+            if t.supports_extended() && table::is_extended_name(&name) {
+                if i >= BOOLEAN_BYTES * 8 {
+                    report.past_buffers += 1;
+                    continue;
+                }
+                let on = (bits[i / 8] >> (7 - i % 8)) & 1 != 0;
+                if let Some(ext_idx) = t.ext_add(&name, KIND_BOOLEAN) {
+                    t.ext_set_value(ext_idx, u8::from(on));
+                }
                 continue;
             }
             let slot = slot_for(t, &name, KIND_BOOLEAN, &mut report);
@@ -291,6 +362,16 @@ pub fn read_table_with_catalogue<T: TableMut + ?Sized, R: Reader + ?Sized>(t: &m
         walk.get_list(r, s, b"CatNumber");
         for (i, found, name) in walk.names(r, &mut report) {
             if !found || name.is_empty() {
+                continue;
+            }
+            if t.supports_extended() && table::is_extended_name(&name) {
+                let Some(&value) = numbers.get(i) else {
+                    report.past_buffers += 1;
+                    continue;
+                };
+                if let Some(ext_idx) = t.ext_add(&name, KIND_NUMBER) {
+                    t.ext_set_value(ext_idx, value);
+                }
                 continue;
             }
             let slot = slot_for(t, &name, KIND_NUMBER, &mut report);
@@ -353,6 +434,7 @@ pub fn read_table_with_catalogue<T: TableMut + ?Sized, R: Reader + ?Sized>(t: &m
             t.assign_string(index, &text);
         }
     }
+    read_extended_tables(t, r, s);
     report
 }
 
@@ -440,7 +522,13 @@ pub fn read_table<T: TableMut + ?Sized, R: Reader + ?Sized>(t: &mut T, r: &R, s:
 pub fn load<T: TableMut + ?Sized>(t: &mut T, file: &[u8]) -> Option<Report> {
     let f = crate::gff::File::new(file)?;
     let top = f.top_level()?;
-    Some(if f.list(top, b"CatBoolean").is_some() { read_table_with_catalogue(t, &f, top) } else { read_table(t, &f, top) })
+    Some(if f.list(top, b"CatBoolean").is_some() {
+        read_table_with_catalogue(t, &f, top)
+    } else {
+        let report = read_table(t, &f, top);
+        read_extended_tables(t, &f, top);
+        report
+    })
 }
 
 /// What WriteTable writes, in its order: the walk of the slots (each taken slot's name into its
@@ -539,7 +627,7 @@ pub fn written<T: Table + ?Sized>(t: &T) -> (Written, Report) {
 
 /// WriteTable(path, 1): GLOBALVARS.res's bytes, through tsl-world's GFF builder in the
 /// game's order (the four Cat lists, the slots' elements, ValBoolean, ValNumber, ValLocation
-/// ValString).
+/// ValString), followed by optional `PrCat*`/`PrVal*` fields when extended `PR_*` entries exist.
 pub fn write_table<T: Table + ?Sized>(t: &T) -> Vec<u8> {
     let (w, _) = written(t);
     let mut b = Builder::create(b"GVT ");
@@ -560,6 +648,53 @@ pub fn write_table<T: Table + ?Sized>(t: &T) -> Vec<u8> {
             if let Some(e) = b.add_list_element(list, 0) {
                 b.write_data(e, "String", crate::gff::STRING, &super::gff::string_data(s));
             }
+        }
+    }
+    let ext_total = t.ext_len();
+    if ext_total > 0 {
+        let mut ext_bool_names: Vec<Vec<u8>> = Vec::new();
+        let mut ext_bool_vals: Vec<bool> = Vec::new();
+        let mut ext_num_names: Vec<Vec<u8>> = Vec::new();
+        let mut ext_num_vals: Vec<u8> = Vec::new();
+        for idx in 0..ext_total {
+            let Some((name, kind, val)) = t.ext_entry(idx) else { continue };
+            match kind {
+                KIND_BOOLEAN => {
+                    ext_bool_names.push(name.to_vec());
+                    ext_bool_vals.push(val != 0);
+                }
+                KIND_NUMBER => {
+                    ext_num_names.push(name.to_vec());
+                    ext_num_vals.push(val);
+                }
+                _ => {}
+            }
+        }
+        if !ext_bool_names.is_empty() {
+            if let Some(list) = b.add_list(0, EXT_CAT_BOOLEAN) {
+                for name in &ext_bool_names {
+                    if let Some(e) = b.add_list_element(list, 0) {
+                        b.write_data(e, "Name", crate::gff::STRING, &super::gff::string_data(name));
+                    }
+                }
+            }
+            let mut packed = vec![0u8; ext_bool_vals.len().div_ceil(8)];
+            for (i, &on) in ext_bool_vals.iter().enumerate() {
+                if on {
+                    packed[i / 8] |= 1u8 << (7 - i % 8);
+                }
+            }
+            b.write_data(0, EXT_VAL_BOOLEAN, crate::gff::VOID, &void(&packed));
+        }
+        if !ext_num_names.is_empty() {
+            if let Some(list) = b.add_list(0, EXT_CAT_NUMBER) {
+                for name in &ext_num_names {
+                    if let Some(e) = b.add_list_element(list, 0) {
+                        b.write_data(e, "Name", crate::gff::STRING, &super::gff::string_data(name));
+                    }
+                }
+            }
+            b.write_data(0, EXT_VAL_NUMBER, crate::gff::VOID, &void(&ext_num_vals));
         }
     }
     b.pack(0, 0);
@@ -600,7 +735,13 @@ pub fn put<T: TableMut + ?Sized>(t: &mut T, name: &[u8], value: Value) -> bool {
     };
     let index = table::kind_and_index(t, slot).1;
     match value {
+        Value::Boolean(on) if index >= EXTENDED_INDEX_BASE => {
+            t.ext_set_value(index - EXTENDED_INDEX_BASE, u8::from(on));
+        }
         Value::Boolean(on) if index < MAX_BOOLEANS => table::set_bit(t, BOOLEANS, index, on),
+        Value::Number(v) if index >= EXTENDED_INDEX_BASE => {
+            t.ext_set_value(index - EXTENDED_INDEX_BASE, v);
+        }
         Value::Number(v) if index < MAX_NUMBERS => t.set_byte(NUMBERS + index, v),
         Value::Location(v) if index < LOCATION_SLOTS => {
             for (k, b) in v.iter().enumerate() {
@@ -763,5 +904,103 @@ mod tests {
         let b = add(&mut t, other, KIND_BOOLEAN).unwrap();
         assert_eq!(b, (a + 1) % SLOTS);
         assert_eq!(find(&t, other), Some(b));
+    }
+
+    #[test]
+    fn extended_pr_globals_roundtrip_past_1000_vanilla_numbers_and_migrate_legacy_saves() {
+        // 1. Fill all 1000 vanilla KIND_NUMBER slots + 900 vanilla KIND_BOOLEAN slots, then add
+        //    250 PR_* numbers and 40 PR_* booleans (including via `put()`).
+        let mut t = new_table();
+        for i in 0..MAX_NUMBERS {
+            add(&mut t, format!("V_N_{i}").as_bytes(), KIND_NUMBER).unwrap();
+            table::set_value_number(&mut t, format!("V_N_{i}").as_bytes(), (i % 251) as u8);
+        }
+        for i in 0..MAX_BOOLEANS {
+            add(&mut t, format!("V_B_{i}").as_bytes(), KIND_BOOLEAN).unwrap();
+            table::set_value_boolean(&mut t, format!("V_B_{i}").as_bytes(), (i % 2) as i32);
+        }
+        for i in 0..250usize {
+            let name = format!("PR_SAVE_N_{i}");
+            assert!(put(&mut t, name.as_bytes(), Value::Number(((i * 7 + 3) % 255) as u8)));
+        }
+        for i in 0..40usize {
+            let name = format!("PR_SAVE_B_{i}");
+            assert!(put(&mut t, name.as_bytes(), Value::Boolean(i % 3 == 0)));
+        }
+        assert_eq!(t.counts(), [900, 1000, 0, 0]);
+        assert_eq!(t.extended_count(KIND_NUMBER), 250);
+        assert_eq!(t.extended_count(KIND_BOOLEAN), 40);
+
+        // Serialize to GLOBALVARS.res bytes and reload into a fresh table pre-loaded with the
+        // 1000/900 vanilla catalogue (exact SavedGame::load flow).
+        let bytes = write_table(&t);
+        let mut back = new_table();
+        for i in 0..MAX_NUMBERS {
+            add(&mut back, format!("V_N_{i}").as_bytes(), KIND_NUMBER).unwrap();
+        }
+        for i in 0..MAX_BOOLEANS {
+            add(&mut back, format!("V_B_{i}").as_bytes(), KIND_BOOLEAN).unwrap();
+        }
+        assert_eq!(load(&mut back, &bytes), Some(Report::default()));
+        assert_eq!(back.outside, 0);
+        assert_eq!(back.counts(), [900, 1000, 0, 0]);
+        assert_eq!(back.extended_count(KIND_NUMBER), 250);
+        assert_eq!(back.extended_count(KIND_BOOLEAN), 40);
+        for i in 0..MAX_NUMBERS {
+            assert_eq!(get_value_number(&back, format!("V_N_{i}").as_bytes()).1, (i % 251) as u8);
+        }
+        for i in 0..250usize {
+            assert_eq!(
+                get_value_number(&back, format!("PR_SAVE_N_{i}").as_bytes()).1,
+                ((i * 7 + 3) % 255) as u8
+            );
+        }
+        for i in 0..40usize {
+            assert_eq!(
+                get_value_boolean(&back, format!("PR_SAVE_B_{i}").as_bytes()).1,
+                i32::from(i % 3 == 0)
+            );
+        }
+
+        // 2. Pure vanilla table writes ZERO PrCat*/PrVal* fields.
+        let mut vanilla = new_table();
+        add(&mut vanilla, b"K_VANILLA", KIND_NUMBER).unwrap();
+        let vbytes = write_table(&vanilla);
+        let vf = crate::gff::File::new(&vbytes).unwrap();
+        let top = vf.top_level().unwrap();
+        assert!(vf.list(top, EXT_CAT_NUMBER.as_bytes()).is_none());
+        assert!(vf.list(top, EXT_CAT_BOOLEAN.as_bytes()).is_none());
+
+        // 3. Legacy pre-fix save where PR_* lived inside vanilla CatNumber/CatBoolean migrates
+        //    cleanly into the extended store without consuming vanilla slots!
+        let mut b = Builder::create(b"GVT ");
+        let cb = b.add_list(0, "CatBoolean").unwrap();
+        let eb = b.add_list_element(cb, 0).unwrap();
+        b.write_data(eb, "Name", crate::gff::STRING, &super::super::gff::string_data(b"PR_OLD_FLAG"));
+        let cn = b.add_list(0, "CatNumber").unwrap();
+        for n in [&b"V_N_0"[..], b"PR_OLD_REP"] {
+            let e = b.add_list_element(cn, 0).unwrap();
+            b.write_data(e, "Name", crate::gff::STRING, &super::super::gff::string_data(n));
+        }
+        b.write_data(0, "ValBoolean", crate::gff::VOID, &[&1u32.to_le_bytes()[..], &[0x80]].concat());
+        b.write_data(
+            0,
+            "ValNumber",
+            crate::gff::VOID,
+            &[&2u32.to_le_bytes()[..], &[11, (-25i8) as u8]].concat(),
+        );
+        b.pack(0, 0);
+        let legacy_file = b.image();
+
+        let mut migrated = new_table();
+        for i in 0..MAX_NUMBERS {
+            add(&mut migrated, format!("V_N_{i}").as_bytes(), KIND_NUMBER).unwrap();
+        }
+        assert_eq!(load(&mut migrated, &legacy_file), Some(Report::default()));
+        assert_eq!(migrated.counts(), [0, MAX_NUMBERS as i32, 0, 0]);
+        assert_eq!(get_value_number(&migrated, b"V_N_0").1, 11);
+        assert_eq!(get_value_number(&migrated, b"PR_OLD_REP").1, (-25i8) as u8);
+        assert_eq!(get_value_boolean(&migrated, b"PR_OLD_FLAG").1, 1);
+        assert!(find(&migrated, b"PR_OLD_REP").unwrap() >= EXTENDED_SLOT_BASE);
     }
 }
