@@ -1195,6 +1195,15 @@ fn vs_telos_ocean_deep(v: VertexIn) -> SurfaceOut {
     return out;
 }
 
+// Exact strictly-horizontal cross-section river surface elevation Z(y) for `231telD.runningwater`.
+// Nestled cleanly INSIDE `Loft02`'s rocky gorge channel (`0.30..0.67 m` BELOW the grassy rim at
+// `Z=94.26..95.38`, `~2.8..3.3 m` above the riverbed floor `Z=90.59..91.43`, and `+0.17 m` above
+// mid-stream `walkrock07`'s base `Z=94.15` at `Y=148`). Shared 1:1 by `vs_telos_creek` AND
+// `shade_telos_cliff` so the flat horizontal waterline & wet-rock splash band match to the mm!
+fn telos_creek_water_z(world_y: f32) -> f32 {
+    return clamp(94.95 - (world_y - 115.0) * 0.019, 93.52, 95.00);
+}
+
 // Exact smooth centerline X(y) of `231telD.runningwater` fitted to its 6 cross-section rows
 // (`Y=116..190`), giving normalized bank proximity for realistic shallow-edge clarity, bank foam,
 // and canyon-wall vs. open sky-slit Fresnel reflections!
@@ -1219,17 +1228,17 @@ fn vs_telos_creek(v: VertexIn) -> SurfaceOut {
     var out: SurfaceOut;
     let t = globals.misc.x;
     var world = draw.model * vec4<f32>(v.position, 1.0);
-    // Keep `231telD.runningwater` cleanly clear of `Loft02` riverbed bumps (`+0.08 m` through the
-    // gorge) while dipping gently beneath the northern grassy bank lip (`Y=182..189.5`) so ZERO
-    // water sliver ever pokes through the dry grass around the far-south tree & backpack!
-    let mouth_t = smoothstep(181.0, 189.5, world.y);
-    let base_lift = mix(0.08, -0.14, mouth_t);
-    let w1 = sin(world.y * 1.85 - t * 4.20 + world.x * 0.75) * 0.014;
-    let w2 = cos(world.y * 3.60 - t * 6.40 - world.x * 1.35) * 0.007;
-    world.z += base_lift + (w1 + w2) * (1.0 - mouth_t);
-    let n_raw = normal_matrix(draw.model) * v.normal;
-    let n_sq = dot(n_raw, n_raw);
-    out.world_normal = select(vec3<f32>(0.0, 0.0, 1.0), n_raw * inverseSqrt(n_sq), n_sq > 1e-10);
+    // Flatten `231telD.runningwater` strictly to the true horizontal river surface `telos_creek_water_z(y)`
+    // (ZERO X-dependent half-pipe lift!) so hardware depth testing against `Loft02` carves a
+    // razor-natural flat waterline well below the grassy canyon rims, with zero water climbing banks!
+    let mouth_t = smoothstep(182.0, 189.5, world.y);
+    let water_z = telos_creek_water_z(world.y);
+    let w1 = sin(world.y * 1.90 - t * 4.30 + world.x * 0.78) * 0.013;
+    let w2 = cos(world.y * 3.70 - t * 6.50 - world.x * 1.35) * 0.006;
+    world.z = water_z + (w1 + w2) * (1.0 - mouth_t);
+    // Pure flat downhill surface normal (slope dZ/dY = -0.019 -> normal points +0.019 in +Y):
+    // eliminates any tilted retail bank-vertex normal leaks across the flattened water plane!
+    out.world_normal = normalize(vec3<f32>(0.0, 0.019, 1.0));
     out.world_pos = world.xyz;
     out.clip = globals.view_proj * world;
     out.uv0 = v.uv0 + draw.extra.xy;
@@ -1411,57 +1420,57 @@ fn fs_telos_ocean_deep(in: SurfaceOut) -> @location(0) vec4<f32> {
 
 @fragment
 fn fs_telos_creek(in: SurfaceOut) -> @location(0) vec4<f32> {
-    // Photorealistic Ithorian canyon gorge river (`231telD.runningwater`) flowing downhill north (+Y)
-    // from `Y=112.8 (Z=96.10)` to `Y=189.0 (Z=94.08)` over wet basalt riverbed `Loft02`:
-    // crystal-clear deep emerald-jade Beer-Lambert transparency over visible submerged river stones,
-    // realistic canyon sky-slit vs. shadowed basalt cliff Fresnel reflections, crisp anisotropic
-    // downhill (+Y) wave normals, sparkling GGX sunlight glints, and gossamer current ribbons!
+    // Luminous, crystal-clear Ithorian canyon gorge river (`231telD.runningwater`) nestled strictly
+    // level horizontally inside `Loft02`'s basalt gorge (`Y=112.8..189.0`, flowing downhill +Y):
+    // translucent emerald-teal / sapphire-jade Beer-Lambert depth over visible wet riverbed stones,
+    // high-contrast dark-basalt canyon wall vs. vivid azure sky-slit Fresnel reflections, crisp
+    // sparkling sunlit wave glints, and clean downstream (+Y) whitewater wakes behind boulders!
     let _base_tex = textureSample(diffuse_tex, tex_sampler, in.uv0);
     let t = globals.misc.x;
     let p_xy = in.world_pos.xy;
 
-    // Cleanly terminate before the dry grassy bank under the northern tree/backpack (`Y=186.2..189.0`)
+    // Cleanly terminate before the dry grassy bank under the northern tree/backpack (`Y=186.0..189.0`)
     let mouth_fade = 1.0 - smoothstep(186.0, 189.0, p_xy.y);
     if (mouth_fade <= 0.01) {
         discard;
     }
 
-    let ng_sq = dot(in.world_normal, in.world_normal);
-    let n_geom = select(vec3<f32>(0.0, 0.0, 1.0), in.world_normal * inverseSqrt(ng_sq), ng_sq > 1e-10);
+    // Flat downhill geometric surface normal (`vs_telos_creek` outputs `normalize(0, 0.019, 1)`)
+    let n_geom = normalize(in.world_normal);
 
-    // Channel cross-section profile (`0.0` = deep central thalweg, `1.0` = shallow rocky bank margin)
+    // Channel cross-section profile (`0.0` = deep central thalweg, `1.0` = rocky water's edge)
+    // Width inside `Loft02` at `telos_creek_water_z(y)` is ~4.5m half-width upstream widening to ~5.6m.
     let center_x = telos_creek_center_x(p_xy.y);
-    let half_w = mix(5.8, 9.6, smoothstep(118.0, 162.0, p_xy.y));
+    let half_w = mix(4.6, 5.8, smoothstep(118.0, 168.0, p_xy.y));
     let bank_frac = clamp(abs(p_xy.x - center_x) / half_w, 0.0, 1.0);
-    let channel_depth = 1.0 - smoothstep(0.32, 0.96, bank_frac);
-    // Faster current velocity in deep center, gentler eddy drag along rocky banks
-    let flow_spd = mix(0.68, 1.15, channel_depth);
+    let channel_depth = 1.0 - smoothstep(0.28, 0.94, bank_frac);
+    let flow_spd = mix(0.72, 1.22, channel_depth);
 
-    // 3-scale anisotropic downhill (+Y) flowing water field with finite-difference wave gradients!
-    let warp_x = (fbm3(vec3<f32>(p_xy.x * 0.38, p_xy.y * 0.22 - t * 0.85, t * 0.30)) - 0.5) * 1.35;
+    // 3-scale anisotropic downhill (+Y) flowing water wave field with crisp finite-difference normals!
+    let warp_x = (fbm3(vec3<f32>(p_xy.x * 0.42, p_xy.y * 0.24 - t * 0.90, t * 0.32)) - 0.5) * 1.15;
     let p_flow = vec2<f32>(p_xy.x + warp_x, p_xy.y);
 
     // Layer 1: Broad rolling current swells flowing downhill (+Y)
-    let p1 = vec3<f32>(p_flow.x * 1.25, p_flow.y * 0.38 - t * 2.10 * flow_spd, t * 0.42);
+    let p1 = vec3<f32>(p_flow.x * 1.35, p_flow.y * 0.40 - t * 2.25 * flow_spd, t * 0.44);
     let f1_0 = fbm3(p1);
-    let f1_x = fbm3(p1 + vec3<f32>(0.16, 0.0, 0.0));
-    let f1_y = fbm3(p1 + vec3<f32>(0.0, 0.14, 0.0));
+    let f1_x = fbm3(p1 + vec3<f32>(0.15, 0.0, 0.0));
+    let f1_y = fbm3(p1 + vec3<f32>(0.0, 0.13, 0.0));
 
     // Layer 2: Medium turbulent cross-ripples & counter-eddies
-    let p2 = vec3<f32>(p_flow.x * 2.95, p_flow.y * 1.18 - t * 3.35 * flow_spd, t * 0.85 + 3.1);
+    let p2 = vec3<f32>(p_flow.x * 3.10, p_flow.y * 1.25 - t * 3.55 * flow_spd, t * 0.88 + 3.1);
     let f2_0 = fbm3(p2);
-    let f2_x = fbm3(p2 + vec3<f32>(0.10, 0.0, 0.0));
-    let f2_y = fbm3(p2 + vec3<f32>(0.0, 0.10, 0.0));
+    let f2_x = fbm3(p2 + vec3<f32>(0.09, 0.0, 0.0));
+    let f2_y = fbm3(p2 + vec3<f32>(0.0, 0.09, 0.0));
 
-    // Layer 3: Crisp high-frequency capillary ripples catching pinpoint light glints
-    let p3 = vec3<f32>(p_flow.x * 6.40, p_flow.y * 3.10 - t * 4.90 * flow_spd, t * 1.55 + 7.4);
+    // Layer 3: Crisp high-frequency capillary ripples catching sunlit pinpoint diamonds
+    let p3 = vec3<f32>(p_flow.x * 6.80, p_flow.y * 3.25 - t * 5.20 * flow_spd, t * 1.60 + 7.4);
     let f3_0 = noise3(p3);
-    let f3_x = noise3(p3 + vec3<f32>(0.07, 0.0, 0.0));
-    let f3_y = noise3(p3 + vec3<f32>(0.0, 0.07, 0.0));
+    let f3_x = noise3(p3 + vec3<f32>(0.06, 0.0, 0.0));
+    let f3_y = noise3(p3 + vec3<f32>(0.0, 0.06, 0.0));
 
-    let gx = (f1_x - f1_0) * 1.65 + (f2_x - f2_0) * 1.15 + (f3_x - f3_0) * 0.55;
-    let gy = (f1_y - f1_0) * 1.35 + (f2_y - f2_0) * 0.95 + (f3_y - f3_0) * 0.48;
-    let n_creek = normalize(vec3<f32>(n_geom.x - gx, n_geom.y - gy, max(n_geom.z, 0.78)));
+    let gx = (f1_x - f1_0) * 1.85 + (f2_x - f2_0) * 1.25 + (f3_x - f3_0) * 0.62;
+    let gy = (f1_y - f1_0) * 1.48 + (f2_y - f2_0) * 1.05 + (f3_y - f3_0) * 0.52;
+    let n_creek = normalize(vec3<f32>(n_geom.x - gx, n_geom.y - gy, max(n_geom.z, 0.76)));
 
     let to_cam = globals.camera.xyz - in.world_pos;
     let cam_sq = dot(to_cam, to_cam);
@@ -1469,89 +1478,100 @@ fn fs_telos_creek(in: SurfaceOut) -> @location(0) vec4<f32> {
     let ndv = max(dot(n_creek, v), 0.001);
 
     // Physical water Schlick Fresnel (IOR 1.333 -> F0 = 0.02)
-    let fres = 0.02 + 0.98 * pow(clamp(1.0 - ndv, 0.0, 1.0), 4.6);
+    let fres = 0.02 + 0.98 * pow(clamp(1.0 - ndv, 0.0, 1.0), 4.4);
 
     let has_sun = globals.misc.w > 0.5 && max(globals.sun_colour.r, max(globals.sun_colour.g, globals.sun_colour.b)) > 0.001;
     let sun_dir = normalize(select(vec3<f32>(0.58, -0.48, 0.66), globals.sun_dir.xyz, has_sun));
     let sun_lin = select(vec3<f32>(0.78, 0.80, 0.70), srgb_to_linear(globals.sun_colour.rgb), has_sun);
-    let sky_lin = srgb_to_linear(max(globals.hemi_sky.rgb, vec3<f32>(0.18, 0.30, 0.44)));
+    let sky_lin = srgb_to_linear(max(globals.hemi_sky.rgb, vec3<f32>(0.18, 0.32, 0.48)));
     let sun_vis = sample_sun_shadow(in.world_pos, n_geom);
 
-    // Deep, realistic crystal-clear mountain-oasis river body (rich cool emerald-teal Beer-Lambert
-    // absorption in the deep thalweg, clearer jade-green over the shallow submerged stone banks!)
-    let caust = ocean_caustics_rgb(p_flow * 0.95 + vec2<f32>(0.0, -t * 1.45), t * 1.15);
-    let deep_body = vec3<f32>(0.007, 0.078, 0.098);
-    let shallow_body = vec3<f32>(0.020, 0.168, 0.162);
-    let water_albedo = mix(shallow_body, deep_body, channel_depth * (0.72 + 0.28 * f1_0));
-    let water_light = sun_lin * (0.30 + 0.70 * sun_vis) * 0.68 + sky_lin * 0.88 + vec3<f32>(0.028, 0.048, 0.058);
+    // Luminous crystal-clear Telos oasis river body: rich jewel-toned emerald-teal / sapphire-jade
+    // Beer-Lambert depth tint down the deep 3 m thalweg, turning clearer emerald-aqua along the
+    // shallow rocky margins so natural dark wet bank stones read without exposing low-poly canal seams!
+    let caust = ocean_caustics_rgb(p_flow * 0.95 + vec2<f32>(0.0, -t * 1.55), t * 1.20);
+    let deep_jade = vec3<f32>(0.008, 0.245, 0.355);
+    let shallow_emerald = vec3<f32>(0.024, 0.425, 0.445);
+    let water_albedo = mix(shallow_emerald, deep_jade, channel_depth * (0.65 + 0.35 * f1_0));
+    let water_light = sun_lin * (0.36 + 0.64 * sun_vis) * 0.74 + sky_lin * 1.02 + vec3<f32>(0.032, 0.072, 0.090);
     let stream_col = water_albedo * water_light
-                   + caust * vec3<f32>(0.18, 0.46, 0.50) * (0.24 * (0.35 + 0.65 * sun_vis) * (0.45 + 0.55 * (1.0 - channel_depth)));
+                   + caust * vec3<f32>(0.20, 0.68, 0.74) * (0.38 * (0.38 + 0.62 * sun_vis) * (0.35 + 0.65 * channel_depth));
 
-    // Realistic canyon environment reflection:
-    // Rays tilted up through the open gorge sky-slit reflect the crisp Telos blue sky & warm sun
-    // horizon, while sideways rays reflect the dark basalt canyon walls & mossy sunlit west rim --
-    // creating authentic dark-vs-light liquid mirror contrast across every flowing wave facet!
+    // High-contrast realistic canyon Fresnel mirror reflection:
+    // Center sky-slit reflects vivid saturated Telos azure sky & sunlit golden horizon;
+    // side reflections & near-bank ripples reflect deep shadowed obsidian-basalt cliffs and
+    // warm sunlit mossy west rim rock -- creating crisp, unmistakable liquid-water contrast!
     let refl = reflect(-v, n_creek);
-    let sky_elev = smoothstep(0.06, 0.48, refl.z);
-    let slit_open = 1.0 - smoothstep(0.32, 0.84, abs(refl.x));
-    let sky_slit = clamp(sky_elev * (0.35 + 0.65 * slit_open), 0.0, 1.0);
-    let horiz_sun = pow(max(dot(refl, sun_dir), 0.0), 16.0) * 0.45;
+    let sky_elev = smoothstep(0.04, 0.42, refl.z);
+    let center_slit = 1.0 - smoothstep(0.22, 0.74, abs(refl.x) + bank_frac * 0.42);
+    let sky_slit = clamp(sky_elev * (0.16 + 0.84 * center_slit), 0.0, 1.0);
+    let horiz_sun = pow(max(dot(refl, sun_dir), 0.0), 16.0) * 0.58;
     let sky_refl = mix(
-        vec3<f32>(0.10, 0.24, 0.40) + sky_lin * 0.65,
-        vec3<f32>(0.14, 0.38, 0.74) + sky_lin * 1.38,
-        smoothstep(0.05, 0.65, refl.z)
-    ) + sun_lin * horiz_sun * (0.35 + 0.65 * sun_vis);
-    let west_sunlit_wall = smoothstep(0.0, -0.55, refl.x) * smoothstep(-0.05, 0.38, refl.z);
+        vec3<f32>(0.05, 0.36, 0.74) + sky_lin * 0.78,
+        vec3<f32>(0.07, 0.44, 0.92) + sky_lin * 1.52,
+        smoothstep(0.04, 0.60, refl.z)
+    ) + sun_lin * horiz_sun * (0.40 + 0.60 * sun_vis);
+    let west_sunlit_wall = smoothstep(0.0, -0.55, refl.x) * smoothstep(-0.04, 0.36, refl.z);
     let cliff_refl = mix(
-        vec3<f32>(0.022, 0.032, 0.042),
-        vec3<f32>(0.078, 0.088, 0.064),
-        west_sunlit_wall * 0.75
-    ) + sky_lin * 0.08;
+        vec3<f32>(0.012, 0.022, 0.030),
+        vec3<f32>(0.068, 0.084, 0.048),
+        west_sunlit_wall * 0.78
+    ) + sky_lin * 0.04;
     let refl_env = mix(cliff_refl, sky_refl, sky_slit);
 
-    // Gossamer, slender downhill-stretched (+Y) white-water current ribbons & subtle bank/boulder
-    // aeration froth (elongated along the flow -- ZERO chunky painted white blobs!)
-    let ribbon_n = fbm3(vec3<f32>(p_flow.x * 2.55, p_flow.y * 0.16 - t * 1.95 * flow_spd, t * 0.38));
-    let streak_hi = noise3(vec3<f32>(p_flow.x * 5.20, p_flow.y * 0.42 - t * 2.95 * flow_spd, t * 0.72 + 1.9));
-    let micro_froth = noise3(vec3<f32>(p_flow.x * 9.50, p_flow.y * 2.60 - t * 5.10 * flow_spd, t * 1.35));
+    // Clean downstream (+Y) whitewater current ribbons, crisp V-wakes streaming behind the
+    // mid-stream boulders (`walkrock07` peaks near `(395.8, 148.5)` & `(391.4, 148.2)`), and
+    // delicate rocky waterline lapping froth!
+    let ribbon_n = fbm3(vec3<f32>(p_flow.x * 2.70, p_flow.y * 0.16 - t * 2.15 * flow_spd, t * 0.40));
+    let streak_hi = noise3(vec3<f32>(p_flow.x * 5.60, p_flow.y * 0.44 - t * 3.15 * flow_spd, t * 0.76 + 1.9));
+    let micro_froth = noise3(vec3<f32>(p_flow.x * 10.2, p_flow.y * 2.80 - t * 5.40 * flow_spd, t * 1.42));
     let ribbon_field = ribbon_n * 0.56 + streak_hi * 0.30 + micro_froth * 0.14;
-    let center_ribbons = smoothstep(0.64, 0.84, ribbon_field)
+    let center_ribbons = smoothstep(0.65, 0.85, ribbon_field)
                        * (0.35 + 0.65 * smoothstep(0.32, 0.76, micro_froth))
-                       * (0.45 + 0.55 * channel_depth) * 0.62;
-    // Delicate aerated foam wake around mid-stream rocks (`walkrock07` at `X=390..399, Y=144..152`)
-    // and subtle lapping bank-edge froth where the current brushes `Loft02`'s rocky embankments!
-    let rock_wake_d = length((p_xy - vec2<f32>(393.5, 149.0)) * vec2<f32>(0.22, 0.16));
-    let rock_foam = (1.0 - smoothstep(0.45, 1.35, rock_wake_d)) * smoothstep(0.38, 0.78, ribbon_n * 0.6 + micro_froth * 0.4) * 0.58;
-    let bank_lip = smoothstep(0.74, 0.96, bank_frac) * smoothstep(0.44, 0.80, streak_hi * 0.55 + micro_froth * 0.45) * 0.42;
-    let foam = clamp(center_ribbons + rock_foam + bank_lip, 0.0, 0.82);
+                       * (0.45 + 0.55 * channel_depth) * 0.58;
 
-    // Crisp GGX direct sunlight glints + sparkling sky-slit micro-ripple highlights!
+    // Downstream (+Y) aerated V-wakes streaming behind both mid-stream boulders
+    let dy_a = p_xy.y - 148.5;
+    let dx_a = abs(p_xy.x - 395.8);
+    let wake_a = smoothstep(-1.4, 0.6, dy_a) * (1.0 - smoothstep(1.5, 13.5, dy_a))
+               * (1.0 - smoothstep(0.65 + max(dy_a, 0.0) * 0.14, 2.35 + max(dy_a, 0.0) * 0.24, dx_a));
+    let dy_b = p_xy.y - 148.0;
+    let dx_b = abs(p_xy.x - 391.4);
+    let wake_b = smoothstep(-1.2, 0.6, dy_b) * (1.0 - smoothstep(1.2, 11.5, dy_b))
+               * (1.0 - smoothstep(0.55 + max(dy_b, 0.0) * 0.13, 2.05 + max(dy_b, 0.0) * 0.22, dx_b));
+    let rock_wake = clamp(max(wake_a, wake_b), 0.0, 1.0)
+                  * smoothstep(0.34, 0.78, ribbon_n * 0.55 + streak_hi * 0.25 + micro_froth * 0.20) * 0.82;
+
+    // Delicate water-edge lapping micro-foam strictly along the flat rocky banks
+    let bank_lip = smoothstep(0.76, 0.98, bank_frac) * smoothstep(0.42, 0.80, streak_hi * 0.52 + micro_froth * 0.48) * 0.48;
+    let foam = clamp(center_ribbons + rock_wake + bank_lip, 0.0, 0.88);
+
+    // Crisp Cook-Torrance GGX direct sunlight diamonds + bright canyon sky-slit micro-glints!
     let h_raw = v + sun_dir;
     let h_v = select(n_creek, h_raw * inverseSqrt(max(dot(h_raw, h_raw), 1e-10)), dot(h_raw, h_raw) > 1e-10);
     let ndh = max(dot(n_creek, h_v), 0.0);
     let ndl = max(dot(n_creek, sun_dir), 0.0);
     let hdv = max(dot(h_v, v), 0.0);
-    let r_w = mix(0.022, 0.36, foam);
+    let r_w = mix(0.020, 0.34, foam);
     let a_w = r_w * r_w;
     let a2_w = max(a_w * a_w, 1e-5);
     let ggx_s = ((ggx_ndf(ndh, a2_w) * smith_ggx(ndv, max(ndl, 0.01), r_w) * fresnel_schlick(hdv, vec3<f32>(0.02)))
               / max(4.0 * ndv * max(ndl, 0.01), 1e-4)) * ndl;
-    let sp_gate = smoothstep(0.52, 0.88, f3_0 * 0.60 + f2_0 * 0.40);
-    // Overhead canyon sky-slit glint so water sparkles naturally even inside cliff shadows
-    let sky_dir = normalize(vec3<f32>(0.08, -0.34, 0.94));
+    let sp_gate = smoothstep(0.50, 0.86, f3_0 * 0.62 + f2_0 * 0.38);
+    let sky_dir = normalize(vec3<f32>(0.06, -0.34, 0.94));
     let h_sky = normalize(v + sky_dir);
     let ndh_sky = max(dot(n_creek, h_sky), 0.0);
-    let sky_glint = pow(ndh_sky, 110.0) * 0.55 + pow(ndh_sky, 340.0) * sp_gate * 1.95;
-    let sun_glint = pow(ndh, 190.0) * 1.15 + pow(ndh, 480.0) * sp_gate * 3.40;
-    let spec_col = ((sun_lin * 1.25 + vec3<f32>(0.24, 0.25, 0.20)) * (ggx_s * 0.58 + sun_glint) * (0.28 + 0.72 * sun_vis)
-                 + (sky_lin * 1.25 + vec3<f32>(0.20, 0.28, 0.34)) * (sky_glint * 0.48))
-                 * (1.0 - foam * 0.82);
+    let sky_glint = pow(ndh_sky, 115.0) * 0.65 + pow(ndh_sky, 360.0) * sp_gate * 2.45;
+    let sun_glint = pow(ndh, 180.0) * 1.35 + pow(ndh, 480.0) * sp_gate * 3.90;
+    let spec_col = ((sun_lin * 1.35 + vec3<f32>(0.26, 0.27, 0.22)) * (ggx_s * 0.65 + sun_glint) * (0.32 + 0.68 * sun_vis)
+                 + (sky_lin * 1.35 + vec3<f32>(0.22, 0.32, 0.40)) * (sky_glint * 0.54))
+                 * (1.0 - foam * 0.84);
 
-    let refl_w = clamp(0.14 + 0.82 * fres, 0.0, 0.90) * (1.0 - foam * 0.72);
+    let refl_w = clamp(0.16 + 0.82 * fres, 0.0, 0.92) * (1.0 - foam * 0.76);
     let clear_river = mix(stream_col, refl_env, refl_w) + spec_col;
-    let foam_albedo = vec3<f32>(0.84, 0.90, 0.92);
-    let foam_lit = foam_albedo * (sun_lin * (0.35 + 0.65 * sun_vis) * 0.52 + sky_lin * 0.72 + vec3<f32>(0.14, 0.18, 0.20));
-    var lin = mix(clear_river, foam_lit, foam * 0.78);
+    let foam_albedo = vec3<f32>(0.88, 0.94, 0.95);
+    let foam_lit = foam_albedo * (sun_lin * (0.38 + 0.62 * sun_vis) * 0.58 + sky_lin * 0.78 + vec3<f32>(0.16, 0.20, 0.22));
+    var lin = mix(clear_river, foam_lit, foam * 0.84);
 
     let peak = max(lin.r, max(lin.g, lin.b));
     lin = lin / (1.0 + 0.34 * peak);
@@ -1561,12 +1581,13 @@ fn fs_telos_creek(in: SurfaceOut) -> @location(0) vec4<f32> {
     }
     rgb = apply_telos_fog(rgb, in.fog_distance);
 
-    // Crystal-clear depth-modulated alpha: shallow bank edges stay transparent (`~0.34`) so wet
-    // dark basalt stones show through realistically, while deeper center water, grazing Fresnel
-    // sky reflections, specular glints, and white-water current ribbons smoothly solidify!
+    // Physical Beer-Lambert depth opacity: semi-clear right at the rocky shoreline margin (`~0.58`)
+    // so wet bank stones blend naturally into the water edge, deepening smoothly across the 3 m
+    // emerald-sapphire river channel (`0.88`) so sharp low-poly `Loft02` canal creases stay naturally
+    // veiled beneath deep flowing water while Fresnel sky reflections, glints & wakes gleam on top!
     let spec_luma = clamp(max(spec_col.r, max(spec_col.g, spec_col.b)), 0.0, 1.0);
-    let base_a = mix(0.32, 0.52, channel_depth);
-    let out_a = clamp((base_a + 0.48 * fres + 0.46 * foam + min(spec_luma * 0.42, 0.42)) * mouth_fade, 0.0, 0.94);
+    let base_a = mix(0.60, 0.88, smoothstep(0.05, 0.65, channel_depth));
+    let out_a = clamp((base_a + 0.30 * fres + 0.36 * foam + min(spec_luma * 0.35, 0.35)) * mouth_fade, 0.0, 0.96);
     return vec4<f32>(rgb, out_a);
 }
 
@@ -1823,16 +1844,22 @@ fn shade_telos_cliff(in: SurfaceOut, preserve_oasis_grass: bool) -> vec4<f32> {
     let splash_wash = 0.16 * sin(t * 1.45 + in.world_pos.x * 0.25 + in.world_pos.y * 0.20);
     let wet_cliff = (1.0 - smoothstep(water_z - 0.15, water_z + 1.10 + splash_wash, in.world_pos.z))
                   * smoothstep(292.0, 304.0, in.world_pos.y);
-    // Exact downhill sloping water elevation of `231telD.runningwater` (`Y=115: Z=96.05` -> `Y=192: Z=94.08`).
-    let creek_water_z = clamp(96.05 - (in.world_pos.y - 115.0) * 0.0255, 94.08, 96.10);
+    // Exact horizontal downhill water elevation matching `vs_telos_creek` 1:1 (`telos_creek_water_z`):
+    // creates a crisp 18 cm dark wet-rock splash collar right at the flat waterline on `Loft02`
+    // while keeping upper embankments, grassy rims, and far-south backpack boulders 100% dry!
+    let creek_water_z = telos_creek_water_z(in.world_pos.y);
     let in_creek_xy = smoothstep(376.0, 381.0, in.world_pos.x)
                     * (1.0 - smoothstep(401.0, 405.5, in.world_pos.x))
                     * smoothstep(112.0, 117.0, in.world_pos.y)
-                    * (1.0 - smoothstep(187.5, 191.5, in.world_pos.y));
-    let creek_wet = in_creek_xy * (1.0 - smoothstep(creek_water_z - 0.05, creek_water_z + 0.20, in.world_pos.z));
-    let creek_sub = in_creek_xy * smoothstep(0.03, 0.24, creek_water_z - in.world_pos.z);
+                    * (1.0 - smoothstep(186.5, 189.5, in.world_pos.y));
+    let creek_wet = in_creek_xy * (1.0 - smoothstep(creek_water_z - 0.04, creek_water_z + 0.18, in.world_pos.z));
+    let creek_sub = in_creek_xy * smoothstep(0.03, 0.22, creek_water_z - in.world_pos.z);
+    let creek_depth_m = max(creek_water_z - in.world_pos.z, 0.0) * in_creek_xy;
     let wet_m = clamp(max(wet_cliff, creek_wet * 0.85), 0.0, 1.0);
     albedo = mix(albedo, albedo * vec3<f32>(0.46, 0.52, 0.56), wet_m * 0.85);
+    // Natural underwater Beer-Lambert darkening below the river waterline so submerged `Loft02`
+    // canyon slopes melt organically into deep emerald-shadowed riverbed depth.
+    albedo = albedo * mix(1.0, exp(-creek_depth_m * 0.55), creek_sub);
     rough = mix(rough, 0.18, wet_m * 0.80);
 
     // Cook-Torrance GGX PBR lighting under radiant Telos coastal sun + 9-tap PCF shadows!
@@ -1877,10 +1904,10 @@ fn shade_telos_cliff(in: SurfaceOut, preserve_oasis_grass: bool) -> vec4<f32> {
     let fres_env = pow(clamp(1.0 - ndv, 0.0, 1.0), 4.2);
     lin += sky_lin * (fres_env * (0.04 + 0.36 * wet_m) * ao);
 
-    // Underwater chromatic caustics strictly on submerged coastal cliff reefs & submerged `Loft02`
-    // riverbed stones below the actual sloping river water surface (subtle, natural, bloom-safe!).
+    // Underwater chromatic caustics strictly on submerged coastal cliff reefs & horizontal submerged
+    // `Loft02` riverbed stones (excluding steep 45-degree canal sidewalls via `smoothstep(0.70, 0.94, n.z)`).
     let sub_ocean = smoothstep(-0.05, 0.25, water_z - in.world_pos.z) * smoothstep(298.0, 306.0, in.world_pos.y);
-    let sub_c = max(sub_ocean * 0.72, creek_sub * 0.36);
+    let sub_c = max(sub_ocean * 0.72, creek_sub * 0.30 * smoothstep(0.70, 0.94, n.z));
     if (sub_c > 0.005) {
         let caust = ocean_caustics_rgb(in.world_pos.xy + vec2<f32>(0.0, -t * 0.65), t * 0.95);
         let up_fac = clamp(n.z * 0.75 + 0.25, 0.0, 1.0);
@@ -2252,24 +2279,30 @@ mod tests {
             t * t * (3.0 - 2.0 * t)
         }
         let eval_creek_sub = |x: f32, y: f32, z: f32| -> (f32, f32) {
-            let creek_water_z = (96.05 - (y - 115.0) * 0.0255).clamp(94.08, 96.10);
+            let creek_water_z = (94.95 - (y - 115.0) * 0.019).clamp(93.52, 95.00);
             let in_creek_xy = smoothstep(376.0, 381.0, x)
                 * (1.0 - smoothstep(401.0, 405.5, x))
                 * smoothstep(112.0, 117.0, y)
-                * (1.0 - smoothstep(187.5, 191.5, y));
-            let creek_wet = in_creek_xy * (1.0 - smoothstep(creek_water_z - 0.05, creek_water_z + 0.20, z));
-            let creek_sub = in_creek_xy * smoothstep(0.03, 0.24, creek_water_z - z);
+                * (1.0 - smoothstep(186.5, 189.5, y));
+            let creek_wet = in_creek_xy * (1.0 - smoothstep(creek_water_z - 0.04, creek_water_z + 0.18, z));
+            let creek_sub = in_creek_xy * smoothstep(0.03, 0.22, creek_water_z - z);
             (creek_wet, creek_sub)
         };
+        // Verify strictly horizontal river Z stays cleanly BELOW `Loft02` grassy canyon rims
+        // (`95.38` at Y=115, `94.99` at Y=148, `94.26` at Y=175) while rooting `walkrock07` (`94.15` at Y=148):
+        let wz_115 = (94.95_f32 - (115.0 - 115.0) * 0.019).clamp(93.52, 95.00);
+        let wz_148 = (94.95_f32 - (148.0 - 115.0) * 0.019).clamp(93.52, 95.00);
+        let wz_175 = (94.95_f32 - (175.0 - 115.0) * 0.019).clamp(93.52, 95.00);
+        assert!(wz_115 < 95.38 - 0.35 && wz_148 > 94.15 + 0.10 && wz_148 < 94.99 - 0.50 && wz_175 < 94.26 - 0.40);
         // Dry boulders beside far-south backpacks (`milmidbkpk` at 383.16, 191.99 & `civilbagstrap` at 391.56, 191.54):
         let (wet_bkpk, sub_bkpk) = eval_creek_sub(383.2, 192.0, 94.6);
         assert_eq!(wet_bkpk, 0.0, "dry boulder by milmidbkpk must have zero creek wetness");
         assert_eq!(sub_bkpk, 0.0, "dry boulder by milmidbkpk must have zero blue shimmer caustics");
-        // Dry canyon cliff boulder above river surface at Y=182, Z=95.6 (water Z is 94.34):
-        let (wet_dry_cliff, sub_dry_cliff) = eval_creek_sub(384.0, 182.0, 95.6);
-        assert_eq!(wet_dry_cliff, 0.0);
-        assert_eq!(sub_dry_cliff, 0.0);
-        // Submerged `Loft02` riverbed floor at Y=155, Z=92.0 (water Z is 95.03):
+        // Dry upper rocky embankment rim at Y=175, Z=94.26 (water Z is 93.81):
+        let (wet_rim, sub_rim) = eval_creek_sub(384.0, 175.0, 94.26);
+        assert_eq!(wet_rim, 0.0, "upper grassy canyon rim must stay dry above flat waterline");
+        assert_eq!(sub_rim, 0.0, "upper grassy canyon rim must have zero underwater caustics");
+        // Submerged `Loft02` riverbed floor at Y=155, Z=92.0 (water Z is 94.19):
         let (wet_bed, sub_bed) = eval_creek_sub(392.0, 155.0, 92.0);
         assert!(wet_bed > 0.99 && sub_bed > 0.99, "submerged riverbed must be wet & caustic-lit");
     }
