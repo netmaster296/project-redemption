@@ -822,8 +822,8 @@ PHASE_BCD_VO_SPEC: list[dict[str, Any]] = [
         "source_file": "engine/sim/src/phase_d.rs",
         "voice": "tara",
         "dsp": "comlink",
-        "temperature": 0.65,
-        "seed": 8496,
+        "temperature": 0.62,
+        "seed": 8619,
         "dramatic_stakes": "high_combat_launch",
         "acting_direction": (
             "Urgent, charged launch-control dispatch scrambling into live-fire Mandalorian "
@@ -835,8 +835,8 @@ PHASE_BCD_VO_SPEC: list[dict[str, Any]] = [
         ),
         "directed_chunks": [
             (
-                "Vector locked, Ducksun High Orbit! Neo-Crusader Davab fighters, Basilisk "
-                "war droids, a Jehaveer frigate, and a Kandosee dreadnought await "
+                "Vector locked. Ducksun High Orbit! Neo-Crusader Davab fighters, Basilisk "
+                "war droids, a Jehavayeer frigate, and a Kandosee dreadnought await "
                 "live-fire combat drills!"
             ),
         ],
@@ -851,8 +851,8 @@ PHASE_BCD_VO_SPEC: list[dict[str, Any]] = [
         "source_file": "engine/sim/src/phase_d.rs",
         "voice": "tara",
         "dsp": "comlink",
-        "temperature": 0.63,
-        "seed": 8497,
+        "temperature": 0.60,
+        "seed": 8620,
         "dramatic_stakes": "high_combat_launch",
         "acting_direction": (
             "Sharp, alert combat intercept dispatch into Hutt Space. Taut urgency on the escaping "
@@ -864,8 +864,8 @@ PHASE_BCD_VO_SPEC: list[dict[str, Any]] = [
         ),
         "directed_chunks": [
             (
-                "Vector locked, Hutt Space! A gilded Minstrel-class Hutt pleasure yacht is "
-                "slipping past customs under Kelandion heavy cruiser escort. Watch for "
+                "Vector locked. Hutt Space! A gilded Minstrel-class Hutt pleasure yacht is "
+                "slipping past customs under Chellandeon heavy cruiser escort. Watch for "
                 "Cartel interceptors!"
             ),
         ],
@@ -910,8 +910,8 @@ PHASE_BCD_VO_SPEC: list[dict[str, Any]] = [
         "source_file": "engine/sim/src/phase_d.rs",
         "voice": "tara",
         "dsp": "comlink",
-        "temperature": 0.66,
-        "seed": 8499,
+        "temperature": 0.62,
+        "seed": 8622,
         "dramatic_stakes": "high_rescue_combat_launch",
         "acting_direction": (
             "Urgent emergency scramble dispatch to save a Republic Swiftsure battleship and "
@@ -925,7 +925,7 @@ PHASE_BCD_VO_SPEC: list[dict[str, Any]] = [
         ),
         "directed_chunks": [
             (
-                "Vector locked, Corellian Trade Spine! A Republic Swiftsure heavy battleship "
+                "Vector locked. Corellian Trade Spine! A Republic Swiftsure heavy battleship "
                 "and commercial tanker convoy are under ambush by Sith and Exchange raiders! "
                 "Move to intercept!"
             ),
@@ -941,8 +941,8 @@ PHASE_BCD_VO_SPEC: list[dict[str, Any]] = [
         "source_file": "engine/sim/src/phase_d.rs",
         "voice": "tara",
         "dsp": "comlink",
-        "temperature": 0.62,
-        "seed": 8325,
+        "temperature": 0.60,
+        "seed": 8625,
         "dramatic_stakes": "high_tactical_launch_briefing",
         "acting_direction": (
             "Alert, focused combat launch briefing into the Telos Outer Asteroid Belt. Sharp "
@@ -957,11 +957,11 @@ PHASE_BCD_VO_SPEC: list[dict[str, Any]] = [
         ),
         "directed_chunks": [
             (
-                "Vector locked, Tell-oss Outer Asteroid Belt! T S F intelligence confirms two "
+                "Vector locked. Telos Outer Asteroid Belt! TSF intelligence confirms two "
                 "armed Exchange supply frigates hauling illegal contraband under fighter escort."
             ),
             (
-                "Disarm their turrets and missile launchers for T S F arrest, plunder the cargo, "
+                "Disarm their turrets and missile launchers for TSF arrest, plunder the cargo, "
                 "let enemies flee, or spare fleeing fighters and board the frigate for "
                 "Force-Sight justice!"
             ),
