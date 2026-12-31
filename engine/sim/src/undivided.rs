@@ -272,9 +272,11 @@ pub fn is_visas_undivided(server: &Server) -> bool {
     pc_tier >= 1
 }
 
-/// Registers Undivided custom dialogues (`pr_und_kreia`, `pr_und_party`) and globals.
+/// Registers Undivided custom dialogues (`pr_und_kreia`, `pr_und_party`), Kreia telepathy
+/// globals (`PR_KREIA_TELE_A/B`), and Undivided globals.
 pub fn ensure_module_hooks(runner: &mut Runner) {
     ensure_globals(&mut runner.server);
+    crate::kreia_telepathy::ensure_module_hooks(runner);
     let d = &mut runner.server.dialogue;
     d.register_custom_dlg(DLG_UND_KREIA, build_kreia_undivided_dlg());
     d.register_custom_dlg(DLG_UND_PARTY, build_party_undivided_dlg());
@@ -311,6 +313,9 @@ pub fn poll_undivided_reactions(runner: &mut Runner) -> bool {
         return true;
     }
     if crate::telos_tsf_dispatch::poll_tsf_orbital_hail(runner) {
+        return true;
+    }
+    if crate::kreia_telepathy::poll_kreia_telepathy(runner) {
         return true;
     }
     let module = active_module_lower(runner);
