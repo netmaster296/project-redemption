@@ -263,6 +263,60 @@ fn eval_fountain_basin_wave(p: vec2<f32>, t: f32, basin_kind: f32, amp_scale: f3
     return vec4<f32>(acc.x * damp, acc.y * (0.45 + 0.55 * damp), acc.z * (0.45 + 0.55 * damp), acc.w);
 }
 
+// Multi-directional coastal ocean Gerstner swell + capillary chop field (world XY meters):
+// returns (height_z, dh_dx, dh_dy, crest_energy).
+fn ocean_gerstner_field(p: vec2<f32>, t: f32) -> vec4<f32> {
+    var h = 0.0;
+    var gx = 0.0;
+    var gy = 0.0;
+    var crest = 0.0;
+
+    // Swell 0: gentle broad coastal ocean swell rolling shoreward (lambda ~ 10.5 m)
+    let d0 = vec2<f32>(0.788, 0.616);
+    let ph0 = dot(p, d0) * 0.60 - t * 1.35;
+    h += 0.075 * sin(ph0);
+    let s0 = 0.075 * 0.60 * cos(ph0);
+    gx += d0.x * s0;
+    gy += d0.y * s0;
+    crest += max(sin(ph0), 0.0) * 0.40;
+
+    // Swell 1: oblique cross-swell creating Mario Sunshine undulating sunlit diamond facets (lambda ~ 5.8 m)
+    let d1 = vec2<f32>(-0.469, 0.883);
+    let ph1 = dot(p, d1) * 1.08 - t * 1.85 + 1.1;
+    h += 0.044 * sin(ph1);
+    let s1 = 0.044 * 1.08 * cos(ph1);
+    gx += d1.x * s1;
+    gy += d1.y * s1;
+    crest += max(sin(ph1), 0.0) * 0.35;
+
+    // Wave 2: crisp wind-driven mid-chop (lambda ~ 2.7 m)
+    let d2 = vec2<f32>(0.914, -0.407);
+    let ph2 = dot(p, d2) * 2.32 - t * 2.85 + 2.4;
+    h += 0.020 * sin(ph2);
+    let s2 = 0.020 * 2.32 * cos(ph2);
+    gx += d2.x * s2;
+    gy += d2.y * s2;
+    crest += max(sin(ph2), 0.0) * 0.25;
+
+    // Wave 3: fine sunlit sparkle wavelets (lambda ~ 1.25 m)
+    let d3 = vec2<f32>(-0.829, -0.559);
+    let ph3 = dot(p, d3) * 5.05 - t * 4.30 + 3.9;
+    h += 0.0085 * sin(ph3);
+    let s3 = 0.0085 * 5.05 * cos(ph3);
+    gx += d3.x * s3;
+    gy += d3.y * s3;
+
+    // Wave 4: micro-capillary glinting ripples (lambda ~ 0.58 m)
+    let d4 = vec2<f32>(0.292, 0.956);
+    let ph4 = dot(p, d4) * 10.8 - t * 6.40 + 0.7;
+    h += 0.0032 * sin(ph4);
+    let s4 = 0.0032 * 10.8 * cos(ph4);
+    gx += d4.x * s4;
+    gy += d4.y * s4;
+
+    return vec4<f32>(h, gx, gy, clamp(crest, 0.0, 1.0));
+}
+
 @vertex
 fn vs_pbr(v: PbrVertexIn) -> PbrVertexOut {
     var out: PbrVertexOut;
@@ -288,6 +342,12 @@ fn vs_pbr(v: PbrVertexIn) -> PbrVertexOut {
             let pulse = sin(t * 7.8 + v.uv0.x * 18.849556) * 0.55 + cos(t * 12.4 - v.uv0.x * 31.415927) * 0.45;
             pos += v.normal * (0.008 * env * pulse);
             pos.z += 0.006 * clamp(v.uv0.y, 0.0, 1.0) * sin(t * 9.5 + v.uv0.x * 12.56637);
+        } else if (w_mode <= -4.5 && w_mode > -5.5) {
+            // Mode -5: Super Mario Sunshine coastal ocean surface swells (damped cleanly near shore UVs).
+            let w_probe = (draw.model * vec4<f32>(pos, 1.0)).xyz;
+            let ow = ocean_gerstner_field(w_probe.xy, t);
+            let amp = clamp(draw.uv_scroll_pulse.y, 0.1, 2.0);
+            pos.z += ow.x * amp;
         }
         out.uv0 = v.uv0;
     } else {
@@ -511,6 +571,56 @@ fn compute_weapon_blade_sheen_and_resonance(
     return out_col;
 }
 
+// Polar Plateau (`261tel`) real-time upward-normal snow & frost accumulation helper for `@polar-plateau`.
+// Kept self-contained with zero change to `PbrDraw` byte layout until final integration wires
+// `polar_snow: vec4<f32>` (`[accum_01, class_code, model_z_ref, frost_rim]`) simultaneously across
+// `PbrDrawUniform` (`redeemed_glb.rs`), `DrawUniform` (`gpu.rs`), `shader.wgsl`, and `sun_shadow.rs`.
+fn apply_polar_snow(
+    albedo: vec3<f32>,
+    roughness: f32,
+    n_world: vec3<f32>,
+    v_world: vec3<f32>,
+    world_pos: vec3<f32>,
+    local_pos: vec3<f32>,
+    polar_snow: vec4<f32>,
+) -> vec4<f32> {
+    let accum = clamp(polar_snow.x, 0.0, 1.0);
+    if (accum <= 0.001) {
+        return vec4<f32>(albedo, roughness);
+    }
+    let class_code = i32(polar_snow.y + 0.5);
+    let z_ref = polar_snow.z;
+    let frost_rim = clamp(polar_snow.w, 0.0, 1.0);
+    let up = smoothstep(0.28, 0.82, n_world.z);
+    let snow_n = pbr_fbm(world_pos * 5.2 + vec3<f32>(1.7, 3.1, 0.9));
+    let flake_n = pbr_noise3(world_pos * 42.0);
+    // Bias accumulation onto hair/crown/headgear/shoulders/HK-50 domes while sparing front face/eyes!
+    var region_mask = smoothstep(z_ref - 0.55, z_ref + 0.25, local_pos.z);
+    if (class_code == 2) {
+        // Head/hair: crown & hairline top (`local_pos.z > 0.04` or rear hair), spare front face!
+        let crown = smoothstep(0.035, 0.095, local_pos.z);
+        let front_face = smoothstep(-0.01, 0.055, local_pos.y) * (1.0 - crown);
+        region_mask = clamp(crown + 0.35 * (1.0 - front_face), 0.0, 1.0) * (1.0 - front_face * 0.92);
+    } else if (class_code == 3) {
+        // Headgear/helmets collect thick crisp snow caps across top crown
+        region_mask = 1.0;
+    } else if (class_code == 4) {
+        // HK-50 droid chassis dome, shoulders, collar plates
+        region_mask = smoothstep(0.55, 1.35, local_pos.z);
+    }
+    let snow_cov = clamp(
+        smoothstep(0.26, 0.78, up * 0.78 + snow_n * 0.42) * accum * region_mask,
+        0.0,
+        0.86
+    );
+    let snow_alb = vec3<f32>(0.76, 0.82, 0.88) + vec3<f32>(0.10, 0.11, 0.12) * smoothstep(0.68, 0.96, flake_n);
+    let ndv = max(dot(n_world, v_world), 0.0);
+    let frost = pow(clamp(1.0 - ndv, 0.0, 1.0), 3.6) * frost_rim * accum * 0.18;
+    let out_alb = mix(albedo, snow_alb, snow_cov) + vec3<f32>(0.68, 0.78, 0.90) * frost;
+    let out_rough = mix(roughness, 0.58 - 0.22 * smoothstep(0.72, 0.95, flake_n), snow_cov);
+    return vec4<f32>(clamp(out_alb, vec3<f32>(0.0), vec3<f32>(0.90)), clamp(out_rough, 0.18, 0.95));
+}
+
 @fragment
 fn fs_pbr(in: PbrVertexOut, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
     // Hoist all implicit-derivative texture samples into uniform control flow before any
@@ -543,15 +653,17 @@ fn fs_pbr(in: PbrVertexOut, @builtin(front_facing) front_facing: bool) -> @locat
     }
 
     // ------------------------------------------------------------------------
-    // Dedicated Fountain Liquid-Physics Path (strictly uniform-gated on
-    // `draw.uv_scroll_pulse.z < -0.5`; zero cost or change to any non-water PBR!).
-    //   Mode -1 (-1.5..-0.5): Basin surface (concentric ripples + Gerstner + Fresnel + Beer-Lambert + caustics + foam)
+    // Dedicated Liquid-Physics Path (strictly uniform-gated on `draw.uv_scroll_pulse.z < -0.5`;
+    // zero cost or change to any non-water PBR!).
+    //   Mode -1 (-1.5..-0.5): Fountain basin surface (concentric ripples + Gerstner + Fresnel + Beer-Lambert + caustics + foam)
     //   Mode -2 (-2.5..-1.5): Parabolic falling water jets & cascade sheets (gravity-accelerated turbulent flow)
     //   Mode -3 (-3.5..-2.5): Ballistic splash crowns & rising sparkling droplets
-    //   Mode -4 (<= -3.5)   : Submerged wet stone/pebbles with live chromatic Voronoi caustics (continues into PBR below)
+    //   Mode -4 (-4.5..-3.5): Submerged fountain stone/pebbles with live chromatic Voronoi caustics (continues into PBR below)
+    //   Mode -5 (-5.5..-4.5): Super Mario Sunshine coastal ocean water (turquoise -> cerulean -> deep sapphire, sparkles, surf foam)
+    //   Mode -6 (<= -5.5)   : Coastal seabed / wet rock / beach sand with world-space chromatic Voronoi caustics (continues below)
     // ------------------------------------------------------------------------
     let w_mode = draw.uv_scroll_pulse.z;
-    if (w_mode < -0.5 && w_mode > -3.5) {
+    if ((w_mode < -0.5 && w_mode > -3.5) || (w_mode <= -4.5 && w_mode > -5.5)) {
         let t = globals.misc.x;
         let to_cam_w = globals.camera.xyz - in.world_pos;
         let cam_len_sq_w = dot(to_cam_w, to_cam_w);
@@ -817,7 +929,7 @@ fn fs_pbr(in: PbrVertexOut, @builtin(front_facing) front_facing: bool) -> @locat
             if (out_alpha <= 0.008) {
                 discard;
             }
-        } else {
+        } else if (w_mode > -3.5) {
             // === MODE -3: BALLISTIC SPLASH CROWN & RISING SPARKLING DROPLETS ===
             // U = azimuth [0..1], V = vertical height [0..1] along curved splash cone.
             let u = in.uv0.x;
@@ -862,6 +974,71 @@ fn fs_pbr(in: PbrVertexOut, @builtin(front_facing) front_facing: bool) -> @locat
             let sparkle = clamp(drops * 0.55, 0.0, 0.65);
             water_lin = vec3<f32>(0.74, 0.88, 0.94) * env_s + vec3<f32>(0.55, 0.72, 0.80) * sparkle;
             out_alpha = clamp(splash_mask * 0.86, 0.0, 0.90);
+        } else if (w_mode <= -4.5 && w_mode > -5.5) {
+            // === MODE -5: SUPER MARIO SUNSHINE COASTAL OCEAN SURFACE (PBR GLB WATER) ===
+            let depth01 = clamp(occ_sample, 0.0, 1.0);
+            let depth_scale = max(draw.uv_scroll_pulse.w, 0.5);
+            let amp = clamp(draw.uv_scroll_pulse.y, 0.2, 2.0);
+            let p_xy = in.world_pos.xy;
+            let ow = ocean_gerstner_field(p_xy, t);
+            let cap1 = pbr_noise3(vec3<f32>(p_xy * 2.8 + vec2<f32>(t * 0.55, -t * 0.42), t * 0.75));
+            let cap2 = pbr_noise3(vec3<f32>(p_xy * 2.8 + vec2<f32>(0.18 + t * 0.55, -t * 0.42), t * 0.75));
+            let cap3 = pbr_noise3(vec3<f32>(p_xy * 2.8 + vec2<f32>(t * 0.55, 0.18 - t * 0.42), t * 0.75));
+            let n_oc = normalize(vec3<f32>(
+                -(ow.y * 1.45 * amp + (cap2 - cap1) * 0.22),
+                -(ow.z * 1.45 * amp + (cap3 - cap1) * 0.22),
+                1.0
+            ));
+            let ndv_o = max(dot(n_oc, v_w), 0.001);
+            let fres_o = 0.02 + 0.98 * pow(clamp(1.0 - ndv_o, 0.0, 1.0), 4.6);
+
+            // Crystal-clear turquoise -> vibrant cerulean -> deep royal sapphire Beer-Lambert gradient
+            let opt_d = (0.08 + 2.6 * depth01) * depth_scale;
+            let shallow_aqua = vec3<f32>(0.055, 0.76, 0.80);
+            let mid_cerulean = vec3<f32>(0.018, 0.40, 0.78);
+            let deep_sapphire = vec3<f32>(0.008, 0.11, 0.38);
+            let mid_col = mix(shallow_aqua, mid_cerulean, smoothstep(0.06, 0.48, depth01));
+            var body_o = mix(mid_col, deep_sapphire, smoothstep(0.42, 0.96, depth01));
+            let beer_o = exp(-opt_d * vec3<f32>(1.65, 0.34, 0.16));
+
+            // Dual-layer chromatic Voronoi caustics visible through translucent shallows
+            let caust_o = water_caustics_rgb(p_xy * 0.24 + n_oc.xy * 0.20, t * 0.95);
+            let shallow_vis = smoothstep(0.75, 0.02, depth01);
+            let sun_drive = select(vec3<f32>(0.55, 0.70, 0.78), sun_lin_w * 0.85 + sky_col_w * 0.85, has_sun_w);
+            body_o = body_o * (sun_drive * 0.68 + vec3<f32>(0.10, 0.22, 0.28))
+                   + caust_o * vec3<f32>(0.36, 0.90, 0.98) * beer_o * (0.48 * shallow_vis)
+                   + vec3<f32>(0.05, 0.56, 0.60) * (ow.w * 0.24 * (0.35 + 0.65 * shallow_vis));
+
+            // Animated coastal surf foam along shallow shore band + subtle swell whitecaps
+            let foam_n = pbr_fbm(vec3<f32>(p_xy * 1.15 - n_oc.xy * 0.8, t * 0.85));
+            let surf_wave = 0.5 + 0.5 * sin(depth01 * 28.0 - t * 2.8 + foam_n * 3.2);
+            let shore_foam = smoothstep(0.24, 0.02, depth01) * smoothstep(0.26, 0.76, surf_wave * 0.62 + foam_n * 0.58);
+            let crest_foam = smoothstep(0.72, 0.96, ow.w * (0.65 + 0.55 * foam_n)) * 0.42;
+            let foam_o = clamp(shore_foam + crest_foam, 0.0, 1.0);
+
+            // Crisp sun-glint GGX specular + glittering diamond wave sparkles
+            var spec_o = vec3<f32>(0.0);
+            let sun_l = normalize(select(vec3<f32>(0.55, -0.45, 0.70), globals.sun_dir.xyz, has_sun_w));
+            let h_o = normalize(v_w + sun_l);
+            let ndh_o = max(dot(n_oc, h_o), 0.0);
+            let glint_broad = pow(ndh_o, 180.0) * 1.45;
+            let sparkle_cell = pbr_noise3(vec3<f32>(p_xy * 7.5 + n_oc.xy * 2.4, t * 2.6));
+            let glint_diamond = pow(ndh_o, 420.0) * smoothstep(0.54, 0.88, sparkle_cell) * 3.2;
+            let glint_col = select(vec3<f32>(0.95, 0.96, 0.90), sun_lin_w * 1.15 + vec3<f32>(0.25, 0.25, 0.20), has_sun_w);
+            spec_o += glint_col * ((glint_broad + glint_diamond) * (1.0 - foam_o * 0.85));
+
+            let refl_o = reflect(-v_w, n_oc);
+            let sky_grad = smoothstep(-0.08, 0.62, refl_o.z);
+            let refl_col_o = mix(
+                vec3<f32>(0.10, 0.36, 0.54),
+                sky_col_w * 1.35 + vec3<f32>(0.18, 0.42, 0.66),
+                sky_grad
+            );
+            let clear_o = mix(body_o, refl_col_o, clamp(fres_o * 1.10, 0.0, 0.88)) + spec_o;
+            let foam_lit_o = vec3<f32>(0.88, 0.95, 0.98) * (sun_drive * 0.62 + vec3<f32>(0.22, 0.26, 0.28));
+            water_lin = mix(clear_o, foam_lit_o, foam_o);
+            let spec_luma_o = clamp(max(spec_o.r, max(spec_o.g, spec_o.b)), 0.0, 1.0);
+            out_alpha = clamp(0.18 + 0.64 * smoothstep(0.0, 0.78, depth01) + 0.58 * fres_o + 0.45 * spec_luma_o + foam_o * 0.68, 0.14, 0.96);
         }
 
         // Gentle bloom-safe shoulder roll-off matching `fs_pbr` tone curve.
@@ -885,12 +1062,19 @@ fn fs_pbr(in: PbrVertexOut, @builtin(front_facing) front_facing: bool) -> @locat
     let ao = mix(1.0, occ_sample, clamp(draw.pbr_params.w, 0.0, 1.0));
     var wound_ember = vec3<f32>(0.0);
 
-    // Mode -4 (`w_mode <= -3.5`): Wet darkened damp waterline & submerged glossiness on fountain bed/pebbles.
-    if (w_mode <= -3.5) {
+    // Mode -4 (`-4.5 < w_mode <= -3.5`): Wet darkened damp waterline & submerged glossiness on fountain bed/pebbles.
+    if (w_mode <= -3.5 && w_mode > -4.5) {
         let water_z = draw.uv_scroll_pulse.x;
         let wet_mask = 1.0 - smoothstep(water_z - 0.01, water_z + 0.045, in.local_pos.z);
         albedo = mix(albedo, albedo * vec3<f32>(0.64, 0.74, 0.78), wet_mask);
         roughness = mix(roughness, 0.16, wet_mask * 0.78);
+    } else if (w_mode <= -5.5) {
+        // Mode -6 (`w_mode <= -5.5`): World-space wet coastal sand/basalt shoreline splash darkening.
+        let water_z = draw.uv_scroll_pulse.x;
+        let wave_wash = 0.08 * sin(globals.misc.x * 1.45 + in.world_pos.x * 0.35 + in.world_pos.y * 0.25);
+        let wet_mask = 1.0 - smoothstep(water_z - 0.04, water_z + 0.42 + wave_wash, in.world_pos.z);
+        albedo = mix(albedo, albedo * vec3<f32>(0.56, 0.62, 0.66), wet_mask);
+        roughness = mix(roughness, 0.18, wet_mask * 0.82);
     }
 
     // 3D model-bound battle trauma (facial bruises, wet arterial blood streaks, robe blood soak & saber burns).
@@ -1172,8 +1356,8 @@ fn fs_pbr(in: PbrVertexOut, @builtin(front_facing) front_facing: bool) -> @locat
         emissive += emissive_base * emissive_scale * emissive_boost * neon_pulse;
     }
 
-    // Mode -4 (`w_mode <= -3.5`): Live projected chromatic Voronoi underwater caustics on submerged fountain bed & pebbles!
-    if (w_mode <= -3.5) {
+    // Mode -4 (`-4.5 < w_mode <= -3.5`): Live projected chromatic Voronoi underwater caustics on submerged fountain bed & pebbles!
+    if (w_mode <= -3.5 && w_mode > -4.5) {
         let water_z = draw.uv_scroll_pulse.x;
         let caust_gain = max(draw.uv_scroll_pulse.y, 0.3);
         let sub_depth = water_z - in.local_pos.z;
@@ -1187,6 +1371,21 @@ fn fs_pbr(in: PbrVertexOut, @builtin(front_facing) front_facing: bool) -> @locat
             let beer_sub = exp(-max(sub_depth, 0.0) * vec3<f32>(2.2, 0.45, 0.22));
             let caust_rad = caust_c * vec3<f32>(0.50, 0.96, 1.08) * beer_sub * (sub_fade * up_facing * caust_gain * 1.65);
             direct_lo += (albedo * 1.85 + vec3<f32>(0.16, 0.28, 0.32)) * caust_rad;
+        }
+    } else if (w_mode <= -5.5) {
+        // Mode -6 (`w_mode <= -5.5`): World-space sunlit chromatic Voronoi underwater caustics on coastal seabed & wet basalt!
+        let water_z = draw.uv_scroll_pulse.x;
+        let caust_gain = max(draw.uv_scroll_pulse.y, 0.5);
+        let sub_depth = water_z - in.world_pos.z;
+        if (sub_depth > -0.05) {
+            let sub_fade = smoothstep(-0.05, 0.16, sub_depth);
+            let up_facing = clamp(n.z * 0.80 + 0.20, 0.0, 1.0);
+            let t_c = globals.misc.x;
+            let ow_c = ocean_gerstner_field(in.world_pos.xy, t_c);
+            let caust_c = water_caustics_rgb(in.world_pos.xy * 0.26 + ow_c.yz * 0.32, t_c * 0.95);
+            let beer_sub = exp(-max(sub_depth, 0.0) * vec3<f32>(0.68, 0.18, 0.10));
+            let caust_rad = caust_c * vec3<f32>(0.42, 0.96, 1.08) * beer_sub * (sub_fade * up_facing * caust_gain * (0.28 + 0.72 * sun_vis) * 1.55);
+            direct_lo += (albedo * 1.65 + vec3<f32>(0.14, 0.26, 0.30)) * caust_rad;
         }
     }
 

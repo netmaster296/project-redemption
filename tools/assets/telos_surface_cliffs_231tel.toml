@@ -1,0 +1,73 @@
+# Project Redemption — Telos IV Surface (`231tel`) Hero Blasted-Basalt Cliff Outcrop Fragment
+#
+# Merge into `C:\Users\Jack\project-redemption\pack\env_models.toml` during final integration.
+# All placements verified 100% outside walkable WOK (`mat 1/3/13`), >= 10m clear of all pathways,
+# cliff ramps (`231telC`), Mercenary Camps #1/#2, Swoop Corridors A/B/C, East Minefield, `to_233TEL`,
+# and `@flora-grass`'s safe oasis grove zones.
+# Formula: `offset = world_pos - room_lyt_pos` (exact `231tel.lyt` origins from @scout #21/#22).
+
+# 1. Towering West Orbital-Bombardment Basalt Bastion flanking the crash plateau (`231telA`, lyt=[238.312, 256.573, 0])
+#    World: [205.5, 266.0, 110.2] — west of walkable X >= 215.0, framing the crash site skyline!
+[[room_replacements]]
+resref = "pr_tel_surf_cliff_spire_west"
+file = "models/pr_tel_surf_cliff_spire_02.glb"
+modules = ["231tel"]
+room = "231tela"
+hide_nodes = []
+offset = [-32.812, 9.427, 110.2]
+yaw_deg = 18.0
+
+# 2. Sheer Stepped Basalt Escarpment Palisade anchoring SW bombardment wall (`231telA`, lyt=[238.312, 256.573, 0])
+#    World: [209.0, 185.0, 110.0] — west/south of Camp #1 (`X=234..274`), framing the blasted rim!
+[[room_replacements]]
+resref = "pr_tel_surf_cliff_crag_sw"
+file = "models/pr_tel_surf_cliff_crag_01.glb"
+modules = ["231tel"]
+room = "231tela"
+hide_nodes = []
+offset = [-29.312, -71.573, 110.0]
+yaw_deg = 42.0
+
+# 3. NW Coastal Sea-Stack Headland jutting out beside the turquoise shallow bay (`231telD`, lyt=[363.725, 155.765, 0])
+#    World: [291.5, 325.0, 93.1] — well west of walkable wading bay (`X >= 301`) & Swoop Corridors (`X >= 328`)!
+[[room_replacements]]
+resref = "pr_tel_surf_cliff_seastack_nw"
+file = "models/pr_tel_surf_cliff_buttress_03.glb"
+modules = ["231tel"]
+room = "231teld"
+hide_nodes = []
+offset = [-72.225, 169.235, 93.1]
+yaw_deg = -24.0
+
+# 4. NE Coastal Sea-Stack Promontory framing the eastern turquoise bay (`231telD`, lyt=[363.725, 155.765, 0])
+#    World: [434.5, 324.0, 93.1] — well east of walkable water (`X <= 424`) & Swoop Corridors (`X <= 414`)!
+[[room_replacements]]
+resref = "pr_tel_surf_cliff_seastack_ne"
+file = "models/pr_tel_surf_cliff_buttress_03.glb"
+modules = ["231tel"]
+room = "231teld"
+hide_nodes = []
+offset = [70.775, 168.235, 93.1]
+yaw_deg = 205.0
+
+# 5. South-Central Sheer Blasted Cliff Accent overlooking the oasis creek valley (`231telD`, lyt=[363.725, 155.765, 0])
+#    World: [354.0, 138.0, 94.5] — south of oasis grove (`Y >= 182`), contrasting lush Ithorian trees!
+[[room_replacements]]
+resref = "pr_tel_surf_cliff_crag_south"
+file = "models/pr_tel_surf_cliff_crag_01.glb"
+modules = ["231tel"]
+room = "231teld"
+hide_nodes = []
+offset = [-9.725, -17.765, 94.5]
+yaw_deg = 172.0
+
+# 6. Towering East Canyon-Rim Volcanic Bastion high above coastal valley (`231telEA`, lyt=[578.395, 354.819, 0])
+#    World: [478.0, 272.0, 114.0] — non-walkable east cliff rim, 60m+ north of `231telE` path (`Y=176..211`)!
+[[room_replacements]]
+resref = "pr_tel_surf_cliff_spire_east"
+file = "models/pr_tel_surf_cliff_spire_02.glb"
+modules = ["231tel"]
+room = "231telea"
+hide_nodes = []
+offset = [-100.395, -82.819, 114.0]
+yaw_deg = -115.0

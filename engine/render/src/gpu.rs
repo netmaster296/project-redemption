@@ -2,6 +2,9 @@
 //! the passes drawn in the engine's order, and the brightness pass. Renders into a window's
 //! surface or, for screenshots, into an offscreen texture read back to PNG.
 
+#[path = "telos_surface.rs"]
+pub mod telos_surface;
+
 use std::collections::HashMap;
 use std::num::NonZeroU64;
 use std::path::Path;
@@ -202,7 +205,7 @@ const _: () = assert!(size_of::<DrawUniform>() as u64 <= DRAW_STRIDE);
 
 #[repr(C)]
 #[derive(Clone, Copy, Pod, Zeroable)]
-struct Vertex {
+pub(crate) struct Vertex {
     position: [f32; 3],
     normal: [f32; 3],
     uv0: [f32; 2],
@@ -348,6 +351,9 @@ pub struct Gpu {
     redeemed_checked_instances: usize,
     /// Directional planetary sunlight shadow map (`2048x2048` `Depth32Float`) & Pass 0 pipelines.
     sun_shadow: crate::sun_shadow::SunShadowGpu,
+    /// Dedicated Telos IV Surface (`231tel`/`233tel`) ocean water, seabed caustics & tri-planar PBR cliffs.
+    /// Lazily initialized only when entering `231tel`/`233tel` (zero overhead on every other module).
+    telos_surface: Option<telos_surface::TelosSurfaceGpu>,
     /// Per-frame reusable scratch marking instances replaced by `RedeemedPbrGpu`.
     pbr_handled_scratch: Vec<bool>,
     /// Per-frame reusable scratch buffers eliminating ~12 heap allocations per `Gpu::render`.
@@ -1009,6 +1015,7 @@ impl Gpu {
             redeemed_available_overrides: HashMap::new(),
             redeemed_checked_instances: 0,
             sun_shadow,
+            telos_surface: None,
             pbr_handled_scratch: Vec::new(),
             draws_scratch: Vec::new(),
             top_culled_scratch: Vec::new(),
@@ -1822,6 +1829,20 @@ impl Gpu {
             pbr.clear_instances();
         }
         self.redeemed_checked_instances = 0;
+        telos_surface::clear_water_ripples();
+        if telos_surface::is_telos_surface_module(&scene.area_module)
+            && !crate::planetary_lighting::vanilla_lighting_override_disabled()
+            && self.telos_surface.is_none()
+        {
+            self.telos_surface = Some(telos_surface::TelosSurfaceGpu::new(
+                &self.device,
+                &self.queue,
+                &self.globals_layout,
+                &self.draw_layout,
+                &self.material_layout,
+                self.samples,
+            ));
+        }
         self.load_new_items(scene);
         let t_items = t_start.map(|t| t.elapsed());
         // Pre-size `draw_buffer` and pre-warm all scene & PBR pipelines + `GlbInstanceGpu` states
@@ -2293,6 +2314,21 @@ impl Gpu {
             hemi_ground: eff_hemi_ground.extend(lighting.interior_light_boost).to_array(),
         };
         self.queue.write_buffer(&self.globals_buffer, 0, bytemuck::bytes_of(&globals));
+        let telos_surface_active = telos_surface::is_telos_surface_module(&scene.area_module)
+            && !crate::planetary_lighting::vanilla_lighting_override_disabled();
+        if telos_surface_active {
+            let ts = self.telos_surface.get_or_insert_with(|| {
+                telos_surface::TelosSurfaceGpu::new(
+                    &self.device,
+                    &self.queue,
+                    &self.globals_layout,
+                    &self.draw_layout,
+                    &self.material_layout,
+                    self.samples,
+                )
+            });
+            ts.update_frame(&self.queue, scene.time);
+        }
 
         // The particles' quads, in the engine's emitter order (reusing scratch buffer).
         let mut particle_vertices = std::mem::take(&mut self.particle_vertices_scratch);
@@ -3060,7 +3096,11 @@ impl Gpu {
         // Pull hologram creature draws into a dedicated post-opaque list so each hologram runs a
         // depth-only pre-pass right before its `ONE, SRC_ALPHA` color pass (eliminating interior
         // mouth/cheek/collar self-overdraw while preserving full opaque foreground occlusion).
+        // Likewise, on Telos IV Surface (`231tel`/`233tel`), pull specialized translucent ocean &
+        // creek draws into a deterministic post-opaque/post-PBR/pre-particle water pass so seabed
+        // caustics, coastal reefs, and wading characters ALWAYS write depth/color first!
         let mut holo_draws: Vec<(usize, usize)> = Vec::new();
+        let mut telos_water_draws: Vec<(u8, telos_surface::TelosSurfaceRole, usize)> = Vec::new();
         order.retain(|&(_, _, _, d)| {
             if matches!(
                 blends[d],
@@ -3076,10 +3116,25 @@ impl Gpu {
                 }
                 holo_draws.push((root, d));
                 false
+            } else if telos_surface_active {
+                let role = telos_surface::classify_surface_item(scene, &scene.items[draws[d].0]);
+                if role.is_water() {
+                    let sub_order = match role {
+                        telos_surface::TelosSurfaceRole::OceanDeepOpen => 0,
+                        telos_surface::TelosSurfaceRole::OceanShallowBay => 1,
+                        telos_surface::TelosSurfaceRole::InlandCreek => 2,
+                        _ => 3,
+                    };
+                    telos_water_draws.push((sub_order, role, d));
+                    false
+                } else {
+                    true
+                }
             } else {
                 true
             }
         });
+        telos_water_draws.sort_unstable_by_key(|&(sub_order, _, d)| (sub_order, d));
 
         if !self.post_pipelines.contains_key(&format) {
             let module = self.post_shader.take().expect("post shader");
@@ -3267,6 +3322,7 @@ impl Gpu {
         let sentinel = (u8::MAX, 0, 0.0, usize::MAX);
         let mut shadows_drawn = shadow_counts.is_none();
         let mut pbr_drawn = self.redeemed_pbr.is_none();
+        let mut telos_water_drawn = telos_water_draws.is_empty();
         let mut holos_drawn = holo_draws.is_empty();
         let mut particles_drawn = false;
         for (segment, &(first, end, last)) in segments.iter().enumerate() {
@@ -3379,6 +3435,39 @@ impl Gpu {
                     last_mesh_bg2 = 0;
                     if let Some(pbr) = &self.redeemed_pbr {
                         pbr.draw(&mut pass, &self.globals_group);
+                    }
+                }
+                // Telos IV Surface (`231tel`/`233tel`) Super Mario Sunshine coastal ocean & creek
+                // pass: draws right after all opaque seabed/cliffs/characters/PBR props and right
+                // before splash/wake particle emitters so crystal-clear shallows reveal seabed caustics!
+                if !telos_water_drawn && stage >= crate::room_gob::SABER_STAGE {
+                    telos_water_drawn = true;
+                    last_mesh_pipe = None;
+                    last_mesh_bg2 = 0;
+                    if let Some(ts) = &self.telos_surface {
+                        pass.set_bind_group(0, &self.globals_group, &[]);
+                        pass.set_bind_group(3, &ts.surface_group, &[]);
+                        for &(_, role, wd) in &telos_water_draws {
+                            let wi = draws[wd].0;
+                            let wgpu_item = &self.items[wi];
+                            if wgpu_item.index_count == 0 {
+                                continue;
+                            }
+                            let Some(pipe) = ts.pipeline_for(role) else {
+                                continue;
+                            };
+                            let Some(bg) = wgpu_item.bind_groups.first() else {
+                                continue;
+                            };
+                            pass.set_pipeline(pipe);
+                            pass.set_bind_group(1, &self.draw_group, &[(wd as u64 * DRAW_STRIDE) as u32]);
+                            pass.set_bind_group(2, &**bg, &[]);
+                            pass.set_vertex_buffer(0, wgpu_item.vertex_buffer.slice(..));
+                            pass.set_index_buffer(wgpu_item.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+                            pass.draw_indexed(0..wgpu_item.index_count, 0, 0..1);
+                            vanilla_draws += 1;
+                            vanilla_tris += (wgpu_item.index_count / 3) as usize;
+                        }
                     }
                 }
                 // Hologram creatures: per-character depth-only pre-pass followed by `ONE, SRC_ALPHA`
@@ -3504,7 +3593,19 @@ impl Gpu {
                     Blend::Normal => PipelineKind::Normal,
                     },
                 };
-                if last_mesh_pipe != Some(kind) {
+                let ts_role = if telos_surface_active {
+                    telos_surface::classify_surface_item(scene, item)
+                } else {
+                    telos_surface::TelosSurfaceRole::Standard
+                };
+                if let (Some(ts), Some(ts_pipe)) = (
+                    self.telos_surface.as_ref().filter(|_| telos_surface_active),
+                    self.telos_surface.as_ref().and_then(|ts| ts.pipeline_for(ts_role)),
+                ) {
+                    pass.set_pipeline(ts_pipe);
+                    pass.set_bind_group(3, &ts.surface_group, &[]);
+                    last_mesh_pipe = None;
+                } else if last_mesh_pipe != Some(kind) {
                     pass.set_pipeline(&self.pipelines[&kind]);
                     last_mesh_pipe = Some(kind);
                 }
