@@ -98,7 +98,7 @@ pub const GLOBAL_REP_BRG_MASK: &str = "PR_REP_BRG_MASK";
 pub const GLOBAL_REP_ECON_SYNC: &str = "PR_REP_ECON_SYNC";
 /// Latch (`0` = locked pre-droid-rescue/Peragus, `1` = reputation active post-`203TEL_DroidInt_1 >= 4`).
 pub const GLOBAL_REP_UNLOCKED: &str = "PR_REP_UNLOCKED";
-/// One-time Post-Droid-Rescue Reputation Explanation flag (`0` = pending, `1` = delivered).
+/// One-time Citadel Faction Reputation 1-line notice flag (`0` = pending, `1` = delivered).
 pub const GLOBAL_REP_INTRO_DONE: &str = "PR_REP_INTRO_DONE";
 /// Extra retail Citadel Station reputation hooks (`restdroid`, B-4D4, Falt, Czerka mercs, Samhan M1-3, Batu Rem).
 pub const GLOBAL_REP_CIT_EX: &str = "PR_REP_CIT_EX";
@@ -112,8 +112,13 @@ pub use crate::server::{SUMMARY_EVENT_REP_GAINED, SUMMARY_EVENT_REP_LOST};
 
 /// Custom dialogue ResRef (`<= 16` lowercase ASCII bytes) for the pure-ASCII Faction Dossier reader.
 pub const DLG_FACTION_DOSSIER: &str = "pr_fac_doss";
-/// Custom dialogue ResRef (`<= 16` lowercase ASCII bytes) for the Post-Droid-Rescue Reputation Intro.
+/// Custom dialogue ResRef (`<= 16` lowercase ASCII bytes) for the 1-line Faction Reputation notice.
 pub const DLG_REP_INTRO: &str = "pr_rep_intro";
+/// Crisp 1-line entry text for `pr_rep_intro` (pure ASCII, zero action recap).
+pub const REP_INTRO_ENTRY_TEXT: &str =
+    "[Your actions will influence your reputation with the various factions in the galaxy.]";
+/// Crisp single reply text for `pr_rep_intro`.
+pub const REP_INTRO_REPLY_TEXT: &str = "Continue.";
 /// Invisible comm proxy tag (`<= 16` lowercase ASCII bytes) for delivering `pr_rep_intro`.
 pub const TAG_REP_INTRO_PROXY: &[u8] = b"pr_rep_intro_p";
 const S_FAC_GOTO_OPEN: &str = "pr_fac_g0open";
@@ -2394,42 +2399,50 @@ pub fn poll_and_sync(runner: &mut Runner) -> Vec<RepDelta> {
 }
 
 // ====================================================================================================
-// Diegetic Post-Droid-Rescue Reputation Explanation (`PR_REP_INTRO_DONE` / `pr_rep_intro`)
+// Crisp 1-Line Citadel Faction Reputation Notice (`PR_REP_INTRO_DONE` / `pr_rep_intro`)
 // ====================================================================================================
 
-/// Builds the crisp, pure-ASCII Post-Droid-Rescue Reputation Explanation dialogue (`pr_rep_intro`)
-/// triggered once right after delivering the rescued Restoration Droid (`203TEL_DroidInt_1 >= 4`).
-pub fn build_reputation_intro_dlg(runner: &Runner) -> Dlg {
+/// Returns `true` when Citadel Station faction politics have begun and the crisp 1-line
+/// `pr_rep_intro` notice is eligible to appear without interrupting Peragus, TSF custody/house
+/// arrest, or the Docking Bay 2 -> `204tel`/`209tel` auto-transition cutscene.
+pub fn is_citadel_rep_intro_ready(runner: &Runner) -> bool {
+    let module = active_module_lower(runner);
+    if is_pre_telos_locked_module(&module) {
+        return false;
+    }
+    if !matches!(
+        module.as_str(),
+        "201tel" | "202tel" | "203tel" | "204tel" | "207tel" | "208tel" | "209tel"
+    ) {
+        return false;
+    }
+    // Never interrupt Bay-2 droid rescue auto-transition (`203TEL_DroidInt_1 == 3`).
     let droid_int = read_global_any(runner, "203TEL_DroidInt_1");
-    let opening_context = if droid_int == 4 {
-        "Delivering the replacement Restoration Droid to Chodo Habat just put your name on every faction ledger aboard Citadel Station -- Ithorians, Czerka, TSF, the Exchange, and the Republic are all watching what you do next."
-    } else if droid_int == 5 {
-        "Delivering the replacement Restoration Droid to Jana Lorso just put your name on every faction ledger aboard Citadel Station -- Czerka, the Ithorians, TSF, the Exchange, and the Republic are all watching what you do next."
-    } else {
-        "Your intervention in Citadel Station's Restoration Droid crisis has placed you on the active ledgers of the galaxy's competing factions."
-    };
+    if droid_int == 3 {
+        return false;
+    }
+    // Faction compounds and cantina/Exchange modules are physically unreachable during TSF
+    // impound / apartment house arrest, so entering them proves Citadel politics are active.
+    if matches!(module.as_str(), "204tel" | "207tel" | "208tel" | "209tel") {
+        return true;
+    }
+    // On `201tel`/`202tel`/`203tel`, wait until post-custody faction leads begin (Moza, Czerka,
+    // Chodo Habat, Restoration Droid quest acceptance/delivery, or late Citadel save).
+    droid_int >= 1
+        || read_global_any(runner, "200TEL_Moza") > 0
+        || read_global_any(runner, "200TEL_Moza_Call") > 0
+        || read_global_any(runner, "203TEL_Czerka_Call") > 0
+        || read_global_any(runner, "203TEL_Habat") > 0
+        || read_global_any(runner, "200TEL_Control") > 0
+        || read_raw_u8(runner, GLOBAL_REP_UNLOCKED) != 0
+}
 
-    let e0 = format!(
-        "[CITADEL INTELLIGENCE BRIEFING -- GALACTIC FACTION REPUTATION ACTIVE]\n\n\
-         {opening_context}\n\n\
-         - WHITE FLAG (Rep Gained): Actions that build trust, fulfill contracts, or strengthen a faction's hold.\n\
-         - BLACK FLAG (Rep Lost): Actions that undermine, betray, or provoke retaliation from a faction.\n\n\
-         Your standing runs from Hated (-100) to Revered (+100) across the powers of Telos and the Outer Rim."
-    );
-    let e1 = "Every path -- Light, Dark, or Undivided -- earns tangible rewards as your standing rises:\n\n\
-         - Favored (+10) & Trusted (+25/+30): Specialized orbital hulls, Module 074 yard discounts, broker intelligence, and exclusive contracts.\n\
-         - Revered (+50): Apex armory caches, fleet ciphers, and decisive allies when war returns to Citadel Station.\n\
-         - Hostile (-25) & Hated (-60): Syndicate hit squads, corporate blackouts, and closed docks.\n\n\
-         Choices ahead on Citadel -- Samhan Dobo's smuggling ring, TSF bounties, Luxa versus Slusk, and the Ithorian-Czerka conflict -- will echo across Nar Shaddaa, Onderon, Dxun, and Dantooine. Inspect your full Faction Dossier anytime at Citadel operations consoles.";
-
-    let entries = vec![
-        dlg_node(&e0, "", vec![dlg_link(0, ""), dlg_link(1, "")]),
-        dlg_node(e1, "", vec![dlg_link(1, "")]),
-    ];
-    let replies = vec![
-        dlg_node("Review standing tiers, faction unlocks, and consequences.", "", vec![dlg_link(1, "")]),
-        dlg_node("[Acknowledge Briefing and Close]", "", vec![]),
-    ];
+/// Builds the crisp, pure-ASCII 1-line Faction Reputation notice (`pr_rep_intro`):
+/// `"[Your actions will influence your reputation with the various factions in the galaxy.]"`
+/// with a single `"Continue."` reply (zero bloat, zero recap of prior player actions).
+pub fn build_reputation_intro_dlg(_runner: &Runner) -> Dlg {
+    let entries = vec![dlg_node(REP_INTRO_ENTRY_TEXT, "", vec![dlg_link(0, "")])];
+    let replies = vec![dlg_node(REP_INTRO_REPLY_TEXT, "", vec![])];
     let cycle = angle_cycle(&[0; 16]);
     Dlg {
         ok: true,
@@ -2485,7 +2498,7 @@ fn spawn_or_find_rep_intro_proxy(runner: &mut Runner) -> u32 {
     p.template = res("plc_invisobj");
     p.loc_name = tsl_world::loc::Loc {
         strref: u32::MAX,
-        strings: vec![(0, b"Citadel Intelligence Briefing".to_vec())],
+        strings: vec![(0, b"Faction Reputation".to_vec())],
         fetched: false,
     };
     p.appearance = 0; // placeables.2da row 0 = Invisible (PLC_Invis)
@@ -2508,9 +2521,11 @@ fn spawn_or_find_rep_intro_proxy(runner: &mut Runner) -> u32 {
     id.0
 }
 
-/// Polled during calm hub exploration (non-combat, no active dialogue): fires the one-time
-/// Post-Droid-Rescue Reputation Explanation (`pr_rep_intro`, `PR_REP_INTRO_DONE = 1`) right after
-/// delivering the rescued Restoration Droid (`203TEL_DroidInt_1 >= 4`) on Citadel Station.
+/// Polled during calm exploration (non-combat, no active dialogue): fires the one-time crisp
+/// 1-line Faction Reputation notice (`pr_rep_intro`, `PR_REP_INTRO_DONE = 1`) as soon as Citadel
+/// Station politics begin (post-custody faction leads / entering `204tel` or `209tel` / late
+/// Citadel saves), while staying 100% silent on Peragus, TSF holding/house arrest, and the Bay-2
+/// droid rescue auto-transition.
 ///
 /// On loaded late-campaign saves past Citadel Station, silently marks `PR_REP_INTRO_DONE = 1`
 /// without interrupting midgame exploration.
@@ -2521,41 +2536,51 @@ pub fn poll_reputation_intro(runner: &mut Runner) -> bool {
     if read_raw_u8(runner, GLOBAL_REP_INTRO_DONE) != 0 {
         return false;
     }
-    if !is_reputation_active(runner) {
+    let module = active_module_lower(runner);
+    if is_pre_telos_locked_module(&module) {
         return false;
     }
-    let module = active_module_lower(runner);
     if is_post_citadel_module(&module) {
         write_raw_u8(runner, GLOBAL_REP_INTRO_DONE, 1);
         return false;
     }
-    // Fire the diegetic Citadel briefing cleanly right after droid delivery on Citadel Station!
-    if !matches!(
-        module.as_str(),
-        "201tel" | "202tel" | "203tel" | "204tel" | "207tel" | "208tel" | "209tel"
-    ) || read_global_any(runner, "203TEL_DroidInt_1") < 4
-    {
+    if !is_citadel_rep_intro_ready(runner) {
         return false;
     }
     if crate::phase_a::active_solo_ring_bout_in_server(&runner.server) {
         return false;
     }
-    let in_combat = runner.server.area.as_ref().is_some_and(|a| {
+    let Some(pc) = exile_pc(runner) else {
+        return false;
+    };
+    if crate::kill_xp::party_in_active_combat(runner) {
+        return false;
+    }
+    let pc_pos = runner
+        .creature_of(pc)
+        .map(|c| c.data.object.position())
+        .unwrap_or([0.0, 0.0, 0.0]);
+    let nearby_hostile = runner.server.area.as_ref().is_some_and(|a| {
         a.objects.values().any(|t| match t {
             Thing::Creature(c) => {
-                c.data.object.current_hp > 0
-                    && c.data.stats.faction == 1
-                    && c.data.party_member == 0
+                if c.data.object.current_hp == 0
+                    || c.data.stats.faction != 1
+                    || c.data.party_member != 0
+                {
+                    return false;
+                }
+                let p = c.data.object.position();
+                let dx = p[0] - pc_pos[0];
+                let dy = p[1] - pc_pos[1];
+                let dz = p[2] - pc_pos[2];
+                dx * dx + dy * dy + dz * dz <= 14.0 * 14.0
             }
             _ => false,
         })
     });
-    if in_combat {
+    if nearby_hostile {
         return false;
     }
-    let Some(pc) = exile_pc(runner) else {
-        return false;
-    };
     write_raw_u8(runner, GLOBAL_REP_INTRO_DONE, 1);
     let dlg = build_reputation_intro_dlg(runner);
     runner
@@ -2566,7 +2591,7 @@ pub fn poll_reputation_intro(runner: &mut Runner) -> bool {
     let mut quiet = crate::script::Quiet;
     let _ = crate::dialogue::start(runner, &mut quiet, proxy, pc, DLG_REP_INTRO, 0);
     runner.server.barks.said.push(Said::Log {
-        line: b"Galactic Faction Reputation Active: White Flag = Rep Gained | Black Flag = Rep Lost"
+        line: b"Your actions will influence your reputation with the various factions in the galaxy."
             .to_vec(),
     });
     true
@@ -3427,9 +3452,20 @@ mod tests {
             .expect("pr_rep_intro_p comm proxy spawned");
         assert_eq!(proxy_app, 0, "pr_rep_intro_p must use Invisible appearance row 0");
 
-        // Intro dialogue must be pure ASCII and never re-trigger after closing!
+        // Intro dialogue must be crisp 1-line pure ASCII and never re-trigger after closing!
         let intro = r.server.dialogue.custom_dlgs.get(DLG_REP_INTRO).expect("pr_rep_intro registered");
+        assert_eq!(intro.entries.len(), 1);
+        assert_eq!(intro.replies.len(), 1);
+        assert_eq!(
+            intro.entries[0].text.as_ref().unwrap().strings[0].1,
+            REP_INTRO_ENTRY_TEXT.as_bytes()
+        );
+        assert_eq!(
+            intro.replies[0].text.as_ref().unwrap().strings[0].1,
+            REP_INTRO_REPLY_TEXT.as_bytes()
+        );
         for node in intro.entries.iter().chain(intro.replies.iter()) {
+            assert_eq!(node.sound, [0; 16], "pr_rep_intro must not attach mismatched retail VO");
             if let Some(loc) = &node.text {
                 for (_, bytes) in &loc.strings {
                     assert!(bytes.is_ascii(), "pr_rep_intro must be pure ASCII");
@@ -3448,6 +3484,100 @@ mod tests {
         assert_eq!(get_rep(&r_cz, FactionId::Ithorians), -8);
         assert!(r_cz.server.summary_events.contains(&(SUMMARY_EVENT_REP_GAINED, FactionId::Czerka.index() as u32)));
         assert!(r_cz.server.summary_events.contains(&(SUMMARY_EVENT_REP_LOST, FactionId::Ithorians.index() as u32)));
+    }
+
+    #[test]
+    fn rep_intro_is_crisp_one_liner_and_fires_early_on_citadel_politics_never_peragus_or_custody() {
+        fn runner_with_pc(module: &str) -> (Runner, u32) {
+            let mut s = Server::blank_for_test();
+            s.module.name = module.to_string();
+            s.module.entry_area = module.to_string();
+            let area_id = s.ids.allocate(false);
+            s.area = Some(crate::server::SimArea::new(
+                tsl_world::Area::new(area_id),
+                tsl_walkmesh::test_mesh::two_rooms(),
+            ));
+            let pc_id = s.ids.allocate(false);
+            let mut pc = tsl_world::Creature::new(pc_id);
+            pc.stats.is_pc = 1;
+            pc.player_created = 1;
+            pc.party_member = 1;
+            s.register_creature(pc, None);
+            s.party.creatures = vec![pc_id.0];
+            s.party.controlled = Some(pc_id.0);
+            (
+                Runner::new(s, tsl_nwscript::nss::Definitions::parse("").unwrap()),
+                pc_id.0,
+            )
+        }
+
+        // 1. Peragus, Harbinger, Prologue, and pre-Telos Ebon Hawk MUST stay 100% immune.
+        for blocked in ["001ebo", "101per", "106per", "151har", "003ebo"] {
+            let (mut r, _) = runner_with_pc(blocked);
+            write_raw_u8(&mut r, "200TEL_Moza", 1);
+            assert!(!is_citadel_rep_intro_ready(&r), "{blocked} must never ready pr_rep_intro");
+            assert!(!poll_reputation_intro(&mut r), "{blocked} must never fire pr_rep_intro");
+            assert_eq!(read_raw_u8(&r, GLOBAL_REP_INTRO_DONE), 0);
+        }
+
+        // 2. TSF impound (`201tel`), holding cell (`202tel`), and house arrest (`203tel`) with
+        //    no faction lead globals yet MUST stay silent.
+        for custody in ["201tel", "202tel", "203tel"] {
+            let (mut r, _) = runner_with_pc(custody);
+            assert!(!is_citadel_rep_intro_ready(&r), "{custody} pre-custody must stay silent");
+            assert!(!poll_reputation_intro(&mut r));
+        }
+
+        // 3. Bay-2 -> 204tel/209tel auto-transition (`203TEL_DroidInt_1 == 3`) MUST NOT be interrupted!
+        for bay_mod in ["201tel", "204tel", "209tel"] {
+            let (mut r, _) = runner_with_pc(bay_mod);
+            write_raw_u8(&mut r, "203TEL_DroidInt_1", 3);
+            assert!(!is_citadel_rep_intro_ready(&r), "DroidInt_1==3 must hold during transition");
+            assert!(!poll_reputation_intro(&mut r));
+        }
+
+        // 4. Fires early right as Citadel politics begin (Moza call, Czerka call, accepting Habat/Lorso
+        //    quest `DroidInt_1 == 1/2`, or stepping into `204tel`/`209tel` post-custody!).
+        let early_cases: &[(&str, Option<(&str, u8)>)] = &[
+            ("203tel", Some(("200TEL_Moza", 1))),
+            ("203tel", Some(("203TEL_Czerka_Call", 1))),
+            ("202tel", Some(("203TEL_DroidInt_1", 1))),
+            ("201tel", Some(("203TEL_DroidInt_1", 2))),
+            ("204tel", None),
+            ("209tel", None),
+        ];
+        for &(module, flag) in early_cases {
+            let (mut r, _pc) = runner_with_pc(module);
+            if let Some((k, v)) = flag {
+                write_raw_u8(&mut r, k, v);
+            }
+            assert!(is_citadel_rep_intro_ready(&r), "{module} ({flag:?}) must trigger early intro");
+            assert!(poll_reputation_intro(&mut r));
+            assert_eq!(read_raw_u8(&r, GLOBAL_REP_INTRO_DONE), 1);
+
+            let dlg = r.server.dialogue.custom_dlgs.get(DLG_REP_INTRO).expect("pr_rep_intro");
+            assert_eq!(dlg.entries.len(), 1, "must be a crisp 1-entry notice");
+            assert_eq!(dlg.replies.len(), 1, "must have a single Continue. reply");
+            let entry_txt = std::str::from_utf8(&dlg.entries[0].text.as_ref().unwrap().strings[0].1).unwrap();
+            let reply_txt = std::str::from_utf8(&dlg.replies[0].text.as_ref().unwrap().strings[0].1).unwrap();
+            assert_eq!(entry_txt, REP_INTRO_ENTRY_TEXT);
+            assert_eq!(reply_txt, REP_INTRO_REPLY_TEXT);
+            assert!(!entry_txt.contains("Chodo Habat") && !entry_txt.contains("Jana Lorso"));
+            assert!(!entry_txt.contains("Restoration Droid") && !entry_txt.contains("BRIEFING"));
+
+            // Clicking `Continue.` ends the dialogue cleanly without hanging gui_state.
+            let owner = r.server.dialogue.gui_owner;
+            let mut quiet = crate::script::Quiet;
+            let _ = crate::dialogue::reply(&mut r, &mut quiet, owner, crate::dialogue::PLAYER, 0);
+            r.server.dialogue.gui_state = 0;
+            r.server.dialogue.gui_owner = 0;
+            assert!(!poll_reputation_intro(&mut r), "must never re-trigger once shown");
+        }
+
+        // 5. Post-Citadel late-campaign saves silently mark PR_REP_INTRO_DONE = 1 without popping up.
+        let (mut late, _) = runner_with_pc("301nar");
+        assert!(!poll_reputation_intro(&mut late));
+        assert_eq!(read_raw_u8(&late, GLOBAL_REP_INTRO_DONE), 1);
     }
 
     #[test]

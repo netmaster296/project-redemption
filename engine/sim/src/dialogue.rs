@@ -680,6 +680,7 @@ pub fn run_vm(runner: &mut Runner, observer: &mut dyn Observer, name: &[u8], obj
         .or_else(|| crate::torment_philosophy::run_custom_dialogue_script(runner, &name, object))
         .or_else(|| crate::telos_palindrome::run_custom_dialogue_script(runner, &name, object))
         .or_else(|| crate::undivided::run_custom_dialogue_script(runner, &name, object))
+        .or_else(|| crate::kreia_telepathy::run_custom_dialogue_script(runner, &name, object))
         .or_else(|| crate::alignment_choices::run_custom_dialogue_script(runner, &name, object))
         .or_else(|| crate::faction_bridge::run_custom_dialogue_script(runner, &name, object))
         .or_else(|| crate::telos_surface_politics::run_custom_dialogue_script(runner, &name, object))
@@ -716,6 +717,7 @@ pub fn run_vm(runner: &mut Runner, observer: &mut dyn Observer, name: &[u8], obj
         || crate::midgame_factions::run_custom_object_script(runner, &name, object)
         || crate::resonance_cascades::run_custom_object_script(runner, &name, object)
         || crate::telos_palindrome::run_custom_object_script(runner, &name, object)
+        || crate::kreia_telepathy::run_custom_object_script(runner, &name, object)
     {
         runner.server.dialogue.notes.push(Note::Script { name, object, ran: 1, result: None });
         return 1;
