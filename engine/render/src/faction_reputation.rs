@@ -1,9 +1,9 @@
-//! Galaxy-Wide 12-Faction Reputation System & Force Sight × G0-T0 Resonance Engine
+//! Galaxy-Wide 12-Faction Reputation System & Force Sight x G0-T0 Resonance Engine
 //! (**The Telos Palindrome**).
 //!
 //! Tracks the Exile's political, criminal, military, and covert standing across all 12 canonical
-//! KOTOR II factions from the first bounties on Telos Citadel Station (`201tel`–`209tel`) through
-//! the Telos Surface 3-Quest Dispute & Land Court Mediation (`231tel`–`233tel`), across Nar
+//! KOTOR II factions from the first bounties on Telos Citadel Station (`201tel`-`209tel`) through
+//! the Telos Surface 3-Quest Dispute & Land Court Mediation (`231tel`-`233tel`), across Nar
 //! Shaddaa, Onderon/Dxun, and Dantooine, culminating in the **Telos Palindrome** when Darth
 //! Nihilus's *Ravager* strikes Citadel Station right after Atris's Polar Academy confrontation.
 //!
@@ -19,13 +19,13 @@
 //!   `200TEL_Sting`, `200TEL_Smuggling`, `203TEL_Habat`, `200TEL_Fuel`) are read transparently via
 //!   [`read_global_any`].
 //!
-//! ## Force Sight × G0-T0 Resonance Engine
-//! - **Force Sight** (`PR_FORCE_SIGHT` — unlocked early via the Awakened Tank Golem INT 16 path
+//! ## Force Sight x G0-T0 Resonance Engine
+//! - **Force Sight** (`PR_FORCE_SIGHT` -- unlocked early via the Awakened Tank Golem INT 16 path
 //!   on Telos OR later via Visas Marr / Kreia) allows the Exile to perceive cross-planetary
 //!   **Resonance Nodes** linking early decisions to midgame planetary unlocks.
 //! - **G0-T0's Shadow Network** (`FactionId::GotoShadowNetwork`, locked until G0-T0 joins the
 //!   party in `PARTYTABLE.res` slot `NPC_G0T0 = 3` or Nar Shaddaa completion) turns Force Sight
-//!   perception into covert galactic leverage — shifting reinforcements, orbital fuel readiness,
+//!   perception into covert galactic leverage -- shifting reinforcements, orbital fuel readiness,
 //!   and *Ravager* sabotage at [`RavagerSiegeConvergence`].
 
 use tsl_nwscript::commands::globals::{
@@ -330,7 +330,7 @@ impl FactionId {
         }
     }
 
-    /// Crisp KOTOR II–harmonized RGB UI accent for HUD toasts and Journal overview rows.
+    /// Crisp KOTOR II-harmonized RGB UI accent for HUD toasts and Journal overview rows.
     pub const fn accent_rgb(self) -> [f32; 3] {
         match self {
             Self::Tsf => [0.36, 0.72, 0.96],                // Citadel security cyan-steel
@@ -904,7 +904,7 @@ pub fn sync_from_telos_globals(img: &mut Image, goto_party_available: bool) -> F
         report.applied_events.push(LedgerEvent::GotoShadowNetworkUnlocked);
     }
 
-    // 1. TSF Bounty — Escaped Criminals (202TEL_Bounty_Killers == 6|7 OR 200TEL_Killers_Dead >= 2)
+    // 1. TSF Bounty -- Escaped Criminals (202TEL_Bounty_Killers == 6|7 OR 200TEL_Killers_Dead >= 2)
     if (ledger_a & LEDGER_A_BOUNTY_KILLERS) == 0 {
         let bounty_killers = read_global_any(img, "202TEL_Bounty_Killers");
         let killers_dead = read_global_any(img, "200TEL_Killers_Dead");
@@ -931,11 +931,14 @@ pub fn sync_from_telos_globals(img: &mut Image, goto_party_available: bool) -> F
         }
     }
 
-    // 2. Batono Missing Witness — TSF Path vs. Jana Lorso (Czerka) Path (mutually exclusive)
+    // 2. Batono Missing Witness -- TSF Path vs. Jana Lorso (Czerka) Path (mutually exclusive)
+    // Retail truth: `202TEL_Batono == 14` is handing Batono to Jana Lorso (Czerka), NOT TSF;
+    // TSF return is `202TEL_Batono_Grenn != 0` or `202TEL_Batono` in `10..=13` (with `!203TEL_Batono_Lorso`).
     if (ledger_a & (LEDGER_A_BATONO_TSF | LEDGER_A_BATONO_LORSO)) == 0 {
         let batono_lorso = read_global_any(img, "203TEL_Batono_Lorso") != 0;
-        let batono_stage = read_global_any(img, "202TEL_Batono");
-        if batono_lorso {
+        let batono_grenn = read_global_any(img, "202TEL_Batono_Grenn") != 0;
+        let batono = read_global_any(img, "202TEL_Batono");
+        if batono_lorso || batono == 14 {
             ledger_a |= LEDGER_A_BATONO_LORSO;
             write_raw_u8(img, GLOBAL_REP_APPLIED_A, ledger_a);
             push_adjust(
@@ -955,7 +958,7 @@ pub fn sync_from_telos_globals(img: &mut Image, goto_party_available: bool) -> F
                 "Undermined TSF Witness Investigation",
             );
             report.applied_events.push(LedgerEvent::TelosBatonoGivenToLorso);
-        } else if batono_stage >= 10 {
+        } else if batono_grenn || ((10..=13).contains(&batono) && !batono_lorso) {
             ledger_a |= LEDGER_A_BATONO_TSF;
             write_raw_u8(img, GLOBAL_REP_APPLIED_A, ledger_a);
             push_adjust(
@@ -970,24 +973,20 @@ pub fn sync_from_telos_globals(img: &mut Image, goto_party_available: bool) -> F
         }
     }
 
-    // 3. Smuggling Ring — Turning Samhan In (TSF Bust) vs. Helping Samhan (Exchange)
-    // Retail DLG truth (`202grenn.dlg` / `samhan.dlg`):
-    // - Turning Samhan in sets `202TEL_Samhan_Gone = true` and/or `200TEL_Sting` in `8..=15`
-    //   (and `202grenn` sets `200TEL_Smuggling = 20`).
-    // - Completing smuggling FOR Samhan sets `200TEL_Smuggling` in `9..=10` and/or `200TEL_Sting = 20`
-    //   (`a_tsfsmugclose`), with `202TEL_Samhan_Gone == false`.
+    // 3. Smuggling Ring -- Turning Samhan In (TSF Bust) vs. Helping Samhan (Exchange)
+    // Retail DLG/NCS truth (`202grenn.dlg` / `samhan.dlg`):
+    // - `200TEL_Sting == 8` is Grenn's fake-item handoff (sting in progress -- neither busted nor helped!).
+    // - Turning Samhan in sets `202TEL_Samhan_Gone = true` and/or `200TEL_Sting` in `9..=15`.
+    // - Helping Samhan (including surviving the dock raid at `200TEL_Smuggling == 11`) sets
+    //   `200TEL_Smuggling` in `9..=11` or `200TEL_Sting == 20`, with `!samhan_gone` and `sting` not in `8..=15`.
     let samhan_gone = read_global_any(img, "202TEL_Samhan_Gone") != 0;
     let sting = read_global_any(img, "200TEL_Sting");
     let smuggling = read_global_any(img, "200TEL_Smuggling");
-    let smug_m1 = read_global_any(img, "200TEL_SmugglingM1");
-    let smug_m2 = read_global_any(img, "200TEL_SmugglingM2");
-    let smug_m3 = read_global_any(img, "200TEL_SmugglingM3");
 
-    let samhan_busted = samhan_gone || (8..=15).contains(&sting);
-    let samhan_helped = !samhan_busted
-        && (sting == 20
-            || (9..=10).contains(&smuggling)
-            || (smug_m1 >= 3 && smug_m2 >= 3 && smug_m3 >= 3 && smuggling < 20));
+    let samhan_busted = samhan_gone || (9..=15).contains(&sting);
+    let samhan_helped = !samhan_gone
+        && !(8..=15).contains(&sting)
+        && ((9..=11).contains(&smuggling) || sting == 20);
 
     if samhan_busted && (ledger_a & LEDGER_A_SAMHAN_BUSTED) == 0 {
         let was_helped = (ledger_a & LEDGER_A_SAMHAN_HELPED) != 0;
@@ -1035,8 +1034,8 @@ pub fn sync_from_telos_globals(img: &mut Image, goto_party_available: bool) -> F
         report.applied_events.push(LedgerEvent::TelosSamhanHelped);
     }
 
-    // 4. Exchange — Luxa & Loppak Slusk (Pick One Side -> +15 Exchange; Kill BOTH -> -25 Exchange, +6 TSF)
-    // Reconciles cleanly even if Slusk dies first (tick N) and Luxa dies 15 seconds later (tick N+1)!
+    // 4. Exchange -- Luxa & Loppak Slusk (Pick One Side -> +15 Exchange; Kill BOTH -> -25 Exchange, +6 TSF)
+    // Reconciles cleanly in BOTH sequential kill orders (Slusk -> Luxa AND Luxa -> Slusk)!
     let slusk_dead = read_global_any(img, "203TEL_Slusk_Dead") != 0;
     let luxa_dead = read_global_any(img, "207TEL_Destroy_Luxa") != 0;
     let exch_choice = read_global_any(img, "203TEL_ExchangeChoice");
@@ -1083,13 +1082,23 @@ pub fn sync_from_telos_globals(img: &mut Image, goto_party_available: bool) -> F
         }
     }
 
-    // 5. Ithorians vs. Czerka (Citadel Station — Chodo Habat / Compound Defense vs. Jana Lorso)
+    // 5. Ithorians vs. Czerka (Citadel Station -- Chodo Habat / Compound Defense vs. Jana Lorso)
+    // Retail truth: `203TEL_Czerka_Attack == 1` is the Czerka merc assault on the Ithorian compound
+    // (Ithorian defense path in progress, NOT Czerka victory!).
+    // - Ithorian Victory (`LEDGER_B:0`): `200TEL_Control == 1 || 204TEL_Mercs_Dead >= 3 || 203TEL_Czerka_Attack >= 2 || 203TEL_Habat >= 11`
+    // - Czerka Victory (`LEDGER_B:1`):   `200TEL_Control == 2 || 200TEL_CzerkaM_Exch >= 23`
     if (ledger_b & (LEDGER_B_CITADEL_ITHORIAN | LEDGER_B_CITADEL_CZERKA)) == 0 {
-        let czerka_attack = read_global_any(img, "203TEL_Czerka_Attack") > 0;
+        let control = read_global_any(img, "200TEL_Control");
+        let czerka_attack = read_global_any(img, "203TEL_Czerka_Attack");
         let habat = read_global_any(img, "203TEL_Habat");
-        let ithor_mercs_dead = read_global_any(img, "204TEL_Mercs_Dead") > 0;
+        let ithor_mercs_dead = read_global_any(img, "204TEL_Mercs_Dead");
+        let czerka_m_exch = read_global_any(img, "200TEL_CzerkaM_Exch");
 
-        if czerka_attack {
+        let ithorian_victory =
+            control == 1 || ithor_mercs_dead >= 3 || czerka_attack >= 2 || habat >= 11;
+        let czerka_victory = control == 2 || czerka_m_exch >= 23;
+
+        if control == 2 || (czerka_victory && control != 1) {
             ledger_b |= LEDGER_B_CITADEL_CZERKA;
             write_raw_u8(img, GLOBAL_REP_APPLIED_B, ledger_b);
             push_adjust(
@@ -1109,7 +1118,7 @@ pub fn sync_from_telos_globals(img: &mut Image, goto_party_available: bool) -> F
                 "Assaulted Ithorian Restoration Compound",
             );
             report.applied_events.push(LedgerEvent::TelosCitadelAidedCzerka);
-        } else if ithor_mercs_dead || habat >= 6 {
+        } else if ithorian_victory {
             ledger_b |= LEDGER_B_CITADEL_ITHORIAN;
             write_raw_u8(img, GLOBAL_REP_APPLIED_B, ledger_b);
             push_adjust(
@@ -1464,7 +1473,7 @@ pub fn sync_from_galactic_globals(img: &mut Image, goto_party_available: bool) -
         }
     }
 
-    // Onderon Civil War — Queen Talia Royalists vs. General Vaklu Separatists
+    // Onderon Civil War -- Queen Talia Royalists vs. General Vaklu Separatists
     if (ledger_c & LEDGER_C_ONDERON_WAR) == 0 {
         let civil_war = read_global_any(img, "500OND_Civil_War");
         let dark_iziz = read_global_any(img, "500OND_DarkSide_Iziz") > 0;
@@ -1534,7 +1543,7 @@ pub fn sync_runner_galactic_globals(runner: &mut Runner) -> FactionSyncReport {
 }
 
 // ====================================================================================================
-// Force Sight × G0-T0 Resonance Engine (`ResonanceCatalog` & `evaluate_resonances`)
+// Force Sight x G0-T0 Resonance Engine (`ResonanceCatalog` & `evaluate_resonances`)
 // ====================================================================================================
 
 /// All 12 cross-planetary Resonance Nodes connecting early outcomes to midgame unlocks and the
@@ -1602,7 +1611,7 @@ impl FactionCondition {
     }
 }
 
-/// Activation state of a single Force Sight × G0-T0 Resonance Node.
+/// Activation state of a single Force Sight x G0-T0 Resonance Node.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ResonanceStatus {
     /// Early seed conditions are not yet met.
@@ -1652,7 +1661,7 @@ pub struct ResonanceEvaluation {
     pub active_summary: &'static str,
 }
 
-/// Canonical static catalog of all 12 Force Sight × G0-T0 Resonance Nodes.
+/// Canonical static catalog of all 12 Force Sight x G0-T0 Resonance Nodes.
 pub struct ResonanceCatalog;
 
 static COND_EXCH_FAVORED: [FactionCondition; 1] =
@@ -1876,7 +1885,7 @@ impl ResonanceCatalog {
     }
 }
 
-/// Evaluates all 12 Force Sight × G0-T0 Resonance Nodes against `snapshot` in two passes so
+/// Evaluates all 12 Force Sight x G0-T0 Resonance Nodes against `snapshot` in two passes so
 /// cascade nodes (`ShadowHandOverTelos`) accurately see how many foundational nodes are active.
 pub fn evaluate_resonances(snapshot: &FactionSnapshot) -> Vec<ResonanceEvaluation> {
     let mut results: Vec<ResonanceEvaluation> = Vec::with_capacity(RESONANCE_NODES.len());
@@ -2004,7 +2013,7 @@ pub fn is_resonance_persisted(img: &Image, id: ResonanceId) -> bool {
 }
 
 // ====================================================================================================
-// The Telos Palindrome — `RavagerSiegeConvergence`
+// The Telos Palindrome -- `RavagerSiegeConvergence`
 // ====================================================================================================
 
 /// Concrete allied reinforcement or hostile complication arriving during the *Ravager* assault on
@@ -2064,7 +2073,7 @@ pub struct RavagerSiegeConvergence {
 }
 
 /// Computes the complete [`RavagerSiegeConvergence`] from the Exile's 12-faction standings,
-/// Force Sight × G0-T0 resonances, orbital fuel status, and Atris Polar Academy resolution.
+/// Force Sight x G0-T0 resonances, orbital fuel status, and Atris Polar Academy resolution.
 pub fn evaluate_ravager_convergence(
     snapshot: &FactionSnapshot,
     resonances: &[ResonanceEvaluation],
@@ -2592,11 +2601,22 @@ mod tests {
         assert_eq!(get_reputation(&img_both, FactionId::Tsf), 6);
         assert_eq!(rb.applied_events, vec![LedgerEvent::TelosExchangeKilledBothLuxaAndSlusk]);
 
-        // Case C: Back Slusk (Luxa dead, Slusk alive) -> +15 Exchange.
+        // Case C: Back Slusk (Luxa dead, Slusk alive) -> +15 Exchange, THEN kill Slusk sequentially -> exact -25 Exchange, +6 TSF!
         let mut img_slusk = Image::default();
         set_retail_bool(&mut img_slusk, "207TEL_Destroy_Luxa", true);
-        let _ = sync_from_telos_globals(&mut img_slusk, false);
+        let rs1 = sync_from_telos_globals(&mut img_slusk, false);
         assert_eq!(get_reputation(&img_slusk, FactionId::Exchange), 15);
+        assert_eq!(get_reputation(&img_slusk, FactionId::Tsf), 0);
+        assert!(rs1.applied_events.contains(&LedgerEvent::TelosExchangeBackedOneSide));
+
+        set_retail_bool(&mut img_slusk, "203TEL_Slusk_Dead", true);
+        let rs2 = sync_from_telos_globals(&mut img_slusk, false);
+        assert_eq!(get_reputation(&img_slusk, FactionId::Exchange), -25);
+        assert_eq!(get_reputation(&img_slusk, FactionId::Tsf), 6);
+        assert!(rs2
+            .applied_events
+            .contains(&LedgerEvent::TelosExchangeKilledBothLuxaAndSlusk));
+        assert!(sync_from_telos_globals(&mut img_slusk, false).toasts.is_empty());
     }
 
     #[test]
@@ -2616,9 +2636,9 @@ mod tests {
         assert_eq!(get_reputation(&img_ith, FactionId::Czerka), -59);
         assert!(sync_from_telos_globals(&mut img_ith, false).toasts.is_empty());
 
-        // Path 2: Citadel Czerka attack + Ruling for Czerka (heavy -30 Ithorian penalty!)
+        // Path 2: Citadel Czerka victory (`200TEL_Control == 2`) + Ruling for Czerka (heavy -30 Ithorian penalty!)
         let mut img_cz = Image::default();
-        set_num(&mut img_cz, "203TEL_Czerka_Attack", 1);
+        set_num(&mut img_cz, "200TEL_Control", 2);
         write_raw_u8(&mut img_cz, GLOBAL_TEL_COURT_RULING, COURT_RULING_CZERKA);
         let _ = sync_from_telos_globals(&mut img_cz, false);
         assert_eq!(get_reputation(&img_cz, FactionId::Czerka), 35); // +15 + 20
@@ -2626,7 +2646,7 @@ mod tests {
 
         // Path 3: High-INT / Persuade Third-Way Compromise!
         let mut img_mid = Image::default();
-        set_num(&mut img_mid, "203TEL_Habat", 8);
+        set_num(&mut img_mid, "203TEL_Habat", 11);
         write_raw_u8(&mut img_mid, GLOBAL_TEL_DISPUTE_Q1, DISPUTE_BALANCED_COMPROMISE);
         write_raw_u8(&mut img_mid, GLOBAL_TEL_DISPUTE_Q2, DISPUTE_BALANCED_COMPROMISE);
         write_raw_u8(&mut img_mid, GLOBAL_TEL_DISPUTE_Q3, DISPUTE_BALANCED_COMPROMISE);
@@ -2726,7 +2746,7 @@ mod tests {
 
     #[test]
     fn telos_palindrome_ravager_convergence_scales_from_catastrophic_to_triumphant() {
-        // Scenario 1: Catastrophic — no fuel, hostile Exchange & TSF, Vaklu secession, Atris slain, G0-T0 locked.
+        // Scenario 1: Catastrophic -- no fuel, hostile Exchange & TSF, Vaklu secession, Atris slain, G0-T0 locked.
         let mut img_bad = Image::default();
         set_reputation(&mut img_bad, FactionId::Tsf, -35);
         set_reputation(&mut img_bad, FactionId::Exchange, -40);
@@ -2745,7 +2765,7 @@ mod tests {
         assert_eq!(conv_bad.palindrome_tier, PalindromeOutcomeTier::Catastrophic);
         assert!(conv_bad.hostile_complications.len() >= 4);
 
-        // Scenario 2: Triumphant Palindrome Convergence — Force Sight + Ascendant G0-T0 + allied galaxy + Atris redeemed!
+        // Scenario 2: Triumphant Palindrome Convergence -- Force Sight + Ascendant G0-T0 + allied galaxy + Atris redeemed!
         let mut img_good = Image::default();
         write_raw_u8(&mut img_good, GLOBAL_FORCE_SIGHT, 1);
         set_num(&mut img_good, "202TEL_Bounty_Killers", 7);
@@ -2877,5 +2897,113 @@ mod tests {
             assert!(asset.label.is_ascii());
             assert!(asset.detail.is_ascii());
         }
+    }
+
+    #[test]
+    fn retail_telos_sentinel_fixes_czerka_attack_batono14_smuggling11_sting8_and_luxa_to_slusk() {
+        // Bug 1: `203TEL_Czerka_Attack == 1` is Ithorian defense in progress, NOT Czerka victory!
+        let mut img_ca = Image::default();
+        set_num(&mut img_ca, "203TEL_Czerka_Attack", 1);
+        let r_ca1 = sync_from_telos_globals(&mut img_ca, false);
+        assert!(
+            r_ca1.applied_events.is_empty(),
+            "203TEL_Czerka_Attack == 1 must NOT award Czerka or premature Ithorian victory"
+        );
+        assert_eq!(get_reputation(&img_ca, FactionId::Czerka), 0);
+        assert_eq!(get_reputation(&img_ca, FactionId::Ithorians), 0);
+
+        // Completing defense (`203TEL_Czerka_Attack == 2`) awards Ithorian Victory (+15 Ithorians, -10 Czerka).
+        set_num(&mut img_ca, "203TEL_Czerka_Attack", 2);
+        let r_ca2 = sync_from_telos_globals(&mut img_ca, false);
+        assert!(r_ca2.applied_events.contains(&LedgerEvent::TelosCitadelAidedIthorians));
+        assert_eq!(get_reputation(&img_ca, FactionId::Ithorians), 15);
+        assert_eq!(get_reputation(&img_ca, FactionId::Czerka), -10);
+
+        // Czerka Victory via `200TEL_CzerkaM_Exch >= 23` (+15 Czerka, -15 Ithorians).
+        let mut img_czm = Image::default();
+        set_num(&mut img_czm, "200TEL_CzerkaM_Exch", 23);
+        let r_czm = sync_from_telos_globals(&mut img_czm, false);
+        assert!(r_czm.applied_events.contains(&LedgerEvent::TelosCitadelAidedCzerka));
+        assert_eq!(get_reputation(&img_czm, FactionId::Czerka), 15);
+        assert_eq!(get_reputation(&img_czm, FactionId::Ithorians), -15);
+
+        // Ithorian Victory via `200TEL_Control == 1` (+15 Ithorians, -10 Czerka).
+        let mut img_ctrl = Image::default();
+        set_num(&mut img_ctrl, "200TEL_Control", 1);
+        let r_ctrl = sync_from_telos_globals(&mut img_ctrl, false);
+        assert!(r_ctrl.applied_events.contains(&LedgerEvent::TelosCitadelAidedIthorians));
+        assert_eq!(get_reputation(&img_ctrl, FactionId::Ithorians), 15);
+        assert_eq!(get_reputation(&img_ctrl, FactionId::Czerka), -10);
+
+        // Bug 2: `202TEL_Batono == 14` is Czerka/Lorso betrayal (+8 Czerka, -8 TSF), NOT TSF!
+        let mut img_b14 = Image::default();
+        set_num(&mut img_b14, "202TEL_Batono", 14);
+        let r_b14 = sync_from_telos_globals(&mut img_b14, false);
+        assert!(r_b14.applied_events.contains(&LedgerEvent::TelosBatonoGivenToLorso));
+        assert_eq!(get_reputation(&img_b14, FactionId::Czerka), 8);
+        assert_eq!(get_reputation(&img_b14, FactionId::Tsf), -8);
+
+        // `202TEL_Batono_Grenn = true` triggers TSF return (+10 TSF).
+        let mut img_bg = Image::default();
+        set_retail_bool(&mut img_bg, "202TEL_Batono_Grenn", true);
+        let r_bg = sync_from_telos_globals(&mut img_bg, false);
+        assert!(r_bg.applied_events.contains(&LedgerEvent::TelosBatonoReturnedToTsf));
+        assert_eq!(get_reputation(&img_bg, FactionId::Tsf), 10);
+
+        // Bug 3: `200TEL_Smuggling == 11` (helping Samhan survive the dock raid) -> +14 Exchange, -10 TSF!
+        let mut img_sm11 = Image::default();
+        set_num(&mut img_sm11, "200TEL_Smuggling", 11);
+        let r_sm11 = sync_from_telos_globals(&mut img_sm11, false);
+        assert!(r_sm11.applied_events.contains(&LedgerEvent::TelosSamhanHelped));
+        assert_eq!(get_reputation(&img_sm11, FactionId::Exchange), 14);
+        assert_eq!(get_reputation(&img_sm11, FactionId::Tsf), -10);
+
+        // Bug 4a: `200TEL_Sting == 8` is Grenn's fake-item handoff -> MUST NOT trigger bust OR help!
+        let mut img_st8 = Image::default();
+        set_num(&mut img_st8, "200TEL_Sting", 8);
+        set_num(&mut img_st8, "200TEL_Smuggling", 11);
+        let r_st8 = sync_from_telos_globals(&mut img_st8, false);
+        assert!(
+            r_st8.applied_events.is_empty(),
+            "200TEL_Sting == 8 must NOT prematurely bust or help Samhan"
+        );
+        assert_eq!(get_reputation(&img_st8, FactionId::Tsf), 0);
+        assert_eq!(get_reputation(&img_st8, FactionId::Exchange), 0);
+
+        // Advancing `200TEL_Sting` to `9` (sting sprung!) triggers `LEDGER_A_SAMHAN_BUSTED` (+12 TSF, -15 Exchange).
+        set_num(&mut img_st8, "200TEL_Sting", 9);
+        let r_st9 = sync_from_telos_globals(&mut img_st8, false);
+        assert!(r_st9.applied_events.contains(&LedgerEvent::TelosSamhanBusted));
+        assert_eq!(get_reputation(&img_st8, FactionId::Tsf), 12);
+        assert_eq!(get_reputation(&img_st8, FactionId::Exchange), -15);
+
+        // Bug 4b: Sequential Luxa -> Slusk elimination reconciles +15 -> -25 Exchange (-40 delta) + +6 TSF!
+        let mut img_seq = Image::default();
+        set_num(&mut img_seq, "203TEL_ExchangeChoice", 2); // backed Slusk
+        set_retail_bool(&mut img_seq, "207TEL_Destroy_Luxa", true);
+        let _ = sync_from_telos_globals(&mut img_seq, false);
+        assert_eq!(get_reputation(&img_seq, FactionId::Exchange), 15);
+        assert_eq!(get_reputation(&img_seq, FactionId::Tsf), 0);
+
+        // Now eliminate Slusk too -> exact -25 Exchange, +6 TSF (never left stuck at +15!).
+        set_retail_bool(&mut img_seq, "203TEL_Slusk_Dead", true);
+        let r_both = sync_from_telos_globals(&mut img_seq, false);
+        assert!(r_both
+            .applied_events
+            .contains(&LedgerEvent::TelosExchangeKilledBothLuxaAndSlusk));
+        assert_eq!(get_reputation(&img_seq, FactionId::Exchange), -25);
+        assert_eq!(get_reputation(&img_seq, FactionId::Tsf), 6);
+        assert_eq!(
+            r_both
+                .toasts
+                .iter()
+                .find(|t| t.faction == FactionId::Exchange)
+                .unwrap()
+                .delta,
+            -40
+        );
+
+        // Emergency freeze check: exact 22 managed global keys (zero new KIND_NUMBER globals added).
+        assert_eq!(ALL_MANAGED_GLOBAL_KEYS.len(), 22);
     }
 }
