@@ -2141,36 +2141,42 @@ pub fn apply_mission_result(runner: &mut Runner, res: CitadelMissionResult) -> u
                 }
             }
             CitadelMissionKind::TsfInterdictionPatrol => {
-                st.tsf_ops_completed = st.tsf_ops_completed.saturating_add(1);
-                let disable_bonus = (res.runners_disabled as u32) * 220;
-                let kill_payout = (res.runners_destroyed as u32) * 90;
-                credits_awarded = 350 + disable_bonus + kill_payout;
-                let tsf_rep: i8 = 6 + (res.runners_disabled as i8).min(4) * 2;
-                let _ = adjust_rep_i8(runner, GLOBAL_REP_TSF, tsf_rep);
-                let _ = adjust_rep_i8(runner, GLOBAL_REP_EXCH, -6);
-                let _ = adjust_rep_i8(runner, GLOBAL_REP_REPUB, 3);
-                st.prosperity = st.prosperity.saturating_add(5).min(100);
+                if res.runners_disabled.saturating_add(res.runners_destroyed) > 0 {
+                    st.tsf_ops_completed = st.tsf_ops_completed.saturating_add(1);
+                    let disable_bonus = (res.runners_disabled as u32) * 220;
+                    let kill_payout = (res.runners_destroyed as u32) * 90;
+                    credits_awarded = 350 + disable_bonus + kill_payout;
+                    let tsf_rep: i8 = 6 + (res.runners_disabled as i8).min(4) * 2;
+                    let _ = adjust_rep_i8(runner, GLOBAL_REP_TSF, tsf_rep);
+                    let _ = adjust_rep_i8(runner, GLOBAL_REP_EXCH, -6);
+                    let _ = adjust_rep_i8(runner, GLOBAL_REP_REPUB, 3);
+                    st.prosperity = st.prosperity.saturating_add(5).min(100);
+                }
             }
             CitadelMissionKind::ExchangeContrabandRun => {
-                st.exchange_ops_completed = st.exchange_ops_completed.saturating_add(1);
-                let stealth_bonus = if res.peak_sensor_heat < 45 { 300 } else { 0 };
-                credits_awarded = 650 + stealth_bonus;
-                let _ = adjust_rep_i8(runner, GLOBAL_REP_EXCH, 8);
-                let _ = adjust_rep_i8(runner, GLOBAL_REP_HUTTS, 3);
-                let tsf_penalty: i8 = if res.peak_sensor_heat >= 80 { -8 } else { -3 };
-                let _ = adjust_rep_i8(runner, GLOBAL_REP_TSF, tsf_penalty);
-                st.prosperity = st.prosperity.saturating_add(4).min(100);
+                if res.docked_module.is_some() {
+                    st.exchange_ops_completed = st.exchange_ops_completed.saturating_add(1);
+                    let stealth_bonus = if res.peak_sensor_heat < 45 { 300 } else { 0 };
+                    credits_awarded = 650 + stealth_bonus;
+                    let _ = adjust_rep_i8(runner, GLOBAL_REP_EXCH, 8);
+                    let _ = adjust_rep_i8(runner, GLOBAL_REP_HUTTS, 3);
+                    let tsf_penalty: i8 = if res.peak_sensor_heat >= 80 { -8 } else { -3 };
+                    let _ = adjust_rep_i8(runner, GLOBAL_REP_TSF, tsf_penalty);
+                    st.prosperity = st.prosperity.saturating_add(4).min(100);
+                }
             }
             CitadelMissionKind::TradeHubEscort => {
-                st.escort_ops_completed = st.escort_ops_completed.saturating_add(1);
-                let hull_bonus = if res.convoy_hull_pct >= 80 { 300 } else { 100 };
-                credits_awarded = 500 + hull_bonus;
-                let _ = adjust_rep_i8(runner, GLOBAL_REP_REPUB, 6);
-                let _ = adjust_rep_i8(runner, GLOBAL_REP_TSF, 4);
-                let _ = adjust_rep_i8(runner, GLOBAL_REP_ITHOR, 3);
-                st.prosperity = st.prosperity.saturating_add(8).min(100);
-                let stab = get_u8_global(runner, GLOBAL_REP_STABILITY);
-                set_u8_global(runner, GLOBAL_REP_STABILITY, stab.saturating_add(2).min(100));
+                if res.convoy_hull_pct > 0 {
+                    st.escort_ops_completed = st.escort_ops_completed.saturating_add(1);
+                    let hull_bonus = if res.convoy_hull_pct >= 80 { 300 } else { 100 };
+                    credits_awarded = 500 + hull_bonus;
+                    let _ = adjust_rep_i8(runner, GLOBAL_REP_REPUB, 6);
+                    let _ = adjust_rep_i8(runner, GLOBAL_REP_TSF, 4);
+                    let _ = adjust_rep_i8(runner, GLOBAL_REP_ITHOR, 3);
+                    st.prosperity = st.prosperity.saturating_add(8).min(100);
+                    let stab = get_u8_global(runner, GLOBAL_REP_STABILITY);
+                    set_u8_global(runner, GLOBAL_REP_STABILITY, stab.saturating_add(2).min(100));
+                }
             }
         }
     }
@@ -2776,5 +2782,69 @@ mod tests {
         assert_eq!(peek_any_pending_orbital_launch(), Some(expected));
         assert_eq!(take_any_pending_orbital_launch(), Some(expected));
         assert_eq!(take_any_pending_orbital_launch(), None);
+    }
+
+    #[test]
+    fn apply_mission_result_rejects_zero_gameplay_patrol_escort_and_contraband_payouts() {
+        let mut r = make_test_runner(500);
+        ensure_globals(&mut r);
+        let rep_tsf_before = get_rep_i8(&r, GLOBAL_REP_TSF);
+        let rep_exch_before = get_rep_i8(&r, GLOBAL_REP_EXCH);
+        let prosp_before = read_orbital_state(&r).prosperity;
+
+        // Zero neutralized runners on TSF Interdiction Patrol must award 0 cr and 0 ops!
+        let zero_patrol = apply_mission_result(
+            &mut r,
+            CitadelMissionResult {
+                kind: CitadelMissionKind::TsfInterdictionPatrol,
+                succeeded: true,
+                docked_module: Some(CitadelModuleId::Entertainment081),
+                discovered_mask: 0,
+                runners_disabled: 0,
+                runners_destroyed: 0,
+                peak_sensor_heat: 0,
+                convoy_hull_pct: 100,
+            },
+        );
+        assert_eq!(zero_patrol, 0);
+        assert_eq!(pc_credits(&r), 500);
+        assert_eq!(read_orbital_state(&r).tsf_ops_completed, 0);
+        assert_eq!(get_rep_i8(&r, GLOBAL_REP_TSF), rep_tsf_before);
+        assert_eq!(read_orbital_state(&r).prosperity, prosp_before);
+
+        // Destroyed convoy (0% hull) on Trade Hub Escort must award 0 cr and 0 escort ops!
+        let dead_escort = apply_mission_result(
+            &mut r,
+            CitadelMissionResult {
+                kind: CitadelMissionKind::TradeHubEscort,
+                succeeded: true,
+                docked_module: Some(CitadelModuleId::OuterTrade074),
+                discovered_mask: 0,
+                runners_disabled: 0,
+                runners_destroyed: 0,
+                peak_sensor_heat: 0,
+                convoy_hull_pct: 0,
+            },
+        );
+        assert_eq!(dead_escort, 0);
+        assert_eq!(read_orbital_state(&r).escort_ops_completed, 0);
+
+        // Contraband run without reaching a docking slip must award 0 cr and 0 exchange ops!
+        let undocked_smuggle = apply_mission_result(
+            &mut r,
+            CitadelMissionResult {
+                kind: CitadelMissionKind::ExchangeContrabandRun,
+                succeeded: true,
+                docked_module: None,
+                discovered_mask: 0,
+                runners_disabled: 0,
+                runners_destroyed: 0,
+                peak_sensor_heat: 0,
+                convoy_hull_pct: 100,
+            },
+        );
+        assert_eq!(undocked_smuggle, 0);
+        assert_eq!(read_orbital_state(&r).exchange_ops_completed, 0);
+        assert_eq!(get_rep_i8(&r, GLOBAL_REP_EXCH), rep_exch_before);
     }
 }

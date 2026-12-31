@@ -1279,13 +1279,19 @@ pub fn drain_arcade_outcomes(runner: &mut Runner) {
             ArcadeOutcome::Citadel(res) => {
                 let _ = crate::citadel_orbital::apply_mission_result(runner, res);
                 let _ = crate::faction_bridge::poll_and_sync(runner);
-                crate::telos_tsf_dispatch::register_dialogues(runner);
+                let _ = crate::telos_tsf_dispatch::ensure_module_hooks(runner);
                 let _ = crate::citadel_hangar_shop::ensure_module_hooks(runner);
                 if res.succeeded
                     && let Some(dest) = res.docked_module
                 {
                     let cur_mod = crate::phase_a::active_module_lower(runner);
-                    let pc_pos = crate::disturbances::exile_pc(runner)
+                    let controlled_id = runner.server.party.controlled_creature();
+                    let leader_id = if runner.creature_of(controlled_id).is_some() {
+                        Some(controlled_id)
+                    } else {
+                        crate::disturbances::exile_pc(runner)
+                    };
+                    let pc_pos = leader_id
                         .and_then(|id| runner.creature_of(id))
                         .map(|c| c.data.object.position());
                     let in_yard = pc_pos.is_some_and(|p| p[0] > 160.0 && p[1] < -80.0);
@@ -1316,7 +1322,23 @@ pub fn drain_arcade_outcomes(runner: &mut Runner) {
                         }
                         crate::citadel_orbital::CitadelModuleId::Entertainment081 => {
                             if cur_mod == "202tel" {
-                                if in_tsf_wing {
+                                if res.kind
+                                    == crate::citadel_orbital::CitadelMissionKind::TsfInterdictionPatrol
+                                {
+                                    // Return TSF patrol pilots inside the 202tel TSF Shuttle Hangar
+                                    // bay facing south toward Officer Mei-Lin Korr's Back Offices
+                                    // for immediate warrant debrief (never dump them onto the Promenade).
+                                    let hangar_return = [
+                                        crate::telos_tsf_dispatch::TSF_HANGAR_TERM_POS[0],
+                                        crate::telos_tsf_dispatch::TSF_HANGAR_TERM_POS[1] - 1.4,
+                                        crate::telos_tsf_dispatch::TSF_WING_Z,
+                                    ];
+                                    crate::citadel_hangar_shop::teleport_party_to(
+                                        runner,
+                                        hangar_return,
+                                        -std::f32::consts::FRAC_PI_2,
+                                    );
+                                } else if in_tsf_wing {
                                     crate::citadel_hangar_shop::teleport_party_to(
                                         runner,
                                         crate::telos_tsf_dispatch::TSF_PROMENADE_RETURN,
@@ -1342,7 +1364,7 @@ pub fn drain_arcade_outcomes(runner: &mut Runner) {
                     }
 
                     if let Some(dest_mod) = load_retail_mod {
-                        let caller = crate::disturbances::exile_pc(runner).unwrap_or(0);
+                        let caller = leader_id.unwrap_or(0);
                         let _ = runner.engine_call(
                             "StartNewModule",
                             &[
@@ -6201,5 +6223,113 @@ mod tests {
                 String::from_utf8_lossy(tag)
             );
         }
+    }
+
+    #[test]
+    fn citadel_return_uses_controlled_companion_leader_for_solo_mode_yard_and_tsf_wing() {
+        let mut r = make_runner("201tel", 500);
+        let exile_id = crate::disturbances::exile_pc(&r).unwrap();
+
+        // Add companion Atton in party and make Atton the active Solo-Mode controlled leader!
+        let comp_id = r.server.ids.allocate(false);
+        let mut comp = tsl_world::Creature::new(comp_id);
+        comp.object.tag = b"atton".to_vec();
+        comp.party_member = 1;
+        // Exile remains on the 201tel promenade while controlled companion Atton is inside Module 074 Yard.
+        if let Some(area) = r.server.area.as_mut() {
+            area.set_position(
+                ObjectId(exile_id),
+                crate::citadel_hangar_shop::PORT_201_RETURN.map(f32::to_bits),
+                true,
+            );
+            comp.object
+                .set_position(crate::citadel_hangar_shop::YARD_LAUNCH_POS.map(f32::to_bits), false);
+            area.objects.insert(
+                comp_id,
+                Thing::Creature(Box::new(crate::area::Creature {
+                    data: comp,
+                    pathfind: tsl_walkmesh::Walker::new(comp_id.0, 0.4, 0.5, 1.8),
+                })),
+            );
+            area.add_to_list(comp_id);
+        }
+        r.server.party.creatures.push(comp_id.0);
+        r.server.party.controlled = Some(comp_id.0);
+
+        // Docking back at Docking126 must detect controlled companion inside the Yard and return them cleanly!
+        push_arcade_outcome(ArcadeOutcome::Citadel(
+            crate::citadel_orbital::CitadelMissionResult {
+                kind: crate::citadel_orbital::CitadelMissionKind::FreeRoamDiscovery,
+                succeeded: true,
+                docked_module: Some(crate::citadel_orbital::CitadelModuleId::Docking126),
+                discovered_mask: crate::citadel_orbital::CANON_MODULES_MASK,
+                runners_disabled: 0,
+                runners_destroyed: 0,
+                peak_sensor_heat: 0,
+                convoy_hull_pct: 100,
+            },
+        ));
+        drain_arcade_outcomes(&mut r);
+
+        let comp_pos = r.creature_of(comp_id.0).unwrap().data.object.position();
+        assert!(
+            comp_pos[0] < 100.0 && comp_pos[1] > -60.0,
+            "Solo-mode controlled companion must return from Module 074 Yard to 201tel Docking concourse, got {comp_pos:?}"
+        );
+    }
+
+    #[test]
+    fn tsf_interdiction_patrol_returns_party_inside_202tel_tsf_hangar_grounded_on_walkmesh() {
+        let mut r = make_runner("202tel", 500);
+        let exile_id = crate::disturbances::exile_pc(&r).unwrap();
+        let _ = crate::telos_tsf_dispatch::ensure_module_hooks(&mut r);
+
+        // Place Exile inside the 202tel TSF Shuttle Hangar before patrol scramble.
+        if let Some(area) = r.server.area.as_mut() {
+            area.set_position(
+                ObjectId(exile_id),
+                crate::telos_tsf_dispatch::TSF_HANGAR_TERM_POS.map(f32::to_bits),
+                true,
+            );
+        }
+
+        // Complete a real TSF Interdiction Patrol (2 runners ion-disabled).
+        push_arcade_outcome(ArcadeOutcome::Citadel(
+            crate::citadel_orbital::CitadelMissionResult {
+                kind: crate::citadel_orbital::CitadelMissionKind::TsfInterdictionPatrol,
+                succeeded: true,
+                docked_module: Some(crate::citadel_orbital::CitadelModuleId::Entertainment081),
+                discovered_mask: crate::citadel_orbital::CANON_MODULES_MASK,
+                runners_disabled: 2,
+                runners_destroyed: 1,
+                peak_sensor_heat: 0,
+                convoy_hull_pct: 100,
+            },
+        ));
+        drain_arcade_outcomes(&mut r);
+
+        let pos = r.creature_of(exile_id).unwrap().data.object.position();
+        assert!(
+            pos[0] >= crate::telos_tsf_dispatch::TSF_HANGAR_X[0]
+                && pos[0] <= crate::telos_tsf_dispatch::TSF_HANGAR_X[1]
+                && pos[1] >= crate::telos_tsf_dispatch::TSF_HANGAR_Y[0]
+                && pos[1] <= crate::telos_tsf_dispatch::TSF_HANGAR_Y[1],
+            "Completed TSF patrol must return pilot inside 202tel TSF Shuttle Hangar for Korr debrief, got {pos:?}"
+        );
+        assert!(
+            (pos[1] - crate::telos_tsf_dispatch::TSF_PROMENADE_RETURN[1]).abs() > 50.0,
+            "Completed TSF patrol must NOT dump pilot onto the far-west Promenade"
+        );
+        let wm = &r.server.area.as_ref().unwrap().walkmesh;
+        assert_eq!(
+            wm.position_walkable(pos),
+            Ok(true),
+            "TSF Shuttle Hangar return point must sit on walkable TSF Back Offices floor"
+        );
+        let (floor_z, _) = wm.compute_height(pos, true, None).expect("height query");
+        assert!(
+            (floor_z - crate::telos_tsf_dispatch::TSF_WING_Z).abs() < 0.05,
+            "TSF Shuttle Hangar return Z must match TSF_WING_Z, got {floor_z:?}"
+        );
     }
 }

@@ -24,7 +24,7 @@ use glam::{Mat3, Mat4, Quat, Vec3};
 use tsl_sim::citadel_orbital::{
     CITADEL_MODULES, CitadelMissionKind, CitadelMissionResult, CitadelModuleId,
     CitadelOrbitalState, EffectiveVehicleStats, ModuleArchStyle, OrbitalMapBounds,
-    OrbitalTrafficLane, VehicleBodyStyle, VehicleWeaponSuite,
+    OrbitalTrafficLane, OrbitalVehicleId, VehicleBodyStyle, VehicleWeaponSuite,
     orbital_traffic_lanes, public_transit_route,
 };
 use winit::keyboard::KeyCode;
@@ -403,6 +403,8 @@ pub struct CitadelFlightState {
     pub wanted_level: u8,
 
     // Navigation, discovery, and docking
+    pub launch_origin: CitadelModuleId,
+    pub is_loaner_craft: bool,
     pub nav_target: CitadelModuleId,
     pub docking_candidate: Option<CitadelModuleId>,
     pub docked_destination: Option<CitadelModuleId>,
@@ -411,6 +413,7 @@ pub struct CitadelFlightState {
     pub transit_t: f32,
     pub transit_dest: Option<CitadelModuleId>,
     pub newly_discovered: Vec<CitadelModuleId>,
+    pub abort_confirm_timer: f32,
 
     // Living gridded orbital highways, traffic, and mission entities
     pub lanes: Vec<OrbitalTrafficLane>,
@@ -438,17 +441,73 @@ pub struct CitadelFlightState {
 
     // Controller / keyboard edge tracking
     pub pad_input: FlightPadInput,
+    pad_dock_pulse: bool,
+    pad_hover_pulse: bool,
     prev_keys: HashSet<KeyCode>,
     prev_rmb: bool,
+}
+
+/// Ensures every non-transit orbital sortie launches in a real 6-DoF craft (never
+/// `PublicRapidTransit`), issuing a mission-appropriate loaner when the pilot does not yet own
+/// a personal vehicle. Returns `true` when flying an issued loaner craft.
+fn resolve_flight_vehicle(
+    mission: CitadelMissionKind,
+    orbital_state: &mut CitadelOrbitalState,
+) -> bool {
+    match mission {
+        CitadelMissionKind::PublicTransitHop { .. } => {
+            orbital_state.active_vehicle = OrbitalVehicleId::PublicRapidTransit;
+            false
+        }
+        CitadelMissionKind::TsfInterdictionPatrol => {
+            if orbital_state.active_vehicle.is_personal_craft() {
+                false
+            } else {
+                orbital_state.active_vehicle = OrbitalVehicleId::TsfAegisIv;
+                !orbital_state.owns_vehicle(OrbitalVehicleId::TsfAegisIv)
+            }
+        }
+        CitadelMissionKind::ExchangeContrabandRun => {
+            if orbital_state.active_vehicle.is_personal_craft() {
+                false
+            } else if let Some(&owned) = OrbitalVehicleId::PURCHASABLE
+                .iter()
+                .rev()
+                .find(|&&v| orbital_state.owns_vehicle(v))
+            {
+                orbital_state.active_vehicle = owned;
+                false
+            } else {
+                orbital_state.active_vehicle = OrbitalVehicleId::ExchangeViperK;
+                true
+            }
+        }
+        CitadelMissionKind::FreeRoamDiscovery | CitadelMissionKind::TradeHubEscort => {
+            if orbital_state.active_vehicle.is_personal_craft() {
+                false
+            } else if let Some(&owned) = OrbitalVehicleId::PURCHASABLE
+                .iter()
+                .rev()
+                .find(|&&v| orbital_state.owns_vehicle(v))
+            {
+                orbital_state.active_vehicle = owned;
+                false
+            } else {
+                orbital_state.active_vehicle = OrbitalVehicleId::CzerkaTs40;
+                true
+            }
+        }
+    }
 }
 
 impl CitadelFlightState {
     /// Creates a new local Citadel Station orbital flight session.
     pub fn new(
         mission: CitadelMissionKind,
-        orbital_state: CitadelOrbitalState,
+        mut orbital_state: CitadelOrbitalState,
         launch_module: Option<CitadelModuleId>,
     ) -> Self {
+        let is_loaner_craft = resolve_flight_vehicle(mission, &mut orbital_state);
         let stats = orbital_state.active_stats();
         let launch = launch_module.unwrap_or_else(|| mission.launch_module());
         let launch_spec = launch.spec();
@@ -478,13 +537,17 @@ impl CitadelFlightState {
 
         let (transit_waypoints, transit_dest, nav_target) = match mission {
             CitadelMissionKind::PublicTransitHop { from, to } => {
-                let route = public_transit_route(from, to)
-                    .unwrap_or_else(|| vec![from, CitadelModuleId::Entertainment081]);
-                let pts: Vec<Vec3> = route
-                    .iter()
-                    .map(|m| to_vec3(m.spec().docking.entry_gate_pos()))
-                    .collect();
-                (pts, Some(to), to)
+                let pts: Vec<Vec3> = public_transit_route(from, to)
+                    .filter(|route| route.len() >= 2)
+                    .map(|route| {
+                        route
+                            .iter()
+                            .map(|m| to_vec3(m.spec().docking.entry_gate_pos()))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let dest = if pts.len() >= 2 { Some(to) } else { None };
+                (pts, dest, to)
             }
             CitadelMissionKind::FreeRoamDiscovery => (
                 Vec::new(),
@@ -544,6 +607,8 @@ impl CitadelFlightState {
             peak_sensor_heat: 0.0,
             wanted_level: 0,
 
+            launch_origin: launch,
+            is_loaner_craft,
             nav_target,
             docking_candidate: None,
             docked_destination: None,
@@ -552,6 +617,7 @@ impl CitadelFlightState {
             transit_t: 0.0,
             transit_dest,
             newly_discovered: Vec::new(),
+            abort_confirm_timer: 0.0,
 
             lanes,
             traffic,
@@ -575,6 +641,8 @@ impl CitadelFlightState {
             cam_fov_deg: 64.0,
 
             pad_input: FlightPadInput::default(),
+            pad_dock_pulse: false,
+            pad_hover_pulse: false,
             prev_keys: HashSet::new(),
             prev_rmb: false,
         };
@@ -873,6 +941,53 @@ impl CitadelFlightState {
         self.pad_input = pad;
     }
 
+    /// Queues a one-shot gamepad docking clamp request (controller `[A]` inside a docking
+    /// corridor during Free Roam), consumed on the next `step()`.
+    pub fn request_pad_dock(&mut self) {
+        if self.phase == CitadelFlightPhase::Active {
+            self.pad_dock_pulse = true;
+        }
+    }
+
+    /// Queues a one-shot Hover-Dock Assist toggle from gamepad input (D-Pad Right),
+    /// consumed on the next `step()`.
+    pub fn toggle_hover_dock_assist(&mut self) {
+        if self.phase == CitadelFlightPhase::Active {
+            self.pad_hover_pulse = true;
+        }
+    }
+
+    /// Two-press abort safety gate for `[Esc]` and gamepad `[START]` during active orbital flight.
+    /// Returns `true` when exit should proceed immediately (session already finished, or second
+    /// confirmation press arrived within the 2.5 s warning window). On the first active press,
+    /// arms the confirmation banner and returns `false`.
+    pub fn request_abort_or_confirm(&mut self) -> bool {
+        if self.phase != CitadelFlightPhase::Active {
+            return true;
+        }
+        if self.abort_confirm_timer > 0.0 {
+            self.abort_confirm_timer = 0.0;
+            return true;
+        }
+        self.abort_confirm_timer = 2.5;
+        if self.live_audio {
+            play_citadel_sfx("as_el_cnsbeep_06", 94);
+        }
+        self.say(
+            "FLIGHT SAFETY",
+            "PRESS [START] OR [ESC] AGAIN WITHIN 2.5S TO ABORT SORTIE AND RETURN TO STATION.",
+            [1.0, 0.72, 0.24],
+            2.5,
+        );
+        false
+    }
+
+    #[inline]
+    fn can_dock_module(&self, module: CitadelModuleId) -> bool {
+        self.orbital_state.can_reach_module(module)
+            || (self.is_loaner_craft && module == self.launch_origin)
+    }
+
     pub fn say(&mut self, speaker: &'static str, text: impl Into<String>, rgb: [f32; 3], ttl: f32) {
         self.banner = Some(DispatchBanner {
             speaker,
@@ -905,12 +1020,12 @@ impl CitadelFlightState {
         true
     }
 
-    /// Cycles the active orbital navigation waypoint across reachable modules (`[N]`).
+    /// Cycles the active orbital navigation waypoint across reachable modules (`[N]` / D-Pad Left).
     pub fn cycle_nav_target(&mut self) {
         let reachable: Vec<CitadelModuleId> = CitadelModuleId::ALL
             .iter()
             .copied()
-            .filter(|&m| self.orbital_state.can_reach_module(m))
+            .filter(|&m| self.can_dock_module(m))
             .collect();
         if reachable.is_empty() {
             return;
@@ -945,18 +1060,19 @@ impl CitadelFlightState {
         self.selected_hostile = Some(active[(cur + 1) % active.len()]);
     }
 
-    /// Attempts to engage docking clamps at the nearest reachable module's approach bay (`[F]` / `[Enter]`).
+    /// Attempts to engage docking clamps at the nearest reachable module's approach bay
+    /// (`[F]` / `[Enter]` / Controller `[A]`).
     pub fn try_dock_now(&mut self) -> Option<CitadelModuleId> {
         let m = self.docking_candidate?;
         let spec = m.spec();
-        if !self.orbital_state.can_reach_module(m) {
+        if !self.can_dock_module(m) {
             return None;
         }
         if self.speed_mps > spec.docking.max_dock_speed_mps + 8.0 {
             self.say(
                 "DOCKING CONTROL",
                 format!(
-                    "TOO FAST TO CLAMP ({:.0} KM/H) -- BRAKE OR TOGGLE HOVER ASSIST [H]!",
+                    "TOO FAST TO CLAMP ({:.0} KM/H) -- BRAKE OR TOGGLE HOVER ASSIST [H / D-PAD R]!",
                     self.speed_kmh()
                 ),
                 [1.0, 0.72, 0.24],
@@ -965,7 +1081,9 @@ impl CitadelFlightState {
             return None;
         }
         self.docked_destination = Some(m);
-        self.orbital_state.discovered_mask |= m.bit();
+        if self.orbital_state.owns_any_personal_vehicle() {
+            self.orbital_state.discovered_mask |= m.bit();
+        }
         self.phase = CitadelFlightPhase::Docked;
         self.player_vel = Vec3::ZERO;
         self.speed_mps = 0.0;
@@ -977,13 +1095,43 @@ impl CitadelFlightState {
 
     /// Packages the session outcome for `tsl_sim::citadel_orbital::apply_mission_result`.
     pub fn build_mission_result(&self) -> CitadelMissionResult {
+        let succeeded = match self.mission {
+            CitadelMissionKind::PublicTransitHop { .. } => {
+                self.phase == CitadelFlightPhase::Docked
+                    && self.docked_destination.is_some()
+                    && self.transit_waypoints.len() >= 2
+            }
+            CitadelMissionKind::FreeRoamDiscovery => {
+                self.phase == CitadelFlightPhase::Docked && self.docked_destination.is_some()
+            }
+            CitadelMissionKind::TsfInterdictionPatrol => {
+                self.phase == CitadelFlightPhase::MissionComplete
+                    && !self.hostiles.is_empty()
+                    && usize::from(
+                        self.runners_disabled.saturating_add(self.runners_destroyed),
+                    ) >= self.hostiles.len()
+            }
+            CitadelMissionKind::ExchangeContrabandRun => {
+                self.phase == CitadelFlightPhase::MissionComplete
+                    && !self.smuggle_waypoints.is_empty()
+                    && self.smuggle_waypoints.iter().all(|w| w.cleared)
+            }
+            CitadelMissionKind::TradeHubEscort => {
+                self.phase == CitadelFlightPhase::MissionComplete
+                    && self
+                        .convoy
+                        .as_ref()
+                        .is_some_and(|c| c.arrived && !c.destroyed)
+            }
+        };
         CitadelMissionResult {
             kind: self.mission,
-            succeeded: matches!(
-                self.phase,
-                CitadelFlightPhase::Docked | CitadelFlightPhase::MissionComplete
-            ),
-            docked_module: self.docked_destination,
+            succeeded,
+            docked_module: if succeeded {
+                self.docked_destination
+            } else {
+                None
+            },
             discovered_mask: self.orbital_state.discovered_mask,
             runners_disabled: self.runners_disabled,
             runners_destroyed: self.runners_destroyed,
@@ -1000,6 +1148,8 @@ impl CitadelFlightState {
         let rmb_just = rmb && !self.prev_rmb;
 
         let pad = self.pad_input;
+        let pad_dock = std::mem::take(&mut self.pad_dock_pulse);
+        let pad_hover = std::mem::take(&mut self.pad_hover_pulse);
         self.pad_input.launch_spw = false;
         self.pad_input.switch_weapon = false;
         self.pad_input.deploy_flares = false;
@@ -1015,6 +1165,7 @@ impl CitadelFlightState {
         }
 
         self.elapsed += dt;
+        self.abort_confirm_timer = (self.abort_confirm_timer - dt).max(0.0);
         self.shield_hit_flash = (self.shield_hit_flash - dt * 2.8).max(0.0);
         self.shield_regen_delay = (self.shield_regen_delay - dt).max(0.0);
         self.primary_fire_cd = (self.primary_fire_cd - dt).max(0.0);
@@ -1047,7 +1198,7 @@ impl CitadelFlightState {
                 self.hover_dock_assist = false;
             }
         }
-        if just_pressed(KeyCode::KeyH) {
+        if just_pressed(KeyCode::KeyH) || pad_hover {
             self.hover_dock_assist = !self.hover_dock_assist;
             if self.hover_dock_assist {
                 self.flight_assist = true;
@@ -1069,10 +1220,8 @@ impl CitadelFlightState {
             self.cycle_hostile_target();
         }
 
-        // --- 1. Player Kinematics (Public Transit Rail Autopilot vs Full 6-DoF Personal Craft) ---
-        if matches!(self.mission, CitadelMissionKind::PublicTransitHop { .. })
-            || !self.orbital_state.active_vehicle.is_personal_craft()
-        {
+        // --- 1. Player Kinematics (Public Transit Rail Autopilot vs Full 6-DoF Flight) ---
+        if matches!(self.mission, CitadelMissionKind::PublicTransitHop { .. }) {
             self.step_public_transit_autopilot(dt);
         } else {
             self.step_six_dof_flight(dt, keys, pad);
@@ -1094,8 +1243,10 @@ impl CitadelFlightState {
         self.step_gridded_traffic(dt);
 
         // --- 4. Module Sensor Discovery & Docking Approach Detection ---
-        // Use [F] / [Enter] so [Q]/[E] roll/yaw controls never prematurely snap the craft docked.
-        self.step_discovery_and_docking(just_pressed(KeyCode::KeyF) || just_pressed(KeyCode::Enter));
+        // Use [F] / [Enter] / Controller [A] so [Q]/[E] roll/yaw controls never snap docked.
+        self.step_discovery_and_docking(
+            just_pressed(KeyCode::KeyF) || just_pressed(KeyCode::Enter) || pad_dock,
+        );
 
         // --- 5. Mission Combat, TSF Sensor Checkpoints & Escort Convoy ---
         self.step_checkpoints_and_missions(dt);
@@ -1114,8 +1265,10 @@ impl CitadelFlightState {
 
     fn step_public_transit_autopilot(&mut self, dt: f32) {
         if self.transit_waypoints.len() < 2 {
-            self.phase = CitadelFlightPhase::Docked;
-            self.docked_destination = self.transit_dest;
+            self.phase = CitadelFlightPhase::MissionFailed;
+            self.docked_destination = None;
+            self.player_vel = Vec3::ZERO;
+            self.speed_mps = 0.0;
             return;
         }
         let a = self.transit_waypoints[self.transit_seg];
@@ -1530,7 +1683,7 @@ impl CitadelFlightState {
         // Check nearest reachable module docking approach corridor
         let mut best: Option<(CitadelModuleId, f32)> = None;
         for &m in &CitadelModuleId::ALL {
-            if !self.orbital_state.can_reach_module(m) {
+            if !self.can_dock_module(m) {
                 continue;
             }
             let spec = m.spec();
@@ -2508,29 +2661,37 @@ impl CitadelFlightState {
             }
         }
 
-        // Docking Corridor Prompt Banner
-        if let Some(m) = self.docking_candidate {
+        // Docking Corridor Prompt Banner (shown only during active Free Roam when clamps can fire)
+        if self.phase == CitadelFlightPhase::Active
+            && self.mission == CitadelMissionKind::FreeRoamDiscovery
+            && let Some(m) = self.docking_candidate
+        {
             let spec = m.spec();
-            let safe = self.speed_mps <= spec.docking.max_dock_speed_mps;
+            let safe = self.speed_mps <= spec.docking.max_dock_speed_mps + 8.0;
             let pcol = if safe { emerald } else { gold };
-            draw_citadel_panel(&mut hud, 410.0, 488.0, 460.0, 44.0, pcol);
+            draw_citadel_panel(&mut hud, 380.0, 488.0, 520.0, 44.0, pcol);
             let txt = if safe {
-                format!("[F] DOCK AT {} (CLAMPS READY)", spec.short_label)
+                format!("[F / A] DOCK AT {} (CLAMPS READY)", spec.short_label)
             } else {
                 format!(
-                    "APPROACHING {} -- SLOW TO <{:.0} KM/H [H] HOVER",
+                    "APPROACHING {} -- SLOW TO <{:.0} KM/H [H / D-PAD R] HOVER",
                     spec.short_label,
                     spec.docking.max_dock_speed_mps * 3.6
                 )
             };
-            hud.text_centered(640.0, 504.0, 1.45, pcol, &txt);
+            hud.text_centered(640.0, 504.0, 1.4, pcol, &txt);
         }
 
         // 2. Top-Left Vessel, Weapon/Shield/ECM Pips & Mission Telemetry Panel
         draw_citadel_panel(&mut hud, 18.0, 16.0, 386.0, 142.0, cyan);
         let vspec = self.orbital_state.active_vehicle.spec();
         hud.text(32.0, 26.0, 1.35, gold, self.mission.title());
-        hud.text(32.0, 44.0, 1.15, cyan, vspec.name);
+        let craft_lbl = if self.is_loaner_craft {
+            format!("{} [LOANER]", vspec.name)
+        } else {
+            vspec.name.to_string()
+        };
+        hud.text(32.0, 44.0, 1.15, cyan, &craft_lbl);
 
         let hull_f = (self.hull / self.stats.max_hull.max(1.0)).clamp(0.0, 1.0);
         let shd_f = (self.shield / self.stats.max_shield.max(1.0)).clamp(0.0, 1.0);
@@ -2726,14 +2887,58 @@ impl CitadelFlightState {
             hud.text(440.0, 44.0, 1.05, [0.92, 0.96, 1.0, 1.0], &b.text);
         }
 
+        // 6. Centered Two-Press Abort Confirmation OR Post-Sortie Overlay
+        if self.phase == CitadelFlightPhase::Active && self.abort_confirm_timer > 0.0 {
+            draw_citadel_panel(&mut hud, 340.0, 308.0, 600.0, 86.0, gold);
+            hud.text_centered(640.0, 324.0, 1.55, gold, "ABORT ORBITAL SORTIE?");
+            hud.text_centered(
+                640.0,
+                356.0,
+                1.2,
+                [0.94, 0.96, 1.0, 1.0],
+                &format!(
+                    "PRESS [START] OR [ESC] AGAIN TO CONFIRM ({:.1}S)",
+                    self.abort_confirm_timer
+                ),
+            );
+        } else if self.phase != CitadelFlightPhase::Active {
+            let (title, sub, col) = match self.phase {
+                CitadelFlightPhase::Docked => {
+                    let dst = self
+                        .docked_destination
+                        .map(|m| m.spec().short_label)
+                        .unwrap_or("STATION");
+                    (
+                        "DOCKING CLAMPS LOCKED",
+                        format!("ARRIVED AT {} -- PRESS [ENTER / A] TO DISEMBARK", dst),
+                        emerald,
+                    )
+                }
+                CitadelFlightPhase::MissionComplete => (
+                    "ORBITAL SORTIE COMPLETE",
+                    "OBJECTIVE CLEARED -- PRESS [ENTER / A] TO RETURN TO STATION".to_string(),
+                    emerald,
+                ),
+                CitadelFlightPhase::MissionFailed => (
+                    "ORBITAL SORTIE FAILED",
+                    "RETURN VECTOR ENGAGED -- PRESS [ENTER / A] TO EXIT".to_string(),
+                    crimson,
+                ),
+                CitadelFlightPhase::Active => unreachable!(),
+            };
+            draw_citadel_panel(&mut hud, 310.0, 304.0, 660.0, 92.0, col);
+            hud.text_centered(640.0, 322.0, 1.65, col, title);
+            hud.text_centered(640.0, 358.0, 1.18, [0.94, 0.96, 1.0, 1.0], &sub);
+        }
+
         // Bottom Controls Strip
         hud.rect(294.0, 682.0, 968.0, 28.0, [0.01, 0.03, 0.06, 0.82]);
         hud.text(
-            306.0,
+            302.0,
             690.0,
-            1.15,
+            1.04,
             [0.82, 0.90, 0.96, 1.0],
-            "WASD/QE 6-DOF | SHIFT BOOST | CTRL BRAKE | H HOVER | F DOCK | LMB/RMB FIRE/ION | C ECM | Z FA | N NAV",
+            "WASD/QE 6-DOF | SHIFT BOOST | CTRL BRAKE | H/DPAD-R HOVER | F/A DOCK | LMB/RMB FIRE/ION | C ECM | ESC/STARTx2 ABORT",
         );
 
         hud
@@ -2747,9 +2952,7 @@ impl CitadelFlightState {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tsl_sim::citadel_orbital::{
-        CANON_MODULES_MASK, CitadelProsperityTier, OrbitalVehicleId, VehicleUpgrades,
-    };
+    use tsl_sim::citadel_orbital::{CANON_MODULES_MASK, CitadelProsperityTier, VehicleUpgrades};
 
     fn personal_state(vehicle: OrbitalVehicleId, prosperity: u8) -> CitadelOrbitalState {
         CitadelOrbitalState {
@@ -3018,5 +3221,117 @@ mod tests {
         }
         assert_eq!(fl.phase, CitadelFlightPhase::MissionComplete);
         assert_eq!(fl.docked_destination, Some(CitadelModuleId::OuterTrade074));
+    }
+
+    #[test]
+    fn unowned_tsf_patrol_loans_aegis_and_forbids_frame1_instant_win_exploit() {
+        // Fresh pilot with ZERO personal craft (`PublicRapidTransit` active, `owned_vehicles_mask == 0`).
+        let unowned = CitadelOrbitalState {
+            tsf_hangar_unlocked: true,
+            ..CitadelOrbitalState::default()
+        };
+        assert_eq!(unowned.active_vehicle, OrbitalVehicleId::PublicRapidTransit);
+
+        let mut fl = CitadelFlightState::new(
+            CitadelMissionKind::TsfInterdictionPatrol,
+            unowned,
+            Some(CitadelModuleId::Entertainment081),
+        );
+        assert_eq!(fl.orbital_state.active_vehicle, OrbitalVehicleId::TsfAegisIv);
+        assert!(fl.is_loaner_craft);
+        assert_eq!(fl.hostiles.len(), 3);
+
+        // Stepping Frame 1 (and 30+ frames) must NEVER auto-dock or win!
+        let keys = HashSet::new();
+        for _ in 0..30 {
+            fl.step(1.0 / 30.0, &keys, false, false);
+        }
+        assert_eq!(fl.phase, CitadelFlightPhase::Active);
+        assert_eq!(fl.docked_destination, None);
+
+        // Aborting on Frame 1 / mid-patrol must yield `succeeded == false` and `docked_module == None`.
+        let aborted = fl.build_mission_result();
+        assert!(!aborted.succeeded);
+        assert_eq!(aborted.docked_module, None);
+        assert_eq!(aborted.runners_disabled, 0);
+        assert_eq!(aborted.runners_destroyed, 0);
+
+        // Unowned Module 074 Yard Test Flight loans `CzerkaTs40`, stays 6-DoF Active, and can dock back at 074.
+        let mut test_fl = CitadelFlightState::new(
+            CitadelMissionKind::FreeRoamDiscovery,
+            CitadelOrbitalState::default(),
+            Some(CitadelModuleId::OuterTrade074),
+        );
+        assert_eq!(test_fl.orbital_state.active_vehicle, OrbitalVehicleId::CzerkaTs40);
+        assert!(test_fl.is_loaner_craft);
+        test_fl.step(1.0 / 30.0, &keys, false, false);
+        assert_eq!(test_fl.phase, CitadelFlightPhase::Active);
+        test_fl.player_pos = to_vec3(CitadelModuleId::OuterTrade074.spec().docking.entry_gate_pos());
+        test_fl.player_vel = Vec3::ZERO;
+        test_fl.speed_mps = 10.0;
+        test_fl.request_pad_dock();
+        test_fl.step(1.0 / 30.0, &keys, false, false);
+        assert_eq!(test_fl.phase, CitadelFlightPhase::Docked);
+        assert_eq!(test_fl.docked_destination, Some(CitadelModuleId::OuterTrade074));
+    }
+
+    #[test]
+    fn invalid_public_transit_route_fails_instead_of_frame1_docking() {
+        let mut fl = CitadelFlightState::new(
+            CitadelMissionKind::PublicTransitHop {
+                from: CitadelModuleId::Entertainment081,
+                to: CitadelModuleId::OuterTrade074,
+            },
+            CitadelOrbitalState::default(),
+            Some(CitadelModuleId::Entertainment081),
+        );
+        assert!(fl.transit_waypoints.is_empty());
+        fl.step(1.0 / 30.0, &HashSet::new(), false, false);
+        assert_eq!(fl.phase, CitadelFlightPhase::MissionFailed);
+        assert_eq!(fl.docked_destination, None);
+        let res = fl.build_mission_result();
+        assert!(!res.succeeded);
+        assert_eq!(res.docked_module, None);
+    }
+
+    #[test]
+    fn gamepad_dock_hover_and_two_press_abort_confirmation_gate_work_cleanly() {
+        let mut fl = CitadelFlightState::new(
+            CitadelMissionKind::FreeRoamDiscovery,
+            personal_state(OrbitalVehicleId::CorellianCx9, 60),
+            Some(CitadelModuleId::Entertainment081),
+        );
+        let keys = HashSet::new();
+
+        // 1. Two-press abort safety gate: 1st press arms 2.5s timer without aborting.
+        assert!(!fl.request_abort_or_confirm());
+        assert!(fl.abort_confirm_timer > 2.0);
+        assert_eq!(fl.phase, CitadelFlightPhase::Active);
+
+        // Letting 2.6 s elapse expires the confirmation window cleanly!
+        for _ in 0..80 {
+            fl.step(1.0 / 30.0, &keys, false, false);
+        }
+        assert_eq!(fl.abort_confirm_timer, 0.0);
+        assert!(!fl.request_abort_or_confirm(), "Expired window must re-arm rather than abort");
+        assert!(fl.request_abort_or_confirm(), "Second press within 2.5 s must confirm abort");
+
+        // 2. Gamepad hover toggle + gamepad dock pulse docks cleanly inside Module 126 corridor!
+        assert!(!fl.hover_dock_assist);
+        fl.toggle_hover_dock_assist();
+        fl.step(1.0 / 30.0, &keys, false, false);
+        assert!(fl.hover_dock_assist);
+
+        fl.player_pos = to_vec3(CitadelModuleId::Docking126.spec().docking.entry_gate_pos());
+        fl.player_vel = Vec3::ZERO;
+        fl.speed_mps = 10.0;
+        fl.step(1.0 / 30.0, &keys, false, false);
+        assert_eq!(fl.docking_candidate, Some(CitadelModuleId::Docking126));
+
+        fl.request_pad_dock();
+        fl.step(1.0 / 30.0, &keys, false, false);
+        assert_eq!(fl.phase, CitadelFlightPhase::Docked);
+        assert_eq!(fl.docked_destination, Some(CitadelModuleId::Docking126));
+        assert!(fl.build_mission_result().succeeded);
     }
 }

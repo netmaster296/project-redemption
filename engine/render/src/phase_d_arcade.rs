@@ -6820,6 +6820,18 @@ impl PhaseDArcadeHost {
                         s.reset();
                         return true;
                     }
+                } else if let Some(ActiveArcade::Citadel(c)) = self.active.as_mut() {
+                    if c.phase != crate::citadel_flight::CitadelFlightPhase::Active {
+                        if key == KeyCode::Escape || key == KeyCode::Enter {
+                            self.finish_and_exit();
+                            return true;
+                        }
+                    } else if key == KeyCode::Escape {
+                        if c.request_abort_or_confirm() {
+                            self.finish_and_exit();
+                        }
+                        return true;
+                    }
                 }
                 if key == KeyCode::Escape || (key == KeyCode::Enter && self.is_finished()) {
                     self.finish_and_exit();
@@ -7152,24 +7164,39 @@ impl PhaseDArcadeHost {
                     if just(b::A) || just(b::B) || just(b::START) {
                         want_exit = true;
                     }
-                } else if just(b::START) {
-                    want_exit = true;
                 } else {
-                    let mut pad = crate::space_combat::FlightPadInput::default();
-                    pad.active = true;
-                    pad.yaw = smooth_axis(lx, 0.16);
-                    pad.pitch = smooth_axis(ly, 0.16);
-                    pad.roll = smooth_axis(frame.right.0, 0.16);
-                    pad.throttle = rt > 0.20 || has(b::RIGHT_SHOULDER);
-                    pad.brake = lt > 0.20 || has(b::LEFT_SHOULDER);
-                    pad.fire_blasters = has(b::A);
-                    pad.launch_spw = just(b::B);
-                    pad.deploy_flares = just(b::X);
-                    pad.switch_target = just(b::Y);
-                    pad.cycle_radar = just(b::BACK);
-                    pad.toggle_fa = hat_just(0);
-                    pad.switch_cam = hat_just(180);
-                    c.set_pad_input(pad);
+                    if just(b::START) && c.request_abort_or_confirm() {
+                        want_exit = true;
+                    }
+                    if !want_exit {
+                        let in_dock_corridor = c.mission
+                            == tsl_sim::citadel_orbital::CitadelMissionKind::FreeRoamDiscovery
+                            && c.docking_candidate.is_some();
+                        if in_dock_corridor && just(b::A) {
+                            c.request_pad_dock();
+                        }
+                        if hat_just(90) {
+                            c.toggle_hover_dock_assist();
+                        }
+                        if hat_just(270) {
+                            c.cycle_nav_target();
+                        }
+                        let mut pad = crate::space_combat::FlightPadInput::default();
+                        pad.active = true;
+                        pad.yaw = smooth_axis(lx, 0.16);
+                        pad.pitch = smooth_axis(ly, 0.16);
+                        pad.roll = smooth_axis(frame.right.0, 0.16);
+                        pad.throttle = rt > 0.20 || has(b::RIGHT_SHOULDER);
+                        pad.brake = lt > 0.20 || has(b::LEFT_SHOULDER);
+                        pad.fire_blasters = has(b::A) && !in_dock_corridor;
+                        pad.launch_spw = just(b::B);
+                        pad.deploy_flares = just(b::X);
+                        pad.switch_target = just(b::Y);
+                        pad.cycle_radar = just(b::BACK);
+                        pad.toggle_fa = hat_just(0);
+                        pad.switch_cam = hat_just(180);
+                        c.set_pad_input(pad);
+                    }
                 }
             }
             Some(ActiveArcade::Boarding(b)) => {
@@ -9423,5 +9450,122 @@ mod tests {
         }
         assert!(host.on_key(KeyCode::Enter, true));
         assert!(!host.is_active());
+    }
+
+    #[test]
+    fn citadel_host_gates_start_and_esc_abort_and_docks_via_gamepad_a() {
+        use crate::gamepad::{PadFrame, button as b};
+        use tsl_sim::citadel_orbital::{
+            CANON_MODULES_MASK, CitadelMissionKind, CitadelModuleId, CitadelOrbitalState,
+            OrbitalVehicleId,
+        };
+
+        let owned = CitadelOrbitalState {
+            discovered_mask: CANON_MODULES_MASK | CitadelModuleId::OuterTrade074.bit(),
+            active_vehicle: OrbitalVehicleId::CorellianCx9,
+            owned_vehicles_mask: OrbitalVehicleId::CorellianCx9.owned_bit().unwrap(),
+            tsf_hangar_unlocked: true,
+            ..CitadelOrbitalState::default()
+        };
+
+        // 1. Gamepad START & keyboard Escape require two-press confirmation during active flight!
+        let mut host = PhaseDArcadeHost::new();
+        host.launch_citadel(
+            CitadelMissionKind::TsfInterdictionPatrol,
+            CitadelOrbitalState {
+                tsf_hangar_unlocked: true,
+                ..CitadelOrbitalState::default()
+            },
+            Some(CitadelModuleId::Entertainment081),
+        );
+        // 1st START press arms confirmation without exiting!
+        let start_frame = PadFrame {
+            buttons: 1u32 << b::START,
+            ..PadFrame::default()
+        };
+        assert!(host.on_pad(&start_frame));
+        assert!(host.is_active(), "1st START press must arm confirmation, never insta-abort");
+        assert!(host.on_pad(&PadFrame::default())); // release START
+        host.step(1.0 / 30.0);
+        // 2nd START press within 2.5 s confirms abort and exits with `succeeded == false`!
+        assert!(host.on_pad(&start_frame));
+        assert!(!host.is_active(), "2nd START press within 2.5 s must confirm abort");
+        let aborted = host.take_completion().expect("Aborted patrol must emit ArcadeCompletion::Citadel");
+        match aborted {
+            ArcadeCompletion::Citadel(res) => {
+                assert!(!res.succeeded, "Aborted patrol must never report succeeded");
+                assert_eq!(res.docked_module, None);
+                assert_eq!(res.runners_disabled, 0);
+                assert_eq!(res.runners_destroyed, 0);
+            }
+            other => panic!("expected Citadel completion, got {other:?}"),
+        }
+
+        // 2. Keyboard Escape requires two presses too!
+        let mut kb_host = PhaseDArcadeHost::new();
+        kb_host.launch_citadel(
+            CitadelMissionKind::FreeRoamDiscovery,
+            owned,
+            Some(CitadelModuleId::Entertainment081),
+        );
+        assert!(kb_host.on_key(KeyCode::Escape, true));
+        assert!(kb_host.is_active(), "1st Escape must arm abort confirmation");
+        assert!(kb_host.on_key(KeyCode::Escape, false));
+        assert!(kb_host.on_key(KeyCode::Escape, true));
+        assert!(!kb_host.is_active(), "2nd Escape within 2.5 s must confirm abort");
+
+        // 3. Gamepad [A] inside docking corridor docks cleanly without firing blasters, and [A] disembarks!
+        let mut dock_host = PhaseDArcadeHost::new();
+        dock_host.launch_citadel(
+            CitadelMissionKind::FreeRoamDiscovery,
+            owned,
+            Some(CitadelModuleId::Entertainment081),
+        );
+        if let Some(ActiveArcade::Citadel(c)) = &mut dock_host.active {
+            let gate = CitadelModuleId::Docking126.spec().docking.entry_gate_pos();
+            c.player_pos = glam::Vec3::from_array(gate);
+            c.player_vel = glam::Vec3::ZERO;
+            c.speed_mps = 8.0;
+        }
+        // First step detects Docking126 corridor candidate.
+        dock_host.step(1.0 / 30.0);
+        // D-Pad Right toggles hover assist via gamepad!
+        assert!(dock_host.on_pad(&PadFrame {
+            hat: Some(90),
+            ..PadFrame::default()
+        }));
+        assert!(dock_host.on_pad(&PadFrame::default()));
+        dock_host.step(1.0 / 30.0);
+        if let Some(ActiveArcade::Citadel(c)) = &dock_host.active {
+            assert!(c.hover_dock_assist, "D-Pad Right must toggle Hover-Dock Assist");
+            assert_eq!(c.docking_candidate, Some(CitadelModuleId::Docking126));
+        }
+
+        // Press gamepad [A] in corridor -> clamps docked with zero stray blaster bolts!
+        let a_frame = PadFrame {
+            buttons: 1u32 << b::A,
+            ..PadFrame::default()
+        };
+        assert!(dock_host.on_pad(&a_frame));
+        dock_host.step(1.0 / 30.0);
+        assert!(dock_host.on_pad(&PadFrame::default())); // release A
+        if let Some(ActiveArcade::Citadel(c)) = &dock_host.active {
+            assert_eq!(c.phase, crate::citadel_flight::CitadelFlightPhase::Docked);
+            assert_eq!(c.docked_destination, Some(CitadelModuleId::Docking126));
+            assert!(c.bolts.is_empty(), "Gamepad [A] dock must suppress primary blaster fire in corridor");
+        } else {
+            panic!("expected ActiveArcade::Citadel still open on Docked overlay");
+        }
+
+        // Pressing gamepad [A] on the Docked overlay disembarks cleanly!
+        assert!(dock_host.on_pad(&a_frame));
+        assert!(!dock_host.is_active());
+        match dock_host.take_completion() {
+            Some(ArcadeCompletion::Citadel(res)) => {
+                assert!(res.succeeded);
+                assert_eq!(res.docked_module, Some(CitadelModuleId::Docking126));
+            }
+            other => panic!("expected successful Docking126 Citadel completion, got {other:?}"),
+        }
     }
 }
