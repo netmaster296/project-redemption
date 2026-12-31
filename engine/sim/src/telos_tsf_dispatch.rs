@@ -74,6 +74,8 @@ pub const GLOBAL_CIT_TSF_OPEN: &str = "PR_CIT_TSF_OPEN";
 pub const GLOBAL_TSF_PATROL_Q: &str = "PR_TSF_PATROL_Q";
 /// Idempotent one-time dialogue & choice bitmask for TSF Dispatch (`u8` bits `0..=7`).
 pub const GLOBAL_TSF_DISPATCH_F: &str = "PR_TSF_DISPATCH_F";
+/// Shared TSF completed orbital interdiction sorties counter written by `citadel_orbital::apply_mission_result`.
+pub const GLOBAL_CIT_TSF_OPS: &str = "PR_CIT_TSF_OPS";
 
 // Locked cross-swarm signed-`i8` (`as u8`, `0 = Neutral`, `-100..=+100`) faction reputation keys.
 pub const GLOBAL_REP_TSF: &str = "PR_REP_TSF";
@@ -145,8 +147,12 @@ const S_CHK_OPEN: &str = "pr_td_c_open";
 const S_CHK_LOCKED: &str = "pr_td_c_lock";
 const S_CHK_P0: &str = "pr_td_c_p0";
 const S_CHK_P1: &str = "pr_td_c_p1";
+const S_CHK_P1_PEND: &str = "pr_td_c_p1p";
+const S_CHK_P1_RDY: &str = "pr_td_c_p1r";
 const S_CHK_P2: &str = "pr_td_c_p2";
 const S_CHK_P3: &str = "pr_td_c_p3";
+const S_CHK_P2_PEND: &str = "pr_td_c_p2p";
+const S_CHK_P2_RDY: &str = "pr_td_c_p2r";
 const S_CHK_P4: &str = "pr_td_c_p4";
 const S_CHK_HAIL_DS: &str = "pr_td_c_hds";
 const S_CHK_HAIL_INT: &str = "pr_td_c_hint";
@@ -229,8 +235,6 @@ const PLC_APP_COMP_PANEL: u32 = 23;
 const PLC_APP_COMP_DARK: u32 = 347;
 const FACTION_STANDARD_NEUTRAL: u32 = 5;
 const ALIGN_DARK: i32 = 3;
-/// `CreatureStats::abilities` uses GFF order: `[STR(0), DEX(1), INT(2), WIS(3), CON(4), CHA(5)]`.
-const GFF_ABILITY_INT: usize = 2;
 /// `CreatureRules::ability_modifiers` uses NWScript/rules order: `[STR(0), DEX(1), CON(2), INT(3), WIS(4), CHA(5)]`.
 const NW_ABILITY_INT: usize = 3;
 const SKILL_COMPUTER_USE: u8 = 0;
@@ -408,6 +412,7 @@ pub fn ensure_globals_server(server: &mut Server) {
         GLOBAL_CIT_TSF_OPEN,
         GLOBAL_TSF_PATROL_Q,
         GLOBAL_TSF_DISPATCH_F,
+        GLOBAL_CIT_TSF_OPS,
         GLOBAL_REP_TSF,
         GLOBAL_REP_EXCH,
         GLOBAL_REP_ITHOR,
@@ -415,6 +420,16 @@ pub fn ensure_globals_server(server: &mut Server) {
         GLOBAL_REP_REPUB,
     ] {
         ensure_number_global_server(server, g);
+    }
+}
+
+/// Returns `true` only when an actual Citadel Orbital TSF Interdiction Patrol sortie has been
+/// completed and recorded in `PR_CIT_TSF_OPS` (`>= 1` for Warrant #1, `>= 2` for Warrant #2).
+pub fn is_patrol_warrant_sortie_completed(server: &Server, warrant: u8) -> bool {
+    match warrant {
+        1 => get_global_server(server, GLOBAL_CIT_TSF_OPS) >= 1,
+        2 => get_global_server(server, GLOBAL_CIT_TSF_OPS) >= 2,
+        _ => false,
     }
 }
 
@@ -568,6 +583,11 @@ pub fn poll_tsf_orbital_hail(runner: &mut Runner) -> bool {
     if !should_trigger_tsf_hail(&runner.server) {
         return false;
     }
+    // Per-session Escape/abort guard: if the comm proxy was already spawned during this `003ebo`
+    // visit, do not re-trigger the hail in an infinite loop if the player cancelled out of `E0`.
+    if find_placeable_by_tag(runner, TAG_TSF_COMM_SPEAKER).is_some() {
+        return false;
+    }
     if crate::phase_a::active_solo_ring_bout_in_server(&runner.server) {
         return false;
     }
@@ -617,12 +637,12 @@ fn speaker_int_score(runner: &Runner) -> i32 {
     let Some(c) = runner.creature_of(exile) else {
         return 10;
     };
-    // `CreatureStats::abilities` is GFF order `[STR, DEX, INT, WIS, CON, CHA]` (INT = 2), whereas
-    // `rules.ability_modifiers` is NWScript/tsl-rules order `[STR, DEX, CON, INT, WIS, CHA]` (INT = 3).
-    let base = i32::from(c.data.stats.abilities[GFF_ABILITY_INT]);
+    // Sum base GFF INT (`abilities[2]`) + equipped implants/gear + active buffs so odd gear totals
+    // (e.g. 14 base + 1 implant = 15) are never lost, while still honoring any caller-set
+    // `rules.ability_modifiers[3]` (`NW_ABILITY_INT`) modifier.
+    let effective = i32::from(crate::torment_philosophy::exile_effective_intelligence(runner));
     let bonus = i32::from(c.data.stats.rules.ability_modifiers[NW_ABILITY_INT]);
-    // Derive effective score from `max(base, 10 + 2 * bonus)` so gear/buff modifiers count too.
-    base.max(10 + bonus.saturating_mul(2))
+    effective.max(10 + bonus.saturating_mul(2))
 }
 
 fn speaker_computer_use(runner: &mut Runner) -> i32 {
@@ -1236,12 +1256,19 @@ fn queue_conversation(runner: &mut Runner, owner: u32, pc: u32, dlg_resref: &str
 /// `TelosSponsor`, `PR_TSF_HAIL_DONE`, `PR_CIT_TSF_OPEN`, `PR_TSF_PATROL_Q`, and signed `PR_REP_*`).
 pub fn register_dialogues(runner: &mut Runner) {
     ensure_globals(runner);
+    let _ = crate::faction_bridge::poll_and_sync(runner);
     let status = dispatch_status(&runner.server);
+    let dossier_summary = crate::faction_bridge::format_faction_dossier_summary(runner);
+    let dossier_dlg = crate::faction_bridge::build_faction_dossier_dlg(runner);
     let d = &mut runner.server.dialogue;
+    d.register_custom_dlg(crate::faction_bridge::DLG_FACTION_DOSSIER, dossier_dlg);
     d.register_custom_dlg(DLG_TSF_HAIL, build_tsf_hail_dlg(status.sponsor));
     d.register_custom_dlg(DLG_TSF_PORTAL, build_portal_dlg());
     d.register_custom_dlg(DLG_TSF_KORR, build_korr_office_dlg(status));
-    d.register_custom_dlg(DLG_TSF_OPSTERM, build_ops_terminal_dlg(status));
+    d.register_custom_dlg(
+        DLG_TSF_OPSTERM,
+        build_ops_terminal_dlg_with_dossier(status, &dossier_summary),
+    );
     d.register_custom_dlg(DLG_TSF_HANGAR, build_hangar_terminal_dlg(status));
     d.register_custom_dlg(DLG_TSF_DECK, build_deck_officer_dlg(status));
 }
@@ -1433,8 +1460,24 @@ pub fn run_custom_dialogue_script(
         S_CHK_LOCKED => Some(Some(i32::from(!is_tsf_hangar_unlocked(&runner.server)))),
         S_CHK_P0 => Some(Some(i32::from(get_global(runner, GLOBAL_TSF_PATROL_Q) == 0))),
         S_CHK_P1 => Some(Some(i32::from(get_global(runner, GLOBAL_TSF_PATROL_Q) == 1))),
+        S_CHK_P1_PEND => Some(Some(i32::from(
+            get_global(runner, GLOBAL_TSF_PATROL_Q) == 1
+                && !is_patrol_warrant_sortie_completed(&runner.server, 1),
+        ))),
+        S_CHK_P1_RDY => Some(Some(i32::from(
+            get_global(runner, GLOBAL_TSF_PATROL_Q) == 1
+                && is_patrol_warrant_sortie_completed(&runner.server, 1),
+        ))),
         S_CHK_P2 => Some(Some(i32::from(get_global(runner, GLOBAL_TSF_PATROL_Q) == 2))),
         S_CHK_P3 => Some(Some(i32::from(get_global(runner, GLOBAL_TSF_PATROL_Q) == 3))),
+        S_CHK_P2_PEND => Some(Some(i32::from(
+            get_global(runner, GLOBAL_TSF_PATROL_Q) == 3
+                && !is_patrol_warrant_sortie_completed(&runner.server, 2),
+        ))),
+        S_CHK_P2_RDY => Some(Some(i32::from(
+            get_global(runner, GLOBAL_TSF_PATROL_Q) == 3
+                && is_patrol_warrant_sortie_completed(&runner.server, 2),
+        ))),
         S_CHK_P4 => Some(Some(i32::from(get_global(runner, GLOBAL_TSF_PATROL_Q) >= 4))),
         S_CHK_HAIL_DS => Some(Some(i32::from(has_dispatch_flag(runner, FLAG_HAIL_DARK)))),
         S_CHK_HAIL_INT => Some(Some(i32::from(has_dispatch_flag(runner, FLAG_HAIL_INT15)))),
@@ -1589,6 +1632,9 @@ pub fn mark_hail_cleared(runner: &mut Runner) {
 /// orbital interdiction sortie. Strictly idempotent!
 pub fn complete_patrol_warrant(runner: &mut Runner, owner: u32, warrant: u8) -> bool {
     ensure_globals(runner);
+    if !is_patrol_warrant_sortie_completed(&runner.server, warrant) {
+        return false;
+    }
     let cur = get_global(runner, GLOBAL_TSF_PATROL_Q);
     match warrant {
         1 if cur == TsfPatrolStage::Warrant1Active as u8 => {
@@ -1982,9 +2028,11 @@ pub fn build_korr_office_dlg(status: TsfDispatchStatus) -> Dlg {
     let main_links = vec![
         rlink(0),
         clink(1, S_CHK_P0),
-        clink(2, S_CHK_P1),
+        clink(11, S_CHK_P1_PEND),
+        clink(2, S_CHK_P1_RDY),
         clink(3, S_CHK_P2),
-        clink(4, S_CHK_P3),
+        clink(12, S_CHK_P2_PEND),
+        clink(4, S_CHK_P2_RDY),
         clink(5, S_CHK_P4),
         rlink(6),
         rlink(7),
@@ -2053,6 +2101,18 @@ pub fn build_korr_office_dlg(status: TsfDispatchStatus) -> Dlg {
         entry_node(&e11_int, "", main_links.clone()),
         // E12: Alternate greeting if Exile took Undivided (Purple) stance during the hail
         entry_node(&e12_purp, "", main_links),
+        // E13: Warrant #1 still awaiting orbital sortie telemetry
+        entry_node(
+            "My sensor board shows Warrant One still live on the 126-to-081 lane with zero confirmed interdictions yet. Head north through the blast vestibule to the Shuttle Hangar Launch Terminal and scramble a patrol cutter first -- once Orbital Control logs the disabled runners, come back for your payout.",
+            "",
+            vec![rlink(7)],
+        ),
+        // E14: Warrant #2 still awaiting orbital sortie telemetry
+        entry_node(
+            "Those spoofed diplomatic transponders are still running hot across the outer ring. Scramble out of the north Shuttle Hangar and break their flight first -- TSF Finance won't release a thousand-credit bounty without verified interdiction telemetry.",
+            "",
+            vec![rlink(7)],
+        ),
     ];
 
     let replies = vec![
@@ -2098,6 +2158,10 @@ pub fn build_korr_office_dlg(status: TsfDispatchStatus) -> Dlg {
         reply_node("Not right now -- I'll check the board later.", "", vec![]),
         // R10: Accept Warrant #2
         reply_node("Log Warrant Two under my callsign. I'll break their outer-ring run.", "", vec![rlink(7)]),
+        // R11: Warrant #1 active, sortie not yet flown
+        reply_node("Remind me how to launch Warrant One against the 126-to-081 runners.", "", vec![rlink(13)]),
+        // R12: Warrant #2 active, sortie not yet flown
+        reply_node("Remind me where to scramble for Warrant Two on the outer ring.", "", vec![rlink(14)]),
     ];
 
     wrap_dlg(
@@ -2115,6 +2179,13 @@ pub fn build_korr_office_dlg(status: TsfDispatchStatus) -> Dlg {
 // --- 4. TSF Orbital Operations Terminal (`pr_tsf_opsterm`) ------------------------------------------
 
 pub fn build_ops_terminal_dlg(status: TsfDispatchStatus) -> Dlg {
+    build_ops_terminal_dlg_with_dossier(
+        status,
+        "[GALACTIC FACTION STANDINGS DOSSIER] Standing ledger synced with Citadel Orbital Dispatch.",
+    )
+}
+
+pub fn build_ops_terminal_dlg_with_dossier(status: TsfDispatchStatus, dossier_summary: &str) -> Dlg {
     let patrol_label = match status.patrol_stage {
         TsfPatrolStage::None => "NONE ASSIGNED (Warrant #1 Available)",
         TsfPatrolStage::Warrant1Active => "ACTIVE -- Warrant #1: 126-to-081 Ghost Transponder Sweep",
@@ -2141,9 +2212,12 @@ pub fn build_ops_terminal_dlg(status: TsfDispatchStatus) -> Dlg {
                 rlink(0),
                 clink(1, S_CHK_NO_CMP_B),
                 clink(2, S_CHK_P0),
-                clink(3, S_CHK_P1),
+                clink(8, S_CHK_P1_PEND),
+                clink(3, S_CHK_P1_RDY),
                 clink(4, S_CHK_P2),
-                clink(5, S_CHK_P3),
+                clink(9, S_CHK_P2_PEND),
+                clink(5, S_CHK_P2_RDY),
+                rlink(10),
                 rlink(6),
                 rlink(7),
             ],
@@ -2162,7 +2236,7 @@ pub fn build_ops_terminal_dlg(status: TsfDispatchStatus) -> Dlg {
         ),
         // E3: Accept Warrant #1 via terminal
         entry_node(
-            "[PATROL DISPATCH] Warrant #1 (Docking-126 Ghost Transponder Sweep) assigned to your flight credentials. Proceed north into the TSF Shuttle Hangar to launch orbital interdiction, or report telemetry here once complete.",
+            "[PATROL DISPATCH] Warrant #1 (Docking-126 Ghost Transponder Sweep) assigned to your flight credentials. Proceed north into the TSF Shuttle Hangar to launch orbital interdiction, then return here once telemetry confirms the runners disabled.",
             S_ACT_PAT1_ACC,
             vec![rlink(7)],
         ),
@@ -2190,6 +2264,20 @@ pub fn build_ops_terminal_dlg(status: TsfDispatchStatus) -> Dlg {
             "",
             vec![rlink(7)],
         ),
+        // E8: Warrant #1 awaiting sortie completion
+        entry_node(
+            "[PATROL TELEMETRY PENDING] Warrant #1 is active, but zero completed orbital interdiction sorties are logged under your transponder. Proceed north into the TSF Shuttle Hangar and launch the patrol cutter to intercept the Exchange runners.",
+            "",
+            vec![rlink(7)],
+        ),
+        // E9: Warrant #2 awaiting sortie completion
+        entry_node(
+            "[PATROL TELEMETRY PENDING] Warrant #2 is active, but outer-ring blockade telemetry has not yet cleared Orbital Control. Launch from the north Shuttle Hangar to neutralize the spoofed diplomatic runners first.",
+            "",
+            vec![rlink(7)],
+        ),
+        // E10: Live Galactic Faction Standings Dossier (`pr_fac_doss` mirror)
+        entry_node(dossier_summary, "pr_fac_sync", vec![rlink(7)]),
     ];
 
     let replies = vec![
@@ -2229,6 +2317,21 @@ pub fn build_ops_terminal_dlg(status: TsfDispatchStatus) -> Dlg {
             vec![rlink(7)],
         ),
         reply_node("[Log out of TSF Orbital Operations Terminal]", "", vec![]),
+        reply_node(
+            "[Check Warrant #1 Status -- Orbital Sortie Pending in Hangar]",
+            "",
+            vec![rlink(8)],
+        ),
+        reply_node(
+            "[Check Warrant #2 Status -- Orbital Sortie Pending in Hangar]",
+            "",
+            vec![rlink(9)],
+        ),
+        reply_node(
+            "[Review Galactic Faction Standings Dossier]",
+            "",
+            vec![rlink(10)],
+        ),
     ];
 
     wrap_dlg(vec![rlink(0)], entries, replies)
@@ -2426,6 +2529,7 @@ mod tests {
             GLOBAL_CIT_TSF_OPEN,
             GLOBAL_TSF_PATROL_Q,
             GLOBAL_TSF_DISPATCH_F,
+            GLOBAL_CIT_TSF_OPS,
             GLOBAL_REP_TSF,
             GLOBAL_REP_EXCH,
             GLOBAL_REP_ITHOR,
@@ -2454,8 +2558,12 @@ mod tests {
             S_CHK_LOCKED,
             S_CHK_P0,
             S_CHK_P1,
+            S_CHK_P1_PEND,
+            S_CHK_P1_RDY,
             S_CHK_P2,
             S_CHK_P3,
+            S_CHK_P2_PEND,
+            S_CHK_P2_RDY,
             S_CHK_P4,
             S_CHK_HAIL_DS,
             S_CHK_HAIL_INT,
@@ -2620,9 +2728,13 @@ mod tests {
         set_global(&mut r, RETAIL_HABAT, 12);
         assert_eq!(detect_telos_sponsor(&r.server), TelosSponsor::Ithorians);
 
-        // Trigger hail -> marks cleared -> will NOT fire a second time
+        // Trigger hail -> per-session Escape guard prevents infinite loop on E0 cancel!
         assert!(poll_tsf_orbital_hail(&mut r));
         assert!(r.server.dialogue.custom_dlgs.contains_key(DLG_TSF_HAIL));
+        assert!(
+            !poll_tsf_orbital_hail(&mut r),
+            "per-session Escape guard must prevent hail loop if E0 is aborted before PR_TSF_HAIL_DONE"
+        );
         run_custom_dialogue_script(&mut r, S_ACT_HAIL_WARM, 0);
         assert_eq!(get_global(&r, GLOBAL_TSF_HAIL_DONE), 1);
         assert_eq!(get_global(&r, GLOBAL_CIT_TSF_OPEN), 1);
@@ -2655,6 +2767,38 @@ mod tests {
             run_custom_dialogue_script(&mut r_wis_only, S_CHK_INT15, 0),
             Some(Some(0)),
             "high WIS with low INT must NOT pass [Intelligence 15]"
+        );
+        // Regression test: base INT 14 + odd +1 INT implant (modifier still +2) MUST pass [Intelligence 15]!
+        let mut r_odd_gear = make_runner("003ebo", 14, 4);
+        let odd_pc = exile_pc(&r_odd_gear).unwrap();
+        let mut imp = tsl_world::Item::new(r_odd_gear.server.ids.allocate(false));
+        imp.properties[0].push(tsl_world::properties::ItemProperty {
+            kind: 0, // ITEM_PROP_ABILITY_BONUS
+            subtype: 3, // NW_ABILITY_INT
+            cost_table: 1,
+            cost_value: 1,
+            param1: 0xff,
+            param1_value: 0,
+            chance: 100,
+            uses_per_day: 0xff,
+            useable: 1,
+            upgrade_type: 0xff,
+            prop_upgrade: 0xff,
+        });
+        if let Some(Thing::Creature(c)) = r_odd_gear
+            .server
+            .area
+            .as_mut()
+            .unwrap()
+            .objects
+            .get_mut(&ObjectId(odd_pc))
+        {
+            c.data.equipment.push((0x200, imp));
+        }
+        assert_eq!(
+            run_custom_dialogue_script(&mut r_odd_gear, S_CHK_INT15, 0),
+            Some(Some(1)),
+            "base INT 14 + odd +1 INT implant must evaluate to 15 and pass [Intelligence 15]"
         );
 
         let xp0 = r_int.creature_of(exile_pc(&r_int).unwrap()).unwrap().data.stats.experience;
@@ -2763,22 +2907,77 @@ mod tests {
 
         run_custom_dialogue_script(&mut r, S_ACT_PAT1_ACC, 0);
         assert_eq!(get_global(&r, GLOBAL_TSF_PATROL_Q), 1);
+        assert_eq!(run_custom_dialogue_script(&mut r, S_CHK_P1_PEND, 0), Some(Some(1)));
+        assert_eq!(run_custom_dialogue_script(&mut r, S_CHK_P1_RDY, 0), Some(Some(0)));
+
+        // Exploit guard: attempting to debrief Warrant #1 BEFORE completing an orbital sortie MUST fail with ZERO payout!
+        let cr_before = crate::citadel_orbital::pc_credits(&r);
+        let rep_before = signed_rep_get(&r.server, GLOBAL_REP_TSF);
+        run_custom_dialogue_script(&mut r, S_ACT_PAT1_FIN, 0);
+        assert_eq!(get_global(&r, GLOBAL_TSF_PATROL_Q), 1, "Warrant #1 cannot debrief before sortie");
+        assert_eq!(crate::citadel_orbital::pc_credits(&r), cr_before);
+        assert_eq!(signed_rep_get(&r.server, GLOBAL_REP_TSF), rep_before);
+
         run_custom_dialogue_script(&mut r, S_ACT_LAUNCH_P1, 0);
         assert_eq!(take_pending_tsf_patrol_launch(), Some(LAUNCH_PATROL_WARRANT_1));
         assert_eq!(take_pending_tsf_patrol_launch(), None);
 
+        // Complete an actual orbital patrol sortie via citadel_orbital -> unlocks Warrant #1 debrief!
+        let _ = crate::citadel_orbital::apply_mission_result(
+            &mut r,
+            crate::citadel_orbital::CitadelMissionResult {
+                kind: crate::citadel_orbital::CitadelMissionKind::TsfInterdictionPatrol,
+                succeeded: true,
+                docked_module: Some(crate::citadel_orbital::CitadelModuleId::Entertainment081),
+                discovered_mask: 0,
+                runners_disabled: 2,
+                runners_destroyed: 0,
+                peak_sensor_heat: 0,
+                convoy_hull_pct: 100,
+            },
+        );
+        assert_eq!(run_custom_dialogue_script(&mut r, S_CHK_P1_RDY, 0), Some(Some(1)));
+        let tsf_post_sortie1 = signed_rep_get(&r.server, GLOBAL_REP_TSF);
+        let exch_post_sortie1 = signed_rep_get(&r.server, GLOBAL_REP_EXCH);
+        let rep_post_sortie1 = signed_rep_get(&r.server, GLOBAL_REP_REPUB);
+
         run_custom_dialogue_script(&mut r, S_ACT_PAT1_FIN, 0);
         assert_eq!(get_global(&r, GLOBAL_TSF_PATROL_Q), 2);
-        assert_eq!(signed_rep_get(&r.server, GLOBAL_REP_TSF), 16);
-        assert_eq!(signed_rep_get(&r.server, GLOBAL_REP_EXCH), -11);
-        assert_eq!(signed_rep_get(&r.server, GLOBAL_REP_REPUB), 6);
+        assert_eq!(signed_rep_get(&r.server, GLOBAL_REP_TSF), tsf_post_sortie1 + 12);
+        assert_eq!(signed_rep_get(&r.server, GLOBAL_REP_EXCH), exch_post_sortie1 - 8);
+        assert_eq!(signed_rep_get(&r.server, GLOBAL_REP_REPUB), rep_post_sortie1 + 6);
 
+        // Warrant #2 likewise refuses debrief until a second orbital patrol sortie completes!
         run_custom_dialogue_script(&mut r, S_ACT_PAT2_ACC, 0);
+        assert_eq!(run_custom_dialogue_script(&mut r, S_CHK_P2_PEND, 0), Some(Some(1)));
+        assert_eq!(run_custom_dialogue_script(&mut r, S_CHK_P2_RDY, 0), Some(Some(0)));
+        run_custom_dialogue_script(&mut r, S_ACT_PAT2_FIN, 0);
+        assert_eq!(get_global(&r, GLOBAL_TSF_PATROL_Q), 3, "Warrant #2 cannot debrief before 2nd sortie");
+
+        let _ = crate::citadel_orbital::apply_mission_result(
+            &mut r,
+            crate::citadel_orbital::CitadelMissionResult {
+                kind: crate::citadel_orbital::CitadelMissionKind::TsfInterdictionPatrol,
+                succeeded: true,
+                docked_module: Some(crate::citadel_orbital::CitadelModuleId::Entertainment081),
+                discovered_mask: 0,
+                runners_disabled: 3,
+                runners_destroyed: 0,
+                peak_sensor_heat: 0,
+                convoy_hull_pct: 100,
+            },
+        );
+        assert_eq!(run_custom_dialogue_script(&mut r, S_CHK_P2_RDY, 0), Some(Some(1)));
+        let tsf_post_sortie2 = signed_rep_get(&r.server, GLOBAL_REP_TSF);
+        let exch_post_sortie2 = signed_rep_get(&r.server, GLOBAL_REP_EXCH);
+        let rep_post_sortie2 = signed_rep_get(&r.server, GLOBAL_REP_REPUB);
+
         run_custom_dialogue_script(&mut r, S_ACT_PAT2_FIN, 0);
         assert_eq!(get_global(&r, GLOBAL_TSF_PATROL_Q), 4);
-        assert_eq!(signed_rep_get(&r.server, GLOBAL_REP_TSF), 31);
-        assert_eq!(signed_rep_get(&r.server, GLOBAL_REP_EXCH), -21);
-        assert_eq!(signed_rep_get(&r.server, GLOBAL_REP_REPUB), 14);
+        assert_eq!(signed_rep_get(&r.server, GLOBAL_REP_TSF), tsf_post_sortie2 + 15);
+        assert_eq!(signed_rep_get(&r.server, GLOBAL_REP_EXCH), exch_post_sortie2 - 10);
+        assert_eq!(signed_rep_get(&r.server, GLOBAL_REP_REPUB), rep_post_sortie2 + 8);
+        assert!(r.server.dialogue.custom_dlgs.contains_key(crate::faction_bridge::DLG_FACTION_DOSSIER));
 
         // Exit returns party cleanly back to 202tel01 promenade
         assert!(run_custom_object_script(&mut r, S_OBJ_EXIT_USE, 0));

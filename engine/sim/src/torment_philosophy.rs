@@ -675,6 +675,14 @@ fn grant_permanent_ability_point(runner: &mut Runner, gff_idx: usize, rules_mod_
     let Some(exile) = exile_pc(runner) else {
         return false;
     };
+    let nw_ability = rules_mod_idx as i32;
+    let prev_eff = effective_ability_score(runner, exile, gff_idx, nw_ability);
+    let prev_eff_mod = (i32::from(prev_eff) - 10).div_euclid(2);
+    let cur_mod = runner
+        .creature_of(exile)
+        .map_or(0, |c| i32::from(c.data.stats.rules.ability_modifiers[rules_mod_idx]));
+    // Preserve any active implant/buff modifier above the computed effective score.
+    let untracked_bonus = (cur_mod - prev_eff_mod).max(0);
     if let Some(Thing::Creature(c)) = runner
         .server
         .area
@@ -683,7 +691,19 @@ fn grant_permanent_ability_point(runner: &mut Runner, gff_idx: usize, rules_mod_
     {
         let next = c.data.stats.abilities[gff_idx].saturating_add(1).min(50);
         c.data.stats.abilities[gff_idx] = next;
-        c.data.stats.rules.ability_modifiers[rules_mod_idx] = ((i32::from(next) - 10).div_euclid(2)) as i8;
+    } else {
+        return false;
+    }
+    let next_eff = effective_ability_score(runner, exile, gff_idx, nw_ability);
+    let next_eff_mod = (i32::from(next_eff) - 10).div_euclid(2);
+    if let Some(Thing::Creature(c)) = runner
+        .server
+        .area
+        .as_mut()
+        .and_then(|a| a.objects.get_mut(&ObjectId(exile)))
+    {
+        c.data.stats.rules.ability_modifiers[rules_mod_idx] =
+            (next_eff_mod + untracked_bonus).clamp(-10, 40) as i8;
         true
     } else {
         false
@@ -1541,17 +1561,41 @@ mod tests {
     fn epiphany_mastery_tiers_award_permanent_bonuses_once_across_both_masks() {
         let (mut runner, pc_id) = test_runner_with_exile("003ebo", 18, 14, 50);
 
-        // Unlock 2 epiphanies (slots 0 & 1) -> Tier 1 (+1 INT -> 19)
+        // Simulate an active +2 INT buff / implant modifier already reflected in ability_modifiers
+        // (base 18 -> +4, plus +2 buff -> +6) and verify Tier 1 +1 INT preserves the bonus!
+        if let Some(Thing::Creature(c)) = runner
+            .server
+            .area
+            .as_mut()
+            .unwrap()
+            .objects
+            .get_mut(&ObjectId(pc_id))
+        {
+            c.data.stats.rules.ability_modifiers[NW_ABILITY_INT as usize] = 6;
+            c.data.stats.rules.ability_modifiers[NW_ABILITY_WIS as usize] = 4; // base 14 (+2) + +2 buff
+        }
+
+        // Unlock 2 epiphanies (slots 0 & 1) -> Tier 1 (+1 INT -> 19, preserving +2 active buff -> mod 6)
         run_custom_dialogue_script(&mut runner, "pr_ph_a0", pc_id);
         run_custom_dialogue_script(&mut runner, "pr_ph_a1", pc_id);
         assert_eq!(get_global(&runner.server, GLOBAL_PHIL_TIER), 1);
         assert_eq!(runner.creature_of(pc_id).unwrap().data.stats.abilities[GFF_ABILITY_INT], 19);
+        assert_eq!(
+            runner.creature_of(pc_id).unwrap().data.stats.rules.ability_modifiers[NW_ABILITY_INT as usize],
+            6,
+            "Tier 1 permanent +1 INT must preserve active INT implant/buff modifier"
+        );
 
-        // Unlock 2 more (slots 2 & 3) -> Tier 2 (+1 WIS -> 15)
+        // Unlock 2 more (slots 2 & 3) -> Tier 2 (+1 WIS -> 15, preserving +2 active buff -> mod 4)
         run_custom_dialogue_script(&mut runner, "pr_ph_a2", pc_id);
         run_custom_dialogue_script(&mut runner, "pr_ph_a3", pc_id);
         assert_eq!(get_global(&runner.server, GLOBAL_PHIL_TIER), 2);
         assert_eq!(runner.creature_of(pc_id).unwrap().data.stats.abilities[GFF_ABILITY_WIS], 15);
+        assert_eq!(
+            runner.creature_of(pc_id).unwrap().data.stats.rules.ability_modifiers[NW_ABILITY_WIS as usize],
+            4,
+            "Tier 2 permanent +1 WIS must preserve active WIS implant/buff modifier"
+        );
 
         // Unlock 2 more including slot 8 & 9 in PR_PHIL_EPIPH2 -> Tier 3 (+10 Max FP)
         run_custom_dialogue_script(&mut runner, "pr_ph_a8", pc_id);

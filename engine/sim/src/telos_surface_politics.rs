@@ -295,9 +295,11 @@ pub const YAW_231_ITH_LIAISON: f32 = 0.25;
 pub const POS_231_CZK_LIAISON: [f32; 3] = [218.58, 257.48, 111.8121];
 pub const YAW_231_CZK_LIAISON: f32 = 0.65;
 
-/// `231tel` Shield Pylon Aquifer Manifold terminal (room 0, `min_obj_dist = 5.19 m`).
-pub const POS_231_Q1_CONSOLE: [f32; 3] = [218.58, 249.98, 112.2403];
-pub const YAW_231_Q1_CONSOLE: f32 = 0.85;
+/// `231tel` Shield Pylon Aquifer Manifold terminal -- positioned deeper in the lower Restoration
+/// Aquifer Oasis Valley (`> 125 m` SE of the crash plateau, clear of Camp #1, Camp #2, boulders,
+/// trees, and all 3 swoop flight corridors).
+pub const POS_231_Q1_CONSOLE: [f32; 3] = [336.00, 214.00, 94.2621];
+pub const YAW_231_Q1_CONSOLE: f32 = 2.15;
 
 /// `231tel` Surface Orbital Arbitration Relay (room 0, `min_obj_dist = 16.40 m`, midway between liaisons).
 pub const POS_231_COURT_RELAY: [f32; 3] = [218.58, 262.48, 111.6850];
@@ -1213,6 +1215,12 @@ pub fn build_q3_charter_dlg() -> Dlg {
 
 /// Climactic Telos Land-Dispute Court Mediation (`201tel` Magistrate Vaelen Rusk & `231tel` Relay).
 pub fn build_land_court_dlg() -> Dlg {
+    build_land_court_dlg_with_dossier(
+        "[GALACTIC FACTION STANDINGS DOSSIER] Standing ledger synced with Citadel Arbitration.",
+    )
+}
+
+pub fn build_land_court_dlg_with_dossier(dossier_summary: &str) -> Dlg {
     let entries = vec![
         // E0: Court already settled (reflects exact ruling)
         entry_node(
@@ -1223,6 +1231,7 @@ pub fn build_land_court_dlg() -> Dlg {
                 link(9, S_CRT_IS_ITH),
                 link(10, S_CRT_IS_CZK),
                 link(11, S_CRT_IS_3W),
+                rlink(15),
                 rlink(8),
             ],
         ),
@@ -1235,7 +1244,7 @@ pub fn build_land_court_dlg() -> Dlg {
              Ridge, the Canyon Eco-Markers in the Czerka Outskirts, and the Military Sublevel \
              Charter beneath their dig -- have logged field dispositions.",
             "",
-            vec![rlink(8)],
+            vec![rlink(15), rlink(8)],
         ),
         // E2: Court Ready -- Opening Header (branches immediately to exact 3-quest history audit!)
         entry_node(
@@ -1383,6 +1392,8 @@ pub fn build_land_court_dlg() -> Dlg {
             "",
             vec![rlink(4), rlink(5), rlink(6), rlink(7), rlink(12), rlink(8)],
         ),
+        // E14: Live Galactic Faction Standings Dossier (`pr_fac_doss` mirror)
+        entry_node(dossier_summary, "pr_fac_sync", vec![rlink(8)]),
     ];
 
     let replies = vec![
@@ -1439,6 +1450,12 @@ pub fn build_land_court_dlg() -> Dlg {
             "",
             vec![rlink(13)],
         ),
+        // R15: In-world Galactic Faction Standings Dossier lookup
+        reply_node(
+            "[Review Galactic Faction Standings Dossier]",
+            "",
+            vec![rlink(14)],
+        ),
     ];
 
     wrap_dlg(
@@ -1455,13 +1472,20 @@ pub fn build_land_court_dlg() -> Dlg {
 
 pub fn register_dialogues(runner: &mut Runner) {
     ensure_globals(runner);
+    let _ = faction_bridge::poll_and_sync(runner);
+    let dossier_summary = faction_bridge::format_faction_dossier_summary(runner);
+    let dossier_dlg = faction_bridge::build_faction_dossier_dlg(runner);
     let d = &mut runner.server.dialogue;
+    d.register_custom_dlg(faction_bridge::DLG_FACTION_DOSSIER, dossier_dlg);
     d.register_custom_dlg(DLG_ITH_LIAISON, build_ithorian_liaison_dlg());
     d.register_custom_dlg(DLG_CZK_LIAISON, build_czerka_liaison_dlg());
     d.register_custom_dlg(DLG_Q1_MANIFOLD, build_q1_manifold_dlg());
     d.register_custom_dlg(DLG_Q2_BEACON, build_q2_beacon_dlg());
     d.register_custom_dlg(DLG_Q3_CHARTER, build_q3_charter_dlg());
-    d.register_custom_dlg(DLG_LAND_COURT, build_land_court_dlg());
+    d.register_custom_dlg(
+        DLG_LAND_COURT,
+        build_land_court_dlg_with_dossier(&dossier_summary),
+    );
 }
 
 pub fn run_custom_object_script(runner: &mut Runner, name: &str, self_object: u32) -> bool {
@@ -1766,6 +1790,7 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
             );
             Some(None)
         }
+        "pr_fac_sync" => faction_bridge::run_custom_dialogue_script(runner, name, owner),
         _ => None,
     }
 }

@@ -191,6 +191,7 @@ pub fn poll_undivided_reactions(runner: &mut Runner) -> bool {
     if runner.server.dialogue.gui_state != 0 || crate::dialogue::running(runner).is_some() {
         return false;
     }
+    let _ = crate::faction_bridge::poll_and_sync(runner);
     if crate::telos_tsf_dispatch::poll_tsf_orbital_hail(runner) {
         return true;
     }

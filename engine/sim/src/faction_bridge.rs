@@ -1941,6 +1941,11 @@ mod tests {
         assert_eq!(crate::citadel_orbital::get_rep_i8(&r, GLOBAL_REP_TSF), 5);
         assert!(!crate::undivided::poll_undivided_reactions(&mut r));
 
+        // Mid-module calm-hub tick syncs `faction_bridge::poll_and_sync` without waiting for reload!
+        write_raw_u8(&mut r, GLOBAL_OND_DIP_END, OND_END_LIGHT);
+        assert!(!crate::undivided::poll_undivided_reactions(&mut r));
+        assert_eq!(get_rep(&r, FactionId::OnderonRoyalists), 10);
+
         // 3. `202tel` TSF Back Offices module init, lights, and `script.rs` object dispatch.
         r.server.module.name = "202tel".to_string();
         r.server.module.entry_area = "202tel".to_string();
@@ -1982,8 +1987,8 @@ mod tests {
         assert_eq!(read_raw_u8(&r, GLOBAL_TEL_DISPUTE_Q3), DISPUTE_BALANCED_COMPROMISE);
         assert_eq!(read_raw_u8(&r, GLOBAL_TEL_COURT_RULING), COURT_RULING_THIRD_WAY_COMPROMISE);
         assert_eq!(get_rep(&r, FactionId::Ithorians), -3);
-        assert_eq!(get_rep(&r, FactionId::Czerka), -3);
-        assert_eq!(get_rep(&r, FactionId::Republic), 24);
+        assert_eq!(get_rep(&r, FactionId::Czerka), -9); // -6 from OND_END_LIGHT + -3 from Third-Way Court
+        assert_eq!(get_rep(&r, FactionId::Republic), 30); // +6 from OND_END_LIGHT + +24 from surface/court
         assert_eq!(get_rep(&r, FactionId::Tsf), 15);
         assert_eq!(get_rep(&r, FactionId::GotoShadowNetwork), 14);
 

@@ -946,6 +946,7 @@ pub fn pack_ui_dirs() -> Vec<PathBuf> {
     }
     if let Ok(cwd) = std::env::current_dir() {
         push_if_dir(cwd.join("pack").join("ui"));
+        push_if_dir(cwd.join("..").join("pack").join("ui"));
     }
     push_if_dir(
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -954,7 +955,6 @@ pub fn pack_ui_dirs() -> Vec<PathBuf> {
             .join("pack")
             .join("ui"),
     );
-    push_if_dir(PathBuf::from(r"C:\Users\Jack\project-redemption\pack\ui"));
     dirs
 }
 

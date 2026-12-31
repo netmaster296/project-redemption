@@ -2240,6 +2240,89 @@ pub fn format_vehicle_yard_catalog(state: &CitadelOrbitalState) -> String {
 }
 
 // =================================================================================================
+// 6. Unified Orbital Launch Queue Contract (`window.rs` / `playsim.rs` Integration Bridge)
+// =================================================================================================
+
+/// Unified one-shot Citadel Local Orbital Flight launch request aggregated across `202tel` TSF
+/// Shuttle Hangar (`telos_tsf_dispatch`), Module 074 Vehicle Yard / Rapid Transit Kiosk
+/// (`citadel_hangar_shop`), and direct orbital mission dispatchers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PendingOrbitalLaunch {
+    pub kind: CitadelMissionKind,
+    pub origin: CitadelModuleId,
+    /// When launched for a TSF Anti-Smuggling Patrol Warrant (`1` or `2`), records which warrant
+    /// triggered the sortie so post-flight debrief/payout telemetry stays cleanly linked.
+    pub tsf_warrant: Option<u8>,
+}
+
+static PENDING_ORBITAL_LAUNCH: std::sync::Mutex<Option<PendingOrbitalLaunch>> =
+    std::sync::Mutex::new(None);
+
+/// Enqueues a one-shot Citadel Local Orbital Flight launch request for the runtime overlay loop.
+pub fn queue_pending_orbital_launch(req: PendingOrbitalLaunch) {
+    if let Ok(mut slot) = PENDING_ORBITAL_LAUNCH.lock() {
+        *slot = Some(req);
+    }
+}
+
+/// Peeks the next pending orbital launch without consuming either queue (for diagnostics/tests).
+pub fn peek_any_pending_orbital_launch() -> Option<PendingOrbitalLaunch> {
+    if let Ok(slot) = PENDING_ORBITAL_LAUNCH.lock()
+        && let Some(req) = *slot
+    {
+        return Some(req);
+    }
+    map_tsf_launch_code(crate::telos_tsf_dispatch::peek_pending_tsf_patrol_launch())
+}
+
+fn map_tsf_launch_code(code: u8) -> Option<PendingOrbitalLaunch> {
+    match code {
+        crate::telos_tsf_dispatch::LAUNCH_HANGAR_FREE_ROAM => Some(PendingOrbitalLaunch {
+            kind: CitadelMissionKind::FreeRoamDiscovery,
+            origin: CitadelModuleId::Entertainment081,
+            tsf_warrant: None,
+        }),
+        crate::telos_tsf_dispatch::LAUNCH_PATROL_WARRANT_1 => Some(PendingOrbitalLaunch {
+            kind: CitadelMissionKind::TsfInterdictionPatrol,
+            origin: CitadelModuleId::Entertainment081,
+            tsf_warrant: Some(1),
+        }),
+        crate::telos_tsf_dispatch::LAUNCH_PATROL_WARRANT_2 => Some(PendingOrbitalLaunch {
+            kind: CitadelMissionKind::TsfInterdictionPatrol,
+            origin: CitadelModuleId::Entertainment081,
+            tsf_warrant: Some(2),
+        }),
+        _ => None,
+    }
+}
+
+/// Consumes any pending Citadel Local Orbital Flight launch queued from either `citadel_orbital`
+/// (e.g. Wave 2 `citadel_hangar_shop` / `200_info_term` Rapid Transit kiosk) or `202tel` TSF
+/// Shuttle Hangar (`telos_tsf_dispatch::take_pending_tsf_patrol_launch`).
+///
+/// Post-rebase `engine/render/src/window.rs` / `playsim.rs` call site (10 lines, zero sim edits):
+/// ```ignore
+/// if let Some(req) = tsl_sim::citadel_orbital::take_any_pending_orbital_launch() {
+///     let state = tsl_sim::citadel_orbital::read_orbital_state(&sim.runner);
+///     self.citadel_flight = Some(tsl_render::citadel_flight::CitadelFlightState::new(
+///         req.kind, req.origin, state,
+///     ));
+/// }
+/// // On `CitadelFlightState::take_finished_result() -> Some(res)`:
+/// let _ = tsl_sim::citadel_orbital::apply_mission_result(&mut sim.runner, res);
+/// tsl_sim::telos_tsf_dispatch::register_dialogues(&mut sim.runner);
+/// ```
+pub fn take_any_pending_orbital_launch() -> Option<PendingOrbitalLaunch> {
+    if let Ok(mut slot) = PENDING_ORBITAL_LAUNCH.lock()
+        && let Some(req) = slot.take()
+    {
+        return Some(req);
+    }
+    let code = crate::telos_tsf_dispatch::take_pending_tsf_patrol_launch()?;
+    map_tsf_launch_code(code)
+}
+
+// =================================================================================================
 // Unit Tests
 // =================================================================================================
 
@@ -2630,5 +2713,39 @@ mod tests {
             assert!(vec3_len(d0) > 0.99 && vec3_len(d5) > 0.99);
             assert!(vec3_dist(p0, p5) > 200.0);
         }
+    }
+
+    #[test]
+    fn unified_orbital_launch_queue_aggregates_direct_and_tsf_hangar_requests() {
+        // Clear any stray queue state first.
+        let _ = take_any_pending_orbital_launch();
+        let _ = crate::telos_tsf_dispatch::take_pending_tsf_patrol_launch();
+
+        // 1. Direct orbital request (e.g. from Wave 2 Module 074 Yard / Rapid Transit kiosk).
+        let hop = PendingOrbitalLaunch {
+            kind: CitadelMissionKind::PublicTransitHop {
+                from: CitadelModuleId::Residential082,
+                to: CitadelModuleId::Docking126,
+            },
+            origin: CitadelModuleId::Residential082,
+            tsf_warrant: None,
+        };
+        queue_pending_orbital_launch(hop);
+        assert_eq!(peek_any_pending_orbital_launch(), Some(hop));
+        assert_eq!(take_any_pending_orbital_launch(), Some(hop));
+        assert_eq!(take_any_pending_orbital_launch(), None);
+
+        // 2. `202tel` TSF Shuttle Hangar patrol scramble drains cleanly through the same entry point!
+        let mut r = make_test_runner(500);
+        crate::telos_tsf_dispatch::mark_hail_cleared(&mut r);
+        assert!(crate::telos_tsf_dispatch::run_custom_dialogue_script(&mut r, "pr_td_a_ln1", 0).is_some());
+        let expected = PendingOrbitalLaunch {
+            kind: CitadelMissionKind::TsfInterdictionPatrol,
+            origin: CitadelModuleId::Entertainment081,
+            tsf_warrant: Some(1),
+        };
+        assert_eq!(peek_any_pending_orbital_launch(), Some(expected));
+        assert_eq!(take_any_pending_orbital_launch(), Some(expected));
+        assert_eq!(take_any_pending_orbital_launch(), None);
     }
 }
