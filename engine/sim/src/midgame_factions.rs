@@ -786,7 +786,6 @@ fn commit_w5_cycle_deduction(
     if set_w5_bit(runner, w5_bit) {
         set_cycle_a_bit(runner, cycle_a_bit);
         adjust_rep_with_notice(runner, faction, rep_delta, notice);
-        crate::disturbances::award_undivided_alignment(runner, 1);
         award_xp(runner, owner, xp);
     }
 }
@@ -4817,7 +4816,8 @@ mod tests {
         );
         assert_eq!(read_raw_u8(&r, GLOBAL_W5_WISINT_M), 0xFF);
         assert_eq!(get_rep(&r, FactionId::Republic), 4);
-        assert_eq!(read_raw_u8(&r, crate::phase_a::GLOBAL_UNDIVIDED_PTS), 6);
+        // Factual WIS/INT Cycles deductions stay alignment-neutral (0 Undivided center-pull on LS/DS builds!).
+        assert_eq!(read_raw_u8(&r, crate::phase_a::GLOBAL_UNDIVIDED_PTS), 0);
 
         // 5. Hostile Exchange 301nar (Krel Varro) WIS 14 standoff also commits CYCLE_A bit 3!
         let mut r_hostile = make_runner("301nar", 12, 4, 4, 4, 500);
