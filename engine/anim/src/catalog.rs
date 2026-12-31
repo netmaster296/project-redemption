@@ -97,6 +97,13 @@ impl Default for AnimPriority {
     }
 }
 
+/// Whether `name` is a custom combat stagger / knockback hit-reaction clip
+/// (`rk_echo_stagger` or `*_stagger`).
+pub fn is_stagger_clip(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower == "rk_echo_stagger" || lower.ends_with("_stagger") || lower.starts_with("rk_stagger")
+}
+
 /// Jade Empire split active (`*`) + recovery (`*tran`) chaining configuration for a clip.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SplitClipChain {
@@ -344,8 +351,17 @@ impl ClipMeta {
             },
         };
 
+        let lower_name = anim.name.to_ascii_lowercase();
+        let priority = if is_stagger_clip(&lower_name)
+            || events.iter().any(|e| matches!(e.token, AnimEventToken::EchoStaggerOn))
+        {
+            AnimPriority::KNOCKBACK
+        } else {
+            AnimPriority::COMBAT_ACTION
+        };
+
         ClipMeta {
-            name: anim.name.to_ascii_lowercase(),
+            name: lower_name,
             length_s: anim.length,
             transition_s: anim.transition,
             tempo: 1.0,
@@ -357,7 +373,7 @@ impl ClipMeta {
             lunge_hints,
             root_motion,
             split_chain: SplitClipChain::default(),
-            priority: AnimPriority::COMBAT_ACTION,
+            priority,
         }
     }
 
@@ -971,5 +987,26 @@ cancel_combo = [0.64, 1.00]
         assert_eq!(cur_flurry.active_hit_windows(), &[3]);
         cur_flurry.advance_clip(f2a2a, 0.20); // 1.00s -> closed!
         assert!(cur_flurry.active_hit_windows().is_empty());
+    }
+
+    #[test]
+    fn echo_stagger_clip_gets_knockback_priority_and_evade_cancel_window() {
+        assert!(is_stagger_clip("rk_echo_stagger"));
+        assert!(is_stagger_clip("RK_ECHO_STAGGER"));
+        assert!(!is_stagger_clip("rk_dwm_l1"));
+
+        let anim = make_anim(
+            "rk_echo_stagger",
+            0.767,
+            &[("hit_off", 0.0), ("echo_stagger_on", 0.0), ("cc:evade", 0.567)],
+            Some((0.0, -0.16)),
+        );
+        let meta = ClipMeta::from_animation(&anim);
+        assert_eq!(meta.priority, AnimPriority::KNOCKBACK);
+        assert!(meta.priority.can_preempt(&AnimPriority::COMBAT_ACTION, AnimPriority::TYPE_COMBAT_ACTION));
+        assert!(!meta.priority.can_preempt(&AnimPriority::VICTORY_AND_EVADE, AnimPriority::TYPE_VICTORY_AND_EVADE));
+        assert!(!meta.can_cancel(&CancelKind::Dodge, 0.40));
+        assert!(meta.can_cancel(&CancelKind::Dodge, 0.60));
+        assert!(meta.events.iter().any(|e| matches!(e.token, AnimEventToken::EchoStaggerOn)));
     }
 }

@@ -44,7 +44,7 @@ impl CancelKind {
         }
         Ok(match lower.as_str() {
             "combo" => Self::Combo,
-            "dodge" => Self::Dodge,
+            "dodge" | "evade" => Self::Dodge,
             "parry" => Self::Parry,
             "move" => Self::Move,
             "guard" => Self::Guard,
@@ -88,6 +88,8 @@ pub enum AnimEventToken {
     EvadeOn,
     /// End of an evade / invulnerability window (`evade_off` / `evadeoff`).
     EvadeOff,
+    /// Start of a resonant Force-echo / heavy combat stagger reaction (`echo_stagger_on`).
+    EchoStaggerOn,
     /// Cancel window open (`cc:<kind>`).
     CancelOpen(CancelKind),
     /// Cancel window close (`ce:<kind>`).
@@ -194,6 +196,9 @@ fn parse_lower(lower: &str) -> Result<AnimEventToken, String> {
     }
     if lower == "evade_off" || lower == "evadeoff" {
         return Ok(AnimEventToken::EvadeOff);
+    }
+    if lower == "echo_stagger_on" {
+        return Ok(AnimEventToken::EchoStaggerOn);
     }
     if let Some(rest) = lower.strip_prefix("cc:") {
         return Ok(AnimEventToken::CancelOpen(CancelKind::parse(rest)?));
@@ -383,6 +388,18 @@ mod tests {
         assert_eq!(
             AnimEventToken::parse_strict("ce:dodge").unwrap(),
             AnimEventToken::CancelEnd(CancelKind::Dodge)
+        );
+        assert_eq!(
+            AnimEventToken::parse_strict("cc:evade").unwrap(),
+            AnimEventToken::CancelOpen(CancelKind::Dodge)
+        );
+        assert_eq!(
+            AnimEventToken::parse_strict("ce:evade").unwrap(),
+            AnimEventToken::CancelEnd(CancelKind::Dodge)
+        );
+        assert_eq!(
+            AnimEventToken::parse_strict("echo_stagger_on").unwrap(),
+            AnimEventToken::EchoStaggerOn
         );
         assert_eq!(
             AnimEventToken::parse_strict("cc:parry").unwrap(),

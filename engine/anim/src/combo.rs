@@ -172,6 +172,9 @@ pub const EVADE_BACK_CLIP: &str = "rk_evade_b";
 pub const EVADE_FWD_CLIP: &str = "rk_evade_fwd";
 pub const EVADE_VAULT_CLIP: &str = "rk_evade_vault";
 pub const UNARMED_LOW_PUNISH_CLIP: &str = "rk_ua_low_punish";
+/// Custom Echo Stagger clip name (`<= 16` lowercase ASCII bytes) shared by Echo Duelist
+/// crit stagger and heavy combat/grenade/swoop staggers.
+pub const ECHO_STAGGER_CLIP: &str = "rk_echo_stagger";
 
 /// Attack button kind inside a branching fighting-game combo path (`X` = Light, `Y` = Heavy).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -246,6 +249,39 @@ pub fn spin_finisher_candidates(wield: WeaponWield) -> &'static [&'static str] {
         WeaponWield::Unarmed | WeaponWield::UnarmedStyle => &["rk_spin_heel", "rk_low_sweep", "rk_roundhouse"],
         WeaponWield::OneHand => &["rk_ls_hvy_spin", "rk_juyo_spin", "rk_ls_hvy_cleave"],
     }
+}
+
+/// Prioritized Echo Stagger clip candidates for a given [`WeaponWield`], with graceful fallback
+/// to vanilla KOTOR II humanoid damage-reaction clips (`g2d1`/`g3d1`/`g4d1`/`g8d1`/`cdamages`).
+#[inline]
+pub fn echo_stagger_clip_candidates(wield: WeaponWield) -> &'static [&'static str] {
+    match wield {
+        WeaponWield::OneHand => &[ECHO_STAGGER_CLIP, "g2d1", "g1d1", "cdamages"],
+        WeaponWield::TwoHand => &[ECHO_STAGGER_CLIP, "g3d1", "g2d1", "cdamages"],
+        WeaponWield::DualWield => &[ECHO_STAGGER_CLIP, "g4d1", "g2d1", "cdamages"],
+        WeaponWield::Unarmed | WeaponWield::UnarmedStyle => &[ECHO_STAGGER_CLIP, "g8d1", "cdamages", "g1d1"],
+    }
+}
+
+/// Resolves the active stagger reaction clip for `(mode, wield)` against `catalog`.
+///
+/// - In [`CombatAnimMode::Redeemed`]: prefers [`ECHO_STAGGER_CLIP`] (`rk_echo_stagger`) when
+///   present in `catalog`, otherwise falls back cleanly to the wield-appropriate vanilla damage react.
+/// - In [`CombatAnimMode::Vanilla`]: skips custom `rk_echo_stagger` and returns the vanilla
+///   damage-reaction clip for 1:1 vanilla parity.
+pub fn resolve_echo_stagger_clip(
+    mode: CombatAnimMode,
+    wield: WeaponWield,
+    catalog: &ClipMetadataCatalog,
+) -> &'static str {
+    let candidates = echo_stagger_clip_candidates(wield);
+    let slice = if mode.is_redeemed() { candidates } else { &candidates[1..] };
+    for &clip in slice {
+        if catalog.get(clip).is_some() {
+            return clip;
+        }
+    }
+    candidates[1]
 }
 
 /// Movement stick deadzone for recovery-cancel and locomotion state detection.
@@ -5431,5 +5467,56 @@ mod tests {
             ComboTransition::StartAttack { is_heavy: true, .. }
         ));
         assert!(fsm.is_forward_dodge_heavy_aoe());
+    }
+
+    #[test]
+    fn resolve_echo_stagger_prefers_custom_in_redeemed_and_falls_back_cleanly() {
+        let mut cat_with = ClipMetadataCatalog::new();
+        let pack_with = tsl_formats::mdl::Model {
+            game: tsl_formats::mdl::Game::Kotor2,
+            function_pointers: tsl_formats::mdl::Game::KOTOR2_MODEL,
+            name: "s_redeemed_combat".into(),
+            classification: 4,
+            subclassification: 0,
+            unknown: 0,
+            affected_by_fog: true,
+            node_count: 1,
+            child_model_count: 0,
+            bounding_box: [[0.0; 3]; 2],
+            radius: 1.0,
+            animation_scale: 1.0,
+            supermodel: Some("s_female02".into()),
+            head_root: Some(0),
+            mdx_offset: 0,
+            mdx_size: 0,
+            names: vec!["s_redeemed_combat".into()],
+            nodes: vec![],
+            animations: vec![
+                make_clip("rk_echo_stagger", 0.767, 0.08, &[("hit_off", 0.0), ("echo_stagger_on", 0.0), ("cc:evade", 0.567)], None),
+                make_clip("g2d1", 0.667, 0.10, &[], None),
+                make_clip("g3d1", 0.667, 0.10, &[], None),
+                make_clip("g4d1", 0.667, 0.10, &[], None),
+                make_clip("g8d1", 0.667, 0.10, &[], None),
+            ],
+        };
+        cat_with.ingest_model(&pack_with);
+
+        for wield in [WeaponWield::OneHand, WeaponWield::TwoHand, WeaponWield::DualWield, WeaponWield::Unarmed] {
+            assert_eq!(
+                resolve_echo_stagger_clip(CombatAnimMode::Redeemed, wield, &cat_with),
+                ECHO_STAGGER_CLIP
+            );
+        }
+        assert_eq!(resolve_echo_stagger_clip(CombatAnimMode::Vanilla, WeaponWield::OneHand, &cat_with), "g2d1");
+        assert_eq!(resolve_echo_stagger_clip(CombatAnimMode::Vanilla, WeaponWield::TwoHand, &cat_with), "g3d1");
+        assert_eq!(resolve_echo_stagger_clip(CombatAnimMode::Vanilla, WeaponWield::DualWield, &cat_with), "g4d1");
+        assert_eq!(resolve_echo_stagger_clip(CombatAnimMode::Vanilla, WeaponWield::Unarmed, &cat_with), "g8d1");
+
+        // Missing rk_echo_stagger falls back cleanly to vanilla damage-react clip.
+        let empty = ClipMetadataCatalog::new();
+        assert_eq!(resolve_echo_stagger_clip(CombatAnimMode::Redeemed, WeaponWield::OneHand, &empty), "g2d1");
+        assert_eq!(resolve_echo_stagger_clip(CombatAnimMode::Redeemed, WeaponWield::TwoHand, &empty), "g3d1");
+        assert_eq!(resolve_echo_stagger_clip(CombatAnimMode::Redeemed, WeaponWield::DualWield, &empty), "g4d1");
+        assert_eq!(resolve_echo_stagger_clip(CombatAnimMode::Redeemed, WeaponWield::Unarmed, &empty), "g8d1");
     }
 }

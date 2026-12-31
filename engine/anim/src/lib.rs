@@ -40,15 +40,15 @@ use std::fmt;
 
 pub use catalog::{
     AnimPriority, ClipMeta, ClipMetadataCatalog, ClipTransition, FormMoveset, RootMotionCurve, RootMotionSpec,
-    SplitClipChain,
+    SplitClipChain, is_stagger_clip,
 };
 pub use cloth::{ClothChainKind, RobeClothSim};
 pub use combo::{
     CombatComboState, CombatInput, ComboStepOutput, ComboTransition, DEFAULT_ATTACK_ENTER_CROSSFADE_S,
     DEFAULT_INPUT_BUFFER_S, DEFAULT_JUYO_CHAIN, DEFAULT_SORESU_CHAIN, DEFAULT_UNARMED_HEAVY_CHAIN,
-    DEFAULT_UNARMED_LIGHT_CHAIN, EVADE_BACK_CLIP, EVADE_FWD_CLIP, EVADE_LEFT_CLIP, EVADE_RIGHT_CLIP,
-    EVADE_VAULT_CLIP, MeleeDiscipline, MeleeWeaponArchetype, MovePhase, REDEEMED_COMBO_CROSSFADE_S, StrikeKind,
-    UNARMED_LOW_PUNISH_CLIP, form_base_tempo,
+    DEFAULT_UNARMED_LIGHT_CHAIN, ECHO_STAGGER_CLIP, EVADE_BACK_CLIP, EVADE_FWD_CLIP, EVADE_LEFT_CLIP,
+    EVADE_RIGHT_CLIP, EVADE_VAULT_CLIP, MeleeDiscipline, MeleeWeaponArchetype, MovePhase, REDEEMED_COMBO_CROSSFADE_S,
+    StrikeKind, UNARMED_LOW_PUNISH_CLIP, echo_stagger_clip_candidates, form_base_tempo, resolve_echo_stagger_clip,
 };
 pub use event::{
     AnimEventToken, CancelKind, CancelWindow, DEFAULT_BUFFER_CROSSFADE_S, DEFAULT_RECOVERY_CROSSFADE_S, HitWindow,
