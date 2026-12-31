@@ -955,12 +955,12 @@ def build_contact_sheet(out_path: Path) -> None:
                 palindrome_active=False,
                 palindrome_sensed=False,
                 tooltip={
-                    "header": "[DRM] RESONANCE LATENT",
+                    "header": "[DORMANT] LATENT ECHO",
                     "title_lines": ["FORCE SIGHT REQUIRED", "DORMANT ECHO THREADS"],
                     "source": "LATENT SEEDS: 2",
                     "route": "SECTOR: TELOS",
                     "ripple": "STATUS: UNAWAKENED",
-                    "goto": "SHADOW NET: LOCKED",
+                    "goto": "ECHOES: UNCHARTED",
                     "accent_rgb": (0.44, 0.58, 0.80),
                     "goto_rgb": (146, 160, 184),
                 },
@@ -1014,7 +1014,7 @@ def build_contact_sheet(out_path: Path) -> None:
                 palindrome_active=False,
                 palindrome_sensed=False,
                 tooltip={
-                    "header": "[SNS] COVERT THREAD",
+                    "header": "[SENSED] COVERT THREAD",
                     "title_lines": ["DISPLACED TIDE"],
                     "source": "SRC: DISPLACED TIDE",
                     "route": "NAR SHADDAA -> CITADEL",
@@ -1080,7 +1080,7 @@ def build_contact_sheet(out_path: Path) -> None:
                 palindrome_active=False,
                 palindrome_sensed=True,
                 tooltip={
-                    "header": "[ACT] RES_EXCH_CONDUIT",
+                    "header": "[ACTIVE] SYNDICATE ECHO",
                     "title_lines": ["TELOS-NAR SHADDAA", "EXCHANGE CONDUIT"],
                     "source": "SRC: SYNDICATE FAULT",
                     "route": "CITADEL -> NAR SHADDAA",
@@ -1165,7 +1165,7 @@ def build_contact_sheet(out_path: Path) -> None:
                 palindrome_active=True,
                 palindrome_sensed=False,
                 tooltip={
-                    "header": "[APEX] RES_PALINDROME",
+                    "header": "[APEX] TELOS PALINDROME",
                     "title_lines": ["SHADOW HAND OVER TELOS", "(THE PALINDROME)"],
                     "source": "SRC: MACHINE ECHO",
                     "route": "PERAGUS -> TELOS APEX",

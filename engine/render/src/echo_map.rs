@@ -280,6 +280,43 @@ fn fault_line_short(fl: CausalFaultLine) -> &'static str {
     }
 }
 
+fn resonance_header_label(
+    id: ResonanceId,
+    fault_line: CausalFaultLine,
+    status: ResonanceStatus,
+    spoiler_guarded: bool,
+) -> &'static str {
+    if id == ResonanceId::ShadowHandOverTelos && status == ResonanceStatus::Active {
+        return "[APEX] TELOS PALINDROME";
+    }
+    if spoiler_guarded {
+        return "[SENSED] COVERT THREAD";
+    }
+    match status {
+        ResonanceStatus::Active => match fault_line {
+            CausalFaultLine::SyndicateFaultLine => "[ACTIVE] SYNDICATE ECHO",
+            CausalFaultLine::EcologicalPrecedent => "[ACTIVE] TELOS VERDICT",
+            CausalFaultLine::MachineEcho => "[ACTIVE] MACHINE ECHO",
+            CausalFaultLine::DisplacedTide => "[ACTIVE] REFUGEE TIDE",
+            CausalFaultLine::IzizResonance => "[ACTIVE] IZIZ LEDGER",
+        },
+        ResonanceStatus::Sensed => {
+            if id == ResonanceId::ShadowHandOverTelos {
+                "[SENSED] PALINDROME"
+            } else {
+                match fault_line {
+                    CausalFaultLine::SyndicateFaultLine => "[SENSED] SYNDICATE ECHO",
+                    CausalFaultLine::EcologicalPrecedent => "[SENSED] TELOS VERDICT",
+                    CausalFaultLine::MachineEcho => "[SENSED] MACHINE ECHO",
+                    CausalFaultLine::DisplacedTide => "[SENSED] REFUGEE TIDE",
+                    CausalFaultLine::IzizResonance => "[SENSED] IZIZ LEDGER",
+                }
+            }
+        }
+        ResonanceStatus::Dormant => "[DORMANT] LATENT ECHO",
+    }
+}
+
 fn resonance_route_line(origin: i32, target: i32, id: ResonanceId) -> String {
     if id == ResonanceId::ShadowHandOverTelos {
         return "PERAGUS -> TELOS APEX".to_string();
@@ -460,26 +497,13 @@ impl EchoMapOverlay {
             let spoiler_guarded = picked.status == ResonanceStatus::Sensed
                 && picked.requires_goto
                 && !goto_unlocked;
-            let header = if picked.resonance == ResonanceId::ShadowHandOverTelos
-                && picked.status == ResonanceStatus::Active
-            {
-                "[APEX] RES_PALINDROME".to_string()
-            } else if spoiler_guarded {
-                "[SNS] COVERT THREAD".to_string()
-            } else {
-                let tag = match picked.status {
-                    ResonanceStatus::Active => "ACT",
-                    ResonanceStatus::Sensed => "SNS",
-                    ResonanceStatus::Dormant => "DRM",
-                };
-                let code = picked.resonance.def().code;
-                let full = format!("[{tag}] {code}");
-                if full.len() <= 24 {
-                    full
-                } else {
-                    full[..24].to_string()
-                }
-            };
+            let header = resonance_header_label(
+                picked.resonance,
+                picked.fault_line,
+                picked.status,
+                spoiler_guarded,
+            )
+            .to_string();
 
             let title_lines = wrap_ascii_upper(picked.label, 24, 2);
             let source_line = fault_line_short(picked.fault_line).to_string();
@@ -559,13 +583,19 @@ impl EchoMapOverlay {
                 "STATUS: VIEW TOGGLED OFF".to_string()
             };
 
+            let dormant_footer = if !self.force_sight_owned && !goto_unlocked {
+                "ECHOES: UNCHARTED".to_string()
+            } else {
+                goto_line
+            };
+
             return Some(ResonanceTooltipCard {
-                header: "[DRM] RESONANCE LATENT".to_string(),
+                header: "[DORMANT] LATENT ECHO".to_string(),
                 title_lines,
                 source_line,
                 route_line,
                 ripple_line,
-                goto_line,
+                goto_line: dormant_footer,
                 accent_rgb: [0.44, 0.58, 0.80],
                 goto_rgb,
             });
@@ -2830,8 +2860,13 @@ mod tests {
             resonance: res1,
         };
         let tip1 = ov1.build_resonance_tooltip().expect("Dormant tooltip present");
-        assert_eq!(tip1.goto_line, "SHADOW NET: LOCKED");
-        assert!(!tip1.header.contains("G0-T0") && !tip1.ripple_line.contains("G0-T0"));
+        assert_eq!(tip1.header, "[DORMANT] LATENT ECHO");
+        assert_eq!(tip1.goto_line, "ECHOES: UNCHARTED");
+        assert!(
+            !tip1.header.contains("G0-T0")
+                && !tip1.ripple_line.contains("G0-T0")
+                && !tip1.goto_line.contains("SHADOW NET")
+        );
         let mut buf1 = vec![0u8; (w * h * 4) as usize];
         ov1.composite(&mut buf1, w, h, 1.0);
         assert_eq!(sample_rgb(&buf1, w as usize / 2, h as usize / 2), (0, 0, 0));
@@ -2863,7 +2898,7 @@ mod tests {
             resonance: res2,
         };
         let tip2 = ov2.build_resonance_tooltip().expect("Sensed tooltip present");
-        assert_eq!(tip2.header, "[SNS] COVERT THREAD", "Pre-G0-T0 sensed node must stay spoiler-free");
+        assert_eq!(tip2.header, "[SENSED] COVERT THREAD", "Pre-G0-T0 sensed node must stay spoiler-free");
         assert!(!tip2.ripple_line.contains("G0-T0") && !tip2.goto_line.contains("G0-T0"));
         let mut buf2 = vec![0u8; (w * h * 4) as usize];
         ov2.composite(&mut buf2, w, h, 0.75);
@@ -2900,7 +2935,7 @@ mod tests {
             resonance: res3,
         };
         let tip3 = ov3.build_resonance_tooltip().expect("Active tooltip present");
-        assert_eq!(tip3.header, "[ACT] RES_EXCH_CONDUIT");
+        assert_eq!(tip3.header, "[ACTIVE] SYNDICATE ECHO");
         assert_eq!(tip3.route_line, "CITADEL -> NAR SHADDAA");
         assert_eq!(tip3.goto_line, "G0-T0: ACTIVE +18 (2/6)");
         let mut buf3a = vec![0u8; (w * h * 4) as usize];
@@ -2982,7 +3017,7 @@ mod tests {
             resonance: res4,
         };
         let tip4 = ov4.build_resonance_tooltip().expect("Palindrome tooltip present");
-        assert_eq!(tip4.header, "[APEX] RES_PALINDROME");
+        assert_eq!(tip4.header, "[APEX] TELOS PALINDROME");
         assert_eq!(tip4.route_line, "PERAGUS -> TELOS APEX");
         assert_eq!(tip4.ripple_line, "RIPPLE: RAVAGER SABOTAGE");
         assert_eq!(tip4.goto_line, "G0-T0: ASCENDANT +38 6/6");
@@ -3066,7 +3101,10 @@ mod tests {
                     assert!(line.is_ascii(), "{id:?} non-ASCII line: `{line}`");
                     assert!(line.len() <= 24, "{id:?} line > 24 chars ({}): `{line}`", line.len());
                     assert!(
-                        !line.contains("PR_") && !line.contains("301NAR") && !line.contains("851NIH"),
+                        !line.contains("PR_")
+                            && !line.contains("RES_")
+                            && !line.contains("301NAR")
+                            && !line.contains("851NIH"),
                         "{id:?} leaked dev ID in `{line}`"
                     );
                     if status == ResonanceStatus::Sensed
