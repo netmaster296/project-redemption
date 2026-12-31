@@ -46,7 +46,13 @@ struct PbrDraw {
     pbr_params: vec4<f32>,
     // rgb = scene dynamic ambient, w = active light count (0..=6)
     ambient_info: vec4<f32>,
-    // rgb = cool-sky hemisphere tint, w = fog_enabled (0/1)
+    // rgb = cool-sky hemisphere tint, w = bitflags:
+    //   bit 0 (1u): fog_enabled
+    //   bit 1 (2u): furnace_pulse (Mining Furnace Boss HDR overdrive)
+    //   bit 2..3 (4u, 8u): reserved (water)
+    //   bit 4 (16u): melee weapon anisotropic sheen / vibro resonance (`pr_wpn_*`)
+    //   bit 5 (32u): Force Sight `GobSight` highlight (`draw.sight_highlight`)
+    //   bit 6 (64u): KOTOR II Hologram PBR mode (cyan scanline Fresnel projection)
     hemi_sky: vec4<f32>,
     // rgb = warm-ground hemisphere tint, w = skin SSS wrap weight (default 1.0)
     hemi_ground: vec4<f32>,
@@ -414,6 +420,21 @@ fn fs_pbr_shadow_mask(in: PbrShadowMaskOut) {
     }
 }
 
+// Pass 1 depth-only pre-pass for Hologram PBR meshes (`ColorWrites::empty()`,
+// `depth_write_enabled = true`, `CompareFunction::LessEqual`). Preserves alpha-mask cutouts
+// (hair, brows, eyelashes) so interior limbs/backfaces never double-blend in Pass 2.
+@fragment
+fn fs_pbr_hologram_depth(in: PbrVertexOut) -> @location(0) vec4<f32> {
+    let alpha = textureSample(base_color_tex, tex_sampler, in.uv0).a * draw.base_color.a;
+    if (draw.emissive_alpha.w >= 0.0 && alpha < draw.emissive_alpha.w) {
+        discard;
+    }
+    if (alpha <= 0.001) {
+        discard;
+    }
+    return vec4<f32>(0.0);
+}
+
 fn sample_pbr_sun_shadow(world_pos: vec3<f32>, world_normal: vec3<f32>) -> f32 {
     if (globals.misc.w < 0.5 || globals.sun_dir.w <= 0.001) {
         return 1.0;
@@ -681,6 +702,117 @@ fn fs_pbr(in: PbrVertexOut, @builtin(front_facing) front_facing: bool) -> @locat
     }
     if (alpha <= 0.001) {
         discard;
+    }
+
+    // ------------------------------------------------------------------------
+    // Native KOTOR II Cyan Scanline Fresnel Hologram Path (bit 6 = `64u` in `hemi_sky.w`).
+    // Drawn in Pass 2 after `fs_pbr_hologram_depth` with `ONE, SRC_ALPHA` (or `SRC_ALPHA, ONE`
+    // in Force Sight), preserving crisp alpha-mask hair/brows/lashes and zero double-blending.
+    // ------------------------------------------------------------------------
+    let flags_holo = u32(max(draw.hemi_sky.w, 0.0) + 0.5);
+    if ((flags_holo & 64u) != 0u) {
+        let ng_len_sq_h = dot(in.world_normal, in.world_normal);
+        var n_h = select(vec3<f32>(0.0, 0.0, 1.0), in.world_normal * inverseSqrt(ng_len_sq_h), ng_len_sq_h > 1e-10);
+        if (!front_facing) {
+            n_h = -n_h;
+        }
+        if (has_normal_map) {
+            let t_raw_h = in.world_tangent.xyz - n_h * dot(in.world_tangent.xyz, n_h);
+            let t_len_sq_h = dot(t_raw_h, t_raw_h);
+            if (t_len_sq_h > 1e-6) {
+                let t_h = t_raw_h * inverseSqrt(t_len_sq_h);
+                let b_h = cross(n_h, t_h) * select(1.0, -1.0, in.world_tangent.w < 0.0);
+                let nm_h = nm_sample * 2.0 - vec3<f32>(1.0);
+                var ts_h = vec3<f32>(nm_h.xy * draw.pbr_params.z, nm_h.z);
+                let xy2_h = dot(ts_h.xy, ts_h.xy);
+                if (ts_h.z <= 0.0 && xy2_h < 1.0) {
+                    ts_h.z = sqrt(max(1.0 - xy2_h, 0.0));
+                }
+                let ts_len_sq_h = dot(ts_h, ts_h);
+                let ts_nh = select(vec3<f32>(0.0, 0.0, 1.0), ts_h * inverseSqrt(ts_len_sq_h), ts_len_sq_h > 1e-10);
+                let wn_h = t_h * ts_nh.x + b_h * ts_nh.y + n_h * ts_nh.z;
+                let wn_len_sq_h = dot(wn_h, wn_h);
+                n_h = select(n_h, wn_h * inverseSqrt(wn_len_sq_h), wn_len_sq_h > 1e-10);
+            }
+        }
+
+        let to_cam_h = globals.camera.xyz - in.world_pos;
+        let cam_len_sq_h = dot(to_cam_h, to_cam_h);
+        let v_h = select(vec3<f32>(0.0, 0.0, 1.0), to_cam_h * inverseSqrt(cam_len_sq_h), cam_len_sq_h > 1e-10);
+        let ndv_h = max(dot(n_h, v_h), 0.0);
+        let fresnel_h = pow(clamp(1.0 - ndv_h, 0.0, 1.0), 2.2);
+
+        // Luminance from base albedo + subtle camera-key and upward projector NdotL shading so
+        // eyes, cheekbones, brows, and uniform details remain crisp and readable.
+        let albedo_srgb_h = clamp(
+            base_sample.rgb * linear_to_srgb(max(draw.base_color.rgb, vec3<f32>(0.0))),
+            vec3<f32>(0.0),
+            vec3<f32>(1.0),
+        );
+        let luma_h = dot(albedo_srgb_h, vec3<f32>(0.299, 0.587, 0.114));
+        let emis_luma_h = select(
+            0.0,
+            dot(
+                linear_to_srgb(emissive_sample * max(draw.emissive_alpha.rgb, vec3<f32>(0.0))),
+                vec3<f32>(0.299, 0.587, 0.114),
+            ) * 0.25,
+            has_emissive,
+        );
+        let key_dir_h = normalize(v_h + vec3<f32>(0.18, 0.14, 0.42));
+        let ndl_key_h = max(dot(n_h, key_dir_h), 0.0);
+        let proj_up_h = clamp(-n_h.z * 0.5 + 0.5, 0.0, 1.0);
+        let shade_h = clamp(0.32 + 0.46 * ndl_key_h + 0.14 * proj_up_h, 0.25, 1.0);
+        let detail_h = clamp((0.18 + 0.82 * luma_h) * shade_h + emis_luma_h, 0.12, 1.0);
+
+        // World-space vertical (+Z) animated horizontal scanlines + slow interference drift +
+        // subtle non-strobing projector micro-flicker (~4.5% modulation).
+        let t_h = globals.misc.x;
+        let fine_wave_h = 0.5 + 0.5 * sin(in.world_pos.z * 260.0 - t_h * 7.2);
+        let fine_scan_h = mix(0.76, 1.14, fine_wave_h * fine_wave_h);
+        let drift_band_h = 0.5 + 0.5 * sin(in.world_pos.z * 14.0 - t_h * 2.1);
+        let band_boost_h = 0.94 + 0.14 * pow(drift_band_h, 3.0);
+        let flicker_h = 1.0 + 0.026 * sin(t_h * 13.7) + 0.019 * sin(t_h * 23.3 + 1.4);
+        let scan_mod_h = fine_scan_h * band_boost_h * flicker_h;
+
+        // Authentic KOTOR II holographic cyan palette with hue-preserving peak cap <= 0.70 so
+        // `holo_rgb + holo_trans * bg` stays vivid over dark rooms and unclipped over bright walls.
+        let holo_core = vec3<f32>(0.18, 0.78, 1.0);
+        let holo_rim = vec3<f32>(0.55, 0.95, 1.0);
+        var holo_rgb = (holo_core * (0.18 + 0.56 * detail_h) + holo_rim * (fresnel_h * 0.42)) * scan_mod_h;
+        let holo_peak = max(holo_rgb.r, max(holo_rgb.g, holo_rgb.b));
+        if (holo_peak > 0.70) {
+            holo_rgb *= (0.70 / holo_peak);
+        }
+
+        // Hologram density (0 = open center/trough, 1 = dense Fresnel rim/scanline crest);
+        // respects per-instance `gob.alpha` / blend alpha for seamless holocall materialize/fade.
+        let holo_density = clamp(fresnel_h * 0.55 + fine_wave_h * 0.35 + drift_band_h * 0.10, 0.0, 1.0);
+        let holo_fade = clamp(alpha, 0.0, 1.0);
+
+        if (globals.misc.z > 0.5) {
+            // Force Sight (`SRC_ALPHA, ONE`): apply alignment highlight smoothly or monochrome luminance.
+            let sight_scan = clamp(0.78 + 0.28 * fine_wave_h, 0.72, 1.08) * flicker_h;
+            let sight_alpha = clamp(mix(0.52, 0.76, holo_density) * 0.75 * holo_fade, 0.0, 0.76);
+            if ((flags_holo & 32u) != 0u) {
+                let sig_intensity = clamp(luma_h * 0.55 + draw.sight_highlight.a * 0.65 + fresnel_h * 0.35, 0.0, 1.0);
+                var sig_rgb = draw.sight_highlight.rgb * (sig_intensity * sight_scan);
+                let sig_peak = max(sig_rgb.r, max(sig_rgb.g, sig_rgb.b));
+                if (sig_peak > 0.72) {
+                    sig_rgb *= (0.72 / sig_peak);
+                }
+                return vec4<f32>(sig_rgb, sight_alpha);
+            }
+            let mono_luma = clamp((0.18 + 0.52 * detail_h + 0.30 * fresnel_h) * sight_scan, 0.0, 0.72);
+            return vec4<f32>(vec3<f32>(mono_luma), sight_alpha);
+        }
+
+        // Standard KOTOR II hologram blend (`ONE, SRC_ALPHA`): `out.rgb + out.a * bg`.
+        // `out.a` is background transmittance (`1 - opacity`) matching vanilla Holotex density:
+        // 0.24..0.48 background show-through (52%..76% opacity), fading to 1.0 when `gob.alpha -> 0`.
+        let holo_trans = mix(0.48, 0.24, holo_density);
+        let out_holo_rgb = holo_rgb * holo_fade;
+        let out_holo_alpha = mix(1.0, holo_trans, holo_fade);
+        return vec4<f32>(out_holo_rgb, out_holo_alpha);
     }
 
     // ------------------------------------------------------------------------
