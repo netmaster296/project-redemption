@@ -1,23 +1,23 @@
-//! Project Redemption — Expansion Phase C:
+//! Project Redemption -- Expansion Phase C:
 //!
-//! 1. **Tactical Savant — INT-to-Combat Plot Beat (`PR_INT_COMBAT`)** (`003ebo`):
+//! 1. **Tactical Savant -- INT-to-Combat Plot Beat (`PR_INT_COMBAT`)** (`003ebo`):
 //!    Interactive **Mandalorian Wars Tactical Holoprojector** (`pr_tact_holo.glb`) aboard the
 //!    Ebon Hawk that unlocks
 //!    `PR_INT_COMBAT = 1`, adding `+max(0, INT_mod)` to Attack Roll & Combat Damage and
 //!    `+ceil(INT_mod / 2)` to Defense/AC in BOTH Classic d20 and Redeemed Action Combat, plus a
 //!    live Disturbance Trail & Unknown Regions Astrogation tracker aboard the Ebon Hawk.
 //!
-//! 2. **#5 Disturbances in the Force — Revan & Malak's Unknown Regions Journey**
+//! 2. **#5 Disturbances in the Force -- Revan & Malak's Unknown Regions Journey**
 //!    (`605dan`, `301nar`, `401dxn`, `701kor`):
 //!    Four planetary **Force Disturbance Vision Rifts** (`pr_dist_rift.glb`) + voiced Echo
 //!    Guardians chronicling Revan & Malak's journey beyond the Outer Rim to Dromund Kaas, the
 //!    Sith Emperor's mind-flaying manipulation to break the Republic from within, and Revan's
-//!    return — **reacting dynamically to KOTOR II's canonical prologue global `101PER_Revan_End`**
+//!    return -- **reacting dynamically to KOTOR II's canonical prologue global `101PER_Revan_End`**
 //!    (`0` = Light Side Revan returns alone after stabilizing the Republic to confront the Emperor;
 //!    `1` = Dark Side Revan returns to Dromund Kaas to report progress on dismantling the Republic).
 //!    Closing all 5 Disturbances (`106per` + 4 planetary echoes) sets `PR_DISTURB_ALL = 1`.
 //!
-//! 3. **#10 Post-Kreia Endgame — The True Sith Empire & The Sith Emperor (`904mal`)**:
+//! 3. **#10 Post-Kreia Endgame -- The True Sith Empire & The Sith Emperor (`904mal`)**:
 //!    Lore-accurate 3951 BBY climax (Nathema, Dromund Kaas, Dark Council, Vitiate/Tenebrae as the
 //!    source of the Ritual of Nathema & the Hunger that devours all life). Once all 5 Disturbances
 //!    are closed (`PR_DISTURB_ALL >= 1`) and Darth Traya falls in Trayus Core (`904mal`),
@@ -56,7 +56,7 @@ pub const GLOBAL_DISTURB_605DAN: &str = "PR_DISTURB_605DAN";
 pub const GLOBAL_DISTURB_301NAR: &str = "PR_DISTURB_301NAR";
 /// Disturbance #4: Dxun Jungle Clearing (`401dxn`, Emperor's Mind-Flay & War From Within).
 pub const GLOBAL_DISTURB_401DXN: &str = "PR_DISTURB_401DXN";
-/// Disturbance #5: Korriban Valley of the Dark Lords (`701kor`, Revan's Return — LS/DS reactive).
+/// Disturbance #5: Korriban Valley of the Dark Lords (`701kor`, Revan's Return -- LS/DS reactive).
 pub const GLOBAL_DISTURB_701KOR: &str = "PR_DISTURB_701KOR";
 /// Set to `1` once Darth Traya is defeated in `904mal` (unlocks Post-Kreia Emperor manifestation).
 pub const GLOBAL_KREIA_DEFEATED: &str = "PR_KREIA_DEFEATED";
@@ -551,7 +551,7 @@ pub fn poll_pending_emperor_dlg(runner: &mut Runner) {
 /// Light / Dark / Undivided resolution dialogue!
 ///
 /// Also resolves the 4 planetary Disturbance Echo Guardians when defeated in combat.
-/// Returns `true` when the creature's death was intercepted (yielded at 1 HP — skip `EffectDeath`).
+/// Returns `true` when the creature's death was intercepted (yielded at 1 HP -- skip `EffectDeath`).
 pub fn try_handle_boss_defeat(runner: &mut Runner, id: u32) -> bool {
     let Some(tag) = runner.creature_of(id).map(|c| c.data.object.tag.clone()) else {
         return false;
@@ -713,7 +713,7 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
             Some(None)
         }
 
-        // Disturbance #3: Nar Shaddaa (`301nar`) — Dromund Kaas Lore & Force Nexus Trial
+        // Disturbance #3: Nar Shaddaa (`301nar`) -- Dromund Kaas Lore & Force Nexus Trial
         S_NAR_DONE => Some(Some(i32::from(
             get_global(runner, GLOBAL_DISTURB_301NAR) >= DIST_RESOLVED_COMBAT,
         ))),
@@ -785,7 +785,7 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
             Some(None)
         }
 
-        // Disturbance #5: Korriban (`701kor` — reacts dynamically to `101PER_Revan_End`!)
+        // Disturbance #5: Korriban (`701kor` -- reacts dynamically to `101PER_Revan_End`!)
         S_KOR_DONE => Some(Some(i32::from(
             get_global(runner, GLOBAL_DISTURB_701KOR) >= DIST_RESOLVED_COMBAT,
         ))),
@@ -1477,7 +1477,7 @@ fn wrap_dlg(starting: Vec<Link>, entries: Vec<Node>, replies: Vec<Node>) -> Dlg 
     }
 }
 
-/// 1. Mandalorian Wars Tactical Holoprojector (`pr_tact_holo`) — Tactical Savant INT-to-Combat
+/// 1. Mandalorian Wars Tactical Holoprojector (`pr_tact_holo`) -- Tactical Savant INT-to-Combat
 ///    + Unknown Regions Disturbance Trail Astrogation Monitor!
 pub fn build_tactical_holo_dlg() -> Dlg {
     let entries = vec![
@@ -1519,7 +1519,7 @@ pub fn build_tactical_holo_dlg() -> Dlg {
         // E5: All 5 Disturbances closed -> Unknown Regions Astrogation Report
         voiced_entry(
             "Tactical Savant protocol active. All five Unknown Regions Force Disturbances have been charted and sealed--the vector past the Outer Rim converges on Trayus Core at Malachor V.",
-            "pr_int_done",
+            "pr_pc_vo_hol05",
             "",
             vec![link(5, S_KREIA_DONE_C), rlink(3)],
         ),
@@ -1543,7 +1543,7 @@ pub fn build_tactical_holo_dlg() -> Dlg {
     wrap_dlg(vec![link(0, S_INT_IS_DONE), rlink(1)], entries, replies)
 }
 
-/// 2. Dantooine Force Disturbance Rift (`pr_rift_dan`, `605dan`) — Departure Beyond the Outer Rim.
+/// 2. Dantooine Force Disturbance Rift (`pr_rift_dan`, `605dan`) -- Departure Beyond the Outer Rim.
 pub fn build_dan_rift_dlg() -> Dlg {
     let entries = vec![
         voiced_entry(
@@ -1615,7 +1615,7 @@ pub fn build_dan_guard_dlg() -> Dlg {
     wrap_dlg(vec![link(0, S_DAN_DONE), rlink(1)], entries, replies)
 }
 
-/// 3. Nar Shaddaa Force Disturbance Rift (`pr_rift_nar`, `301nar`) — Dromund Kaas Lore &
+/// 3. Nar Shaddaa Force Disturbance Rift (`pr_rift_nar`, `301nar`) -- Dromund Kaas Lore &
 ///    Dxun Freedon Nadd Tomb-style Force Nexus Trial.
 pub fn build_nar_rift_dlg() -> Dlg {
     let entries = vec![
@@ -1636,42 +1636,42 @@ pub fn build_nar_rift_dlg() -> Dlg {
         // E2: Dromund Kaas history (Great Hyperspace War exodus, Naga Sadow, Kaas City, Dark Temple)
         voiced_entry(
             "When Naga Sadow's armada shattered at Korriban and the Republic purged the old Sith worlds, a remnant of Purebloods and Sith Lords fled beyond the Outer Rim on a twenty-year blind exodus. They settled the forgotten jungle world of Dromund Kaas, where dark sorcery tore the atmosphere into a perpetual tempest of Force lightning. For a thousand years they raised Kaas City and the Dark Temple from storm-drenched stone, forging an imperial war machine in absolute secrecy.",
-            "pr_d_nar_int",
+            "pr_pc_vo_nar02",
             "",
             vec![rlink(1), rlink(2), rlink(3), rlink(4)],
         ),
         // E3: The Emperor's Web (Nathema, Dark Council, Mandalorian Wars, Revan & Malak)
         voiced_entry(
             "At the heart of Dromund Kaas sits an immortal Sith Emperor who has reigned since the ashes of Nathema, ruling through a Dark Council of twelve Lords. He did not strike the Republic head-on; his whispers bent the Mandalorians into invading the Outer Rim as a probe of Jedi strength, and that same dark current drew Revan and Malak past Malachor V straight into his citadel. Every ruin since the Mandalorian Wars has been the prelude to his return.",
-            "pr_d_nar_int",
+            "pr_pc_vo_nar03",
             "",
             vec![rlink(0), rlink(2), rlink(3), rlink(4)],
         ),
         // E4: Dxun Freedon Nadd Tomb-style Force Nexus Trial (Bask in the Dark Side vs Rise Above It)
         voiced_entry(
             "As the echo deepens, the rift swells into a living dark side nexus--the same suffocating storm-pressure that crowns the Dark Temple on Dromund Kaas and haunted the tomb of Freedon Nadd on Dxun. Raw Sith power surges against your senses, offering to drown every doubt in lightning and fury if you only surrender and bask in it... or you can stand unbowed in the tempest and rise above its corruption.",
-            "pr_d_nar_int",
+            "pr_pc_vo_nar04",
             "",
             vec![rlink(5), rlink(6), rlink(7), rlink(3), rlink(4)],
         ),
-        // E5: Dark Side resolution — Bask in the Dark Side
+        // E5: Dark Side resolution -- Bask in the Dark Side
         voiced_entry(
             "You open yourself fully to the storm-tainted nexus and bask in the dark side. Violet static courses through your veins as the legacy of Dromund Kaas floods your spirit--sharpening your ferocity (+1 STR, +1 CHA) and swelling your command of the Force (+20 Max FP). The veil lifts from the Smuggler's Moon, and the hidden capital of the True Sith burns in your mind like a throne waiting to be seized.",
-            "pr_d_nar_res",
+            "pr_pc_vo_nar05",
             S_NAR_DS,
             vec![rlink(4)],
         ),
-        // E6: Light Side resolution — Rise Above It
+        // E6: Light Side resolution -- Rise Above It
         voiced_entry(
             "You stand unmoved as the dark tempest breaks harmlessly against your resolve, rising above the nexus rather than yielding to its hunger. Refusing the Emperor's siren call leaves your mind crystalline and unclouded (+2 WIS, +20 Max FP). The veil lifts from the Smuggler's Moon, revealing Dromund Kaas not as a temptation, but as a coming darkness the Republic must be warned against.",
-            "pr_d_nar_res",
+            "pr_pc_vo_nar06",
             S_NAR_LS,
             vec![rlink(4)],
         ),
         // E7: Undivided resolution
         voiced_entry(
             "You breathe through the lightning without craving its fire or fearing its shadow, meeting the nexus in Malachor's stillness (+1 WIS, +1 CON, +15 Max FP). The echo settles into quiet clarity, fixing the dead hyperlanes to Dromund Kaas in memory while leaving your will entirely your own.",
-            "pr_d_nar_res",
+            "pr_pc_vo_nar07",
             S_NAR_UND,
             vec![rlink(4)],
         ),
@@ -1754,7 +1754,7 @@ pub fn build_nar_guard_dlg() -> Dlg {
     wrap_dlg(vec![link(0, S_NAR_DONE), rlink(1)], entries, replies)
 }
 
-/// 4. Dxun Force Disturbance Rift (`pr_rift_dxn`, `401dxn`) — Emperor's Mind-Flay & War From Within.
+/// 4. Dxun Force Disturbance Rift (`pr_rift_dxn`, `401dxn`) -- Emperor's Mind-Flay & War From Within.
 pub fn build_dxn_rift_dlg() -> Dlg {
     let entries = vec![
         voiced_entry(
@@ -1826,7 +1826,7 @@ pub fn build_dxn_guard_dlg() -> Dlg {
     wrap_dlg(vec![link(0, S_DXN_DONE), rlink(1)], entries, replies)
 }
 
-/// 5. Korriban Force Disturbance Rift (`pr_rift_kor`, `701kor`) — Revan's Final Turn!
+/// 5. Korriban Force Disturbance Rift (`pr_rift_kor`, `701kor`) -- Revan's Final Turn!
 ///    Branches dynamically on KOTOR II's canonical prologue choice (`101PER_Revan_End`):
 ///    - `0` (Light Side Revan): Stabilized the Republic and walked back alone to face the Emperor.
 ///    - `1` (Dark Side Revan): Returned to Dromund Kaas to report progress to the Sith Empire.
@@ -1916,7 +1916,7 @@ pub fn build_kor_guard_dlg() -> Dlg {
     wrap_dlg(vec![link(0, S_KOR_DONE), rlink(1)], entries, replies)
 }
 
-/// 6. Post-Kreia Endgame — Voice of the True Sith Emperor (`pr_emp_boss`, `904mal` Trayus Core)!
+/// 6. Post-Kreia Endgame -- Voice of the True Sith Emperor (`pr_emp_boss`, `904mal` Trayus Core)!
 pub fn build_emperor_boss_dlg() -> Dlg {
     let entries = vec![
         // E0: Post-resolution revisit
@@ -1961,7 +1961,7 @@ pub fn build_emperor_boss_dlg() -> Dlg {
             "",
             vec![rlink(2)],
         ),
-        // E6: Mind-Flay Unleashed — AND RESISTED by the Exile's Wound!
+        // E6: Mind-Flay Unleashed -- AND RESISTED by the Exile's Wound!
         voiced_entry(
             "Now kneel, Exile, as Revan and Malak knelt! Surrender your mind to-- Impossible! My voice strikes nothing! You are empty... a silent wound where the Force cannot even anchor my chains!",
             "pr_emp_flay",
@@ -2042,7 +2042,7 @@ pub fn build_emperor_boss_dlg() -> Dlg {
     )
 }
 
-/// 7. The Nathema Obsidian Void-Throne (`pr_emp_throne`, `904mal`) — Post-Climax Ebon Hawk Return or Credits!
+/// 7. The Nathema Obsidian Void-Throne (`pr_emp_throne`, `904mal`) -- Post-Climax Ebon Hawk Return or Credits!
 pub fn build_emperor_throne_dlg() -> Dlg {
     let entries = vec![
         voiced_entry(
@@ -2359,5 +2359,54 @@ mod tests {
         let c_ls = r_ls.creature_of(exile_ls).unwrap();
         assert_eq!(c_ls.data.stats.abilities[3], pre_wis + 2);
         assert_eq!(c_ls.data.bonus_force_points, pre_fp_ls + 20);
+    }
+
+    #[test]
+    fn phase_c_rule10_bespoke_vo_assets_and_mappings_are_valid() {
+        let holo = build_tactical_holo_dlg();
+        let nar = build_nar_rift_dlg();
+
+        let expected: [(&str, &Node, &str); 7] = [
+            ("pr_tact_holo::E5", &holo.entries[5], "pr_pc_vo_hol05"),
+            ("pr_rift_nar::E2", &nar.entries[2], "pr_pc_vo_nar02"),
+            ("pr_rift_nar::E3", &nar.entries[3], "pr_pc_vo_nar03"),
+            ("pr_rift_nar::E4", &nar.entries[4], "pr_pc_vo_nar04"),
+            ("pr_rift_nar::E5", &nar.entries[5], "pr_pc_vo_nar05"),
+            ("pr_rift_nar::E6", &nar.entries[6], "pr_pc_vo_nar06"),
+            ("pr_rift_nar::E7", &nar.entries[7], "pr_pc_vo_nar07"),
+        ];
+
+        let override_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("pack")
+            .join("override");
+
+        let mut seen = std::collections::HashSet::new();
+        for (label, node, resref) in expected {
+            assert!(resref.len() <= 16 && resref.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'));
+            assert!(seen.insert(resref), "duplicate bespoke resref {resref}");
+            assert_eq!(res_text(&node.sound), resref, "{label}: expected bespoke VO {resref}");
+            assert_eq!(node.no_vo, 0, "{label}: no_vo must be 0");
+            assert_eq!(node.sound_exists, 1, "{label}: sound_exists must be 1");
+            assert_eq!(node.wait_flags, 2, "{label}: wait_flags must be 2");
+
+            let wav_path = override_dir.join(format!("{resref}.wav"));
+            let lip_path = override_dir.join(format!("{resref}.lip"));
+            let wav = std::fs::read(&wav_path)
+                .unwrap_or_else(|e| panic!("{label}: missing {}: {e}", wav_path.display()));
+            assert!(wav.len() > 44 && &wav[0..4] == b"RIFF" && &wav[8..12] == b"WAVE", "{label}: invalid WAV header");
+            assert_eq!(u16::from_le_bytes([wav[20], wav[21]]), 1, "{label}: must be PCM");
+            assert_eq!(u16::from_le_bytes([wav[22], wav[23]]), 1, "{label}: must be mono");
+            assert_eq!(u32::from_le_bytes([wav[24], wav[25], wav[26], wav[27]]), 48_000, "{label}: must be 48 kHz");
+            assert_eq!(u16::from_le_bytes([wav[34], wav[35]]), 16, "{label}: must be 16-bit PCM");
+
+            let lip_bytes = std::fs::read(&lip_path)
+                .unwrap_or_else(|e| panic!("{label}: missing {}: {e}", lip_path.display()));
+            let lip = tsl_formats::lip::Lip::parse(&lip_bytes)
+                .unwrap_or_else(|e| panic!("{label}: invalid LIP V1.0: {e}"));
+            assert!(lip.length > 0.5 && lip.keys.len() >= 4, "{label}: degenerate LIP");
+            assert!(lip.curve(0.0).is_some(), "{label}: Lip::curve(0.0) failed");
+        }
     }
 }
