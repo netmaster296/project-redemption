@@ -216,6 +216,14 @@ pub fn is_telos_surface_tactical_module(module: &str) -> bool {
     telos_roster::TACTICAL_MODULES.iter().any(|&m| lower == m)
 }
 
+/// Returns `true` when `module` belongs to the Telos Surface skill-expression stagger gauntlet
+/// (`231tel` Restoration Zone Part 1, `233tel` Czerka Site Exterior, or `232tel` Military Base).
+#[inline]
+pub fn is_telos_stagger_gauntlet_module(module: &str) -> bool {
+    let lower = module.trim().to_ascii_lowercase();
+    matches!(lower.as_str(), "231tel" | "233tel" | "232tel")
+}
+
 /// Tactical encounter group on the Telos Surface (`231tel` -> `233tel`) driving alert propagation & escalation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MercGroupId {
@@ -1882,6 +1890,662 @@ pub fn applied_locomotion_state(directive: &MercTacticalDirective) -> Option<App
 }
 
 // ============================================================================
+// 6c. Telos Surface Skill-Expression Save-Gated Stagger Threats (Spec 7.6)
+// ============================================================================
+
+/// Minimum readable windup telegraph duration (seconds) for Telos Surface stagger threats.
+pub const TELOS_STAGGER_MIN_WINDUP_S: f32 = 0.45;
+/// Maximum readable windup telegraph duration (seconds) for Telos Surface stagger threats.
+pub const TELOS_STAGGER_MAX_WINDUP_S: f32 = 0.85;
+/// Fair per-target anti-stunlock immunity cooldown (seconds) applied strictly after a defender
+/// fails a stagger saving throw (resisted hits never arm this cooldown).
+pub const TELOS_STAGGER_ANTI_STUNLOCK_COOLDOWN_S: f32 = 3.5;
+/// Canonical Echo Stagger animation clip name matching Lane A's `engine/rules/src/stagger.rs`.
+pub const TELOS_STAGGER_CLIP_NAME: &str = "rk_echo_stagger";
+/// Full playback duration of `rk_echo_stagger` (seconds), aligned 1:1 with Lane A's exported clip.
+pub const TELOS_STAGGER_DURATION_S: f32 = 0.767;
+/// Recovery timestamp (seconds) at which a staggered defender may cancel with an Evade.
+pub const TELOS_STAGGER_EVADE_CANCEL_AT_S: f32 = 0.567;
+/// Punish recovery lock duration (seconds) imposed on a mercenary whose heavy threat is perfect-parried.
+pub const TELOS_PERFECT_PARRY_PUNISH_WINDOW_S: f32 = 1.4;
+/// Rule 7 maximum bloom-safe RGB channel ceiling for world / HUD telegraph glow tints.
+pub const TELOS_TELEGRAPH_MAX_BLOOM_RGB: f32 = 0.76;
+/// Hard upper bound on queued undrained [`TelosStaggerThreat`] events (oldest entries dropped first).
+pub const MAX_PENDING_STAGGER_EVENTS: usize = 64;
+
+const _: () = {
+    assert!(TELOS_STAGGER_CLIP_NAME.len() <= 16);
+    assert!(TELOS_STAGGER_MIN_WINDUP_S >= 0.45);
+    assert!(TELOS_STAGGER_MAX_WINDUP_S <= 0.85);
+    assert!(TELOS_STAGGER_ANTI_STUNLOCK_COOLDOWN_S >= 3.5);
+    assert!(TELOS_STAGGER_EVADE_CANCEL_AT_S < TELOS_STAGGER_DURATION_S);
+    assert!(TELOS_PERFECT_PARRY_PUNISH_WINDOW_S >= 1.0);
+    assert!(TELOS_TELEGRAPH_MAX_BLOOM_RGB <= 0.76);
+    assert!(MAX_PENDING_STAGGER_EVENTS == 64);
+};
+
+/// KOTOR II d20 saving throw category used by Telos Surface save-gated stagger threats,
+/// matching Lane A's `engine/rules/src/stagger.rs` and `tsl_rules::Save` 1:1.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum StaggerSaveKind {
+    Fortitude,
+    Reflex,
+    Will,
+    /// Higher of `Reflex` or `Fortitude` (preferring `Reflex` on ties), matching Lane A's
+    /// `SwoopChargeImpact` rule in `engine/rules/src/stagger.rs`.
+    ReflexOrFortitude,
+}
+
+impl StaggerSaveKind {
+    /// Pure-ASCII HUD / combat-log label for this saving throw.
+    #[inline]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Fortitude => "Fortitude",
+            Self::Reflex => "Reflex",
+            Self::Will => "Will",
+            Self::ReflexOrFortitude => "Reflex or Fortitude",
+        }
+    }
+
+    /// Converts to the primary `tsl_rules::Save` (`ReflexOrFortitude` uses `Reflex` as tie-break
+    /// primary; prefer [`Self::resolve_save_for_bonuses`] when defender bonuses are known).
+    #[inline]
+    pub const fn as_rules_save(self) -> tsl_rules::Save {
+        match self {
+            Self::Fortitude => tsl_rules::Save::Fort,
+            Self::Reflex | Self::ReflexOrFortitude => tsl_rules::Save::Reflex,
+            Self::Will => tsl_rules::Save::Will,
+        }
+    }
+
+    /// Resolves the exact `tsl_rules::Save` and matching save bonus for a defender, honoring
+    /// higher-of-`Reflex`/`Fortitude` (preferring `Reflex` on ties) for `ReflexOrFortitude`
+    /// to match Lane A `engine/rules/src/stagger.rs` 1:1.
+    #[inline]
+    pub const fn resolve_save_for_bonuses(
+        self,
+        fort_bonus: i32,
+        reflex_bonus: i32,
+        will_bonus: i32,
+    ) -> (tsl_rules::Save, i32) {
+        match self {
+            Self::Fortitude => (tsl_rules::Save::Fort, fort_bonus),
+            Self::Reflex => (tsl_rules::Save::Reflex, reflex_bonus),
+            Self::Will => (tsl_rules::Save::Will, will_bonus),
+            Self::ReflexOrFortitude => {
+                if fort_bonus > reflex_bonus {
+                    (tsl_rules::Save::Fort, fort_bonus)
+                } else {
+                    (tsl_rules::Save::Reflex, reflex_bonus)
+                }
+            }
+        }
+    }
+}
+
+impl From<tsl_rules::Save> for StaggerSaveKind {
+    #[inline]
+    fn from(save: tsl_rules::Save) -> Self {
+        match save {
+            tsl_rules::Save::Fort => Self::Fortitude,
+            tsl_rules::Save::Reflex => Self::Reflex,
+            tsl_rules::Save::Will => Self::Will,
+        }
+    }
+}
+
+impl From<StaggerSaveKind> for tsl_rules::Save {
+    #[inline]
+    fn from(kind: StaggerSaveKind) -> Self {
+        kind.as_rules_save()
+    }
+}
+
+/// Canonical Telos Surface (`231tel`/`233tel`/`232tel`) telegraphed stagger threat archetypes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TelosStaggerThreatKind {
+    /// Heavy Repeater / Repeating Blaster suppressive focus burst (`Reflex` DC 14 base, 0.65 s windup).
+    HeavyRepeaterFocusBurst,
+    /// Mercenary Veteran / Commander close-range heavy melee cleave (`Fortitude` DC 16 base, 0.55 s windup).
+    VeteranHeavyMeleeCleave,
+    /// Uphill minefield / blockade concussion grenade volley (`Reflex` DC 15 base, 0.80 s windup).
+    ConcussionGrenadeVolley,
+    /// Swoop bike ram / low-pass strafe shockwave impact (higher of `Reflex` or `Fortitude` DC 16
+    /// base, preferring `Reflex` on ties; 0.45 s windup; ram negated and reversed onto the rider
+    /// on perfect parry).
+    SwoopRamShockwave,
+}
+
+impl TelosStaggerThreatKind {
+    /// All four canonical Telos Surface stagger threat archetypes.
+    pub const ALL: [Self; 4] = [
+        Self::HeavyRepeaterFocusBurst,
+        Self::VeteranHeavyMeleeCleave,
+        Self::ConcussionGrenadeVolley,
+        Self::SwoopRamShockwave,
+    ];
+
+    /// Primary KOTOR II d20 saving throw resisting this threat.
+    #[inline]
+    pub const fn save_kind(self) -> StaggerSaveKind {
+        match self {
+            Self::HeavyRepeaterFocusBurst | Self::ConcussionGrenadeVolley => StaggerSaveKind::Reflex,
+            Self::VeteranHeavyMeleeCleave => StaggerSaveKind::Fortitude,
+            Self::SwoopRamShockwave => StaggerSaveKind::ReflexOrFortitude,
+        }
+    }
+
+    /// Baseline d20 Difficulty Class on Telos Surface before role / Phase-2 / high-ground scaling.
+    #[inline]
+    pub const fn base_dc(self) -> i32 {
+        match self {
+            Self::HeavyRepeaterFocusBurst => 14,
+            Self::ConcussionGrenadeVolley => 15,
+            Self::VeteranHeavyMeleeCleave | Self::SwoopRamShockwave => 16,
+        }
+    }
+
+    /// Readable windup telegraph duration in seconds (strictly inside `0.45..=0.85 s`).
+    #[inline]
+    pub const fn windup_s(self) -> f32 {
+        match self {
+            Self::SwoopRamShockwave => 0.45,
+            Self::VeteranHeavyMeleeCleave => 0.55,
+            Self::HeavyRepeaterFocusBurst => 0.65,
+            Self::ConcussionGrenadeVolley => 0.80,
+        }
+    }
+
+    /// True if a timed parry / saber deflect can negate (and on perfect parry reverse) this threat.
+    #[inline]
+    pub const fn parryable(self) -> bool {
+        match self {
+            Self::HeavyRepeaterFocusBurst
+            | Self::VeteranHeavyMeleeCleave
+            | Self::SwoopRamShockwave => true,
+            Self::ConcussionGrenadeVolley => false,
+        }
+    }
+
+    /// True if an evade roll or moving outside impact reach negates this threat cleanly.
+    #[inline]
+    pub const fn dodgeable(self) -> bool {
+        true
+    }
+
+    /// Threat impact radius (metres) used for AoE/reach dodge validation and ground telegraph rings.
+    #[inline]
+    pub const fn radius_m(self) -> f32 {
+        match self {
+            Self::HeavyRepeaterFocusBurst => 1.80,
+            Self::SwoopRamShockwave => 2.65,
+            Self::VeteranHeavyMeleeCleave => 3.20,
+            Self::ConcussionGrenadeVolley => 4.20,
+        }
+    }
+
+    /// Verified retail KOTOR II `chitin.key` (`sounds.bif`) telegraph audio cue ResRef.
+    #[inline]
+    pub const fn telegraph_sfx(self) -> &'static str {
+        match self {
+            Self::HeavyRepeaterFocusBurst => "cb_sh_hvybl1",
+            Self::VeteranHeavyMeleeCleave => "cb_sw_bldlrg1",
+            Self::ConcussionGrenadeVolley => "cs_grenbeep",
+            Self::SwoopRamShockwave => "mgs_accelpad",
+        }
+    }
+
+    /// Distinct bloom-safe (`<= 0.76` per channel per Rule 7) telegraph glow RGB tint for HUD / world cues.
+    #[inline]
+    pub const fn telegraph_color_rgb(self) -> [f32; 3] {
+        match self {
+            Self::HeavyRepeaterFocusBurst => [0.76, 0.28, 0.10],
+            Self::VeteranHeavyMeleeCleave => [0.76, 0.54, 0.14],
+            Self::ConcussionGrenadeVolley => [0.24, 0.62, 0.76],
+            Self::SwoopRamShockwave => [0.76, 0.50, 0.11],
+        }
+    }
+
+    /// Pure-ASCII combat callout bark warning the player during windup.
+    #[inline]
+    pub const fn bark_text(self) -> &'static str {
+        match self {
+            Self::HeavyRepeaterFocusBurst => "Heavy repeater spooling -- suppress them!",
+            Self::VeteranHeavyMeleeCleave => "Heavy cleave incoming -- break their guard!",
+            Self::ConcussionGrenadeVolley => "Concussion volley out -- scatter!",
+            Self::SwoopRamShockwave => "Swoop charge inbound -- brace or parry!",
+        }
+    }
+
+    /// Per-attacker reuse cooldown (seconds) so individual mercs pace heavy stagger threats fairly.
+    #[inline]
+    pub const fn attacker_reuse_cooldown_s(self) -> f32 {
+        match self {
+            Self::HeavyRepeaterFocusBurst => 6.5,
+            Self::VeteranHeavyMeleeCleave => 6.0,
+            Self::ConcussionGrenadeVolley => 8.5,
+            Self::SwoopRamShockwave => 7.5,
+        }
+    }
+
+    /// Matching `StaggerSource` tag for Lane A's `engine/rules/src/stagger.rs` drop-in hook.
+    #[inline]
+    pub const fn lane_a_stagger_source_tag(self) -> &'static str {
+        match self {
+            Self::HeavyRepeaterFocusBurst | Self::VeteranHeavyMeleeCleave => "EnemyHeavyHit",
+            Self::ConcussionGrenadeVolley => "GrenadeBlast",
+            Self::SwoopRamShockwave => "SwoopChargeImpact",
+        }
+    }
+}
+
+/// Lifecycle phase of a [`TelosStaggerThreat`] event emitted on the queue.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum TelosStaggerThreatPhase {
+    /// Readable windup telegraph active (`0.45..=0.85 s`); parry/dodge windows are open.
+    Telegraphing,
+    /// Impact resolved cleanly against an unprotected target; caller runs Save-vs-DC check.
+    Impact,
+    /// Threat was cleanly negated by a standard parry / saber deflect (zero stagger).
+    NegatedByParry,
+    /// Threat was negated by a Perfect Parry AND reversed back onto the attacker!
+    ReversedOnPerfectParry,
+    /// Threat was cleanly avoided via dodge i-frames or moving out of the telegraphed impact zone.
+    NegatedByDodge,
+    /// Threat impact landed inside the target's `>= 3.5 s` anti-stunlock grace window (no stagger).
+    SuppressedByCooldown,
+}
+
+/// Computes the fair, skill-expression d20 Save DC for a Telos Surface stagger threat based on
+/// threat archetype, enemy tier, boss Phase-2 surge, and high-ground / Commander aura advantage.
+#[inline]
+pub const fn compute_telos_stagger_dc(
+    kind: TelosStaggerThreatKind,
+    role: MercCombatRole,
+    phase_two: bool,
+    high_ground_or_aura: bool,
+) -> i32 {
+    let base = kind.base_dc();
+    let role_bonus = match role {
+        MercCombatRole::Rifleman
+        | MercCombatRole::Skirmisher
+        | MercCombatRole::HeavyGunner
+        | MercCombatRole::CombatDroid => 0,
+        MercCombatRole::SquadLeader
+        | MercCombatRole::VanguardMelee
+        | MercCombatRole::RidgeMarksman
+        | MercCombatRole::DroidMaster
+        | MercCombatRole::CampElite => 1,
+        MercCombatRole::TsfBountyCriminal | MercCombatRole::MercenaryLeader => 2,
+    };
+    let surge_bonus = if phase_two { 1 } else { 0 };
+    let tactical_bonus = if high_ground_or_aura { 1 } else { 0 };
+    let raw = base + role_bonus + surge_bonus + tactical_bonus;
+    if raw < 14 {
+        14
+    } else if raw > 20 {
+        20
+    } else {
+        raw
+    }
+}
+
+/// Nominal Telos Surface attacker level used when bridging [`TelosStaggerThreat`] into
+/// Lane A's `tsl_rules::stagger::StaggerRequest`.
+#[inline]
+pub const fn telos_role_stagger_level(role: MercCombatRole, phase_two: bool) -> (u8, i32) {
+    let (lvl, stat_mod) = match role {
+        MercCombatRole::Rifleman | MercCombatRole::Skirmisher => (7, 1),
+        MercCombatRole::HeavyGunner | MercCombatRole::CombatDroid => (8, 2),
+        MercCombatRole::SquadLeader
+        | MercCombatRole::VanguardMelee
+        | MercCombatRole::RidgeMarksman
+        | MercCombatRole::DroidMaster
+        | MercCombatRole::CampElite => (9, 2),
+        MercCombatRole::TsfBountyCriminal => (10, 3),
+        MercCombatRole::MercenaryLeader => (11, 3),
+    };
+    (lvl, stat_mod + if phase_two { 1 } else { 0 })
+}
+
+/// Pure-Rust save-gated stagger threat event emitted by [`TelosMercTacticsController`] and
+/// [`crate::swoop_driveby::SwoopDrivebyState`], ready for direct consumption by Lane A's
+/// `engine/rules/src/stagger.rs` resolver and combat HUD telegraphs.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TelosStaggerThreat {
+    pub threat_id: u64,
+    pub kind: TelosStaggerThreatKind,
+    pub phase: TelosStaggerThreatPhase,
+    pub attacker_sim_id: u32,
+    pub target_sim_id: u32,
+    pub origin_pos: Vec3,
+    pub impact_pos: Vec3,
+    pub radius_m: f32,
+    pub save_kind: StaggerSaveKind,
+    pub save_dc: i32,
+    pub attacker_level: u8,
+    pub attacker_stat_mod: i32,
+    pub windup_total_s: f32,
+    pub time_to_impact_s: f32,
+    pub parryable: bool,
+    pub dodgeable: bool,
+    /// True strictly when a Perfect Parry reversed this threat back onto `attacker_sim_id`.
+    pub reversed_onto_attacker: bool,
+    pub anti_stunlock_cooldown_s: f32,
+    pub stagger_clip: &'static str,
+    pub stagger_duration_s: f32,
+    pub evade_cancel_at_s: f32,
+    pub telegraph_sfx: &'static str,
+    pub telegraph_color_rgb: [f32; 3],
+    pub bark_text: &'static str,
+}
+
+impl TelosStaggerThreat {
+    /// Constructs a canonical [`TelosStaggerThreat`] with verified windup bounds (`0.45..=0.85 s`),
+    /// anti-stunlock floor (`>= 3.5 s`), retail telegraph audio cue, and pure-ASCII bark text.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        threat_id: u64,
+        kind: TelosStaggerThreatKind,
+        phase: TelosStaggerThreatPhase,
+        attacker_sim_id: u32,
+        target_sim_id: u32,
+        origin_pos: Vec3,
+        impact_pos: Vec3,
+        save_dc: i32,
+        attacker_level: u8,
+        attacker_stat_mod: i32,
+        time_to_impact_s: f32,
+    ) -> Self {
+        let windup_total_s = kind
+            .windup_s()
+            .clamp(TELOS_STAGGER_MIN_WINDUP_S, TELOS_STAGGER_MAX_WINDUP_S);
+        let reversed_onto_attacker = phase == TelosStaggerThreatPhase::ReversedOnPerfectParry;
+        Self {
+            threat_id,
+            kind,
+            phase,
+            attacker_sim_id,
+            target_sim_id,
+            origin_pos,
+            impact_pos,
+            radius_m: kind.radius_m(),
+            save_kind: kind.save_kind(),
+            save_dc: save_dc.max(1),
+            attacker_level,
+            attacker_stat_mod,
+            windup_total_s,
+            time_to_impact_s: time_to_impact_s.clamp(0.0, windup_total_s),
+            parryable: kind.parryable(),
+            dodgeable: kind.dodgeable(),
+            reversed_onto_attacker,
+            anti_stunlock_cooldown_s: TELOS_STAGGER_ANTI_STUNLOCK_COOLDOWN_S,
+            stagger_clip: TELOS_STAGGER_CLIP_NAME,
+            stagger_duration_s: TELOS_STAGGER_DURATION_S,
+            evade_cancel_at_s: TELOS_STAGGER_EVADE_CANCEL_AT_S,
+            telegraph_sfx: kind.telegraph_sfx(),
+            telegraph_color_rgb: kind.telegraph_color_rgb(),
+            bark_text: kind.bark_text(),
+        }
+    }
+
+    /// True while this threat is actively telegraphing and accepting a parry / saber deflect.
+    #[inline]
+    pub fn is_parry_window_open(&self) -> bool {
+        self.phase == TelosStaggerThreatPhase::Telegraphing
+            && self.parryable
+            && self.time_to_impact_s > 0.0
+            && self.time_to_impact_s <= self.windup_total_s
+    }
+
+    /// True while this threat is actively telegraphing and can be dodged cleanly.
+    #[inline]
+    pub fn is_dodge_window_open(&self) -> bool {
+        self.phase == TelosStaggerThreatPhase::Telegraphing
+            && self.dodgeable
+            && self.time_to_impact_s > 0.0
+            && self.time_to_impact_s <= self.windup_total_s
+    }
+
+    /// True when this event requires a d20 Save-vs-DC check against `target_sim_id`.
+    #[inline]
+    pub fn is_save_check_due(&self) -> bool {
+        self.phase == TelosStaggerThreatPhase::Impact && !self.reversed_onto_attacker
+    }
+
+    /// Deterministic KOTOR II d20 Save-vs-DC preview helper matching Lane A's `stagger.rs`
+    /// (`1` always fails unless immune, `20` always saves, otherwise `roll + bonus < save_dc`).
+    /// Returns `true` iff `target_sim_id` is staggered.
+    #[inline]
+    pub fn resolve_deterministic_save(
+        &self,
+        defender_save_bonus: i32,
+        d20_roll: u8,
+        defender_immune: bool,
+    ) -> bool {
+        if !self.is_save_check_due() || defender_immune {
+            return false;
+        }
+        let roll = d20_roll.clamp(1, 20);
+        if roll == 1 {
+            return true;
+        }
+        if roll == 20 {
+            return false;
+        }
+        i32::from(roll).saturating_add(defender_save_bonus) < self.save_dc
+    }
+
+    /// Deterministic KOTOR II d20 Save-vs-DC helper that resolves `ReflexOrFortitude` using the
+    /// defender's higher of `Reflex` / `Fortitude` (preferring `Reflex` on ties), matching Lane A
+    /// `engine/rules/src/stagger.rs` 1:1.
+    /// Returns `(chosen_save, staggered)`.
+    #[inline]
+    pub fn resolve_deterministic_save_with_bonuses(
+        &self,
+        fort_bonus: i32,
+        reflex_bonus: i32,
+        will_bonus: i32,
+        d20_roll: u8,
+        defender_immune: bool,
+    ) -> (tsl_rules::Save, bool) {
+        let (save, bonus) = self
+            .save_kind
+            .resolve_save_for_bonuses(fort_bonus, reflex_bonus, will_bonus);
+        let staggered = self.resolve_deterministic_save(bonus, d20_roll, defender_immune);
+        (save, staggered)
+    }
+}
+
+/// Pure-Rust per-target anti-stunlock cooldown tracker and bounded outbound [`TelosStaggerThreat`]
+/// event queue shared by [`TelosMercTacticsController`] and [`crate::swoop_driveby::SwoopDrivebyState`].
+#[derive(Clone, Debug, Default)]
+pub struct TelosStaggerThreatQueue {
+    next_id: u64,
+    per_target_cooldown_s: HashMap<u32, f32>,
+    events: Vec<TelosStaggerThreat>,
+}
+
+impl TelosStaggerThreatQueue {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Allocates a strictly positive monotonic threat identifier linking Telegraph -> Resolution.
+    pub fn next_threat_id(&mut self) -> u64 {
+        self.next_id = self.next_id.wrapping_add(1).max(1);
+        self.next_id
+    }
+
+    /// Advances all per-target anti-stunlock cooldown timers by `dt` seconds.
+    /// Non-finite (`NaN` / `INFINITY`) or non-positive `dt` values are safely ignored so active
+    /// anti-stunlock immunity timers can never be wiped or poisoned.
+    pub fn tick(&mut self, dt: f32) {
+        if !dt.is_finite() || dt <= 0.0 {
+            return;
+        }
+        self.per_target_cooldown_s.retain(|_, rem| {
+            if !rem.is_finite() {
+                return false;
+            }
+            *rem = (*rem - dt).max(0.0);
+            *rem > 0.0
+        });
+    }
+
+    /// Returns `true` while `target_sim_id` is protected by the `>= 3.5 s` anti-stunlock grace window.
+    #[inline]
+    pub fn is_target_on_stagger_cooldown(&self, target_sim_id: u32) -> bool {
+        self.per_target_cooldown_s
+            .get(&target_sim_id)
+            .is_some_and(|&rem| rem.is_finite() && rem > 0.0)
+    }
+
+    /// Returns remaining anti-stunlock immunity time (seconds) for `target_sim_id`.
+    #[inline]
+    pub fn target_cooldown_remaining_s(&self, target_sim_id: u32) -> f32 {
+        self.per_target_cooldown_s
+            .get(&target_sim_id)
+            .copied()
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .unwrap_or(0.0)
+    }
+
+    /// Arms or extends `target_sim_id`'s anti-stunlock cooldown (strictly floored at `>= 3.5 s`).
+    /// Call strictly after a defender **fails** a stagger save (resisted hits must NOT arm this).
+    /// Non-finite `cooldown_s` inputs fall back safely to [`TELOS_STAGGER_ANTI_STUNLOCK_COOLDOWN_S`].
+    pub fn record_target_stagger_cooldown(&mut self, target_sim_id: u32, cooldown_s: f32) {
+        let sanitized = if cooldown_s.is_finite() {
+            cooldown_s
+        } else {
+            TELOS_STAGGER_ANTI_STUNLOCK_COOLDOWN_S
+        };
+        let clamped = sanitized.max(TELOS_STAGGER_ANTI_STUNLOCK_COOLDOWN_S);
+        let entry = self.per_target_cooldown_s.entry(target_sim_id).or_insert(0.0);
+        *entry = if entry.is_finite() {
+            entry.max(clamped)
+        } else {
+            clamped
+        };
+    }
+
+    /// Resolves a deterministic d20 save for `threat` and arms `target_sim_id`'s `>= 3.5 s`
+    /// anti-stunlock cooldown **strictly when the save fails** (resisted or immune hits leave
+    /// cooldown unarmed, matching Lane A `engine/rules/src/stagger.rs`).
+    ///
+    /// Returns `(chosen_save, staggered)`.
+    pub fn resolve_save_and_record_cooldown(
+        &mut self,
+        threat: &TelosStaggerThreat,
+        fort_bonus: i32,
+        reflex_bonus: i32,
+        will_bonus: i32,
+        d20_roll: u8,
+        defender_immune: bool,
+    ) -> (tsl_rules::Save, bool) {
+        let (save, staggered) = threat.resolve_deterministic_save_with_bonuses(
+            fort_bonus,
+            reflex_bonus,
+            will_bonus,
+            d20_roll,
+            defender_immune,
+        );
+        if staggered {
+            self.record_target_stagger_cooldown(
+                threat.target_sim_id,
+                threat.anti_stunlock_cooldown_s,
+            );
+        }
+        (save, staggered)
+    }
+
+    /// Pushes an arbitrary [`TelosStaggerThreat`] event onto the bounded outbound queue.
+    /// Enforces [`MAX_PENDING_STAGGER_EVENTS`] (`64`) by dropping oldest entries on overflow so
+    /// undrained queues can never grow unboundedly.
+    pub fn push(&mut self, threat: TelosStaggerThreat) {
+        if self.events.len() >= MAX_PENDING_STAGGER_EVENTS {
+            let excess = self.events.len() - MAX_PENDING_STAGGER_EVENTS + 1;
+            self.events.drain(..excess);
+        }
+        self.events.push(threat);
+    }
+
+    /// Emits an impact event while respecting active anti-stunlock cooldowns:
+    /// - If `target_sim_id` is already within its `>= 3.5 s` cooldown (from a prior **failed**
+    ///   save), emits `SuppressedByCooldown` (never stunlocking the defender!).
+    /// - Otherwise emits `Impact` **without pre-arming cooldown**: callers evaluate the d20 save
+    ///   and call [`Self::record_target_stagger_cooldown`] (or [`Self::resolve_save_and_record_cooldown`])
+    ///   strictly when the save FAILS so resisted hits never suppress subsequent staggers.
+    #[allow(clippy::too_many_arguments)]
+    pub fn emit_impact_or_cooldown(
+        &mut self,
+        threat_id: u64,
+        kind: TelosStaggerThreatKind,
+        attacker_sim_id: u32,
+        target_sim_id: u32,
+        origin_pos: Vec3,
+        impact_pos: Vec3,
+        save_dc: i32,
+        attacker_level: u8,
+        attacker_stat_mod: i32,
+    ) -> TelosStaggerThreat {
+        let phase = if self.is_target_on_stagger_cooldown(target_sim_id) {
+            TelosStaggerThreatPhase::SuppressedByCooldown
+        } else {
+            TelosStaggerThreatPhase::Impact
+        };
+        let ev = TelosStaggerThreat::new(
+            threat_id,
+            kind,
+            phase,
+            attacker_sim_id,
+            target_sim_id,
+            origin_pos,
+            impact_pos,
+            save_dc,
+            attacker_level,
+            attacker_stat_mod,
+            0.0,
+        );
+        self.push(ev);
+        ev
+    }
+
+    /// Drains all pending [`TelosStaggerThreat`] events emitted since the previous drain.
+    pub fn drain(&mut self) -> Vec<TelosStaggerThreat> {
+        std::mem::take(&mut self.events)
+    }
+
+    /// Read-only peek at queued events without draining.
+    #[inline]
+    pub fn pending(&self) -> &[TelosStaggerThreat] {
+        &self.events
+    }
+
+    /// Clears all pending events and anti-stunlock cooldowns (call on module transition / reset).
+    pub fn clear(&mut self) {
+        self.per_target_cooldown_s.clear();
+        self.events.clear();
+    }
+}
+
+/// Internal per-mercenary in-flight stagger windup tracker.
+#[derive(Clone, Copy, Debug)]
+struct ActiveMercStaggerWindup {
+    threat_id: u64,
+    kind: TelosStaggerThreatKind,
+    target_sim_id: u32,
+    origin_pos: Vec3,
+    impact_pos: Vec3,
+    save_dc: i32,
+    attacker_level: u8,
+    attacker_stat_mod: i32,
+    windup_total_s: f32,
+    elapsed_s: f32,
+}
+
+// ============================================================================
 // 7. Tactical Input Snapshots & Directive Output Types
 // ============================================================================
 
@@ -2073,6 +2737,10 @@ pub struct TelosMercTickResult {
     pub mount_requests: Vec<SwoopMountRequest>,
     pub droid_buff_orders: Vec<DroidMasterBuffOrder>,
     pub callouts: Vec<(u32, TacticalCalloutKind)>,
+    /// Save-gated stagger events drained exactly once for this tick (single-delivery contract:
+    /// `tick_campaign` drains `stagger_queue` into this field so callers reading `result.stagger_threats`
+    /// never leak queued events and never receive duplicates).
+    pub stagger_threats: Vec<TelosStaggerThreat>,
     pub alert_status: CampaignAlertStatus,
 }
 
@@ -2100,6 +2768,10 @@ struct MercMemory {
     last_burst_order: u64,
     phase_two_triggered: bool,
     droid_buff_cd_s: f32,
+    active_stagger: Option<ActiveMercStaggerWindup>,
+    stagger_ability_cd_s: f32,
+    /// Remaining stagger punish lock (s) after the player Perfect Parries this merc's heavy threat.
+    stagger_punish_s: f32,
 }
 
 impl MercMemory {
@@ -2128,6 +2800,9 @@ impl MercMemory {
             last_burst_order: 0,
             phase_two_triggered: false,
             droid_buff_cd_s: 1.5, // First Droid Master overdrive fires promptly once engaged!
+            active_stagger: None,
+            stagger_ability_cd_s: 0.0,
+            stagger_punish_s: 0.0,
         }
     }
 }
@@ -2140,6 +2815,7 @@ pub struct TelosMercTacticsController {
     sentries: HashMap<u32, SentryAlertState>,
     bike_reservations: HashMap<usize, u32>,
     backpedal_locks: HashMap<u32, f32>,
+    stagger_queue: TelosStaggerThreatQueue,
     engaged_patrol_groups: HashSet<MercGroupId>,
     patrol_search_hunt_active: bool,
     last_known_hunt_pos: Option<Vec3>,
@@ -2163,6 +2839,7 @@ impl TelosMercTacticsController {
             sentries: HashMap::new(),
             bike_reservations: HashMap::new(),
             backpedal_locks: HashMap::new(),
+            stagger_queue: TelosStaggerThreatQueue::new(),
             engaged_patrol_groups: HashSet::new(),
             patrol_search_hunt_active: false,
             last_known_hunt_pos: None,
@@ -2173,12 +2850,13 @@ impl TelosMercTacticsController {
         }
     }
 
-    /// Resets all fireteam memory, sentry states, and bike reservations cleanly (call on module change/reload).
+    /// Resets all fireteam memory, sentry states, stagger queues, and bike reservations cleanly.
     pub fn reset(&mut self) {
         self.mercs.clear();
         self.sentries.clear();
         self.bike_reservations.clear();
         self.backpedal_locks.clear();
+        self.stagger_queue.clear();
         self.engaged_patrol_groups.clear();
         self.patrol_search_hunt_active = false;
         self.last_known_hunt_pos = None;
@@ -2186,6 +2864,187 @@ impl TelosMercTacticsController {
         self.last_party_centroid = None;
         self.squad_callout_cd_s = 0.0;
         self.tick_counter = 0;
+    }
+
+    /// Drains any out-of-tick [`TelosStaggerThreat`] events (e.g. queued immediately by
+    /// [`Self::notify_parry_against_merc`] or [`Self::notify_target_dodged_threat`]).
+    ///
+    /// **Single-Delivery Contract:** [`Self::tick_campaign`] drains this same queue into
+    /// `TelosMercTickResult::stagger_threats` each tick, so reading `result.stagger_threats`
+    /// never leaks memory and calling `drain_stagger_threats()` out-of-tick never duplicates events.
+    pub fn drain_stagger_threats(&mut self) -> Vec<TelosStaggerThreat> {
+        self.stagger_queue.drain()
+    }
+
+    /// Cross-controller anti-stunlock bridge: arms or extends `target_sim_id`'s anti-stunlock
+    /// immunity cooldown (`>= 3.5 s`) strictly when `target_sim_id` **fails** a stagger save
+    /// (from this controller, `SwoopDrivebyState`, or `RedeemedPlaytest`). Resisted hits must NOT
+    /// call this method.
+    pub fn record_target_stagger_cooldown(&mut self, target_sim_id: u32, cooldown_s: f32) {
+        self.stagger_queue
+            .record_target_stagger_cooldown(target_sim_id, cooldown_s);
+    }
+
+    /// Evaluates a deterministic d20 save for `threat` and arms `target_sim_id`'s `>= 3.5 s`
+    /// anti-stunlock cooldown strictly if the save fails (resisted hits leave cooldown unarmed).
+    pub fn resolve_stagger_save_and_record_cooldown(
+        &mut self,
+        threat: &TelosStaggerThreat,
+        fort_bonus: i32,
+        reflex_bonus: i32,
+        will_bonus: i32,
+        d20_roll: u8,
+        defender_immune: bool,
+    ) -> (tsl_rules::Save, bool) {
+        self.stagger_queue.resolve_save_and_record_cooldown(
+            threat,
+            fort_bonus,
+            reflex_bonus,
+            will_bonus,
+            d20_roll,
+            defender_immune,
+        )
+    }
+
+    /// Returns remaining Perfect-Parry stagger punish recovery time (seconds) on `sim_id`.
+    #[inline]
+    pub fn stagger_punish_remaining_s(&self, sim_id: u32) -> f32 {
+        self.mercs
+            .get(&sim_id)
+            .map_or(0.0, |mm| mm.stagger_punish_s)
+    }
+
+    /// Returns live snapshots of every currently winding-up mercenary stagger telegraph for HUD/VFX display.
+    pub fn active_stagger_telegraphs(&self) -> Vec<TelosStaggerThreat> {
+        self.mercs
+            .iter()
+            .filter_map(|(&sim_id, mem)| {
+                let w = mem.active_stagger?;
+                let rem = (w.windup_total_s - w.elapsed_s).max(0.0);
+                Some(TelosStaggerThreat::new(
+                    w.threat_id,
+                    w.kind,
+                    TelosStaggerThreatPhase::Telegraphing,
+                    sim_id,
+                    w.target_sim_id,
+                    w.origin_pos,
+                    w.impact_pos,
+                    w.save_dc,
+                    w.attacker_level,
+                    w.attacker_stat_mod,
+                    rem,
+                ))
+            })
+            .collect()
+    }
+
+    /// Returns `true` while `target_sim_id` is protected by the `>= 3.5 s` anti-stunlock cooldown.
+    #[inline]
+    pub fn is_target_on_stagger_cooldown(&self, target_sim_id: u32) -> bool {
+        self.stagger_queue.is_target_on_stagger_cooldown(target_sim_id)
+    }
+
+    /// Returns remaining anti-stunlock immunity time (seconds) for `target_sim_id`.
+    #[inline]
+    pub fn target_stagger_cooldown_remaining_s(&self, target_sim_id: u32) -> f32 {
+        self.stagger_queue.target_cooldown_remaining_s(target_sim_id)
+    }
+
+    /// Notifies the controller that the player parried or deflected an active windup from `attacker_sim_id`.
+    ///
+    /// - Only succeeds when the active windup is `parryable` (Heavy Repeater focus burst or Heavy Melee cleave;
+    ///   concussion grenade volleys are non-parryable and must be dodged).
+    /// - On `is_perfect_parry == true`, emits [`TelosStaggerThreatPhase::ReversedOnPerfectParry`] with
+    ///   `reversed_onto_attacker = true` and opens a `1.4 s` punish window on the attacker.
+    /// - On standard parry, emits [`TelosStaggerThreatPhase::NegatedByParry`].
+    pub fn notify_parry_against_merc(
+        &mut self,
+        attacker_sim_id: u32,
+        is_perfect_parry: bool,
+    ) -> Option<TelosStaggerThreat> {
+        let w = {
+            let mem = self.mercs.get_mut(&attacker_sim_id)?;
+            let active = mem.active_stagger?;
+            if !active.kind.parryable() {
+                return None;
+            }
+            mem.active_stagger = None;
+            mem.stagger_ability_cd_s = active
+                .kind
+                .attacker_reuse_cooldown_s()
+                .max(if is_perfect_parry { 7.5 } else { 5.5 });
+            if is_perfect_parry {
+                mem.stagger_punish_s = mem
+                    .stagger_punish_s
+                    .max(TELOS_PERFECT_PARRY_PUNISH_WINDOW_S);
+                mem.kite_commit_s = 0.0;
+                mem.kite_target = None;
+                mem.flank_commit_s = 0.0;
+                mem.state = MercTacticalState::ForceInterrupted;
+            }
+            active
+        };
+        let (phase, resolved_target) = if is_perfect_parry {
+            (TelosStaggerThreatPhase::ReversedOnPerfectParry, attacker_sim_id)
+        } else {
+            (TelosStaggerThreatPhase::NegatedByParry, w.target_sim_id)
+        };
+        let ev = TelosStaggerThreat::new(
+            w.threat_id,
+            w.kind,
+            phase,
+            attacker_sim_id,
+            resolved_target,
+            w.origin_pos,
+            w.impact_pos,
+            w.save_dc,
+            w.attacker_level,
+            w.attacker_stat_mod,
+            0.0,
+        );
+        self.stagger_queue.push(ev);
+        Some(ev)
+    }
+
+    /// Notifies the controller that `target_sim_id` executed an evade/dodge through an active
+    /// dodgeable stagger windup (optionally scoped to a specific `threat_id`), negating it cleanly.
+    pub fn notify_target_dodged_threat(
+        &mut self,
+        target_sim_id: u32,
+        threat_id: Option<u64>,
+    ) -> Vec<TelosStaggerThreat> {
+        let mut negated = Vec::new();
+        for (&attacker_id, mem) in &mut self.mercs {
+            let Some(w) = mem.active_stagger else {
+                continue;
+            };
+            if w.target_sim_id != target_sim_id || !w.kind.dodgeable() {
+                continue;
+            }
+            if let Some(req_id) = threat_id
+                && w.threat_id != req_id
+            {
+                continue;
+            }
+            mem.active_stagger = None;
+            mem.stagger_ability_cd_s = w.kind.attacker_reuse_cooldown_s();
+            let ev = TelosStaggerThreat::new(
+                w.threat_id,
+                w.kind,
+                TelosStaggerThreatPhase::NegatedByDodge,
+                attacker_id,
+                target_sim_id,
+                w.origin_pos,
+                w.impact_pos,
+                w.save_dc,
+                w.attacker_level,
+                w.attacker_stat_mod,
+                0.0,
+            );
+            self.stagger_queue.push(ev);
+            negated.push(ev);
+        }
+        negated
     }
 
     /// Applies an anti-backpedal pin lock (e.g., [`FORWARD_DODGE_LIGHT_BACKPEDAL_LOCK_S`] = `2.6 s`
@@ -2289,11 +3148,15 @@ impl TelosMercTacticsController {
     ) -> TelosMercTickResult {
         let mut result = TelosMercTickResult::default();
         if in_dialog || !is_telos_surface_tactical_module(module) {
+            for mem in self.mercs.values_mut() {
+                mem.active_stagger = None;
+            }
             return result;
         }
         let dt = dt.clamp(0.0, 0.25);
         self.tick_counter = self.tick_counter.wrapping_add(1);
         self.squad_callout_cd_s = (self.squad_callout_cd_s - dt).max(0.0);
+        self.stagger_queue.tick(dt);
 
         // 1. Prune dead/despawned mercenaries immediately so quest deaths & bike reservations stay 100% clean.
         let alive_ids: HashSet<u32> = mercs
@@ -2439,6 +3302,8 @@ impl TelosMercTacticsController {
             mem.dismount_recovery_s = (mem.dismount_recovery_s - dt).max(0.0);
             mem.remount_cd_s = (mem.remount_cd_s - dt).max(0.0);
             mem.droid_buff_cd_s = (mem.droid_buff_cd_s - dt).max(0.0);
+            mem.stagger_ability_cd_s = (mem.stagger_ability_cd_s - dt).max(0.0);
+            mem.stagger_punish_s = (mem.stagger_punish_s - dt).max(0.0);
 
             if let Some(bike) = mem.reserved_bike
                 && !available_bike_set.contains(&bike)
@@ -2576,13 +3441,19 @@ impl TelosMercTacticsController {
             }
 
             // C) Force Power Interruption (Stun / Whirlwind / Push / Horror / Stasis / Knockdown / Mind Trick)
-            if m.force_cc.is_interrupted() {
+            //    OR active Perfect-Parry Stagger Punish recovery window (`1.4 s`).
+            let in_parry_punish = self
+                .mercs
+                .get(&m.sim_id)
+                .is_some_and(|mm| mm.stagger_punish_s > 0.0);
+            if m.force_cc.is_interrupted() || in_parry_punish {
                 self.release_reservation(m.sim_id);
                 if let Some(mem) = self.mercs.get_mut(&m.sim_id) {
                     mem.state = MercTacticalState::ForceInterrupted;
                     mem.kite_commit_s = 0.0;
                     mem.kite_target = None;
                     mem.flank_commit_s = 0.0;
+                    mem.active_stagger = None;
                 }
                 let active_weapon = self.mercs.get(&m.sim_id).map_or(ActiveWeaponMode::Ranged, |mm| mm.active_weapon);
                 directives[idx] = Some(MercTacticalDirective {
@@ -3215,7 +4086,258 @@ impl TelosMercTacticsController {
             }
         }
 
-        // 7. Collect outputs.
+        // 6c. Telos Surface Skill-Expression Save-Gated Stagger Windups & Resolution:
+        //   - (a) Heavy Repeater suppressive focus burst (Reflex DC 14+, 0.65 s windup)
+        //   - (b) Veteran / Commander close-range heavy melee cleave (Fortitude DC 16+, 0.55 s windup)
+        //   - (c) Uphill / Blockade concussion grenade volley (Reflex DC 15+, 0.80 s windup)
+        //   - Fair per-target anti-stunlock cooldown (>= 3.5 s), clean Force-CC cancellation,
+        //     and max 1 simultaneous stagger windup targeting the same party member.
+        let mut active_stagger_targets: HashSet<u32> = self
+            .mercs
+            .values()
+            .filter_map(|mm| mm.active_stagger.map(|w| w.target_sim_id))
+            .collect();
+
+        for (idx, dir_opt) in directives.iter().enumerate() {
+            let m = &mercs[idx];
+            let Some(d) = dir_opt else {
+                if let Some(mem) = self.mercs.get_mut(&m.sim_id) {
+                    mem.active_stagger = None;
+                }
+                continue;
+            };
+
+            let inactive_or_cc = !m.alive
+                || m.hp <= 0
+                || d.suppress_ground_ai
+                || m.force_cc.is_interrupted()
+                || matches!(
+                    d.state,
+                    MercTacticalState::Idle
+                        | MercTacticalState::ForceInterrupted
+                        | MercTacticalState::MountedOnSwoop { .. }
+                        | MercTacticalState::DismountRecovery
+                        | MercTacticalState::SprintingToSwoop { .. }
+                );
+            if inactive_or_cc {
+                if let Some(mem) = self.mercs.get_mut(&m.sim_id)
+                    && let Some(prev) = mem.active_stagger.take()
+                {
+                    active_stagger_targets.remove(&prev.target_sim_id);
+                }
+                continue;
+            }
+
+            // Advance any existing windup for this mercenary.
+            let existing = self.mercs.get_mut(&m.sim_id).and_then(|mm| mm.active_stagger.take());
+            if let Some(mut w) = existing {
+                w.elapsed_s += dt;
+                w.origin_pos = m.pos;
+                let live_target = living_party.iter().copied().find(|p| p.sim_id == w.target_sim_id);
+                let Some(tgt) = live_target else {
+                    active_stagger_targets.remove(&w.target_sim_id);
+                    continue;
+                };
+                // Melee cleave tracks adjacent target; grenade locks ground ring at throw origin!
+                if w.kind != TelosStaggerThreatKind::ConcussionGrenadeVolley {
+                    w.impact_pos = tgt.pos;
+                }
+
+                if w.elapsed_s < w.windup_total_s {
+                    if let Some(mem) = self.mercs.get_mut(&m.sim_id) {
+                        mem.active_stagger = Some(w);
+                    }
+                    continue;
+                }
+
+                // Windup finished -> resolve impact vs dodge / range / LOS / anti-stunlock cooldown!
+                active_stagger_targets.remove(&w.target_sim_id);
+                if let Some(mem) = self.mercs.get_mut(&m.sim_id) {
+                    mem.stagger_ability_cd_s = w.kind.attacker_reuse_cooldown_s();
+                }
+
+                let evaded_by_space = match w.kind {
+                    TelosStaggerThreatKind::ConcussionGrenadeVolley => {
+                        tgt.pos.truncate().distance(w.impact_pos.truncate()) > w.kind.radius_m()
+                    }
+                    TelosStaggerThreatKind::VeteranHeavyMeleeCleave => {
+                        tgt.pos.truncate().distance(m.pos.truncate()) > w.kind.radius_m() + 0.60
+                    }
+                    TelosStaggerThreatKind::HeavyRepeaterFocusBurst => {
+                        tgt.pos.truncate().distance(m.pos.truncate()) > 22.0
+                            || !walkmesh.has_clear_los(
+                                m.pos + Vec3::Z * self.config.eye_height_m,
+                                tgt.pos + Vec3::Z * 1.15,
+                            )
+                    }
+                    TelosStaggerThreatKind::SwoopRamShockwave => false,
+                };
+
+                if evaded_by_space {
+                    let ev = TelosStaggerThreat::new(
+                        w.threat_id,
+                        w.kind,
+                        TelosStaggerThreatPhase::NegatedByDodge,
+                        m.sim_id,
+                        w.target_sim_id,
+                        w.origin_pos,
+                        w.impact_pos,
+                        w.save_dc,
+                        w.attacker_level,
+                        w.attacker_stat_mod,
+                        0.0,
+                    );
+                    self.stagger_queue.push(ev);
+                } else {
+                    let _ = self.stagger_queue.emit_impact_or_cooldown(
+                        w.threat_id,
+                        w.kind,
+                        m.sim_id,
+                        w.target_sim_id,
+                        w.origin_pos,
+                        w.impact_pos,
+                        w.save_dc,
+                        w.attacker_level,
+                        w.attacker_stat_mod,
+                    );
+                }
+                continue;
+            }
+
+            // Evaluate initiating a new readable windup telegraph when attacker cooldown is ready.
+            let (ability_ready, in_phase_two) = self
+                .mercs
+                .get(&m.sim_id)
+                .map_or((false, false), |mm| (mm.stagger_ability_cd_s <= 0.0, mm.phase_two_triggered));
+            if !ability_ready {
+                continue;
+            }
+            let Some(tgt_id) = d.aim_target_id else {
+                continue;
+            };
+            if self.stagger_queue.is_target_on_stagger_cooldown(tgt_id)
+                || active_stagger_targets.contains(&tgt_id)
+            {
+                continue;
+            }
+            let Some(tgt) = living_party.iter().copied().find(|p| p.sim_id == tgt_id) else {
+                continue;
+            };
+            let dist = m.pos.truncate().distance(tgt.pos.truncate());
+
+            let has_heavy_repeater = m.role == MercCombatRole::HeavyGunner
+                || matches!(
+                    m.loadout.ranged_base_item,
+                    telos_roster::BASE_ITEM_HEAVY_REPEATER
+                        | telos_roster::BASE_ITEM_REPEATING_BLASTER
+                        | 21
+                );
+            // Strictly require BOTH Veteran/Commander tier AND attack-token permission (`d.allow_melee_attack`).
+            let is_veteran_or_commander = matches!(
+                m.role,
+                MercCombatRole::VanguardMelee
+                    | MercCombatRole::SquadLeader
+                    | MercCombatRole::CampElite
+                    | MercCombatRole::TsfBountyCriminal
+                    | MercCombatRole::MercenaryLeader
+            );
+            let can_heavy_cleave = is_veteran_or_commander
+                && d.active_weapon == ActiveWeaponMode::Melee
+                && d.allow_melee_attack
+                && dist <= TelosStaggerThreatKind::VeteranHeavyMeleeCleave.radius_m();
+            let can_repeater_focus = d.active_weapon == ActiveWeaponMode::Ranged
+                && d.allow_ranged_burst
+                && has_heavy_repeater
+                && (4.5..=19.0).contains(&dist);
+            // Gate concussion volleys on active ranged combat state AND attack-token permission
+            // (never firing while kiting backwards or still in out-of-LOS SearchAndHunt).
+            let in_grenade_combat_state = matches!(
+                d.state,
+                MercTacticalState::HighGroundHold { .. }
+                    | MercTacticalState::CrossfireSuppress { .. }
+                    | MercTacticalState::CrossfireFlank { .. }
+                    | MercTacticalState::DroidMasterRearCover { .. }
+                    | MercTacticalState::DroidScreenAdvance { .. }
+            );
+            let can_concussion_volley = d.active_weapon == ActiveWeaponMode::Ranged
+                && d.allow_ranged_burst
+                && in_grenade_combat_state
+                && !can_repeater_focus
+                && (6.0..=20.0).contains(&dist)
+                && matches!(
+                    m.role,
+                    MercCombatRole::RidgeMarksman
+                        | MercCombatRole::SquadLeader
+                        | MercCombatRole::DroidMaster
+                        | MercCombatRole::CombatDroid
+                        | MercCombatRole::CampElite
+                        | MercCombatRole::TsfBountyCriminal
+                        | MercCombatRole::MercenaryLeader
+                )
+                && walkmesh.has_clear_los(
+                    m.pos + Vec3::Z * self.config.eye_height_m,
+                    tgt.pos + Vec3::Z * 1.15,
+                );
+
+            let chosen_kind = if can_heavy_cleave {
+                Some(TelosStaggerThreatKind::VeteranHeavyMeleeCleave)
+            } else if can_repeater_focus {
+                Some(TelosStaggerThreatKind::HeavyRepeaterFocusBurst)
+            } else if can_concussion_volley {
+                Some(TelosStaggerThreatKind::ConcussionGrenadeVolley)
+            } else {
+                None
+            };
+
+            if let Some(kind) = chosen_kind {
+                let non_surge_tactical_bonus =
+                    d.tactical_attack_bonus - if in_phase_two { 2 } else { 0 };
+                let save_dc = compute_telos_stagger_dc(
+                    kind,
+                    m.role,
+                    in_phase_two,
+                    non_surge_tactical_bonus > 0,
+                );
+                let (attacker_level, attacker_stat_mod) =
+                    telos_role_stagger_level(m.role, in_phase_two);
+                let threat_id = self.stagger_queue.next_threat_id();
+                let windup_total_s = kind
+                    .windup_s()
+                    .clamp(TELOS_STAGGER_MIN_WINDUP_S, TELOS_STAGGER_MAX_WINDUP_S);
+                if let Some(mem) = self.mercs.get_mut(&m.sim_id) {
+                    mem.active_stagger = Some(ActiveMercStaggerWindup {
+                        threat_id,
+                        kind,
+                        target_sim_id: tgt.sim_id,
+                        origin_pos: m.pos,
+                        impact_pos: tgt.pos,
+                        save_dc,
+                        attacker_level,
+                        attacker_stat_mod,
+                        windup_total_s,
+                        elapsed_s: 0.0,
+                    });
+                }
+                active_stagger_targets.insert(tgt.sim_id);
+                let telegraph_ev = TelosStaggerThreat::new(
+                    threat_id,
+                    kind,
+                    TelosStaggerThreatPhase::Telegraphing,
+                    m.sim_id,
+                    tgt.sim_id,
+                    m.pos,
+                    tgt.pos,
+                    save_dc,
+                    attacker_level,
+                    attacker_stat_mod,
+                    windup_total_s,
+                );
+                self.stagger_queue.push(telegraph_ev);
+            }
+        }
+
+        // 7. Collect outputs (single-delivery drain of stagger_queue into result.stagger_threats).
+        result.stagger_threats = self.stagger_queue.drain();
         for dir in directives.into_iter().flatten() {
             if let Some(swap) = dir.weapon_swap {
                 result.weapon_swaps.push(swap);
@@ -5986,5 +7108,414 @@ mod tests {
             assert!(text.is_ascii(), "non-ASCII bark detected for {kind:?}: {text:?}");
             assert!(!text.is_empty());
         }
+        for kind in TelosStaggerThreatKind::ALL {
+            let text = kind.bark_text();
+            assert!(text.is_ascii(), "non-ASCII stagger bark detected for {kind:?}: {text:?}");
+            assert!(!text.is_empty());
+            assert!(
+                (TELOS_STAGGER_MIN_WINDUP_S..=TELOS_STAGGER_MAX_WINDUP_S).contains(&kind.windup_s()),
+                "windup for {kind:?} out of 0.45..=0.85 s bounds: {}",
+                kind.windup_s()
+            );
+            for ch in kind.telegraph_color_rgb() {
+                assert!(
+                    (0.0..=TELOS_TELEGRAPH_MAX_BLOOM_RGB).contains(&ch),
+                    "Rule 7 bloom-unsafe RGB channel {ch} on {kind:?} (must be <= 0.76)"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn stagger_threat_dc_scaling_save_kinds_and_deterministic_d20_resolution() {
+        // Verify canonical module scope + Lane A save-kind & clip-duration parity.
+        assert!(is_telos_stagger_gauntlet_module("231tel"));
+        assert!(is_telos_stagger_gauntlet_module("233tel"));
+        assert!(is_telos_stagger_gauntlet_module("232tel"));
+        assert!(!is_telos_stagger_gauntlet_module("204tel"));
+        assert!((TELOS_STAGGER_DURATION_S - 0.767).abs() < 1e-6);
+        assert!((TELOS_STAGGER_EVADE_CANCEL_AT_S - 0.567).abs() < 1e-6);
+        assert_eq!(MAX_PENDING_STAGGER_EVENTS, 64);
+        assert_eq!(StaggerSaveKind::Fortitude.as_rules_save(), tsl_rules::Save::Fort);
+        assert_eq!(StaggerSaveKind::Reflex.as_rules_save(), tsl_rules::Save::Reflex);
+        assert_eq!(StaggerSaveKind::Will.as_rules_save(), tsl_rules::Save::Will);
+        assert_eq!(StaggerSaveKind::ReflexOrFortitude.as_rules_save(), tsl_rules::Save::Reflex);
+        assert_eq!(StaggerSaveKind::from(tsl_rules::Save::Will), StaggerSaveKind::Will);
+        assert_eq!(
+            TelosStaggerThreatKind::SwoopRamShockwave.save_kind(),
+            StaggerSaveKind::ReflexOrFortitude
+        );
+
+        // Higher-of-Reflex/Fortitude selection (preferring Reflex on ties), matching Lane A stagger.rs.
+        assert_eq!(
+            StaggerSaveKind::ReflexOrFortitude.resolve_save_for_bonuses(8, 5, 10),
+            (tsl_rules::Save::Fort, 8)
+        );
+        assert_eq!(
+            StaggerSaveKind::ReflexOrFortitude.resolve_save_for_bonuses(5, 8, 10),
+            (tsl_rules::Save::Reflex, 8)
+        );
+        assert_eq!(
+            StaggerSaveKind::ReflexOrFortitude.resolve_save_for_bonuses(6, 6, 10),
+            (tsl_rules::Save::Reflex, 6)
+        );
+
+        // Exact baseline DCs for all 4 Telos Surface stagger threats.
+        assert_eq!(
+            compute_telos_stagger_dc(TelosStaggerThreatKind::HeavyRepeaterFocusBurst, MercCombatRole::HeavyGunner, false, false),
+            14
+        );
+        assert_eq!(
+            compute_telos_stagger_dc(TelosStaggerThreatKind::ConcussionGrenadeVolley, MercCombatRole::Rifleman, false, false),
+            15
+        );
+        assert_eq!(
+            compute_telos_stagger_dc(TelosStaggerThreatKind::VeteranHeavyMeleeCleave, MercCombatRole::Rifleman, false, false),
+            16
+        );
+        assert_eq!(
+            compute_telos_stagger_dc(TelosStaggerThreatKind::SwoopRamShockwave, MercCombatRole::Skirmisher, false, false),
+            16
+        );
+
+        // Escalating DC scaling for Officers, High Ground/Aura, and Phase-2 Commander (clamped <= 20).
+        let ridge_gren_dc = compute_telos_stagger_dc(
+            TelosStaggerThreatKind::ConcussionGrenadeVolley,
+            MercCombatRole::RidgeMarksman,
+            false,
+            true,
+        );
+        assert_eq!(ridge_gren_dc, 17); // 15 + 1 officer/specialist + 1 high ground
+        let leader_p2_cleave = compute_telos_stagger_dc(
+            TelosStaggerThreatKind::VeteranHeavyMeleeCleave,
+            MercCombatRole::MercenaryLeader,
+            true,
+            true,
+        );
+        assert_eq!(leader_p2_cleave, 20); // 16 + 2 boss + 1 phase2 + 1 aura
+
+        // Deterministic d20 resolution (nat 1 always fails, nat 20 always saves, immunity blocks).
+        let impact = TelosStaggerThreat::new(
+            1,
+            TelosStaggerThreatKind::HeavyRepeaterFocusBurst,
+            TelosStaggerThreatPhase::Impact,
+            101,
+            1,
+            Vec3::ZERO,
+            Vec3::X * 8.0,
+            14,
+            8,
+            2,
+            0.0,
+        );
+        assert_eq!(impact.save_kind, StaggerSaveKind::Reflex);
+        assert!((impact.stagger_duration_s - 0.767).abs() < 1e-6);
+        assert!((impact.evade_cancel_at_s - 0.567).abs() < 1e-6);
+        assert!(impact.is_save_check_due());
+        assert!(impact.resolve_deterministic_save(5, 8, false));   // 8 + 5 = 13 < 14 -> staggered
+        assert!(!impact.resolve_deterministic_save(5, 9, false));  // 9 + 5 = 14 >= 14 -> saved
+        assert!(impact.resolve_deterministic_save(25, 1, false));  // nat 1 -> fails
+        assert!(!impact.resolve_deterministic_save(-5, 20, false));// nat 20 -> saves
+        assert!(!impact.resolve_deterministic_save(-5, 1, true));  // immune -> never staggered
+
+        // Queue overflow cap (MAX_PENDING_STAGGER_EVENTS == 64 drops oldest) + NaN/INF tick safety.
+        let mut q = TelosStaggerThreatQueue::new();
+        for _ in 0..80 {
+            let tid = q.next_threat_id();
+            let _ = q.emit_impact_or_cooldown(
+                tid,
+                TelosStaggerThreatKind::SwoopRamShockwave,
+                200,
+                1,
+                Vec3::ZERO,
+                Vec3::X * 3.0,
+                16,
+                8,
+                2,
+            );
+        }
+        assert_eq!(q.pending().len(), MAX_PENDING_STAGGER_EVENTS);
+        assert_eq!(q.pending()[0].threat_id, 17, "oldest 16 events must be dropped on overflow");
+        assert_eq!(q.pending()[MAX_PENDING_STAGGER_EVENTS - 1].threat_id, 80);
+        // Emitting Impact must NEVER pre-arm anti-stunlock cooldown before save resolution!
+        assert!(!q.is_target_on_stagger_cooldown(1));
+
+        // Guard tick(dt) against NaN / +/-INF / negative dt so active cooldowns are never wiped.
+        q.record_target_stagger_cooldown(1, TELOS_STAGGER_ANTI_STUNLOCK_COOLDOWN_S);
+        q.tick(f32::NAN);
+        q.tick(f32::INFINITY);
+        q.tick(f32::NEG_INFINITY);
+        q.tick(-4.0);
+        q.tick(0.0);
+        assert!(q.is_target_on_stagger_cooldown(1));
+        assert!((q.target_cooldown_remaining_s(1) - TELOS_STAGGER_ANTI_STUNLOCK_COOLDOWN_S).abs() < 1e-6);
+
+        // Non-finite cooldown inputs fall back cleanly to finite 3.5 s baseline.
+        q.record_target_stagger_cooldown(2, f32::NAN);
+        q.record_target_stagger_cooldown(3, f32::INFINITY);
+        assert!((q.target_cooldown_remaining_s(2) - TELOS_STAGGER_ANTI_STUNLOCK_COOLDOWN_S).abs() < 1e-6);
+        assert!((q.target_cooldown_remaining_s(3) - TELOS_STAGGER_ANTI_STUNLOCK_COOLDOWN_S).abs() < 1e-6);
+    }
+
+    #[test]
+    fn heavy_repeater_and_concussion_volley_telegraph_timing_dodge_and_anti_stunlock_immunity() {
+        let mut ctrl = TelosMercTacticsController::default();
+        let wm = MockWalkmesh { ground_z: 1.0, ..MockWalkmesh::default() };
+        let mut swoops = NullSwoopBridge;
+        let party = [mk_party_member(1, Vec3::new(0.0, 0.0, 1.0), true, true)];
+
+        // 1. Heavy Gunner triggers HeavyRepeaterFocusBurst (Reflex DC 14, 0.65 s windup).
+        let gunner = mk_merc(
+            950,
+            MercCombatRole::HeavyGunner,
+            telos_roster::BASE_ITEM_HEAVY_REPEATER,
+            Vec3::new(10.0, 0.0, 1.0),
+        );
+        let r0 = ctrl.tick("231tel", false, 0.05, &[gunner.clone()], &party, &wm, &mut swoops);
+        assert_eq!(r0.stagger_threats.len(), 1);
+        let tele = r0.stagger_threats[0];
+        assert_eq!(tele.kind, TelosStaggerThreatKind::HeavyRepeaterFocusBurst);
+        assert_eq!(tele.phase, TelosStaggerThreatPhase::Telegraphing);
+        assert_eq!(tele.save_kind, StaggerSaveKind::Reflex);
+        assert_eq!(tele.save_dc, 14);
+        assert!((tele.windup_total_s - 0.65).abs() < 1e-4);
+        assert!(tele.is_parry_window_open());
+        assert!(tele.is_dodge_window_open());
+        assert_eq!(ctrl.active_stagger_telegraphs().len(), 1);
+
+        // Advance through 0.65 s windup -> Impact fires WITHOUT pre-arming cooldown before the save roll!
+        let mut impact_ev = None;
+        for _ in 0..14 {
+            let r = ctrl.tick("231tel", false, 0.05, &[gunner.clone()], &party, &wm, &mut swoops);
+            if let Some(ev) = r.stagger_threats.iter().find(|e| e.phase == TelosStaggerThreatPhase::Impact) {
+                assert_eq!(ev.threat_id, tele.threat_id);
+                assert_eq!(ev.save_dc, 14);
+                assert_eq!(ev.save_kind, StaggerSaveKind::Reflex);
+                impact_ev = Some(*ev);
+                break;
+            }
+        }
+        let impact_ev = impact_ev.expect("HeavyRepeaterFocusBurst must emit Impact after 0.65 s windup");
+        assert!(
+            !ctrl.is_target_on_stagger_cooldown(1),
+            "Impact must NOT pre-arm anti-stunlock cooldown before the d20 save roll"
+        );
+
+        // A RESISTED save must NOT arm cooldown (resisted hits never suppress subsequent staggers).
+        let (res_save, res_staggered) =
+            ctrl.resolve_stagger_save_and_record_cooldown(&impact_ev, 4, 9, 4, 10, false);
+        assert_eq!(res_save, tsl_rules::Save::Reflex);
+        assert!(!res_staggered);
+        assert!(!ctrl.is_target_on_stagger_cooldown(1));
+
+        // A FAILED save strictly arms >= 3.5 s anti-stunlock cooldown!
+        let (fail_save, fail_staggered) =
+            ctrl.resolve_stagger_save_and_record_cooldown(&impact_ev, 4, 3, 4, 5, false);
+        assert_eq!(fail_save, tsl_rules::Save::Reflex);
+        assert!(fail_staggered);
+        assert!(ctrl.is_target_on_stagger_cooldown(1));
+        assert!(ctrl.target_stagger_cooldown_remaining_s(1) >= TELOS_STAGGER_ANTI_STUNLOCK_COOLDOWN_S - 0.1);
+
+        // 2. While target 1 is on anti-stunlock cooldown, a second veteran CANNOT initiate a stunlock!
+        let grenadier = mk_merc(
+            951,
+            MercCombatRole::SquadLeader,
+            telos_roster::BASE_ITEM_DISRUPTOR_RIFLE,
+            Vec3::new(11.0, 2.0, 1.0),
+        );
+        let r_locked = ctrl.tick("231tel", false, 0.10, &[grenadier.clone()], &party, &wm, &mut swoops);
+        assert!(
+            r_locked.stagger_threats.is_empty(),
+            "anti-stunlock cooldown must block chained stagger windups for >= 3.5 s"
+        );
+
+        // Advance 3.6 s so cooldown expires -> Grenadier launches ConcussionGrenadeVolley (Reflex DC 15+1=16, 0.80 s)!
+        for _ in 0..36 {
+            let _ = ctrl.tick("231tel", false, 0.10, &[], &party, &wm, &mut swoops);
+        }
+        assert!(!ctrl.is_target_on_stagger_cooldown(1));
+
+        let r_gren = ctrl.tick("231tel", false, 0.05, &[grenadier.clone()], &party, &wm, &mut swoops);
+        let gtele = r_gren
+            .stagger_threats
+            .iter()
+            .find(|e| e.kind == TelosStaggerThreatKind::ConcussionGrenadeVolley)
+            .copied()
+            .expect("grenadier should launch ConcussionGrenadeVolley once cooldown expires");
+        assert_eq!(gtele.phase, TelosStaggerThreatPhase::Telegraphing);
+        assert_eq!(gtele.save_kind, StaggerSaveKind::Reflex);
+        assert!((gtele.windup_total_s - 0.80).abs() < 1e-4);
+        assert!(!gtele.parryable, "concussion grenade AoE is dodgeable, not parryable");
+        assert!(ctrl.notify_parry_against_merc(951, true).is_none());
+
+        // Player runs outside the 4.2 m concussion blast ring before 0.80 s detonates -> NegatedByDodge!
+        let dodged_party = [mk_party_member(1, Vec3::new(-6.0, 0.0, 1.0), true, true)];
+        let mut saw_dodged = false;
+        for _ in 0..17 {
+            let r = ctrl.tick("231tel", false, 0.05, &[grenadier.clone()], &dodged_party, &wm, &mut swoops);
+            if r.stagger_threats.iter().any(|e| e.phase == TelosStaggerThreatPhase::NegatedByDodge) {
+                saw_dodged = true;
+                break;
+            }
+        }
+        assert!(saw_dodged, "evacuating outside concussion radius must emit NegatedByDodge");
+        // Single-delivery contract: tick_campaign already drained stagger_queue -> zero leak, zero duplicates!
+        assert!(ctrl.drain_stagger_threats().is_empty());
+
+        // Cross-controller anti-stunlock bridge: recording a cooldown blocks merc windups immediately.
+        ctrl.record_target_stagger_cooldown(1, 2.0); // Floored strictly to >= 3.5 s!
+        assert!(ctrl.target_stagger_cooldown_remaining_s(1) >= TELOS_STAGGER_ANTI_STUNLOCK_COOLDOWN_S - 1e-4);
+        let r_bridged = ctrl.tick("231tel", false, 0.05, &[gunner], &party, &wm, &mut swoops);
+        assert!(r_bridged.stagger_threats.is_empty());
+    }
+
+    #[test]
+    fn veteran_heavy_melee_cleave_parry_negation_perfect_reversal_and_force_cc_cancel() {
+        let mut ctrl = TelosMercTacticsController::default();
+        let wm = MockWalkmesh { ground_z: 1.0, ..MockWalkmesh::default() };
+        let mut swoops = NullSwoopBridge;
+        let party = [mk_party_member(1, Vec3::new(0.0, 0.0, 1.0), true, true)];
+
+        // 0. Rank-and-file Rifleman swapped to CQC melee MUST NOT throw VeteranHeavyMeleeCleave!
+        let grunt_cqc = mk_merc(
+            959,
+            MercCombatRole::Rifleman,
+            telos_roster::BASE_ITEM_BLASTER_RIFLE,
+            Vec3::new(2.0, 0.0, 1.0),
+        );
+        let r_grunt = ctrl.tick("231tel", false, 0.05, &[grunt_cqc], &party, &wm, &mut swoops);
+        assert!(
+            !r_grunt
+                .stagger_threats
+                .iter()
+                .any(|e| e.kind == TelosStaggerThreatKind::VeteranHeavyMeleeCleave),
+            "rank-and-file Rifleman must never throw VeteranHeavyMeleeCleave"
+        );
+
+        // 1. Veteran VanguardMelee triggers VeteranHeavyMeleeCleave (Fortitude DC 16+1=17, 0.55 s).
+        let mut vanguard = mk_merc(
+            960,
+            MercCombatRole::VanguardMelee,
+            telos_roster::BASE_ITEM_FORCE_PIKE,
+            Vec3::new(2.0, 0.0, 1.0),
+        );
+        let r0 = ctrl.tick("231tel", false, 0.05, &[vanguard.clone()], &party, &wm, &mut swoops);
+        let tele = r0.stagger_threats[0];
+        assert_eq!(tele.kind, TelosStaggerThreatKind::VeteranHeavyMeleeCleave);
+        assert_eq!(tele.save_kind, StaggerSaveKind::Fortitude);
+        assert_eq!(tele.save_dc, 17);
+        assert!((tele.windup_total_s - 0.55).abs() < 1e-4);
+        assert!(tele.is_parry_window_open());
+        assert!(ctrl.drain_stagger_threats().is_empty(), "single-delivery: queue empty after tick");
+
+        // Perfect parry negates threat, reverses stagger onto attacker, AND opens real 1.4 s punish lock!
+        let rev = ctrl
+            .notify_parry_against_merc(960, true)
+            .expect("perfect parry reverses melee cleave");
+        assert_eq!(rev.phase, TelosStaggerThreatPhase::ReversedOnPerfectParry);
+        assert!(rev.reversed_onto_attacker);
+        assert_eq!(rev.target_sim_id, 960);
+        assert!(!rev.is_save_check_due());
+        assert!(ctrl.active_stagger_telegraphs().is_empty());
+        assert!((ctrl.stagger_punish_remaining_s(960) - TELOS_PERFECT_PARRY_PUNISH_WINDOW_S).abs() < 1e-4);
+        // Draining out-of-tick delivers the parry event once and does NOT duplicate on next tick!
+        let out_of_tick = ctrl.drain_stagger_threats();
+        assert_eq!(out_of_tick.len(), 1);
+        assert_eq!(out_of_tick[0].phase, TelosStaggerThreatPhase::ReversedOnPerfectParry);
+
+        // During the 1.4 s punish window, the parried merc is locked in ForceInterrupted with zero attacks/move!
+        let r_punish = ctrl.tick("231tel", false, 0.20, &[vanguard.clone()], &party, &wm, &mut swoops);
+        assert_eq!(r_punish.directives[0].state, MercTacticalState::ForceInterrupted);
+        assert!(!r_punish.directives[0].allow_melee_attack);
+        assert!(r_punish.directives[0].move_target.is_none());
+        assert!(r_punish.stagger_threats.is_empty(), "no duplicate delivery of already-drained parry event");
+
+        // Advance past 1.4 s punish window -> merc recovers cleanly!
+        for _ in 0..13 {
+            let _ = ctrl.tick("231tel", false, 0.10, &[vanguard.clone()], &party, &wm, &mut swoops);
+        }
+        assert_eq!(ctrl.stagger_punish_remaining_s(960), 0.0);
+        let r_recov = ctrl.tick("231tel", false, 0.05, &[vanguard.clone()], &party, &wm, &mut swoops);
+        assert_eq!(r_recov.directives[0].state, MercTacticalState::CqcMeleeEngage { target_id: 1 });
+
+        // 2. Commander in Phase-2 triggers Fortitude DC 19 heavy cleave; Force Stun cancels cleanly!
+        let mut leader = mk_merc(
+            961,
+            MercCombatRole::MercenaryLeader,
+            telos_roster::BASE_ITEM_VIBROSWORD,
+            Vec3::new(2.2, 0.0, 1.0),
+        );
+        leader.hp = 40;
+        leader.max_hp = 120;
+        leader.loadout = MercWeaponLoadout::for_role(
+            MercCombatRole::MercenaryLeader,
+            telos_roster::BASE_ITEM_VIBROSWORD,
+            1,
+        );
+        let r_boss = ctrl.tick("233tel", false, 0.05, &[leader.clone()], &party, &wm, &mut swoops);
+        let btele = r_boss
+            .stagger_threats
+            .iter()
+            .find(|e| e.kind == TelosStaggerThreatKind::VeteranHeavyMeleeCleave)
+            .copied()
+            .expect("Phase-2 commander melee cleave telegraph");
+        assert_eq!(btele.save_kind, StaggerSaveKind::Fortitude);
+        assert_eq!(btele.save_dc, 19); // 16 + 2 boss + 1 phase2
+
+        // Force Stun cancels active windup with zero phantom Impact!
+        leader.force_cc.stunned = true;
+        let r_cc = ctrl.tick("233tel", false, 0.05, &[leader], &party, &wm, &mut swoops);
+        assert!(r_cc.stagger_threats.is_empty());
+        assert!(ctrl.active_stagger_telegraphs().is_empty());
+
+        // 3. Direct queue anti-stunlock check: Impact does NOT pre-arm cooldown; a resisted save
+        //    leaves cooldown unarmed, while a FAILED save arms cooldown so the next hit is suppressed.
+        let mut q = TelosStaggerThreatQueue::new();
+        let id1 = q.next_threat_id();
+        let e1 = q.emit_impact_or_cooldown(
+            id1,
+            TelosStaggerThreatKind::VeteranHeavyMeleeCleave,
+            960,
+            1,
+            Vec3::X * 2.0,
+            Vec3::ZERO,
+            16,
+            9,
+            2,
+        );
+        assert_eq!(e1.phase, TelosStaggerThreatPhase::Impact);
+        assert!(!q.is_target_on_stagger_cooldown(1), "Impact must not pre-arm cooldown before save");
+        assert_eq!(
+            q.resolve_save_and_record_cooldown(&e1, 10, 4, 4, 12, false),
+            (tsl_rules::Save::Fort, false)
+        );
+        assert!(!q.is_target_on_stagger_cooldown(1), "resisted save must not arm cooldown");
+        assert_eq!(
+            q.resolve_save_and_record_cooldown(&e1, 2, 4, 4, 5, false),
+            (tsl_rules::Save::Fort, true)
+        );
+        assert!(q.is_target_on_stagger_cooldown(1), "failed save must arm >= 3.5 s cooldown");
+        let id2 = q.next_threat_id();
+        let e2 = q.emit_impact_or_cooldown(
+            id2,
+            TelosStaggerThreatKind::HeavyRepeaterFocusBurst,
+            961,
+            1,
+            Vec3::X * 8.0,
+            Vec3::ZERO,
+            14,
+            8,
+            2,
+        );
+        assert_eq!(e2.phase, TelosStaggerThreatPhase::SuppressedByCooldown);
+        assert!(!e2.is_save_check_due());
+
+        // Verify explicit dodge notification also works cleanly on an active windup.
+        vanguard.sim_id = 962;
+        let _ = ctrl.tick("231tel", false, 0.05, &[vanguard], &party, &wm, &mut swoops);
+        let dodged = ctrl.notify_target_dodged_threat(1, None);
+        assert_eq!(dodged.len(), 1);
+        assert_eq!(dodged[0].phase, TelosStaggerThreatPhase::NegatedByDodge);
+        let _ = ctrl.drain_stagger_threats();
     }
 }
