@@ -74,6 +74,9 @@ pub const GLOBAL_CIT_TSF_OPEN: &str = "PR_CIT_TSF_OPEN";
 pub const GLOBAL_TSF_PATROL_Q: &str = "PR_TSF_PATROL_Q";
 /// Idempotent one-time dialogue & choice bitmask for TSF Dispatch (`u8` bits `0..=7`).
 pub const GLOBAL_TSF_DISPATCH_F: &str = "PR_TSF_DISPATCH_F";
+/// Idempotent one-time bitmask for Officer Mei-Lin Korr's paired WIS/INT Exile Cycles checks
+/// (`Image::extended`, 0 vanilla slots; bit 0 = WIS 14 empathy, bit 1 = INT 15 Cycle synthesis).
+pub const GLOBAL_TSF_CYCLE_F: &str = "PR_TSF_CYCLE_F";
 /// Shared TSF completed orbital interdiction sorties counter written by `citadel_orbital::apply_mission_result`.
 pub const GLOBAL_CIT_TSF_OPS: &str = "PR_CIT_TSF_OPS";
 
@@ -110,6 +113,10 @@ pub const FLAG_HAIL_PURPLE: u8 = 1 << 4;
 pub const FLAG_HAIL_XP_PAID: u8 = 1 << 5;
 pub const FLAG_TOPO_BRIEFED: u8 = 1 << 6;
 pub const FLAG_OPS_COMP_BONUS: u8 = 1 << 7;
+
+// `PR_TSF_CYCLE_F` bit definitions (Escape-safe one-shot WIS/INT Exile Cycles reflections).
+pub const FLAG_KORR_WIS_CYCLE: u8 = 1 << 0;
+pub const FLAG_KORR_INT_CYCLE: u8 = 1 << 1;
 
 // --- Templates, Tags, Dialogues & Custom Scripts (ALL <= 16 lowercase ASCII bytes) ------------------
 
@@ -158,6 +165,8 @@ const S_CHK_HAIL_DS: &str = "pr_td_c_hds";
 const S_CHK_HAIL_INT: &str = "pr_td_c_hint";
 const S_CHK_HAIL_PURP: &str = "pr_td_c_hprp";
 const S_CHK_NO_CMP_B: &str = "pr_td_c_ncmp";
+const S_CHK_KORR_WIS: &str = "pr_td_c_kwis";
+const S_CHK_KORR_INT: &str = "pr_td_c_kint";
 
 const S_ACT_HAIL_CLR: &str = "pr_td_a_hclr";
 const S_ACT_HAIL_INT: &str = "pr_td_a_hint";
@@ -178,6 +187,8 @@ const S_ACT_OPS_CMP: &str = "pr_td_a_ocmp";
 const S_ACT_LAUNCH_P1: &str = "pr_td_a_ln1";
 const S_ACT_LAUNCH_P2: &str = "pr_td_a_ln2";
 const S_ACT_LAUNCH_FR: &str = "pr_td_a_lnf";
+const S_ACT_KORR_WIS: &str = "pr_td_a_kwis";
+const S_ACT_KORR_INT: &str = "pr_td_a_kint";
 
 // --- Verified `202tel` & `003ebo` Spatial Ground Truth ----------------------------------------------
 
@@ -237,6 +248,7 @@ const FACTION_STANDARD_NEUTRAL: u32 = 5;
 const ALIGN_DARK: i32 = 3;
 /// `CreatureRules::ability_modifiers` uses NWScript/rules order: `[STR(0), DEX(1), CON(2), INT(3), WIS(4), CHA(5)]`.
 const NW_ABILITY_INT: usize = 3;
+const NW_ABILITY_WIS: usize = 4;
 const SKILL_COMPUTER_USE: u8 = 0;
 
 // --- Officer Mei-Lin Korr Clean Realistic Adult `PR_Human_v1` Character Spec ------------------------
@@ -412,6 +424,7 @@ pub fn ensure_globals_server(server: &mut Server) {
         GLOBAL_CIT_TSF_OPEN,
         GLOBAL_TSF_PATROL_Q,
         GLOBAL_TSF_DISPATCH_F,
+        GLOBAL_TSF_CYCLE_F,
         GLOBAL_CIT_TSF_OPS,
         GLOBAL_REP_TSF,
         GLOBAL_REP_EXCH,
@@ -650,6 +663,20 @@ fn speaker_int_score(runner: &Runner) -> i32 {
     effective.max(10 + bonus.saturating_mul(2))
 }
 
+fn speaker_wis_score(runner: &Runner) -> i32 {
+    let Some(exile) = exile_pc(runner) else {
+        return 10;
+    };
+    let Some(c) = runner.creature_of(exile) else {
+        return 10;
+    };
+    // Sum base GFF WIS (`abilities[3]`) + equipped implants/gear + active buffs while honoring
+    // `rules.ability_modifiers[4]` (`NW_ABILITY_WIS`) with zero INT/WIS index crossover.
+    let effective = i32::from(crate::torment_philosophy::exile_effective_wisdom(runner));
+    let bonus = i32::from(c.data.stats.rules.ability_modifiers[NW_ABILITY_WIS]);
+    effective.max(10 + bonus.saturating_mul(2))
+}
+
 fn speaker_computer_use(runner: &mut Runner) -> i32 {
     use tsl_world::rules::Rules as _;
     let Some(exile) = exile_pc(runner) else {
@@ -769,6 +796,19 @@ fn set_dispatch_flag_once(runner: &mut Runner, bit: u8) -> bool {
 
 fn has_dispatch_flag(runner: &Runner, bit: u8) -> bool {
     (get_global(runner, GLOBAL_TSF_DISPATCH_F) & bit) != 0
+}
+
+fn set_cycle_flag_once(runner: &mut Runner, bit: u8) -> bool {
+    let cur = get_global(runner, GLOBAL_TSF_CYCLE_F);
+    if (cur & bit) != 0 {
+        return false;
+    }
+    set_global(runner, GLOBAL_TSF_CYCLE_F, cur | bit);
+    true
+}
+
+fn has_cycle_flag(runner: &Runner, bit: u8) -> bool {
+    (get_global(runner, GLOBAL_TSF_CYCLE_F) & bit) != 0
 }
 
 // --- Walkmesh & Dynamic Lighting (`202tel` Adjoining TSF Back Offices + Shuttle Hangar) -------------
@@ -1263,13 +1303,17 @@ pub fn register_dialogues(runner: &mut Runner) {
     ensure_globals(runner);
     let _ = crate::faction_bridge::poll_and_sync(runner);
     let status = dispatch_status(&runner.server);
+    let orb = crate::citadel_orbital::read_orbital_state(runner);
     let dossier_summary = crate::faction_bridge::format_faction_dossier_summary(runner);
     let dossier_dlg = crate::faction_bridge::build_faction_dossier_dlg(runner);
     let d = &mut runner.server.dialogue;
     d.register_custom_dlg(crate::faction_bridge::DLG_FACTION_DOSSIER, dossier_dlg);
     d.register_custom_dlg(DLG_TSF_HAIL, build_tsf_hail_dlg(status.sponsor));
     d.register_custom_dlg(DLG_TSF_PORTAL, build_portal_dlg());
-    d.register_custom_dlg(DLG_TSF_KORR, build_korr_office_dlg(status));
+    d.register_custom_dlg(
+        DLG_TSF_KORR,
+        build_korr_office_dlg_with_orbital(status, orb.prosperity, orb.tsf_ops_completed),
+    );
     d.register_custom_dlg(
         DLG_TSF_OPSTERM,
         build_ops_terminal_dlg_with_dossier(status, &dossier_summary),
@@ -1490,6 +1534,12 @@ pub fn run_custom_dialogue_script(
         S_CHK_NO_CMP_B => Some(Some(i32::from(
             speaker_computer_use(runner) >= 10 && !has_dispatch_flag(runner, FLAG_OPS_COMP_BONUS),
         ))),
+        S_CHK_KORR_WIS => Some(Some(i32::from(
+            speaker_wis_score(runner) >= 14 && !has_cycle_flag(runner, FLAG_KORR_WIS_CYCLE),
+        ))),
+        S_CHK_KORR_INT => Some(Some(i32::from(
+            speaker_int_score(runner) >= 15 && !has_cycle_flag(runner, FLAG_KORR_INT_CYCLE),
+        ))),
 
         // --- Post-Polar Hail Actions ---
         S_ACT_HAIL_CLR => {
@@ -1615,6 +1665,21 @@ pub fn run_custom_dialogue_script(
                     set_global(runner, GLOBAL_TSF_PATROL_Q, TsfPatrolStage::Warrant2Active as u8);
                 }
                 PENDING_CITADEL_TSF_LAUNCH.store(LAUNCH_PATROL_WARRANT_2, Ordering::Release);
+            }
+            Some(None)
+        }
+        S_ACT_KORR_WIS => {
+            if speaker_wis_score(runner) >= 14 && set_cycle_flag_once(runner, FLAG_KORR_WIS_CYCLE) {
+                award_xp(runner, object, 150);
+                signed_rep_add(runner, GLOBAL_REP_TSF, 2);
+            }
+            Some(None)
+        }
+        S_ACT_KORR_INT => {
+            if speaker_int_score(runner) >= 15 && set_cycle_flag_once(runner, FLAG_KORR_INT_CYCLE) {
+                award_xp(runner, object, 175);
+                signed_rep_add(runner, GLOBAL_REP_TSF, 3);
+                signed_rep_add(runner, GLOBAL_REP_REPUB, 2);
             }
             Some(None)
         }
@@ -2026,8 +2091,20 @@ pub fn build_portal_dlg() -> Dlg {
 // --- 3. Officer Mei-Lin Korr In-Person Back Office Dialogue (`pr_tsf_korr`) -------------------------
 
 pub fn build_korr_office_dlg(status: TsfDispatchStatus) -> Dlg {
+    build_korr_office_dlg_with_orbital(status, crate::citadel_orbital::BASELINE_PROSPERITY, 0)
+}
+
+pub fn build_korr_office_dlg_with_orbital(
+    status: TsfDispatchStatus,
+    orbital_prosperity: u8,
+    tsf_ops_completed: u8,
+) -> Dlg {
     let leader = status.sponsor.leader_name();
     let bay = status.sponsor.docking_bay_label();
+    let cycle_brief = crate::citadel_orbital::orbital_cycle_chokepoint_brief(
+        orbital_prosperity,
+        tsf_ops_completed,
+    );
 
     let e0_text = format!(
         "Look who finally walked past the staging crates. Welcome to the quiet half of TSF Headquarters -- Officer Mei-Lin Korr, live and without carrier static. Your transponder's still clean, and {leader}'s standing surface shuttle pass at {bay} is logged green. What brings you behind the curtain?"
@@ -2041,6 +2118,9 @@ pub fn build_korr_office_dlg(status: TsfDispatchStatus) -> Dlg {
     let e12_purp = format!(
         "Look who finally walked past the staging crates -- still refusing to let any station decide where you stand. Officer Mei-Lin Korr, live and without carrier static. Your transponder is clean and {leader}'s standing shuttle clearance at {bay} is still green. What brings you into the Back Offices?"
     );
+    let e16_int_cycle = format!(
+        "[She studies the orbital ring projection for a long beat, then gives a dry, impressed nod] That's the memo Lieutenant Grenn hates reading twice. {cycle_brief} I can't redraw the Republic's trade routes from a back office, Exile -- all I can do is make sure our cutters reach Docking 126 faster than the next syndicate or warship does. Still... it's rare to meet a pilot who sees the pattern before the alarms sound."
+    );
 
     let main_links = vec![
         rlink(0),
@@ -2051,6 +2131,8 @@ pub fn build_korr_office_dlg(status: TsfDispatchStatus) -> Dlg {
         clink(12, S_CHK_P2_PEND),
         clink(4, S_CHK_P2_RDY),
         clink(5, S_CHK_P4),
+        clink(13, S_CHK_KORR_WIS),
+        clink(14, S_CHK_KORR_INT),
         rlink(6),
         rlink(7),
     ];
@@ -2064,7 +2146,12 @@ pub fn build_korr_office_dlg(status: TsfDispatchStatus) -> Dlg {
         entry_node(
             "Pure geometry. Look at how Citadel Station's rapid-transit ring actually runs: Residential Module 082 only connects to Entertainment Module 081 -- you cannot ride straight from Residential to the docks. Entertainment 081 is the station's sole bidirectional transfer hub, linking straight into Residential 082 on one arc and Docking Module 126 on the other. Putting TSF Headquarters and our patrol shuttle hangar right behind 081 cuts response time to every deck and docking lane in half. Grenn runs the public precinct out front; we run orbital traffic and rapid-scramble cutters back here.",
             S_ACT_TOPO_READ,
-            vec![rlink(6), rlink(7)],
+            vec![
+                clink(13, S_CHK_KORR_WIS),
+                clink(14, S_CHK_KORR_INT),
+                rlink(6),
+                rlink(7),
+            ],
         ),
         // E3: Patrol Warrant #1 briefing
         entry_node(
@@ -2083,7 +2170,11 @@ pub fn build_korr_office_dlg(status: TsfDispatchStatus) -> Dlg {
         entry_node(
             "Telemetry verified -- clean work. Two Exchange runners grounded and three commercial barges docked without losing a crate. Six hundred credits transferred, and I'm bumping your standing on Lieutenant Grenn's and Republic Logistics' rosters. Come back when you're ready for the outer-ring warrant.",
             S_ACT_PAT1_FIN,
-            vec![rlink(7)],
+            vec![
+                clink(13, S_CHK_KORR_WIS),
+                clink(14, S_CHK_KORR_INT),
+                rlink(7),
+            ],
         ),
         // E6: Patrol Warrant #2 briefing
         entry_node(
@@ -2097,18 +2188,26 @@ pub fn build_korr_office_dlg(status: TsfDispatchStatus) -> Dlg {
             S_ACT_PAT2_ACC,
             vec![rlink(7)],
         ),
-        // E8: Warrant #2 completion debrief
+        // E8: Warrant #2 completion debrief (verbatim bespoke VO `pr_tel_vo_kor06` preserved!)
         entry_node_vo(
             "Every spoofed transponder just went dark across the outer arc. That's the cleanest orbital grid Citadel has seen since the Mandalorian Wars ended. One thousand credits wired to your account, and Citadel Security owes you one. Whenever you fly out of this hangar, TSF lanes are yours.",
             S_ACT_PAT2_FIN,
             "pr_tel_vo_kor06",
-            vec![rlink(7)],
+            vec![
+                clink(13, S_CHK_KORR_WIS),
+                clink(14, S_CHK_KORR_INT),
+                rlink(7),
+            ],
         ),
         // E9: All patrol warrants complete status
         entry_node(
             "The main smuggling lanes are running clean thanks to you. The Shuttle Hangar north of here stays open to your transponder -- fly free-roam patrols anytime or check the Operations Terminal for station traffic feeds.",
             "",
-            vec![rlink(7)],
+            vec![
+                clink(13, S_CHK_KORR_WIS),
+                clink(14, S_CHK_KORR_INT),
+                rlink(7),
+            ],
         ),
         // E10: Shuttle Hangar overview
         entry_node_vo(
@@ -2132,6 +2231,18 @@ pub fn build_korr_office_dlg(status: TsfDispatchStatus) -> Dlg {
             "Those spoofed diplomatic transponders are still running hot across the outer ring. Scramble out of the north Shuttle Hangar and break their flight first -- TSF Finance won't release a thousand-credit bounty without verified interdiction telemetry.",
             "",
             vec![rlink(7)],
+        ),
+        // E15: [Wisdom 14] Exile Cycles empathy response (Rule 10: sound == [0; 16], Escape-safe via R13)
+        entry_node(
+            "[Mei-Lin's hand stills over the transponder board; the crisp dispatcher cadence softens by a degree] Most pilots only notice the fines and the red lights. You're right. Half the people riding those transit cars think the war ended when Malak fell, or when the Mandalorians broke. They don't sit in a dark room watching freight traffic thin out every time a Rim relay goes quiet. You keep the locks tight because once panic hits a ring station, there's nowhere for anyone to run.",
+            "",
+            vec![clink(14, S_CHK_KORR_INT), rlink(6), rlink(7)],
+        ),
+        // E16: [Intelligence 15] Exile Cycles chokepoint synthesis (Rule 10: sound == [0; 16], Escape-safe via R14)
+        entry_node(
+            &e16_int_cycle,
+            "",
+            vec![clink(13, S_CHK_KORR_WIS), rlink(6), rlink(7)],
         ),
     ];
 
@@ -2182,6 +2293,18 @@ pub fn build_korr_office_dlg(status: TsfDispatchStatus) -> Dlg {
         reply_node("Remind me how to launch Warrant One against the 126-to-081 runners.", "", vec![rlink(13)]),
         // R12: Warrant #2 active, sortie not yet flown
         reply_node("Remind me where to scramble for Warrant Two on the outer ring.", "", vec![rlink(14)]),
+        // R13: [Wisdom 14] Paired WIS Cycles reflection (Escape-safe commit directly on reply node!)
+        reply_node(
+            "[Wisdom 14] You tighten every lane around Entertainment 081 because you feel how fragile this peace is. Behind the calm voice on the comm, you're listening for the next fleet.",
+            S_ACT_KORR_WIS,
+            vec![rlink(15)],
+        ),
+        // R14: [Intelligence 15] Paired INT Cycles synthesis (Escape-safe commit directly on reply node!)
+        reply_node(
+            "[Intelligence 15] Rebuilding Citadel's entire transit and supply grid through one central choke point repeats the pre-Mandalorian Republic's exact mistake. Every time the Republic centralizes an Outer Rim lifeline, the next war starts by cutting it.",
+            S_ACT_KORR_INT,
+            vec![rlink(16)],
+        ),
     ];
 
     wrap_dlg(
@@ -2549,6 +2672,7 @@ mod tests {
             GLOBAL_CIT_TSF_OPEN,
             GLOBAL_TSF_PATROL_Q,
             GLOBAL_TSF_DISPATCH_F,
+            GLOBAL_TSF_CYCLE_F,
             GLOBAL_CIT_TSF_OPS,
             GLOBAL_REP_TSF,
             GLOBAL_REP_EXCH,
@@ -2589,6 +2713,8 @@ mod tests {
             S_CHK_HAIL_INT,
             S_CHK_HAIL_PURP,
             S_CHK_NO_CMP_B,
+            S_CHK_KORR_WIS,
+            S_CHK_KORR_INT,
             S_ACT_HAIL_CLR,
             S_ACT_HAIL_INT,
             S_ACT_HAIL_DS,
@@ -2608,6 +2734,8 @@ mod tests {
             S_ACT_LAUNCH_P1,
             S_ACT_LAUNCH_P2,
             S_ACT_LAUNCH_FR,
+            S_ACT_KORR_WIS,
+            S_ACT_KORR_INT,
         ] {
             assert!(
                 resref.len() <= 16 && resref.is_ascii() && resref == resref.to_ascii_lowercase(),
@@ -3124,5 +3252,173 @@ mod tests {
                     .any(|d| d.resref.eq_ignore_ascii_case("pr_tel_epi1")),
             "clicking pr_epi_surf (pr_epi_use) must queue or start ActionStartConversation for pr_tel_epi1"
         );
+    }
+
+    #[test]
+    fn korr_paired_wis_int_cycles_are_escape_safe_idempotent_and_non_crossover() {
+        // 1. GFF INT[2] vs WIS[3] non-crossover verification:
+        //    High INT (16) + Low WIS (10) passes INT 15 ONLY, fails WIS 14.
+        let mut r_int = make_runner("202tel", 16, 4);
+        assert_eq!(run_custom_dialogue_script(&mut r_int, S_CHK_KORR_INT, 0), Some(Some(1)));
+        assert_eq!(run_custom_dialogue_script(&mut r_int, S_CHK_KORR_WIS, 0), Some(Some(0)));
+
+        //    High WIS (14) + Low INT (10) passes WIS 14 ONLY, fails INT 15.
+        let mut r_wis = make_runner("202tel", 10, 4);
+        let wis_pc = exile_pc(&r_wis).unwrap();
+        if let Some(Thing::Creature(c)) = r_wis
+            .server
+            .area
+            .as_mut()
+            .unwrap()
+            .objects
+            .get_mut(&ObjectId(wis_pc))
+        {
+            c.data.stats.abilities = [12, 12, 10, 14, 12, 12]; // INT=10, WIS=14
+            c.data.stats.rules.ability_modifiers = [1, 1, 1, 0, 2, 1];
+        }
+        assert_eq!(run_custom_dialogue_script(&mut r_wis, S_CHK_KORR_WIS, 0), Some(Some(1)));
+        assert_eq!(run_custom_dialogue_script(&mut r_wis, S_CHK_KORR_INT, 0), Some(Some(0)));
+
+        // 2. Live Escape-safety + one-shot idempotent commit through `tsl-sim::dialogue` VM!
+        let mut r = make_runner("202tel", 16, 4);
+        set_global(&mut r, crate::faction_bridge::GLOBAL_REP_UNLOCKED, 1);
+        set_global(&mut r, crate::citadel_orbital::GLOBAL_CIT_PROSP, 72);
+        set_global(&mut r, GLOBAL_CIT_TSF_OPS, 2);
+        mark_hail_cleared(&mut r);
+        ensure_module_hooks(&mut r);
+        let pc = exile_pc(&r).unwrap();
+        if let Some(Thing::Creature(c)) = r
+            .server
+            .area
+            .as_mut()
+            .unwrap()
+            .objects
+            .get_mut(&ObjectId(pc))
+        {
+            c.data.stats.abilities = [12, 12, 16, 15, 12, 12]; // INT=16, WIS=15
+            c.data.stats.rules.ability_modifiers = [1, 1, 1, 3, 2, 1];
+        }
+        let korr = find_creature_by_tag(&r, TAG_TSF_KORR).expect("Korr spawned");
+        let xp0 = r.creature_of(pc).unwrap().data.stats.experience;
+        let ge0 = r.creature_of(pc).unwrap().data.stats.good_evil;
+        let tsf0 = signed_rep_get(&r.server, GLOBAL_REP_TSF);
+        let rep0 = signed_rep_get(&r.server, GLOBAL_REP_REPUB);
+
+        // Start Korr's dialogue and Escape immediately (reply = -1, end = 0): MUST close & grant 0 XP/rep/flags!
+        let mut quiet = crate::script::Quiet;
+        assert!(crate::dialogue::start(&mut r, &mut quiet, korr, pc, DLG_TSF_KORR, 0));
+        crate::dialogue::advance(&mut r, &mut quiet, true, 60_000);
+        crate::dialogue::reply_dialog(&mut r, &mut quiet, korr, crate::dialogue::PLAYER, -1, 0, 0, 0);
+        crate::dialogue::update(&mut r, &mut quiet);
+        assert_eq!(crate::dialogue::running(&r), None, "Escape must close Korr dialogue cleanly");
+        assert_eq!(get_global(&r, GLOBAL_TSF_CYCLE_F), 0, "Escape must not set PR_TSF_CYCLE_F");
+        assert_eq!(r.creature_of(pc).unwrap().data.stats.experience, xp0, "Escape must award 0 XP");
+        assert_eq!(signed_rep_get(&r.server, GLOBAL_REP_TSF), tsf0, "Escape must award 0 TSF rep");
+        assert_eq!(signed_rep_get(&r.server, GLOBAL_REP_REPUB), rep0, "Escape must award 0 Republic rep");
+
+        // Verify live orbital telemetry is woven into Korr's E16 prose!
+        let korr_dlg = r.server.dialogue.custom_dlgs.get(DLG_TSF_KORR).expect("Korr DLG").clone();
+        let e16 = std::str::from_utf8(&korr_dlg.entries[16].text.as_ref().unwrap().strings[0].1).unwrap();
+        assert!(e16.contains(crate::citadel_orbital::orbital_cycle_chokepoint_brief(72, 2)));
+
+        // Re-open Korr's dialogue and pick R13 ([Wisdom 14]), then pick R14 ([Intelligence 15]) from E15!
+        assert!(crate::dialogue::start(&mut r, &mut quiet, korr, pc, DLG_TSF_KORR, 0));
+        crate::dialogue::advance(&mut r, &mut quiet, true, 60_000);
+        let view0 = crate::dialogue::view(&mut r).expect("Korr E0 view");
+        let r13_link = view0
+            .replies
+            .iter()
+            .find(|&&(_, reply_idx, _, live)| reply_idx == 13 && live)
+            .expect("R13 [Wisdom 14] must be offered live in Korr E0")
+            .0;
+        crate::dialogue::reply(&mut r, &mut quiet, korr, crate::dialogue::PLAYER, r13_link);
+        crate::dialogue::advance(&mut r, &mut quiet, true, 60_000);
+        assert_eq!(get_global(&r, GLOBAL_TSF_CYCLE_F) & FLAG_KORR_WIS_CYCLE, FLAG_KORR_WIS_CYCLE);
+        assert_eq!(r.creature_of(pc).unwrap().data.stats.experience, xp0 + 150);
+        assert_eq!(signed_rep_get(&r.server, GLOBAL_REP_TSF), tsf0 + 2);
+        assert_eq!(r.creature_of(pc).unwrap().data.stats.good_evil, ge0, "WIS Cycles check is alignment-neutral");
+
+        // Now pick R14 ([Intelligence 15]) offered live on E15!
+        let view15 = crate::dialogue::view(&mut r).expect("Korr E15 view");
+        assert_eq!(view15.entry.as_ref().map(|e| e.0), Some(15));
+        let r14_link = view15
+            .replies
+            .iter()
+            .find(|&&(_, reply_idx, _, live)| reply_idx == 14 && live)
+            .expect("R14 [Intelligence 15] must be offered live on Korr E15")
+            .0;
+        crate::dialogue::reply(&mut r, &mut quiet, korr, crate::dialogue::PLAYER, r14_link);
+        crate::dialogue::advance(&mut r, &mut quiet, true, 60_000);
+        let view16 = crate::dialogue::view(&mut r).expect("Korr E16 view");
+        assert_eq!(view16.entry.as_ref().map(|e| e.0), Some(16));
+        assert_eq!(
+            get_global(&r, GLOBAL_TSF_CYCLE_F),
+            FLAG_KORR_WIS_CYCLE | FLAG_KORR_INT_CYCLE
+        );
+        assert_eq!(r.creature_of(pc).unwrap().data.stats.experience, xp0 + 150 + 175);
+        assert_eq!(signed_rep_get(&r.server, GLOBAL_REP_TSF), tsf0 + 5);
+        assert_eq!(signed_rep_get(&r.server, GLOBAL_REP_REPUB), rep0 + 2);
+        assert_eq!(r.creature_of(pc).unwrap().data.stats.good_evil, ge0, "INT Cycles check is alignment-neutral");
+
+        // Both conditionals hide once spent and action scripts remain strictly idempotent!
+        assert_eq!(run_custom_dialogue_script(&mut r, S_CHK_KORR_WIS, korr), Some(Some(0)));
+        assert_eq!(run_custom_dialogue_script(&mut r, S_CHK_KORR_INT, korr), Some(Some(0)));
+        run_custom_dialogue_script(&mut r, S_ACT_KORR_WIS, korr);
+        run_custom_dialogue_script(&mut r, S_ACT_KORR_INT, korr);
+        assert_eq!(r.creature_of(pc).unwrap().data.stats.experience, xp0 + 325);
+        assert_eq!(signed_rep_get(&r.server, GLOBAL_REP_TSF), tsf0 + 5);
+        assert_eq!(signed_rep_get(&r.server, GLOBAL_REP_REPUB), rep0 + 2);
+    }
+
+    #[test]
+    fn rule10_vo_audit_allows_only_verified_bespoke_korr_lines() {
+        let allowed_vo: &[(&str, usize, &str)] = &[
+            (DLG_TSF_HAIL, 0, "pr_tel_vo_kor01"),
+            (DLG_TSF_HAIL, 5, "pr_tel_vo_kor02"),
+            (DLG_TSF_HAIL, 8, "pr_tel_vo_kor03"),
+            (DLG_TSF_KORR, 4, "pr_tel_vo_kor04"),
+            (DLG_TSF_KORR, 8, "pr_tel_vo_kor06"),
+            (DLG_TSF_KORR, 10, "pr_tel_vo_kor05"),
+        ];
+        let st = TsfDispatchStatus {
+            hail_done: true,
+            tsf_hangar_open: true,
+            sponsor: TelosSponsor::Ithorians,
+            patrol_stage: TsfPatrolStage::Warrant2Done,
+            tsf_rep: 25,
+            exch_rep: -10,
+            repub_rep: 10,
+        };
+        let dlgs: Vec<(&str, Dlg)> = vec![
+            (DLG_TSF_HAIL, build_tsf_hail_dlg(TelosSponsor::Ithorians)),
+            (DLG_TSF_PORTAL, build_portal_dlg()),
+            (DLG_TSF_KORR, build_korr_office_dlg_with_orbital(st, 72, 2)),
+            (DLG_TSF_OPSTERM, build_ops_terminal_dlg(st)),
+            (DLG_TSF_HANGAR, build_hangar_terminal_dlg(st)),
+            (DLG_TSF_DECK, build_deck_officer_dlg(st)),
+        ];
+        let mut seen_vo = 0usize;
+        for (name, dlg) in dlgs {
+            for (idx, e) in dlg.entries.iter().enumerate() {
+                if let Some(&(_, _, expected)) =
+                    allowed_vo.iter().find(|&&(d, i, _)| d == name && i == idx)
+                {
+                    assert_eq!(e.sound, res(expected), "{name} E{idx} bespoke VO mismatch");
+                    assert_eq!(e.no_vo, 0);
+                    assert_eq!(e.sound_exists, 1);
+                    seen_vo += 1;
+                } else {
+                    assert_eq!(e.sound, [0; 16], "Rule 10 violation: {name} E{idx} has unexpected sound");
+                    assert_eq!(e.no_vo, 1, "Rule 10 violation: {name} E{idx} must set no_vo=1");
+                    assert_eq!(e.sound_exists, 0);
+                }
+            }
+            for (idx, r) in dlg.replies.iter().enumerate() {
+                assert_eq!(r.sound, [0; 16], "Rule 10 violation: {name} R{idx} has unexpected sound");
+                assert_eq!(r.no_vo, 1);
+                assert_eq!(r.sound_exists, 0);
+            }
+        }
+        assert_eq!(seen_vo, allowed_vo.len(), "all 6 verified bespoke Orpheus-3B Korr VO entries accounted for");
     }
 }
