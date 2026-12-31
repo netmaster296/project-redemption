@@ -1349,6 +1349,19 @@ fn shift_alignment(runner: &mut Runner, owner: u32, align_const: i32, pts: i32) 
     );
 }
 
+fn maybe_record_palindrome_ravager_cycle(runner: &mut Runner) -> bool {
+    let pal = get_global(&runner.server, GLOBAL_TEL_PALINDROME);
+    let atris_resolved =
+        (pal & (PAL_BIT_ATRIS_REDEEMED | PAL_BIT_ATRIS_SLAIN | PAL_BIT_ATRIS_UNDIV)) != 0;
+    let siege_done = (pal & PAL_BIT_SIEGE_MARSHALED) != 0;
+    let ravager_done = (pal & (PAL_BIT_VISAS_ACK | PAL_BIT_RAVAGER_OPS)) != 0;
+    if atris_resolved && siege_done && ravager_done {
+        record_cycle_mask_b_bit(runner, CYCLE_B_BIT_PALINDROME_RAVAGER);
+        return true;
+    }
+    false
+}
+
 /// Dispatches all Phase 6 Telos Palindrome conditionals and action scripts (`pr_p6_*`).
 pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -> Option<Option<i32>> {
     match name {
@@ -1388,6 +1401,7 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
                 shift_alignment(runner, owner, ALIGN_LIGHT, 5);
                 award_xp(runner, owner, 300);
             }
+            let _ = maybe_record_palindrome_ravager_cycle(runner);
             Some(None)
         }
         S_A_ATRIS_DS => {
@@ -1395,6 +1409,7 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
                 shift_alignment(runner, owner, ALIGN_DARK, 8);
                 award_xp(runner, owner, 300);
             }
+            let _ = maybe_record_palindrome_ravager_cycle(runner);
             Some(None)
         }
         S_A_ATRIS_PU => {
@@ -1402,6 +1417,7 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
                 award_undivided_alignment(runner, 2);
                 award_xp(runner, owner, 400);
             }
+            let _ = maybe_record_palindrome_ravager_cycle(runner);
             Some(None)
         }
 
@@ -1429,35 +1445,35 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
         }
         S_A_SIEGE_COMMIT => {
             let _ = sync_palindrome_siege(runner);
-            record_cycle_mask_b_bit(runner, CYCLE_B_BIT_PALINDROME_RAVAGER);
+            let _ = maybe_record_palindrome_ravager_cycle(runner);
             Some(None)
         }
         S_A_HABAT_PU => {
             let _ = sync_palindrome_siege(runner);
-            record_cycle_mask_b_bit(runner, CYCLE_B_BIT_PALINDROME_RAVAGER);
             let cur = get_global(&runner.server, GLOBAL_ALIGN_CHOICE_M);
             if (cur & CHOICE_BIT_221_HABAT_SIEGE) == 0 {
                 set_global(runner, GLOBAL_ALIGN_CHOICE_M, cur | CHOICE_BIT_221_HABAT_SIEGE);
                 award_undivided_alignment(runner, 1);
             }
+            let _ = maybe_record_palindrome_ravager_cycle(runner);
             Some(None)
         }
         S_A_HABAT_DS => {
             let _ = sync_palindrome_siege(runner);
-            record_cycle_mask_b_bit(runner, CYCLE_B_BIT_PALINDROME_RAVAGER);
             let cur = get_global(&runner.server, GLOBAL_ALIGN_CHOICE_M);
             if (cur & CHOICE_BIT_221_HABAT_SIEGE) == 0 {
                 set_global(runner, GLOBAL_ALIGN_CHOICE_M, cur | CHOICE_BIT_221_HABAT_SIEGE);
                 shift_alignment(runner, owner, ALIGN_DARK, 5);
             }
+            let _ = maybe_record_palindrome_ravager_cycle(runner);
             Some(None)
         }
         S_A_MAND_WING => {
             let _ = sync_palindrome_siege(runner);
-            record_cycle_mask_b_bit(runner, CYCLE_B_BIT_PALINDROME_RAVAGER);
             if set_palindrome_bit(runner, PAL_BIT_RAVAGER_OPS) {
                 award_xp(runner, owner, 350);
             }
+            let _ = maybe_record_palindrome_ravager_cycle(runner);
             Some(None)
         }
 
@@ -1474,18 +1490,18 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
             Some(Some(i32::from(ok)))
         }
         S_A_VISAS_FSIGHT => {
-            record_cycle_mask_b_bit(runner, CYCLE_B_BIT_PALINDROME_RAVAGER);
             if set_palindrome_bit(runner, PAL_BIT_VISAS_ACK) {
                 award_xp(runner, owner, 300);
             }
+            let _ = maybe_record_palindrome_ravager_cycle(runner);
             Some(None)
         }
         S_A_VISAS_PURPLE => {
-            record_cycle_mask_b_bit(runner, CYCLE_B_BIT_PALINDROME_RAVAGER);
             if set_palindrome_bit(runner, PAL_BIT_VISAS_ACK) {
                 award_undivided_alignment(runner, 1);
                 award_xp(runner, owner, 300);
             }
+            let _ = maybe_record_palindrome_ravager_cycle(runner);
             Some(None)
         }
         S_C_GOTO_CYCLE => {
@@ -1494,10 +1510,10 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
         }
         S_A_GOTO_RECKON => {
             let _ = sync_palindrome_siege(runner);
-            record_cycle_mask_b_bit(runner, CYCLE_B_BIT_PALINDROME_RAVAGER);
             if set_palindrome_bit(runner, PAL_BIT_RAVAGER_OPS) {
                 award_xp(runner, owner, 350);
             }
+            let _ = maybe_record_palindrome_ravager_cycle(runner);
             Some(None)
         }
         S_A_OPEN_GOTO => {
@@ -1553,11 +1569,7 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
         }
         S_C_MAL_WIS17 => {
             let not_done = (get_global(&runner.server, GLOBAL_TEL_PALINDROME) & PAL_BIT_MALACHOR_MIRROR) == 0;
-            let cycle_clues = get_global(&runner.server, GLOBAL_CYCLE_MASK_A).count_ones();
-            let ok = not_done
-                && (exile_effective_wisdom(runner) >= 17
-                    || get_global(&runner.server, GLOBAL_PHIL_TIER) >= 3
-                    || cycle_clues >= 4);
+            let ok = not_done && exile_effective_wisdom(runner) >= 17;
             Some(Some(i32::from(ok)))
         }
         S_A_MAL_TRIUMPH => {
@@ -1577,10 +1589,12 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
             Some(None)
         }
         S_A_MAL_WIS17 => {
-            record_cycle_mask_b_bit(runner, CYCLE_B_BIT_TRAYUS_CORE_ECHO);
-            if set_palindrome_bit(runner, PAL_BIT_MALACHOR_MIRROR) {
-                award_undivided_alignment(runner, 2);
-                award_xp(runner, owner, 600);
+            if exile_effective_wisdom(runner) >= 17 {
+                record_cycle_mask_b_bit(runner, CYCLE_B_BIT_TRAYUS_CORE_ECHO);
+                if set_palindrome_bit(runner, PAL_BIT_MALACHOR_MIRROR) {
+                    award_undivided_alignment(runner, 2);
+                    award_xp(runner, owner, 600);
+                }
             }
             Some(None)
         }
@@ -2534,16 +2548,30 @@ mod tests {
         assert_eq!(get_global(&r1.server, GLOBAL_PAL_SIEGE_B), c1.siege_mask_b);
 
         // Act III: Visas Early-Sight / Purple + Malachor Final Mirror & Cycles Bridge unlock cleanly!
+        // Verify strict WIS 17 gate on S_C_MAL_WIS17 & S_A_MAL_WIS17 (WIS 8 must NOT bypass even at
+        // PR_PHIL_TIER == 3 + full PR_CYCLE_MASK_A!).
         assert_eq!(run_custom_dialogue_script(&mut r1, S_C_VISAS_FSIGHT, pc1), Some(Some(1)));
         assert_eq!(run_custom_dialogue_script(&mut r1, S_C_VISAS_PURPLE, pc1), Some(Some(1)));
         assert_eq!(run_custom_dialogue_script(&mut r1, S_A_VISAS_PURPLE, pc1), Some(None));
         assert_ne!(
             get_global(&r1.server, GLOBAL_CYCLE_MASK_B) & CYCLE_B_BIT_PALINDROME_RAVAGER,
             0,
-            "Ravager Act III convergence commit must set PR_CYCLE_MASK_B bit 3 (0x08)"
+            "Ravager Act III convergence commit (atris && siege && ravager) must set PR_CYCLE_MASK_B bit 3 (0x08)"
         );
         assert_eq!(run_custom_dialogue_script(&mut r1, S_C_MAL_TRIUMPH, pc1), Some(Some(1)));
         assert_eq!(run_custom_dialogue_script(&mut r1, S_C_MAL_INT17, pc1), Some(Some(1)));
+        if let Some(Thing::Creature(c)) = r1.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(pc1)) {
+            c.data.stats.abilities[3] = 8; // WIS 8 must strictly fail [Wisdom 17]!
+        }
+        set_global(&mut r1, GLOBAL_CYCLE_MASK_A, 0xFF);
+        assert_eq!(run_custom_dialogue_script(&mut r1, S_C_MAL_WIS17, pc1), Some(Some(0)));
+        assert_eq!(run_custom_dialogue_script(&mut r1, S_A_MAL_WIS17, pc1), Some(None));
+        assert_eq!(get_global(&r1.server, GLOBAL_TEL_PALINDROME) & PAL_BIT_MALACHOR_MIRROR, 0);
+        assert_eq!(get_global(&r1.server, GLOBAL_CYCLE_MASK_B) & CYCLE_B_BIT_TRAYUS_CORE_ECHO, 0);
+
+        if let Some(Thing::Creature(c)) = r1.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(pc1)) {
+            c.data.stats.abilities[3] = 17; // WIS 17 passes cleanly!
+        }
         assert_eq!(run_custom_dialogue_script(&mut r1, S_C_MAL_WIS17, pc1), Some(Some(1)));
         assert_eq!(run_custom_dialogue_script(&mut r1, S_A_MAL_WIS17, pc1), Some(None));
         assert_ne!(get_global(&r1.server, GLOBAL_TEL_PALINDROME) & PAL_BIT_MALACHOR_MIRROR, 0);
@@ -2805,13 +2833,32 @@ mod tests {
         assert_eq!(get_global(&r.server, GLOBAL_CYCLE_MASK_B) & CYCLE_B_BIT_PALINDROME_RAVAGER, 0);
 
         // Complete `pr_pal_goto` through R2 ([Wisdom 16 / Intelligence 16] at link idx 1) -> E2 -> [Continue] (-1)
+        // Because Atris (`PAL_BIT_ATRIS_*`) has NOT been resolved yet, PR_CYCLE_MASK_B bit 3 (`0x08`)
+        // MUST stay 0 on pre-Ravager 221tel until all three gates (`atris && siege && ravager`) hold!
         let _ = crate::dialogue::advance(&mut r, &mut quiet, true, 60_000);
         let _ = crate::dialogue::reply(&mut r, &mut quiet, active_owner, crate::dialogue::PLAYER, 1);
         assert_ne!(get_global(&r.server, GLOBAL_TEL_PALINDROME) & PAL_BIT_RAVAGER_OPS, 0);
-        assert_ne!(
+        assert_eq!(
             get_global(&r.server, GLOBAL_CYCLE_MASK_B) & CYCLE_B_BIT_PALINDROME_RAVAGER,
             0,
-            "committing G0-T0 strategic Cycles reply must set PR_CYCLE_MASK_B bit 3 (0x08)"
+            "221tel G0-T0 commit without Atris resolved MUST NOT prematurely set PR_CYCLE_MASK_B bit 3 (0x08)"
+        );
+        // Also verify pre-Ravager siege commits (`S_A_SIEGE_COMMIT` / `S_A_HABAT_PU`) with Atris resolved
+        // but NO Ravager bit (`PAL_BIT_VISAS_ACK | PAL_BIT_RAVAGER_OPS`) STILL keep `0x08 == 0`!
+        let (mut r_pre, pc_pre) = test_runner("221tel", 16, 50);
+        let _ = run_custom_dialogue_script(&mut r_pre, S_A_ATRIS_PU, pc_pre);
+        let _ = run_custom_dialogue_script(&mut r_pre, S_A_SIEGE_COMMIT, pc_pre);
+        let _ = run_custom_dialogue_script(&mut r_pre, S_A_HABAT_PU, pc_pre);
+        assert_eq!(
+            get_global(&r_pre.server, GLOBAL_CYCLE_MASK_B) & CYCLE_B_BIT_PALINDROME_RAVAGER,
+            0,
+            "pre-Ravager 221tel siege commits MUST NOT set PR_CYCLE_MASK_B bit 3 (0x08) before Ravager"
+        );
+        // Once Ravager ops/Visas completes (`atris && siege && ravager`), bit 3 flips cleanly!
+        let _ = run_custom_dialogue_script(&mut r_pre, S_A_MAND_WING, pc_pre);
+        assert_eq!(
+            get_global(&r_pre.server, GLOBAL_CYCLE_MASK_B) & CYCLE_B_BIT_PALINDROME_RAVAGER,
+            CYCLE_B_BIT_PALINDROME_RAVAGER
         );
         let _ = crate::dialogue::advance(&mut r, &mut quiet, true, 60_000);
         let _ = crate::dialogue::reply_dialog(
