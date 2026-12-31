@@ -2066,8 +2066,9 @@ def add_echani_handmaiden_martial_kit(
             nn.append(snapped_n[-1])
             snapped_c, snapped_n = nc, nn
 
-        # Build watertight 6-point-per-ring curved cloth ribbon snapping BOTH left & right edges
-        # individually onto `tunic_bvh` (outer +2.2 mm proud, inner rooted -2.2 mm INSIDE tunic!)
+        # Build watertight 8-point-per-ring curved cloth ribbon (5 outer BVH-snapped cross-section
+        # points + 3 inner tunic-rooted anchor points) with +3.8/+4.6 mm outer lift and +1.5 mm
+        # shoulder-crest clearance boost -> ZERO ivory shoulder-crest poke-through!
         half_w = 0.0195
         bm_s = bmesh.new()
         rings_s: list[list] = []
@@ -2087,21 +2088,32 @@ def add_echani_handmaiden_martial_kit(
             else:
                 w_ax.normalize()
 
-            # Snap left (-half_w), center (0), and right (+half_w) directly onto `tunic_bvh`!
+            # Smooth +1.5 mm shoulder-crest boost across trapezius/upper-back crest stations (13..31)
+            crest_u = max(0.0, 1.0 - abs((float(i) - 22.0) / 10.0))
+            crest_boost = 0.0015 * crest_u * crest_u * (3.0 - 2.0 * crest_u)
+
+            # Snap 5 outer cross-section points (-half_w, -0.5*half_w, 0, +0.5*half_w, +half_w) to `tunic_bvh`
             def snap_edge(offset_w: float) -> tuple[Vector, Vector]:
                 cand = p_c + w_ax * offset_w
                 loc, nrm, _, _ = tunic_bvh.find_nearest(cand)
                 if loc is not None and nrm is not None and nrm.length > 1e-5:
-                    return loc.copy(), (0.65 * nrm.normalized() + 0.35 * n_c).normalized()
+                    n_out = nrm.normalized()
+                    if n_out.dot(n_c) < 0.0:
+                        n_out = -n_out
+                    return loc.copy(), (0.65 * n_out + 0.35 * n_c).normalized()
                 return cand, n_c
 
             p_l, n_l = snap_edge(-half_w)
+            p_ml, n_ml = snap_edge(-0.5 * half_w)
+            p_mr, n_mr = snap_edge(0.5 * half_w)
             p_r, n_r = snap_edge(half_w)
-            # 6-vertex cross-section loop: outer-left, outer-center, outer-right, inner-right, inner-center, inner-left
+            # 8-vertex closed loop: 5 outer snapped points (+3.8/+4.4/+4.6 mm + crest boost) + 3 inner rooted points
             ring_v = [
-                bm_s.verts.new(p_l + n_l * 0.0018),
-                bm_s.verts.new(p_c + n_c * 0.0024),
-                bm_s.verts.new(p_r + n_r * 0.0018),
+                bm_s.verts.new(p_l + n_l * (0.0038 + crest_boost)),
+                bm_s.verts.new(p_ml + n_ml * (0.0044 + crest_boost)),
+                bm_s.verts.new(p_c + n_c * (0.0046 + crest_boost)),
+                bm_s.verts.new(p_mr + n_mr * (0.0044 + crest_boost)),
+                bm_s.verts.new(p_r + n_r * (0.0038 + crest_boost)),
                 bm_s.verts.new(p_r - n_r * 0.0024),
                 bm_s.verts.new(p_c - n_c * 0.0024),
                 bm_s.verts.new(p_l - n_l * 0.0024),
@@ -2110,8 +2122,8 @@ def add_echani_handmaiden_martial_kit(
 
         for i in range(n_st - 1):
             ra, rb = rings_s[i], rings_s[i + 1]
-            for j in range(6):
-                jn = (j + 1) % 6
+            for j in range(8):
+                jn = (j + 1) % 8
                 bm_s.faces.new((ra[j], ra[jn], rb[jn], rb[j]))
         bm_s.faces.new(list(reversed(rings_s[0])))
         bm_s.faces.new(rings_s[-1])
