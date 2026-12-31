@@ -8,7 +8,7 @@
 //!   and ALL 5 retail replies verbatim (including post-Vaklu recall gated on `506OND_End == 2`),
 //!   seamlessly extending `ond_dip`'s conversation via `register_custom_dlg("ond_dip", ...)`.
 //! - **Investigation (`207tel` Citadel Cantina + optional `209tel` Czerka Offices):**
-//!   - `pr_ond_courier` (*Daro Krell — Vaklu Courier*) stands in an unobstructed Cantina alcove at
+//!   - `pr_ond_courier` (*Daro Krell -- Vaklu Courier*) stands in an unobstructed Cantina alcove at
 //!     `[14.50, -16.50, 10.2005]` (`room 207tel_1`, metal floor, >= 4.15 m clear of all objects).
 //!   - `pr_ond_relay` (*Tampered Diplomatic Relay*, `PLC_commPanel` row `292`) stands in the
 //!     publicly accessible Czerka Offices foyer at `[6.00, -27.20, 0.0000]` (`room 209telv`,
@@ -139,7 +139,7 @@ const APP_VAKLU_COURIER: u16 = 474;
 /// `placeables.2da` row `292` (`PLC_commPanel`, upgraded Telos Communications Console!).
 const PLC_APP_COMM_PANEL: u32 = 292;
 
-/// Retail KOTOR II diplomatic heirloom reward (`a_helmet_11` — *Regal Visor*, WIS/CHA voice-module
+/// Retail KOTOR II diplomatic heirloom reward (`a_helmet_11` -- *Regal Visor*, WIS/CHA voice-module
 /// headgear explicitly described as employed in diplomatic situations!).
 pub const ITEM_REGAL_VISOR: &str = "a_helmet_11";
 
@@ -1202,101 +1202,101 @@ pub fn build_onderon_diplomat_dlg() -> Dlg {
             "",
             vec![link(15, S_IS_DONE_VAK), rlink(0)],
         ),
-        // E6: Quest Hook — Envoy Loran Valis confides the forged Charter & stolen Royal Signet Cypher
+        // E6: Quest Hook -- Envoy Loran Valis confides the forged Charter & stolen Royal Signet Cypher
         voiced_entry(
             "Lower your voice, please. I am Envoy Loran Valis, and my delegation has been compromised. Last cycle someone intercepted my encrypted courier pouch, stole Queen Talia's Royal Signet Cypher, and slipped General Vaklu's separatist tariff riders and Czerka exclusivity clauses into the Iziz-Ithorian Ecological Charter.",
-            "204ond_dip005",
+            "pr_ond_vo_dip01",
             "",
             vec![rlink(8), rlink(9), rlink(0)],
         ),
         // E7: Quest Acceptance Details
         voiced_entry(
             "If that forged addendum transmits to Coruscant under Queen Talia's seal, the Republic Senate will freeze Telos's Onderon bioshipments and blame the Crown. A covert Vaklu courier named Daro Krell was spotted inside the Citadel Station Cantina -- and my aides noticed an unauthorized splice on a diplomatic relay inside the Czerka Offices foyer. Recover the Royal Signet Cypher before it is too late.",
-            "204ond_dip006",
+            "pr_ond_vo_dip02",
             S_ACT_ACCEPT,
             vec![rlink(0)],
         ),
         // E8: Active Quest Reminder
         voiced_entry(
             "Time is short, friend. Track down General Vaklu's courier Daro Krell inside the Citadel Station Cantina and recover Queen Talia's Royal Signet Cypher. If you need leverage on Czerka's involvement, check the tampered diplomatic relay inside the Czerka Offices foyer.",
-            "204ond_dip006",
+            "pr_ond_vo_dip03",
             "",
             vec![rlink(0)],
         ),
         // E9: Turn-In Opening (offers Light Side, Neutral/Grey Path, and Dark Side resolutions!)
         voiced_entry(
             "You actually recovered the Royal Signet Cypher -- and proof of Czerka's hand in Vaklu's forged tariff riders! The Senate courier packet leaves this cycle. How do you advise I handle this before Czerka spins the scandal against Iziz?",
-            "204ond_dip004",
+            "pr_ond_vo_dip04",
             "",
             vec![rlink(10), rlink(11), rlink(12), rlink(13)],
         ),
-        // E10: Resolution 1 — Light Side (Restore Queen Talia's Authentic Charter)
+        // E10: Resolution 1 -- Light Side (Restore Queen Talia's Authentic Charter)
         voiced_entry(
             "You are right. Light and transparency are the only shield against Vaklu's whispers. I will re-seal Queen Talia's authentic Ecological Charter, submit Czerka's tampering logs directly to the Ithorians and the Republic Senate, and ensure Telos's restoration shipments fly unimpeded. Please accept these credits and an Iziz court Regal Visor with Queen Talia's gratitude.",
-            "204ond_dip004",
+            "pr_ond_vo_dip05",
             S_ACT_RES_LS,
             vec![rlink(0)],
         ),
-        // E11: Resolution 2 — Neutral / Pragmatic ("The Grey Path" + Kreia Influence!)
+        // E11: Resolution 2 -- Neutral / Pragmatic ("The Grey Path" + Kreia Influence!)
         voiced_entry(
             "A masterstroke of court craft. Instead of giving Vaklu and Czerka a noisy Senate spectacle, I will counter-amend their forged riders into strict Republic oversight clauses and lock Czerka's own collusion ledger inside the audit escrow. Neither side dares challenge the Charter now -- and Telos still receives its flora. Take this stipend and my ceremonial Regal Visor; you think like an Iziz chancellor.",
-            "204ond_dip005",
+            "pr_ond_vo_dip06",
             S_ACT_RES_NEU,
             vec![rlink(0)],
         ),
-        // E12: Resolution 3 — Dark Side (Extort Envoy Valis / Broker the Forged Charter)
+        // E12: Resolution 3 -- Dark Side (Extort Envoy Valis / Broker the Forged Charter)
         voiced_entry(
             "So you are no better than Czerka's vultures... Fine. Take the entire diplomatic contingency fund -- twelve hundred credits -- and keep your silence while I salvage whatever scraps remain of Iziz's standing. Leave my sight.",
-            "204ond_dip002",
+            "pr_ond_vo_dip07",
             S_ACT_RES_DS,
             vec![rlink(0)],
         ),
         // E13: Post-Onderon Epilogue (Queen Talia Won + Light Side Charter)
         voiced_entry(
             "Queen Talia's victory in Iziz has vindicated every risk we took! Because you exposed Vaklu and Czerka's forgery in open Senate record, the Republic approved double ecological transports from Onderon to the Ithorian restoration zones. You saved both worlds a great deal of grief.",
-            "204ond_dip004",
+            "pr_ond_vo_dip08",
             S_ACT_EPI_MARK,
             vec![rlink(0)],
         ),
         // E14: Post-Onderon Epilogue (Queen Talia Won + Neutral/Grey Charter)
         voiced_entry(
             "With Queen Talia firmly on the throne, our quiet counter-amendment proved priceless. Czerka's directors found themselves bound by their own forged audit clauses without a single line of scandal touching the Crown. Onderon's beasts and forests are already reaching Telos's surface.",
-            "204ond_dip005",
+            "pr_ond_vo_dip09",
             S_ACT_EPI_MARK,
             vec![rlink(0)],
         ),
         // E15: Post-Onderon Epilogue (Queen Talia Won + Dark Side Extortion)
         voiced_entry(
             "Queen Talia held Iziz without your honor, offworlder. Her ministers had to pay twice over to unwind the compromised riders you profited from, and Czerka stalled two full restoration convoys. Enjoy your credits -- Iziz has a long memory.",
-            "204ond_dip003",
+            "pr_ond_vo_dip10",
             S_ACT_EPI_MARK,
             vec![rlink(0)],
         ),
         // E16: Post-Onderon Epilogue (General Vaklu Won + Light Side Charter)
         voiced_entry(
             "General Vaklu's officers ordered every Republic contract torn up -- yet because you filed Queen Talia's authentic Ecological Charter cleanly into Republic Senate escrow, the Ithorians still hold legal claim to the seed-banks already in orbit. Your honesty bought Telos precious time.",
-            "204ond_dip001",
+            "pr_ond_vo_dip11",
             S_ACT_EPI_MARK,
             vec![rlink(0)],
         ),
         // E17: Post-Onderon Epilogue (General Vaklu Won + Neutral/Grey Charter)
         voiced_entry(
             "Even Vaklu's separatist auditors could not break the counter-amended escrow you helped me draft. Czerka cannot seize the shipments without implicating Vaklu's own agents, so the restoration stock remains safely in Ithorian hands while I am recalled to Iziz. Shrewd work.",
-            "204ond_dip002",
+            "pr_ond_vo_dip12",
             S_ACT_EPI_MARK,
             vec![rlink(0)],
         ),
         // E18: Post-Onderon Epilogue (General Vaklu Won + Dark Side Extortion)
         voiced_entry(
             "General Vaklu's regime wasted no time exploiting the compromised charter clauses you bled me over. Czerka walked away with the export rights and the Ithorians were left empty-handed. I suppose you got everything you wanted out of it.",
-            "204ond_dip003",
+            "pr_ond_vo_dip13",
             S_ACT_EPI_MARK,
             vec![rlink(0)],
         ),
         // E19: Post-Resolution (Pre-Onderon) Brief Follow-Up
         voiced_entry(
             "The Ecological Charter packet has already cleared the Coruscant relay. Once matters on Onderon settle between Queen Talia and General Vaklu, we will see how well our work endures.",
-            "204ond_dip005",
+            "pr_ond_vo_dip14",
             "",
             vec![rlink(0)],
         ),
@@ -1384,7 +1384,7 @@ pub fn build_vaklu_courier_dlg() -> Dlg {
         // E0: Active quest confrontation (`PR_OND_DIP_Q == 1`)
         voiced_entry(
             "Watch where you lean, offworlder. I am just an Onderon merchant having a quiet drink -- I don't know anything about any Iziz envoy or missing diplomatic pouches.",
-            "204ond_dip001",
+            "pr_ond_vo_cur01",
             "",
             vec![
                 link(0, S_HAS_RELAY),
@@ -1397,53 +1397,53 @@ pub fn build_vaklu_courier_dlg() -> Dlg {
                 rlink(7),
             ],
         ),
-        // E1: Pre-quest brush-off (`PR_OND_DIP_Q == 0`) — 2 replies so clicking him opens a proper
+        // E1: Pre-quest brush-off (`PR_OND_DIP_Q == 0`) -- 2 replies so clicking him opens a proper
         // cinematic exchange rather than firing an instant silent one-liner bark!
         voiced_entry(
             "Keep moving, spacer. Citadel Station has enough busybodies without you staring at every Onderon traveler in the Cantina.",
-            "204ond_dip001",
+            "pr_ond_vo_cur02",
             "",
             vec![rlink(8), rlink(7)],
         ),
         // E2: Post-recovery line (`PR_OND_DIP_Q >= 2`)
         voiced_entry(
             "You already have Queen Talia's Royal Signet Cypher and the forged draft. Take them back to Valis and leave me off Czerka's ledger.",
-            "204ond_dip003",
+            "pr_ond_vo_cur03",
             "",
             vec![rlink(7)],
         ),
         // E3: Peaceful / Skill / Relay Leverage / Force Persuade Surrender
         voiced_entry(
             "Blast it -- alright, keep your voice down! Czerka promised Vaklu's handler clean clearance if we slipped their exclusivity riders into the Charter, and I figured they'd hang me out to dry the moment the Senate audited it. Here: Queen Talia's Royal Signet Cypher and the forged draft. I'm catching the next freighter off Citadel Station.",
-            "204ond_dip002",
+            "pr_ond_vo_cur04",
             S_ACT_C_PEACE,
             vec![rlink(7)],
         ),
         // E4: Bribe Surrender (`150 cr`)
         voiced_entry(
             "One hundred and fifty Republic credits beats whatever Czerka was going to stiff me for. Take the Royal Signet Cypher and Vaklu's tariff addendum -- you never saw me in this Cantina.",
-            "204ond_dip002",
+            "pr_ond_vo_cur05",
             S_ACT_C_BRIBE,
             vec![rlink(7)],
         ),
         // E5: Dark Side Intimidation Surrender (`+4 DS`)
         voiced_entry(
             "Easy -- don't draw a weapon in the Cantina! Take the blasted Royal Signet Cypher and the forged Czerka riders! General Vaklu isn't paying me enough to die on Telos!",
-            "204ond_dip003",
+            "pr_ond_vo_cur06",
             S_ACT_C_DARK,
             vec![rlink(7)],
         ),
         // E6: Provoke Fight (`turn_creature_hostile`; killing him recovers Cypher cleanly!)
         voiced_entry(
             "You want Queen Talia's seal? Try pulling it off my corpse, Republic lapdog!",
-            "204ond_dip003",
+            "pr_ond_vo_cur07",
             S_ACT_C_FIGHT,
             vec![rlink(7)],
         ),
         // E7: Pre-quest deflection follow-up
         voiced_entry(
             "Never heard of him. Take your questions back to the Residential module -- I have a freighter to catch.",
-            "204ond_dip003",
+            "pr_ond_vo_cur08",
             "",
             vec![rlink(7)],
         ),
@@ -1515,7 +1515,7 @@ pub fn build_diplomatic_relay_dlg() -> Dlg {
             "",
             vec![link(0, S_CHK_COMP), link(1, S_CHK_AWR), rlink(2), rlink(3)],
         ),
-        // E1: Pre-quest inspection (`PR_OND_DIP_Q == 0`) — 2 replies so using the console opens a
+        // E1: Pre-quest inspection (`PR_OND_DIP_Q == 0`) -- 2 replies so using the console opens a
         // full readable dialogue instead of firing an instant one-liner bark!
         voiced_entry(
             "The terminal carries an encrypted diplomatic relay buffer marked with an Iziz royal routing header. Without context from the Onderon delegation, tampering with it would serve no purpose.",
@@ -2091,5 +2091,51 @@ mod tests {
         let pos = after.object.position();
         assert!((pos[0] - CZERKA_RELAY_POS[0]).abs() < 1e-4, "relay X migrated: {pos:?}");
         assert!((pos[1] - CZERKA_RELAY_POS[1]).abs() < 1e-4, "relay Y migrated flush to north wall: {pos:?}");
+    }
+
+    #[test]
+    fn onderon_diplomat_rule8_pure_ascii_and_rule10_bespoke_vo_bindings() {
+        assert!(
+            include_str!("onderon_diplomat.rs").is_ascii(),
+            "onderon_diplomat.rs must contain strictly zero non-ASCII bytes (Rule 8)"
+        );
+
+        let mut seen = std::collections::HashSet::new();
+
+        let dip = build_onderon_diplomat_dlg();
+        assert_eq!(dip.entries.len(), 20);
+        for idx in 6..20 {
+            let want = format!("pr_ond_vo_dip{:02}", idx - 5);
+            let node = &dip.entries[idx];
+            let got = res_text(&node.sound);
+            assert_eq!(got, want, "ond_dip E{idx} must bind bespoke VO {want}");
+            assert!(got.len() <= 16 && got.is_ascii() && got == got.to_ascii_lowercase());
+            assert_eq!(node.no_vo, 0, "ond_dip E{idx} must set no_vo = 0");
+            assert_eq!(node.sound_exists, 1, "ond_dip E{idx} must set sound_exists = 1");
+            assert_eq!(node.wait_flags, 2, "ond_dip E{idx} must set wait_flags = 2");
+            assert!(seen.insert(got), "duplicate custom VO binding on ond_dip E{idx}");
+        }
+
+        let cour = build_vaklu_courier_dlg();
+        assert_eq!(cour.entries.len(), 8);
+        for (idx, node) in cour.entries.iter().enumerate() {
+            let want = format!("pr_ond_vo_cur{:02}", idx + 1);
+            let got = res_text(&node.sound);
+            assert_eq!(got, want, "pr_ond_cour E{idx} must bind bespoke VO {want}");
+            assert!(got.len() <= 16 && got.is_ascii() && got == got.to_ascii_lowercase());
+            assert_eq!(node.no_vo, 0, "pr_ond_cour E{idx} must set no_vo = 0");
+            assert_eq!(node.sound_exists, 1, "pr_ond_cour E{idx} must set sound_exists = 1");
+            assert_eq!(node.wait_flags, 2, "pr_ond_cour E{idx} must set wait_flags = 2");
+            assert!(seen.insert(got), "duplicate custom VO binding on pr_ond_cour E{idx}");
+        }
+
+        let relay = build_diplomatic_relay_dlg();
+        for (idx, node) in relay.entries.iter().enumerate() {
+            assert_eq!(res_text(&node.sound), "", "pr_ond_relay E{idx} must stay silent");
+            assert_eq!(node.no_vo, 1, "pr_ond_relay E{idx} must set no_vo = 1");
+            assert_eq!(node.sound_exists, 0, "pr_ond_relay E{idx} must set sound_exists = 0");
+        }
+
+        assert_eq!(seen.len(), 22, "all 22 custom spoken nodes must have unique bespoke VO ResRefs");
     }
 }
