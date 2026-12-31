@@ -1,13 +1,20 @@
-//! Force Sight Echo Galaxy Map overlay & OG 2004 Bink32-style Malachor V cinematic takeover.
+//! Force Sight Echo Galaxy Map overlay, live Force Sight Resonance Flashpoints UI,
+//! and OG 2004 Bink32-style Malachor V cinematic takeover.
 //!
-//! - [`EchoMapOverlay`] renders a living **Force-Fire & Echo Wake** Force Sight visualization over
-//!   `3D_PlanetDisplay` whenever the Exile possesses **Force Sight** (`spells.2da` row `176 / 0xb0`):
-//!   each major Echo origin (Malachor V, Peragus II, Korriban, Dxun) burns inside a flickering
-//!   Force-fire that sheds expanding shockwave ripples across space (zero inter-planet lines);
-//!   whenever a ripple's wake sweeps across a downstream planet, that world visibly flares and
-//!   pulses with resonant Force energy.
-//! - [`MalachorEchoTakeover`] plays full-window 2.35:1 widescreen Cycles HIP Part 1 (`22.0 s`,
-//!   528 frames + `malachor_pt1.wav`) and Part 2 (`15.0 s`, 360 frames + `malachor_pt2.wav`)
+//! - [`EchoMapOverlay`] renders both the living **Force-Fire & Echo Wake** visualization and the
+//!   live **Force Sight Resonance Flashpoints** (`tsl_sim::resonance_cascades::resonance_map_flashpoints`)
+//!   directly over `3D_PlanetDisplay`:
+//!   - **Dormant:** dim faint dashed slate-indigo ring around latent worlds before Force Sight is
+//!     awakened (or on dormant fault-line targets).
+//!   - **Sensed:** pulsing luminous gold/amethyst beacon when Force Sight is active (via Early
+//!     Tank Golem `INT >= 16` `PR_TEL_GOLEM_FSIGHT` OR Visas/Kreia `PR_FORCE_SIGHT` / `SPELL_FORCE_SIGHT`).
+//!   - **Active:** vivid ignited multi-ring beacon + shimmering animated quadratic-Bezier causal
+//!     tether arc with directional pulses linking Telos / Citadel Orbital Ring <-> Nar Shaddaa /
+//!     Onderon / Dxun / Dantooine / Korriban / Peragus, culminating in the apex `RES_PALINDROME`
+//!     convergence over Telos.
+//!   - **Tactical Tooltip:** crisp KOTOR II pure-ASCII detail panel showing node code, title,
+//!     causal fault line, target planet/orbital ripple, and G0-T0 Shadow Network standing.
+//! - [`MalachorEchoTakeover`] plays full-window 2.35:1 widescreen Cycles HIP Part 1 and Part 2
 //!   cinematics via [`crate::movie::Gfx`] with synchronized 48 kHz stereo audio and **ZERO stamped
 //!   captions** over rendered footage, with a clean procedural fallback when frames are absent.
 
@@ -21,8 +28,16 @@ use tsl_audio::system::VoiceId;
 use tsl_render::overlay::Takeover;
 use tsl_sim::disturbances::{
     EchoPolarity, GalaxyEchoState, MAL_STATE_DOMINION_DARK, MAL_STATE_MERCY_LIGHT,
-    MAL_STATE_UNDIVIDED_WITNESS, PLANET_MALACHOR_V,
+    MAL_STATE_UNDIVIDED_WITNESS, PLANET_CITADEL, PLANET_DANTOOINE, PLANET_DXUN,
+    PLANET_KORRIBAN, PLANET_M478, PLANET_MALACHOR_V, PLANET_NAR_SHADDAA, PLANET_ONDERON,
+    PLANET_PERAGUS, PLANET_TELOS,
 };
+use tsl_sim::faction_bridge::{self, FactionId, GOTO_ASCENDANT_MIN};
+use tsl_sim::resonance_cascades::{
+    self, CausalFaultLine, ForceSightOrigin, ResonanceId, ResonanceMapFlashpoint,
+    ResonanceStatus,
+};
+use tsl_sim::script::Runner;
 
 use crate::movie::Gfx;
 
@@ -39,6 +54,361 @@ pub struct EchoNode {
     pub interference_sources: u8,
 }
 
+/// Live G0-T0 Shadow Network standing surfaced on the Echo Galaxy Map tooltip.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GotoNetworkStatus {
+    /// Pre-recruitment (`PR_GOTO_UNLOCKED == 0`): identity strictly hidden / spoiler-safe.
+    Locked,
+    /// Recruited (`PR_GOTO_UNLOCKED != 0`, `PR_REP_GOTO < GOTO_ASCENDANT_MIN`).
+    Active { score: i8, directives_done: u32 },
+    /// Ascendant (`PR_GOTO_UNLOCKED != 0`, `PR_REP_GOTO >= GOTO_ASCENDANT_MIN`).
+    Ascendant { score: i8, directives_done: u32 },
+}
+
+impl GotoNetworkStatus {
+    /// Pure-ASCII single-line status string fitting cleanly inside the compact tooltip (`<= 24` chars).
+    pub fn hud_line(self) -> String {
+        match self {
+            Self::Locked => "SHADOW NET: LOCKED".to_string(),
+            Self::Active { score, directives_done } => {
+                format!("G0-T0: ACTIVE {:+} ({}/6)", score, directives_done)
+            }
+            Self::Ascendant { score, directives_done } => {
+                let full = format!("G0-T0: ASCENDANT {:+} {}/6", score, directives_done);
+                if full.len() <= 24 {
+                    full
+                } else {
+                    format!("G0-T0: ASCENDANT {:+}", score)
+                }
+            }
+        }
+    }
+
+    /// Bloom-safe accent color for the G0-T0 Shadow Network status row.
+    pub fn hud_rgb(self) -> [u8; 3] {
+        match self {
+            Self::Locked => [146, 160, 184],
+            Self::Active { .. } => [124, 224, 232],
+            Self::Ascendant { .. } => [246, 206, 118],
+        }
+    }
+}
+
+/// A dormant Force Sight Resonance target ring (`status == ResonanceStatus::Dormant`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DormantResonanceNode {
+    pub planet: i32,
+    pub resonance: ResonanceId,
+    pub fault_line: CausalFaultLine,
+    /// True when the early campaign seed is already met and awaiting Force Sight perception.
+    pub seed_waiting_on_sight: bool,
+}
+
+/// Live Force Sight Resonance Cascades snapshot populated from `tsl_sim::resonance_cascades`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ResonanceOverlayState {
+    pub force_sight_origin: ForceSightOrigin,
+    pub goto_status: GotoNetworkStatus,
+    /// Live `Sensed` and `Active` flashpoints from `resonance_cascades::resonance_map_flashpoints`.
+    pub flashpoints: Vec<ResonanceMapFlashpoint>,
+    /// Dormant resonance targets from `resonance_cascades::evaluate_cascades` (rendered as dim rings).
+    pub dormant: Vec<DormantResonanceNode>,
+}
+
+impl Default for ResonanceOverlayState {
+    fn default() -> Self {
+        Self {
+            force_sight_origin: ForceSightOrigin::None,
+            goto_status: GotoNetworkStatus::Locked,
+            flashpoints: Vec::new(),
+            dormant: Vec::new(),
+        }
+    }
+}
+
+impl ResonanceOverlayState {
+    /// Captures live Force Sight Resonance Flashpoints directly from `tsl_sim::resonance_cascades`.
+    pub fn from_runner(runner: &Runner) -> Self {
+        let force_sight_origin = resonance_cascades::force_sight_origin(runner);
+        let goto_open = faction_bridge::is_goto_unlocked(runner);
+        let goto_score = faction_bridge::get_rep(runner, FactionId::GotoShadowNetwork);
+        let directives_done = resonance_cascades::executed_directives_count(runner);
+        let goto_status = if !goto_open {
+            GotoNetworkStatus::Locked
+        } else if goto_score >= GOTO_ASCENDANT_MIN {
+            GotoNetworkStatus::Ascendant {
+                score: goto_score,
+                directives_done,
+            }
+        } else {
+            GotoNetworkStatus::Active {
+                score: goto_score,
+                directives_done,
+            }
+        };
+
+        // LIVE wiring directly into `tsl_sim::resonance_cascades::resonance_map_flashpoints`!
+        let flashpoints = resonance_cascades::resonance_map_flashpoints(runner);
+
+        // Deduplicated dormant rings for worlds without an already-lit Sensed/Active flashpoint.
+        let evals = resonance_cascades::evaluate_cascades(runner);
+        let mut dormant: Vec<DormantResonanceNode> = Vec::new();
+        for ev in evals {
+            if ev.status != ResonanceStatus::Dormant {
+                continue;
+            }
+            let target = ev.def.target_planet;
+            let cluster = planet_cluster(target);
+            if flashpoints.iter().any(|fp| planet_cluster(fp.planet) == cluster) {
+                continue;
+            }
+            if let Some(existing) = dormant
+                .iter_mut()
+                .find(|d| planet_cluster(d.planet) == cluster)
+            {
+                if ev.blocked_by_force_sight && !existing.seed_waiting_on_sight {
+                    existing.planet = target;
+                    existing.resonance = ev.def.id;
+                    existing.fault_line = ev.def.fault_line;
+                    existing.seed_waiting_on_sight = true;
+                }
+            } else {
+                dormant.push(DormantResonanceNode {
+                    planet: target,
+                    resonance: ev.def.id,
+                    fault_line: ev.def.fault_line,
+                    seed_waiting_on_sight: ev.blocked_by_force_sight,
+                });
+            }
+        }
+
+        Self {
+            force_sight_origin,
+            goto_status,
+            flashpoints,
+            dormant,
+        }
+    }
+
+    pub fn has_any_nodes(&self) -> bool {
+        !self.flashpoints.is_empty() || !self.dormant.is_empty()
+    }
+
+    pub fn active_count(&self) -> usize {
+        self.flashpoints
+            .iter()
+            .filter(|fp| fp.status == ResonanceStatus::Active)
+            .count()
+    }
+
+    pub fn sensed_count(&self) -> usize {
+        self.flashpoints
+            .iter()
+            .filter(|fp| fp.status == ResonanceStatus::Sensed)
+            .count()
+    }
+
+    pub fn palindrome_active(&self) -> bool {
+        self.flashpoints.iter().any(|fp| {
+            fp.resonance == ResonanceId::ShadowHandOverTelos
+                && fp.status == ResonanceStatus::Active
+        })
+    }
+}
+
+/// Pure-ASCII KOTOR II tactical tooltip card rendered in the open bottom-right quadrant of
+/// `3D_PlanetDisplay` (`<= 24` chars per line, zero dev-ID leaks, zero pre-recruitment spoilers).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ResonanceTooltipCard {
+    pub header: String,
+    pub title_lines: Vec<String>,
+    pub source_line: String,
+    pub route_line: String,
+    pub ripple_line: String,
+    pub goto_line: String,
+    pub accent_rgb: [f32; 3],
+    pub goto_rgb: [u8; 3],
+}
+
+/// Retail KOTOR II `galaxymap_p.gui` normalized planet centers inside `3D_PlanetDisplay` (`532x214`).
+pub fn canonical_planet_uv(planet: i32) -> Option<(f32, f32)> {
+    match planet {
+        PLANET_DANTOOINE => Some((0.6598, 0.0748)),
+        PLANET_DXUN => Some((0.5508, 0.5841)),
+        PLANET_KORRIBAN => Some((0.8477, 0.3131)),
+        PLANET_M478 => Some((0.8308, 0.1075)),
+        PLANET_MALACHOR_V => Some((0.2707, 0.2710)),
+        PLANET_NAR_SHADDAA => Some((0.6617, 0.8271)),
+        PLANET_ONDERON => Some((0.5883, 0.5467)),
+        PLANET_PERAGUS => Some((0.1805, 0.7664)),
+        PLANET_TELOS | PLANET_CITADEL => Some((0.3515, 0.6916)),
+        _ => None,
+    }
+}
+
+fn planet_cluster(planet: i32) -> i32 {
+    if planet == PLANET_CITADEL {
+        PLANET_TELOS
+    } else {
+        planet
+    }
+}
+
+fn planet_short_name(planet: i32) -> &'static str {
+    match planet {
+        PLANET_DANTOOINE => "DANTOOINE",
+        PLANET_DXUN => "DXUN",
+        PLANET_KORRIBAN => "KORRIBAN",
+        PLANET_M478 => "M4-78",
+        PLANET_MALACHOR_V => "MALACHOR V",
+        PLANET_NAR_SHADDAA => "NAR SHADDAA",
+        PLANET_ONDERON => "ONDERON",
+        PLANET_PERAGUS => "PERAGUS",
+        PLANET_TELOS => "TELOS",
+        PLANET_CITADEL => "CITADEL",
+        _ => "OUTER RIM",
+    }
+}
+
+fn fault_line_short(fl: CausalFaultLine) -> &'static str {
+    match fl {
+        CausalFaultLine::SyndicateFaultLine => "SRC: SYNDICATE FAULT",
+        CausalFaultLine::EcologicalPrecedent => "SRC: ECOLOGICAL COURT",
+        CausalFaultLine::MachineEcho => "SRC: MACHINE ECHO",
+        CausalFaultLine::DisplacedTide => "SRC: DISPLACED TIDE",
+        CausalFaultLine::IzizResonance => "SRC: IZIZ RESONANCE",
+    }
+}
+
+fn resonance_header_label(
+    id: ResonanceId,
+    fault_line: CausalFaultLine,
+    status: ResonanceStatus,
+    spoiler_guarded: bool,
+) -> &'static str {
+    if id == ResonanceId::ShadowHandOverTelos && status == ResonanceStatus::Active {
+        return "[APEX] TELOS PALINDROME";
+    }
+    if spoiler_guarded {
+        return "[SENSED] COVERT THREAD";
+    }
+    match status {
+        ResonanceStatus::Active => match fault_line {
+            CausalFaultLine::SyndicateFaultLine => "[ACTIVE] SYNDICATE ECHO",
+            CausalFaultLine::EcologicalPrecedent => "[ACTIVE] TELOS VERDICT",
+            CausalFaultLine::MachineEcho => "[ACTIVE] MACHINE ECHO",
+            CausalFaultLine::DisplacedTide => "[ACTIVE] REFUGEE TIDE",
+            CausalFaultLine::IzizResonance => "[ACTIVE] IZIZ LEDGER",
+        },
+        ResonanceStatus::Sensed => {
+            if id == ResonanceId::ShadowHandOverTelos {
+                "[SENSED] PALINDROME"
+            } else {
+                match fault_line {
+                    CausalFaultLine::SyndicateFaultLine => "[SENSED] SYNDICATE ECHO",
+                    CausalFaultLine::EcologicalPrecedent => "[SENSED] TELOS VERDICT",
+                    CausalFaultLine::MachineEcho => "[SENSED] MACHINE ECHO",
+                    CausalFaultLine::DisplacedTide => "[SENSED] REFUGEE TIDE",
+                    CausalFaultLine::IzizResonance => "[SENSED] IZIZ LEDGER",
+                }
+            }
+        }
+        ResonanceStatus::Dormant => "[DORMANT] LATENT ECHO",
+    }
+}
+
+fn resonance_route_line(origin: i32, target: i32, id: ResonanceId) -> String {
+    if id == ResonanceId::ShadowHandOverTelos {
+        return "PERAGUS -> TELOS APEX".to_string();
+    }
+    if planet_cluster(origin) == planet_cluster(target) && planet_cluster(target) == PLANET_TELOS {
+        return "TELOS -> CITADEL RING".to_string();
+    }
+    let o = planet_short_name(origin);
+    let t = if target == PLANET_CITADEL && o.len() <= 5 {
+        "CITADEL RING"
+    } else {
+        planet_short_name(target)
+    };
+    format!("{o} -> {t}")
+}
+
+fn resonance_ripple_line(
+    id: ResonanceId,
+    status: ResonanceStatus,
+    requires_goto: bool,
+    goto_unlocked: bool,
+) -> &'static str {
+    if status == ResonanceStatus::Sensed && requires_goto && !goto_unlocked {
+        return "GATE: SHADOW BROKER";
+    }
+    match (id, status) {
+        (ResonanceId::TelosExchangeConduit, ResonanceStatus::Active) => "RIPPLE: DOCK HANDLER",
+        (ResonanceId::TelosExchangeConduit, _) => "SENSE: SYNDICATE TRACE",
+        (ResonanceId::ExchangeBloodFeud, ResonanceStatus::Active) => "RIPPLE: HUNTER AMBUSH",
+        (ResonanceId::ExchangeBloodFeud, _) => "SENSE: DOCK THREAT",
+        (ResonanceId::TsfIntelCorridor, ResonanceStatus::Active) => "RIPPLE: GRENN DOSSIER",
+        (ResonanceId::TsfIntelCorridor, _) => "SENSE: CARGO INTERCEPT",
+        (ResonanceId::LandCourtShockwave, ResonanceStatus::Active) => "RIPPLE: ORBITAL DEF GRID",
+        (ResonanceId::LandCourtShockwave, _) => "SENSE: RING CONDUITS",
+        (ResonanceId::VoggaFuelLifeline, ResonanceStatus::Active) => "RIPPLE: REACTOR FUEL",
+        (ResonanceId::VoggaFuelLifeline, _) => "SENSE: FUEL CORRIDOR",
+        (ResonanceId::RefugeeSerrocoAccord, ResonanceStatus::Active) => "RIPPLE: CITADEL MILITIA",
+        (ResonanceId::RefugeeSerrocoAccord, _) => "GATE: G0-T0 MANIFEST",
+        (ResonanceId::ShadowExchangeLeverage, ResonanceStatus::Active) => "RIPPLE: ORBITAL MINES",
+        (ResonanceId::ShadowExchangeLeverage, _) => "GATE: G0-T0 LEVERAGE",
+        (ResonanceId::HuttCartelBlockadeBreakers, ResonanceStatus::Active) => "RIPPLE: CARTEL FLAK",
+        (ResonanceId::HuttCartelBlockadeBreakers, _) => "GATE: G0-T0 BROKERAGE",
+        (ResonanceId::OnderonFleetAlignment, ResonanceStatus::Active) => "RIPPLE: IZIZ CRUISERS",
+        (ResonanceId::OnderonFleetAlignment, _) => "GATE: G0-T0 RELAYS",
+        (ResonanceId::MandalorianVanguardPact, ResonanceStatus::Active) => "RIPPLE: CLAN BREACHERS",
+        (ResonanceId::MandalorianVanguardPact, _) => "SENSE: DXUN WAR-OATH",
+        (ResonanceId::RepublicKhoondaBastion, ResonanceStatus::Active) => "RIPPLE: FLEET RELAY SYNC",
+        (ResonanceId::RepublicKhoondaBastion, _) => "GATE: G0-T0 HOLONET",
+        (ResonanceId::ShadowHandOverTelos, ResonanceStatus::Active) => "RIPPLE: RAVAGER SABOTAGE",
+        (ResonanceId::ShadowHandOverTelos, _) => "NEED: G0-T0 +35 & 3 ACT",
+    }
+}
+
+fn wrap_ascii_upper(text: &str, max_chars: usize, max_lines: usize) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    let mut cur = String::new();
+    for raw_word in text.split_whitespace() {
+        let word: String = raw_word
+            .bytes()
+            .filter(|b| *b >= 0x20 && *b <= 0x7E)
+            .map(|b| (b as char).to_ascii_uppercase())
+            .collect();
+        if word.is_empty() {
+            continue;
+        }
+        if cur.is_empty() {
+            if word.len() <= max_chars {
+                cur = word;
+            } else {
+                cur = word[..max_chars].to_string();
+            }
+        } else if cur.len() + 1 + word.len() <= max_chars {
+            cur.push(' ');
+            cur.push_str(&word);
+        } else {
+            lines.push(cur);
+            if lines.len() >= max_lines {
+                return lines;
+            }
+            cur = if word.len() <= max_chars {
+                word
+            } else {
+                word[..max_chars].to_string()
+            };
+        }
+    }
+    if !cur.is_empty() && lines.len() < max_lines {
+        lines.push(cur);
+    }
+    lines
+}
+
 /// Clickable top-left Force Sight toggle pill rectangle inside `3D_PlanetDisplay` (`x, y, w, h`).
 pub const FORCE_SIGHT_PILL_ON: (i32, i32, i32, i32) = (6, 5, 258, 26);
 pub const FORCE_SIGHT_PILL_OFF: (i32, i32, i32, i32) = (6, 5, 168, 16);
@@ -48,12 +418,16 @@ pub const FORCE_SIGHT_PILL_OFF: (i32, i32, i32, i32) = (6, 5, 168, 16);
 pub struct EchoMapOverlay {
     /// Control address of `3D_PlanetDisplay` in `MemWorld`.
     pub label: u32,
-    /// Toggle switch: `true` renders full Force Sight Echo fires/ripples; `false` shows pure vanilla
-    /// 3D starfield with only a subtle clickable `[F] FORCE SIGHT: OFF` toggle pill.
+    /// Toggle switch: `true` renders full Force Sight Echo fires/ripples & Resonance Flashpoints;
+    /// `false` shows vanilla 3D starfield with only subtle Dormant rings & clickable toggle pill.
     pub active: bool,
+    /// True once the Exile possesses Force Sight (Early Tank Golem `INT >= 16` OR Visas/Kreia).
+    pub force_sight_owned: bool,
     pub state: GalaxyEchoState,
     pub selected_planet: i32,
     pub nodes: Vec<EchoNode>,
+    /// Live Force Sight Resonance Cascades flashpoints, dormant rings, and G0-T0 standing.
+    pub resonance: ResonanceOverlayState,
 }
 
 impl EchoMapOverlay {
@@ -64,10 +438,555 @@ impl EchoMapOverlay {
             .map(|n| (n.u * wf, n.v * hf))
     }
 
-    /// Composites the animated **Force-Fire & Ripple-Wake** Echo visualization directly onto
-    /// `3D_PlanetDisplay`'s RGBA frame (`width * height * 4` bytes, top row first) at `time` (seconds).
-    /// Zero lines between events: fires engulf each Echo origin, shockwave ripples expand outward,
-    /// and every planet swept by a ripple's wake pulses brightly with resonant energy.
+    fn planet_pos(&self, planet: i32, wf: f32, hf: f32) -> Option<(f32, f32)> {
+        self.node_pos(planet, wf, hf)
+            .or_else(|| {
+                let cluster = planet_cluster(planet);
+                self.nodes
+                    .iter()
+                    .find(|n| planet_cluster(n.planet) == cluster)
+                    .map(|n| (n.u * wf, n.v * hf))
+            })
+            .or_else(|| canonical_planet_uv(planet).map(|(u, v)| (u * wf, v * hf)))
+    }
+
+    /// Selects the highest-priority resonance node (preferring `selected_planet`) and formats the
+    /// pure-ASCII KOTOR II tactical tooltip card (`<= 24` chars/line).
+    pub fn build_resonance_tooltip(&self) -> Option<ResonanceTooltipCard> {
+        if !self.resonance.has_any_nodes() {
+            return None;
+        }
+        let goto_unlocked = !matches!(self.resonance.goto_status, GotoNetworkStatus::Locked);
+        let goto_line = self.resonance.goto_status.hud_line();
+        let goto_rgb = self.resonance.goto_status.hud_rgb();
+
+        if self.active && !self.resonance.flashpoints.is_empty() {
+            let sel_cluster = planet_cluster(self.selected_planet);
+            let fp_rank = |fp: &ResonanceMapFlashpoint| -> (u8, u8, u8, i32, std::cmp::Reverse<ResonanceId>) {
+                let target_match = u8::from(planet_cluster(fp.planet) == sel_cluster);
+                let status_score = match fp.status {
+                    ResonanceStatus::Active => 2,
+                    ResonanceStatus::Sensed => 1,
+                    ResonanceStatus::Dormant => 0,
+                };
+                let apex_bonus = u8::from(
+                    fp.resonance == ResonanceId::ShadowHandOverTelos
+                        && fp.status == ResonanceStatus::Active,
+                );
+                let int_score = (fp.intensity * 100.0) as i32;
+                (
+                    apex_bonus,
+                    target_match,
+                    status_score,
+                    int_score,
+                    std::cmp::Reverse(fp.resonance),
+                )
+            };
+
+            let picked = self
+                .resonance
+                .flashpoints
+                .iter()
+                .filter(|fp| {
+                    planet_cluster(fp.planet) == sel_cluster
+                        || planet_cluster(fp.origin_planet) == sel_cluster
+                })
+                .max_by_key(|fp| fp_rank(fp))
+                .or_else(|| self.resonance.flashpoints.iter().max_by_key(|fp| fp_rank(fp)))?;
+
+            let spoiler_guarded = picked.status == ResonanceStatus::Sensed
+                && picked.requires_goto
+                && !goto_unlocked;
+            let header = resonance_header_label(
+                picked.resonance,
+                picked.fault_line,
+                picked.status,
+                spoiler_guarded,
+            )
+            .to_string();
+
+            let title_lines = wrap_ascii_upper(picked.label, 24, 2);
+            let source_line = fault_line_short(picked.fault_line).to_string();
+            let route_line =
+                resonance_route_line(picked.origin_planet, picked.planet, picked.resonance);
+            let ripple_line = resonance_ripple_line(
+                picked.resonance,
+                picked.status,
+                picked.requires_goto,
+                goto_unlocked,
+            )
+            .to_string();
+            let accent_rgb = match picked.status {
+                ResonanceStatus::Active
+                    if picked.resonance == ResonanceId::ShadowHandOverTelos =>
+                {
+                    [0.92, 0.72, 0.34]
+                }
+                ResonanceStatus::Active => resonance_active_rgb(picked.polarity),
+                ResonanceStatus::Sensed => [0.96, 0.78, 0.34],
+                ResonanceStatus::Dormant => [0.46, 0.58, 0.80],
+            };
+
+            return Some(ResonanceTooltipCard {
+                header,
+                title_lines,
+                source_line,
+                route_line,
+                ripple_line,
+                goto_line,
+                accent_rgb,
+                goto_rgb,
+            });
+        }
+
+        // Pre-Force-Sight / Dormant baseline card (strictly spoiler-free).
+        if !self.resonance.dormant.is_empty() {
+            let sel_cluster = planet_cluster(self.selected_planet);
+            let dormant = self
+                .resonance
+                .dormant
+                .iter()
+                .find(|d| planet_cluster(d.planet) == sel_cluster)
+                .or_else(|| {
+                    self.resonance
+                        .dormant
+                        .iter()
+                        .find(|d| d.seed_waiting_on_sight)
+                })
+                .unwrap_or(&self.resonance.dormant[0]);
+            let seeded_count = self
+                .resonance
+                .dormant
+                .iter()
+                .filter(|d| d.seed_waiting_on_sight)
+                .count();
+            let title_lines = if !self.force_sight_owned {
+                vec![
+                    "FORCE SIGHT REQUIRED".to_string(),
+                    "DORMANT ECHO THREADS".to_string(),
+                ]
+            } else {
+                vec![
+                    "FORCE SIGHT PAUSED".to_string(),
+                    "PRESS [F] TO AWAKEN".to_string(),
+                ]
+            };
+            let source_line = if seeded_count > 0 {
+                format!("LATENT SEEDS: {}", seeded_count)
+            } else {
+                fault_line_short(dormant.fault_line).to_string()
+            };
+            let route_line = format!("SECTOR: {}", planet_short_name(dormant.planet));
+            let ripple_line = if !self.force_sight_owned {
+                "STATUS: UNAWAKENED".to_string()
+            } else {
+                "STATUS: VIEW TOGGLED OFF".to_string()
+            };
+
+            let dormant_footer = if !self.force_sight_owned && !goto_unlocked {
+                "ECHOES: UNCHARTED".to_string()
+            } else {
+                goto_line
+            };
+
+            return Some(ResonanceTooltipCard {
+                header: "[DORMANT] LATENT ECHO".to_string(),
+                title_lines,
+                source_line,
+                route_line,
+                ripple_line,
+                goto_line: dormant_footer,
+                accent_rgb: [0.44, 0.58, 0.80],
+                goto_rgb,
+            });
+        }
+
+        None
+    }
+
+    fn composite_dormant_rings(&self, rgba: &mut [u8], w: usize, h: usize, time: f32) {
+        let wf = w as f32;
+        let hf = h as f32;
+        let sc = (wf / 532.0).clamp(0.75, 2.0);
+        for (idx, d) in self.resonance.dormant.iter().enumerate() {
+            let Some((cx, cy)) = self.planet_pos(d.planet, wf, hf) else {
+                continue;
+            };
+            let breathe = 0.88 + 0.12 * (time * 1.4 + idx as f32 * 0.9).sin();
+            let radius = (if d.seed_waiting_on_sight { 14.2 } else { 12.6 }) * sc;
+            let alpha = if d.seed_waiting_on_sight {
+                0.36 * breathe
+            } else {
+                0.24 * breathe
+            };
+            let rgb = if d.seed_waiting_on_sight {
+                [0.52, 0.62, 0.86]
+            } else {
+                [0.38, 0.50, 0.72]
+            };
+            draw_dashed_ring(
+                rgba,
+                w,
+                h,
+                cx,
+                cy,
+                radius,
+                1.15 * sc,
+                10,
+                time * 0.18 + idx as f32 * 0.5,
+                rgb,
+                alpha,
+            );
+            // Four crisp 2px cardinal compass ticks for diegetic astrogation polish.
+            let tick = 2.4 * sc;
+            for (dx, dy) in [(1.0_f32, 0.0_f32), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
+                draw_segment(
+                    rgba,
+                    w,
+                    h,
+                    (cx + dx * (radius - 1.0), cy + dy * (radius - 1.0)),
+                    (cx + dx * (radius + tick), cy + dy * (radius + tick)),
+                    rgb,
+                    alpha * 0.92,
+                );
+            }
+        }
+    }
+
+    fn composite_resonance_flashpoints(&self, rgba: &mut [u8], w: usize, h: usize, time: f32) {
+        if !self.resonance.has_any_nodes() {
+            return;
+        }
+        let wf = w as f32;
+        let hf = h as f32;
+        let sc = (wf / 532.0).clamp(0.75, 2.0);
+
+        // 1. Subtle Dormant rings on worlds whose cascades have not yet ignited/sensed.
+        self.composite_dormant_rings(rgba, w, h, time);
+
+        // 2. Count parallel arcs per unordered planet-cluster pair so multiple Nar Shaddaa <-> Citadel
+        //    arcs fan out into a clean braided chord instead of stacking identically.
+        let mut pair_totals: BTreeMap<(i32, i32), usize> = BTreeMap::new();
+        for fp in &self.resonance.flashpoints {
+            let a = planet_cluster(fp.origin_planet);
+            let b = planet_cluster(fp.planet);
+            if a != b {
+                let key = if a < b { (a, b) } else { (b, a) };
+                *pair_totals.entry(key).or_insert(0) += 1;
+            }
+        }
+        let mut pair_seen: BTreeMap<(i32, i32), usize> = BTreeMap::new();
+
+        // 3. Draw Sensed preview threads FIRST, then vivid Active shimmering causal tether arcs on top.
+        for pass_active in [false, true] {
+            for (idx, fp) in self.resonance.flashpoints.iter().enumerate() {
+                let is_active = fp.status == ResonanceStatus::Active;
+                if is_active != pass_active {
+                    continue;
+                }
+                let Some(p0) = self.planet_pos(fp.origin_planet, wf, hf) else {
+                    continue;
+                };
+                let Some(p1) = self.planet_pos(fp.planet, wf, hf) else {
+                    continue;
+                };
+                let seed = idx as f32 * 1.13 + fp.resonance.bit_index() as f32 * 0.47;
+                let dist = (p1.0 - p0.0).hypot(p1.1 - p0.1);
+
+                if dist < 10.0 * sc {
+                    // Co-located Telos <-> Citadel Orbital Ring! Render tilted luminous orbital ring.
+                    let ring_rgb = if is_active {
+                        resonance_active_rgb(fp.polarity)
+                    } else {
+                        [0.95, 0.78, 0.36]
+                    };
+                    draw_tilted_orbital_ring(
+                        rgba,
+                        w,
+                        h,
+                        p1.0,
+                        p1.1,
+                        23.5 * sc,
+                        10.0 * sc,
+                        -0.38,
+                        ring_rgb,
+                        if is_active { 0.68 } else { 0.38 },
+                        time,
+                        seed,
+                        if is_active { 2 } else { 1 },
+                    );
+                } else {
+                    let a = planet_cluster(fp.origin_planet);
+                    let b = planet_cluster(fp.planet);
+                    let key = if a < b { (a, b) } else { (b, a) };
+                    let total = *pair_totals.get(&key).unwrap_or(&1);
+                    let lane = *pair_seen.entry(key).or_insert(0);
+                    *pair_seen.get_mut(&key).unwrap() += 1;
+
+                    let lane_offset = lane as f32 - (total.saturating_sub(1) as f32) * 0.5;
+                    let base_sign = if fp.origin_planet <= fp.planet { -1.0_f32 } else { 1.0_f32 };
+                    let base_arch = (dist * 0.21).clamp(16.0 * sc, 42.0 * sc) * base_sign;
+                    let arch = base_arch + lane_offset * 14.0 * sc;
+
+                    let arc_rgb = if fp.resonance == ResonanceId::ShadowHandOverTelos && is_active {
+                        [0.90, 0.62, 1.00]
+                    } else if is_active {
+                        resonance_active_rgb(fp.polarity)
+                    } else {
+                        [0.96, 0.78, 0.36]
+                    };
+
+                    draw_causal_tether_arc(
+                        rgba,
+                        w,
+                        h,
+                        p0,
+                        p1,
+                        arch,
+                        arc_rgb,
+                        time,
+                        seed,
+                        is_active,
+                        sc,
+                    );
+                }
+            }
+        }
+
+        // 4. Draw Sensed (pulsing gold/amethyst) and Active (vivid ignited) planetary beacons.
+        let mut lit_clusters: BTreeMap<i32, (ResonanceStatus, EchoPolarity, f32, bool)> =
+            BTreeMap::new();
+        for fp in &self.resonance.flashpoints {
+            let cluster = planet_cluster(fp.planet);
+            let is_pal = fp.resonance == ResonanceId::ShadowHandOverTelos;
+            let entry = lit_clusters.entry(cluster).or_insert((
+                fp.status,
+                fp.polarity,
+                fp.intensity,
+                is_pal && fp.status == ResonanceStatus::Active,
+            ));
+            if fp.status == ResonanceStatus::Active && entry.0 != ResonanceStatus::Active {
+                entry.0 = ResonanceStatus::Active;
+                entry.1 = fp.polarity;
+                entry.2 = fp.intensity;
+            } else if fp.intensity > entry.2 {
+                entry.2 = fp.intensity;
+                if fp.status == entry.0 {
+                    entry.1 = fp.polarity;
+                }
+            }
+            if is_pal && fp.status == ResonanceStatus::Active {
+                entry.3 = true;
+            }
+        }
+
+        for (&cluster, &(status, polarity, intensity, is_palindrome_apex)) in &lit_clusters {
+            let Some((cx, cy)) = self.planet_pos(cluster, wf, hf) else {
+                continue;
+            };
+            let phase = cluster as f32 * 0.91;
+            let pulse = 0.5 + 0.5 * (time * 3.2 + phase).sin();
+            match status {
+                ResonanceStatus::Sensed => {
+                    // Pulsing luminous solar-gold core + outer sovereign-amethyst Force Sight ring + diamond reticle.
+                    let gold = [1.00, 0.78, 0.22];
+                    let amethyst = [0.74, 0.38, 0.96];
+                    draw_radial_halo(
+                        rgba,
+                        w,
+                        h,
+                        cx,
+                        cy,
+                        (15.0 + 3.2 * pulse) * sc,
+                        gold,
+                        (0.38 + 0.18 * pulse).min(0.60),
+                    );
+                    draw_thin_ring(
+                        rgba,
+                        w,
+                        h,
+                        cx,
+                        cy,
+                        (14.6 + 2.8 * pulse) * sc,
+                        1.30 * sc,
+                        amethyst,
+                        0.48 + 0.22 * pulse,
+                    );
+                    draw_diamond_beacon(
+                        rgba,
+                        w,
+                        h,
+                        cx,
+                        cy,
+                        (10.2 + 1.6 * pulse) * sc,
+                        1.25 * sc,
+                        gold,
+                        0.60 + 0.16 * pulse,
+                    );
+                }
+                ResonanceStatus::Active => {
+                    let active_rgb = resonance_active_rgb(polarity);
+                    let gold_hot = [
+                        (active_rgb[0] * 0.60 + 0.40).min(1.0),
+                        (active_rgb[1] * 0.60 + 0.36).min(1.0),
+                        (active_rgb[2] * 0.60 + 0.24).min(1.0),
+                    ];
+                    let halo_r = (17.0 + intensity * 4.5 + 2.2 * pulse) * sc;
+                    draw_radial_halo(rgba, w, h, cx, cy, halo_r, active_rgb, 0.38);
+                    draw_thin_ring(
+                        rgba,
+                        w,
+                        h,
+                        cx,
+                        cy,
+                        (13.2 + 1.0 * pulse) * sc,
+                        1.25 * sc,
+                        gold_hot,
+                        0.66,
+                    );
+                    draw_thin_ring(
+                        rgba,
+                        w,
+                        h,
+                        cx,
+                        cy,
+                        (18.2 + 2.0 * pulse) * sc,
+                        1.10 * sc,
+                        active_rgb,
+                        0.48,
+                    );
+                    draw_diamond_beacon(
+                        rgba,
+                        w,
+                        h,
+                        cx,
+                        cy,
+                        (11.4 + 1.0 * pulse) * sc,
+                        1.15 * sc,
+                        gold_hot,
+                        0.68,
+                    );
+                    draw_star_flare(rgba, w, h, cx, cy, (17.5 + 3.5 * pulse) * sc, gold_hot, 0.48);
+
+                    if is_palindrome_apex {
+                        draw_palindrome_convergence(rgba, w, h, cx, cy, sc, time);
+                    }
+                }
+                ResonanceStatus::Dormant => {}
+            }
+        }
+
+        // If ShadowHandOverTelos is Sensed (awaiting Ascendant G0-T0 +35), render a faint
+        // dotted pre-convergence crown around Telos to telegraph the coming Palindrome.
+        if !self.resonance.palindrome_active()
+            && self.resonance.flashpoints.iter().any(|fp| {
+                fp.resonance == ResonanceId::ShadowHandOverTelos
+                    && fp.status == ResonanceStatus::Sensed
+            })
+            && let Some((tx, ty)) = self.planet_pos(PLANET_TELOS, wf, hf)
+        {
+            draw_dashed_ring(
+                rgba,
+                w,
+                h,
+                tx,
+                ty,
+                25.0 * sc,
+                1.25 * sc,
+                16,
+                -time * 0.45,
+                [0.92, 0.72, 0.44],
+                0.42,
+            );
+        }
+    }
+
+    fn composite_resonance_tooltip(&self, rgba: &mut [u8], w: usize, h: usize) {
+        let Some(card) = self.build_resonance_tooltip() else {
+            return;
+        };
+        if w < 220 || h < 120 {
+            return;
+        }
+        let text_scale = if w >= 1064 && h >= 428 { 2usize } else { 1usize };
+        let char_w = 6 * text_scale;
+        let line_h = 10 * text_scale;
+        let pad_x = 5 * text_scale;
+        let pad_y = 4 * text_scale;
+
+        let max_cols = 24usize;
+        let box_w = (max_cols * char_w + pad_x * 2).min(w.saturating_sub(8));
+        let title_rows = card.title_lines.len().clamp(1, 2);
+        // Header + title(1..2) + source + route + ripple + divider(4) + goto
+        let total_rows = 1 + title_rows + 4;
+        let divider_h = 4 * text_scale;
+        let box_h = (pad_y * 2 + total_rows * line_h + divider_h + 2 * text_scale)
+            .min(h.saturating_sub(8));
+
+        let x0 = w.saturating_sub(box_w + 4 * text_scale);
+        let y0 = h.saturating_sub(box_h + 4 * text_scale);
+
+        // Dark slate-indigo KOTOR II tactical panel backdrop + luminous top bar + border + corners.
+        fill_rect_blend(rgba, w, h, x0, y0, box_w, box_h, [8, 12, 24], 0.86);
+        // Subtle header band tint
+        let hdr_h = line_h + 3 * text_scale;
+        fill_rect_blend(rgba, w, h, x0 + 1, y0 + 1, box_w.saturating_sub(2), hdr_h, [18, 22, 42], 0.72);
+        draw_rect_border(rgba, w, h, x0, y0, box_w, box_h, card.accent_rgb, 0.70);
+        // Top luminous accent strip (2px)
+        for dy in 0..(2 * text_scale) {
+            for x in (x0 + 1)..(x0 + box_w.saturating_sub(1)) {
+                add_pixel(rgba, w, h, x as i32, (y0 + 1 + dy) as i32, card.accent_rgb, 0.58);
+            }
+        }
+        // Crisp KOTOR II corner bracket ticks
+        let tick = (4 * text_scale) as i32;
+        let x1 = (x0 + box_w - 1) as i32;
+        let y1 = (y0 + box_h - 1) as i32;
+        for d in 0..tick {
+            add_pixel(rgba, w, h, x0 as i32 + d, y0 as i32, [0.96, 0.94, 0.86], 0.74);
+            add_pixel(rgba, w, h, x0 as i32, y0 as i32 + d, [0.96, 0.94, 0.86], 0.74);
+            add_pixel(rgba, w, h, x1 - d, y0 as i32, [0.96, 0.94, 0.86], 0.74);
+            add_pixel(rgba, w, h, x1, y0 as i32 + d, [0.96, 0.94, 0.86], 0.74);
+            add_pixel(rgba, w, h, x0 as i32 + d, y1, [0.96, 0.94, 0.86], 0.74);
+            add_pixel(rgba, w, h, x0 as i32, y1 - d, [0.96, 0.94, 0.86], 0.74);
+            add_pixel(rgba, w, h, x1 - d, y1, [0.96, 0.94, 0.86], 0.74);
+            add_pixel(rgba, w, h, x1, y1 - d, [0.96, 0.94, 0.86], 0.74);
+        }
+
+        let tx = x0 + pad_x;
+        let mut ty = y0 + pad_y;
+        let hdr_rgb = [
+            ((card.accent_rgb[0] * 0.65 + 0.35) * 255.0).min(255.0) as u8,
+            ((card.accent_rgb[1] * 0.65 + 0.35) * 255.0).min(255.0) as u8,
+            ((card.accent_rgb[2] * 0.65 + 0.35) * 255.0).min(255.0) as u8,
+        ];
+        draw_text_5x7_scaled(rgba, w, h, tx, ty, &card.header, hdr_rgb, text_scale);
+        ty += line_h + 2 * text_scale;
+
+        for line in &card.title_lines {
+            draw_text_5x7_scaled(rgba, w, h, tx, ty, line, [244, 240, 224], text_scale);
+            ty += line_h;
+        }
+        draw_text_5x7_scaled(rgba, w, h, tx, ty, &card.source_line, [158, 214, 238], text_scale);
+        ty += line_h;
+        draw_text_5x7_scaled(rgba, w, h, tx, ty, &card.route_line, [246, 214, 128], text_scale);
+        ty += line_h;
+        draw_text_5x7_scaled(rgba, w, h, tx, ty, &card.ripple_line, [202, 212, 230], text_scale);
+        ty += line_h;
+
+        // Divider hairline above G0-T0 Shadow Network status row
+        let div_y = (ty + text_scale) as i32;
+        for x in (x0 + pad_x)..(x0 + box_w.saturating_sub(pad_x)) {
+            add_pixel(rgba, w, h, x as i32, div_y, card.accent_rgb, 0.42);
+        }
+        ty += divider_h;
+
+        draw_text_5x7_scaled(rgba, w, h, tx, ty, &card.goto_line, card.goto_rgb, text_scale);
+    }
+
+    /// Composites the animated **Force-Fire & Ripple-Wake** Echo visualization plus live
+    /// **Force Sight Resonance Flashpoints** (`Dormant`, `Sensed`, `Active`, `RES_PALINDROME`)
+    /// directly onto `3D_PlanetDisplay`'s RGBA frame (`width * height * 4`, top row first).
     pub fn composite(&self, rgba: &mut [u8], width: u32, height: u32, time: f32) {
         let (w, h) = (width as usize, height as usize);
         if w == 0 || h == 0 || rgba.len() < w * h * 4 {
@@ -77,15 +996,25 @@ impl EchoMapOverlay {
         let hf = h as f32;
         let max_r = wf.hypot(hf) * 0.72;
 
-        // When toggled OFF by the player, keep the vanilla 3D galaxy map 100% pristine and render
-        // only a compact clickable top-left toggle pill so the player can re-enable Force Sight anytime.
+        // When Force Sight is OFF or not yet awakened, keep the vanilla 3D starfield center
+        // pristine while rendering only subtle Dormant rings + compact top-left pill / status card.
         if !self.active {
+            if !self.resonance.dormant.is_empty() {
+                self.composite_dormant_rings(rgba, w, h, time);
+                self.composite_resonance_tooltip(rgba, w, h);
+            }
             let (px, py, pw, ph) = FORCE_SIGHT_PILL_OFF;
             let (pxu, pyu) = (px.max(0) as usize, py.max(0) as usize);
             let box_w = (pw as usize).min(w.saturating_sub(10));
-            fill_rect_blend(rgba, w, h, pxu, pyu, box_w, ph as usize, [10, 16, 28], 0.72);
-            draw_rect_border(rgba, w, h, pxu, pyu, box_w, ph as usize, [0.36, 0.70, 0.92], 0.60);
-            draw_text_5x7(rgba, w, h, pxu + 6, pyu + 5, "[F] FORCE SIGHT: OFF", [168, 212, 240]);
+            if self.force_sight_owned {
+                fill_rect_blend(rgba, w, h, pxu, pyu, box_w, ph as usize, [10, 16, 28], 0.72);
+                draw_rect_border(rgba, w, h, pxu, pyu, box_w, ph as usize, [0.36, 0.70, 0.92], 0.60);
+                draw_text_5x7(rgba, w, h, pxu + 6, pyu + 5, "[F] FORCE SIGHT: OFF", [168, 212, 240]);
+            } else if !self.resonance.dormant.is_empty() {
+                fill_rect_blend(rgba, w, h, pxu, pyu, box_w, ph as usize, [10, 14, 26], 0.74);
+                draw_rect_border(rgba, w, h, pxu, pyu, box_w, ph as usize, [0.42, 0.56, 0.78], 0.52);
+                draw_text_5x7(rgba, w, h, pxu + 6, pyu + 5, "FORCE SIGHT: DORMANT", [158, 178, 210]);
+            }
             return;
         }
 
@@ -355,30 +1284,64 @@ impl EchoMapOverlay {
                 draw_thin_ring(rgba, w, h, cx, cy, 14.0 + 1.8 * ambient_pulse, 1.3, base_col, 0.56);
             }
 
-            // Crisp targeting lock ring around the currently selected planet
+            // Crisp targeting lock ring around the currently selected planet (subtler when a
+            // Resonance Flashpoint beacon is already active on this world so gold/amethyst stays clear).
             if node.planet == self.selected_planet {
-                draw_thin_ring(rgba, w, h, cx, cy, 20.5, 1.7, [0.96, 0.98, 1.0], 0.90);
+                let sel_cl = planet_cluster(node.planet);
+                let has_res = self
+                    .resonance
+                    .flashpoints
+                    .iter()
+                    .any(|fp| planet_cluster(fp.planet) == sel_cl);
+                let (sel_thick, sel_alpha) = if has_res { (1.15, 0.52) } else { (1.7, 0.90) };
+                draw_thin_ring(rgba, w, h, cx, cy, 20.5, sel_thick, [0.96, 0.98, 1.0], sel_alpha);
             }
         }
 
-        // 4. Clean clickable Force Sight toggle pill in top-left dark corner (zero G0-T0 clutter).
+        // 4. Live Force Sight Resonance Flashpoints (Dormant rings, Sensed gold/amethyst beacons,
+        //    Active ignited beacons + shimmering animated Bezier causal tether arcs + Apex Palindrome).
+        self.composite_resonance_flashpoints(rgba, w, h, time);
+
+        // 5. Crisp KOTOR II pure-ASCII Resonance Detail / Tooltip Panel (bottom-right open quadrant).
+        self.composite_resonance_tooltip(rgba, w, h);
+
+        // 6. Clean clickable Force Sight toggle pill in top-left dark corner.
         let active_origins = self.state.origins.len();
-        let status_line = match self.state.malachor_state {
-            MAL_STATE_MERCY_LIGHT => format!("ECHOES: {active_origins} | MALACHOR HARMONIZED"),
-            MAL_STATE_DOMINION_DARK => format!("ECHOES: {active_origins} | WOUND DEEPENED"),
-            MAL_STATE_UNDIVIDED_WITNESS => format!("ECHOES: {active_origins} | MALACHOR WITNESSED"),
-            _ if self.state.origins.iter().any(|o| o.planet == PLANET_MALACHOR_V) => {
-                format!("ECHOES: {active_origins} | RIFT-ZERO BURNING")
+        let res_act = self.resonance.active_count();
+        let res_sns = self.resonance.sensed_count();
+        let pill_title = match self.resonance.force_sight_origin {
+            ForceSightOrigin::EarlyTankGolem => "[F] EARLY FORCE SIGHT: ON",
+            _ => "[F] FORCE SIGHT: ON",
+        };
+        let status_line = if self.resonance.palindrome_active() {
+            format!("PALINDROME APEX | RES: {res_act}A {res_sns}S")
+        } else if res_act > 0 || res_sns > 0 {
+            format!("ECHOES: {active_origins} | RES: {res_act} ACT {res_sns} SNS")
+        } else {
+            match self.state.malachor_state {
+                MAL_STATE_MERCY_LIGHT => format!("ECHOES: {active_origins} | MALACHOR HARMONIZED"),
+                MAL_STATE_DOMINION_DARK => format!("ECHOES: {active_origins} | WOUND DEEPENED"),
+                MAL_STATE_UNDIVIDED_WITNESS => format!("ECHOES: {active_origins} | MALACHOR WITNESSED"),
+                _ if self.state.origins.iter().any(|o| o.planet == PLANET_MALACHOR_V) => {
+                    format!("ECHOES: {active_origins} | RIFT-ZERO BURNING")
+                }
+                _ => format!("ECHOES: {active_origins} | STORY WAKE ACTIVE"),
             }
-            _ => format!("ECHOES: {active_origins} | STORY WAKE ACTIVE"),
+        };
+        let pill_border = if self.resonance.palindrome_active() {
+            [0.94, 0.76, 0.38]
+        } else if res_sns > 0 && res_act == 0 {
+            [0.96, 0.78, 0.34]
+        } else {
+            origin_rgb
         };
         let (px, py, pw, ph) = FORCE_SIGHT_PILL_ON;
         let (pxu, pyu) = (px.max(0) as usize, py.max(0) as usize);
         let box_w = (pw as usize).min(w.saturating_sub(10));
-        fill_rect_blend(rgba, w, h, pxu, pyu, box_w, ph as usize, [12, 8, 24], 0.72);
-        draw_rect_border(rgba, w, h, pxu, pyu, box_w, ph as usize, origin_rgb, 0.62);
-        draw_text_5x7(rgba, w, h, pxu + 5, pyu + 4, "[F] FORCE SIGHT: ON", [222, 192, 255]);
-        draw_text_5x7(rgba, w, h, pxu + 5, pyu + 14, &status_line, [242, 230, 255]);
+        fill_rect_blend(rgba, w, h, pxu, pyu, box_w, ph as usize, [12, 8, 24], 0.76);
+        draw_rect_border(rgba, w, h, pxu, pyu, box_w, ph as usize, pill_border, 0.66);
+        draw_text_5x7(rgba, w, h, pxu + 5, pyu + 4, pill_title, [236, 208, 255]);
+        draw_text_5x7(rgba, w, h, pxu + 5, pyu + 14, &status_line, [244, 232, 255]);
     }
 }
 
@@ -389,6 +1352,15 @@ pub fn polarity_rgb(polarity: EchoPolarity) -> [f32; 3] {
         EchoPolarity::HarmonizedLight => [0.45, 0.84, 1.00],  // Luminous Silver-Blue
         EchoPolarity::CorruptedDark => [0.95, 0.14, 0.24],    // Deep Crimson-Obsidian
         EchoPolarity::UndividedAmethyst => [0.80, 0.44, 1.00], // Sovereign Amethyst
+    }
+}
+
+fn resonance_active_rgb(polarity: EchoPolarity) -> [f32; 3] {
+    match polarity {
+        EchoPolarity::HarmonizedLight => [0.46, 0.88, 0.96],   // Luminous Ice-Cyan
+        EchoPolarity::UndividedAmethyst => [0.88, 0.54, 0.98], // Sovereign Amethyst
+        EchoPolarity::CorruptedDark | EchoPolarity::DarkNexus => [0.96, 0.34, 0.28], // Ember Crimson
+        EchoPolarity::DissonantVoid => [0.82, 0.42, 0.98],     // Astral Violet
     }
 }
 
@@ -452,6 +1424,274 @@ fn draw_segment(rgba: &mut [u8], w: usize, h: usize, p0: (f32, f32), p1: (f32, f
         let x = p0.0 + (p1.0 - p0.0) * t;
         let y = p0.1 + (p1.1 - p0.1) * t;
         add_pixel(rgba, w, h, x.round() as i32, y.round() as i32, rgb, alpha);
+    }
+}
+
+/// Draws a soft-edged dashed ring around `(cx, cy)` for Dormant resonance nodes and pre-convergence cues.
+#[allow(clippy::too_many_arguments)]
+fn draw_dashed_ring(
+    rgba: &mut [u8],
+    w: usize,
+    h: usize,
+    cx: f32,
+    cy: f32,
+    radius: f32,
+    thickness: f32,
+    dashes: usize,
+    phase: f32,
+    rgb: [f32; 3],
+    alpha: f32,
+) {
+    let pad = (radius + thickness + 2.0).ceil() as i32;
+    let x0 = (cx.floor() as i32 - pad).max(0);
+    let x1 = (cx.ceil() as i32 + pad).min(w as i32 - 1);
+    let y0 = (cy.floor() as i32 - pad).max(0);
+    let y1 = (cy.ceil() as i32 + pad).min(h as i32 - 1);
+    let inv_s = 1.0 / (thickness * thickness).max(0.25);
+    let dash_freq = dashes.max(4) as f32;
+    for y in y0..=y1 {
+        let dy = y as f32 + 0.5 - cy;
+        for x in x0..=x1 {
+            let dx = x as f32 + 0.5 - cx;
+            let delta = (dx.hypot(dy) - radius).abs();
+            if delta < thickness * 2.2 {
+                let ang = dy.atan2(dx) + phase;
+                let wave = (ang * dash_freq).sin();
+                if wave > -0.10 {
+                    let dash_mask = ((wave + 0.10) / 0.35).clamp(0.0, 1.0);
+                    let a = (-delta * delta * inv_s).exp() * alpha * dash_mask;
+                    add_pixel(rgba, w, h, x, y, rgb, a);
+                }
+            }
+        }
+    }
+}
+
+/// Draws a crisp 45-degree rotated KOTOR II Force-Sight diamond reticle around `(cx, cy)`.
+#[allow(clippy::too_many_arguments)]
+fn draw_diamond_beacon(
+    rgba: &mut [u8],
+    w: usize,
+    h: usize,
+    cx: f32,
+    cy: f32,
+    radius: f32,
+    thickness: f32,
+    rgb: [f32; 3],
+    alpha: f32,
+) {
+    let pad = (radius + thickness + 2.0).ceil() as i32;
+    let x0 = (cx.floor() as i32 - pad).max(0);
+    let x1 = (cx.ceil() as i32 + pad).min(w as i32 - 1);
+    let y0 = (cy.floor() as i32 - pad).max(0);
+    let y1 = (cy.ceil() as i32 + pad).min(h as i32 - 1);
+    let inv_s = 1.0 / (thickness * thickness).max(0.25);
+    for y in y0..=y1 {
+        let dy = (y as f32 + 0.5 - cy).abs();
+        for x in x0..=x1 {
+            let dx = (x as f32 + 0.5 - cx).abs();
+            let delta = ((dx + dy) - radius).abs();
+            if delta < thickness * 2.0 {
+                let a = (-delta * delta * inv_s).exp() * alpha;
+                add_pixel(rgba, w, h, x, y, rgb, a);
+            }
+        }
+    }
+}
+
+/// Draws a soft radial dot for curved Bezier ribbons, orbital rings, and travelling pulse motes.
+fn draw_soft_dot(rgba: &mut [u8], w: usize, h: usize, cx: f32, cy: f32, radius: f32, rgb: [f32; 3], alpha: f32) {
+    let r_i = radius.ceil().max(1.0) as i32;
+    let x0 = (cx.floor() as i32 - r_i).max(0);
+    let x1 = (cx.ceil() as i32 + r_i).min(w as i32 - 1);
+    let y0 = (cy.floor() as i32 - r_i).max(0);
+    let y1 = (cy.ceil() as i32 + r_i).min(h as i32 - 1);
+    let inv_r2 = 1.0 / (radius * radius).max(0.5);
+    for y in y0..=y1 {
+        let dy = y as f32 + 0.5 - cy;
+        for x in x0..=x1 {
+            let dx = x as f32 + 0.5 - cx;
+            let d2 = dx * dx + dy * dy;
+            if d2 <= radius * radius {
+                let falloff = (1.0 - d2 * inv_r2).powf(1.3);
+                add_pixel(rgba, w, h, x, y, rgb, falloff * alpha);
+            }
+        }
+    }
+}
+
+/// Renders an inclined luminous orbital ring around `(cx, cy)` (Citadel Orbital Ring & Palindrome crown).
+#[allow(clippy::too_many_arguments)]
+fn draw_tilted_orbital_ring(
+    rgba: &mut [u8],
+    w: usize,
+    h: usize,
+    cx: f32,
+    cy: f32,
+    rx: f32,
+    ry: f32,
+    tilt_rad: f32,
+    rgb: [f32; 3],
+    alpha: f32,
+    time: f32,
+    seed: f32,
+    orbs: usize,
+) {
+    let (st, ct) = tilt_rad.sin_cos();
+    let steps = 96usize;
+    let tau = std::f32::consts::TAU;
+    let mut prev: Option<(f32, f32)> = None;
+    for i in 0..=steps {
+        let a = (i as f32 / steps as f32) * tau;
+        let lx = a.cos() * rx;
+        let ly = a.sin() * ry;
+        let px = cx + lx * ct - ly * st;
+        let py = cy + lx * st + ly * ct;
+        if let Some((qx, qy)) = prev {
+            let shimmer = 0.68 + 0.32 * (a * 6.0 - time * 3.8 + seed).sin();
+            draw_segment(rgba, w, h, (qx, qy), (px, py), rgb, (alpha * 0.72 * shimmer).min(0.74));
+        }
+        prev = Some((px, py));
+    }
+    let orb_col = [
+        (rgb[0] * 0.45 + 0.55).min(1.0),
+        (rgb[1] * 0.45 + 0.50).min(1.0),
+        (rgb[2] * 0.45 + 0.35).min(1.0),
+    ];
+    for k in 0..orbs {
+        let ang = time * 1.65 + seed + (k as f32 / orbs.max(1) as f32) * tau;
+        let lx = ang.cos() * rx;
+        let ly = ang.sin() * ry;
+        let ox = cx + lx * ct - ly * st;
+        let oy = cy + lx * st + ly * ct;
+        draw_soft_dot(rgba, w, h, ox, oy, 2.8, orb_col, (alpha * 1.05).min(0.76));
+    }
+}
+
+/// Renders a curved quadratic-Bezier causal tether arc from `p0` (`origin_planet`) to `p1`
+/// (`target_planet`). Active cascades draw a shimmering luminous ribbon + 2 animated travelling
+/// directional energy pulses; Sensed cascades draw a subtle dashed gold-amethyst preview thread.
+#[allow(clippy::too_many_arguments)]
+fn draw_causal_tether_arc(
+    rgba: &mut [u8],
+    w: usize,
+    h: usize,
+    p0: (f32, f32),
+    p1: (f32, f32),
+    arch_px: f32,
+    rgb: [f32; 3],
+    time: f32,
+    seed: f32,
+    active: bool,
+    sc: f32,
+) {
+    let dx = p1.0 - p0.0;
+    let dy = p1.1 - p0.1;
+    let dist = dx.hypot(dy).max(1.0);
+    let nx = -dy / dist;
+    let ny = dx / dist;
+    let ctrl = ((p0.0 + p1.0) * 0.5 + nx * arch_px, (p0.1 + p1.1) * 0.5 + ny * arch_px);
+
+    let bezier = |t: f32| -> (f32, f32) {
+        let u = 1.0 - t;
+        (
+            u * u * p0.0 + 2.0 * u * t * ctrl.0 + t * t * p1.0,
+            u * u * p0.1 + 2.0 * u * t * ctrl.1 + t * t * p1.1,
+        )
+    };
+
+    let steps = ((dist / (1.35 * sc)).ceil() as usize).clamp(28, 180);
+    let core_rgb = [
+        (rgb[0] * 0.72 + 0.28).min(1.0),
+        (rgb[1] * 0.72 + 0.26).min(1.0),
+        (rgb[2] * 0.72 + 0.18).min(1.0),
+    ];
+    let pulse_rgb = [
+        (rgb[0] * 0.35 + 0.65).min(1.0),
+        (rgb[1] * 0.35 + 0.60).min(1.0),
+        (rgb[2] * 0.35 + 0.42).min(1.0),
+    ];
+
+    for i in 0..=steps {
+        let t = i as f32 / steps as f32;
+        // Soft taper near planet rims so tethers emerge cleanly from each world's halo.
+        let end_fade = (t * 14.0).min(1.0) * ((1.0 - t) * 14.0).min(1.0);
+        if end_fade <= 0.02 {
+            continue;
+        }
+        let (x, y) = bezier(t);
+        if active {
+            let shimmer = 0.64 + 0.36 * (t * 24.0 - time * 5.2 + seed).sin();
+            draw_soft_dot(
+                rgba,
+                w,
+                h,
+                x,
+                y,
+                2.6 * sc,
+                rgb,
+                (0.068 * shimmer * end_fade).min(0.11),
+            );
+            draw_soft_dot(
+                rgba,
+                w,
+                h,
+                x,
+                y,
+                1.05 * sc,
+                core_rgb,
+                (0.26 * shimmer * end_fade).min(0.34),
+            );
+        } else {
+            let dash = (t * 34.0 - time * 2.2 + seed).sin();
+            if dash > 0.15 {
+                let dm = ((dash - 0.15) / 0.35).clamp(0.0, 1.0);
+                draw_soft_dot(rgba, w, h, x, y, 1.15 * sc, rgb, 0.22 * dm * end_fade);
+            }
+        }
+    }
+
+    // Two animated directional photon pulses racing along `origin -> target` on Active tethers!
+    if active {
+        for k in 0..2 {
+            let head_t = (time * 0.36 + seed * 0.23 + k as f32 * 0.5).fract();
+            for trail in 0..7 {
+                let tt = head_t - trail as f32 * 0.018;
+                if !(0.02..=0.98).contains(&tt) {
+                    continue;
+                }
+                let fade = (1.0 - trail as f32 / 7.0).powf(1.65);
+                let (px, py) = bezier(tt);
+                let rad = (if trail == 0 { 2.7 } else { 1.7 }) * sc;
+                draw_soft_dot(rgba, w, h, px, py, rad, pulse_rgb, (0.64 * fade).min(0.68));
+            }
+        }
+    }
+}
+
+/// Renders the apex `RES_PALINDROME` (`ShadowHandOverTelos`) harmonic convergence crown over Telos.
+fn draw_palindrome_convergence(rgba: &mut [u8], w: usize, h: usize, cx: f32, cy: f32, sc: f32, time: f32) {
+    let pulse = 0.5 + 0.5 * (time * 2.8).sin();
+    let amethyst = [0.84, 0.44, 0.98];
+    let gold = [0.98, 0.80, 0.36];
+    // Soft bloom-safe astral convergence halo
+    draw_radial_halo(rgba, w, h, cx, cy, (29.0 + 3.0 * pulse) * sc, amethyst, 0.42);
+    // Twin counter-tilted astrolabe convergence rings forming the Palindrome knot over Telos
+    draw_tilted_orbital_ring(rgba, w, h, cx, cy, 29.0 * sc, 12.0 * sc, -0.36, amethyst, 0.72, time, 0.4, 2);
+    draw_tilted_orbital_ring(rgba, w, h, cx, cy, 29.0 * sc, 12.0 * sc, 0.36, gold, 0.70, -time * 0.85, 2.1, 2);
+    // Outer harmonic lock ring + diagonal convergence needles
+    draw_thin_ring(rgba, w, h, cx, cy, (23.0 + 1.5 * pulse) * sc, 1.3 * sc, gold, 0.60);
+    let diag = (21.0 + 3.0 * pulse) * sc;
+    for (dx, dy) in [(0.707_f32, 0.707_f32), (-0.707, 0.707), (0.707, -0.707), (-0.707, -0.707)] {
+        draw_segment(
+            rgba,
+            w,
+            h,
+            (cx + dx * 8.0 * sc, cy + dy * 8.0 * sc),
+            (cx + dx * diag, cy + dy * diag),
+            gold,
+            0.54,
+        );
     }
 }
 
@@ -660,6 +1900,17 @@ fn glyph_5x7(ch: char) -> [u8; 7] {
         '9' => [0x0E, 0x11, 0x11, 0x0F, 0x01, 0x01, 0x0E],
         ':' => [0x00, 0x04, 0x04, 0x00, 0x04, 0x04, 0x00],
         '-' => [0x00, 0x00, 0x00, 0x1F, 0x00, 0x00, 0x00],
+        '+' => [0x00, 0x04, 0x04, 0x1F, 0x04, 0x04, 0x00],
+        '>' => [0x10, 0x08, 0x04, 0x02, 0x04, 0x08, 0x10],
+        '<' => [0x02, 0x04, 0x08, 0x10, 0x08, 0x04, 0x02],
+        '(' => [0x02, 0x04, 0x08, 0x08, 0x08, 0x04, 0x02],
+        ')' => [0x08, 0x04, 0x02, 0x02, 0x02, 0x04, 0x08],
+        '\'' => [0x04, 0x04, 0x08, 0x00, 0x00, 0x00, 0x00],
+        '&' => [0x0C, 0x12, 0x14, 0x08, 0x15, 0x12, 0x0D],
+        '!' => [0x04, 0x04, 0x04, 0x04, 0x04, 0x00, 0x04],
+        '%' => [0x19, 0x19, 0x02, 0x04, 0x08, 0x13, 0x13],
+        '_' => [0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x1F],
+        '*' => [0x00, 0x04, 0x15, 0x0E, 0x15, 0x04, 0x00],
         '.' => [0x00, 0x00, 0x00, 0x00, 0x00, 0x0C, 0x0C],
         '/' => [0x01, 0x02, 0x02, 0x04, 0x08, 0x08, 0x10],
         '|' => [0x04, 0x04, 0x04, 0x04, 0x04, 0x04, 0x04],
@@ -671,28 +1922,46 @@ fn glyph_5x7(ch: char) -> [u8; 7] {
 }
 
 pub fn draw_text_5x7(rgba: &mut [u8], w: usize, h: usize, x0: usize, y0: usize, text: &str, rgb: [u8; 3]) {
+    draw_text_5x7_scaled(rgba, w, h, x0, y0, text, rgb, 1);
+}
+
+fn draw_text_5x7_scaled(
+    rgba: &mut [u8],
+    w: usize,
+    h: usize,
+    x0: usize,
+    y0: usize,
+    text: &str,
+    rgb: [u8; 3],
+    scale: usize,
+) {
+    let sc = scale.max(1);
     let mut cx = x0;
     for ch in text.chars() {
         let g = glyph_5x7(ch);
         for (ry, &bits) in g.iter().enumerate() {
-            let py = y0 + ry;
-            if py >= h {
-                continue;
-            }
             for rx in 0..5 {
                 if (bits >> (4 - rx)) & 1 != 0 {
-                    let px = cx + rx;
-                    if px < w {
-                        let idx = (py * w + px) * 4;
-                        rgba[idx] = rgb[0];
-                        rgba[idx + 1] = rgb[1];
-                        rgba[idx + 2] = rgb[2];
-                        rgba[idx + 3] = 255;
+                    for sy in 0..sc {
+                        let py = y0 + ry * sc + sy;
+                        if py >= h {
+                            continue;
+                        }
+                        for sx in 0..sc {
+                            let px = cx + rx * sc + sx;
+                            if px < w {
+                                let idx = (py * w + px) * 4;
+                                rgba[idx] = rgb[0];
+                                rgba[idx + 1] = rgb[1];
+                                rgba[idx + 2] = rgb[2];
+                                rgba[idx + 3] = 255;
+                            }
+                        }
                     }
                 }
             }
         }
-        cx += 6;
+        cx += 6 * sc;
     }
 }
 
@@ -999,10 +2268,6 @@ pub struct MalachorEchoTakeover {
 }
 
 impl MalachorEchoTakeover {
-    pub fn new(part: MalachorPart) -> MalachorEchoTakeover {
-        Self::new_with_gain(part, malachor_cinema_gain(0.85, 0.85, 1.0))
-    }
-
     pub fn new_with_gain(part: MalachorPart, audio_gain: f32) -> MalachorEchoTakeover {
         let frames_dir = discover_part_frames_dir(part);
         let (fps, total_frames) = detect_part_cadence(part, frames_dir.as_deref());
@@ -1383,6 +2648,7 @@ mod tests {
         let overlay = EchoMapOverlay {
             label: 0x1000,
             active: true,
+            force_sight_owned: true,
             state,
             selected_planet: PLANET_MALACHOR_V,
             nodes: vec![
@@ -1391,6 +2657,7 @@ mod tests {
                 EchoNode { planet: PLANET_PERAGUS, u: 0.18, v: 0.77, intensity: 5.64, polarity: EchoPolarity::DissonantVoid, interactive: false, flashpoint: true, interference_sources: 2 },
                 EchoNode { planet: PLANET_TELOS, u: 0.35, v: 0.69, intensity: 5.23, polarity: EchoPolarity::DissonantVoid, interactive: false, flashpoint: false, interference_sources: 2 },
             ],
+            resonance: ResonanceOverlayState::default(),
         };
         let (w, h) = (532u32, 214u32);
         let mut rgba = vec![0u8; (w * h * 4) as usize];
@@ -1498,5 +2765,359 @@ mod tests {
             malachor_cinema_gain(0.85, 0.0, 1.0) < def,
             "lowering music slider must lower Malachor score gain"
         );
+    }
+
+    fn make_resonance_test_runner() -> Runner {
+        let mut server = tsl_sim::server::Server::blank_for_test();
+        server.module.name = "003ebo".to_string();
+        server.module.entry_area = "003ebo".to_string();
+        let defs = tsl_nwscript::nss::Definitions::parse("").unwrap();
+        let mut r = Runner::new(server, defs);
+        resonance_cascades::ensure_globals(&mut r);
+        r
+    }
+
+    fn retail_nodes_for_state(state: &GalaxyEchoState) -> Vec<EchoNode> {
+        let planets = [
+            PLANET_DANTOOINE,
+            PLANET_DXUN,
+            PLANET_KORRIBAN,
+            PLANET_M478,
+            PLANET_MALACHOR_V,
+            PLANET_NAR_SHADDAA,
+            PLANET_ONDERON,
+            PLANET_PERAGUS,
+            PLANET_TELOS,
+            PLANET_CITADEL,
+        ];
+        planets
+            .into_iter()
+            .filter_map(|p| {
+                let (u, v) = canonical_planet_uv(p)?;
+                let echo = state.planet(p);
+                Some(EchoNode {
+                    planet: p,
+                    u,
+                    v,
+                    intensity: echo.map_or(2.0, |e| e.intensity),
+                    polarity: echo.map_or(EchoPolarity::DissonantVoid, |e| e.polarity),
+                    interactive: echo.is_some_and(|e| e.interactive_echo),
+                    flashpoint: echo.is_some_and(|e| e.flashpoint),
+                    interference_sources: echo.map_or(1, |e| e.interference_sources),
+                })
+            })
+            .collect()
+    }
+
+    fn save_rgba_png_if_requested(name: &str, w: u32, h: u32, rgba: &[u8]) {
+        let Some(dir) = std::env::var_os("PR_DUMP_ECHO_QA_DIR") else {
+            return;
+        };
+        let path = PathBuf::from(dir).join(name);
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Ok(f) = std::fs::File::create(&path) {
+            let mut enc = png::Encoder::new(std::io::BufWriter::new(f), w, h);
+            enc.set_color(png::ColorType::Rgba);
+            enc.set_depth(png::BitDepth::Eight);
+            if let Ok(mut wr) = enc.write_header() {
+                let _ = wr.write_image_data(rgba);
+            }
+        }
+    }
+
+    #[test]
+    fn resonance_flashpoints_live_pipeline_renders_dormant_sensed_active_and_palindrome() {
+        let (w, h) = (532u32, 214u32);
+        let sample_rgb = |buf: &[u8], x: usize, y: usize| -> (u8, u8, u8) {
+            let idx = (y * w as usize + x) * 4;
+            (buf[idx], buf[idx + 1], buf[idx + 2])
+        };
+
+        // 1) PRE-FORCE-SIGHT BASELINE (Dormant rings, G0-T0 Locked, starfield center untouched!)
+        let mut r1 = make_resonance_test_runner();
+        let _ = faction_bridge::set_rep(&mut r1, FactionId::Exchange, 20);
+        faction_bridge::write_raw_u8(
+            &mut r1,
+            faction_bridge::GLOBAL_TEL_COURT_RULING,
+            faction_bridge::COURT_RULING_ITHORIANS,
+        );
+        let res1 = ResonanceOverlayState::from_runner(&r1);
+        assert_eq!(res1.force_sight_origin, ForceSightOrigin::None);
+        assert_eq!(res1.goto_status, GotoNetworkStatus::Locked);
+        assert!(res1.flashpoints.is_empty(), "No Sensed/Active flashpoints before Force Sight");
+        assert!(!res1.dormant.is_empty(), "Dormant rings must populate pre-Force-Sight");
+
+        let state1 = tsl_sim::disturbances::galaxy_echo_state(&r1);
+        let ov1 = EchoMapOverlay {
+            label: 0x1001,
+            active: false,
+            force_sight_owned: false,
+            nodes: retail_nodes_for_state(&state1),
+            state: state1,
+            selected_planet: PLANET_TELOS,
+            resonance: res1,
+        };
+        let tip1 = ov1.build_resonance_tooltip().expect("Dormant tooltip present");
+        assert_eq!(tip1.header, "[DORMANT] LATENT ECHO");
+        assert_eq!(tip1.goto_line, "ECHOES: UNCHARTED");
+        assert!(
+            !tip1.header.contains("G0-T0")
+                && !tip1.ripple_line.contains("G0-T0")
+                && !tip1.goto_line.contains("SHADOW NET")
+        );
+        let mut buf1 = vec![0u8; (w * h * 4) as usize];
+        ov1.composite(&mut buf1, w, h, 1.0);
+        assert_eq!(sample_rgb(&buf1, w as usize / 2, h as usize / 2), (0, 0, 0));
+        // Telos dormant ring at radius ~14px east of (187, 148) must show subtle dim slate-blue pixels!
+        let (tx, ty) = ((0.3515 * w as f32) as usize, (0.6916 * h as f32) as usize);
+        let ring_lit = (10..=18).any(|dx| sample_rgb(&buf1, tx + dx, ty).2 > 20);
+        assert!(ring_lit, "Dormant ring must softly illuminate Telos rim");
+        save_rgba_png_if_requested("rust_p1_dormant.png", w, h, &buf1);
+
+        // 2) EARLY FORCE SIGHT (232tel Tank Golem INT >= 16 -> PR_TEL_GOLEM_FSIGHT = 1, NO Visas!)
+        let mut r2 = make_resonance_test_runner();
+        faction_bridge::write_raw_u8(&mut r2, resonance_cascades::GLOBAL_TEL_GOLEM_FSIGHT, 1);
+        let _ = faction_bridge::set_rep(&mut r2, FactionId::Serroco, 22);
+        let _ = faction_bridge::set_rep(&mut r2, FactionId::OnderonRoyalists, 28);
+        let _ = faction_bridge::set_rep(&mut r2, FactionId::Republic, 30);
+        let res2 = ResonanceOverlayState::from_runner(&r2);
+        assert_eq!(res2.force_sight_origin, ForceSightOrigin::EarlyTankGolem);
+        assert_eq!(res2.goto_status, GotoNetworkStatus::Locked);
+        assert!(res2.sensed_count() >= 3, "Early Force Sight must reveal Sensed resonances: {res2:?}");
+        assert_eq!(res2.active_count(), 0);
+        let state2 = tsl_sim::disturbances::galaxy_echo_state(&r2);
+        let ov2 = EchoMapOverlay {
+            label: 0x1002,
+            active: true,
+            force_sight_owned: true,
+            nodes: retail_nodes_for_state(&state2),
+            state: state2,
+            selected_planet: PLANET_CITADEL,
+            resonance: res2,
+        };
+        let tip2 = ov2.build_resonance_tooltip().expect("Sensed tooltip present");
+        assert_eq!(tip2.header, "[SENSED] COVERT THREAD", "Pre-G0-T0 sensed node must stay spoiler-free");
+        assert!(!tip2.ripple_line.contains("G0-T0") && !tip2.goto_line.contains("G0-T0"));
+        let mut buf2 = vec![0u8; (w * h * 4) as usize];
+        ov2.composite(&mut buf2, w, h, 0.75);
+        let tel_px2 = sample_rgb(&buf2, tx, ty);
+        assert!(tel_px2.0 > 80 && tel_px2.1 > 60, "Sensed Telos beacon must glow luminous gold: {tel_px2:?}");
+        save_rgba_png_if_requested("rust_p2_early_sensed.png", w, h, &buf2);
+
+        // 3) MIDGAME ACTIVE CAUSAL TETHER ARCS + G0-T0 ACTIVE
+        let mut r3 = make_resonance_test_runner();
+        faction_bridge::write_raw_u8(&mut r3, tsl_sim::disturbances::GLOBAL_FORCE_SIGHT, 1);
+        faction_bridge::write_raw_u8(&mut r3, faction_bridge::GLOBAL_GOTO_UNLOCKED, 1);
+        faction_bridge::write_raw_u8(&mut r3, resonance_cascades::GLOBAL_GOTO_DIR_MASK, 0b0000_0011);
+        let _ = faction_bridge::set_rep(&mut r3, FactionId::GotoShadowNetwork, 18);
+        let _ = faction_bridge::set_rep(&mut r3, FactionId::Exchange, 24);
+        let _ = faction_bridge::set_rep(&mut r3, FactionId::Tsf, 30);
+        let _ = faction_bridge::set_rep(&mut r3, FactionId::Mandalorians, 24);
+        faction_bridge::write_raw_u8(
+            &mut r3,
+            faction_bridge::GLOBAL_TEL_COURT_RULING,
+            faction_bridge::COURT_RULING_ITHORIANS,
+        );
+        let res3 = ResonanceOverlayState::from_runner(&r3);
+        assert_eq!(res3.goto_status, GotoNetworkStatus::Active { score: 18, directives_done: 2 });
+        assert!(res3.active_count() >= 4, "Midgame must ignite >= 4 Active cascades");
+        assert!(!res3.palindrome_active(), "Palindrome stays Sensed below G0-T0 +35");
+        let state3 = tsl_sim::disturbances::galaxy_echo_state(&r3);
+        let ov3 = EchoMapOverlay {
+            label: 0x1003,
+            active: true,
+            force_sight_owned: true,
+            nodes: retail_nodes_for_state(&state3),
+            state: state3,
+            selected_planet: PLANET_NAR_SHADDAA,
+            resonance: res3,
+        };
+        let tip3 = ov3.build_resonance_tooltip().expect("Active tooltip present");
+        assert_eq!(tip3.header, "[ACTIVE] SYNDICATE ECHO");
+        assert_eq!(tip3.route_line, "CITADEL -> NAR SHADDAA");
+        assert_eq!(tip3.goto_line, "G0-T0: ACTIVE +18 (2/6)");
+        let mut buf3a = vec![0u8; (w * h * 4) as usize];
+        let mut buf3b = vec![0u8; (w * h * 4) as usize];
+        ov3.composite(&mut buf3a, w, h, 1.10);
+        ov3.composite(&mut buf3b, w, h, 2.25);
+        assert_ne!(buf3a, buf3b, "Active causal tether arcs & pulses must animate over time");
+        // Verify curved causal tether pixels illuminate between Citadel and Nar Shaddaa!
+        let tether_lit = (240..310).any(|x| (130..205).any(|y| {
+            let (r, g, b) = sample_rgb(&buf3a, x, y);
+            r > 45 || g > 45 || b > 65
+        }));
+        assert!(tether_lit, "Active Citadel <-> Nar Shaddaa causal tether arc must illuminate");
+        save_rgba_png_if_requested("rust_p3_midgame_active.png", w, h, &buf3a);
+
+        // Verify canonical Korriban tether arc also resolves & renders cleanly when targeted!
+        let kor_ov = EchoMapOverlay {
+            label: 0x1005,
+            active: true,
+            force_sight_owned: true,
+            state: ov3.state.clone(),
+            selected_planet: PLANET_KORRIBAN,
+            nodes: ov3.nodes.clone(),
+            resonance: ResonanceOverlayState {
+                force_sight_origin: ForceSightOrigin::VisasOrKreia,
+                goto_status: GotoNetworkStatus::Active { score: 20, directives_done: 3 },
+                flashpoints: vec![ResonanceMapFlashpoint {
+                    planet: PLANET_KORRIBAN,
+                    origin_planet: PLANET_CITADEL,
+                    resonance: ResonanceId::ExchangeBloodFeud,
+                    fault_line: CausalFaultLine::SyndicateFaultLine,
+                    status: ResonanceStatus::Active,
+                    polarity: EchoPolarity::DarkNexus,
+                    intensity: 0.85,
+                    requires_goto: false,
+                    label: "Korriban Dark Nexus Echo",
+                    detail: "Dark resonance arcs toward Korriban.",
+                }],
+                dormant: Vec::new(),
+            },
+        };
+        let kor_tip = kor_ov.build_resonance_tooltip().expect("Korriban tooltip");
+        assert_eq!(kor_tip.route_line, "CITADEL -> KORRIBAN");
+        let mut kor_buf = vec![0u8; (w * h * 4) as usize];
+        kor_ov.composite(&mut kor_buf, w, h, 1.5);
+        let (kx, ky) = ((0.8477 * w as f32) as usize, (0.3131 * h as f32) as usize);
+        assert!(sample_rgb(&kor_buf, kx, ky).0 > 80, "Korriban active beacon must illuminate");
+
+        // 4) APEX RES_PALINDROME CONVERGENCE OVER TELOS (G0-T0 Ascendant +38, 6/6 directives)
+        let mut r4 = make_resonance_test_runner();
+        faction_bridge::write_raw_u8(&mut r4, resonance_cascades::GLOBAL_TEL_GOLEM_FSIGHT, 1);
+        faction_bridge::write_raw_u8(&mut r4, tsl_sim::disturbances::GLOBAL_FORCE_SIGHT, 1);
+        faction_bridge::write_raw_u8(&mut r4, faction_bridge::GLOBAL_GOTO_UNLOCKED, 1);
+        faction_bridge::write_raw_u8(&mut r4, resonance_cascades::GLOBAL_GOTO_DIR_MASK, 0b0011_1111);
+        let _ = faction_bridge::set_rep(&mut r4, FactionId::GotoShadowNetwork, 38);
+        let _ = faction_bridge::set_rep(&mut r4, FactionId::Exchange, 28);
+        let _ = faction_bridge::set_rep(&mut r4, FactionId::Tsf, 34);
+        let _ = faction_bridge::set_rep(&mut r4, FactionId::Hutts, 26);
+        let _ = faction_bridge::set_rep(&mut r4, FactionId::OnderonRoyalists, 30);
+        let _ = faction_bridge::set_rep(&mut r4, FactionId::Mandalorians, 26);
+        let _ = faction_bridge::set_rep(&mut r4, FactionId::Republic, 32);
+        faction_bridge::write_raw_u8(
+            &mut r4,
+            faction_bridge::GLOBAL_TEL_COURT_RULING,
+            faction_bridge::COURT_RULING_ITHORIANS,
+        );
+        let res4 = ResonanceOverlayState::from_runner(&r4);
+        assert_eq!(res4.force_sight_origin, ForceSightOrigin::Both);
+        assert_eq!(res4.goto_status, GotoNetworkStatus::Ascendant { score: 38, directives_done: 6 });
+        assert!(res4.palindrome_active(), "Apex RES_PALINDROME must ignite with Ascendant G0-T0 + >=3 Active");
+        let state4 = tsl_sim::disturbances::galaxy_echo_state(&r4);
+        let ov4 = EchoMapOverlay {
+            label: 0x1004,
+            active: true,
+            force_sight_owned: true,
+            nodes: retail_nodes_for_state(&state4),
+            state: state4,
+            selected_planet: PLANET_TELOS,
+            resonance: res4,
+        };
+        let tip4 = ov4.build_resonance_tooltip().expect("Palindrome tooltip present");
+        assert_eq!(tip4.header, "[APEX] TELOS PALINDROME");
+        assert_eq!(tip4.route_line, "PERAGUS -> TELOS APEX");
+        assert_eq!(tip4.ripple_line, "RIPPLE: RAVAGER SABOTAGE");
+        assert_eq!(tip4.goto_line, "G0-T0: ASCENDANT +38 6/6");
+        let mut buf4 = vec![0u8; (w * h * 4) as usize];
+        ov4.composite(&mut buf4, w, h, 1.85);
+        // Verify convergence crown lights up well beyond the standard planet rim around Telos.
+        let crown_lit = (20..=30).any(|dx| sample_rgb(&buf4, tx + dx, ty).0 > 80);
+        assert!(crown_lit, "Apex RES_PALINDROME convergence crown must encircle Telos");
+        save_rgba_png_if_requested("rust_p4_palindrome.png", w, h, &buf4);
+
+        // Edge-case viewport safety: zero panics on tiny & HiDPI viewports
+        let mut tiny = vec![0u8; 64 * 32 * 4];
+        ov4.composite(&mut tiny, 64, 32, 0.5);
+        let mut empty = Vec::new();
+        ov4.composite(&mut empty, 0, 0, 0.5);
+    }
+
+    #[test]
+    fn all_twelve_resonance_tooltips_are_strictly_pure_ascii_bounded_and_spoiler_safe() {
+        let base_state = GalaxyEchoState {
+            origin_planet: PLANET_MALACHOR_V,
+            origin_year_bby: 3960,
+            origin_magnitude: 10.0,
+            malachor_state: 0,
+            malachor_polarity: EchoPolarity::DissonantVoid,
+            peragus_state: 0,
+            disturbances_resolved: 0,
+            completed_worlds: 0,
+            origins: Vec::new(),
+            planets: Vec::new(),
+        };
+
+        for id in ResonanceId::ALL {
+            let def = id.def();
+            for (status, goto_status) in [
+                (ResonanceStatus::Sensed, GotoNetworkStatus::Locked),
+                (ResonanceStatus::Sensed, GotoNetworkStatus::Active { score: 15, directives_done: 2 }),
+                (ResonanceStatus::Active, GotoNetworkStatus::Ascendant { score: 40, directives_done: 6 }),
+            ] {
+                let fp = ResonanceMapFlashpoint {
+                    planet: def.target_planet,
+                    origin_planet: def.origin_planet,
+                    resonance: id,
+                    fault_line: def.fault_line,
+                    status,
+                    polarity: def.polarity,
+                    intensity: if status == ResonanceStatus::Active { 0.90 } else { 0.50 },
+                    requires_goto: def.requires_goto_network,
+                    label: if status == ResonanceStatus::Sensed
+                        && def.requires_goto_network
+                        && matches!(goto_status, GotoNetworkStatus::Locked)
+                    {
+                        def.fault_line.label()
+                    } else {
+                        def.title
+                    },
+                    detail: def.sense_vision,
+                };
+                let ov = EchoMapOverlay {
+                    label: 0x2000,
+                    active: true,
+                    force_sight_owned: true,
+                    state: base_state.clone(),
+                    selected_planet: def.target_planet,
+                    nodes: Vec::new(),
+                    resonance: ResonanceOverlayState {
+                        force_sight_origin: ForceSightOrigin::EarlyTankGolem,
+                        goto_status,
+                        flashpoints: vec![fp],
+                        dormant: Vec::new(),
+                    },
+                };
+                let card = ov.build_resonance_tooltip().expect("tooltip built");
+                let all_lines = std::iter::once(&card.header)
+                    .chain(card.title_lines.iter())
+                    .chain(std::iter::once(&card.source_line))
+                    .chain(std::iter::once(&card.route_line))
+                    .chain(std::iter::once(&card.ripple_line))
+                    .chain(std::iter::once(&card.goto_line));
+                for line in all_lines {
+                    assert!(line.is_ascii(), "{id:?} non-ASCII line: `{line}`");
+                    assert!(line.len() <= 24, "{id:?} line > 24 chars ({}): `{line}`", line.len());
+                    assert!(
+                        !line.contains("PR_")
+                            && !line.contains("RES_")
+                            && !line.contains("301NAR")
+                            && !line.contains("851NIH"),
+                        "{id:?} leaked dev ID in `{line}`"
+                    );
+                    if status == ResonanceStatus::Sensed
+                        && def.requires_goto_network
+                        && matches!(goto_status, GotoNetworkStatus::Locked)
+                    {
+                        assert!(
+                            !line.contains("G0-T0") && !line.contains("GOTO"),
+                            "{id:?} leaked G0-T0 pre-recruitment in `{line}`"
+                        );
+                    }
+                }
+            }
+        }
     }
 }
