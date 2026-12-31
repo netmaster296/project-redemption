@@ -101,6 +101,109 @@ pub struct PlanetaryLightingCatalog {
     pub modules: HashMap<String, ModuleLightingOverride>,
 }
 
+/// Radiant golden coastal sunlight direction for Telos IV Surface (`231tel` / `233tel`).
+/// Azimuth 52° (NNE-E, shining directly over `231tel`'s turquoise bay & offshore Restoration
+/// Shield arc while raking across the blasted western basalt cliffs), elevation 26.0° (visible
+/// in 3rd-person coastal vistas and casting crisp sculpted shadows). Synchronized 1:1 with
+/// `tools/assets/build_telos_surface_sky.py` (`pack/textures/pr_tel_surf_sky.png`).
+pub const TELOS_231_SUN_DIRECTION: [f32; 3] = [0.5535, 0.7085, 0.4384];
+/// Warm golden-white coastal sunlight diffuse key tint ("a beautiful day on Telos").
+pub const TELOS_231_SUN_DIFFUSE: [f32; 3] = [1.00, 0.90, 0.72];
+/// Sunlit coastal azure-horizon fog color calibrated for 920 m visibility to offshore shield pylons.
+pub const TELOS_231_FOG_COLOUR: [f32; 3] = [0.38, 0.54, 0.64];
+
+/// Returns the calibrated radiant coastal golden-sun lighting override for `231tel`
+/// (Telos Surface Restoration Zone). Keeps `sky_dome = "telos_orbital"` for baseline catalog
+/// invariant compatibility while `restoration_shields::apply_telos_surface_sky_and_shields`
+/// upgrades `231tel`'s dome texture directly to the bespoke 4K `pr_tel_surf_sky.png`.
+pub fn telos_surface_231tel_override() -> ModuleLightingOverride {
+    let dir = Vec3::from(TELOS_231_SUN_DIRECTION).normalize().to_array();
+    ModuleLightingOverride {
+        category: "planetary_exterior".to_string(),
+        sun_direction: dir,
+        sun_diffuse: Some(TELOS_231_SUN_DIFFUSE),
+        sun_intensity: 1.24,
+        sun_ambient: Some([0.16, 0.22, 0.28]),
+        dyn_ambient: Some([0.19, 0.24, 0.30]),
+        // Deep cerulean upper-sky fill vs warm sunlit coastal sand/emerald ground bounce
+        // for crisp warm-vs-cool contrast on blasted black basalt cliffs & turquoise water!
+        hemi_sky: [0.24, 0.46, 0.74],
+        hemi_ground: [0.26, 0.24, 0.16],
+        sun_shadows: true,
+        shadow_strength: 0.84,
+        shadow_bias: 0.00032,
+        shadow_ortho_half: 115.0,
+        fog_on: Some(true),
+        fog_near: Some(135.0),
+        fog_far: Some(920.0),
+        fog_colour: Some(TELOS_231_FOG_COLOUR),
+        default_env_map: Some("cm_telbeach".to_string()),
+        sky_dome: Some("telos_orbital".to_string()),
+        env_detail_strength: 0.30,
+        interior_ceiling_clip: 0.0,
+        interior_light_boost: 0.0,
+        interior_shadow_strength: 0.0,
+        interior_key_diffuse: None,
+        interior_key_intensity: 0.0,
+    }
+}
+
+/// Returns the calibrated radiant coastal golden-sun lighting override for `233tel`
+/// (Telos Czerka Site / Restoration Zone Part 2 exterior approach to `232tel`).
+pub fn telos_surface_233tel_override() -> ModuleLightingOverride {
+    let mut ov = telos_surface_231tel_override();
+    ov.sun_intensity = 1.20;
+    ov.fog_near = Some(120.0);
+    ov.fog_far = Some(860.0);
+    ov
+}
+
+/// Returns the crisp Arctic sunlight & glacial bounce override for `261tel` (Telos Polar Plateau),
+/// keeping `sun_direction` synchronized 1:1 with `pr_sky_telos_polar.png` while lifting snowdrift
+/// contrast, crystalline frost glints, and luminous glacial mist fog cleanly below bloom threshold.
+pub fn telos_polar_261tel_override() -> ModuleLightingOverride {
+    let dir = Vec3::new(0.5801, 0.6201, 0.5281).normalize().to_array();
+    ModuleLightingOverride {
+        category: "planetary_exterior".to_string(),
+        sun_direction: dir,
+        sun_diffuse: Some([0.78, 0.86, 0.96]),
+        sun_intensity: 1.08,
+        sun_ambient: Some([0.14, 0.19, 0.27]),
+        dyn_ambient: Some([0.17, 0.22, 0.30]),
+        hemi_sky: [0.22, 0.34, 0.48],
+        hemi_ground: [0.16, 0.22, 0.30],
+        sun_shadows: true,
+        shadow_strength: 0.80,
+        shadow_bias: 0.00035,
+        shadow_ortho_half: 90.0,
+        fog_on: Some(true),
+        fog_near: Some(48.0),
+        fog_far: Some(265.0),
+        fog_colour: Some([0.46, 0.56, 0.68]),
+        default_env_map: Some("cm_261tel".to_string()),
+        sky_dome: Some("telos_polar".to_string()),
+        env_detail_strength: 0.28,
+        interior_ceiling_clip: 0.0,
+        interior_light_boost: 0.0,
+        interior_shadow_strength: 0.0,
+        interior_key_diffuse: None,
+        interior_key_intensity: 0.0,
+    }
+}
+
+/// Applies the Telos IV Surface (`231tel` / `233tel` exterior) radiant coastal sunlight and
+/// Polar Plateau (`261tel`) crisp Arctic sunlight upgrades onto a loaded catalog without touching
+/// `232tel` (subterranean interior) or Citadel Station (`201tel`..`225tel`).
+pub fn apply_telos_surface_radiant_defaults(cat: &mut PlanetaryLightingCatalog) {
+    cat.modules.insert("231tel".to_string(), telos_surface_231tel_override());
+    if cat.modules.contains_key("233tel") {
+        cat.modules.insert("233tel".to_string(), telos_surface_233tel_override());
+    }
+    if cat.modules.contains_key("261tel") {
+        cat.modules.insert("261tel".to_string(), telos_polar_261tel_override());
+    }
+}
+
 impl PlanetaryLightingCatalog {
     /// Parses a TOML string into a [`PlanetaryLightingCatalog`].
     pub fn from_toml_str(text: &str) -> Result<Self, String> {
@@ -197,7 +300,10 @@ impl PlanetaryLightingCatalog {
         let path = pack_dir.join("lighting").join("planetary_lighting.toml");
         let text = fs::read_to_string(&path).ok()?;
         match Self::from_toml_str(&text) {
-            Ok(cat) => Some(cat),
+            Ok(mut cat) => {
+                apply_telos_surface_radiant_defaults(&mut cat);
+                Some(cat)
+            }
             Err(e) => {
                 eprintln!("planetary_lighting: {}: {e}", path.display());
                 None
@@ -656,6 +762,87 @@ interior_key_intensity = 0.56
                 info.width,
                 info.height
             );
+        }
+    }
+
+    #[test]
+    fn telos_surface_231tel_radiant_coastal_sun_and_232tel_subterranean_invariants() {
+        let ov231 = telos_surface_231tel_override();
+        assert_eq!(ov231.category, "planetary_exterior");
+        let dir = Vec3::from(ov231.sun_direction);
+        assert!((dir.length() - 1.0).abs() < 1e-4, "sun_direction must be unit length");
+        assert!(dir.x > 0.45 && dir.y > 0.55 && dir.z >= 0.35 && dir.z <= 0.55,
+            "231tel sun must shine from ENE coastal sky at crisp ~26 deg elevation, got {dir:?}");
+        let diff = ov231.sun_diffuse.expect("231tel sun_diffuse");
+        assert!(diff[0] > diff[1] && diff[1] > diff[2],
+            "231tel sunlight must be warm golden-white (R > G > B), got {diff:?}");
+        assert!(ov231.sun_intensity >= 1.15, "231tel sun_intensity must feel radiant");
+        assert!(ov231.hemi_sky[2] > ov231.hemi_sky[0] * 2.0,
+            "231tel hemi_sky must deliver crisp cerulean sky bounce, got {:?}", ov231.hemi_sky);
+        assert!(ov231.sun_shadows && ov231.shadow_strength >= 0.80);
+        assert!(ov231.fog_far.unwrap_or(0.0) >= 850.0,
+            "231tel fog_far must keep distant offshore Restoration Shield pylons crisp");
+        assert_eq!(ov231.sky_dome.as_deref(), Some("telos_orbital"));
+        assert_eq!(ov231.interior_ceiling_clip, 0.0);
+
+        let mut lighting = Lighting::default();
+        apply_override(&mut lighting, &ov231);
+        assert!(lighting.sun_shadows && lighting.sun_map_enabled);
+        assert_eq!(lighting.active().diffuse, TELOS_231_SUN_DIFFUSE);
+
+        // Verify live pack catalog applies 231tel/233tel radiant upgrade while keeping 232tel subterranean
+        // and Citadel Station 201tel..209tel completely untouched.
+        if let Some(pack_dir) = crate::discover_pack_dir()
+            && let Some(cat) = PlanetaryLightingCatalog::load_from_pack(&pack_dir)
+        {
+            let live_231 = cat.get("231tel").expect("231tel present");
+            assert_eq!(live_231.sun_diffuse, Some(TELOS_231_SUN_DIFFUSE));
+            assert!(live_231.sun_intensity >= 1.20);
+            let live_232 = cat.get("232tel").expect("232tel present");
+            assert_eq!(live_232.category, "subterranean");
+            assert!(!live_232.sun_shadows, "232tel subterranean base must remain indoor");
+            let live_261 = cat.get("261tel").expect("261tel present");
+            assert_eq!(live_261.sun_diffuse, Some([0.78, 0.86, 0.96]));
+            assert!((live_261.sun_intensity - 1.08).abs() < 1e-4);
+            assert_eq!(live_261.sky_dome.as_deref(), Some("telos_polar"));
+            assert_eq!(
+                cat.get("204tel").and_then(|m| m.sky_dome.as_deref()),
+                Some("telos_citadel")
+            );
+            // Verify bespoke 4K pr_tel_surf_sky.png if generated in pack/textures
+            let surf_sky = pack_dir.join("textures").join("pr_tel_surf_sky.png");
+            if surf_sky.is_file() {
+                let file = fs::File::open(&surf_sky).expect("open pr_tel_surf_sky.png");
+                let mut dec = png::Decoder::new(std::io::BufReader::new(file));
+                dec.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+                let mut reader = dec.read_info().expect("valid PNG header");
+                let mut buf = vec![0u8; reader.output_buffer_size().expect("PNG size")];
+                let info = reader.next_frame(&mut buf).expect("valid PNG frame");
+                assert!(info.width >= 4096 && info.height >= 2048);
+                assert_eq!(info.width, info.height * 2);
+                let stride = info.line_size;
+                let bpp = match info.color_type {
+                    png::ColorType::Rgb => 3,
+                    png::ColorType::Rgba => 4,
+                    other => panic!("unexpected color type {other:?}"),
+                };
+                let mut max_rgb = 0u8;
+                let mut seam_diff = 0u64;
+                for y in 0..info.height as usize {
+                    let row = &buf[y * stride..y * stride + info.width as usize * bpp];
+                    for px in row.chunks_exact(bpp) {
+                        max_rgb = max_rgb.max(px[0]).max(px[1]).max(px[2]);
+                    }
+                    let l = &row[0..3];
+                    let r = &row[(info.width as usize - 1) * bpp..(info.width as usize - 1) * bpp + 3];
+                    for c in 0..3 {
+                        seam_diff += l[c].abs_diff(r[c]) as u64;
+                    }
+                }
+                assert!(max_rgb <= 208, "pr_tel_surf_sky.png max_rgb {max_rgb} > 208");
+                let mean_seam = seam_diff as f64 / (info.height as usize * 3) as f64;
+                assert!(mean_seam < 2.0, "pr_tel_surf_sky.png wrap seam {mean_seam:.2} >= 2.0");
+            }
         }
     }
 }
