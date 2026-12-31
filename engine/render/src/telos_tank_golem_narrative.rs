@@ -117,6 +117,9 @@ pub const CLUE_CAUGHT_KREIA_HOARDING: u8 = 1 << 1;
 pub const CLUE_FORCE_WOUND_THESIS: u8 = 1 << 2;
 pub const CLUE_CONFLICT_DIALECTIC: u8 = 1 << 3;
 pub const CLUE_NOTICED_KREIA_DEFLECTION: u8 = 1 << 4;
+pub const CLUE_KREIA_BRUTAL_DARK: u8 = 1 << 5;
+pub const CLUE_KREIA_PURPLE_VERDICT: u8 = 1 << 6;
+pub const CLUE_GOLEM_REWARD_CLAIMED: u8 = 1 << 7;
 
 /// Maximum permanent `+1 INT` epiphany bonuses earnable across Telos (`231tel`/`232tel`/`233tel`).
 /// Three distinct sources exist so an INT 14 build can reliably reach INT 16 while preventing
@@ -169,13 +172,143 @@ pub const EXILE_POV_LOOK_HEIGHT: f32 = 1.48;
 pub const JRL_TELOS_GOLEM: &str = "pr_tel_golem";
 pub const PLANET_TELOS: i32 = 9;
 
-/// Custom native `.dlg` resrefs (`<= 16` ASCII bytes).
-pub const DLG_TELOS_GOLEM_75: &str = "pr_232_golem75";
-pub const DLG_KREIA_GOLEM_POST: &str = "pr_232_krpost";
-pub const DLG_KREIA_EXT_MEDITATE: &str = "pr_kr_extfsight";
-pub const DLG_EPIPHANY_SURFACE: &str = "pr_231_epiph";
-pub const DLG_EPIPHANY_BASE: &str = "pr_232_epiph";
-pub const DLG_EPIPHANY_KREIA: &str = "pr_kr_epiph";
+/// Custom native `.dlg` resrefs (`<= 16` lowercase ASCII bytes).
+pub const DLG_TELOS_GOLEM_75: &str = "pr_tel_golem75";
+pub const DLG_KREIA_GOLEM_POST: &str = "pr_tel_kreia_g";
+pub const DLG_KREIA_EXT_MEDITATE: &str = "pr_tel_kreia_m";
+pub const DLG_EPIPHANY_SURFACE: &str = "pr_tel_epi1";
+pub const DLG_EPIPHANY_BASE: &str = "pr_tel_epi2";
+pub const DLG_EPIPHANY_KREIA: &str = "pr_tel_epi3";
+
+/// Wave 4D signature VO + `LIP V1.0` ResRefs (`pack/override/pr_tel_vo_glm01..06.{wav,lip}`).
+pub const VO_GOLEM_PAUSE: &str = "pr_tel_vo_glm01";
+pub const VO_GOLEM_ORIGIN: &str = "pr_tel_vo_glm02";
+pub const VO_GOLEM_HONOR: &str = "pr_tel_vo_glm03";
+pub const VO_GOLEM_VISION: &str = "pr_tel_vo_glm04";
+pub const VO_GOLEM_BREAKTHROUGH: &str = "pr_tel_vo_glm05";
+pub const VO_GOLEM_CLOSING_HONOR: &str = "pr_tel_vo_glm06";
+
+/// Real `<= 16`-byte lowercase ASCII NWScript conditional scripts (`StartingConditional`).
+pub const SCRIPT_C_GLM_APERTURE: &str = "pr_glm_c_aper";
+pub const SCRIPT_C_GLM_INT16: &str = "pr_glm_c_i16";
+pub const SCRIPT_C_GLM_NEARMISS: &str = "pr_glm_c_near";
+pub const SCRIPT_C_GLM_LOGS: &str = "pr_glm_c_logs";
+pub const SCRIPT_C_KR_HOARDING: &str = "pr_kr_c_hoard";
+pub const SCRIPT_C_KR_WOUND: &str = "pr_kr_c_wound";
+pub const SCRIPT_C_KR_CONFLICT: &str = "pr_kr_c_confl";
+pub const SCRIPT_C_KR_BRUTAL: &str = "pr_kr_c_brut";
+pub const SCRIPT_C_KR_PURPLE: &str = "pr_kr_c_purp";
+pub const SCRIPT_C_KR_DEFLECTION: &str = "pr_kr_c_defl";
+pub const SCRIPT_C_KR_MEDITATION: &str = "pr_kr_c_med";
+pub const SCRIPT_C_EPI_TECH: &str = "pr_epi_c_tech";
+
+/// Real `<= 16`-byte lowercase ASCII NWScript void action scripts (`run_golem_dialogue_script`).
+pub const SCRIPT_A_GLM_START: &str = "pr_glm_start";
+pub const SCRIPT_A_GLM_DARK_PAUSE: &str = "pr_glm_dark1";
+pub const SCRIPT_A_GLM_PURP_PAUSE: &str = "pr_glm_purp1";
+pub const SCRIPT_A_GLM_APERTURE: &str = "pr_glm_aper";
+pub const SCRIPT_A_GLM_FORCE_SIGHT: &str = "pr_glm_fsight";
+pub const SCRIPT_A_GLM_FS_PURP: &str = "pr_glm_fspurp";
+pub const SCRIPT_A_GLM_FS_DARK: &str = "pr_glm_fsdark";
+pub const SCRIPT_A_GLM_FS_DONE: &str = "pr_glm_fsdone";
+pub const SCRIPT_A_GLM_VIS_HONOR: &str = "pr_glm_vhon";
+pub const SCRIPT_A_GLM_VIS_MERCY: &str = "pr_glm_vmrc";
+pub const SCRIPT_A_GLM_VIS_CRUCIBLE: &str = "pr_glm_vcru";
+pub const SCRIPT_A_GLM_VIS_NEARMISS: &str = "pr_glm_vnear";
+pub const SCRIPT_A_GLM_RESUME: &str = "pr_glm_resume";
+pub const SCRIPT_A_KR_HOARDING: &str = "pr_kr_hoard";
+pub const SCRIPT_A_KR_WOUND: &str = "pr_kr_wound";
+pub const SCRIPT_A_KR_CONFLICT: &str = "pr_kr_confl";
+pub const SCRIPT_A_KR_BRUTAL: &str = "pr_kr_brut";
+pub const SCRIPT_A_KR_PURPLE: &str = "pr_kr_purp";
+pub const SCRIPT_A_KR_DEFLECTION: &str = "pr_kr_defl";
+pub const SCRIPT_A_KR_STD_PURPLE: &str = "pr_kr_spurp";
+pub const SCRIPT_A_KR_STD_BRUTAL: &str = "pr_kr_sbrut";
+pub const SCRIPT_A_KR_END_EARLY: &str = "pr_kr_ende";
+pub const SCRIPT_A_KR_END_STD: &str = "pr_kr_ends";
+pub const SCRIPT_A_KR_MED_COMPLETE: &str = "pr_kr_medend";
+pub const SCRIPT_A_EPI_SURFACE: &str = "pr_epi_surf";
+pub const SCRIPT_A_EPI_BASE: &str = "pr_epi_base";
+pub const SCRIPT_A_EPI_KREIA: &str = "pr_epi_kreia";
+
+const fn is_valid_resref16(s: &str) -> bool {
+    let b = s.as_bytes();
+    if b.is_empty() || b.len() > 16 {
+        return false;
+    }
+    let mut i = 0;
+    while i < b.len() {
+        let c = b[i];
+        let ok = c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'_';
+        if !ok {
+            return false;
+        }
+        i += 1;
+    }
+    true
+}
+
+// Compile-time guard: every DLG, VO, conditional, and action ResRef is <= 16 lowercase ASCII bytes.
+const _: () = {
+    const ALL_RESREFS: &[&str] = &[
+        DLG_TELOS_GOLEM_75,
+        DLG_KREIA_GOLEM_POST,
+        DLG_KREIA_EXT_MEDITATE,
+        DLG_EPIPHANY_SURFACE,
+        DLG_EPIPHANY_BASE,
+        DLG_EPIPHANY_KREIA,
+        VO_GOLEM_PAUSE,
+        VO_GOLEM_ORIGIN,
+        VO_GOLEM_HONOR,
+        VO_GOLEM_VISION,
+        VO_GOLEM_BREAKTHROUGH,
+        VO_GOLEM_CLOSING_HONOR,
+        SCRIPT_C_GLM_APERTURE,
+        SCRIPT_C_GLM_INT16,
+        SCRIPT_C_GLM_NEARMISS,
+        SCRIPT_C_GLM_LOGS,
+        SCRIPT_C_KR_HOARDING,
+        SCRIPT_C_KR_WOUND,
+        SCRIPT_C_KR_CONFLICT,
+        SCRIPT_C_KR_BRUTAL,
+        SCRIPT_C_KR_PURPLE,
+        SCRIPT_C_KR_DEFLECTION,
+        SCRIPT_C_KR_MEDITATION,
+        SCRIPT_C_EPI_TECH,
+        SCRIPT_A_GLM_START,
+        SCRIPT_A_GLM_DARK_PAUSE,
+        SCRIPT_A_GLM_PURP_PAUSE,
+        SCRIPT_A_GLM_APERTURE,
+        SCRIPT_A_GLM_FORCE_SIGHT,
+        SCRIPT_A_GLM_FS_PURP,
+        SCRIPT_A_GLM_FS_DARK,
+        SCRIPT_A_GLM_FS_DONE,
+        SCRIPT_A_GLM_VIS_HONOR,
+        SCRIPT_A_GLM_VIS_MERCY,
+        SCRIPT_A_GLM_VIS_CRUCIBLE,
+        SCRIPT_A_GLM_VIS_NEARMISS,
+        SCRIPT_A_GLM_RESUME,
+        SCRIPT_A_KR_HOARDING,
+        SCRIPT_A_KR_WOUND,
+        SCRIPT_A_KR_CONFLICT,
+        SCRIPT_A_KR_BRUTAL,
+        SCRIPT_A_KR_PURPLE,
+        SCRIPT_A_KR_DEFLECTION,
+        SCRIPT_A_KR_STD_PURPLE,
+        SCRIPT_A_KR_STD_BRUTAL,
+        SCRIPT_A_KR_END_EARLY,
+        SCRIPT_A_KR_END_STD,
+        SCRIPT_A_KR_MED_COMPLETE,
+        SCRIPT_A_EPI_SURFACE,
+        SCRIPT_A_EPI_BASE,
+        SCRIPT_A_EPI_KREIA,
+    ];
+    let mut i = 0;
+    while i < ALL_RESREFS.len() {
+        assert!(is_valid_resref16(ALL_RESREFS[i]));
+        i += 1;
+    }
+};
 
 // XP & Influence Awards
 pub const XP_GOLEM_VISION_STANDARD: i32 = 350;
@@ -1060,6 +1193,7 @@ pub struct NarrativeDialogueNode {
     pub replies: Vec<NarrativeReply>,
     pub vision: GolemVisionRenderState,
     pub sfx: Option<&'static str>,
+    pub vo_resref: Option<&'static str>,
     pub video_effect_row: Option<i32>,
 }
 
@@ -1368,8 +1502,38 @@ impl TelosGolemNarrativeState {
         vec![GolemNarrativeAction::SetVisionState(self.vision)]
     }
 
+    /// Finalizes `pr_tel_golem75` exit cleanly without EVER granting free Early Force Sight on
+    /// Escape/dismissal: reads `PR_TEL_GOLEM_FSIGHT` strictly from `runner` (which is ONLY set
+    /// when the player actually clicked the `[Intelligence 16]` breakthrough reply firing
+    /// `pr_glm_fsight`), resets Force-Sight POV camera/FX, advances `PR_TEL_GOLEM_STATE` to
+    /// `GOLEM_STATE_HONOR_COMBAT`, and returns whether Early Force Sight was genuinely earned.
+    pub fn finalize_golem_cutscene_exit(&mut self, runner: &mut Runner) -> bool {
+        let early_sight_earned = get_global(runner, GLOBAL_GOLEM_EARLY_FORCE_SIGHT) != 0;
+        self.vision = GolemVisionRenderState::inactive();
+        self.active = None;
+        self.honor_awakened = true;
+        self.early_force_sight_unlocked = early_sight_earned;
+        if get_global(runner, GLOBAL_GOLEM_STATE) < GOLEM_STATE_HONOR_COMBAT {
+            set_global(runner, GLOBAL_GOLEM_STATE, GOLEM_STATE_HONOR_COMBAT);
+        }
+        self.sync_from_runner(runner);
+        early_sight_earned
+    }
+
+    /// Finalizes `pr_tel_kreia_g` exit cleanly, clearing any Force-Bond/vision state and marking
+    /// `PR_TEL_GOLEM_STATE = GOLEM_STATE_CONFRONTATION_DONE` without blocking `tr_shuttle.ncs`.
+    pub fn finalize_kreia_confrontation_exit(&mut self, runner: &mut Runner) {
+        self.vision = GolemVisionRenderState::inactive();
+        self.active = None;
+        if get_global(runner, GLOBAL_GOLEM_STATE) < GOLEM_STATE_CONFRONTATION_DONE {
+            set_global(runner, GLOBAL_GOLEM_STATE, GOLEM_STATE_CONFRONTATION_DONE);
+        }
+        self.sync_from_runner(runner);
+    }
+
     /// Emergency cleanup / cancel escape hatch: ensures vision FX, POV camera, and paused Tank Boss
-    /// combat are ALWAYS restored cleanly so no softlock is ever possible.
+    /// combat are ALWAYS restored cleanly so no softlock is ever possible. NEVER grants Early
+    /// Force Sight or rewards on Escape/abort.
     pub fn abort_active_dialogue(&mut self, mut runner: Option<&mut Runner>) -> Vec<GolemNarrativeAction> {
         let Some(beat) = self.active.take() else {
             return Vec::new();
@@ -1381,7 +1545,11 @@ impl TelosGolemNarrativeState {
             GolemDialogueKind::AwakenedGolem75Pct => {
                 self.honor_awakened = true;
                 if let Some(r) = runner.as_deref_mut() {
-                    set_global(r, GLOBAL_GOLEM_STATE, GOLEM_STATE_HONOR_COMBAT);
+                    self.early_force_sight_unlocked =
+                        get_global(r, GLOBAL_GOLEM_EARLY_FORCE_SIGHT) != 0;
+                    if get_global(r, GLOBAL_GOLEM_STATE) < GOLEM_STATE_HONOR_COMBAT {
+                        set_global(r, GLOBAL_GOLEM_STATE, GOLEM_STATE_HONOR_COMBAT);
+                    }
                 }
                 actions.push(GolemNarrativeAction::SetNarrativeGlobal {
                     name: GLOBAL_GOLEM_STATE,
@@ -1394,7 +1562,9 @@ impl TelosGolemNarrativeState {
             }
             GolemDialogueKind::KreiaPostDefeat => {
                 if let Some(r) = runner.as_deref_mut() {
-                    set_global(r, GLOBAL_GOLEM_STATE, GOLEM_STATE_CONFRONTATION_DONE);
+                    if get_global(r, GLOBAL_GOLEM_STATE) < GOLEM_STATE_CONFRONTATION_DONE {
+                        set_global(r, GLOBAL_GOLEM_STATE, GOLEM_STATE_CONFRONTATION_DONE);
+                    }
                 }
                 actions.push(GolemNarrativeAction::SetNarrativeGlobal {
                     name: GLOBAL_GOLEM_STATE,
@@ -2110,6 +2280,18 @@ impl TelosGolemNarrativeState {
             }
         };
 
+        let vo_resref = match beat {
+            Beat::GolemPause => Some(VO_GOLEM_PAUSE),
+            Beat::GolemOrigin => Some(VO_GOLEM_ORIGIN),
+            Beat::GolemHonorThesis => Some(VO_GOLEM_HONOR),
+            Beat::GolemVisionLens => Some(VO_GOLEM_VISION),
+            Beat::GolemVisionBreakthrough => Some(VO_GOLEM_BREAKTHROUGH),
+            Beat::GolemVisionClosing {
+                tone: ClosingTone::Honor,
+            } => Some(VO_GOLEM_CLOSING_HONOR),
+            _ => None,
+        };
+
         Some(NarrativeDialogueNode {
             kind,
             speaker,
@@ -2118,6 +2300,7 @@ impl TelosGolemNarrativeState {
             replies,
             vision: self.vision,
             sfx,
+            vo_resref,
             video_effect_row,
         })
     }
@@ -2738,8 +2921,374 @@ pub fn custom_journal_entry(plot_id: &str, state: i64) -> Option<(&'static str, 
 }
 
 // =================================================================================================
-// 7. Native `tsl_dialogue::model::Dlg` Builders (For Native `gui_dialog` / `runner` Hosting)
+// 7. Native `tsl_dialogue::model::Dlg` Builders, Wave 4D VO Wiring & NWScript Dispatcher
 // =================================================================================================
+
+/// Advances the `pr_tel_golem` Quests-tab journal entry monotonically (`override_higher = false`).
+pub fn advance_golem_journal(runner: &mut Runner, state: i32) {
+    let plot_exo = Some(JRL_TELOS_GOLEM.as_bytes().to_vec());
+    let _ = tsl_sim::journal::advance(&mut runner.server, &plot_exo, state, false);
+}
+
+fn mark_clue_once(runner: &mut Runner, bit: u8) -> bool {
+    ensure_globals(runner);
+    let cur = get_global(runner, GLOBAL_GOLEM_CLUES);
+    if (cur & bit) != 0 {
+        return false;
+    }
+    set_global(runner, GLOBAL_GOLEM_CLUES, cur | bit);
+    true
+}
+
+/// Dispatches all Awakened Tank Golem, Kreia Confrontation, Outside-Ebon-Hawk Meditation, and
+/// Telos Intelligence Epiphany NWScript conditional & action scripts (`<= 16`-byte lowercase
+/// ASCII ResRefs).
+///
+/// Follows `tsl_sim::dialogue::run_vm`'s exact return contract:
+/// - `None`: script name is not owned by `telos_tank_golem_narrative`.
+/// - `Some(Some(0 | 1))`: `StartingConditional` boolean result (`0` = false, `1` = true).
+/// - `Some(None)`: void action script executed cleanly.
+pub fn run_golem_dialogue_script_vm(runner: &mut Runner, script_name: &str) -> Option<Option<i32>> {
+    let name = script_name.trim().to_ascii_lowercase();
+    match name.as_str() {
+        // --- Conditionals (`StartingConditional`) ---
+        SCRIPT_C_GLM_APERTURE => {
+            let stats = ExileNarrativeStats::from_runner(runner);
+            let clues = get_global(runner, GLOBAL_GOLEM_CLUES);
+            Some(Some(i32::from(
+                stats.passes_aperture_clue() && (clues & CLUE_APERTURE_DEDUCTION) == 0,
+            )))
+        }
+        SCRIPT_C_GLM_INT16 => {
+            let stats = ExileNarrativeStats::from_runner(runner);
+            Some(Some(i32::from(stats.passes_early_force_sight())))
+        }
+        SCRIPT_C_GLM_NEARMISS => {
+            let stats = ExileNarrativeStats::from_runner(runner);
+            Some(Some(i32::from(
+                !stats.passes_early_force_sight() && stats.effective_int >= INT_DC_APERTURE_CLUE,
+            )))
+        }
+        SCRIPT_C_GLM_LOGS => {
+            let stats = ExileNarrativeStats::from_runner(runner);
+            Some(Some(i32::from(stats.anomaly_logs_decoded)))
+        }
+        SCRIPT_C_KR_HOARDING => {
+            let stats = ExileNarrativeStats::from_runner(runner);
+            let clues = get_global(runner, GLOBAL_GOLEM_CLUES);
+            Some(Some(i32::from(
+                stats.passes_kreia_hoarding_check() && (clues & CLUE_CAUGHT_KREIA_HOARDING) == 0,
+            )))
+        }
+        SCRIPT_C_KR_WOUND => {
+            let stats = ExileNarrativeStats::from_runner(runner);
+            let clues = get_global(runner, GLOBAL_GOLEM_CLUES);
+            Some(Some(i32::from(
+                stats.passes_force_wound_check() && (clues & CLUE_FORCE_WOUND_THESIS) == 0,
+            )))
+        }
+        SCRIPT_C_KR_CONFLICT => {
+            let clues = get_global(runner, GLOBAL_GOLEM_CLUES);
+            Some(Some(i32::from((clues & CLUE_CONFLICT_DIALECTIC) == 0)))
+        }
+        SCRIPT_C_KR_BRUTAL => {
+            let clues = get_global(runner, GLOBAL_GOLEM_CLUES);
+            Some(Some(i32::from((clues & CLUE_KREIA_BRUTAL_DARK) == 0)))
+        }
+        SCRIPT_C_KR_PURPLE => {
+            let clues = get_global(runner, GLOBAL_GOLEM_CLUES);
+            Some(Some(i32::from((clues & CLUE_KREIA_PURPLE_VERDICT) == 0)))
+        }
+        SCRIPT_C_KR_DEFLECTION => {
+            let stats = ExileNarrativeStats::from_runner(runner);
+            let clues = get_global(runner, GLOBAL_GOLEM_CLUES);
+            Some(Some(i32::from(
+                stats.passes_kreia_deflection_check()
+                    && (clues & CLUE_NOTICED_KREIA_DEFLECTION) == 0,
+            )))
+        }
+        SCRIPT_C_KR_MEDITATION => {
+            let stats = ExileNarrativeStats::from_runner(runner);
+            let ok = stats.kreia_in_active_party
+                && !is_ebon_hawk_module(&stats.module_name)
+                && get_global(runner, GLOBAL_GOLEM_EARLY_FORCE_SIGHT) != 0
+                && get_global(runner, GLOBAL_KREIA_OUTSIDE_FSIGHT) == KREIA_EXT_AVAILABLE;
+            Some(Some(i32::from(ok)))
+        }
+        SCRIPT_C_EPI_TECH => {
+            let stats = ExileNarrativeStats::from_runner(runner);
+            Some(Some(i32::from(stats.passes_epiphany_tech_check())))
+        }
+
+        // --- Void Actions: 75% HP Awakened Tank Golem (`pr_tel_golem75`) ---
+        SCRIPT_A_GLM_START => {
+            ensure_globals(runner);
+            if get_global(runner, GLOBAL_GOLEM_STATE) < GOLEM_STATE_CUTSCENE_ACTIVE {
+                set_global(runner, GLOBAL_GOLEM_STATE, GOLEM_STATE_CUTSCENE_ACTIVE);
+            }
+            advance_golem_journal(runner, 10);
+            Some(None)
+        }
+        SCRIPT_A_GLM_DARK_PAUSE => {
+            if get_global(runner, GLOBAL_GOLEM_STATE) <= GOLEM_STATE_CUTSCENE_ACTIVE {
+                shift_exile_alignment(runner, -4);
+            }
+            Some(None)
+        }
+        SCRIPT_A_GLM_PURP_PAUSE => {
+            if get_global(runner, GLOBAL_GOLEM_STATE) <= GOLEM_STATE_CUTSCENE_ACTIVE {
+                award_undivided_alignment(runner, 2);
+            }
+            Some(None)
+        }
+        SCRIPT_A_GLM_APERTURE => {
+            let stats = ExileNarrativeStats::from_runner(runner);
+            if stats.passes_aperture_clue() && mark_clue_once(runner, CLUE_APERTURE_DEDUCTION) {
+                award_exile_xp(runner, XP_GOLEM_APERTURE_CLUE);
+            }
+            Some(None)
+        }
+        SCRIPT_A_GLM_FORCE_SIGHT => {
+            // ONLY fires when the player actually clicks the `[Intelligence 16]` breakthrough
+            // reply; Escape or any other branch NEVER invokes this script!
+            ensure_globals(runner);
+            let stats = ExileNarrativeStats::from_runner(runner);
+            if stats.passes_early_force_sight()
+                && get_global(runner, GLOBAL_GOLEM_EARLY_FORCE_SIGHT) == 0
+            {
+                grant_force_sight(runner);
+                set_global(runner, GLOBAL_GOLEM_EARLY_FORCE_SIGHT, 1);
+                if get_global(runner, GLOBAL_KREIA_OUTSIDE_FSIGHT) == KREIA_EXT_LOCKED {
+                    set_global(runner, GLOBAL_KREIA_OUTSIDE_FSIGHT, KREIA_EXT_AVAILABLE);
+                }
+                if mark_clue_once(runner, CLUE_GOLEM_REWARD_CLAIMED) {
+                    award_exile_xp(runner, XP_GOLEM_EARLY_FORCE_SIGHT);
+                }
+                advance_golem_journal(runner, 25);
+            }
+            Some(None)
+        }
+        SCRIPT_A_GLM_FS_PURP => {
+            if get_global(runner, GLOBAL_GOLEM_STATE) < GOLEM_STATE_HONOR_COMBAT {
+                award_undivided_alignment(runner, 2);
+                set_global(runner, GLOBAL_GOLEM_STATE, GOLEM_STATE_HONOR_COMBAT);
+            }
+            Some(None)
+        }
+        SCRIPT_A_GLM_FS_DARK => {
+            if get_global(runner, GLOBAL_GOLEM_STATE) < GOLEM_STATE_HONOR_COMBAT {
+                shift_exile_alignment(runner, -4);
+                set_global(runner, GLOBAL_GOLEM_STATE, GOLEM_STATE_HONOR_COMBAT);
+            }
+            Some(None)
+        }
+        SCRIPT_A_GLM_FS_DONE | SCRIPT_A_GLM_RESUME => {
+            ensure_globals(runner);
+            if get_global(runner, GLOBAL_GOLEM_STATE) < GOLEM_STATE_HONOR_COMBAT {
+                set_global(runner, GLOBAL_GOLEM_STATE, GOLEM_STATE_HONOR_COMBAT);
+            }
+            Some(None)
+        }
+        SCRIPT_A_GLM_VIS_HONOR => {
+            if mark_clue_once(runner, CLUE_GOLEM_REWARD_CLAIMED) {
+                award_exile_xp(runner, XP_GOLEM_VISION_STANDARD);
+                award_undivided_alignment(runner, 2);
+                advance_golem_journal(runner, 20);
+            }
+            Some(None)
+        }
+        SCRIPT_A_GLM_VIS_MERCY => {
+            if mark_clue_once(runner, CLUE_GOLEM_REWARD_CLAIMED) {
+                award_exile_xp(runner, XP_GOLEM_VISION_STANDARD);
+                shift_exile_alignment(runner, 4);
+                advance_golem_journal(runner, 20);
+            }
+            Some(None)
+        }
+        SCRIPT_A_GLM_VIS_CRUCIBLE => {
+            if mark_clue_once(runner, CLUE_GOLEM_REWARD_CLAIMED) {
+                award_exile_xp(runner, XP_GOLEM_VISION_STANDARD);
+                shift_exile_alignment(runner, -5);
+                advance_golem_journal(runner, 20);
+            }
+            Some(None)
+        }
+        SCRIPT_A_GLM_VIS_NEARMISS => {
+            if mark_clue_once(runner, CLUE_GOLEM_REWARD_CLAIMED) {
+                award_exile_xp(runner, XP_GOLEM_VISION_STANDARD);
+                advance_golem_journal(runner, 20);
+            }
+            Some(None)
+        }
+
+        // --- Void Actions: Post-Defeat Kreia Confrontation (`pr_tel_kreia_g`) ---
+        SCRIPT_A_KR_HOARDING => {
+            let stats = ExileNarrativeStats::from_runner(runner);
+            if stats.passes_kreia_hoarding_check() && mark_clue_once(runner, CLUE_CAUGHT_KREIA_HOARDING) {
+                award_exile_xp(runner, XP_KREIA_HOARDING);
+                adjust_kreia_influence(runner, 6);
+            }
+            Some(None)
+        }
+        SCRIPT_A_KR_WOUND => {
+            let stats = ExileNarrativeStats::from_runner(runner);
+            if stats.passes_force_wound_check() && mark_clue_once(runner, CLUE_FORCE_WOUND_THESIS) {
+                award_exile_xp(runner, XP_KREIA_WOUND);
+                adjust_kreia_influence(runner, 4);
+            }
+            Some(None)
+        }
+        SCRIPT_A_KR_CONFLICT => {
+            if mark_clue_once(runner, CLUE_CONFLICT_DIALECTIC) {
+                award_exile_xp(runner, XP_KREIA_CONFLICT);
+                adjust_kreia_influence(runner, 4);
+            }
+            Some(None)
+        }
+        SCRIPT_A_KR_BRUTAL => {
+            if mark_clue_once(runner, CLUE_KREIA_BRUTAL_DARK) {
+                award_exile_xp(runner, XP_KREIA_CONFLICT);
+                shift_exile_alignment(runner, -5);
+                adjust_kreia_influence(runner, 4);
+            }
+            Some(None)
+        }
+        SCRIPT_A_KR_PURPLE => {
+            if mark_clue_once(runner, CLUE_KREIA_PURPLE_VERDICT) {
+                award_exile_xp(runner, XP_KREIA_CONFLICT);
+                award_undivided_alignment(runner, 2);
+                adjust_kreia_influence(runner, 6);
+            }
+            Some(None)
+        }
+        SCRIPT_A_KR_DEFLECTION => {
+            let stats = ExileNarrativeStats::from_runner(runner);
+            if stats.passes_kreia_deflection_check()
+                && mark_clue_once(runner, CLUE_NOTICED_KREIA_DEFLECTION)
+            {
+                award_exile_xp(runner, XP_KREIA_DEFLECTION);
+                adjust_kreia_influence(runner, 2);
+            }
+            Some(None)
+        }
+        SCRIPT_A_KR_STD_PURPLE => {
+            if mark_clue_once(runner, CLUE_CONFLICT_DIALECTIC) {
+                award_exile_xp(runner, XP_KREIA_CONFLICT);
+                award_undivided_alignment(runner, 2);
+                adjust_kreia_influence(runner, 4);
+            }
+            Some(None)
+        }
+        SCRIPT_A_KR_STD_BRUTAL => {
+            if mark_clue_once(runner, CLUE_KREIA_BRUTAL_DARK) {
+                award_exile_xp(runner, XP_KREIA_CONFLICT);
+                shift_exile_alignment(runner, -5);
+                adjust_kreia_influence(runner, 2);
+            }
+            Some(None)
+        }
+        SCRIPT_A_KR_END_EARLY => {
+            ensure_globals(runner);
+            if get_global(runner, GLOBAL_GOLEM_STATE) < GOLEM_STATE_CONFRONTATION_DONE {
+                set_global(runner, GLOBAL_GOLEM_STATE, GOLEM_STATE_CONFRONTATION_DONE);
+            }
+            advance_golem_journal(runner, 40);
+            Some(None)
+        }
+        SCRIPT_A_KR_END_STD => {
+            ensure_globals(runner);
+            if get_global(runner, GLOBAL_GOLEM_STATE) < GOLEM_STATE_CONFRONTATION_DONE {
+                set_global(runner, GLOBAL_GOLEM_STATE, GOLEM_STATE_CONFRONTATION_DONE);
+            }
+            advance_golem_journal(runner, 30);
+            Some(None)
+        }
+
+        // --- Void Action: One-Time Outside-Ebon-Hawk Force Sight Meditation (`pr_tel_kreia_m`) ---
+        SCRIPT_A_KR_MED_COMPLETE => {
+            ensure_globals(runner);
+            let stats = ExileNarrativeStats::from_runner(runner);
+            if !is_ebon_hawk_module(&stats.module_name)
+                && get_global(runner, GLOBAL_GOLEM_EARLY_FORCE_SIGHT) != 0
+                && get_global(runner, GLOBAL_KREIA_OUTSIDE_FSIGHT) == KREIA_EXT_AVAILABLE
+            {
+                set_global(runner, GLOBAL_KREIA_OUTSIDE_FSIGHT, KREIA_EXT_COMPLETED);
+                if get_global(runner, GLOBAL_KREIA_SIGHT) < 1 {
+                    set_global(runner, GLOBAL_KREIA_SIGHT, 1);
+                }
+                if get_global(runner, GLOBAL_GOLEM_STATE) < GOLEM_STATE_CONFRONTATION_DONE {
+                    set_global(runner, GLOBAL_GOLEM_STATE, GOLEM_STATE_CONFRONTATION_DONE);
+                }
+                award_exile_xp(runner, XP_KREIA_MEDITATION);
+                adjust_kreia_influence(runner, 8);
+                advance_golem_journal(runner, 50);
+            }
+            Some(None)
+        }
+
+        // --- Void Actions: 3 Earned Telos Intelligence Epiphanies (`pr_tel_epi1..3`) ---
+        SCRIPT_A_EPI_SURFACE => {
+            let _ = claim_telos_int_epiphany(runner, EpiphanySource::SurfaceHarmonicArrays);
+            Some(None)
+        }
+        SCRIPT_A_EPI_BASE => {
+            let _ = claim_telos_int_epiphany(runner, EpiphanySource::MilitaryBaseAnomalyLogs);
+            Some(None)
+        }
+        SCRIPT_A_EPI_KREIA => {
+            let _ = claim_telos_int_epiphany(runner, EpiphanySource::KreiaDialecticOfScars);
+            Some(None)
+        }
+
+        _ => None,
+    }
+}
+
+/// Boolean dispatcher convenience wrapper over [`run_golem_dialogue_script_vm`] for runtime callers:
+/// - Returns `true` when an owned void action script executed OR a `StartingConditional` evaluated
+///   true (`!= 0`).
+/// - Returns `false` when a `StartingConditional` evaluated false (`0`) or the script does not
+///   belong to `telos_tank_golem_narrative`.
+pub fn run_golem_dialogue_script(runner: &mut Runner, script_name: &str) -> bool {
+    match run_golem_dialogue_script_vm(runner, script_name) {
+        Some(None) => true,
+        Some(Some(v)) => v != 0,
+        None => false,
+    }
+}
+
+/// Registers all 6 live native `.dlg` trees (`pr_tel_golem75`, `pr_tel_kreia_g`, `pr_tel_kreia_m`,
+/// `pr_tel_epi1`, `pr_tel_epi2`, `pr_tel_epi3`) into `runner.server.dialogue`.
+pub fn register_all_golem_narrative_dlgs(runner: &mut Runner) {
+    ensure_globals(runner);
+    let stats = ExileNarrativeStats::from_runner(runner);
+    let early_sight = get_global(runner, GLOBAL_GOLEM_EARLY_FORCE_SIGHT) != 0;
+    let honor = get_global(runner, GLOBAL_GOLEM_STATE) >= GOLEM_STATE_HONOR_COMBAT;
+    runner
+        .server
+        .dialogue
+        .register_custom_dlg(DLG_TELOS_GOLEM_75, build_golem_cutscene_dlg(&stats));
+    runner.server.dialogue.register_custom_dlg(
+        DLG_KREIA_GOLEM_POST,
+        build_kreia_confrontation_dlg(&stats, early_sight, honor),
+    );
+    runner
+        .server
+        .dialogue
+        .register_custom_dlg(DLG_KREIA_EXT_MEDITATE, build_kreia_meditation_dlg(&stats));
+    runner.server.dialogue.register_custom_dlg(
+        DLG_EPIPHANY_SURFACE,
+        build_epiphany_dlg(EpiphanySource::SurfaceHarmonicArrays, &stats),
+    );
+    runner.server.dialogue.register_custom_dlg(
+        DLG_EPIPHANY_BASE,
+        build_epiphany_dlg(EpiphanySource::MilitaryBaseAnomalyLogs, &stats),
+    );
+    runner.server.dialogue.register_custom_dlg(
+        DLG_EPIPHANY_KREIA,
+        build_epiphany_dlg(EpiphanySource::KreiaDialecticOfScars, &stats),
+    );
+}
 
 fn res(name: &str) -> Res {
     if name.is_empty() {
@@ -2756,9 +3305,9 @@ fn loc_text(text: &str) -> Option<LocText> {
     })
 }
 
-fn dlg_link(index: u32) -> Link {
+fn dlg_link_cond(index: u32, active: &str) -> Link {
     Link {
-        active: [0; 16],
+        active: res(active),
         index,
         params: [0; 5],
         active2: [0; 16],
@@ -2772,23 +3321,35 @@ fn dlg_link(index: u32) -> Link {
     }
 }
 
-fn dlg_node(speaker: &str, text: &str, video_effect: i32, links: Vec<Link>) -> DlgNode {
+fn dlg_link(index: u32) -> Link {
+    dlg_link_cond(index, "")
+}
+
+fn dlg_node_full(
+    speaker: &str,
+    text: &str,
+    vo_resref: &str,
+    script: &str,
+    video_effect: i32,
+    links: Vec<Link>,
+) -> DlgNode {
+    let has_vo = !vo_resref.is_empty();
     let link_count = links.len() as u32;
     DlgNode {
         speaker: speaker.as_bytes().to_vec(),
         text: loc_text(text),
-        script: res(""),
+        script: res(script),
         params: [0; 5],
         script2: [0; 16],
         params2: [0; 5],
         param_str: Vec::new(),
         param_str2: Vec::new(),
         unskippable: 0,
-        wait_flags: 0,
+        wait_flags: if has_vo { 2 } else { 0 },
         delay: 0,
         delay_source: 0,
-        no_vo: 1,
-        sound: [0; 16],
+        no_vo: u32::from(!has_vo),
+        sound: res(vo_resref),
         quest: Vec::new(),
         quest_entry: 0,
         plot_index: -1,
@@ -2797,7 +3358,7 @@ fn dlg_node(speaker: &str, text: &str, video_effect: i32, links: Vec<Link>) -> D
         fade_color: [0; 3],
         fade_length: 0,
         fade_delay: 0,
-        sound_exists: 0,
+        sound_exists: u8::from(has_vo),
         alien_race: 0,
         emotion: 4,
         facial_anim: 0,
@@ -2816,6 +3377,10 @@ fn dlg_node(speaker: &str, text: &str, video_effect: i32, links: Vec<Link>) -> D
         link_count,
         source: 0,
     }
+}
+
+fn dlg_reply(text: &str, script: &str, links: Vec<Link>) -> DlgNode {
+    dlg_node_full("", text, "", script, -1, links)
 }
 
 fn wrap_dlg(starting: Vec<Link>, entries: Vec<DlgNode>, replies: Vec<DlgNode>) -> Dlg {
@@ -2853,9 +3418,13 @@ fn wrap_dlg(starting: Vec<Link>, entries: Vec<DlgNode>, replies: Vec<DlgNode>) -
     }
 }
 
-/// Builds a native KOTOR II [`Dlg`] tree for the 75% HP Awakened Tank Golem Cutscene, with
-/// `Camera.video_effect = VIDEO_EFFECT_FORCESIGHT` (`4`) / `VIDEO_EFFECT_KRIEA_FREELOOK` (`15`)
-/// wired onto the Force-Sight POV entries.
+/// Builds a native KOTOR II [`Dlg`] tree for the 75% HP Awakened Tank Golem Cutscene
+/// (`pr_tel_golem75`), with:
+/// - All 6 Wave 4D VO + `LIP V1.0` ResRefs (`pr_tel_vo_glm01..06`) attached to `E0..E3, E5, E6`.
+/// - Real `<= 16`-byte lowercase ASCII NWScript conditionals & actions on every branch.
+/// - Zero Escape-key Early Force Sight exploit (`pr_glm_fsight` fires ONLY on the `[INT 16]` reply).
+/// - `Camera.video_effect = VIDEO_EFFECT_FORCESIGHT` (`4`) / `VIDEO_EFFECT_KRIEA_FREELOOK` (`15`)
+///   wired onto the Force-Sight POV entries.
 pub fn build_golem_cutscene_dlg(stats: &ExileNarrativeStats) -> Dlg {
     let mut probe = TelosGolemNarrativeState::new();
     let _ = probe.on_tank_boss_cutscene_trigger(
@@ -2868,108 +3437,224 @@ pub fn build_golem_cutscene_dlg(stats: &ExileNarrativeStats) -> Dlg {
         None,
     );
 
-    let n_pause = probe.current_node(stats).expect("pause node");
+    // Build a full-branch stat view (preserving player's alignment) so all conditional replies
+    // exist in the Dlg and are dynamically gated by real StartingConditional scripts at runtime!
+    let full_stats = ExileNarrativeStats {
+        effective_int: stats.effective_int.max(INT_DC_EARLY_FORCE_SIGHT),
+        base_int: stats.base_int.max(INT_DC_EARLY_FORCE_SIGHT),
+        effective_wis: stats.effective_wis.max(WIS_DC_FORCE_WOUND),
+        awareness: stats.awareness.max(SKILL_DC_APERTURE_CLUE),
+        repair: stats.repair.max(SKILL_DC_APERTURE_CLUE),
+        treat_injury: stats.treat_injury.max(SKILL_DC_APERTURE_CLUE),
+        anomaly_logs_decoded: true,
+        good_evil: stats.good_evil,
+        ..stats.clone()
+    };
+    let near_stats = ExileNarrativeStats {
+        effective_int: INT_DC_APERTURE_CLUE.max(stats.effective_int.min(INT_DC_EARLY_FORCE_SIGHT - 1)),
+        base_int: INT_DC_APERTURE_CLUE,
+        ..full_stats.clone()
+    };
+
+    let n_pause = probe.current_node(&full_stats).expect("pause node");
     probe.active = Some(Beat::GolemOrigin);
     let n_origin = probe.current_node(stats).expect("origin node");
+    let n_origin_logs = probe.current_node(&full_stats).expect("origin logs node");
     probe.active = Some(Beat::GolemHonorThesis);
-    let n_honor = probe.current_node(stats).expect("honor node");
+    let n_honor = probe.current_node(&full_stats).expect("honor node");
     probe.active = Some(Beat::GolemVisionLens);
-    let n_vision = probe.current_node(stats).expect("vision node");
+    let n_vision_hi = probe.current_node(&full_stats).expect("vision hi");
+    let n_vision_near = probe.current_node(&near_stats).expect("vision near");
     probe.active = Some(Beat::GolemVisionApertureConfirm);
-    let n_aperture = probe.current_node(stats).expect("aperture node");
+    let n_ap_hi = probe.current_node(&full_stats).expect("aperture hi");
+    let n_ap_near = probe.current_node(&near_stats).expect("aperture near");
     probe.active = Some(Beat::GolemVisionBreakthrough);
-    let n_break = probe.current_node(stats).expect("breakthrough node");
+    let n_break = probe.current_node(&full_stats).expect("breakthrough node");
     probe.active = Some(Beat::GolemVisionClosing {
         tone: ClosingTone::Honor,
     });
-    let n_close_honor = probe.current_node(stats).expect("closing honor");
+    let n_close_honor = probe.current_node(&full_stats).expect("closing honor");
+    probe.active = Some(Beat::GolemVisionClosing {
+        tone: ClosingTone::Mercy,
+    });
+    let n_close_mercy = probe.current_node(&full_stats).expect("closing mercy");
+    probe.active = Some(Beat::GolemVisionClosing {
+        tone: ClosingTone::Crucible,
+    });
+    let n_close_crucible = probe.current_node(&full_stats).expect("closing crucible");
+    probe.active = Some(Beat::GolemVisionClosing {
+        tone: ClosingTone::NearMiss,
+    });
+    let n_close_near = probe.current_node(&full_stats).expect("closing nearmiss");
 
     let mut entries = Vec::new();
     let mut replies = Vec::new();
 
-    // E0: Pause -> R0..R2 -> E1
-    let r_pause_start = replies.len() as u32;
+    // E0: Pause (`VO_GOLEM_PAUSE`, `SCRIPT_A_GLM_START`) -> R0..R3 -> E1
+    let mut e0_links = Vec::new();
     for r in &n_pause.replies {
-        replies.push(dlg_node("", &r.label, -1, vec![dlg_link(1)]));
-    }
-    let e0_links = (r_pause_start..replies.len() as u32).map(dlg_link).collect();
-    entries.push(dlg_node(n_pause.speaker_tag, &n_pause.text, -1, e0_links));
-
-    // E1: Origin -> replies -> E2
-    let r_origin_start = replies.len() as u32;
-    for r in &n_origin.replies {
-        replies.push(dlg_node("", &r.label, -1, vec![dlg_link(2)]));
-    }
-    let e1_links = (r_origin_start..replies.len() as u32).map(dlg_link).collect();
-    entries.push(dlg_node(n_origin.speaker_tag, &n_origin.text, -1, e1_links));
-
-    // E2: Honor Thesis -> replies -> E3 (Force-Sight POV!)
-    let r_honor_start = replies.len() as u32;
-    for r in &n_honor.replies {
-        replies.push(dlg_node("", &r.label, -1, vec![dlg_link(3)]));
-    }
-    let e2_links = (r_honor_start..replies.len() as u32).map(dlg_link).collect();
-    entries.push(dlg_node(n_honor.speaker_tag, &n_honor.text, -1, e2_links));
-
-    // E3: Vision Lens (CamVidEffect = VIDEO_EFFECT_FORCESIGHT)
-    // E4: Aperture Confirm (CamVidEffect = VIDEO_EFFECT_FORCESIGHT)
-    // E5: Early Force Sight Breakthrough (CamVidEffect = VIDEO_EFFECT_KRIEA_FREELOOK)
-    // E6: Standard Closing (CamVidEffect = -1)
-    let r_vision_start = replies.len() as u32;
-    for r in &n_vision.replies {
-        let target_entry = match r.id {
-            10 => 4,
-            20 => 5,
-            _ => 6,
+        let act = match r.id {
+            3 => SCRIPT_A_GLM_DARK_PAUSE,
+            4 => SCRIPT_A_GLM_PURP_PAUSE,
+            _ => "",
         };
-        replies.push(dlg_node("", &r.label, -1, vec![dlg_link(target_entry)]));
+        let r_idx = replies.len() as u32;
+        replies.push(dlg_reply(&r.label, act, vec![dlg_link(1)]));
+        e0_links.push(dlg_link(r_idx));
     }
-    let e3_links = (r_vision_start..replies.len() as u32).map(dlg_link).collect();
-    entries.push(dlg_node(
-        n_vision.speaker_tag,
-        &n_vision.text,
+    entries.push(dlg_node_full(
+        n_pause.speaker_tag,
+        &n_pause.text,
+        VO_GOLEM_PAUSE,
+        SCRIPT_A_GLM_START,
+        -1,
+        e0_links,
+    ));
+
+    // E1: Origin (`VO_GOLEM_ORIGIN`) -> replies (with `[Sublevel Logs]` gated by `SCRIPT_C_GLM_LOGS`) -> E2
+    let mut e1_links = Vec::new();
+    for r in &n_origin_logs.replies {
+        let cond = if r.id == 3 { SCRIPT_C_GLM_LOGS } else { "" };
+        let r_idx = replies.len() as u32;
+        replies.push(dlg_reply(&r.label, "", vec![dlg_link(2)]));
+        e1_links.push(dlg_link_cond(r_idx, cond));
+    }
+    entries.push(dlg_node_full(
+        n_origin.speaker_tag,
+        &n_origin.text,
+        VO_GOLEM_ORIGIN,
+        "",
+        -1,
+        e1_links,
+    ));
+
+    // E2: Honor Thesis (`VO_GOLEM_HONOR`) -> replies -> E3 (Force-Sight POV!)
+    let mut e2_links = Vec::new();
+    for r in &n_honor.replies {
+        let r_idx = replies.len() as u32;
+        replies.push(dlg_reply(&r.label, "", vec![dlg_link(3)]));
+        e2_links.push(dlg_link(r_idx));
+    }
+    entries.push(dlg_node_full(
+        n_honor.speaker_tag,
+        &n_honor.text,
+        VO_GOLEM_HONOR,
+        "",
+        -1,
+        e2_links,
+    ));
+
+    // Entry indices:
+    // E3 = VisionLens (`VO_GOLEM_VISION`, CamVidEffect = 4)
+    // E4 = ApertureConfirm (CamVidEffect = 4)
+    // E5 = Breakthrough (`VO_GOLEM_BREAKTHROUGH`, CamVidEffect = 15)
+    // E6 = Closing Honor (`VO_GOLEM_CLOSING_HONOR`)
+    // E7 = Closing Mercy
+    // E8 = Closing Crucible
+    // E9 = Closing NearMiss
+    let mut e3_links = Vec::new();
+    for r in &n_vision_hi.replies {
+        let (cond, act, target_entry) = match r.id {
+            10 => (SCRIPT_C_GLM_APERTURE, SCRIPT_A_GLM_APERTURE, 4),
+            20 => (SCRIPT_C_GLM_INT16, SCRIPT_A_GLM_FORCE_SIGHT, 5),
+            31 => ("", SCRIPT_A_GLM_VIS_MERCY, 7),
+            32 => ("", SCRIPT_A_GLM_VIS_CRUCIBLE, 8),
+            _ => ("", SCRIPT_A_GLM_VIS_HONOR, 6),
+        };
+        let r_idx = replies.len() as u32;
+        replies.push(dlg_reply(&r.label, act, vec![dlg_link(target_entry)]));
+        e3_links.push(dlg_link_cond(r_idx, cond));
+    }
+    if let Some(near_r) = n_vision_near.replies.iter().find(|r| r.id == 21) {
+        let r_idx = replies.len() as u32;
+        replies.push(dlg_reply(&near_r.label, SCRIPT_A_GLM_VIS_NEARMISS, vec![dlg_link(9)]));
+        e3_links.push(dlg_link_cond(r_idx, SCRIPT_C_GLM_NEARMISS));
+    }
+    entries.push(dlg_node_full(
+        n_vision_hi.speaker_tag,
+        &n_vision_hi.text,
+        VO_GOLEM_VISION,
+        "",
         VIDEO_EFFECT_FORCESIGHT,
         e3_links,
     ));
 
-    let r_ap_start = replies.len() as u32;
-    for r in &n_aperture.replies {
-        let target_entry = if r.id == 20 { 5 } else { 6 };
-        replies.push(dlg_node("", &r.label, -1, vec![dlg_link(target_entry)]));
+    // E4: ApertureConfirm -> [INT 16] Breakthrough (E5) / NearMiss (E9) / Honor Closing (E6)
+    let mut e4_links = Vec::new();
+    for r in &n_ap_hi.replies {
+        let (cond, act, target_entry) = if r.id == 20 {
+            (SCRIPT_C_GLM_INT16, SCRIPT_A_GLM_FORCE_SIGHT, 5)
+        } else {
+            ("", SCRIPT_A_GLM_VIS_HONOR, 6)
+        };
+        let r_idx = replies.len() as u32;
+        replies.push(dlg_reply(&r.label, act, vec![dlg_link(target_entry)]));
+        e4_links.push(dlg_link_cond(r_idx, cond));
     }
-    let e4_links = (r_ap_start..replies.len() as u32).map(dlg_link).collect();
-    entries.push(dlg_node(
-        n_aperture.speaker_tag,
-        &n_aperture.text,
+    if let Some(near_r) = n_ap_near.replies.iter().find(|r| r.id == 21) {
+        let r_idx = replies.len() as u32;
+        replies.push(dlg_reply(&near_r.label, SCRIPT_A_GLM_VIS_NEARMISS, vec![dlg_link(9)]));
+        e4_links.push(dlg_link_cond(r_idx, SCRIPT_C_GLM_NEARMISS));
+    }
+    entries.push(dlg_node_full(
+        n_ap_hi.speaker_tag,
+        &n_ap_hi.text,
+        "",
+        "",
         VIDEO_EFFECT_FORCESIGHT,
         e4_links,
     ));
 
-    let r_break_start = replies.len() as u32;
+    // E5: Early Force Sight Breakthrough (`VO_GOLEM_BREAKTHROUGH`, CamVidEffect = 15)
+    let mut e5_links = Vec::new();
     for r in &n_break.replies {
-        replies.push(dlg_node("", &r.label, -1, Vec::new()));
+        let act = match r.id {
+            2 => SCRIPT_A_GLM_FS_PURP,
+            3 => SCRIPT_A_GLM_FS_DARK,
+            _ => SCRIPT_A_GLM_FS_DONE,
+        };
+        let r_idx = replies.len() as u32;
+        replies.push(dlg_reply(&r.label, act, Vec::new()));
+        e5_links.push(dlg_link(r_idx));
     }
-    let e5_links = (r_break_start..replies.len() as u32).map(dlg_link).collect();
-    entries.push(dlg_node(
+    entries.push(dlg_node_full(
         n_break.speaker_tag,
         &n_break.text,
+        VO_GOLEM_BREAKTHROUGH,
+        "",
         VIDEO_EFFECT_KRIEA_FREELOOK,
         e5_links,
     ));
 
-    let r_close = replies.len() as u32;
-    replies.push(dlg_node("", &n_close_honor.replies[0].label, -1, Vec::new()));
-    entries.push(dlg_node(
-        n_close_honor.speaker_tag,
-        &n_close_honor.text,
-        -1,
-        vec![dlg_link(r_close)],
-    ));
+    // E6..E9: Closing Honor (`VO_GOLEM_CLOSING_HONOR`), Mercy, Crucible, NearMiss -> `SCRIPT_A_GLM_RESUME`
+    for (closing_node, vo) in [
+        (&n_close_honor, VO_GOLEM_CLOSING_HONOR),
+        (&n_close_mercy, ""),
+        (&n_close_crucible, ""),
+        (&n_close_near, ""),
+    ] {
+        let r_idx = replies.len() as u32;
+        replies.push(dlg_reply(
+            &closing_node.replies[0].label,
+            SCRIPT_A_GLM_RESUME,
+            Vec::new(),
+        ));
+        entries.push(dlg_node_full(
+            closing_node.speaker_tag,
+            &closing_node.text,
+            vo,
+            "",
+            -1,
+            vec![dlg_link(r_idx)],
+        ));
+    }
 
     wrap_dlg(vec![dlg_link(0)], entries, replies)
 }
 
-/// Builds a native KOTOR II [`Dlg`] tree for Kreia's post-defeat confrontation (`232tel`).
+/// Builds a native KOTOR II [`Dlg`] tree for Kreia's post-defeat confrontation (`pr_tel_kreia_g`)
+/// with real NWScript conditionals & actions on every branch (and inline meditation handoff on
+/// Variant A when the player chooses to press Kreia immediately in the hangar).
 pub fn build_kreia_confrontation_dlg(
     stats: &ExileNarrativeStats,
     early_force_sight: bool,
@@ -2990,87 +3675,132 @@ pub fn build_kreia_confrontation_dlg(
     if !honor_awakened {
         probe.active = Some(Beat::KreiaPostFastKill);
         let n = probe.current_node(stats).expect("fast kill");
-        let r0 = dlg_node("", &n.replies[0].label, -1, Vec::new());
-        let e0 = dlg_node("kreia", &n.text, vid, vec![dlg_link(0)]);
+        let r0 = dlg_reply(&n.replies[0].label, SCRIPT_A_KR_END_STD, Vec::new());
+        let e0 = dlg_node_full("kreia", &n.text, "", "", vid, vec![dlg_link(0)]);
         return wrap_dlg(vec![dlg_link(0)], vec![e0], vec![r0]);
     }
 
+    let full_stats = ExileNarrativeStats {
+        effective_int: stats.effective_int.max(INT_DC_KREIA_HOARDING),
+        effective_wis: stats.effective_wis.max(WIS_DC_FORCE_WOUND),
+        awareness: stats.awareness.max(AWR_DC_KREIA_DEFLECTION),
+        ..stats.clone()
+    };
+
     if !early_force_sight {
         probe.active = Some(Beat::KreiaPostStandardIntro);
-        let n0 = probe.current_node(stats).expect("std intro");
+        let n0 = probe.current_node(&full_stats).expect("std intro");
         probe.active = Some(Beat::KreiaPostStandardDeflection);
-        let n1 = probe.current_node(stats).expect("std deflection");
+        let n1 = probe.current_node(&full_stats).expect("std deflection");
         probe.active = Some(Beat::KreiaPostStandardPurple);
-        let n2 = probe.current_node(stats).expect("std purple");
+        let n2 = probe.current_node(&full_stats).expect("std purple");
         probe.active = Some(Beat::KreiaPostStandardBrutal);
-        let n3 = probe.current_node(stats).expect("std brutal");
+        let n3 = probe.current_node(&full_stats).expect("std brutal");
+
         let mut replies = Vec::new();
+        let mut e0_links = Vec::new();
         for r in &n0.replies {
-            let next = match r.id {
-                1 => vec![dlg_link(1)],
-                2 => vec![dlg_link(2)],
-                4 => vec![dlg_link(3)],
-                _ => Vec::new(),
+            let (cond, act, next) = match r.id {
+                1 => (SCRIPT_C_KR_DEFLECTION, SCRIPT_A_KR_DEFLECTION, vec![dlg_link(1)]),
+                2 => (SCRIPT_C_KR_CONFLICT, SCRIPT_A_KR_STD_PURPLE, vec![dlg_link(2)]),
+                4 => (SCRIPT_C_KR_BRUTAL, SCRIPT_A_KR_STD_BRUTAL, vec![dlg_link(3)]),
+                _ => ("", SCRIPT_A_KR_END_STD, Vec::new()),
             };
-            replies.push(dlg_node("", &r.label, -1, next));
+            let r_idx = replies.len() as u32;
+            replies.push(dlg_reply(&r.label, act, next));
+            e0_links.push(dlg_link_cond(r_idx, cond));
         }
-        let e0_links = (0..replies.len() as u32).map(dlg_link).collect();
         let r_end1 = replies.len() as u32;
-        replies.push(dlg_node("", &n1.replies[0].label, -1, Vec::new()));
+        replies.push(dlg_reply(&n1.replies[0].label, SCRIPT_A_KR_END_STD, Vec::new()));
         let r_end2 = replies.len() as u32;
-        replies.push(dlg_node("", &n2.replies[0].label, -1, Vec::new()));
+        replies.push(dlg_reply(&n2.replies[0].label, SCRIPT_A_KR_END_STD, Vec::new()));
         let r_end3 = replies.len() as u32;
-        replies.push(dlg_node("", &n3.replies[0].label, -1, Vec::new()));
+        replies.push(dlg_reply(&n3.replies[0].label, SCRIPT_A_KR_END_STD, Vec::new()));
+
         let entries = vec![
-            dlg_node("kreia", &n0.text, vid, e0_links),
-            dlg_node("kreia", &n1.text, vid, vec![dlg_link(r_end1)]),
-            dlg_node("kreia", &n2.text, vid, vec![dlg_link(r_end2)]),
-            dlg_node("kreia", &n3.text, vid, vec![dlg_link(r_end3)]),
+            dlg_node_full("kreia", &n0.text, "", "", vid, e0_links),
+            dlg_node_full("kreia", &n1.text, "", "", vid, vec![dlg_link(r_end1)]),
+            dlg_node_full("kreia", &n2.text, "", "", vid, vec![dlg_link(r_end2)]),
+            dlg_node_full("kreia", &n3.text, "", "", vid, vec![dlg_link(r_end3)]),
         ];
         return wrap_dlg(vec![dlg_link(0)], entries, replies);
     }
 
-    // Early Force Sight confrontation tree: Intro (E0) + Hoarding (E1) + Wound (E2)
-    // + Conflict (E3) + Brutal Dark (E4) + Purple Verdict (E5)
+    // Early Force Sight confrontation tree:
+    // E0 (Intro), E1 (Hoarding), E2 (Wound), E3 (Conflict), E4 (Brutal Dark), E5 (Purple Verdict)
+    // E6..E8: Inline Outside-Ebon-Hawk Force Sight Meditation (`SCRIPT_A_KR_MED_COMPLETE`)
+    let mut med_stats = full_stats.clone();
+    med_stats.kreia_in_active_party = true;
     probe.active = Some(Beat::KreiaPostEarlyIntro);
-    let n0 = probe.current_node(stats).expect("early intro");
+    let n0_intro = probe.current_node(stats).expect("early intro text");
+    let n0_replies = probe.current_node(&med_stats).expect("early replies");
     probe.active = Some(Beat::KreiaPostEarlyHoarding);
-    let n1 = probe.current_node(stats).expect("hoarding");
+    let n1 = probe.current_node(&med_stats).expect("hoarding");
     probe.active = Some(Beat::KreiaPostEarlyWound);
-    let n2 = probe.current_node(stats).expect("wound");
+    let n2 = probe.current_node(&med_stats).expect("wound");
     probe.active = Some(Beat::KreiaPostEarlyConflict);
-    let n3 = probe.current_node(stats).expect("conflict");
+    let n3 = probe.current_node(&med_stats).expect("conflict");
     probe.active = Some(Beat::KreiaPostBrutalDark);
-    let n4 = probe.current_node(stats).expect("brutal dark");
+    let n4 = probe.current_node(&med_stats).expect("brutal dark");
     probe.active = Some(Beat::KreiaPostPurpleVerdict);
-    let n5 = probe.current_node(stats).expect("purple verdict");
+    let n5 = probe.current_node(&med_stats).expect("purple verdict");
+    probe.active = Some(Beat::MeditationOpening);
+    let m0 = probe.current_node(&med_stats).expect("med 0");
+    probe.active = Some(Beat::MeditationCurrents);
+    let m1 = probe.current_node(&med_stats).expect("med 1");
+    probe.active = Some(Beat::MeditationKreiaGuard);
+    let m2 = probe.current_node(&med_stats).expect("med 2");
 
     let mut replies = Vec::new();
-    for r in &n0.replies {
-        let next = match r.id {
-            10 => vec![dlg_link(1)],
-            11 => vec![dlg_link(2)],
-            12 => vec![dlg_link(3)],
-            13 => vec![dlg_link(4)],
-            14 => vec![dlg_link(5)],
-            _ => Vec::new(),
+    let mut hub_links = Vec::new();
+    for r in &n0_replies.replies {
+        let (cond, act, next) = match r.id {
+            10 => (SCRIPT_C_KR_HOARDING, SCRIPT_A_KR_HOARDING, vec![dlg_link(1)]),
+            11 => (SCRIPT_C_KR_WOUND, SCRIPT_A_KR_WOUND, vec![dlg_link(2)]),
+            12 => (SCRIPT_C_KR_CONFLICT, SCRIPT_A_KR_CONFLICT, vec![dlg_link(3)]),
+            13 => (SCRIPT_C_KR_BRUTAL, SCRIPT_A_KR_BRUTAL, vec![dlg_link(4)]),
+            14 => (SCRIPT_C_KR_PURPLE, SCRIPT_A_KR_PURPLE, vec![dlg_link(5)]),
+            20 => (SCRIPT_C_KR_MEDITATION, SCRIPT_A_KR_END_EARLY, vec![dlg_link(6)]),
+            _ => ("", SCRIPT_A_KR_END_EARLY, Vec::new()),
         };
-        replies.push(dlg_node("", &r.label, -1, next));
+        let r_idx = replies.len() as u32;
+        replies.push(dlg_reply(&r.label, act, next));
+        hub_links.push(dlg_link_cond(r_idx, cond));
     }
-    let hub_links: Vec<Link> = (0..replies.len() as u32).map(dlg_link).collect();
+
+    let mut m0_links = Vec::new();
+    for r in &m0.replies {
+        let r_idx = replies.len() as u32;
+        replies.push(dlg_reply(&r.label, "", vec![dlg_link(7)]));
+        m0_links.push(dlg_link(r_idx));
+    }
+    let mut m1_links = Vec::new();
+    for r in &m1.replies {
+        let r_idx = replies.len() as u32;
+        replies.push(dlg_reply(&r.label, "", vec![dlg_link(8)]));
+        m1_links.push(dlg_link(r_idx));
+    }
+    let m2_r = replies.len() as u32;
+    replies.push(dlg_reply(&m2.replies[0].label, SCRIPT_A_KR_MED_COMPLETE, Vec::new()));
+
     let entries = vec![
-        dlg_node("kreia", &n0.text, vid, hub_links.clone()),
-        dlg_node("kreia", &n1.text, vid, hub_links.clone()),
-        dlg_node("kreia", &n2.text, vid, hub_links.clone()),
-        dlg_node("kreia", &n3.text, vid, hub_links.clone()),
-        dlg_node("kreia", &n4.text, vid, hub_links.clone()),
-        dlg_node("kreia", &n5.text, vid, hub_links),
+        dlg_node_full("kreia", &n0_intro.text, "", "", vid, hub_links.clone()),
+        dlg_node_full("kreia", &n1.text, "", "", vid, hub_links.clone()),
+        dlg_node_full("kreia", &n2.text, "", "", vid, hub_links.clone()),
+        dlg_node_full("kreia", &n3.text, "", "", vid, hub_links.clone()),
+        dlg_node_full("kreia", &n4.text, "", "", vid, hub_links.clone()),
+        dlg_node_full("kreia", &n5.text, "", "", vid, hub_links),
+        dlg_node_full("kreia", &m0.text, "", "", VIDEO_EFFECT_KRIEA_FREELOOK, m0_links),
+        dlg_node_full("kreia", &m1.text, "", "", VIDEO_EFFECT_KRIEA_FREELOOK, m1_links),
+        dlg_node_full("kreia", &m2.text, "", "", VIDEO_EFFECT_KRIEA_FREELOOK, vec![dlg_link(m2_r)]),
     ];
     wrap_dlg(vec![dlg_link(0)], entries, replies)
 }
 
 /// Builds a native KOTOR II [`Dlg`] tree for Kreia's one-time outside-Ebon-Hawk Force Sight
-/// meditation, with `VIDEO_EFFECT_KRIEA_FREELOOK` (`15`) enabled across all meditation beats.
+/// meditation (`pr_tel_kreia_m`), gated by `SCRIPT_C_KR_MEDITATION`, with
+/// `VIDEO_EFFECT_KRIEA_FREELOOK` (`15`) enabled and `SCRIPT_A_KR_MED_COMPLETE` firing strictly
+/// upon completing the final meditation beat (never on Escape).
 pub fn build_kreia_meditation_dlg(stats: &ExileNarrativeStats) -> Dlg {
     let mut probe = TelosGolemNarrativeState::new();
     probe.active = Some(Beat::MeditationOpening);
@@ -3085,61 +3815,81 @@ pub fn build_kreia_meditation_dlg(stats: &ExileNarrativeStats) -> Dlg {
 
     let s0 = replies.len() as u32;
     for r in &n0.replies {
-        replies.push(dlg_node("", &r.label, -1, vec![dlg_link(1)]));
+        replies.push(dlg_reply(&r.label, "", vec![dlg_link(1)]));
     }
-    entries.push(dlg_node(
+    entries.push(dlg_node_full(
         "kreia",
         &n0.text,
+        "",
+        "",
         VIDEO_EFFECT_KRIEA_FREELOOK,
         (s0..replies.len() as u32).map(dlg_link).collect(),
     ));
 
     let s1 = replies.len() as u32;
     for r in &n1.replies {
-        replies.push(dlg_node("", &r.label, -1, vec![dlg_link(2)]));
+        replies.push(dlg_reply(&r.label, "", vec![dlg_link(2)]));
     }
-    entries.push(dlg_node(
+    entries.push(dlg_node_full(
         "kreia",
         &n1.text,
+        "",
+        "",
         VIDEO_EFFECT_KRIEA_FREELOOK,
         (s1..replies.len() as u32).map(dlg_link).collect(),
     ));
 
     let s2 = replies.len() as u32;
-    replies.push(dlg_node("", &n2.replies[0].label, -1, Vec::new()));
-    entries.push(dlg_node(
+    replies.push(dlg_reply(&n2.replies[0].label, SCRIPT_A_KR_MED_COMPLETE, Vec::new()));
+    entries.push(dlg_node_full(
         "kreia",
         &n2.text,
+        "",
+        "",
         VIDEO_EFFECT_KRIEA_FREELOOK,
         vec![dlg_link(s2)],
     ));
 
-    wrap_dlg(vec![dlg_link(0)], entries, replies)
+    wrap_dlg(vec![dlg_link_cond(0, SCRIPT_C_KR_MEDITATION)], entries, replies)
 }
 
-/// Builds a native KOTOR II [`Dlg`] tree for any of the 3 Telos Intelligence Epiphanies.
+/// Builds a native KOTOR II [`Dlg`] tree for any of the 3 Telos Intelligence Epiphanies
+/// (`pr_tel_epi1..3`), wiring real `pr_epi_*` scripts ONLY onto the earned analytical/skill
+/// replies (dismiss/leave/Escape never grants `+1 INT`).
 pub fn build_epiphany_dlg(source: EpiphanySource, stats: &ExileNarrativeStats) -> Dlg {
     let mut probe = TelosGolemNarrativeState::new();
+    let tech_stats = ExileNarrativeStats {
+        computer_use: stats.computer_use.max(SKILL_DC_EPIPHANY_TECH),
+        ..stats.clone()
+    };
     probe.active = Some(Beat::EpiphanyIntro(source));
-    let n0 = probe.current_node(stats).expect("epiphany intro");
+    let n0 = probe.current_node(&tech_stats).expect("epiphany intro");
     probe.active = Some(Beat::EpiphanyResolved(source, true));
-    let n1 = probe.current_node(stats).expect("epiphany resolved");
+    let n1 = probe.current_node(&tech_stats).expect("epiphany resolved");
+
+    let claim_script = match source {
+        EpiphanySource::SurfaceHarmonicArrays => SCRIPT_A_EPI_SURFACE,
+        EpiphanySource::MilitaryBaseAnomalyLogs => SCRIPT_A_EPI_BASE,
+        EpiphanySource::KreiaDialecticOfScars => SCRIPT_A_EPI_KREIA,
+    };
 
     let mut replies = Vec::new();
+    let mut e0_links = Vec::new();
     for r in &n0.replies {
-        let next = if r.kind == ReplyKind::Exit {
-            Vec::new()
-        } else {
-            vec![dlg_link(1)]
+        let (cond, act, next) = match r.kind {
+            ReplyKind::Exit => ("", "", Vec::new()),
+            ReplyKind::SkillCheck => (SCRIPT_C_EPI_TECH, claim_script, vec![dlg_link(1)]),
+            _ => ("", claim_script, vec![dlg_link(1)]),
         };
-        replies.push(dlg_node("", &r.label, -1, next));
+        let r_idx = replies.len() as u32;
+        replies.push(dlg_reply(&r.label, act, next));
+        e0_links.push(dlg_link_cond(r_idx, cond));
     }
-    let e0_links: Vec<Link> = (0..replies.len() as u32).map(dlg_link).collect();
     let r_end = replies.len() as u32;
-    replies.push(dlg_node("", &n1.replies[0].label, -1, Vec::new()));
+    replies.push(dlg_reply(&n1.replies[0].label, "", Vec::new()));
     let entries = vec![
-        dlg_node(n0.speaker_tag, &n0.text, -1, e0_links),
-        dlg_node(n1.speaker_tag, &n1.text, -1, vec![dlg_link(r_end)]),
+        dlg_node_full(n0.speaker_tag, &n0.text, "", "", -1, e0_links),
+        dlg_node_full(n1.speaker_tag, &n1.text, "", "", -1, vec![dlg_link(r_end)]),
     ];
     wrap_dlg(vec![dlg_link(0)], entries, replies)
 }
@@ -3855,6 +4605,245 @@ mod tests {
                 .iter()
                 .any(|&(k, _)| k == tsl_sim::disturbances::SUMMARY_EVENT_UNDIVIDED),
             "Purple choices must queue SUMMARY_EVENT_UNDIVIDED (6) for Purple icon toast"
+        );
+    }
+
+    fn res_name(raw: &[u8; 16]) -> String {
+        let end = raw.iter().position(|&b| b == 0).unwrap_or(raw.len());
+        String::from_utf8_lossy(&raw[..end]).into_owned()
+    }
+
+    #[test]
+    fn escape_key_on_golem75_grants_zero_early_force_sight_even_at_int_16() {
+        let mut runner = test_runner_with_exile(16, 65, true, "232tel");
+        let stats = ExileNarrativeStats::from_runner(&runner);
+        assert!(stats.passes_early_force_sight());
+        let dlg = build_golem_cutscene_dlg(&stats);
+
+        let mut state = TelosGolemNarrativeState::new();
+        let _ = state.on_tank_boss_cutscene_trigger(
+            901,
+            Vec3::new(68.0, 90.0, 6.8),
+            0.0,
+            0.75,
+            TANK_DROID_CAMERAHOOK_LOCAL,
+            Vec3::new(68.0, 96.0, 6.8),
+            Some(&mut runner),
+        );
+
+        // Player enters E0 (`pr_glm_start`) and immediately presses Escape!
+        let e0_script = res_name(&dlg.entries[0].script);
+        assert_eq!(e0_script, SCRIPT_A_GLM_START);
+        assert!(run_golem_dialogue_script(&mut runner, &e0_script));
+
+        let earned = state.finalize_golem_cutscene_exit(&mut runner);
+        assert!(!earned, "Pressing Escape MUST NOT grant Early Force Sight");
+        assert_eq!(get_global(&runner, GLOBAL_GOLEM_EARLY_FORCE_SIGHT), 0);
+        assert_eq!(get_global(&runner, GLOBAL_FORCE_SIGHT), 0);
+        assert_eq!(get_global(&runner, GLOBAL_KREIA_OUTSIDE_FSIGHT), KREIA_EXT_LOCKED);
+        assert!(!has_force_sight(&runner));
+        assert_eq!(get_global(&runner, GLOBAL_GOLEM_STATE), GOLEM_STATE_HONOR_COMBAT);
+        assert!(!state.vision_state().active);
+        assert!(!state.is_active());
+    }
+
+    #[test]
+    fn int_16_breakthrough_script_grants_early_force_sight_and_blocks_int_15() {
+        // 1. INT 15 exile: conditional `pr_glm_c_i16` is FALSE and even calling `pr_glm_fsight`
+        //    directly refuses to grant Force Sight!
+        let mut runner15 = test_runner_with_exile(15, 50, true, "232tel");
+        assert_eq!(run_golem_dialogue_script_vm(&mut runner15, SCRIPT_C_GLM_INT16), Some(Some(0)));
+        assert!(!run_golem_dialogue_script(&mut runner15, SCRIPT_C_GLM_INT16));
+        assert!(run_golem_dialogue_script(&mut runner15, SCRIPT_C_GLM_NEARMISS));
+        assert!(run_golem_dialogue_script(&mut runner15, SCRIPT_A_GLM_FORCE_SIGHT));
+        assert_eq!(get_global(&runner15, GLOBAL_GOLEM_EARLY_FORCE_SIGHT), 0);
+        assert!(!has_force_sight(&runner15));
+
+        // 2. INT 16 exile: clicking the actual `[Intelligence 16]` reply in `pr_tel_golem75`
+        //    executes `pr_glm_fsight` -> unlocks Force Sight, journal 25, +500 XP idempotently!
+        let mut runner16 = test_runner_with_exile(16, 75, true, "232tel");
+        let stats16 = ExileNarrativeStats::from_runner(&runner16);
+        let dlg = build_golem_cutscene_dlg(&stats16);
+        assert_eq!(run_golem_dialogue_script_vm(&mut runner16, SCRIPT_C_GLM_INT16), Some(Some(1)));
+        assert!(!run_golem_dialogue_script(&mut runner16, SCRIPT_C_GLM_NEARMISS));
+
+        // Locate the `[Intelligence 16]` reply on E3 (VisionLens) and assert its conditional + action.
+        let fs_link = dlg.entries[3]
+            .links
+            .iter()
+            .find(|l| res_name(&l.active) == SCRIPT_C_GLM_INT16)
+            .expect("E3 must link INT 16 reply via pr_glm_c_i16");
+        let fs_reply = &dlg.replies[fs_link.index as usize];
+        assert_eq!(res_name(&fs_reply.script), SCRIPT_A_GLM_FORCE_SIGHT);
+        assert_eq!(fs_reply.links[0].index, 5, "INT 16 reply must route to E5 Breakthrough");
+
+        let xp_before = runner16.creature_of(100).unwrap().data.stats.experience;
+        assert!(run_golem_dialogue_script(&mut runner16, &res_name(&fs_reply.script)));
+        assert_eq!(get_global(&runner16, GLOBAL_GOLEM_EARLY_FORCE_SIGHT), 1);
+        assert_eq!(get_global(&runner16, GLOBAL_FORCE_SIGHT), 1);
+        assert_eq!(get_global(&runner16, GLOBAL_KREIA_OUTSIDE_FSIGHT), KREIA_EXT_AVAILABLE);
+        assert!(has_force_sight(&runner16));
+        assert_eq!(
+            runner16.creature_of(100).unwrap().data.stats.experience,
+            xp_before + XP_GOLEM_EARLY_FORCE_SIGHT as u32
+        );
+        let plot_exo = Some(JRL_TELOS_GOLEM.as_bytes().to_vec());
+        assert_eq!(runner16.server.party.journal.state_of(&plot_exo), 25);
+
+        // Idempotent re-execution must never double-award XP!
+        assert!(run_golem_dialogue_script(&mut runner16, SCRIPT_A_GLM_FORCE_SIGHT));
+        assert_eq!(
+            runner16.creature_of(100).unwrap().data.stats.experience,
+            xp_before + XP_GOLEM_EARLY_FORCE_SIGHT as u32
+        );
+
+        let mut state = TelosGolemNarrativeState::new();
+        assert!(state.finalize_golem_cutscene_exit(&mut runner16));
+    }
+
+    #[test]
+    fn kreia_confrontation_meditation_and_epiphany_dlgs_execute_via_real_nwscripts() {
+        // 1. Register all 6 native `.dlg`s and verify every non-empty script/conditional dispatches!
+        let mut runner = test_runner_with_exile(14, 50, true, "231tel");
+        register_all_golem_narrative_dlgs(&mut runner);
+
+        // Epiphany 1 (`pr_tel_epi1`): Escape / Leave reply has empty script -> 0 INT granted.
+        let stats14 = ExileNarrativeStats::from_runner(&runner);
+        let epi1 = build_epiphany_dlg(EpiphanySource::SurfaceHarmonicArrays, &stats14);
+        assert!(epi1.replies.iter().any(|r| r.links.is_empty() && res_name(&r.script).is_empty()));
+        assert_eq!(runner.creature_of(100).unwrap().data.stats.abilities[GFF_ABILITY_INT], 14);
+
+        // Execute analytical replies on `pr_tel_epi1` (`pr_epi_surf`), `pr_tel_epi2` (`pr_epi_base`),
+        // and `pr_tel_epi3` (`pr_epi_kreia`) -> INT 14 -> 15 -> 16 (capped at +2 permanent INT!).
+        assert!(run_golem_dialogue_script(&mut runner, SCRIPT_A_EPI_SURFACE));
+        assert_eq!(runner.creature_of(100).unwrap().data.stats.abilities[GFF_ABILITY_INT], 15);
+        assert!(run_golem_dialogue_script(&mut runner, SCRIPT_A_EPI_BASE));
+        assert_eq!(runner.creature_of(100).unwrap().data.stats.abilities[GFF_ABILITY_INT], 16);
+        assert!(run_golem_dialogue_script(&mut runner, SCRIPT_A_EPI_KREIA));
+        assert_eq!(runner.creature_of(100).unwrap().data.stats.abilities[GFF_ABILITY_INT], 16);
+        assert_eq!(telos_epiphany_int_count(&runner), MAX_TELOS_INT_EPIPHANIES);
+
+        // 2. Unlock Early Force Sight at INT 16 in `232tel`, then execute all 5 Kreia post-defeat
+        //    cross-examination scripts (`pr_tel_kreia_g`) + verify conditionals flip false once visited!
+        runner.server.module.name = "232tel".to_string();
+        assert!(run_golem_dialogue_script(&mut runner, SCRIPT_A_GLM_FORCE_SIGHT));
+        assert!(run_golem_dialogue_script(&mut runner, SCRIPT_C_KR_HOARDING));
+        assert!(run_golem_dialogue_script(&mut runner, SCRIPT_A_KR_HOARDING));
+        assert!(!run_golem_dialogue_script(&mut runner, SCRIPT_C_KR_HOARDING));
+        assert!(run_golem_dialogue_script(&mut runner, SCRIPT_A_KR_WOUND));
+        assert!(!run_golem_dialogue_script(&mut runner, SCRIPT_C_KR_WOUND));
+        assert!(run_golem_dialogue_script(&mut runner, SCRIPT_A_KR_CONFLICT));
+        assert!(!run_golem_dialogue_script(&mut runner, SCRIPT_C_KR_CONFLICT));
+        assert!(run_golem_dialogue_script(&mut runner, SCRIPT_A_KR_BRUTAL));
+        assert!(!run_golem_dialogue_script(&mut runner, SCRIPT_C_KR_BRUTAL));
+        assert!(run_golem_dialogue_script(&mut runner, SCRIPT_A_KR_PURPLE));
+        assert!(!run_golem_dialogue_script(&mut runner, SCRIPT_C_KR_PURPLE));
+        assert!(run_golem_dialogue_script(&mut runner, SCRIPT_A_KR_END_EARLY));
+
+        let plot_exo = Some(JRL_TELOS_GOLEM.as_bytes().to_vec());
+        assert_eq!(runner.server.party.journal.state_of(&plot_exo), 40);
+
+        // 3. Outside-Ebon-Hawk meditation (`pr_tel_kreia_m`): blocked on `003ebo`, allowed on `232tel`,
+        //    transitions `PR_KREIA_EXT_FSIGHT: 1 -> 2` and `000_Kreia_Sight: 0 -> 1` strictly once!
+        runner.server.module.name = "003ebo".to_string();
+        assert!(!run_golem_dialogue_script(&mut runner, SCRIPT_C_KR_MEDITATION));
+        assert!(run_golem_dialogue_script(&mut runner, SCRIPT_A_KR_MED_COMPLETE));
+        assert_eq!(get_global(&runner, GLOBAL_KREIA_OUTSIDE_FSIGHT), KREIA_EXT_AVAILABLE);
+        assert_eq!(get_global(&runner, GLOBAL_KREIA_SIGHT), 0);
+
+        runner.server.module.name = "232tel".to_string();
+        assert!(run_golem_dialogue_script(&mut runner, SCRIPT_C_KR_MEDITATION));
+        assert!(run_golem_dialogue_script(&mut runner, SCRIPT_A_KR_MED_COMPLETE));
+        assert_eq!(get_global(&runner, GLOBAL_KREIA_OUTSIDE_FSIGHT), KREIA_EXT_COMPLETED);
+        assert_eq!(get_global(&runner, GLOBAL_KREIA_SIGHT), 1);
+        assert_eq!(runner.server.party.journal.state_of(&plot_exo), 50);
+        assert!(!run_golem_dialogue_script(&mut runner, SCRIPT_C_KR_MEDITATION));
+
+        // Unknown script returns `None` from VM dispatcher.
+        assert_eq!(run_golem_dialogue_script_vm(&mut runner, "k_unrelated_script"), None);
+    }
+
+    #[test]
+    fn wave4d_vo_resrefs_pr_tel_vo_glm01_through_06_are_wired_on_golem75_entries() {
+        let stats = ExileNarrativeStats {
+            effective_int: 16,
+            base_int: 16,
+            awareness: 12,
+            ..Default::default()
+        };
+        let dlg = build_golem_cutscene_dlg(&stats);
+
+        let expected: [(usize, &str); 6] = [
+            (0, VO_GOLEM_PAUSE),
+            (1, VO_GOLEM_ORIGIN),
+            (2, VO_GOLEM_HONOR),
+            (3, VO_GOLEM_VISION),
+            (5, VO_GOLEM_BREAKTHROUGH),
+            (6, VO_GOLEM_CLOSING_HONOR),
+        ];
+        for (entry_idx, want_vo) in expected {
+            let node = &dlg.entries[entry_idx];
+            assert_eq!(res_name(&node.sound), want_vo, "E{entry_idx} must carry {want_vo}");
+            assert_eq!(node.no_vo, 0, "E{entry_idx} with VO must set no_vo = 0");
+            assert_eq!(node.sound_exists, 1, "E{entry_idx} with VO must set sound_exists = 1");
+            assert_eq!(node.wait_flags, 2, "E{entry_idx} with VO must set wait_flags = 2");
+        }
+        // Optional non-VO entries keep no_vo = 1 and sound_exists = 0 cleanly.
+        for non_vo_idx in [4usize, 7, 8, 9] {
+            let node = &dlg.entries[non_vo_idx];
+            assert!(res_name(&node.sound).is_empty());
+            assert_eq!(node.no_vo, 1);
+            assert_eq!(node.sound_exists, 0);
+        }
+
+        // Verify every script referenced anywhere in all 6 DLGs is owned by `run_golem_dialogue_script_vm`.
+        let mut runner = test_runner_with_exile(16, 50, true, "232tel");
+        let all_dlgs = [
+            dlg,
+            build_kreia_confrontation_dlg(&stats, true, true),
+            build_kreia_confrontation_dlg(&stats, false, true),
+            build_kreia_confrontation_dlg(&stats, false, false),
+            build_kreia_meditation_dlg(&stats),
+            build_epiphany_dlg(EpiphanySource::SurfaceHarmonicArrays, &stats),
+            build_epiphany_dlg(EpiphanySource::MilitaryBaseAnomalyLogs, &stats),
+            build_epiphany_dlg(EpiphanySource::KreiaDialecticOfScars, &stats),
+        ];
+        for d in &all_dlgs {
+            for link in d.starting.iter() {
+                let c = res_name(&link.active);
+                if !c.is_empty() {
+                    assert!(
+                        run_golem_dialogue_script_vm(&mut runner, &c).is_some(),
+                        "unhandled starting conditional script: {c}"
+                    );
+                }
+            }
+            for node in d.entries.iter().chain(d.replies.iter()) {
+                let s = res_name(&node.script);
+                if !s.is_empty() {
+                    assert!(
+                        run_golem_dialogue_script_vm(&mut runner, &s).is_some(),
+                        "unhandled node action script: {s}"
+                    );
+                }
+                for link in &node.links {
+                    let c = res_name(&link.active);
+                    if !c.is_empty() {
+                        assert!(
+                            run_golem_dialogue_script_vm(&mut runner, &c).is_some(),
+                            "unhandled link conditional script: {c}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn source_file_contains_zero_non_ascii_bytes() {
+        assert!(
+            include_str!("telos_tank_golem_narrative.rs").is_ascii(),
+            "telos_tank_golem_narrative.rs must stay 100% pure ASCII"
         );
     }
 }
