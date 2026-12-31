@@ -2,7 +2,7 @@
   "schema_version": 1,
   "manifest_id": "wave5_laneb_stakes_matched_vo",
   "rule_authority": "COORDINATION.md Rule 10 / Entry #42",
-  "baseline_commit": "7ba5898",
+  "baseline_commit": "2a38ab1",
   "pack_override_dir": "pack/override",
   "orpheus_model": "hf.co/unsloth/orpheus-3b-0.1-ft-GGUF:Q8_0",
   "audio_spec": {
@@ -18,13 +18,13 @@
     {
       "wave": "5A+5C",
       "branch": "feat/w5-torment-cycles",
-      "commit": "b637ee0",
+      "commit": "9e5f434",
       "qa_status": "PASS",
       "files": [
         "engine/sim/src/torment_philosophy.rs",
         "engine/sim/src/telos_palindrome.rs"
       ],
-      "notes": "8 paired WIS 14..17 Cycle epiphanies + 4 Palindrome/Trayus Cycles exchanges (all canonical NPCs flagged canonical_no_clone=true; Entry #52 Blocker #1 gated)."
+      "notes": "8 paired WIS 14..17 Cycle epiphanies + 4 Palindrome/Trayus Cycles exchanges (all canonical NPCs flagged canonical_no_clone=true; Entry #52/#56 strict WIS 17 & INT 17 gated)."
     },
     {
       "wave": "5A+5C",
@@ -40,13 +40,13 @@
     {
       "wave": "5A+5C",
       "branch": "feat/w5-planetary-whispers",
-      "commit": "0042808",
+      "commit": "4e0024b",
       "qa_status": "PASS",
       "files": [
         "engine/sim/src/planetary_whispers.rs",
         "engine/sim/src/resonance_cascades.rs"
       ],
-      "notes": "48 Kreia Force-Bond telepathic whisper lines (PR_KREIA_TELE_B bits 0..7 separated cleanly from TELE_A, queued under kreia_telepathy_queue matching 80bf724f) + 2 G0-T0 Macro-Echo lines (canonical_no_clone=true; Tier 4 0x20 owned exclusively by cycles_echoes.rs)."
+      "notes": "48 Kreia Force-Bond telepathic whisper lines (PR_KREIA_TELE_B bits 0..7 separated cleanly from TELE_A, WIS/INT center-pull neutralized, queued under kreia_telepathy_queue matching 80bf724f) + 2 G0-T0 Macro-Echo lines (canonical_no_clone=true; Tier 4 0x20 owned exclusively by cycles_echoes.rs)."
     },
     {
       "wave": "5A+5B+5C",
@@ -113,12 +113,12 @@
     {
       "wave": "5C",
       "branch": "feat/w5-early-wisint",
-      "commit": "2761e01",
+      "commit": "80408a6",
       "qa_status": "PASS",
       "files": [
         "engine/sim/src/early_wisint_checks.rs"
       ],
-      "notes": "12 canonical early-game Peragus & Citadel WIS/INT 12..14 NPC lines (Kreia pr_ew_k01..02, Atton pr_ew_a01..02, Grenn pr_ew_g01..02, Samhan Dobo pr_ew_s01..02, Luxa pr_ew_x01..02, Jana Lorso pr_ew_l01..02; all canonical_no_clone=true; 151har/navcom & 152har/medcon consoles intentionally text-only)."
+      "notes": "12 canonical early-game Peragus & Citadel WIS/INT 12..14 NPC lines (Kreia pr_ew_k01..02, Atton pr_ew_a01..02, Grenn pr_ew_g01..02, Samhan Dobo pr_ew_s01..02, Luxa pr_ew_x01..02, Jana Lorso pr_ew_l01..02; all canonical_no_clone=true; Entry #57 morgue-safe & post-Slusk verified; 151har/navcom & 152har/medcon consoles intentionally text-only)."
     }
   ],
   "summary": {
@@ -4589,8 +4589,8 @@
       "speaker_name": "Kreia",
       "canonical_no_clone": true,
       "dramatic_stakes": "high_stakes",
-      "text": "Perhaps. An echo does not ask permission before it calls back the stone that cast it. Remember how this stillness feels when we leave this rock -- you will hear it again across the Outer Rim.",
-      "spoken_text": "Perhaps. An echo does not ask permission before it calls back the stone that cast it. Remember how this stillness feels when we leave this rock -- you will hear it again across the Outer Rim.",
+      "text": "Perhaps. An echo does not ask permission before it calls back the stone that cast it. Remember how this stillness feels when we leave this place -- you will hear it again across the Outer Rim.",
+      "spoken_text": "Perhaps. An echo does not ask permission before it calls back the stone that cast it. Remember how this stillness feels when we leave this place -- you will hear it again across the Outer Rim.",
       "acting_direction": "Quiet, ominous gravitas; measured drop in pitch on the final warning so the echo across the Outer Rim lands like a cold portent rather than a lecture.",
       "orpheus_voice": "none_canonical_no_clone",
       "dsp_preset": "canonical_silent_placeholder",
