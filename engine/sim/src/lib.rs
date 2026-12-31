@@ -44,6 +44,7 @@ pub mod phase_b;
 pub mod phase_c;
 pub mod phase_d;
 pub mod citadel_orbital;
+pub mod citadel_hangar_shop;
 pub mod telos_ambush;
 pub mod telos_tsf_dispatch;
 pub mod onderon_diplomat;
