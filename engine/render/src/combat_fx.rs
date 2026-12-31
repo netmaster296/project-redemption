@@ -509,6 +509,8 @@ pub struct CombatFx {
     pub trap_models: Vec<crate::trap_fx::TrapModel>,
     /// Opt-in Redeemed multi-hit swings (empty and unused in `CombatAnimMode::Vanilla`).
     pub redeemed_swings: Vec<RedeemedMultiHitSwing>,
+    /// Real-time sand/water/surface footstep VFX, party-wide stride trackers, and live GPU water ripple feed.
+    pub surface_footsteps: crate::footstep_fx::FootstepSurfaceState,
 }
 
 /// Opt-in Phase 3B multi-hit swing tracker using [`tsl_anim::HitCursor`] so clips with multiple
@@ -1397,9 +1399,11 @@ impl Scene {
         self.combat_fx.carry -= ms;
         let ms = ms as u32;
         self.swing_sounds();
-        // Every creature's footsteps, through the standalone (combat_scene.rs).
+        // Every creature's footsteps, through the standalone (combat_scene.rs) + real-time surface VFX & party stride cadence.
         self.fx_res();
+        let event_steps = self.peek_pending_footstep_events();
         self.footstep_events();
+        self.step_surface_footsteps(dt, &event_steps);
         // Swings: fire when their animation has passed the event.
         let swings = std::mem::take(&mut self.combat_fx.swings);
         let mut kept = Vec::new();
@@ -2040,6 +2044,568 @@ impl Scene {
         self.combat_fx.redeemed_swings = kept;
         all_fired
     }
+
+    // --- Real-time Sand, Shallow-Water & Per-Surface Footstep VFX + GPU Water Ripple Feed --------
+
+    /// Explicitly configures the active area's coastal water surface elevation (`94.12` on `231tel`)
+    /// so concentric water ripple rings and GPU water ripple impacts align with `telos_surface.rs`.
+    pub fn set_water_level_z(&mut self, z: f32) {
+        self.combat_fx.surface_footsteps.water_level_z = Some(z);
+    }
+
+    /// Returns the active coastal water surface elevation (auto-detected on `231tel` or set via [`Self::set_water_level_z`]).
+    pub fn water_level_z(&self) -> Option<f32> {
+        if let Some(z) = self.combat_fx.surface_footsteps.water_level_z {
+            return Some(z);
+        }
+        let is_231 = self.instances.iter().any(|i| {
+            i.placed.kind == ObjectKind::Room && i.placed.model.to_ascii_lowercase().starts_with("231tel")
+        });
+        is_231.then_some(crate::footstep_fx::TELOS_SURFACE_WATER_Z)
+    }
+
+    /// Returns currently active footstep water ripple impacts (ring-buffered, max `16`).
+    pub fn active_water_ripples(&self) -> &[crate::footstep_fx::WaterRippleImpact] {
+        &self.combat_fx.surface_footsteps.water_ripples
+    }
+
+    /// Drains newly emitted water ripple impacts for `telos_surface.rs::push_water_ripple_aged`.
+    pub fn drain_water_ripples(&mut self) -> Vec<crate::footstep_fx::WaterRippleImpact> {
+        self.combat_fx.surface_footsteps.drain_water_ripples()
+    }
+
+    /// Clean 1-line hook for external combat/locomotion systems (e.g. `redeemed_playtest.rs`
+    /// `ev.is_footstep()`): evaluates the exact walkmesh surface under `instance`, emits verified
+    /// per-surface footstep audio + real-time sand/water VFX, and syncs the creature's stride tracker.
+    pub fn trigger_surface_footstep_at_instance(&mut self, instance: usize) -> bool {
+        if self
+            .instances
+            .get(instance)
+            .is_none_or(|inst| inst.hidden || inst.attach.is_some())
+        {
+            return false;
+        }
+        self.fx_res();
+        let inst = &self.instances[instance];
+        let pos = inst.base.w_axis.truncate();
+        let facing = inst
+            .client
+            .as_ref()
+            .and_then(|c| c.facing.map(Vec3::from))
+            .unwrap_or_else(|| inst.base.y_axis.truncate().normalize_or(Vec3::Y));
+        let now = self.time;
+        let (side, speed) = self
+            .combat_fx
+            .surface_footsteps
+            .trackers
+            .entry(instance)
+            .or_default()
+            .record_event_step(pos, now);
+        self.dispatch_surface_footstep(instance, pos, facing, side, speed, true);
+        true
+    }
+
+    /// Lazily detects the loaded scene's footstep biome (`231tel`/`233tel` surface vs `261tel` polar)
+    /// and sets `231tel`'s canonical coastal bay wading elevation (`94.12`) if not explicitly overridden.
+    fn detect_footstep_biome(&mut self) -> crate::footstep_fx::AreaFootstepBiome {
+        if let Some(biome) = self.combat_fx.surface_footsteps.detected_biome {
+            return biome;
+        }
+        let mut is_231 = false;
+        let mut is_233 = false;
+        let mut is_261 = false;
+        for inst in &self.instances {
+            if inst.placed.kind != ObjectKind::Room {
+                continue;
+            }
+            let lower = inst.placed.model.to_ascii_lowercase();
+            if lower.starts_with("231tel") {
+                is_231 = true;
+            } else if lower.starts_with("233tel") {
+                is_233 = true;
+            } else if lower.starts_with("261tel") {
+                is_261 = true;
+            }
+        }
+        let biome = if is_231 || is_233 {
+            if is_231 && self.combat_fx.surface_footsteps.water_level_z.is_none() {
+                self.combat_fx.surface_footsteps.water_level_z = Some(crate::footstep_fx::TELOS_SURFACE_WATER_Z);
+            }
+            crate::footstep_fx::AreaFootstepBiome::TelosSurface
+        } else if is_261 {
+            crate::footstep_fx::AreaFootstepBiome::TelosPolar
+        } else {
+            crate::footstep_fx::AreaFootstepBiome::Generic
+        };
+        self.combat_fx.surface_footsteps.detected_biome = Some(biome);
+        biome
+    }
+
+    /// Read-only peek of which creatures are about to cross `"snd_footstep"` animation events
+    /// on this frame (matching `combat_scene.rs::footstep_events` exact predicate without mutating `step_time`).
+    fn peek_pending_footstep_events(&self) -> Vec<(usize, usize)> {
+        let mut out = Vec::new();
+        for (i, inst) in self.instances.iter().enumerate() {
+            if inst.hidden || inst.client.is_none() || inst.placed.object.is_none() {
+                continue;
+            }
+            let Some(name) = inst.animations.first() else { continue };
+            let Some(a) = crate::anim::find_animation(&inst.chain, name) else { continue };
+            if !a.events.iter().any(|e| e.name.eq_ignore_ascii_case("snd_footstep")) {
+                continue;
+            }
+            let t = crate::scene::channel_time(inst.clock, a.length, inst.once);
+            let last = self
+                .combat_fx
+                .step_time
+                .get(&i)
+                .filter(|(n, _)| n.eq_ignore_ascii_case(name))
+                .map(|&(_, l)| l);
+            let passed = |e: f32| match last {
+                None => false,
+                Some(l) if l <= t => e > l && e <= t,
+                Some(l) => e > l || e <= t,
+            };
+            let steps = a
+                .events
+                .iter()
+                .filter(|e| e.name.eq_ignore_ascii_case("snd_footstep") && passed(e.time))
+                .count();
+            if steps > 0 {
+                out.push((i, steps));
+            }
+        }
+        out
+    }
+
+    /// Queries the highest room walkmesh face at or below `pos.z + 1.0`, returning
+    /// `(ground_z, unit_normal, surfacemat_row)`.
+    fn ground_surface_and_normal(&mut self, pos: Vec3) -> (f32, Vec3, i32) {
+        let faces = self.ground_faces();
+        let mut best: Option<(f32, [Vec3; 3], u32)> = None;
+        for &(t, material) in faces.iter() {
+            if let Some(h) = vertical_hit(t, pos.x, pos.y)
+                && h <= pos.z + 1.0
+                && best.is_none_or(|(b, _, _)| h > b)
+            {
+                best = Some((h, t, material));
+            }
+        }
+        match best {
+            Some((z, t, m)) => {
+                let mut n = (t[1] - t[0]).cross(t[2] - t[0]).normalize_or_zero();
+                if n.length_squared() < 0.25 {
+                    n = Vec3::Z;
+                } else if n.z < 0.0 {
+                    n = -n;
+                }
+                (z, n, m as i32)
+            }
+            None => (pos.z, Vec3::Z, 0),
+        }
+    }
+
+    /// Looks up `(footstep_type_row, size_category, is_rolling)` from `appearance.2da` & `footstepsounds.2da`.
+    fn creature_footstep_profile(&self, instance: usize) -> (i32, i32, bool) {
+        let inst = &self.instances[instance];
+        let app_row = inst
+            .client
+            .as_ref()
+            .and_then(|c| c.anim.appearance)
+            .or_else(|| {
+                inst.placed
+                    .object
+                    .and_then(|o| self.creature_audio.get(&o.0))
+                    .map(|ca| usize::from(ca.appearance))
+            });
+        let (step_row, size) = match (app_row, self.combat_fx.appearance.as_deref()) {
+            (Some(r), Some(app)) if r < app.rows() => {
+                let st = app
+                    .get(r, "footsteptype")
+                    .and_then(|v| v.trim().parse::<i32>().ok())
+                    .unwrap_or(0);
+                let sz = app
+                    .get(r, "sizecategory")
+                    .and_then(|v| v.trim().parse::<i32>().ok())
+                    .unwrap_or(3);
+                (st, sz)
+            }
+            _ => (0, 3),
+        };
+        let is_rolling = self
+            .combat_fx
+            .footstepsounds
+            .as_deref()
+            .and_then(|fs| (step_row >= 0 && (step_row as usize) < fs.rows()).then(|| fs.get(step_row as usize, "rolling")))
+            .flatten()
+            .is_some_and(|v| {
+                let s = v.trim();
+                !s.is_empty() && s != "****"
+            });
+        (step_row, size, is_rolling)
+    }
+
+    /// Lazily mounts the `CLASS_FLYER` synthetic anchor instance and 7 ring-buffered procedural
+    /// footstep `SceneEmitter`s (sand/dirt footprints, sunlit sand dust, concentric water ripple
+    /// rings + specular glint, sparkling arcing water droplets + spray crown).
+    fn ensure_footstep_emitters(&mut self) -> crate::footstep_fx::FootstepEmitterRig {
+        if let Some(rig) = self.combat_fx.surface_footsteps.rig {
+            return rig;
+        }
+        let placed = Placed {
+            kind: ObjectKind::Placeable,
+            object: None,
+            model: "__pr_footstep_fx_anchor".to_string(),
+            position: [0.0; 3],
+            facing: 0.0,
+            head: None,
+            head_texture: None,
+            texture: None,
+            tweak_colour: None,
+            animation: None,
+            template: "__pr_footstep_fx_anchor".to_string(),
+            weapons: Vec::new(),
+            client: None,
+        };
+        let anchor = self.add_synthetic_item(
+            "__pr_footstep_fx_anchor",
+            placed,
+            crate::scene::Geometry::default(),
+            crate::scene::Material::default(),
+            false,
+            true,
+            true,
+        );
+        // Set CLASS_FLYER (`0x40`) so `.vis` room culling NEVER hides active beach footprints or water ripples.
+        let mut flyer_model = (*self.instances[anchor].model).clone();
+        flyer_model.classification |= 0x40;
+        let flyer_model = Rc::new(flyer_model);
+        self.instances[anchor].model = flyer_model.clone();
+        self.instances[anchor].chain = vec![flyer_model];
+        if self.gob_flags.sight.len() < self.instances.len() {
+            self.gob_flags.sight.resize(self.instances.len(), None);
+        }
+        if self.gob_flags.hologram.len() < self.instances.len() {
+            self.gob_flags.hologram.resize(self.instances.len(), false);
+        }
+
+        let built = crate::footstep_fx::build_footstep_emitters();
+        let base_idx = self.emitters.len();
+        for (_, emitter, texture, fogged) in built {
+            self.emitters.push(crate::scene::SceneEmitter {
+                instance: anchor,
+                node: 0,
+                emitter,
+                texture: Some(texture),
+                fogged,
+                anim_time: None,
+                target: None,
+            });
+        }
+        let rig = crate::footstep_fx::FootstepEmitterRig {
+            anchor_instance: anchor,
+            sand_footprints: base_idx,
+            dirt_footprints: base_idx + 1,
+            snow_footprints: base_idx + 2,
+            sand_dust: base_idx + 3,
+            snow_puffs: base_idx + 4,
+            water_ripples: base_idx + 5,
+            water_ripple_glints: base_idx + 6,
+            water_droplets: base_idx + 7,
+            water_mist: base_idx + 8,
+        };
+        self.combat_fx.surface_footsteps.rig = Some(rig);
+        rig
+    }
+
+    /// Emits surface-matched footstep visuals (and optional audio when `emit_audio == true`)
+    /// for one foot-plant of creature `instance`.
+    fn dispatch_surface_footstep(
+        &mut self,
+        instance: usize,
+        pos: Vec3,
+        facing: Vec3,
+        side: crate::footstep_fx::FootSide,
+        speed: f32,
+        emit_audio: bool,
+    ) {
+        let biome = self.detect_footstep_biome();
+        let water_z_opt = self.combat_fx.surface_footsteps.water_level_z;
+        let (ground_z, ground_normal, raw_surface) = self.ground_surface_and_normal(pos);
+        let surface_kind = crate::footstep_fx::classify_surface_material(
+            raw_surface,
+            self.combat_fx.surfacemat.as_deref(),
+            [pos.x, pos.y, ground_z],
+            water_z_opt,
+            biome,
+        );
+        if surface_kind == crate::footstep_fx::SurfaceKind::None {
+            return;
+        }
+        let (step_row, size, is_rolling) = self.creature_footstep_profile(instance);
+
+        // 1. Authentic per-surface footstep audio (for stride-cadence & external triggers;
+        //    `footstep_events()` already emitted audio when `emit_audio == false`).
+        if emit_audio {
+            let rand_val = self.combat_fx.surface_footsteps.next_rand();
+            let last_clip = self
+                .combat_fx
+                .surface_footsteps
+                .trackers
+                .get(&instance)
+                .map(|t| t.last_clip.clone());
+            let choice = crate::footstep_fx::resolve_surface_footstep_sound(
+                surface_kind,
+                raw_surface,
+                step_row,
+                self.combat_fx.footstepsounds.as_deref(),
+                self.combat_fx.surfacemat.as_deref(),
+                last_clip.as_deref().filter(|s| !s.is_empty()),
+                rand_val,
+                speed,
+            );
+            if let Some(choice) = choice {
+                let obj_id = self.instances[instance].placed.object.map(|o| o.0);
+                let is_player = obj_id.is_some() && obj_id == Some(self.combat_fx.player);
+                let group = crate::footstep_fx::footstep_group(is_player, size);
+                crate::sound_calls::push(crate::sound_calls::Call::OneShot {
+                    sound: choice.sound.clone(),
+                    at: [pos.x, pos.y, ground_z],
+                    group,
+                    pitch: choice.pitch_variance,
+                });
+                if let Some(tr) = self.combat_fx.surface_footsteps.trackers.get_mut(&instance) {
+                    tr.last_clip = choice.sound;
+                }
+            }
+        }
+
+        // Winged flying creatures don't leave ground bootprints or wading ripples.
+        if step_row == 6 || step_row == 7 {
+            return;
+        }
+
+        // 2. Real-time surface VFX (sand/dirt footprints + dust, shallow-water ripples + splash droplets, grass sprint motes).
+        let needs_vfx = surface_kind.is_water()
+            || (surface_kind.leaves_footprints() && !is_rolling)
+            || (surface_kind == crate::footstep_fx::SurfaceKind::Grass && speed >= 3.0);
+        if !needs_vfx {
+            return;
+        }
+
+        let rig = self.ensure_footstep_emitters();
+        let plant = crate::footstep_fx::compute_boot_plant(pos, facing, ground_z, ground_normal, side, speed);
+        let time_s = self.time;
+        match surface_kind {
+            crate::footstep_fx::SurfaceKind::Sand => {
+                let (e_fp, e_dust) = two_emitters_mut(&mut self.emitters, rig.sand_footprints, rig.sand_dust);
+                crate::footstep_fx::emit_sand_or_dirt_step(
+                    &mut self.combat_fx.surface_footsteps,
+                    &mut e_fp.emitter,
+                    &mut e_dust.emitter,
+                    &plant,
+                    speed,
+                    true,
+                );
+            }
+            crate::footstep_fx::SurfaceKind::Dirt => {
+                let (e_fp, e_dust) = two_emitters_mut(&mut self.emitters, rig.dirt_footprints, rig.sand_dust);
+                crate::footstep_fx::emit_sand_or_dirt_step(
+                    &mut self.combat_fx.surface_footsteps,
+                    &mut e_fp.emitter,
+                    &mut e_dust.emitter,
+                    &plant,
+                    speed,
+                    false,
+                );
+            }
+            crate::footstep_fx::SurfaceKind::Snow => {
+                let (e_fp, e_puff) = two_emitters_mut(&mut self.emitters, rig.snow_footprints, rig.snow_puffs);
+                crate::footstep_fx::emit_sand_or_dirt_step(
+                    &mut self.combat_fx.surface_footsteps,
+                    &mut e_fp.emitter,
+                    &mut e_puff.emitter,
+                    &plant,
+                    speed,
+                    true,
+                );
+            }
+            crate::footstep_fx::SurfaceKind::ShallowWater => {
+                let water_surface_z = water_z_opt.map_or(ground_z, |wz| wz.max(ground_z));
+                let (e_rip, e_glint, e_drop, e_mist) = four_emitters_mut(
+                    &mut self.emitters,
+                    rig.water_ripples,
+                    rig.water_ripple_glints,
+                    rig.water_droplets,
+                    rig.water_mist,
+                );
+                crate::footstep_fx::emit_water_step(
+                    &mut self.combat_fx.surface_footsteps,
+                    &mut e_rip.emitter,
+                    &mut e_glint.emitter,
+                    &mut e_drop.emitter,
+                    &mut e_mist.emitter,
+                    &plant,
+                    water_surface_z,
+                    speed,
+                    time_s,
+                );
+            }
+            crate::footstep_fx::SurfaceKind::Grass => {
+                let e_dust = &mut self.emitters[rig.sand_dust];
+                crate::footstep_fx::emit_grass_sprint_motes(
+                    &mut self.combat_fx.surface_footsteps,
+                    &mut e_dust.emitter,
+                    &plant,
+                    speed,
+                );
+            }
+            _ => {}
+        }
+    }
+
+    /// Per-frame update for real-time sand/water footstep VFX, staggered water ripple rings,
+    /// and party-wide stride-cadence coverage (player + following party members + moving NPCs).
+    fn step_surface_footsteps(&mut self, dt: f32, event_steps: &[(usize, usize)]) {
+        // 1. Advance live GPU water ripple ages and emit ready staggered concentric echo rings.
+        let ready_rings = self.combat_fx.surface_footsteps.tick(dt);
+        if !ready_rings.is_empty()
+            && let Some(rig) = self.combat_fx.surface_footsteps.rig
+        {
+            let (e_rip, e_glint) = two_emitters_mut(&mut self.emitters, rig.water_ripples, rig.water_ripple_glints);
+            for ring in ready_rings {
+                crate::footstep_fx::emit_water_ripple_ring(
+                    &mut e_rip.emitter,
+                    &mut e_glint.emitter,
+                    ring.pos,
+                    ring.rot_offset,
+                    ring.with_glint,
+                );
+            }
+        }
+
+        // 2. Keep the synthetic emitter anchor near the camera/player so `step_particles` always runs at full framerate.
+        if let Some(rig) = self.combat_fx.surface_footsteps.rig {
+            let focus = self.camera_at.or_else(|| {
+                let pid = self.combat_fx.player;
+                self.instances
+                    .iter()
+                    .find(|i| i.placed.kind == ObjectKind::Creature && i.placed.object.is_some_and(|o| o.0 == pid))
+                    .map(|i| i.base.w_axis.truncate())
+            });
+            if let Some(focus) = focus
+                && let Some(anchor) = self.instances.get_mut(rig.anchor_instance)
+            {
+                anchor.base = Mat4::from_translation(focus);
+            }
+        }
+
+        // 3. Process creatures that fired authentic `"snd_footstep"` animation events this frame.
+        let now = self.time;
+        for &(i, steps) in event_steps {
+            let Some(inst) = self.instances.get(i) else { continue };
+            let pos = inst.base.w_axis.truncate();
+            let facing = inst
+                .client
+                .as_ref()
+                .and_then(|c| c.facing.map(Vec3::from))
+                .unwrap_or_else(|| inst.base.y_axis.truncate().normalize_or(Vec3::Y));
+            for _ in 0..steps.min(2) {
+                let (side, speed) = self
+                    .combat_fx
+                    .surface_footsteps
+                    .trackers
+                    .entry(i)
+                    .or_default()
+                    .record_event_step(pos, now);
+                // Audio was already emitted by `self.footstep_events()` -> `footstep_fx::footstep`.
+                self.dispatch_surface_footstep(i, pos, facing, side, speed, false);
+            }
+        }
+
+        // 4. Party-wide & moving-creature stride cadence pass (covers player, following companions,
+        //    `RedeemedPlaytest` combat/exploration, and any locomotion clips without `snd_footstep`).
+        let mut stride_fires: Vec<(usize, Vec3, Vec3, crate::footstep_fx::FootSide, f32)> = Vec::new();
+        for (i, inst) in self.instances.iter().enumerate() {
+            if inst.placed.kind != ObjectKind::Creature || inst.hidden || inst.attach.is_some() {
+                continue;
+            }
+            if inst.client.as_ref().is_some_and(|c| c.ai.dead == Some(true)) {
+                continue;
+            }
+            let anim_lower = inst.animations.first().map(|s| s.to_ascii_lowercase());
+            if let Some(ref a) = anim_lower
+                && (a.contains("dead")
+                    || a.contains("die")
+                    || a.contains("prone")
+                    || a.contains("knock")
+                    || a.contains("sleep")
+                    || a.contains("choke")
+                    || a.contains("meditate")
+                    || a.contains("sit"))
+            {
+                continue;
+            }
+            let pos = inst.base.w_axis.truncate();
+            let has_event_clip = !inst.external_control
+                && inst.client.is_some()
+                && inst.placed.object.is_some()
+                && inst
+                    .animations
+                    .first()
+                    .and_then(|name| crate::anim::find_animation(&inst.chain, name))
+                    .is_some_and(|a| a.events.iter().any(|e| e.name.eq_ignore_ascii_case("snd_footstep")));
+
+            let tracker = self.combat_fx.surface_footsteps.trackers.entry(i).or_default();
+            if let Some((side, speed)) = tracker.observe_motion(pos, dt, now, has_event_clip) {
+                let facing = inst
+                    .client
+                    .as_ref()
+                    .and_then(|c| c.facing.map(Vec3::from))
+                    .unwrap_or_else(|| inst.base.y_axis.truncate().normalize_or(Vec3::Y));
+                stride_fires.push((i, pos, facing, side, speed));
+            }
+        }
+        for (i, pos, facing, side, speed) in stride_fires {
+            self.dispatch_surface_footstep(i, pos, facing, side, speed, true);
+        }
+    }
+}
+
+fn two_emitters_mut(
+    emitters: &mut [crate::scene::SceneEmitter],
+    a: usize,
+    b: usize,
+) -> (&mut crate::scene::SceneEmitter, &mut crate::scene::SceneEmitter) {
+    assert_ne!(a, b);
+    if a < b {
+        let (left, right) = emitters.split_at_mut(b);
+        (&mut left[a], &mut right[0])
+    } else {
+        let (left, right) = emitters.split_at_mut(a);
+        (&mut right[0], &mut left[b])
+    }
+}
+
+fn four_emitters_mut(
+    emitters: &mut [crate::scene::SceneEmitter],
+    a: usize,
+    b: usize,
+    c: usize,
+    d: usize,
+) -> (
+    &mut crate::scene::SceneEmitter,
+    &mut crate::scene::SceneEmitter,
+    &mut crate::scene::SceneEmitter,
+    &mut crate::scene::SceneEmitter,
+) {
+    // Footstep water emitters are pushed contiguously at `base_idx + 3..=6` (`a < b < c < d`).
+    assert!(a < b && b < c && c < d && d < emitters.len());
+    let (_, tail) = emitters.split_at_mut(a);
+    let (s0, tail) = tail.split_at_mut(b - a);
+    let (s1, tail) = tail.split_at_mut(c - b);
+    let (s2, s3) = tail.split_at_mut(d - c);
+    (&mut s0[0], &mut s1[0], &mut s2[0], &mut s3[0])
 }
 
 #[cfg(test)]
@@ -2327,5 +2893,112 @@ mod tests {
         // `held_item` skips hidden/unequipped old weapons and finds the active equipped weapon.
         assert_ne!(old_wpn, new_wpn);
         assert_eq!(held_item(&scene, body, true), Some(new_wpn));
+    }
+
+    #[test]
+    fn scene_party_wide_telos_sand_and_shallow_water_footsteps_emit_vfx_and_gpu_ripples() {
+        use std::rc::Rc;
+
+        let make_creature_model = |name: &str| {
+            let src = format!(
+                "newmodel {name}\nbeginmodelgeom {name}\nnode dummy {name}\n  parent NULL\nendnode\nendmodelgeom {name}\ndonemodel {name}\n"
+            );
+            Rc::new(tsl_formats::mdl::parse_ascii(src.as_bytes(), tsl_formats::mdl::AsciiOptions::default()).expect("valid creature mdl"))
+        };
+
+        let mut scene = Scene::blank();
+        // Inject a synthetic `231telD` room anchor so auto-detection recognizes `231tel` coastal water Z = 94.12.
+        let room_m = make_creature_model("231telD");
+        let room_placed = crate::area::Placed {
+            kind: ObjectKind::Room,
+            object: None,
+            model: "231telD".into(),
+            position: [0.0; 3],
+            facing: 0.0,
+            head: None,
+            head_texture: None,
+            texture: None,
+            tweak_colour: None,
+            animation: None,
+            template: "231telD".into(),
+            weapons: Vec::new(),
+            client: None,
+        };
+        scene.add_instance_for_test(room_m, room_placed, None, false);
+
+        // Build two adjacent walkmesh quads in `combat_fx.ground`:
+        // - South quad (`Y = 285..300`, `Z = 94.10`): `mat 1` (231telD beach sand)
+        // - North quad (`Y = 300..320`, `Z = 94.06`): `mat 13` (231telD shallow coastal water)
+        let sand_a = [Vec3::new(340.0, 285.0, 94.10), Vec3::new(370.0, 285.0, 94.10), Vec3::new(370.0, 300.0, 94.10)];
+        let sand_b = [Vec3::new(340.0, 285.0, 94.10), Vec3::new(370.0, 300.0, 94.10), Vec3::new(340.0, 300.0, 94.10)];
+        let water_a = [Vec3::new(340.0, 300.0, 94.06), Vec3::new(370.0, 300.0, 94.06), Vec3::new(370.0, 320.0, 94.06)];
+        let water_b = [Vec3::new(340.0, 300.0, 94.06), Vec3::new(370.0, 320.0, 94.06), Vec3::new(340.0, 320.0, 94.06)];
+        scene.combat_fx.ground = Some(Rc::new(vec![(sand_a, 1), (sand_b, 1), (water_a, 13), (water_b, 13)]));
+
+        let make_actor = |obj_id: u32, pos: [f32; 3]| crate::area::Placed {
+            kind: ObjectKind::Creature,
+            object: Some(tsl_world::ObjectId(obj_id)),
+            model: "pmbim".into(),
+            position: pos,
+            facing: 0.0,
+            head: None,
+            head_texture: None,
+            texture: None,
+            tweak_colour: None,
+            animation: None,
+            template: "actor".into(),
+            weapons: Vec::new(),
+            client: None,
+        };
+        let player = scene.add_instance_for_test(make_creature_model("pmbim"), make_actor(10, [350.0, 288.0, 94.10]), None, false);
+        let companion = scene.add_instance_for_test(make_creature_model("p_atton"), make_actor(11, [353.0, 287.0, 94.10]), None, false);
+        scene.combat_fx.player = 10;
+        assert_eq!(scene.water_level_z(), Some(crate::footstep_fx::TELOS_SURFACE_WATER_Z));
+
+        // 1. Walk BOTH player and following companion north across the sandy beach (`Y = 288 -> 296`) at 3.5 m/s.
+        let mut t = 0.0f32;
+        let dt = 1.0 / 30.0;
+        for step in 0..70 {
+            t += dt;
+            let dy = 3.5 * dt * step as f32;
+            scene.instances[player].base = Mat4::from_translation(Vec3::new(350.0, 288.0 + dy, 94.10));
+            scene.instances[companion].base = Mat4::from_translation(Vec3::new(353.0, 287.0 + dy, 94.10));
+            scene.update(t);
+        }
+        let rig = scene.combat_fx.surface_footsteps.rig.expect("footstep emitter rig mounted on beach");
+        let sand_prints = scene.emitters[rig.sand_footprints].emitter.particles.len();
+        let sand_dust = scene.emitters[rig.sand_dust].emitter.particles.len();
+        assert!(sand_prints >= 8, "both player + companion walking 8m on sand must plant >=8 footprints, got {sand_prints}");
+        assert!(sand_dust > 0, "sand footsteps must kick up sunlit dust puffs");
+        // Verify BOTH left (frame 0) and right (frame 1) alternating bootprints were planted!
+        let has_left = scene.emitters[rig.sand_footprints].emitter.particles.iter().any(|p| p.frame == 0);
+        let has_right = scene.emitters[rig.sand_footprints].emitter.particles.iter().any(|p| p.frame == 1);
+        assert!(has_left && has_right, "sand footprints must alternate left and right boots");
+        // Verify footprints exist along BOTH player X (~350) AND companion X (~353)!
+        let player_fp = scene.emitters[rig.sand_footprints].emitter.particles.iter().any(|p| (p.pos.x - 350.0).abs() < 0.5);
+        let comp_fp = scene.emitters[rig.sand_footprints].emitter.particles.iter().any(|p| (p.pos.x - 353.0).abs() < 0.5);
+        assert!(player_fp && comp_fp, "both player AND following party companion must leave sand footprints");
+
+        // 2. Wade BOTH player and companion north into `231telD` shallow coastal bay (`Y = 301 -> 310`, `mat 13`).
+        for step in 0..75 {
+            t += dt;
+            let dy = 3.5 * dt * step as f32;
+            scene.instances[player].base = Mat4::from_translation(Vec3::new(350.0, 301.0 + dy, 94.06));
+            scene.instances[companion].base = Mat4::from_translation(Vec3::new(353.0, 300.5 + dy, 94.06));
+            scene.update(t);
+        }
+        let ripples = scene.emitters[rig.water_ripples].emitter.particles.len();
+        let drops = scene.emitters[rig.water_droplets].emitter.particles.len();
+        assert!(ripples >= 6, "wading player + companion must generate concentric water ripple rings, got {ripples}");
+        assert!(drops > 0, "wading player + companion must spray sunlit water droplets");
+        assert!(!scene.active_water_ripples().is_empty(), "GPU water ripple feed must populate on shallow water steps");
+        let drained = scene.drain_water_ripples();
+        assert!(!drained.is_empty(), "drain_water_ripples must hand impacts cleanly to telos_surface.rs");
+        assert!(drained.iter().any(|r| (r.world_xy[0] - 350.0).abs() < 0.5));
+        assert!(drained.iter().any(|r| (r.world_xy[0] - 353.0).abs() < 0.5));
+
+        // 3. Verify 1-line external trigger hook (`trigger_surface_footstep_at_instance`).
+        assert!(scene.trigger_surface_footstep_at_instance(player));
+        assert!(!scene.drain_water_ripples().is_empty());
     }
 }
