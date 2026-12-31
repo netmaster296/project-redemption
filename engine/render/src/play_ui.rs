@@ -3833,8 +3833,9 @@ impl PlayUi {
             let r = &self.sim.runner;
             let c = crate::menu_data::creature(r, pc);
             let restricted = r.server.area_header.restrict_mode != 0;
-            let can_use_stealth = r.can_use_skill(pc, 2)
-                || c.is_some_and(|cr| cr.stats.rules.skill_ranks.get(2).copied().unwrap_or(0) > 0);
+            // Match `Runner::use_skill(pc, 2)` strictly so `press_stealth` never engages Solo Mode
+            // when the server would reject stealth!
+            let can_use_stealth = r.can_use_skill(pc, 2);
             let equipped_type = |slot: u32| {
                 crate::menu_data::equipped(r, pc, slot).map(|it| crate::menu_data::base_int(r, it.base_item, "itemtype"))
             };
