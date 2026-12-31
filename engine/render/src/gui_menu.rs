@@ -1731,7 +1731,8 @@ impl InGameMenu {
         let (Some(c), Some(sheet)) = (menu_data::creature(runner, id).cloned(), menu_data::sheet(runner, id)) else { return Ok(()) };
         let name = member_name(runner, id).into_bytes();
         let portrait = menu_data::alignment_portrait(runner, &c);
-        match crate::gui_chargen::Chargen::level_up(w, &c, name, &portrait, sheet.vitality.1 as i16, sheet.force.map_or(0, |f| f.1) as i16, sheet.defense as i16) {
+        let und_tier = tsl_sim::undivided::undivided_tier(&runner.server, id);
+        match crate::gui_chargen::Chargen::level_up_with_undivided(w, &c, name, &portrait, sheet.vitality.1 as i16, sheet.force.map_or(0, |f| f.1) as i16, sheet.defense as i16, und_tier) {
             Ok(l) => {
                 self.log.extend(l.said.iter().map(|s| format!("levelup: {s}")));
                 self.levelup = Some(Box::new(l));

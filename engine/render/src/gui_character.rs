@@ -186,6 +186,7 @@ impl Screen for Character {
 
     fn opened(&mut self, w: &mut MemWorld<ResHost>, cx: &mut Ctx) -> Res<()> {
         self.shown = None;
+        self.view = None;
         self.fill(w, cx)
     }
 

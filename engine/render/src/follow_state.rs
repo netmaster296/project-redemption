@@ -335,6 +335,11 @@ pub struct StickCamera {
     pub f184: V3,
     pub tilt_speed: f32,
     pub f194: f32,
+    /// Smoothed collision pull-in hold distance (`> 0.0` while recovering from a wall/doorway
+    /// collision) preventing frame-to-frame doorway jamb oscillation at high refresh rates.
+    collide_hold_dist: f32,
+    /// Countdown (seconds) before releasing `collide_hold_dist` outward after a doorway/wall hit.
+    collide_hold_timer: f32,
 }
 
 /// The saved camera: what the
@@ -473,6 +478,8 @@ impl StickCamera {
             f184: v3(0x184),
             tilt_speed: f(0x190),
             f194: f(0x194),
+            collide_hold_dist: 0.0,
+            collide_hold_timer: 0.0,
         }
     }
 }
@@ -728,7 +735,38 @@ impl StickCamera {
         let now = host.camera_position();
         self.swing_rate = swing_rate(self.swing_rate, SWING_FLOOR, self.swing_max, now, full, dt);
         let position = self.stick_end_eased(camera, target, dt, host, distance_ease_for_dt(dt));
-        let position = self.collide(position, host);
+        let pre_eye = [feet[0], feet[1], (d(feet[2]) + d(self.eye_height)) as f32];
+        let pre_dist = magnitude(sub(position, pre_eye));
+        let mut position = self.collide(position, host);
+        let post_dist = magnitude(sub(position, pre_eye));
+        if dt > 0.0 {
+            if post_dist + 0.015 < pre_dist {
+                // Active wall/doorway collision pull-in: latch immediately (zero wall clipping,
+                // preserves exact vanilla wall-lift Z) and hold outward release briefly (120 ms)
+                // to damp grazing doorway-corner ping-pong.
+                self.collide_hold_dist = post_dist;
+                self.collide_hold_timer = 0.12;
+            } else if self.collide_hold_dist > 0.0 {
+                // No active ray hit this frame: hold briefly across grazing doorway misses, then
+                // smoothly expand outward at ~2.4 m/s instead of snapping 20-30 cm in one frame.
+                let max_dist = if self.collide_hold_timer > 0.0 {
+                    self.collide_hold_timer = (self.collide_hold_timer - dt).max(0.0);
+                    self.collide_hold_dist
+                } else {
+                    self.collide_hold_dist = (self.collide_hold_dist + 2.4 * dt).min(self.distance);
+                    if self.collide_hold_dist >= self.distance - 0.01 {
+                        self.collide_hold_dist = 0.0;
+                        self.distance
+                    } else {
+                        self.collide_hold_dist
+                    }
+                };
+                if self.collide_hold_dist > 0.0 && post_dist > max_dist + 0.001 && post_dist > 1e-4 {
+                    let dir = normalize(sub(position, pre_eye));
+                    position = add(pre_eye, scale(dir, max_dist));
+                }
+            }
+        }
         if g.debug_distance != 0 {
             // the engine measures the camera's distance from the target and drops it.
             for _ in 0..4 {

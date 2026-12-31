@@ -704,6 +704,72 @@ pub fn is_unarmed_ring_bout(runner: &Runner) -> bool {
     is_unarmed_ring_bout_in_server(&runner.server)
 }
 
+/// Non-lethal KO handler for any Galactic Unarmed Fighting Circuit cage match (`Torv`, `Vexx`,
+/// `Tala`, `Korr`, `Sera`, `Krag`, `Vorgath`): clamps the Exile safely to `1 HP`, stands down all
+/// hostile ring challengers back to `FACTION_STANDARD_NEUTRAL` with restored HP, clears queued
+/// combat actions, restores stowed weapons, and unlocks/opens the Telos Dueling Ring blast door
+/// so the bout ends cleanly without Game Over!
+pub fn abort_unarmed_ring_bout_on_ko(runner: &mut Runner) -> bool {
+    let fighter_ids: Vec<u32> = runner
+        .server
+        .area
+        .as_ref()
+        .map(|area| {
+            area.list
+                .iter()
+                .filter_map(|&oid| match area.get(oid) {
+                    Some(Thing::Creature(c)) => {
+                        let tag = &c.data.object.tag;
+                        let is_fighter = tag.eq_ignore_ascii_case(TAG_TORV)
+                            || tag.eq_ignore_ascii_case(TAG_TEL_VEXX)
+                            || tag.eq_ignore_ascii_case(TAG_TEL_TALA)
+                            || tag.eq_ignore_ascii_case(TAG_TEL_KORR)
+                            || tag.eq_ignore_ascii_case(TAG_SERA)
+                            || tag.eq_ignore_ascii_case(TAG_KRAG)
+                            || tag.eq_ignore_ascii_case(TAG_VORGATH);
+                        (is_fighter && c.data.stats.faction == FACTION_HOSTILE_1).then_some(oid.0)
+                    }
+                    _ => None,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    if fighter_ids.is_empty() {
+        return false;
+    }
+    for fid in fighter_ids {
+        runner.clear_all_actions(fid, false);
+        if let Some(Thing::Creature(c)) = runner
+            .server
+            .area
+            .as_mut()
+            .and_then(|a| a.objects.get_mut(&ObjectId(fid)))
+        {
+            c.data.stats.faction = FACTION_STANDARD_NEUTRAL;
+            let full_hp = c.data.object.max_hp.max(1);
+            c.data.object.current_hp = full_hp;
+            c.data.current_hit_points_read = full_hp.min(i16::MAX as u32) as i16;
+        }
+    }
+    if let Some(exile) = crate::disturbances::exile_pc(runner) {
+        runner.clear_all_actions(exile, false);
+        if let Some(Thing::Creature(c)) = runner
+            .server
+            .area
+            .as_mut()
+            .and_then(|a| a.objects.get_mut(&ObjectId(exile)))
+        {
+            c.data.object.current_hp = 1;
+            c.data.current_hit_points_read = 1;
+        }
+    }
+    restore_exile_weapons_after_unarmed_bout(runner);
+    if active_module_lower(runner).eq_ignore_ascii_case("207tel") {
+        set_telos_ring_door_locked(runner, false, Some(true));
+    }
+    true
+}
+
 /// Returns `true` while a live solo encounter (either an Unarmed Fighting Circuit cage bout OR
 /// the Telos Polar Plateau Vision) is underway so party companions do not interfere.
 pub fn active_solo_ring_bout_in_server(server: &crate::server::Server) -> bool {
@@ -2517,10 +2583,11 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
     // Purge any legacy saved HoloNet News Terminals unconditionally across EVERY area load.
     purge_legacy_area_objects(runner, &[TAG_HOLONET, TPL_HOLONET.as_bytes()]);
     let ond_dip_added = crate::onderon_diplomat::ensure_module_hooks(runner);
+    let ith_atk_added = crate::ithorian_attack::ensure_module_hooks(runner);
     let polar_added = crate::polar_vision::ensure_module_hooks(runner);
     let module = active_module_lower(runner);
     if !is_phase_a_module(&module) {
-        return ond_dip_added + polar_added;
+        return ond_dip_added + ith_atk_added + polar_added;
     }
     register_dialogues(runner);
     let mut spawned = ond_dip_added + polar_added;
@@ -3341,11 +3408,11 @@ pub fn build_torv_dlg() -> Dlg {
         ),
     ];
     let replies = vec![
-        reply_node("[Enter Dueling Ring — Bare-Handed] Let's step into the ring, Torv.", "", vec![rlink(2)]),
+        reply_node("[Enter Dueling Ring - Bare-Handed] Let's step into the ring, Torv.", "", vec![rlink(2)]),
         reply_node("Not right now.", "", vec![]),
         reply_node("Good bout, Torv. Let's head back out to the cantina.", S_UFC_RING_RET, vec![]),
         reply_node("Good bout, Torv. I'm staying in the ring hall for the next challenger.", "", vec![]),
-        reply_node("[Raise Fists — FIGHT!]", S_UFC_FIGHT1, vec![]),
+        reply_node("[Raise Fists - FIGHT!]", S_UFC_FIGHT1, vec![]),
     ];
     wrap_dlg(vec![link(0, S_UFC_IS_TEL), rlink(1)], entries, replies)
 }
@@ -3406,15 +3473,15 @@ pub fn build_telos_announcer_dlg() -> Dlg {
         ),
     ];
     let replies = vec![
-        reply_node("[Bout 1 — Bare-Handed] Sign me up against Iron-Knuckle Torv!", "", vec![rlink(2)]),
-        reply_node("[Bout 2 — Bare-Handed] Put me in the ring with Vexx the Bruiser!", "", vec![rlink(3)]),
-        reply_node("[Bout 3 — Bare-Handed] Call out former Czerka shock-boxer Tala Ren!", "", vec![rlink(4)]),
-        reply_node("[Bout 4 — TELOS BELT] I'm challenging Korr \"The Anvil\" for the Citadel Belt!", "", vec![rlink(5)]),
+        reply_node("[Bout 1 - Bare-Handed] Sign me up against Iron-Knuckle Torv!", "", vec![rlink(2)]),
+        reply_node("[Bout 2 - Bare-Handed] Put me in the ring with Vexx the Bruiser!", "", vec![rlink(3)]),
+        reply_node("[Bout 3 - Bare-Handed] Call out former Czerka shock-boxer Tala Ren!", "", vec![rlink(4)]),
+        reply_node("[Bout 4 - TELOS BELT] I'm challenging Korr \"The Anvil\" for the Citadel Belt!", "", vec![rlink(5)]),
         reply_node("Just watching the viewscreens for now.", "", vec![]),
-        reply_node("[Raise Fists — FIGHT!]", S_UFC_FIGHT1, vec![]),
-        reply_node("[Raise Fists — FIGHT!]", S_UFC_FIGHT2, vec![]),
-        reply_node("[Raise Fists — FIGHT!]", S_UFC_FIGHT3, vec![]),
-        reply_node("[Raise Fists — FIGHT!]", S_UFC_FIGHT4, vec![]),
+        reply_node("[Raise Fists - FIGHT!]", S_UFC_FIGHT1, vec![]),
+        reply_node("[Raise Fists - FIGHT!]", S_UFC_FIGHT2, vec![]),
+        reply_node("[Raise Fists - FIGHT!]", S_UFC_FIGHT3, vec![]),
+        reply_node("[Raise Fists - FIGHT!]", S_UFC_FIGHT4, vec![]),
         reply_node("I'm stepping back out to the Cantina.", S_UFC_RING_RET, vec![]),
     ];
     wrap_dlg(vec![link(0, S_UFC_IS_T4), rlink(1)], entries, replies)
@@ -3423,7 +3490,7 @@ pub fn build_telos_announcer_dlg() -> Dlg {
 /// 6c. Booming In-Ring Announcer Intro (`pr_ann_in1`..`pr_ann_in4`) — Duros VO.
 pub fn build_announcer_intro_dlg(vo: &str, callout: &str, start_fight_script: &str) -> Dlg {
     let entries = vec![voiced_entry(callout, vo, "", vec![rlink(0)])];
-    let replies = vec![reply_node("[Raise Fists — FIGHT!]", start_fight_script, vec![])];
+    let replies = vec![reply_node("[Raise Fists - FIGHT!]", start_fight_script, vec![])];
     wrap_dlg(vec![rlink(0)], entries, replies)
 }
 
@@ -3450,11 +3517,11 @@ pub fn build_telos_vexx_dlg() -> Dlg {
         ),
     ];
     let replies = vec![
-        reply_node("[Enter Dueling Ring — Bare-Handed] Step inside the circle, Vexx.", "", vec![rlink(2)]),
+        reply_node("[Enter Dueling Ring - Bare-Handed] Step inside the circle, Vexx.", "", vec![rlink(2)]),
         reply_node("Maybe after I beat Torv first.", "", vec![]),
         reply_node("Good fight, Vexx. Back to the cantina.", S_UFC_RING_RET, vec![]),
         reply_node("Good fight, Vexx. I'm ready for Tala Ren next.", "", vec![]),
-        reply_node("[Raise Fists — FIGHT!]", S_UFC_FIGHT2, vec![]),
+        reply_node("[Raise Fists - FIGHT!]", S_UFC_FIGHT2, vec![]),
     ];
     wrap_dlg(vec![link(0, S_UFC_IS_T2), rlink(1)], entries, replies)
 }
@@ -3482,11 +3549,11 @@ pub fn build_telos_tala_dlg() -> Dlg {
         ),
     ];
     let replies = vec![
-        reply_node("[Enter Dueling Ring — Bare-Handed] Let's test your Czerka boxing, Tala.", "", vec![rlink(2)]),
+        reply_node("[Enter Dueling Ring - Bare-Handed] Let's test your Czerka boxing, Tala.", "", vec![rlink(2)]),
         reply_node("I'll climb the ladder first.", "", vec![]),
         reply_node("Respect, Tala. Let's return to the cantina.", S_UFC_RING_RET, vec![]),
         reply_node("Respect, Tala. Korr is next.", "", vec![]),
-        reply_node("[Raise Fists — FIGHT!]", S_UFC_FIGHT3, vec![]),
+        reply_node("[Raise Fists - FIGHT!]", S_UFC_FIGHT3, vec![]),
     ];
     wrap_dlg(vec![link(0, S_UFC_IS_T3), rlink(1)], entries, replies)
 }
@@ -3514,11 +3581,11 @@ pub fn build_telos_korr_dlg() -> Dlg {
         ),
     ];
     let replies = vec![
-        reply_node("[Enter Dueling Ring — TELOS BELT] Ring the bell, Korr!", "", vec![rlink(2)]),
+        reply_node("[Enter Dueling Ring - TELOS BELT] Ring the bell, Korr!", "", vec![rlink(2)]),
         reply_node("I'll clear the other challengers first.", "", vec![]),
         reply_node("Honor fighting you, Korr. Back to the cantina!", S_UFC_RING_RET, vec![]),
         reply_node("Honor fighting you, Korr.", "", vec![]),
-        reply_node("[Raise Fists — FIGHT!]", S_UFC_FIGHT4, vec![]),
+        reply_node("[Raise Fists - FIGHT!]", S_UFC_FIGHT4, vec![]),
     ];
     wrap_dlg(vec![link(0, S_UFC_IS_T4), rlink(1)], entries, replies)
 }
@@ -4270,7 +4337,8 @@ mod tests {
                 assert_eq!(rev_closed, Ok(tsl_walkmesh::DirectLine::Object), "closed DOR_TEL14 must block Ring -> Cantina");
             }
 
-            // Open door from CANTINA side (`OPEN_FRONT`) -> MUST be `DirectLine::Clear` BOTH ways!
+            // Open door from CANTINA side (`OPEN_FRONT`) -> MUST be `DirectLine::Clear` BOTH ways,
+            // including continuous 2.8 cm slow-walk micro-steps across the doorway width!
             {
                 let area = lr.server.area.as_mut().unwrap();
                 let state = area.open_door(ObjectId(live_door_id), Some(cantina_pt));
@@ -4282,6 +4350,34 @@ mod tests {
                 let rev_open = crate::direct_line::test_direct_line_hit(area, &walker, ring_pt, cantina_pt, 0.35, 1.8, &mut hit_info);
                 assert_eq!(fwd_open, Ok(tsl_walkmesh::DirectLine::Clear), "open DOR_TEL14 must let player walk Cantina -> Ring");
                 assert_eq!(rev_open, Ok(tsl_walkmesh::DirectLine::Clear), "open DOR_TEL14 must let player walk Ring -> Cantina");
+                for x in [28.0f32, 28.4, 28.8, 29.2, 29.6] {
+                    let mut y = -21.2f32;
+                    while y < -16.0 {
+                        let next_y = (y + 0.028).min(-16.0);
+                        let from = [x, y, TEL_RING_Z];
+                        let to = [x, next_y, TEL_RING_Z];
+                        let res = crate::direct_line::test_direct_line_hit(area, &walker, from, to, 0.35, 1.8, &mut hit_info);
+                        assert_eq!(
+                            res,
+                            Ok(tsl_walkmesh::DirectLine::Clear),
+                            "slow-walk micro-step Cantina->Ring failed at x={x:.2}, y={y:.3}->{next_y:.3}: hit={hit_info:?}"
+                        );
+                        y = next_y;
+                    }
+                    let mut y = -16.0f32;
+                    while y > -21.2 {
+                        let next_y = (y - 0.028).max(-21.2);
+                        let from = [x, y, TEL_RING_Z];
+                        let to = [x, next_y, TEL_RING_Z];
+                        let res = crate::direct_line::test_direct_line_hit(area, &walker, from, to, 0.35, 1.8, &mut hit_info);
+                        assert_eq!(
+                            res,
+                            Ok(tsl_walkmesh::DirectLine::Clear),
+                            "slow-walk micro-step Ring->Cantina failed at x={x:.2}, y={y:.3}->{next_y:.3}: hit={hit_info:?}"
+                        );
+                        y = next_y;
+                    }
+                }
             }
 
             // Close door, then open from RING side (`OPEN_BACK`) -> MUST ALSO be `DirectLine::Clear` BOTH ways!
@@ -4414,6 +4510,22 @@ mod tests {
         if let Some(Thing::Door(d)) = r.server.area.as_ref().unwrap().get(ObjectId(door_id)) {
             assert_eq!(d.locked, 0, "yield must unlock cage door");
             assert_ne!(d.open_state, crate::door::CLOSED, "yield must open cage door");
+        }
+
+        // Losing an Unarmed Ring Bout (`abort_unarmed_ring_bout_on_ko`) MUST clamp Exile to 1 HP,
+        // stand down the hostile fighter cleanly, restore stowed weapons, and unlock/open `pr_tel_ring_dr`!
+        run_custom_dialogue_script(&mut r, S_UFC_STAGE1, torv);
+        run_custom_dialogue_script(&mut r, S_UFC_FIGHT1, torv);
+        assert!(is_unarmed_ring_bout(&r));
+        assert!(abort_unarmed_ring_bout_on_ko(&mut r));
+        assert!(!is_unarmed_ring_bout(&r));
+        assert_eq!(r.creature_of(exile).unwrap().data.object.current_hp, 1, "KO abort must clamp Exile to 1 HP");
+        assert_eq!(r.creature_of(torv).unwrap().data.stats.faction, FACTION_STANDARD_NEUTRAL, "KO abort must neutralize opponent");
+        let eq_after_ko = &r.creature_of(exile).unwrap().data.equipment;
+        assert!(eq_after_ko.iter().any(|(s, it)| *s == SLOT_RIGHTWEAPON && it.object.id == mh_id), "KO abort must restore mainhand weapon");
+        if let Some(Thing::Door(d)) = r.server.area.as_ref().unwrap().get(ObjectId(door_id)) {
+            assert_eq!(d.locked, 0, "KO abort must unlock cage door");
+            assert_ne!(d.open_state, crate::door::CLOSED, "KO abort must open cage door");
         }
 
         // Pit lights inside the ring chamber (y > -19.0) stay moody/low-luminance (no bright cyan!).

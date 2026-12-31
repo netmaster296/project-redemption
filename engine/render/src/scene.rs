@@ -3137,6 +3137,15 @@ impl Scene {
         self.instances.get(instance)?.client.as_ref().map(|c| (c.anim.current, c.anim.looping))
     }
 
+    /// Synchronizes Stealth Mode and Stealth Run feat (`0xc5`) onto a creature's `ClientCreature`
+    /// so `creature_motion::drive_animation` plays the crouched sneak-walk (`0x2795`) when sneaking.
+    pub fn client_stealth(&mut self, instance: usize, stealth: bool, stealth_run: bool) {
+        if let Some(c) = self.instances.get_mut(instance).and_then(|i| i.client.as_mut()) {
+            c.stealth = stealth;
+            c.stealth_run = stealth_run;
+        }
+    }
+
     /// The client's mover of a creature (motion.rs), as it stands.
     pub fn set_mover(&mut self, instance: usize, mover: crate::motion::Mover) {
         if let Some(c) = self.instances.get_mut(instance).and_then(|i| i.client.as_mut()) {

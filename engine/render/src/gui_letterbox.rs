@@ -73,6 +73,9 @@ pub struct Letterbox {
     pub fade_out: bool,
     pub top_height: i32,
     pub bottom_top: i32,
+    /// Sub-pixel fractional slide accumulator so high-refresh frames (144–1000+ FPS, where
+    /// `difference / 0.5 * dt < 1.0`) never truncate to 0 px and stall letterbox initiation!
+    slide_rem: f64,
 }
 
 /// `ftol(window.0 / 2.3333330154)`, the picture's height.
@@ -92,7 +95,7 @@ fn slide(difference: i32, dt: f32) -> i32 {
 impl Letterbox {
     /// The constructor: nothing set, the alpha 1 (SetPanelAlpha with no mode).
     pub fn new(window: (i32, i32), scale: f32) -> Letterbox {
-        Letterbox { window, scale, extent: [0; 4], alpha: 1.0, target: [0; 4], base: 0, start: 0, mode: Mode::None, settled: false, delay: 0.0, duration: 0.0, time: 0.0, fade_out: false, top_height: 0, bottom_top: 0 }
+        Letterbox { window, scale, extent: [0; 4], alpha: 1.0, target: [0; 4], base: 0, start: 0, mode: Mode::None, settled: false, delay: 0.0, duration: 0.0, time: 0.0, fade_out: false, top_height: 0, bottom_top: 0, slide_rem: 0.0 }
     }
 
     /// CSWGuiPanel::SetPanelAlpha: 0 in mode 3 else 1, the fade fields zeroed.
@@ -111,7 +114,9 @@ impl Letterbox {
         self.target = [0, 0, w, b];
         self.extent = [0, 0, w, 0];
         self.mode = Mode::Top;
+        self.settled = false;
         self.top_height = self.extent[3];
+        self.slide_rem = 0.0;
     }
 
     pub fn bottom_bar(&mut self) {
@@ -126,12 +131,16 @@ impl Letterbox {
         self.extent = [0, h, w, b];
         self.bottom_top = self.extent[1];
         self.mode = Mode::Bottom;
+        self.settled = false;
+        self.slide_rem = 0.0;
     }
 
     pub fn whole(&mut self) {
         self.mode = Mode::Whole;
+        self.settled = false;
         self.set_panel_alpha();
         self.extent = [0, 0, self.window.0, self.window.1];
+        self.slide_rem = 0.0;
     }
 
     /// virtual method: the extent as the mode corrects it.
@@ -201,9 +210,13 @@ impl Letterbox {
                 Mode::Top => {
                     let mut r = self.target;
                     if self.extent[3] < self.target[3] {
-                        r[3] = slide(self.target[3] - self.start, dt) + self.extent[3];
+                        let step = f64::from(self.target[3] - self.start) / SLIDE * f64::from(dt) + self.slide_rem;
+                        let d = step.trunc() as i32;
+                        self.slide_rem = step - f64::from(d);
+                        r[3] = (self.extent[3] + d).min(self.target[3]);
                     } else {
                         self.settled = true;
+                        self.slide_rem = 0.0;
                     }
                     self.set_extent(r);
                     self.top_height = self.extent[3];
@@ -211,11 +224,14 @@ impl Letterbox {
                 Mode::Bottom => {
                     let mut r = self.target;
                     if self.target[1] < self.extent[1] {
-                        let d = slide(self.target[1] - self.base, dt);
-                        r[1] = self.extent[1] + d;
-                        r[3] = self.extent[3] - d;
+                        let step = f64::from(self.target[1] - self.base) / SLIDE * f64::from(dt) + self.slide_rem;
+                        let d = step.trunc() as i32;
+                        self.slide_rem = step - f64::from(d);
+                        r[1] = (self.extent[1] + d).max(self.target[1]);
+                        r[3] = self.extent[3] - (r[1] - self.extent[1]);
                     } else {
                         self.settled = true;
+                        self.slide_rem = 0.0;
                         notes.bottom_arrived = true;
                         r = self.target;
                     }
@@ -399,5 +415,31 @@ mod tests {
         e.mode = Mode::Bottom;
         e.set_extent([1, 700, 2, 3]);
         assert_eq!(e.extent, [1, 700, 2, 20]);
+    }
+
+    /// Regression test for B-4D4 / T1-N1 letterbox freeze at 200-1000+ FPS (`FpsLimit=0`):
+    /// small `dt` values where `difference / 0.5 * dt < 1.0` must accumulate sub-pixel progress
+    /// and settle both top and bottom bars cleanly in ~0.5 s instead of truncating to 0 forever.
+    #[test]
+    fn high_fps_600hz_top_and_bottom_bars_slide_and_settle_in_half_a_second() {
+        for fps in [240u32, 600, 1000] {
+            let dt = 1.0 / fps as f32;
+            let mut top = hd();
+            top.top_bar();
+            let mut bot = hd();
+            bot.bottom_bar();
+            let mut arrived = false;
+            let max_frames = (fps as f32 * 0.65) as usize;
+            for _ in 0..max_frames {
+                top.frame(dt);
+                if bot.frame(dt).bottom_arrived {
+                    arrived = true;
+                }
+            }
+            assert!(top.settled, "top bar stalled at {fps} fps: extent={:?} target={:?}", top.extent, top.target);
+            assert!(bot.settled && arrived, "bottom bar stalled at {fps} fps: extent={:?} target={:?}", bot.extent, bot.target);
+            assert_eq!(top.extent, [0, 0, 1280, 86]);
+            assert_eq!(bot.extent, [0, 620, 1280, 100]);
+        }
     }
 }

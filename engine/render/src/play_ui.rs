@@ -3821,6 +3821,9 @@ impl PlayUi {
     }
 
     /// Stealth key (`ev::STEALTH`) and HUD `TB_STEALTH`: toggles stealth mode (`6/7` skill 2).
+    /// When entering stealth with a multi-member party while not already in Solo Mode, engages
+    /// Solo Mode first (matching KOTOR II's stealth flow so companions stop following and do not
+    /// break stealth cover).
     fn press_stealth(&mut self) {
         let pc = self.active_leader();
         let already = self.sim.runner.server.state(pc).is_some_and(|s| s.perception.stealth_mode != 0);
@@ -3830,7 +3833,8 @@ impl PlayUi {
             let r = &self.sim.runner;
             let c = crate::menu_data::creature(r, pc);
             let restricted = r.server.area_header.restrict_mode != 0;
-            let can_use_stealth = c.is_some_and(|cr| cr.stats.rules.skill_ranks.get(2).copied().unwrap_or(0) > 0);
+            let can_use_stealth = r.can_use_skill(pc, 2)
+                || c.is_some_and(|cr| cr.stats.rules.skill_ranks.get(2).copied().unwrap_or(0) > 0);
             let equipped_type = |slot: u32| {
                 crate::menu_data::equipped(r, pc, slot).map(|it| crate::menu_data::base_int(r, it.base_item, "itemtype"))
             };
@@ -3856,7 +3860,15 @@ impl PlayUi {
             println!("ui: stealth: unavailable (needs Stealth skill and stealth generator belt or Force Camouflage)");
             return;
         }
-        let effects = vec![tsl_render::hud_callbacks::Effect::Send(tsl_net::toserver::client::use_skill(2, 0, pc, [0.0; 3]))];
+        let mut effects = Vec::new();
+        if !already
+            && self.can_toggle_solo_mode()
+            && !self.sim.runner.server.party.table.as_ref().is_some_and(|t| t.solo_mode)
+            && !tsl_sim::combat::in_combat(&self.sim.runner, pc)
+        {
+            effects.extend(tsl_render::hud_callbacks::toggle_party_follow(false));
+        }
+        effects.push(tsl_render::hud_callbacks::Effect::Send(tsl_net::toserver::client::use_skill(2, 0, pc, [0.0; 3])));
         crate::ui_audio::with(|a| a.gui_sound(0));
         for line in self.input.apply_effects(&mut self.sim, pc, effects) {
             println!("{line}");
@@ -6952,8 +6964,11 @@ impl Overlay for PlayUi {
             // MOVIE_OR_LOAD pause; Viewer flushes these calls BEFORE MalachorEchoTakeover opens audio!
             tsl_render::sound_calls::push(tsl_render::sound_calls::Call::CutsceneSilence);
             tsl_render::sound_calls::push(tsl_render::sound_calls::Call::Pause { kind: tsl_audio::pause::kind::MOVIE_OR_LOAD, flag: false });
-            let takeover = crate::echo_map::MalachorEchoTakeover::new(part);
-            println!("movies: Malachor V Force Echo {part:?} cinematic started ({:.1} s, skippable)", takeover.duration_secs());
+            let movie_vol = f32::from(self.options.movie) / 100.0;
+            let music_vol = f32::from(self.options.music) / 100.0;
+            let gain = crate::echo_map::malachor_cinema_gain(movie_vol, music_vol, 1.0);
+            let takeover = crate::echo_map::MalachorEchoTakeover::new_with_gain(part, gain);
+            println!("movies: Malachor V Force Echo {part:?} cinematic started ({:.1} s, gain {gain:.2}, skippable)", takeover.duration_secs());
             return Some(Box::new(takeover));
         }
         let server = &mut self.sim.runner.server;
@@ -8964,6 +8979,16 @@ impl Overlay for PlayUi {
             p.route_detour = None;
             self.input.synced(p.player.pos, p.player.facing);
         }
+        let _ = self.update_hud();
+        true
+    }
+
+    fn abort_unarmed_ring_ko(&mut self, scene: &mut Scene, _play: Option<&mut Play>) -> bool {
+        if !tsl_sim::phase_a::abort_unarmed_ring_bout_on_ko(&mut self.sim.runner) {
+            return false;
+        }
+        self.sim.sync_area_creatures(scene);
+        self.sim.sync_area_placeables(scene);
         let _ = self.update_hud();
         true
     }
@@ -12324,6 +12349,88 @@ mod redeemed_vanilla_menu_tests {
         assert_ne!(
             solo_after, solo_before,
             "Pressing V with T3-M4 + 3C-FD must toggle party Solo Mode!"
+        );
+    }
+
+    #[test]
+    fn atton_stealth_engages_solo_mode_stealth_mode_and_unstealths_on_solo_off() {
+        let Some(game) = tsl_render::steam_install() else { return };
+        let mut res = Resources::new(&game, Some("101per"), tsl_render::resources::DEFAULT_TEXTURE_PACK).expect("res");
+        let t = tsl_world::chargen::Tables::load(|name| res.read(name, "2da").ok().flatten()).expect("chargen");
+        let mut ch = tsl_world::chargen::Character::class_selection(&t, &mut tsl_world::chargen::Rand(11)).remove(4);
+        ch.quick(&t);
+        let _ = ch.set_name(b"TestExile");
+        let bic = ch.bic(&t);
+        let mut area = Area::load(&mut res, "101per", true).expect("101per area");
+        let spot = area.entry.expect("101per entry");
+        let spawn = crate::stand_in_campaign_exile(&mut res, &mut area, spot);
+        let mut scene = Scene::build(&mut res, &area, 0.0);
+        let play = crate::play(&mut res, &mut area, &mut scene, spawn, crate::ini_camera(&game)).expect("play");
+        let sim = crate::playsim::PlaySim::new_game(&game, "101per", &bic, &scene, play.instance).expect("sim");
+        let mut ui = PlayUi::with_sim(&game, sim, "101per", &play, None, (1280, 720), 55.0).expect("ui");
+        ui.load_fades = false;
+
+        // Set up Exile + Atton party with Atton as controlled leader (`client_slots[0]`),
+        // trained Stealth skill, and an equipped Stealth Field Generator belt (`slot 0x400`).
+        let exile_id = ui.sim.pc;
+        let atton_id = 0x55AA_0001u32;
+        let mut atton = tsl_world::Creature::new(tsl_world::ObjectId(atton_id));
+        atton.object.tag = b"p_atton".to_vec();
+        atton.object.max_hp = 120;
+        atton.object.current_hp = 120;
+        atton.current_hit_points_read = 120;
+        atton.party_member = 1;
+        atton.commandable = 1;
+        atton.stats.rules.skill_ranks = vec![0, 0, 6, 4, 0, 0, 4, 0];
+        let mut belt = tsl_world::Item::new(tsl_world::ObjectId(0x55AA_0002));
+        // Find a real baseitems.2da row with ItemType == 0x2c (STEALTH_UNIT), fallback row 72.
+        let stealth_base = (0..120i32)
+            .find(|&row| {
+                tsl_world::rules::int_value(&ui.sim.runner.server.rules, tsl_world::rules::Table::BaseItems, row, "itemtype")
+                    == Some(tsl_render::hud_callbacks::STEALTH_UNIT)
+            })
+            .unwrap_or(72) as u32;
+        belt.base_item = stealth_base;
+        atton.equipment.push((0x400, belt));
+        ui.sim.runner.server.register_creature(atton, None);
+        ui.sim.runner.server.area_header.restrict_mode = 0;
+        ui.sim.runner.server.party.creatures = vec![exile_id, atton_id];
+        ui.sim.runner.server.party.client_slots = vec![atton_id, exile_id];
+        ui.sim.runner.server.party.controlled = Some(atton_id);
+        ui.sim.pc = atton_id;
+        if let Some(t) = ui.sim.runner.server.party.table.as_mut() {
+            t.solo_mode = false;
+            t.members = vec![tsl_formats::save::party::Member { npc: 0, is_leader: true }];
+        }
+        ui.sim.runner.server.party.npcs = vec![-1, 0];
+        ui.sim.runner.server.dialogue.gui_state = 0;
+
+        // Pressing Stealth on Atton in a multi-member party MUST engage Solo Mode AND stealth_mode == 1!
+        ui.press_stealth();
+        assert!(
+            ui.sim.runner.server.party.table.as_ref().is_some_and(|t| t.solo_mode),
+            "Entering stealth with a multi-member party MUST engage Solo Mode!"
+        );
+        assert_eq!(
+            ui.sim.runner.server.state(atton_id).map(|s| s.perception.stealth_mode),
+            Some(1),
+            "Atton MUST enter stealth_mode == 1!"
+        );
+
+        // Turning Solo Mode OFF (`SetSoloMode(0)`) MUST unstealth Atton via `party_world::stealth_off`!
+        let _ = ui.input.apply_effects(
+            &mut ui.sim,
+            0,
+            tsl_render::hud_callbacks::toggle_party_follow(true),
+        );
+        assert!(
+            !ui.sim.runner.server.party.table.as_ref().is_some_and(|t| t.solo_mode),
+            "Toggling Solo Mode off must clear solo_mode"
+        );
+        assert_eq!(
+            ui.sim.runner.server.state(atton_id).map(|s| s.perception.stealth_mode),
+            Some(0),
+            "Disabling Solo Mode (`SetSoloMode(0, 1)`) must unstealth the party!"
         );
     }
 }

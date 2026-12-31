@@ -839,6 +839,8 @@ impl Runner {
         crate::dialogue::separate_dialogue_bystanders(self);
         // Fire deferred Post-Kreia True Sith Emperor conversation once Kreia's dialogue closes.
         crate::phase_c::poll_pending_emperor_dlg(self);
+        // Keep `204tel` Ithorian Compound mercenary interrogation in position & spawn attack corpses.
+        crate::ithorian_attack::tick_204tel_attack(self);
         // Fire deferred level-up cutscene once combat has fully ended and no dialog is up (R2-23).
         if self.server.pending_level_dlg
             && self.server.dialogue.gui_state == 0

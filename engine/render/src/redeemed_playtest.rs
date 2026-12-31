@@ -3517,16 +3517,21 @@ pub(crate) fn combat_locomotion_candidates(
     wield: WeaponWield,
     weapon_kind: WeaponKind,
 ) -> &'static [&'static str] {
-    // Non-lightsaber melee weapons (Vibroblades, Vibroswords, Stun Batons, Battleaxes, Staffs,
-    // Force Pikes) run with authentic KOTOR II vanilla mocap (`runss`/`runds`/`runst`), while
-    // Lightsabers keep fixed `rk_run_saber`/`rk_dw_run`/`rk_st_run` and Unarmed keeps `rk_run_unarmed`.
+    // Non-lightsaber 1H/2H melee weapons run with authentic KOTOR II vanilla mocap (`runss`/`runst`),
+    // while Dual-Wield Melee (`MeleeDualWield`) runs with its unique `rk_dwm_run` twin-vibroblade
+    // predator sprint, Lightsabers keep `rk_run_saber`/`rk_dw_run`/`rk_st_run`, and Unarmed keeps `rk_run_unarmed`.
     if !in_combat
         || walking
         || weapon_kind.is_blaster()
-        || (weapon_kind.is_melee_weapon() && !weapon_kind.is_lightsaber())
+        || (weapon_kind.is_melee_weapon()
+            && !weapon_kind.is_lightsaber()
+            && weapon_kind != WeaponKind::MeleeDualWield)
         || (weapon_kind.is_lightsaber() && !saber_ignited)
     {
         return vanilla_locomotion_candidates(walking, in_combat, saber_ignited, wield, weapon_kind);
+    }
+    if weapon_kind == WeaponKind::MeleeDualWield {
+        return &["rk_dwm_run", "rk_dw_run", "runds", "run", "crun"];
     }
     match wield {
         WeaponWield::DualWield => &["rk_dw_run", "runds", "run", "crun"],
@@ -3550,7 +3555,7 @@ pub(crate) fn locomotion_playback_rate(
     run_dist: f32,
 ) -> f32 {
     let lower = loco.to_ascii_lowercase();
-    if !walking && (lower.starts_with("rk_run_") || lower == "rk_dw_run" || lower == "rk_st_run") {
+    if !walking && (lower.starts_with("rk_run_") || lower == "rk_dw_run" || lower == "rk_dwm_run" || lower == "rk_st_run") {
         let rk_ref_speed = 5.15_f32;
         return (target_speed / rk_ref_speed).clamp(0.85, 1.30);
     }
@@ -3673,6 +3678,117 @@ pub(crate) fn combo_depth_scaling(combo_depth: usize, is_neutral_heavy: bool) ->
         3 => (1.05, 0.12),
         4 => (1.35, 0.25),
         _ => (1.85, 0.55),
+    }
+}
+
+/// Backwards combat movement multiplier for enemies retreating/backpedaling away from the player (40% speed).
+pub(crate) const ENEMY_BACKPEDAL_SPEED_MULT: f32 = 0.40;
+/// Duration (seconds) a Forward Dodge + Light (`X`) lunging strike locks an enemy out of moving backwards.
+pub(crate) const FORWARD_DODGE_LIGHT_BACKPEDAL_LOCK_S: f32 = 2.6;
+/// Individual-target damage multiplier for Forward Dodge + Heavy (`Y`) wide AoE sweep (less single-target damage, more AoE + interrupt).
+pub(crate) const FORWARD_DODGE_HEAVY_AOE_DMG_MULT: f32 = 0.72;
+/// Forward sweeping arc radius (meters, 240 deg) for Forward Dodge + Heavy (`Y`) melee AoE cleave.
+pub(crate) const FORWARD_DODGE_HEAVY_AOE_ARC_RADIUS_M: f32 = 3.25;
+/// 360-deg close-range radius (meters) for Forward Dodge + Heavy (`Y`) melee AoE cleave.
+pub(crate) const FORWARD_DODGE_HEAVY_AOE_CLOSE_RADIUS_M: f32 = 2.25;
+/// Grace window (seconds) after completing a forward dodge during which pressing `X`/`Y` still fires the forward-dodge lunge/sweep.
+pub(crate) const FORWARD_DODGE_RECENT_WINDOW_S: f32 = 0.42;
+
+/// Special melee strike modifier triggered by dodging forward (`B + Forward`) and pressing `X` or `Y`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ForwardDodgeStrikeKind {
+    /// Forward Dodge + `X`: aggressive gap-closing light lunge that stops the opponent from moving backwards
+    /// (`backpedal_lock_s`) and interrupts with a crisp bump (NOT a full stun).
+    LightLunge,
+    /// Forward Dodge + `Y`: wide sweeping AoE heavy attack with lower individual damage (`0.72x`) that
+    /// bumps & interrupts all hit enemies (NOT a full stun).
+    HeavyAoeSweep,
+}
+
+/// Applies global enemy backwards-movement rules during combat:
+/// 1. When `backpedal_locked` (hit by player's Forward Dodge + `X` lunge), strips backward radial/facing
+///    movement completely so the enemy cannot retreat backwards.
+/// 2. Otherwise, any enemy moving backwards (away from the player or opposite its facing direction) moves
+///    at `40%` speed (`ENEMY_BACKPEDAL_SPEED_MULT`).
+pub(crate) fn apply_enemy_backpedal_movement_rules(
+    move_dir: Vec2,
+    enemy_facing_dir: Vec2,
+    to_player_dir: Vec2,
+    base_speed: f32,
+    backpedal_locked: bool,
+) -> (Vec2, f32) {
+    let dir = move_dir.normalize_or_zero();
+    if dir.length_squared() < 1e-6 || base_speed <= 0.0 {
+        return (Vec2::ZERO, 0.0);
+    }
+    let to_p = to_player_dir.normalize_or_zero();
+    let face = enemy_facing_dir.normalize_or_zero();
+    let radial = if to_p.length_squared() > 1e-6 { dir.dot(to_p) } else { 0.0 };
+    let facing_dot = if face.length_squared() > 1e-6 { dir.dot(face) } else { 0.0 };
+
+    if backpedal_locked {
+        let mut clamped = dir;
+        if radial < 0.0 && to_p.length_squared() > 1e-6 {
+            clamped -= to_p * radial;
+        }
+        let post_face_dot = if face.length_squared() > 1e-6 { clamped.dot(face) } else { 0.0 };
+        if post_face_dot < -0.15 && face.length_squared() > 1e-6 {
+            clamped -= face * post_face_dot;
+        }
+        let rem_len = clamped.length();
+        if rem_len < 0.15 {
+            return (Vec2::ZERO, 0.0);
+        }
+        return (clamped / rem_len, base_speed * rem_len.min(1.0));
+    }
+
+    if radial < -0.15 || facing_dot < -0.15 {
+        (dir, base_speed * ENEMY_BACKPEDAL_SPEED_MULT)
+    } else {
+        (dir, base_speed)
+    }
+}
+
+/// Returns `true` ONLY for thruster-powered or floating/hover droids that legitimately skate/glide
+/// instead of running on legs (`PrototypeFurnaceDroid`, probe/astromech/floating/hover/thruster droids).
+pub(crate) fn is_thruster_or_hover_droid(
+    model_name: &str,
+    archetype: EnemyArchetype,
+    is_droid: bool,
+) -> bool {
+    if archetype == EnemyArchetype::PrototypeFurnaceDroid {
+        return true;
+    }
+    if !is_droid {
+        return false;
+    }
+    let lower = model_name.to_ascii_lowercase();
+    lower.contains("probe")
+        || lower.contains("astro")
+        || lower.contains("t3m4")
+        || lower.contains("g0t0")
+        || lower.contains("remote")
+        || lower.contains("float")
+        || lower.contains("hover")
+        || lower.contains("thruster")
+        || lower.contains("turret")
+        || lower.contains("drdrem")
+}
+
+/// Returns speed-matched RUN animation candidates & playback rate for any moving combat enemy
+/// (enforces NO SKATING in combat — always runs whenever translating, unless thruster/hover droid!).
+pub(crate) fn combat_enemy_run_anim_and_rate(
+    is_floating_saber: bool,
+    is_creature_rig: bool,
+    is_droid: bool,
+    move_speed_mps: f32,
+) -> (&'static [&'static str], f32) {
+    if is_floating_saber {
+        (&["runss", "run", "walkss", "g2w1"], (move_speed_mps / 3.80).clamp(0.75, 1.55))
+    } else if is_creature_rig || is_droid {
+        (&["crun", "run", "cwalk", "walk"], (move_speed_mps / 3.10).clamp(0.75, 1.65))
+    } else {
+        (&["run", "crun", "walk"], (move_speed_mps / 4.20).clamp(0.70, 1.55))
     }
 }
 
@@ -4305,6 +4421,9 @@ struct SparringEnemy {
     knockback_s: f32,
     /// Remaining duration of violent Force Wave/Push/Whirlwind airborne recoil (`"whirlwind"`).
     knockback_flinch_s: f32,
+    /// Remaining duration during which this enemy is prevented from moving backwards / backstepping
+    /// (applied on hit by player's Forward Dodge + Light `X` lunging strike).
+    backpedal_lock_s: f32,
     dead_respawn_s: Option<f32>,
     lightning_beam_s: f32,
     /// True while `UNBLOCKABLE_TELEGRAPH_VFX` (`2062` fiery crimson-amber shell) is live on this enemy.
@@ -6872,7 +6991,94 @@ struct CompanionRuntime {
     action_anim_s: f32,
     evade_vel: Vec2,
     evade_rem_s: f32,
+    ranged_wield: u8,
     weapon_bolt_style: WeaponBoltStyle,
+}
+
+/// Returns crisp, weapon-matched blaster shooting animation candidates for an AI party companion
+/// (prioritizing authored 0.47-0.93s Gun-Fu clips in `s_redeemed_combat.mdl`, falling back to
+/// authentic retail `s_male02` pistol `b5a*` / dual `b6a*` / rifle `b7a*` / droid `b0a*` clips!).
+pub(crate) fn companion_ranged_fire_clips(
+    role: CompanionRole,
+    ranged_wield: u8,
+    is_sniper: bool,
+) -> &'static [&'static str] {
+    if role == CompanionRole::CombatDroid {
+        return if is_sniper {
+            &["b0a2", "b0a1", "rk_blaster_sniper", "b7a3", "b7a1", "b5a1"]
+        } else {
+            &["b0a1", "b0a2", "rk_blaster_rifle_rapid", "rk_blaster_rifle_snap", "b7a1", "b5a1"]
+        };
+    }
+    match ranged_wield {
+        2 => {
+            if is_sniper {
+                &["rk_blaster_dual_sniper", "rk_blaster_dual_snap", "b6a3", "b6a1", "b5a1"]
+            } else {
+                &["rk_blaster_dual_rapid", "rk_blaster_dual_snap", "b6a1", "b6a2", "b5a1", "b7a1"]
+            }
+        }
+        3 => {
+            if is_sniper {
+                &["rk_blaster_sniper", "rk_blaster_rifle_snap", "b7a3", "b7a1", "b5a1"]
+            } else {
+                &["rk_blaster_rifle_rapid", "rk_blaster_rifle_snap", "b7a1", "b7a2", "b5a1"]
+            }
+        }
+        _ => {
+            // Single Blaster Pistol (Atton's iconic loadout!)
+            if is_sniper {
+                &["rk_blaster_pistol_sniper", "rk_blaster_pistol_snap", "b5a3", "b5a1", "b6a1", "b7a1"]
+            } else {
+                &["rk_blaster_pistol_rapid", "rk_blaster_pistol_snap", "b5a1", "b5a2", "b6a1", "b7a1"]
+            }
+        }
+    }
+}
+
+/// Returns the combat ready-stance clip candidates for an AI party companion matching its weapon & role.
+pub(crate) fn companion_ready_stance_clips(
+    role: CompanionRole,
+    ranged_wield: u8,
+) -> &'static [&'static str] {
+    match role {
+        CompanionRole::CombatDroid => &["creadyr", "rk_gf_rifle_stance", "g7r1", "cpause1", "pause1"],
+        CompanionRole::AttonGunslinger => match ranged_wield {
+            2 => &["rk_gf_dual_stance", "g6r1", "g5r1", "pause1"],
+            3 => &["rk_gf_rifle_stance", "g7r1", "g5r1", "pause1"],
+            _ => &["rk_gf_pistol_stance", "g5r1", "g6r1", "g7r1", "pause1"],
+        },
+        CompanionRole::HandmaidenEchani => &["rk_stance_unarmed", "g8r1", "g1r1", "pause1"],
+        CompanionRole::JediGuardian => {
+            if ranged_wield == 2 {
+                &["rk_gf_dual_stance", "g6r1", "g5r1", "pause1"]
+            } else if ranged_wield == 3 {
+                &["rk_gf_rifle_stance", "g7r1", "pause1"]
+            } else if ranged_wield == 1 {
+                &["rk_gf_pistol_stance", "g5r1", "pause1"]
+            } else {
+                &["g2r1", "g1r1", "g8r1", "pause1"]
+            }
+        }
+    }
+}
+
+/// True when the companion scene instance is already mid-way through a blaster firing clip
+/// (prevents Rapid Shot follow-up bolts from resetting `clock = 0.0 / weight = 0.0` every 180 ms!).
+#[inline]
+fn companion_is_playing_blaster_shot(scene: &Scene, inst_idx: usize) -> bool {
+    scene
+        .instances
+        .get(inst_idx)
+        .and_then(|i| i.animations.first())
+        .is_some_and(|n| {
+            let lo = n.to_ascii_lowercase();
+            lo.starts_with("rk_blaster_")
+                || lo.starts_with("b5a")
+                || lo.starts_with("b6a")
+                || lo.starts_with("b7a")
+                || lo.starts_with("b0a")
+        })
 }
 
 /// Maps `redeemed_classes::NonJediDiscipline` 1-to-1 to `tsl_anim::combo::MeleeDiscipline`
@@ -6986,6 +7192,7 @@ pub(crate) fn melee_weapon_archetype_for(
             MeleeWeaponArchetype::BatonShortBlade
         }
         WeaponKind::MeleeOneHand if info.is_battleaxe() => MeleeWeaponArchetype::HeavyAxe,
+        WeaponKind::MeleeDualWield => MeleeWeaponArchetype::DualVibroblade,
         _ => MeleeWeaponArchetype::Standard,
     }
 }
@@ -7570,6 +7777,9 @@ struct ArenaWeaponPool {
     main_saber: Option<usize>,
     off_saber: Option<usize>,
     double_saber: Option<usize>,
+    main_melee: Option<usize>,
+    off_melee: Option<usize>,
+    double_melee: Option<usize>,
     main_pistol: Option<usize>,
     off_pistol: Option<usize>,
     blaster_rifle: Option<usize>,
@@ -7580,16 +7790,22 @@ impl ArenaWeaponPool {
         self.main_saber.is_none()
             && self.off_saber.is_none()
             && self.double_saber.is_none()
+            && self.main_melee.is_none()
+            && self.off_melee.is_none()
+            && self.double_melee.is_none()
             && self.main_pistol.is_none()
             && self.off_pistol.is_none()
             && self.blaster_rifle.is_none()
     }
 
-    fn all_instances(&self) -> [Option<usize>; 6] {
+    fn all_instances(&self) -> [Option<usize>; 9] {
         [
             self.main_saber,
             self.off_saber,
             self.double_saber,
+            self.main_melee,
+            self.off_melee,
+            self.double_melee,
             self.main_pistol,
             self.off_pistol,
             self.blaster_rifle,
@@ -8251,6 +8467,10 @@ pub struct RedeemedPlaytest {
     /// One-shot KO wake-up request drained by `Viewer` -> `Overlay::abort_polar_vision_ko` when Exile hits
     /// 0 HP inside the Polar Vision so stashed weapons restore safely instead of triggering Game Over.
     pending_polar_vision_ko: bool,
+    /// One-shot non-lethal KO abort request drained by `Viewer` -> `Overlay::abort_unarmed_ring_ko`
+    /// when Exile hits 0 HP during a Galactic Unarmed Fighting Circuit cage bout (clamps to 1 HP,
+    /// ends fight, restores stowed gear, announces `THE VICTOR IS [OPPONENT]`).
+    pending_unarmed_ring_ko: bool,
     /// True when `tsl-sim` has `min_one_hp != 0` on the controlled PC (non-lethal sparring bouts
     /// like Handmaiden Dojo or Dxun Battle Circle — clamps PC at 1 HP instead of killing!).
     pc_min_one_hp: bool,
@@ -8545,6 +8765,10 @@ pub struct RedeemedPlaytest {
     evade_mid_vfx_s: Option<f32>,
     /// V4 true 360° camera-relative world unit vector redirecting grounded evade root-motion magnitude!
     evade_world_dir: Option<Vec2>,
+    /// Remaining grace window (seconds) after a forward dodge during which `X`/`Y` triggers a forward-dodge lunge/sweep.
+    recent_forward_evade_s: f32,
+    /// Active forward-dodge special melee modifier (`LightLunge` on `X`, `HeavyAoeSweep` on `Y`).
+    active_forward_dodge_strike: Option<ForwardDodgeStrikeKind>,
     /// Active Force-Jump Aerial Enemy-Vault arc (`B` + Forward over locked foe -> 180° flip + Flank Advantage!).
     active_vault: Option<ForceVaultState>,
     /// Active smooth multi-frame Gun-Kata vault-back glide `(remaining_s, velocity_xy_mps)`.
@@ -8802,6 +9026,9 @@ fn spawn_arena_weapon_pool(
     pool.main_saber = spawn_hidden(rhand, &[PLAYTEST_SABER_MODEL, "w_lghtsbr_001", "w_lghtsbr_002"]);
     pool.off_saber = spawn_hidden(lhand, &["w_shortsbr_001", "w_lghtsbr_001", PLAYTEST_SABER_MODEL]);
     pool.double_saber = spawn_hidden(rhand, &["w_dblsbr_001", "w_dblsbr_002", "w_dblsbr_003"]);
+    pool.main_melee = spawn_hidden(rhand, &["w_vbroswrd_001", "w_vbroswrd_002", "w_lngswrd_001"]);
+    pool.off_melee = spawn_hidden(lhand, &["w_vbroshort_001", "w_vbroshort_002", "w_vbroswrd_001", "w_shrtswrd_001"]);
+    pool.double_melee = spawn_hidden(rhand, &["w_vbrdblswd_001", "w_dblswrd_001", "w_vbroswrd_001"]);
     pool.main_pistol = spawn_hidden(rhand, &[MANDO_PISTOL_MODEL, "w_blstrpstl_002", "w_blstrpstl_003"]);
     pool.off_pistol = spawn_hidden(lhand, &[MANDO_PISTOL_MODEL, "w_blstrpstl_002", "w_blstrpstl_003"]);
     pool.blaster_rifle = spawn_hidden(rhand, &[MANDO_RIFLE_MODEL, "w_blstrrfl_002", "w_blstrrfl_003"]);
@@ -9351,6 +9578,9 @@ pub(crate) fn ideal_melee_spacing_for_clip_and_reach(
             // Tight Form III Soresu defensive blade-orbit sits squarely inside target hurtbox
             // right after `rk_ls_l1`, never pushed out past `1.28 m`.
             1.25
+        } else if lower.contains("rk_dwm_") {
+            // Weighted twin-vibroblade / dual-melee shear range sits cleanly inside steel reach.
+            1.18
         } else if lower.contains("rk_dw_") {
             // Jar'Kai dual-blade scissor/cross range sits cleanly inside twin-blade sweet spot.
             1.22
@@ -12431,6 +12661,7 @@ fn spawn_sparring_enemies(
             knockback_vel: Vec3::ZERO,
             knockback_s: 0.0,
             knockback_flinch_s: 0.0,
+            backpedal_lock_s: 0.0,
             dead_respawn_s: None,
             lightning_beam_s: 0.0,
             telegraph_vfx_active: false,
@@ -12602,6 +12833,7 @@ fn bind_module_hostile_creatures(
             knockback_vel: Vec3::ZERO,
             knockback_s: 0.0,
             knockback_flinch_s: 0.0,
+            backpedal_lock_s: 0.0,
             dead_respawn_s: None,
             lightning_beam_s: 0.0,
             telegraph_vfx_active: false,
@@ -12943,6 +13175,7 @@ impl RedeemedPlaytest {
             unarmed_ring_bout: false,
             polar_vision_active: false,
             pending_polar_vision_ko: false,
+            pending_unarmed_ring_ko: false,
             pc_min_one_hp: false,
             campaign_hit_grace_s: 0.0,
             sim_pc_ac: None,
@@ -13109,6 +13342,8 @@ impl RedeemedPlaytest {
             pending_evade_vfx: false,
             evade_mid_vfx_s: None,
             evade_world_dir: None,
+            recent_forward_evade_s: 0.0,
+            active_forward_dodge_strike: None,
             active_vault: None,
             gun_kata_vault: None,
             force_jump_cd: 0.0,
@@ -13221,6 +13456,7 @@ impl RedeemedPlaytest {
                 || s.starts_with("UNARMED //")
                 || s.starts_with("NO FORCE POWERS")
                 || s.starts_with("UNARMED CAGE MATCH")
+                || s.starts_with("THE VICTOR IS ")
                 || s.starts_with("UNARMED IN THE WHITE SILENCE")
                 || s.starts_with("CAGE PARRY")
                 || s.starts_with("BLASTER //")
@@ -13579,7 +13815,11 @@ impl RedeemedPlaytest {
 
     fn apply_current_pose_immediate(&mut self, scene: &mut Scene, play: &mut Play) {
         let Some(player_inst) = play.instance else { return };
-        if self.is_playable_droid() || (!self.is_combat_mode_engaged() && !self.is_in_combat_action()) {
+        if self.is_playable_droid()
+            || (!self.is_combat_mode_engaged()
+                && !self.is_in_combat_action()
+                && self.blaster_anim_remaining_s <= 0.0)
+        {
             play.pose_override = false;
             play.shake_offset = Vec3::ZERO;
             self.pending_player_pose = None;
@@ -13681,6 +13921,8 @@ impl RedeemedPlaytest {
             for idx in [
                 self.arena_weapon_pool.main_saber,
                 self.arena_weapon_pool.double_saber,
+                self.arena_weapon_pool.main_melee,
+                self.arena_weapon_pool.double_melee,
                 self.arena_weapon_pool.main_pistol,
                 self.arena_weapon_pool.blaster_rifle,
             ]
@@ -13693,7 +13935,11 @@ impl RedeemedPlaytest {
             }
         }
         if let Some(lh) = lhand {
-            for idx in [self.arena_weapon_pool.off_saber, self.arena_weapon_pool.off_pistol]
+            for idx in [
+                self.arena_weapon_pool.off_saber,
+                self.arena_weapon_pool.off_melee,
+                self.arena_weapon_pool.off_pistol,
+            ]
                 .into_iter()
                 .flatten()
             {
@@ -13756,8 +14002,21 @@ impl RedeemedPlaytest {
                 None,
             ),
             WeaponKind::Unarmed => (None, None),
-            WeaponKind::MeleeOneHand | WeaponKind::MeleeTwoHand => (self.arena_weapon_pool.main_saber, None),
-            WeaponKind::MeleeDualWield => (self.arena_weapon_pool.main_saber, self.arena_weapon_pool.off_saber),
+            WeaponKind::MeleeOneHand => (
+                self.arena_weapon_pool.main_melee.or(self.arena_weapon_pool.main_saber),
+                None,
+            ),
+            WeaponKind::MeleeTwoHand => (
+                self.arena_weapon_pool
+                    .double_melee
+                    .or(self.arena_weapon_pool.main_melee)
+                    .or(self.arena_weapon_pool.double_saber),
+                None,
+            ),
+            WeaponKind::MeleeDualWield => (
+                self.arena_weapon_pool.main_melee.or(self.arena_weapon_pool.main_saber),
+                self.arena_weapon_pool.off_melee.or(self.arena_weapon_pool.off_saber),
+            ),
         };
         self.saber_instance = main;
         self.off_saber_instance = off;
@@ -14164,10 +14423,10 @@ impl RedeemedPlaytest {
         if self.guard_clip_playing {
             self.guard_clip_playing = false;
             if self.guard_clip_upper_body {
-                self.controller.pose_graph.stop(LayerSlot::UpperBody, 0.12);
+                self.controller.pose_graph.stop(LayerSlot::UpperBody, 0.18);
                 self.guard_clip_upper_body = false;
             } else {
-                self.controller.pose_graph.stop(LayerSlot::FullAction, 0.12);
+                self.controller.pose_graph.stop(LayerSlot::FullAction, 0.18);
             }
         }
     }
@@ -14196,6 +14455,7 @@ impl RedeemedPlaytest {
             || self.sim_in_combat
             || has_locked_living
             || self.is_in_combat_action()
+            || self.blaster_anim_remaining_s > 0.0
             || self.guard_active
             || self.controller.combo.is_evading()
             || self.droid_dash_s > 0.0
@@ -15830,6 +16090,7 @@ impl RedeemedPlaytest {
                     knockback_vel: Vec3::ZERO,
                     knockback_s: 0.0,
                     knockback_flinch_s: 0.0,
+            backpedal_lock_s: 0.0,
                     dead_respawn_s: None,
                     lightning_beam_s: 0.0,
                     telegraph_vfx_active: false,
@@ -15940,6 +16201,7 @@ impl RedeemedPlaytest {
                 let live_pos = scene.instances[inst_idx].base.w_axis.truncate();
                 if let Some(existing) = self.companion_brains.iter_mut().find(|b| b.sim_id == c.sim_id) {
                     existing.scene_inst = inst_idx;
+                    existing.ranged_wield = c.ranged_wield;
                     existing.weapon_bolt_style = c.weapon_bolt_style;
                     if !self.combat_mode {
                         existing.brain.sync_position(live_pos);
@@ -15955,6 +16217,7 @@ impl RedeemedPlaytest {
                         action_anim_s: 0.0,
                         evade_vel: Vec2::ZERO,
                         evade_rem_s: 0.0,
+                        ranged_wield: c.ranged_wield,
                         weapon_bolt_style: c.weapon_bolt_style,
                     });
                 }
@@ -16319,7 +16582,7 @@ impl RedeemedPlaytest {
                         target_pos,
                         face_yaw_rad,
                         move_speed_mps,
-                        strafing,
+                        strafing: _,
                     } => {
                         let to_slot = (target_pos - prev_pos).truncate();
                         let slot_dist = to_slot.length();
@@ -16344,14 +16607,18 @@ impl RedeemedPlaytest {
                         }
                         comp.brain.facing_rad = smooth_yaw(prev_yaw, face_yaw_rad, 11.0);
                         if comp.action_anim_s <= 0.0 {
-                            let anims: &[&str] = if !moved_this_frame {
-                                &["g8r1", "g1r1", "pause1"]
-                            } else if strafing {
-                                &["walk", "run", "pause1"]
+                            if !moved_this_frame {
+                                let ready = companion_ready_stance_clips(comp.brain.role, comp.ranged_wield);
+                                set_enemy_animation_snappy(scene, comp.scene_inst, ready, 0.14);
                             } else {
-                                &["run", "walk", "pause1"]
-                            };
-                            set_enemy_animation_snappy(scene, comp.scene_inst, anims, 0.14);
+                                // Always run when moving in combat (zero combat skating!).
+                                let run_anims: &[&str] = if comp.brain.role == CompanionRole::CombatDroid {
+                                    &["crun", "run", "cwalk", "walk"]
+                                } else {
+                                    &["run", "crun", "walk"]
+                                };
+                                set_enemy_animation_snappy(scene, comp.scene_inst, run_anims, 0.12);
+                            }
                         }
                     }
                     CompanionAction::FireBlaster {
@@ -16362,12 +16629,26 @@ impl RedeemedPlaytest {
                         is_sniper,
                     } => {
                         comp.brain.facing_rad = smooth_yaw(prev_yaw, comp.brain.facing_rad, 16.0);
-                        comp.action_anim_s = 0.28;
-                        if scene
-                            .play_once(comp.scene_inst, &["b7a1", "g7a1", "b6a1", "g6a1"], &["g7r1", "g6r1", "pause1"], &[])
-                            .is_none()
+                        let fire_cands = companion_ranged_fire_clips(comp.brain.role, comp.ranged_wield, is_sniper);
+                        let ready_cands = companion_ready_stance_clips(comp.brain.role, comp.ranged_wield);
+                        let already_firing_burst = !is_sniper
+                            && comp.action_anim_s > 0.14
+                            && companion_is_playing_blaster_shot(scene, comp.scene_inst);
+                        if already_firing_burst {
+                            // Rapid Shot follow-up bolt: keep the active recoil animation running smoothly
+                            // instead of resetting `clock = 0 / weight = 0` every 180 ms!
+                            comp.action_anim_s = comp.action_anim_s.max(0.32);
+                        } else if let Some((len, _)) =
+                            scene.play_once(comp.scene_inst, fire_cands, ready_cands, &[])
                         {
-                            set_enemy_animation_snappy(scene, comp.scene_inst, &["b7a1", "g7a1", "b6a1", "g6a1"], 0.06);
+                            // Snap into the shooting pose immediately (never spend 250 ms crossfading!).
+                            if let Some(inst) = scene.instances.get_mut(comp.scene_inst) {
+                                inst.transition = inst.transition.min(0.05);
+                            }
+                            comp.action_anim_s = len.clamp(0.45, 0.95);
+                        } else {
+                            comp.action_anim_s = 0.50;
+                            set_enemy_animation_snappy(scene, comp.scene_inst, fire_cands, 0.05);
                         }
                         let scaled_dmg = ((dmg as f32) * comp_valor_dmg_mult).round().max(1.0) as i32;
                         pending_bolts.push((
@@ -16422,7 +16703,8 @@ impl RedeemedPlaytest {
                 }
             }
             if !moved_this_frame && comp.action_anim_s <= 0.0 && comp.evade_rem_s <= 0.0 {
-                set_enemy_animation_snappy(scene, comp.scene_inst, &["g8r1", "g1r1", "pause1"], 0.16);
+                let ready = companion_ready_stance_clips(comp.brain.role, comp.ranged_wield);
+                set_enemy_animation_snappy(scene, comp.scene_inst, ready, 0.16);
             }
             scene.set_transform(
                 comp.scene_inst,
@@ -16791,11 +17073,13 @@ impl RedeemedPlaytest {
         self.controller
             .combo
             .set_melee_weapon_archetype(arch, &self.catalog);
-        // Route non-lightsaber melee weapons (Vibroblades, Vibroswords, Stun Batons, Battleaxes,
-        // Quarterstaffs, Force Pikes, Dual Vibrocutters) onto authentic action-timed KOTOR II
-        // vanilla mocap combos (`g1a*`/`g2a*`/`f2a*`/`g3a*`/`f3a*`/`g4a*`/`f4a*`), while Lightsabers
-        // stay on Star Wars Lightsaber Form movesets (Shii-Cho..Juyo) and Unarmed stays on martial arts!
-        let use_vanilla_melee = self.weapon_kind.is_melee_weapon() && !self.weapon_kind.is_lightsaber();
+        // Route non-lightsaber 1H/2H melee weapons onto authentic action-timed KOTOR II vanilla
+        // mocap combos (`g1a*`/`g2a*`/`f2a*`/`g3a*`/`f3a*`), while Dual-Wield Melee (`MeleeDualWield`)
+        // uses our unique bespoke twin-vibroblade `rk_dwm_*` choreography, Lightsabers stay on
+        // Star Wars Lightsaber Form movesets (Shii-Cho..Juyo), and Unarmed stays on martial arts!
+        let use_vanilla_melee = self.weapon_kind.is_melee_weapon()
+            && !self.weapon_kind.is_lightsaber()
+            && self.weapon_kind != WeaponKind::MeleeDualWield;
         self.controller
             .combo
             .set_use_vanilla_melee_mocap_with_catalog(use_vanilla_melee, &self.catalog);
@@ -18668,7 +18952,17 @@ impl RedeemedPlaytest {
             self.play_untrained_basic_strike(false);
             return;
         }
+        let was_recent_fwd_evade =
+            self.recent_forward_evade_s > 0.0 || self.controller.combo.is_forward_evading();
         let tr = self.controller.push_input(CombatInput::LightAttack, &self.catalog);
+        if matches!(tr, ComboTransition::StartAttack { .. })
+            && (self.controller.combo.is_forward_dodge_light_lunge() || was_recent_fwd_evade)
+        {
+            self.active_forward_dodge_strike = Some(ForwardDodgeStrikeKind::LightLunge);
+            self.recent_forward_evade_s = 0.0;
+        } else if matches!(tr, ComboTransition::StartAttack { .. } | ComboTransition::BufferedChain { .. }) {
+            self.active_forward_dodge_strike = None;
+        }
         if matches!(tr, ComboTransition::StartAttack { .. } | ComboTransition::BufferedChain { .. }) {
             // Magnetize AFTER transition so `ideal_melee_spacing_for_clip` reads the NEW clip (e.g. `rk_sor_orbit`)!
             self.apply_target_magnetism(play.as_deref_mut());
@@ -18722,7 +19016,17 @@ impl RedeemedPlaytest {
         }
         let origin = play.as_deref().map_or(self.controller.position(), |p| p.player.pos);
         self.controller.combo.set_target_kneeling(self.has_nearby_kneeling_target(origin));
+        let was_recent_fwd_evade =
+            self.recent_forward_evade_s > 0.0 || self.controller.combo.is_forward_evading();
         let tr = self.controller.push_input(CombatInput::HeavyAttack, &self.catalog);
+        if matches!(tr, ComboTransition::StartAttack { .. })
+            && (self.controller.combo.is_forward_dodge_heavy_aoe() || was_recent_fwd_evade)
+        {
+            self.active_forward_dodge_strike = Some(ForwardDodgeStrikeKind::HeavyAoeSweep);
+            self.recent_forward_evade_s = 0.0;
+        } else if matches!(tr, ComboTransition::StartAttack { .. } | ComboTransition::BufferedChain { .. }) {
+            self.active_forward_dodge_strike = None;
+        }
         if matches!(tr, ComboTransition::StartAttack { .. } | ComboTransition::BufferedChain { .. }) {
             // Magnetize AFTER transition so `rk_ls_l1 -> rk_sor_orbit` closes cleanly to `1.25 m`!
             self.apply_target_magnetism(play.as_deref_mut());
@@ -20978,14 +21282,20 @@ impl RedeemedPlaytest {
                 }
             }
             let resolved_dir = world_dir.filter(|d| d.length_squared() > 1e-4).map(Vec2::normalize);
+            let yaw = self.controller.facing_yaw();
+            let player_fwd = Vec2::new(-yaw.sin(), yaw.cos());
+            let is_forward_evade = matches!(input, CombatInput::EvadeForward)
+                || resolved_dir.is_some_and(|d| d.dot(player_fwd) >= 0.45);
+            self.controller.combo.mark_active_evade_forward(is_forward_evade);
+            self.recent_forward_evade_s = if is_forward_evade { FORWARD_DODGE_RECENT_WINDOW_S } else { 0.0 };
+            self.active_forward_dodge_strike = None;
             self.evade_world_dir = resolved_dir;
             self.pending_evade_vfx = true;
             // Soft heavy-wool slipstream impulse opposite the 360° evade vector (strictly below
             // `has_force_impulse` threshold so anti-inversion & radial tether remain active and
             // robes flow organically instead of exploding sideways into a rigid board!).
             let evade_dir = resolved_dir.unwrap_or_else(|| {
-                let yaw = self.controller.facing_yaw();
-                let fwd = Vec2::new(-yaw.sin(), yaw.cos());
+                let fwd = player_fwd;
                 let right = Vec2::new(yaw.cos(), yaw.sin());
                 match input {
                     CombatInput::EvadeForward => fwd,
@@ -23443,6 +23753,38 @@ impl RedeemedPlaytest {
             println!("redeemed polar_vision: Exile KO ({killer}) -> waking safely on Polar Plateau with weapons restored!");
             return;
         }
+        // Galactic Unarmed Fighting Circuit cage bout (`unarmed_ring_bout`):
+        // non-lethal fistfight KO — clamp Exile to 1 HP, end the bout cleanly (restore weapons,
+        // disarm ring opponent, unlock cage door), and announce `"THE VICTOR IS [OPPONENT]"`!
+        if self.unarmed_ring_bout && self.is_campaign_live() {
+            self.player_dead = false;
+            self.player_knockdown_s = 0.0;
+            self.player_insanity_stagger_s = 0.0;
+            self.player_burn_s = 0.0;
+            self.player_burn_tick_s = 0.0;
+            self.player_plague_s = 0.0;
+            self.player_plague_tick_s = 0.0;
+            self.pending_force_cast = None;
+            self.pending_speed_echoes.clear();
+            self.active_telegraphs.clear();
+            self.force_bolts.clear();
+            self.locked_enemy = None;
+            self.combat_mode = false;
+            self.unarmed_ring_bout = false;
+            self.solo_ring_bout = false;
+            for e in &mut self.enemies {
+                e.active = false;
+                e.aggro = EnemyAggroState::Idle;
+                e.duel_attack = None;
+            }
+            self.stats.hp = 1.0;
+            self.sim_vitals_dirty = true;
+            self.pending_unarmed_ring_ko = true;
+            let victor = killer.trim().to_ascii_uppercase();
+            self.show_banner(format!("THE VICTOR IS {victor}"), 3.8);
+            println!("redeemed ring_bout: Exile KO -> 1 HP, bout ended cleanly! THE VICTOR IS {victor}");
+            return;
+        }
         self.player_dead = true;
         self.player_death_timer_s = 0.0;
         self.player_knockdown_s = 0.0;
@@ -24036,6 +24378,8 @@ impl RedeemedPlaytest {
         self.pending_force_cast = None;
         self.active_vault = None;
         self.evade_world_dir = None;
+        self.recent_forward_evade_s = 0.0;
+        self.active_forward_dodge_strike = None;
 
         // Walkmesh-clamped impact shove so full-force thruster rams throw the Exile physically backward!
         let dir_xy = knock_dir.truncate().normalize_or_zero();
@@ -32056,20 +32400,19 @@ impl RedeemedPlaytest {
                 if self.guard_clip_playing {
                     self.stop_guard_clip();
                 }
-                let cands = tsl_anim::combo::guard_clip_candidates(self.controller.combo.wield());
-                let gclip = cands.iter().copied().find(|c| self.catalog.get(c).is_some()).unwrap_or("g2r3");
+                let gclip = self.controller.combo.resolve_guard_clip(&self.catalog);
                 if want_upper {
                     // Moving guard: blend upper-body guard cleanly over running legs (Bully `UpperBody_ALL` pattern).
-                    let pb = ClipPlayback::new(gclip, true).with_strip_root_xy(true);
+                    let pb = ClipPlayback::new(&gclip, true).with_strip_root_xy(true);
                     self.controller.pose_graph.play_with_options(
                         LayerSlot::UpperBody,
                         pb,
-                        0.09,
+                        0.18,
                         None,
                         None,
                     );
                 } else {
-                    self.controller.pose_graph.play(LayerSlot::FullAction, gclip, 0.09, true);
+                    self.controller.pose_graph.play(LayerSlot::FullAction, &gclip, 0.18, true);
                 }
                 self.guard_clip_playing = true;
                 self.guard_clip_upper_body = want_upper;
@@ -32085,7 +32428,7 @@ impl RedeemedPlaytest {
                     self.controller.pose_graph.play_with_options(
                         LayerSlot::BaseLocomotion,
                         ClipPlayback::new(loco, true).with_strip_root_xy(true),
-                        0.16,
+                        0.22,
                         None,
                         None,
                     );
@@ -32157,7 +32500,7 @@ impl RedeemedPlaytest {
             } else {
                 let stance = self.resolved_stance_clip();
                 if !self.base_loco_clip.eq_ignore_ascii_case(&stance) {
-                    self.controller.pose_graph.play(LayerSlot::BaseLocomotion, &stance, 0.18, true);
+                    self.controller.pose_graph.play(LayerSlot::BaseLocomotion, &stance, 0.22, true);
                     self.base_loco_clip = stance;
                 }
                 if let Some(layer) = self.controller.pose_graph.layer_mut(LayerSlot::BaseLocomotion)
@@ -32302,13 +32645,42 @@ impl RedeemedPlaytest {
             dt,
         );
         let mut chained_combo_step = false;
+        let mut started_buffered_attack = false;
         for tr in &out.transitions {
             self.log_transition(tr);
-            if matches!(tr, ComboTransition::BufferedChain { .. }) {
-                chained_combo_step = true;
+            match tr {
+                ComboTransition::BufferedChain { .. } => {
+                    chained_combo_step = true;
+                    self.active_forward_dodge_strike = None;
+                }
+                ComboTransition::StartAttack { .. } => {
+                    started_buffered_attack = true;
+                    if self.controller.combo.is_forward_dodge_light_lunge() {
+                        self.active_forward_dodge_strike = Some(ForwardDodgeStrikeKind::LightLunge);
+                        self.recent_forward_evade_s = 0.0;
+                    } else if self.controller.combo.is_forward_dodge_heavy_aoe() {
+                        self.active_forward_dodge_strike = Some(ForwardDodgeStrikeKind::HeavyAoeSweep);
+                        self.recent_forward_evade_s = 0.0;
+                    } else {
+                        self.active_forward_dodge_strike = None;
+                    }
+                }
+                ComboTransition::ReturnToStance { .. }
+                | ComboTransition::EnterRecovery { .. }
+                | ComboTransition::FormSwitched { .. }
+                | ComboTransition::StartEvade { .. } => {
+                    self.active_forward_dodge_strike = None;
+                }
+                ComboTransition::None => {}
             }
         }
-        if chained_combo_step {
+        if !self.controller.combo.is_evading() && self.recent_forward_evade_s > 0.0 {
+            self.recent_forward_evade_s = (self.recent_forward_evade_s - dt).max(0.0);
+        }
+        if !self.is_in_combat_action() {
+            self.active_forward_dodge_strike = None;
+        }
+        if chained_combo_step || started_buffered_attack {
             // Re-lock facing & gentle gap-close onto target/nearest enemy on every buffered combo follow-up!
             self.apply_target_magnetism(Some(play));
         }
@@ -32581,12 +32953,14 @@ impl RedeemedPlaytest {
                 self.controller.combo.wield(),
                 WeaponWield::Unarmed | WeaponWield::UnarmedStyle
             );
+        let fwd_dodge_strike = self.active_forward_dodge_strike;
         if combat_active
             && self.active_vault.is_none()
             && !self.controller.combo.is_evading()
             && !self.shared_hitstop.is_frozen(PLAYER_ACTOR_ID)
             && (matches!(out.phase, MovePhase::Windup)
-                || (is_unarmed_now && matches!(out.phase, MovePhase::Active)))
+                || ((is_unarmed_now || fwd_dodge_strike.is_some())
+                    && matches!(out.phase, MovePhase::Active)))
         {
             let active_clip = self.active_clip_name().to_ascii_lowercase();
             let is_non_closing = active_clip.starts_with("rk_force_")
@@ -32594,9 +32968,14 @@ impl RedeemedPlaytest {
                 || active_clip.contains("evade")
                 || active_clip.contains("guard")
                 || active_clip.contains("parry");
+            let aim_search_r = match fwd_dodge_strike {
+                Some(ForwardDodgeStrikeKind::LightLunge) => 4.8,
+                Some(ForwardDodgeStrikeKind::HeavyAoeSweep) => 4.2,
+                None => 4.6,
+            };
             if !is_non_closing
                 && let Some(target_pos) =
-                    self.resolve_combat_aim_target(play.player.pos, play.player.facing, 4.6)
+                    self.resolve_combat_aim_target(play.player.pos, play.player.facing, aim_search_r)
             {
                 let origin = play.player.pos;
                 let delta = (target_pos - origin).truncate();
@@ -32607,6 +32986,10 @@ impl RedeemedPlaytest {
                     || active_clip.contains("ata_leap");
                 let max_engage_dist = if is_aerial_flip {
                     4.6
+                } else if fwd_dodge_strike == Some(ForwardDodgeStrikeKind::LightLunge) {
+                    4.6
+                } else if fwd_dodge_strike == Some(ForwardDodgeStrikeKind::HeavyAoeSweep) {
+                    3.9
                 } else if is_unarmed {
                     2.8
                 } else {
@@ -32633,6 +33016,11 @@ impl RedeemedPlaytest {
                     let dir = delta / dist;
                     let speed = if is_aerial_flip {
                         7.5
+                    } else if fwd_dodge_strike == Some(ForwardDodgeStrikeKind::LightLunge) {
+                        // Aggressive forward-dodge light pursuit lunge closing onto backpedaling foes!
+                        if matches!(out.phase, MovePhase::Windup) { 7.4 } else { 4.6 }
+                    } else if fwd_dodge_strike == Some(ForwardDodgeStrikeKind::HeavyAoeSweep) {
+                        if matches!(out.phase, MovePhase::Windup) { 5.6 } else { 3.4 }
                     } else if is_unarmed {
                         // Crisp athletic martial-arts step-in so fast 80 ms jabs/palms bridge
                         // into fist contact cleanly instead of whiffing short at 1.25 m!
@@ -34671,6 +35059,7 @@ impl RedeemedPlaytest {
                     e.time_since_hit_s = 10.0;
                     e.knockback_s = 0.0;
                     e.knockback_flinch_s = 0.0;
+                    e.backpedal_lock_s = 0.0;
                     e.knockback_vel = Vec3::ZERO;
                     e.duel_attack = None;
                     e.evade_cd_s = 0.0;
@@ -34804,6 +35193,9 @@ impl RedeemedPlaytest {
             }
             if e.knockback_flinch_s > 0.0 {
                 e.knockback_flinch_s = (e.knockback_flinch_s - dt).max(0.0);
+            }
+            if e.backpedal_lock_s > 0.0 {
+                e.backpedal_lock_s = (e.backpedal_lock_s - dt).max(0.0);
             }
             if e.guard_broken_s > 0.0 {
                 e.guard_broken_s = (e.guard_broken_s - dt).max(0.0);
@@ -37068,49 +37460,70 @@ impl RedeemedPlaytest {
                     } else if e.archetype.is_ranged() {
                         // RANGED SPECIALIST: maintain 5.5..9.5 m tactical spacing, chase up to leash range, fire Rapid Shot / Power Blast!
                         let dir = if dist > 1e-4 { to_player / dist } else { Vec2::X };
+                        let e_fwd = Vec2::new(e.facing.cos(), e.facing.sin());
                         let tangent = Vec2::new(-dir.y, dir.x) * e.strafe_dir;
                         let max_ranged_tokens = if mode == SparringMode::Gauntlet || e.is_module_hostile { 2 } else { 1 };
-                        let move_anims: &[&str] = if is_creature_rig {
-                            &["crun", "cwalk", "run", "walk", e.idle_clip, "cpause1"]
-                        } else {
-                            &["run", "walk", e.idle_clip]
-                        };
-                        let walk_anims: &[&str] = if is_creature_rig {
-                            &["cwalk", "crun", "walk", e.idle_clip, "cpause1"]
-                        } else {
-                            &["walk", e.idle_clip]
-                        };
+                        let backpedal_locked = e.backpedal_lock_s > 0.0;
+                        let mdl_name = scene
+                            .instances
+                            .get(e.instance)
+                            .map_or("", |inst| inst.placed.model.as_str());
+                        let can_skate = is_thruster_or_hover_droid(mdl_name, e.archetype, e.is_droid);
                         if dist < 5.0 && should_ranged_enemy_kite(eff_intel, e.is_low_intel_mining_droid()) {
-                            let move_dir = (-dir * 0.85 + tangent * 0.55).normalize_or_zero();
-                            let spd = 3.7 * diff_spd_mult;
-                            let e_z = e.pos.z;
-                            e.pos = clamp_move_with_obstacles(
-                                e.pos,
-                                Vec3::new(move_dir.x * spd * dt, move_dir.y * spd * dt, 0.0),
-                                0.42,
-                                &self.walkmesh,
-                                &self.closed_door_boxes,
-                                &self.solid_placeable_obstacles,
-                                &|x, y| self.walkmesh.ground_height_near(x, y, e_z, 1.2),
+                            let raw_dir = (-dir * 0.85 + tangent * 0.55).normalize_or_zero();
+                            let (move_dir, spd) = apply_enemy_backpedal_movement_rules(
+                                raw_dir,
+                                e_fwd,
+                                dir,
+                                3.7 * diff_spd_mult,
+                                backpedal_locked,
                             );
-                            moving_duel = true;
-                            set_enemy_animation_snappy(scene, e.instance, move_anims, 0.16);
+                            if spd > 0.05 {
+                                let e_z = e.pos.z;
+                                e.pos = clamp_move_with_obstacles(
+                                    e.pos,
+                                    Vec3::new(move_dir.x * spd * dt, move_dir.y * spd * dt, 0.0),
+                                    0.42,
+                                    &self.walkmesh,
+                                    &self.closed_door_boxes,
+                                    &self.solid_placeable_obstacles,
+                                    &|x, y| self.walkmesh.ground_height_near(x, y, e_z, 1.2),
+                                );
+                                moving_duel = true;
+                                if !can_skate {
+                                    let (run_cands, run_rate) =
+                                        combat_enemy_run_anim_and_rate(is_floating_saber, is_creature_rig, e.is_droid, spd);
+                                    set_enemy_animation_snappy_ex(scene, e.instance, run_cands, 0.14, false, run_rate, false);
+                                }
+                            }
                         } else if dist > 9.8 {
                             // Actively chase retreating player up to aggro leash range!
-                            let move_dir = (dir + tangent * 0.20).normalize_or_zero();
-                            let spd = 4.2 * hunter_spd_mult * diff_spd_mult;
-                            let e_z = e.pos.z;
-                            e.pos = clamp_move_with_obstacles(
-                                e.pos,
-                                Vec3::new(move_dir.x * spd * dt, move_dir.y * spd * dt, 0.0),
-                                0.42,
-                                &self.walkmesh,
-                                &self.closed_door_boxes,
-                                &self.solid_placeable_obstacles,
-                                &|x, y| self.walkmesh.ground_height_near(x, y, e_z, 1.2),
+                            let raw_dir = (dir + tangent * 0.20).normalize_or_zero();
+                            let (move_dir, spd) = apply_enemy_backpedal_movement_rules(
+                                raw_dir,
+                                e_fwd,
+                                dir,
+                                4.2 * hunter_spd_mult * diff_spd_mult,
+                                backpedal_locked,
                             );
-                            moving_duel = true;
-                            set_enemy_animation_snappy(scene, e.instance, move_anims, 0.16);
+                            if spd > 0.05 {
+                                let e_z = e.pos.z;
+                                e.pos = clamp_move_with_obstacles(
+                                    e.pos,
+                                    Vec3::new(move_dir.x * spd * dt, move_dir.y * spd * dt, 0.0),
+                                    0.42,
+                                    &self.walkmesh,
+                                    &self.closed_door_boxes,
+                                    &self.solid_placeable_obstacles,
+                                    &|x, y| self.walkmesh.ground_height_near(x, y, e_z, 1.2),
+                                );
+                                moving_duel = true;
+                                if !can_skate {
+                                    let (run_cands, run_rate) =
+                                        combat_enemy_run_anim_and_rate(is_floating_saber, is_creature_rig, e.is_droid, spd);
+                                    set_enemy_animation_snappy_ex(scene, e.instance, run_cands, 0.14, false, run_rate, false);
+                                }
+                            }
                         } else if e.duel_cooldown_s <= 0.0 && active_ranged_tokens < max_ranged_tokens && dist <= 13.5 {
                             active_ranged_tokens += 1;
                             e.attack_counter += 1;
@@ -37139,18 +37552,31 @@ impl RedeemedPlaytest {
                             };
                             set_enemy_animation_snappy(scene, e.instance, anims, 0.10);
                         } else {
-                            let e_z = e.pos.z;
-                            e.pos = clamp_move_with_obstacles(
-                                e.pos,
-                                Vec3::new(tangent.x * 2.2 * dt, tangent.y * 2.2 * dt, 0.0),
-                                0.42,
-                                &self.walkmesh,
-                                &self.closed_door_boxes,
-                                &self.solid_placeable_obstacles,
-                                &|x, y| self.walkmesh.ground_height_near(x, y, e_z, 1.2),
+                            let (move_dir, spd) = apply_enemy_backpedal_movement_rules(
+                                tangent,
+                                e_fwd,
+                                dir,
+                                2.2 * diff_spd_mult,
+                                backpedal_locked,
                             );
-                            moving_duel = true;
-                            set_enemy_animation_snappy(scene, e.instance, walk_anims, 0.16);
+                            if spd > 0.05 {
+                                let e_z = e.pos.z;
+                                e.pos = clamp_move_with_obstacles(
+                                    e.pos,
+                                    Vec3::new(move_dir.x * spd * dt, move_dir.y * spd * dt, 0.0),
+                                    0.42,
+                                    &self.walkmesh,
+                                    &self.closed_door_boxes,
+                                    &self.solid_placeable_obstacles,
+                                    &|x, y| self.walkmesh.ground_height_near(x, y, e_z, 1.2),
+                                );
+                                moving_duel = true;
+                                if !can_skate {
+                                    let (run_cands, run_rate) =
+                                        combat_enemy_run_anim_and_rate(is_floating_saber, is_creature_rig, e.is_droid, spd);
+                                    set_enemy_animation_snappy_ex(scene, e.instance, run_cands, 0.14, false, run_rate, false);
+                                }
+                            }
                         }
                     } else {
                         // MELEE & FORCE-BOSS ARCHETYPES (Malachor V Trio, Echani Master, Makashi, Swoop Goons & Wild Beasts):
@@ -37240,32 +37666,48 @@ impl RedeemedPlaytest {
                         } else if !has_token && dist <= 5.5 {
                             // Waiting melee circles aggressively ready to pounce the millisecond a token opens!
                             let dir = if dist > 1e-4 { to_player / dist } else { Vec2::X };
+                            let e_fwd = Vec2::new(e.facing.cos(), e.facing.sin());
                             let tangent = Vec2::new(-dir.y, dir.x) * e.strafe_dir;
                             let radial_bias = ((dist - 3.2) * 0.7).clamp(-1.0, 1.0);
-                            let move_dir = (tangent + dir * radial_bias).normalize_or_zero();
-                            let circle_spd = if e.archetype == EnemyArchetype::SithAssassin { 3.9 } else { 3.0 };
-                            let e_z = e.pos.z;
-                            e.pos = clamp_move_with_obstacles(
-                                e.pos,
-                                Vec3::new(move_dir.x * circle_spd * dt, move_dir.y * circle_spd * dt, 0.0),
-                                0.42,
-                                &self.walkmesh,
-                                &self.closed_door_boxes,
-                                &self.solid_placeable_obstacles,
-                                &|x, y| self.walkmesh.ground_height_near(x, y, e_z, 1.2),
+                            let raw_dir = (tangent + dir * radial_bias).normalize_or_zero();
+                            let raw_spd = if e.archetype == EnemyArchetype::SithAssassin { 3.9 } else { 3.0 };
+                            let (move_dir, circle_spd) = apply_enemy_backpedal_movement_rules(
+                                raw_dir,
+                                e_fwd,
+                                dir,
+                                raw_spd * diff_spd_mult,
+                                e.backpedal_lock_s > 0.0,
                             );
-                            moving_duel = true;
-                            let circle_anims: &[&str] = if is_floating_saber {
-                                &["runss", "walkss", "g2w1", e.idle_clip]
-                            } else if is_creature_rig {
-                                &["crun", "cwalk", e.idle_clip, "cpause1"]
-                            } else {
-                                &["run", "walk", e.idle_clip]
-                            };
-                            set_enemy_animation_snappy(scene, e.instance, circle_anims, 0.16);
+                            if circle_spd > 0.05 {
+                                let e_z = e.pos.z;
+                                e.pos = clamp_move_with_obstacles(
+                                    e.pos,
+                                    Vec3::new(move_dir.x * circle_spd * dt, move_dir.y * circle_spd * dt, 0.0),
+                                    0.42,
+                                    &self.walkmesh,
+                                    &self.closed_door_boxes,
+                                    &self.solid_placeable_obstacles,
+                                    &|x, y| self.walkmesh.ground_height_near(x, y, e_z, 1.2),
+                                );
+                                moving_duel = true;
+                                let mdl_name = scene
+                                    .instances
+                                    .get(e.instance)
+                                    .map_or("", |inst| inst.placed.model.as_str());
+                                if !is_thruster_or_hover_droid(mdl_name, e.archetype, e.is_droid) {
+                                    let (run_cands, run_rate) = combat_enemy_run_anim_and_rate(
+                                        is_floating_saber,
+                                        is_creature_rig,
+                                        e.is_droid,
+                                        circle_spd,
+                                    );
+                                    set_enemy_animation_snappy_ex(scene, e.instance, run_cands, 0.14, false, run_rate, false);
+                                }
+                            }
                         } else if dist > 2.55 {
                             // Actively chase the player across terrain all the way up to aggro leash range!
                             let dir = to_player / dist;
+                            let e_fwd = Vec2::new(e.facing.cos(), e.facing.sin());
                             let flank_bias = match e.archetype {
                                 EnemyArchetype::SithAssassin => 0.48,
                                 EnemyArchetype::EchaniMaster => 0.36,
@@ -37275,26 +37717,40 @@ impl RedeemedPlaytest {
                                 _ => 0.20,
                             };
                             let tangent = Vec2::new(-dir.y, dir.x) * e.strafe_dir * flank_bias;
-                            let move_dir = (dir + tangent).normalize_or_zero();
-                            let e_z = e.pos.z;
-                            e.pos = clamp_move_with_obstacles(
-                                e.pos,
-                                Vec3::new(move_dir.x * approach_spd * dt, move_dir.y * approach_spd * dt, 0.0),
-                                0.42,
-                                &self.walkmesh,
-                                &self.closed_door_boxes,
-                                &self.solid_placeable_obstacles,
-                                &|x, y| self.walkmesh.ground_height_near(x, y, e_z, 1.2),
+                            let raw_dir = (dir + tangent).normalize_or_zero();
+                            let (move_dir, eff_spd) = apply_enemy_backpedal_movement_rules(
+                                raw_dir,
+                                e_fwd,
+                                dir,
+                                approach_spd,
+                                e.backpedal_lock_s > 0.0,
                             );
-                            moving_duel = true;
-                            let chase_anims: &[&str] = if is_floating_saber {
-                                &["runss", "walkss", "g2w1", e.idle_clip]
-                            } else if is_creature_rig {
-                                &["crun", "cwalk", e.idle_clip, "cpause1"]
-                            } else {
-                                &["run", "walk", e.idle_clip]
-                            };
-                            set_enemy_animation_snappy(scene, e.instance, chase_anims, 0.14);
+                            if eff_spd > 0.05 {
+                                let e_z = e.pos.z;
+                                e.pos = clamp_move_with_obstacles(
+                                    e.pos,
+                                    Vec3::new(move_dir.x * eff_spd * dt, move_dir.y * eff_spd * dt, 0.0),
+                                    0.42,
+                                    &self.walkmesh,
+                                    &self.closed_door_boxes,
+                                    &self.solid_placeable_obstacles,
+                                    &|x, y| self.walkmesh.ground_height_near(x, y, e_z, 1.2),
+                                );
+                                moving_duel = true;
+                                let mdl_name = scene
+                                    .instances
+                                    .get(e.instance)
+                                    .map_or("", |inst| inst.placed.model.as_str());
+                                if !is_thruster_or_hover_droid(mdl_name, e.archetype, e.is_droid) {
+                                    let (run_cands, run_rate) = combat_enemy_run_anim_and_rate(
+                                        is_floating_saber,
+                                        is_creature_rig,
+                                        e.is_droid,
+                                        eff_spd,
+                                    );
+                                    set_enemy_animation_snappy_ex(scene, e.instance, run_cands, 0.12, false, run_rate, false);
+                                }
+                            }
                         } else if e.duel_cooldown_s <= 0.0 && dist <= 2.95 {
                             active_melee_tokens += 1;
                             e.attack_counter += 1;
@@ -37373,31 +37829,46 @@ impl RedeemedPlaytest {
                         } else if dist <= 3.8 && dist > 1.68 && eff_intel >= 0.45 {
                             // High-intel fighters strafe tactically between combos; Sith Assassin aggressively circles for flank!
                             let dir = to_player / dist;
+                            let e_fwd = Vec2::new(e.facing.cos(), e.facing.sin());
                             let tangent = Vec2::new(-dir.y, dir.x) * e.strafe_dir;
-                            let strafe_spd = match e.archetype {
+                            let raw_spd = match e.archetype {
                                 EnemyArchetype::SithAssassin => 3.5,
                                 EnemyArchetype::EchaniMaster => 3.1,
                                 _ => 2.3,
                             };
-                            let e_z = e.pos.z;
-                            e.pos = clamp_move_with_obstacles(
-                                e.pos,
-                                Vec3::new(tangent.x * strafe_spd * dt, tangent.y * strafe_spd * dt, 0.0),
-                                0.42,
-                                &self.walkmesh,
-                                &self.closed_door_boxes,
-                                &self.solid_placeable_obstacles,
-                                &|x, y| self.walkmesh.ground_height_near(x, y, e_z, 1.2),
+                            let (move_dir, strafe_spd) = apply_enemy_backpedal_movement_rules(
+                                tangent,
+                                e_fwd,
+                                dir,
+                                raw_spd * diff_spd_mult,
+                                e.backpedal_lock_s > 0.0,
                             );
-                            moving_duel = true;
-                            let strafe_anims: &[&str] = if is_floating_saber {
-                                &["walkss", "runss", "g2w1", e.idle_clip]
-                            } else if is_creature_rig {
-                                &["cwalk", "crun", e.idle_clip, "cpause1"]
-                            } else {
-                                &["walk", e.idle_clip]
-                            };
-                            set_enemy_animation_snappy(scene, e.instance, strafe_anims, 0.14);
+                            if strafe_spd > 0.05 {
+                                let e_z = e.pos.z;
+                                e.pos = clamp_move_with_obstacles(
+                                    e.pos,
+                                    Vec3::new(move_dir.x * strafe_spd * dt, move_dir.y * strafe_spd * dt, 0.0),
+                                    0.42,
+                                    &self.walkmesh,
+                                    &self.closed_door_boxes,
+                                    &self.solid_placeable_obstacles,
+                                    &|x, y| self.walkmesh.ground_height_near(x, y, e_z, 1.2),
+                                );
+                                moving_duel = true;
+                                let mdl_name = scene
+                                    .instances
+                                    .get(e.instance)
+                                    .map_or("", |inst| inst.placed.model.as_str());
+                                if !is_thruster_or_hover_droid(mdl_name, e.archetype, e.is_droid) {
+                                    let (run_cands, run_rate) = combat_enemy_run_anim_and_rate(
+                                        is_floating_saber,
+                                        is_creature_rig,
+                                        e.is_droid,
+                                        strafe_spd,
+                                    );
+                                    set_enemy_animation_snappy_ex(scene, e.instance, run_cands, 0.12, false, run_rate, false);
+                                }
+                            }
                         }
                     }
                 }
@@ -37517,39 +37988,58 @@ impl RedeemedPlaytest {
                 );
             }
 
-            // Guarantee walking/chasing/strafing droids (especially Peragus Mining Droid Mk2 `c_mk2_drd`
-            // / `c_drdmktwo`) play speed-matched `cwalk`/`crun` instead of gliding, AND emit authentic
-            // retail KOTOR II mechanical droid footstep sounds (`fs_metal_droid1/2`, `fs_metal_drhvy1/2`,
-            // `fs_floatdroid`) even while `external_control == true` skips `Scene::client_frame`!
-            if e.is_droid
-                && !e.is_turret
-                && e.archetype != EnemyArchetype::PrototypeFurnaceDroid
+            // Universal NO-SKATING combat locomotion enforcement:
+            // Every moving enemy in active combat MUST play a speed-matched RUN animation (`run`/`crun`/`runss`)
+            // — ZERO skating — UNLESS it is a thruster-powered or floating/hover droid (`is_thruster_or_hover_droid`).
+            // Also emits authentic retail KOTOR II mechanical droid footstep sounds for moving droids!
+            if !e.is_turret
                 && !rising
                 && e.duel_attack.is_none()
                 && e.knockback_s <= 0.0
                 && e.stun_s <= 0.0
                 && e.guard_broken_s <= 0.0
+                && e.evade_anim_s <= 0.0
+                && e.blocking_s <= 0.0
             {
                 let moved_m = (e.pos - prev_step_pos).truncate().length();
                 let move_speed = if dt > 1e-4 { moved_m / dt } else { 0.0 };
-                if moved_m > 0.004 && move_speed >= 0.35 {
-                    let (walk_cands, walk_rate) = droid_locomotion_anim_and_rate(move_speed);
-                    set_enemy_animation_snappy_ex(scene, e.instance, walk_cands, 0.14, false, walk_rate, false);
+                let thruster_or_hover = {
                     let mdl_name = scene
                         .instances
                         .get(e.instance)
                         .map_or("", |inst| inst.placed.model.as_str());
-                    let (step_snd, stride_m) = droid_walk_sound_for_model(mdl_name, e.footstep_parity);
-                    e.footstep_accum_m += moved_m;
-                    if e.footstep_accum_m >= stride_m {
-                        e.footstep_accum_m = (e.footstep_accum_m - stride_m).min(stride_m * 0.5);
-                        e.footstep_parity = e.footstep_parity.wrapping_add(1);
-                        tsl_render::sound_calls::push(tsl_render::sound_calls::Call::OneShot {
-                            sound: step_snd.to_string(),
-                            at: e.pos.to_array(),
-                            group: 18,
-                            pitch: if e.footstep_parity % 2 == 0 { 0.03 } else { -0.03 },
-                        });
+                    is_thruster_or_hover_droid(mdl_name, e.archetype, e.is_droid)
+                };
+                if moved_m > 0.004 && move_speed >= 0.25 {
+                    if e.aggro == EnemyAggroState::Aggro && !thruster_or_hover {
+                        let (run_cands, run_rate) = combat_enemy_run_anim_and_rate(
+                            is_floating_saber,
+                            is_creature_rig,
+                            e.is_droid,
+                            move_speed,
+                        );
+                        set_enemy_animation_snappy_ex(scene, e.instance, run_cands, 0.12, false, run_rate, false);
+                    } else if e.is_droid && !thruster_or_hover {
+                        let (walk_cands, walk_rate) = droid_locomotion_anim_and_rate(move_speed);
+                        set_enemy_animation_snappy_ex(scene, e.instance, walk_cands, 0.14, false, walk_rate, false);
+                    }
+                    if e.is_droid && e.archetype != EnemyArchetype::PrototypeFurnaceDroid {
+                        let mdl_name = scene
+                            .instances
+                            .get(e.instance)
+                            .map_or("", |inst| inst.placed.model.as_str());
+                        let (step_snd, stride_m) = droid_walk_sound_for_model(mdl_name, e.footstep_parity);
+                        e.footstep_accum_m += moved_m;
+                        if e.footstep_accum_m >= stride_m {
+                            e.footstep_accum_m = (e.footstep_accum_m - stride_m).min(stride_m * 0.5);
+                            e.footstep_parity = e.footstep_parity.wrapping_add(1);
+                            tsl_render::sound_calls::push(tsl_render::sound_calls::Call::OneShot {
+                                sound: step_snd.to_string(),
+                                at: e.pos.to_array(),
+                                group: 18,
+                                pitch: if e.footstep_parity % 2 == 0 { 0.03 } else { -0.03 },
+                            });
+                        }
                     }
                 }
             }
@@ -39093,6 +39583,8 @@ impl RedeemedPlaytest {
         let wield = self.controller.combo.wield();
         let armed = !self.weapon_kind.is_unarmed()
             && !matches!(wield, WeaponWield::Unarmed | WeaponWield::UnarmedStyle);
+        let is_fwd_heavy_aoe =
+            self.active_forward_dodge_strike == Some(ForwardDodgeStrikeKind::HeavyAoeSweep);
         let cur_segments: Vec<(Vec3, Vec3, f32)> = if non_attack {
             Vec::new()
         } else if armed {
@@ -39102,7 +39594,7 @@ impl RedeemedPlaytest {
             {
                 Vec::new()
             } else {
-                let blade_r = if lower_clip.contains("somersault")
+                let mut blade_r = if lower_clip.contains("somersault")
                     || lower_clip.contains("cleave")
                     || lower_clip.contains("djm_hvy")
                 {
@@ -39114,6 +39606,9 @@ impl RedeemedPlaytest {
                 } else {
                     0.13
                 };
+                if is_fwd_heavy_aoe {
+                    blade_r += 0.35;
+                }
                 saber_blade_segments_world_with_weapons(
                     scene,
                     player_inst,
@@ -39126,7 +39621,13 @@ impl RedeemedPlaytest {
                 )
             }
         } else {
-            unarmed_limb_segments_world(scene, player_inst, &clip_name)
+            let mut segs = unarmed_limb_segments_world(scene, player_inst, &clip_name);
+            if is_fwd_heavy_aoe {
+                for (_, _, r) in &mut segs {
+                    *r += 0.35;
+                }
+            }
+            segs
         };
 
         let combo_step_tag = self.controller.combo.combo_step().unwrap_or(99);
@@ -39173,7 +39674,7 @@ impl RedeemedPlaytest {
             self.active_sweep.hit_generic_instances.clear();
         }
 
-        if cur_segments.is_empty() {
+        if cur_segments.is_empty() && !is_fwd_heavy_aoe {
             if std::env::var_os("TSL_SWEEP_DEBUG").is_some() {
                 println!("SWEEP_DBG[{clip_name}]: EMPTY cur_segments! armed={armed} saber={:?}", self.saber_instance);
             }
@@ -39194,7 +39695,8 @@ impl RedeemedPlaytest {
             }
         }
 
-        let heavy = self.special_clip.as_ref().is_some_and(|s| s.is_heavy)
+        let heavy = is_fwd_heavy_aoe
+            || self.special_clip.as_ref().is_some_and(|s| s.is_heavy)
             || self.controller.combo.is_current_strike_heavy()
             || is_heavy_clip(&clip_name);
 
@@ -39232,6 +39734,40 @@ impl RedeemedPlaytest {
             }
             if let Some((contact_pos, zone)) = best {
                 hits_to_apply.push((e_idx, contact_pos, zone));
+            }
+        }
+
+        // Forward Dodge + Heavy (`Y`) wide AoE cleave: catch every living enemy inside the wide
+        // 240-deg forward sweep (`<= 3.25 m`) or 360-deg close ring (`<= 2.25 m`) so crowded foes all
+        // take the lower-damage sweeping bump/interrupt cleanly!
+        if is_fwd_heavy_aoe {
+            let p_fwd = Vec2::new(play.player.facing.cos(), play.player.facing.sin());
+            for (e_idx, enemy) in self.enemies.iter().enumerate() {
+                if !enemy.is_alive()
+                    || self.active_sweep.hit_enemies.contains(&e_idx)
+                    || hits_to_apply.iter().any(|(i, _, _)| *i == e_idx)
+                {
+                    continue;
+                }
+                let live_enemy_pos = scene
+                    .instances
+                    .get(enemy.instance)
+                    .map(|i| i.base.w_axis.truncate())
+                    .filter(|p| p.is_finite())
+                    .unwrap_or(enemy.pos);
+                let delta = live_enemy_pos - play.player.pos;
+                if delta.z.abs() > 2.2 {
+                    continue;
+                }
+                let d_xy = delta.truncate();
+                let dist = d_xy.length();
+                let in_arc = dist <= FORWARD_DODGE_HEAVY_AOE_CLOSE_RADIUS_M
+                    || (dist <= FORWARD_DODGE_HEAVY_AOE_ARC_RADIUS_M
+                        && dist > 1e-4
+                        && (d_xy / dist).dot(p_fwd) >= -0.50);
+                if in_arc {
+                    hits_to_apply.push((e_idx, live_enemy_pos + Vec3::Z * 1.05, HitZone::Torso));
+                }
             }
         }
 
@@ -39347,6 +39883,9 @@ impl RedeemedPlaytest {
         let dir = (target_pos - play.player.pos).normalize_or_zero();
         let target_actor = (target_inst as ActorId) + 100;
 
+        let fwd_dodge_strike = self.active_forward_dodge_strike;
+        let is_fwd_light_lunge = fwd_dodge_strike == Some(ForwardDodgeStrikeKind::LightLunge);
+        let is_fwd_heavy_aoe = fwd_dodge_strike == Some(ForwardDodgeStrikeKind::HeavyAoeSweep);
         let combo_depth = self.controller.combo.combo_depth();
         let is_neutral_heavy = self.controller.combo.is_neutral_heavy() || (combo_depth == 0 && heavy);
         let is_deep_finisher = self.controller.combo.is_deep_finisher();
@@ -39410,6 +39949,7 @@ impl RedeemedPlaytest {
         let can_trigger_evade =
             is_neutral_heavy || assassin_agile_evade_ok || (target_cage_prof.is_some() && (heavy || cage_lunge_evade));
         if sidestep_chance > 0
+            && !is_fwd_light_lunge
             && (self.sparring_mode.is_combat_ai_active() || self.enemies[e_idx].is_module_hostile)
             && can_trigger_evade
             && !is_flank
@@ -39419,7 +39959,9 @@ impl RedeemedPlaytest {
             && self.enemies[e_idx].evade_cd_s <= 0.0
             && (scene.rand.rand() % 100) < sidestep_chance
         {
-            let use_backstep = target_cage_prof.is_some() && (self.enemies[e_idx].attack_counter % 2 == 1);
+            let use_backstep = self.enemies[e_idx].backpedal_lock_s <= 0.0
+                && target_cage_prof.is_some()
+                && (self.enemies[e_idx].attack_counter % 2 == 1);
             let perp = Vec2::new(-dir.y, dir.x) * self.enemies[e_idx].strafe_dir;
             self.enemies[e_idx].strafe_dir = -self.enemies[e_idx].strafe_dir;
             self.enemies[e_idx].evade_cd_s = if let Some(prof) = target_cage_prof {
@@ -39709,6 +40251,21 @@ impl RedeemedPlaytest {
                 self.shared_hitstop.trigger_impact(PLAYER_ACTOR_ID, target_actor, HitstopKind::Block, Some(dir));
                 play.follow.add_combat_impulse(dir, 0.014, 0.09);
                 self.trigger_player_impact_impulse(play, 0.35, -dir);
+                if is_fwd_light_lunge {
+                    // Forward-dodge lunge still pins & interrupts even through guard (NOT a full stun!).
+                    self.enemies[e_idx].backpedal_lock_s = self.enemies[e_idx]
+                        .backpedal_lock_s
+                        .max(FORWARD_DODGE_LIGHT_BACKPEDAL_LOCK_S);
+                    self.enemies[e_idx].duel_attack = None;
+                    clear_enemy_telegraph_vfx(scene, &mut self.enemies[e_idx]);
+                    self.enemies[e_idx].stagger_s = self.enemies[e_idx].stagger_s.max(0.32);
+                    self.enemies[e_idx].knockback_vel = Vec3::new(dir.x * 1.75, dir.y * 1.75, 0.0);
+                    self.enemies[e_idx].knockback_s = self.enemies[e_idx].knockback_s.max(0.12);
+                    self.show_banner("FORWARD LUNGE! BACKPEDAL LOCKED", 1.15);
+                    self.damage_enemy_with_scale(e_idx, chip, false, false, false, "LUNGE PIN!", melee_scale_mode, scene, play.player.pos, play.player.facing);
+                    self.queue_rumble(0.30, 0.38, 50);
+                    return;
+                }
                 self.enemies[e_idx].blocked_light_streak += 1;
                 self.damage_enemy_with_scale(e_idx, chip, false, false, false, "BLOCKED!", melee_scale_mode, scene, play.player.pos, play.player.facing);
                 self.queue_rumble(0.22, 0.30, 45);
@@ -39930,7 +40487,14 @@ impl RedeemedPlaytest {
             self.resolve_stealth_attack_check(if heavy { 10 } else { 8 }, play.player.pos, Some(scene));
         }
         let plague_vuln = if self.enemies[e_idx].plague_s > 0.0 { 1.16 } else { 1.0 };
-        let dmg = (strike_out.final_damage * plague_vuln).round().max(1.0) as i32;
+        let fwd_aoe_dmg_scale = if is_fwd_heavy_aoe {
+            FORWARD_DODGE_HEAVY_AOE_DMG_MULT
+        } else {
+            1.0
+        };
+        let dmg = (strike_out.final_damage * plague_vuln * fwd_aoe_dmg_scale)
+            .round()
+            .max(1.0) as i32;
 
         // Track Niman Saber-to-Force weave window (2.0 s after any saber contact) & refund Crit Momentum / Affinity FP!
         if self.weapon_kind.is_lightsaber() {
@@ -39945,8 +40509,10 @@ impl RedeemedPlaytest {
         }
 
         // Critical Strike Fortitude-Save Stun (with Boss CC Diminishing Returns!).
+        // Forward-dodge lunge (`X`) and AoE sweep (`Y`) intentionally deliver a crisp bump/interrupt
+        // rather than a full stun!
         let mut crit_stunned = false;
-        if strike_out.triggers_crit_stun_save {
+        if strike_out.triggers_crit_stun_save && fwd_dodge_strike.is_none() {
             let save = resolve_saving_throw(
                 self.enemies[e_idx].enemy_saves,
                 SaveKind::Fortitude,
@@ -39991,7 +40557,8 @@ impl RedeemedPlaytest {
         // Non-instant Posture / Guard Damage (`1.65x` Heavy poise instead of instant `= enemy.guard`!).
         // Trained Unarmed Cage Fighters refuse to be guard-break stunlocked by blind Light jab spam:
         // Light blows soften their guard down to 18 (priming a Heavy `Y`, Deep Finisher, or Perfect Parry to shatter it!).
-        let raw_poise_drain = strike_out.posture_damage + combo_poise_bonus;
+        let raw_poise_drain = (strike_out.posture_damage + combo_poise_bonus)
+            * if is_fwd_heavy_aoe { 0.65 } else { 1.0 };
         let poise_drain = if target_cage_prof.is_some() && !heavy && !is_deep_finisher {
             raw_poise_drain.min(16.0)
         } else {
@@ -40136,7 +40703,32 @@ impl RedeemedPlaytest {
                 Some(dir),
             )
         } else {
-            if heavy {
+            if is_fwd_light_lunge || is_fwd_heavy_aoe {
+                // Forward-dodge melee buff: crisp bump/interrupt (NOT a full stun!) for BOTH `X` and `Y`.
+                // `X` (LightLunge) also pins the opponent's feet so they cannot move backwards!
+                self.enemies[e_idx].duel_attack = None;
+                clear_enemy_telegraph_vfx(scene, &mut self.enemies[e_idx]);
+                self.enemies[e_idx].stagger_s = self.enemies[e_idx]
+                    .stagger_s
+                    .max(if is_fwd_heavy_aoe { 0.42 } else { 0.38 });
+                let bump_spd = if is_fwd_heavy_aoe { 2.45 } else { 2.05 };
+                self.enemies[e_idx].knockback_vel = Vec3::new(dir.x * bump_spd, dir.y * bump_spd, 0.0);
+                self.enemies[e_idx].knockback_s = self.enemies[e_idx]
+                    .knockback_s
+                    .max(if is_fwd_heavy_aoe { 0.16 } else { 0.14 });
+                let flinch_cands = enemy_hit_flinch_candidates(&self.enemies[e_idx], is_fwd_heavy_aoe);
+                set_enemy_animation_snappy_ex(scene, target_inst, &flinch_cands, 0.06, false, 1.15, true);
+                if is_fwd_light_lunge {
+                    self.enemies[e_idx].backpedal_lock_s = self.enemies[e_idx]
+                        .backpedal_lock_s
+                        .max(FORWARD_DODGE_LIGHT_BACKPEDAL_LOCK_S);
+                    self.show_banner("FORWARD LUNGE! BACKPEDAL LOCKED", 1.15);
+                    self.queue_rumble(0.38, 0.46, 60);
+                } else {
+                    self.show_banner("FORWARD SWEEP! CROWD INTERRUPTED", 1.20);
+                    self.queue_rumble(0.62, 0.72, 75);
+                }
+            } else if heavy {
                 let interrupted_lord_cast = self.enemies[e_idx].duel_attack.is_some_and(|a| {
                     matches!(
                         a.kind,
@@ -40342,6 +40934,10 @@ impl RedeemedPlaytest {
         let finisher_prefix_owned = move_display_name.to_ascii_uppercase();
         let prefix = if let Some(fc) = force_combo {
             fc.banner
+        } else if is_fwd_light_lunge {
+            "LUNGE PIN!"
+        } else if is_fwd_heavy_aoe {
+            "SWEEP BUMP!"
         } else if is_deep_finisher {
             finisher_prefix_owned.as_str()
         } else if crit_stunned {
@@ -40729,6 +41325,8 @@ impl RedeemedPlaytest {
         self.pending_evade_vfx = false;
         self.evade_mid_vfx_s = None;
         self.evade_world_dir = None;
+        self.recent_forward_evade_s = 0.0;
+        self.active_forward_dodge_strike = None;
         self.active_vault = None;
         self.gun_kata_vault = None;
         self.pending_sniper_shots.clear();
@@ -40752,6 +41350,7 @@ impl RedeemedPlaytest {
         self.unarmed_ring_bout = false;
         self.polar_vision_active = false;
         self.pending_polar_vision_ko = false;
+        self.pending_unarmed_ring_ko = false;
         self.boss_scream_bark = None;
         self.boss_scream_cooldown_s = 0.0;
         self.last_boss_bark_time_s = -100.0;
@@ -41248,6 +41847,10 @@ impl PlaytestHook for RedeemedPlaytest {
         std::mem::take(&mut self.pending_polar_vision_ko)
     }
 
+    fn take_unarmed_ring_ko_request(&mut self) -> bool {
+        std::mem::take(&mut self.pending_unarmed_ring_ko)
+    }
+
     fn take_interact_door_request(&mut self) -> bool {
         if !self.live_enabled {
             self.pending_interact_door = false;
@@ -41577,9 +42180,10 @@ impl PlaytestHook for RedeemedPlaytest {
             }
             // `LT + A` activates the currently selected bottom-left action bar slot (Medpac/Repair/Buff/Mine)
             // cleanly in BOTH exploration and combat without ever colliding with `LB`/`RB` target cycling!
-            if self.controls.pad_bind(PadAction::GuardFocus).is_down(&now)
-                && PadBind::A.just_pressed(&prev, &now)
-            {
+            let guard_bind = self.controls.pad_bind(PadAction::GuardFocus);
+            let guard_down = guard_bind.is_down(&now);
+            let guard_was = guard_bind.is_down(&prev);
+            if guard_down && PadBind::A.just_pressed(&prev, &now) {
                 self.lt_combo_used = true;
                 self.activate_action_bar_slot(self.action_bar.selected_slot, scene, play.as_deref_mut());
                 return true;
@@ -41589,12 +42193,38 @@ impl PlaytestHook for RedeemedPlaytest {
                 return self.locked_enemy.is_some();
             }
             if self.controls.pad_bind(PadAction::LightAttack).just_pressed(&prev, &now) {
-                if self.controls.pad_bind(PadAction::GuardFocus).is_down(&now) {
+                if guard_down {
+                    self.lt_combo_used = true;
                     self.try_quick_throw_grenade(scene, play.as_deref_mut());
                 } else {
                     self.trigger_light_in_scene(Some(scene), play.as_deref_mut());
                 }
                 return true;
+            }
+            // Pulling `LT` (`GuardFocus`) while hostiles are nearby or when able to guard/parry
+            // MUST immediately raise Guard & open the Perfect Parry window (waking combat mode on
+            // frame 0 of an ambush!) and consume `LT` cleanly so it NEVER leaks to vanilla input!
+            let any_living_enemy = self.enemies.iter().any(|e| e.is_alive());
+            if guard_down && (any_living_enemy || !self.is_campaign_live()) && self.can_guard_or_parry() {
+                self.guard_pad_held = true;
+                if !guard_was {
+                    self.guard_press_age_s = 0.0;
+                    self.lt_hold_s = 0.0;
+                    self.lt_press_at = Some(Instant::now());
+                    self.lt_combo_used = false;
+                } else {
+                    self.lt_hold_s = self.lt_press_at.map_or(0.0, |t0| t0.elapsed().as_secs_f32());
+                }
+                self.guard_active = true;
+                self.combat_mode = true;
+                self.combat_exit_linger_s = COMBAT_EXIT_LINGER_S;
+                return true;
+            } else if !guard_down && guard_was {
+                self.guard_pad_held = false;
+                self.guard_active = self.can_guard_or_parry() && (self.guard_key_held || self.guard_drive_held);
+                self.lt_hold_s = 0.0;
+                self.lt_press_at = None;
+                self.lt_combo_used = false;
             }
             // In live campaign exploration with party companions (e.g. T3-M4 + 3C-FD in the `001ebo`
             // Garage), yield `Y` unconsumed to `window.rs` (`0x2a -> KeyCode::KeyV -> Solo Mode`) so
@@ -49009,6 +49639,7 @@ mod tests {
             action_anim_s: 0.4,
             evade_vel: Vec2::new(5.0, 0.0),
             evade_rem_s: 0.22,
+            ranged_wield: 0,
             weapon_bolt_style: WeaponBoltStyle::RedBlaster,
         });
         pt.pending_sim_kills.push(999);
@@ -49276,6 +49907,7 @@ mod tests {
                 knockback_vel: Vec3::ZERO,
                 knockback_s: 0.0,
                 knockback_flinch_s: 0.0,
+            backpedal_lock_s: 0.0,
                 dead_respawn_s: None,
                 lightning_beam_s: 0.0,
                 telegraph_vfx_active: false,
@@ -49696,6 +50328,7 @@ mod tests {
             knockback_vel: Vec3::ZERO,
             knockback_s: 0.0,
             knockback_flinch_s: 0.0,
+            backpedal_lock_s: 0.0,
             dead_respawn_s: None,
             lightning_beam_s: 0.0,
             telegraph_vfx_active: false,
@@ -49793,6 +50426,7 @@ mod tests {
             knockback_vel: Vec3::new(15.0, 10.0, 0.0),
             knockback_s: 0.5,
             knockback_flinch_s: 0.0,
+            backpedal_lock_s: 0.0,
             dead_respawn_s: None,
             lightning_beam_s: 0.0,
             telegraph_vfx_active: false,
@@ -49981,6 +50615,7 @@ mod tests {
                 knockback_vel: Vec3::ZERO,
                 knockback_s: 0.0,
                 knockback_flinch_s: 0.0,
+            backpedal_lock_s: 0.0,
                 dead_respawn_s: None,
                 lightning_beam_s: 0.0,
                 telegraph_vfx_active: false,
@@ -50131,6 +50766,7 @@ mod tests {
             knockback_vel: Vec3::ZERO,
             knockback_s: 0.0,
             knockback_flinch_s: 0.0,
+            backpedal_lock_s: 0.0,
             dead_respawn_s: None,
             lightning_beam_s: 0.0,
             telegraph_vfx_active: false,
@@ -50437,6 +51073,7 @@ difficulty = 1.00
                 knockback_vel: Vec3::ZERO,
                 knockback_s: 0.0,
                 knockback_flinch_s: 0.0,
+            backpedal_lock_s: 0.0,
                 dead_respawn_s: None,
                 lightning_beam_s: 0.0,
                 telegraph_vfx_active: false,
@@ -50766,6 +51403,7 @@ difficulty = 1.00
             knockback_vel: Vec3::ZERO,
             knockback_s: 0.0,
             knockback_flinch_s: 0.0,
+            backpedal_lock_s: 0.0,
             dead_respawn_s: None,
             lightning_beam_s: 0.0,
             telegraph_vfx_active: false,
@@ -50952,6 +51590,7 @@ difficulty = 1.00
             knockback_vel: Vec3::ZERO,
             knockback_s: 0.0,
             knockback_flinch_s: 0.0,
+            backpedal_lock_s: 0.0,
             dead_respawn_s: None,
             lightning_beam_s: 0.0,
             telegraph_vfx_active: false,
@@ -51170,6 +51809,7 @@ difficulty = 1.00
             knockback_vel: Vec3::ZERO,
             knockback_s: 0.0,
             knockback_flinch_s: 0.0,
+            backpedal_lock_s: 0.0,
             dead_respawn_s: None,
             lightning_beam_s: 0.0,
             telegraph_vfx_active: false,
@@ -51443,6 +52083,7 @@ difficulty = 1.00
             knockback_vel: Vec3::ZERO,
             knockback_s: 0.0,
             knockback_flinch_s: 0.0,
+            backpedal_lock_s: 0.0,
             dead_respawn_s: None,
             lightning_beam_s: 0.0,
             telegraph_vfx_active: false,
@@ -51806,6 +52447,7 @@ difficulty = 1.00
             knockback_vel: Vec3::ZERO,
             knockback_s: 0.0,
             knockback_flinch_s: 0.0,
+            backpedal_lock_s: 0.0,
             dead_respawn_s: None,
             lightning_beam_s: 0.0,
             telegraph_vfx_active: false,
@@ -52070,6 +52712,7 @@ difficulty = 1.00
             knockback_vel: Vec3::ZERO,
             knockback_s: 0.0,
             knockback_flinch_s: 0.0,
+            backpedal_lock_s: 0.0,
             dead_respawn_s: None,
             lightning_beam_s: 0.0,
             telegraph_vfx_active: false,
@@ -52325,6 +52968,7 @@ difficulty = 1.00
             knockback_vel: Vec3::ZERO,
             knockback_s: 0.0,
             knockback_flinch_s: 0.0,
+            backpedal_lock_s: 0.0,
             dead_respawn_s: None,
             lightning_beam_s: 0.0,
             telegraph_vfx_active: false,
@@ -52564,6 +53208,7 @@ difficulty = 1.00
             knockback_vel: Vec3::ZERO,
             knockback_s: 0.0,
             knockback_flinch_s: 0.0,
+            backpedal_lock_s: 0.0,
             dead_respawn_s: None,
             lightning_beam_s: 0.0,
             telegraph_vfx_active: false,
@@ -52634,7 +53279,7 @@ difficulty = 1.00
         );
         assert_eq!(
             combat_locomotion_candidates(false, true, false, WeaponWield::DualWield, WeaponKind::MeleeDualWield)[0],
-            "runds"
+            "rk_dwm_run"
         );
         assert_eq!(
             combat_locomotion_candidates(false, true, false, WeaponWield::TwoHand, WeaponKind::MeleeTwoHand)[0],
@@ -53244,6 +53889,7 @@ difficulty = 1.00
             action_anim_s: 0.46,
             evade_vel: Vec2::new(1.0, 0.0),
             evade_rem_s: 0.20,
+            ranged_wield: 0,
             weapon_bolt_style: WeaponBoltStyle::RedBlaster,
         });
         pt.active_combat_companion_poses
@@ -53385,6 +54031,7 @@ difficulty = 1.00
             action_anim_s: 0.0,
             evade_vel: Vec2::ZERO,
             evade_rem_s: 0.0,
+            ranged_wield: 0,
             weapon_bolt_style: WeaponBoltStyle::RedBlaster,
         });
         pt.stats.force_tiers.set_tier(ForcePower::Speed, 2);
@@ -53613,6 +54260,7 @@ difficulty = 1.00
                 knockback_vel: Vec3::ZERO,
                 knockback_s: 0.0,
                 knockback_flinch_s: 0.0,
+            backpedal_lock_s: 0.0,
                 dead_respawn_s: None,
                 lightning_beam_s: 0.0,
                 telegraph_vfx_active: false,
@@ -54600,6 +55248,7 @@ difficulty = 1.00
                 knockback_vel: Vec3::ZERO,
                 knockback_s: 0.0,
                 knockback_flinch_s: 0.0,
+            backpedal_lock_s: 0.0,
                 dead_respawn_s: None,
                 lightning_beam_s: 0.0,
                 telegraph_vfx_active: false,
@@ -54918,7 +55567,7 @@ difficulty = 1.00
             solo_ring_bout: true,
             unarmed_ring_bout: false,
             polar_vision_active: true,
-            ..ring_snap
+            ..ring_snap.clone()
         };
         pt.apply_sim_snapshot_inner(&polar_snap);
         assert!(pt.polar_vision_active && !pt.unarmed_ring_bout);
@@ -54929,5 +55578,512 @@ difficulty = 1.00
             "Polar Vision MUST keep Exile's Force powers 100% ENABLED!"
         );
         assert!(pt.stats.fp < fp_before, "Successful Polar Vision Force Push must consume FP");
+
+        // 3. Unarmed Ring Bout KO must clamp MC to 1 HP, end fight cleanly (no Game Over / player_dead),
+        //    emit `take_unarmed_ring_ko_request()`, and announce `THE VICTOR IS [OPPONENT]`!
+        pt.apply_sim_snapshot_inner(&ring_snap);
+        pt.player_dead = false;
+        pt.stats.hp = 10.0;
+        pt.banner = None;
+        pt.trigger_player_death("Iron-Knuckle Torv", &mut scene, Some(&mut play));
+        assert!(!pt.player_dead, "Unarmed ring KO must NEVER kill PC or trigger Game Over");
+        assert_eq!(pt.stats.hp, 1.0, "Unarmed ring KO must clamp PC to 1 HP");
+        assert!(!pt.unarmed_ring_bout && !pt.combat_mode, "Unarmed ring KO must end active bout");
+        assert!(pt.take_unarmed_ring_ko_request(), "Unarmed ring KO must emit sim abort request");
+        assert_eq!(
+            pt.banner.as_ref().map(|(s, _, _)| s.as_str()),
+            Some("THE VICTOR IS IRON-KNUCKLE TORV")
+        );
+    }
+
+    #[test]
+    fn enemy_backpedal_moves_at_40_percent_and_backpedal_lock_stops_retreat() {
+        let to_player = Vec2::X;
+        let facing = Vec2::X;
+
+        // 1. Forward movement keeps 100% speed.
+        let (fwd_dir, fwd_spd) =
+            apply_enemy_backpedal_movement_rules(Vec2::X, facing, to_player, 4.0, false);
+        assert!((fwd_dir - Vec2::X).length() < 1e-4);
+        assert!((fwd_spd - 4.0).abs() < 1e-4);
+
+        // 2. Pure backwards retreat moves at strictly 40% speed (`0.40x`).
+        let (back_dir, back_spd) =
+            apply_enemy_backpedal_movement_rules(-Vec2::X, facing, to_player, 4.0, false);
+        assert!((back_dir + Vec2::X).length() < 1e-4);
+        assert!(
+            (back_spd - 1.6).abs() < 1e-4,
+            "Backwards movement must be 40% speed (expected 1.6, got {back_spd})"
+        );
+
+        // 3. Diagonal kiting away from player also drops to 40% speed.
+        let kite_dir = Vec2::new(-0.85, 0.55).normalize();
+        let (_, kite_spd) =
+            apply_enemy_backpedal_movement_rules(kite_dir, facing, to_player, 3.7, false);
+        assert!(
+            (kite_spd - 3.7 * ENEMY_BACKPEDAL_SPEED_MULT).abs() < 1e-4,
+            "Diagonal backpedal kiting must move at 40% speed"
+        );
+
+        // 4. Backpedal lock (Forward Dodge + X lunge) stops pure backwards movement completely!
+        let (locked_dir, locked_spd) =
+            apply_enemy_backpedal_movement_rules(-Vec2::X, facing, to_player, 4.0, true);
+        assert_eq!(locked_dir, Vec2::ZERO);
+        assert_eq!(locked_spd, 0.0, "Backpedal lock must prevent moving backwards");
+
+        // 5. Backpedal lock strips the negative radial component from diagonal retreat.
+        let (stripped_dir, stripped_spd) =
+            apply_enemy_backpedal_movement_rules(kite_dir, facing, to_player, 4.0, true);
+        assert!(
+            stripped_dir.dot(to_player) >= -1e-4,
+            "Backpedal-locked movement must never have a negative radial component"
+        );
+        assert!(stripped_spd > 0.0 && stripped_spd < 4.0);
+    }
+
+    #[test]
+    fn combat_anti_skate_forces_run_animations_except_thruster_and_hover_droids() {
+        // Humanoids, beasts, and bipedal walking droids MUST NOT skate — they always run in combat!
+        assert!(!is_thruster_or_hover_droid("n_sithcom", EnemyArchetype::SwoopGoon, false));
+        assert!(!is_thruster_or_hover_droid("c_cannok", EnemyArchetype::WildBeast, false));
+        assert!(!is_thruster_or_hover_droid("c_mk2_drd", EnemyArchetype::MandalorianGunslinger, true));
+        assert!(!is_thruster_or_hover_droid("c_hk50", EnemyArchetype::Hk50AssassinDroid, true));
+
+        // Thruster-powered & floating/hover droids legitimately skate/hover.
+        assert!(is_thruster_or_hover_droid("c_mk1_drd", EnemyArchetype::PrototypeFurnaceDroid, true));
+        assert!(is_thruster_or_hover_droid("c_drdprobe", EnemyArchetype::MandalorianGunslinger, true));
+        assert!(is_thruster_or_hover_droid("c_drdastro", EnemyArchetype::MandalorianGunslinger, true));
+        assert!(is_thruster_or_hover_droid("c_drdg0t0", EnemyArchetype::MandalorianGunslinger, true));
+        assert!(is_thruster_or_hover_droid("c_hover_drd", EnemyArchetype::MandalorianGunslinger, true));
+
+        // Every combat-moving non-thruster rig prioritizes RUN clips first (`run`/`crun`/`runss`),
+        // even at low 1.0 m/s backpedal speeds (40% speed)!
+        let (hum_cands, hum_rate) = combat_enemy_run_anim_and_rate(false, false, false, 1.5);
+        assert_eq!(hum_cands[0], "run");
+        assert!(hum_rate >= 0.70);
+
+        let (cr_cands, cr_rate) = combat_enemy_run_anim_and_rate(false, true, true, 1.5);
+        assert_eq!(cr_cands[0], "crun");
+        assert!(cr_rate >= 0.75);
+
+        let (saber_cands, saber_rate) = combat_enemy_run_anim_and_rate(true, false, false, 1.8);
+        assert_eq!(saber_cands[0], "runss");
+        assert!(saber_rate >= 0.75);
+    }
+
+    #[test]
+    fn forward_dodge_light_lunge_pins_backpedal_and_heavy_aoe_bumps_crowd_without_full_stun() {
+        let Some((mut scene, mut play, mut pt)) = build_minimal_test_playtest("pfbam") else { return };
+        pt.combat_mode = true;
+        pt.sparring_mode = SparringMode::ActiveDuel;
+        pt.weapon_kind = WeaponKind::MeleeOneHand;
+        pt.stats.trained_combat_anims = true;
+        pt.stats.str_base = 16;
+        pt.stats.dex_base = 14;
+        let player_inst = play.instance.expect("player instance");
+        play.player.pos = Vec3::ZERO;
+        play.player.facing = 0.0; // Facing +X
+
+        // Ensure 2 live enemies in front & flanking arc (within 3.25m AoE sweep!).
+        let base_inst = pt.enemies.first().map_or(player_inst, |e| e.instance);
+        pt.enemies.truncate(2);
+        while pt.enemies.len() < 2 {
+            pt.enemies.push(SparringEnemy {
+                name: "Mercenary Flanker".to_string(),
+                sim_id: None,
+                archetype: EnemyArchetype::SwoopGoon,
+                is_boss: false,
+                is_droid: false,
+                is_beast: false,
+                is_turret: false,
+                is_floating_saber: false,
+                min_one_hp: false,
+                is_plot: false,
+                last_sim_hp: 500,
+                active: true,
+                instance: base_inst,
+                head_instance: None,
+                saber_instance: None,
+                armed: true,
+                hand_grip: HandGripPoseSolver::default(),
+                spawn_pos: Vec3::new(2.5, 1.4, 0.0),
+                pos: Vec3::new(2.5, 1.4, 0.0),
+                facing: std::f32::consts::PI,
+                hp: 500,
+                max_hp: 500,
+                guard: 100.0,
+                max_guard: 100.0,
+                enemy_saves: default_enemy_saves(EnemyArchetype::SwoopGoon, false),
+                ac: 5,
+                attack_bonus: 4,
+                sim_level: 4,
+                has_los: true,
+                world_los_clear: true,
+                boss_cc_dr: BossCcDiminishingReturns::new(),
+                shocked_s: 0.0,
+                cryo_slow_s: 0.0,
+                cryo_crit_vuln: 0.0,
+                suppressive_slow_s: 0.0,
+                suppressive_slow_frac: 0.0,
+                has_active_buffs: false,
+                idle_clip: "g2r1",
+                flinch_clip: "g2d1",
+                attack_clip: "g2a1",
+                stagger_s: 0.0,
+                stun_s: 0.0,
+                insanity_s: 0.0,
+                plague_s: 0.0,
+                plague_tick_s: 0.0,
+                mind_tricked_s: 0.0,
+                scorch_marks: Vec::new(),
+                trauma: CreatureTrauma::default(),
+                severed_arm: false,
+                detached_saber_attach: None,
+                blocking_s: 0.0,
+                guard_broken_s: 0.0,
+                light_hits_taken_streak: 0,
+                blocked_light_streak: 0,
+                time_since_hit_s: 10.0,
+                knockback_vel: Vec3::ZERO,
+                knockback_s: 0.0,
+                knockback_flinch_s: 0.0,
+                backpedal_lock_s: 0.0,
+                dead_respawn_s: None,
+                lightning_beam_s: 0.0,
+                telegraph_vfx_active: false,
+                getup_s: 0.0,
+                duel_attack: None,
+                duel_cooldown_s: 1.0,
+                evade_cd_s: 0.0,
+                evade_anim_s: 0.0,
+                strafe_dir: 1.0,
+                strafe_timer_s: 1.0,
+                attack_counter: 0,
+                is_module_hostile: true,
+                aggro: EnemyAggroState::Aggro,
+                reaggro_grace_s: 0.0,
+                return_stuck_s: 0.0,
+                memory: EnemyEncounterMemory::default(),
+                remembered_banner_shown: false,
+                cage_fighter_tier: 0,
+                live_torso_anchor: Vec3::new(2.5, 1.4, 1.1),
+                dark_fury_active: false,
+                dark_fury_triggered: false,
+                furnace_droid: None,
+                weapon_bolt_style: WeaponBoltStyle::RedBlaster,
+                energy_shield_hp: 0,
+                energy_shield_max_hp: 0,
+                mocap_flinch_cd_s: 0.0,
+                is_exploding_droid: false,
+                death_exploded: false,
+                footstep_accum_m: 0.0,
+                footstep_parity: 0,
+            });
+        }
+        for (idx, pos) in [(0usize, Vec3::new(1.8, 0.0, 0.0)), (1usize, Vec3::new(2.5, 1.4, 0.0))] {
+            let e = &mut pt.enemies[idx];
+            e.active = true;
+            e.hp = 500;
+            e.max_hp = 500;
+            e.ac = 5;
+            e.guard = 100.0;
+            e.max_guard = 100.0;
+            e.pos = pos;
+            e.stun_s = 0.0;
+            e.stagger_s = 0.0;
+            e.backpedal_lock_s = 0.0;
+            e.duel_attack = Some(ActiveDuelAttack {
+                kind: if idx == 0 { DuelAttackKind::LightCombo } else { DuelAttackKind::UnblockableHeavy },
+                elapsed_s: 0.15,
+                hits_fired: 0,
+                telegraph_vfx_fired: false,
+            });
+        }
+
+        // 1. Forward Dodge + Light (`X`) -> pins backpedal + bump interrupts (ZERO full stun!).
+        pt.active_forward_dodge_strike = Some(ForwardDodgeStrikeKind::LightLunge);
+        pt.guaranteed_counter_crit_s = 1.0; // Guarantee hit + test that even crits do NOT full-stun!
+        pt.resolve_melee_hit_on_sparring_enemy(
+            0,
+            Vec3::new(1.8, 0.0, 1.0),
+            HitZone::Torso,
+            "rk_ls_l1",
+            false,
+            true,
+            &mut scene,
+            &mut play,
+        );
+        assert!(
+            pt.enemies[0].backpedal_lock_s >= 2.0,
+            "Forward Dodge + X lunge must lock enemy backpedaling (got {:.2}s)",
+            pt.enemies[0].backpedal_lock_s
+        );
+        assert!(pt.enemies[0].duel_attack.is_none(), "Forward Dodge + X must interrupt active enemy attack");
+        assert!(pt.enemies[0].stagger_s >= 0.30, "Forward Dodge + X must apply crisp bump interrupt");
+        assert_eq!(pt.enemies[0].stun_s, 0.0, "Forward Dodge + X must NOT full-stun!");
+
+        // 2. Compare normal Heavy (`Y`) vs Forward Dodge + Heavy (`Y`) individual damage + wide AoE bump!
+        pt.enemies[0].hp = 500;
+        pt.enemies[0].guard = 100.0;
+        pt.enemies[0].guard_broken_s = 0.0;
+        pt.enemies[0].stun_s = 0.0;
+        pt.enemies[0].stagger_s = 0.0;
+        pt.active_forward_dodge_strike = None;
+        pt.guaranteed_counter_crit_s = 1.0;
+        pt.resolve_melee_hit_on_sparring_enemy(
+            0,
+            Vec3::new(1.8, 0.0, 1.0),
+            HitZone::Torso,
+            "rk_ls_hvy_cleave",
+            true,
+            true,
+            &mut scene,
+            &mut play,
+        );
+        let normal_heavy_dmg = 500 - pt.enemies[0].hp;
+
+        // Now trigger Forward Dodge + Heavy (`Y`) AoE sweep across BOTH enemies!
+        pt.enemies[0].hp = 500;
+        pt.enemies[0].guard = 100.0;
+        pt.enemies[0].guard_broken_s = 0.0;
+        pt.enemies[0].stun_s = 0.0;
+        pt.enemies[0].stagger_s = 0.0;
+        pt.enemies[0].duel_attack = Some(ActiveDuelAttack {
+            kind: DuelAttackKind::LightCombo,
+            elapsed_s: 0.15,
+            hits_fired: 0,
+            telegraph_vfx_fired: false,
+        });
+        pt.enemies[1].hp = 500;
+        pt.enemies[1].guard = 100.0;
+        pt.enemies[1].guard_broken_s = 0.0;
+        pt.enemies[1].stun_s = 0.0;
+        pt.enemies[1].stagger_s = 0.0;
+        if let Some(inst) = scene.instances.get_mut(pt.enemies[1].instance) {
+            inst.base = glam::Mat4::from_translation(pt.enemies[1].pos);
+        }
+        pt.active_forward_dodge_strike = Some(ForwardDodgeStrikeKind::HeavyAoeSweep);
+        pt.guaranteed_counter_crit_s = 1.0;
+        pt.resolve_melee_hit_on_sparring_enemy(
+            0,
+            Vec3::new(1.8, 0.0, 1.0),
+            HitZone::Torso,
+            "rk_ls_hvy_cleave",
+            true,
+            true,
+            &mut scene,
+            &mut play,
+        );
+        let fwd_heavy_dmg = 500 - pt.enemies[0].hp;
+        assert!(
+            fwd_heavy_dmg < normal_heavy_dmg,
+            "Forward Dodge + Y AoE sweep must deal less individual damage than normal Heavy ({fwd_heavy_dmg} vs {normal_heavy_dmg})"
+        );
+        assert!(pt.enemies[0].duel_attack.is_none(), "Forward Dodge + Y must interrupt enemy attack");
+        assert!(pt.enemies[0].stagger_s >= 0.35, "Forward Dodge + Y must apply crisp bump interrupt");
+        assert_eq!(pt.enemies[0].stun_s, 0.0, "Forward Dodge + Y must NOT full-stun!");
+
+        // Verify wide AoE sweep hits enemy 1 at 2.86m too during `step_swept_hitboxes`!
+        let _ = player_inst;
+        pt.shared_hitstop.step(0.5);
+        pt.enemies[0].hp = 500;
+        pt.enemies[1].hp = 500;
+        pt.enemies[1].stun_s = 0.0;
+        pt.enemies[1].stagger_s = 0.0;
+        pt.enemies[1].duel_attack = Some(ActiveDuelAttack {
+            kind: DuelAttackKind::UnblockableHeavy,
+            elapsed_s: 0.2,
+            hits_fired: 0,
+            telegraph_vfx_fired: false,
+        });
+        pt.active_sweep.hit_enemies.clear();
+        pt.active_sweep.fallback_hit_timer_s = 0.15;
+        pt.active_forward_dodge_strike = Some(ForwardDodgeStrikeKind::HeavyAoeSweep);
+        pt.step_swept_hitboxes(0.016, false, &mut scene, &mut play);
+        assert!(
+            pt.active_sweep.hit_enemies.contains(&1),
+            "Forward Dodge + Y AoE sweep must reach flanking crowd enemy at 2.86 m"
+        );
+        assert!(
+            pt.enemies[1].duel_attack.is_none() && pt.enemies[1].stagger_s >= 0.35,
+            "Forward Dodge + Y AoE sweep must bump-interrupt every crowd enemy hit"
+        );
+        assert_eq!(pt.enemies[1].stun_s, 0.0, "Crowd enemy bumped by Forward Dodge + Y must NOT full-stun!");
+    }
+
+    #[test]
+    fn atton_companion_and_player_blaster_shooting_animations_play_weapon_matched_clips() {
+        // 1. Companion firing clip routing matches single pistol, dual pistols, rifle, and droid cleanly!
+        let atton_pistol = companion_ranged_fire_clips(CompanionRole::AttonGunslinger, 1, false);
+        assert_eq!(atton_pistol[0], "rk_blaster_pistol_rapid");
+        assert!(atton_pistol.contains(&"b5a1"), "Single pistol must fall back to retail b5a1 (not rifle b7a1 first)");
+        let atton_sniper = companion_ranged_fire_clips(CompanionRole::AttonGunslinger, 1, true);
+        assert_eq!(atton_sniper[0], "rk_blaster_pistol_sniper");
+        assert!(atton_sniper.contains(&"b5a3"));
+
+        let atton_dual = companion_ranged_fire_clips(CompanionRole::AttonGunslinger, 2, false);
+        assert_eq!(atton_dual[0], "rk_blaster_dual_rapid");
+        assert!(atton_dual.contains(&"b6a1"));
+
+        let atton_rifle = companion_ranged_fire_clips(CompanionRole::AttonGunslinger, 3, false);
+        assert_eq!(atton_rifle[0], "rk_blaster_rifle_rapid");
+        assert!(atton_rifle.contains(&"b7a1"));
+
+        let atton_ready = companion_ready_stance_clips(CompanionRole::AttonGunslinger, 1);
+        assert_eq!(atton_ready[0], "rk_gf_pistol_stance");
+        assert!(atton_ready.contains(&"g5r1"));
+        assert!(!atton_ready.contains(&"g8r1"), "Atton must hold pistol ready stance, NEVER unarmed g8r1!");
+
+        // 2. Live `step_party_companions` with Atton firing: snaps transition <= 0.05s, sets full
+        //    `action_anim_s >= 0.45s` (never cut off at 0.28s!), and plays pistol shoot clip on scene!
+        let Some((mut scene, mut play, mut pt)) = build_minimal_test_playtest("pmbim") else { return };
+        pt.combat_mode = true;
+        pt.overlay_in_dialog = false;
+        let player_inst = play.instance.expect("player instance");
+        let atton_inst = pt.enemies.first().map_or(player_inst, |e| e.instance);
+        // Place enemy at 7.0 m (Atton's ideal firing lane!) and mark aggroed.
+        if pt.enemies.is_empty() {
+            pt.enemies.push(SparringEnemy {
+                name: "Telos Mercenary".to_string(),
+                sim_id: None,
+                archetype: EnemyArchetype::SwoopGoon,
+                is_boss: false,
+                is_droid: false,
+                is_beast: false,
+                is_turret: false,
+                is_floating_saber: false,
+                min_one_hp: false,
+                is_plot: false,
+                last_sim_hp: 300,
+                active: true,
+                instance: atton_inst,
+                head_instance: None,
+                saber_instance: None,
+                armed: true,
+                hand_grip: HandGripPoseSolver::default(),
+                spawn_pos: Vec3::new(7.0, 0.0, 0.0),
+                pos: Vec3::new(7.0, 0.0, 0.0),
+                facing: std::f32::consts::PI,
+                hp: 300,
+                max_hp: 300,
+                guard: 100.0,
+                max_guard: 100.0,
+                enemy_saves: default_enemy_saves(EnemyArchetype::SwoopGoon, false),
+                ac: 10,
+                attack_bonus: 4,
+                sim_level: 4,
+                has_los: true,
+                world_los_clear: true,
+                boss_cc_dr: BossCcDiminishingReturns::new(),
+                shocked_s: 0.0,
+                cryo_slow_s: 0.0,
+                cryo_crit_vuln: 0.0,
+                suppressive_slow_s: 0.0,
+                suppressive_slow_frac: 0.0,
+                has_active_buffs: false,
+                idle_clip: "g2r1",
+                flinch_clip: "g2d1",
+                attack_clip: "g2a1",
+                stagger_s: 0.0,
+                stun_s: 0.0,
+                insanity_s: 0.0,
+                plague_s: 0.0,
+                plague_tick_s: 0.0,
+                mind_tricked_s: 0.0,
+                scorch_marks: Vec::new(),
+                trauma: CreatureTrauma::default(),
+                severed_arm: false,
+                detached_saber_attach: None,
+                blocking_s: 0.0,
+                guard_broken_s: 0.0,
+                light_hits_taken_streak: 0,
+                blocked_light_streak: 0,
+                time_since_hit_s: 10.0,
+                knockback_vel: Vec3::ZERO,
+                knockback_s: 0.0,
+                knockback_flinch_s: 0.0,
+                backpedal_lock_s: 0.0,
+                dead_respawn_s: None,
+                lightning_beam_s: 0.0,
+                telegraph_vfx_active: false,
+                getup_s: 0.0,
+                duel_attack: None,
+                duel_cooldown_s: 1.0,
+                evade_cd_s: 0.0,
+                evade_anim_s: 0.0,
+                strafe_dir: 1.0,
+                strafe_timer_s: 1.0,
+                attack_counter: 0,
+                is_module_hostile: true,
+                aggro: EnemyAggroState::Aggro,
+                reaggro_grace_s: 0.0,
+                return_stuck_s: 0.0,
+                memory: EnemyEncounterMemory::default(),
+                remembered_banner_shown: false,
+                cage_fighter_tier: 0,
+                live_torso_anchor: Vec3::new(7.0, 0.0, 1.1),
+                dark_fury_active: false,
+                dark_fury_triggered: false,
+                furnace_droid: None,
+                weapon_bolt_style: WeaponBoltStyle::RedBlaster,
+                energy_shield_hp: 0,
+                energy_shield_max_hp: 0,
+                mocap_flinch_cd_s: 0.0,
+                is_exploding_droid: false,
+                death_exploded: false,
+                footstep_accum_m: 0.0,
+                footstep_parity: 0,
+            });
+        } else {
+            pt.enemies.truncate(1);
+            pt.enemies[0].active = true;
+            pt.enemies[0].hp = 300;
+            pt.enemies[0].max_hp = 300;
+            pt.enemies[0].aggro = EnemyAggroState::Aggro;
+            pt.enemies[0].pos = Vec3::new(7.0, 0.0, 0.0);
+        }
+        play.player.pos = Vec3::new(-2.0, 0.0, 0.0);
+        pt.companion_brains = vec![CompanionRuntime {
+            sim_id: 777,
+            scene_inst: atton_inst,
+            tag: "atton".to_string(),
+            name: "Atton".to_string(),
+            brain: CompanionCombatBrain::new(CompanionRole::AttonGunslinger, Vec3::ZERO),
+            action_anim_s: 0.0,
+            evade_vel: Vec2::ZERO,
+            evade_rem_s: 0.0,
+            ranged_wield: 1,
+            weapon_bolt_style: WeaponBoltStyle::RedBlaster,
+        }];
+        pt.step_party_companions(0.016, &mut scene, &play);
+        let atton_rt = &pt.companion_brains[0];
+        assert!(
+            atton_rt.action_anim_s >= 0.45,
+            "Atton shooting anim hold must allow full clip playback (>= 0.45s, got {:.3}s)",
+            atton_rt.action_anim_s
+        );
+        let inst = &scene.instances[atton_inst];
+        assert!(
+            inst.transition <= 0.055,
+            "Atton shooting transition must be snappy (<= 0.05s, got {:.3}s)",
+            inst.transition
+        );
+        let playing = inst.animations.first().map(String::as_str).unwrap_or("");
+        assert!(
+            playing.starts_with("rk_blaster_pistol_") || playing.starts_with("b5a"),
+            "Atton must play pistol shooting clip, got `{playing}`"
+        );
+
+        // 3. Player-controlled Atton shooting keeps `has_active_combat_engagement()` active while
+        //    `blaster_anim_remaining_s > 0.0` so `play.pose_override` stays active for shooting!
+        pt.combat_mode = false;
+        pt.sim_in_combat = false;
+        pt.locked_enemy = None;
+        pt.combat_exit_linger_s = 0.0;
+        pt.blaster_anim_remaining_s = 0.40;
+        assert!(
+            pt.has_active_combat_engagement(),
+            "Active player blaster shooting animation must keep PoseGraph engaged!"
+        );
     }
 }

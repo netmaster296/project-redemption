@@ -225,10 +225,10 @@ impl Striding for SceneMotion<'_, '_> {
         [self.gait.drive_max, self.gait.drive_walk, self.gait.drive_run]
     }
     fn stealth_flags(&self) -> u16 {
-        0
+        u16::from(self.c.stealth)
     }
-    fn has_feat(&self, _feat: u16) -> bool {
-        false
+    fn has_feat(&self, feat: u16) -> bool {
+        feat == 0xc5 && self.c.stealth_run
     }
     fn forward_speed(&self) -> f32 {
         self.forward

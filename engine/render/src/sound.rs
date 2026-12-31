@@ -149,6 +149,11 @@ impl tsl_net::client::session_apply::SessionHost for SoundObjects<'_> {
     }
 }
 
+/// Group-volume scale for custom looping WAV scores (e.g. `bridge_malachor_loop.wav`) matching
+/// vanilla KOTOR II `prioritygroups.2da` `STREAMS_MUSIC` (`64 / 127 ≈ 0.504`) so custom scores
+/// sit at the exact same level as retail module music instead of blasting +6 dB hotter.
+const CUSTOM_MUSIC_GROUP_SCALE: f32 = 0.52;
+
 impl Sound {
     /// Selects an authentic KOTOR II battle track row from `ambientmusic.2da` when the active
     /// area's GIT `MusicBattle` is empty (e.g. peaceful hubs like `601dan` when sparring or fighting).
@@ -386,7 +391,7 @@ impl Sound {
             server_ambient: None,
             custom_music: None,
             custom_music_path: None,
-            custom_music_gain: 0.95,
+            custom_music_gain: (0.85 * CUSTOM_MUSIC_GROUP_SCALE),
             custom_music_ducked: false,
             custom_chatter: None,
             custom_chatter_gain_scale: 0.85,
@@ -651,7 +656,13 @@ impl Sound {
                 }
                 tsl_render::sound_calls::Call::MusicVolume(volume) => {
                     // : the music slider and priority group 2's volume.
-                    self.system.set_music_volume(volume, true);
+                    let mus = volume.clamp(0.0, 1.0);
+                    self.system.set_music_volume(mus, true);
+                    self.custom_music_gain = (mus * CUSTOM_MUSIC_GROUP_SCALE).clamp(0.0, 1.0);
+                    if let Some(vid) = self.custom_music {
+                        let g = self.custom_music_gain * if self.custom_music_ducked { 0.42 } else { 1.0 };
+                        self.mixer.lock().unwrap_or_else(|e| e.into_inner()).update(vid, (g, g), 0);
+                    }
                     println!("sound: SetMusicVolume({volume}):, the music's group volume set");
                     continue;
                 }
@@ -810,7 +821,7 @@ impl Sound {
                 tsl_render::sound_calls::Call::MusicSlider(v) => {
                     let mus = v.clamp(0.0, 1.0);
                     self.system.set_music_volume(mus, true);
-                    self.custom_music_gain = (mus * 0.95).clamp(0.0, 1.0);
+                    self.custom_music_gain = (mus * CUSTOM_MUSIC_GROUP_SCALE).clamp(0.0, 1.0);
                     if let Some(vid) = self.custom_music {
                         let g = self.custom_music_gain * if self.custom_music_ducked { 0.42 } else { 1.0 };
                         self.mixer.lock().unwrap_or_else(|e| e.into_inner()).update(vid, (g, g), 0);
@@ -859,7 +870,7 @@ impl Sound {
                     }
                     self.system.set_effects_volume(sfx);
                     self.system.set_music_volume(mus, true);
-                    self.custom_music_gain = (mus * 0.90).clamp(0.0, 1.0);
+                    self.custom_music_gain = (mus * CUSTOM_MUSIC_GROUP_SCALE).clamp(0.0, 1.0);
                     if let Some(vid) = self.custom_music {
                         let g = self.custom_music_gain * if self.custom_music_ducked { 0.42 } else { 1.0 };
                         self.mixer.lock().unwrap_or_else(|e| e.into_inner()).update(vid, (g, g), 0);

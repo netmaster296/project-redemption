@@ -1943,10 +1943,10 @@ impl Scene {
         }
         let alpha = if on { 0.35 } else { 1.0 };
         self.set_alpha(instance, alpha);
-        let children: Vec<usize> = (0..self.instances.len())
-            .filter(|&k| self.instances[k].attach.is_some_and(|(b, _)| b == instance))
+        let descendants: Vec<usize> = (0..self.instances.len())
+            .filter(|&k| k != instance && self.instances[k].attach.is_some() && self.top_instance(k) == instance)
             .collect();
-        for child in children {
+        for child in descendants {
             self.set_alpha(child, alpha);
         }
     }

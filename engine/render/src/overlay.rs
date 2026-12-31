@@ -357,6 +357,12 @@ pub trait Overlay {
     fn abort_polar_vision_ko(&mut self, _scene: &mut Scene, _play: Option<&mut Play>) -> bool {
         false
     }
+    /// Non-lethal KO abort for any Galactic Unarmed Fighting Circuit cage bout: clamps Exile to
+    /// 1 HP, stands down hostile challengers, restores stowed weapons, and unlocks/opens the ring
+    /// door instead of triggering Game Over.
+    fn abort_unarmed_ring_ko(&mut self, _scene: &mut Scene, _play: Option<&mut Play>) -> bool {
+        false
+    }
     /// Declares party companion sim IDs currently driven by an external combat controller
     /// (with their live world `(sim_id, position, facing_rad)`) so `PlaySim::mirror_creatures`
     /// yields ownership without rubber-banding while keeping `tsl-sim` coordinates in sync.

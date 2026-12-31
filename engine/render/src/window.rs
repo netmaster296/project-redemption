@@ -870,6 +870,8 @@ pub struct SimCompanionRef {
     pub tag: String,
     pub name: String,
     pub is_ranged: bool,
+    /// Ranged weapon stance classification (`0 = melee/unarmed`, `1 = single pistol`, `2 = dual pistols`, `3 = rifle/heavy`).
+    pub ranged_wield: u8,
     /// Authentic ranged projectile style & SFX from the companion's equipped ranged weapon.
     pub weapon_bolt_style: WeaponBoltStyle,
     /// Live HP / Max HP / FP in `tsl-sim` (supports Force Chain Heal sync between Exile <-> Kreia).
@@ -1970,6 +1972,20 @@ impl SimPartySnapshot {
             let off_w = weapon_in_slot(&c.data, 0x20);
             let is_ranged = main_w.as_ref().is_some_and(|w| w.is_blaster)
                 || off_w.as_ref().is_some_and(|w| w.is_blaster);
+            let ranged_wield = if !is_ranged {
+                0
+            } else if main_w.as_ref().is_some_and(|w| w.is_blaster)
+                && off_w.as_ref().is_some_and(|w| w.is_blaster)
+            {
+                2
+            } else if main_w
+                .as_ref()
+                .is_some_and(|w| w.is_blaster && matches!(w.wield_type, 5 | 6))
+            {
+                3
+            } else {
+                1
+            };
             let comp_name = creature_display_name(server, &c.data, cid);
             let comp_tag = String::from_utf8_lossy(&c.data.object.tag).into_owned();
             let weapon_bolt_style = main_w
@@ -2006,6 +2022,7 @@ impl SimPartySnapshot {
                 tag: comp_tag,
                 name: comp_name,
                 is_ranged,
+                ranged_wield,
                 weapon_bolt_style,
                 current_hp: comp_cur_hp,
                 max_hp: comp_max_hp,
@@ -2738,6 +2755,13 @@ pub trait PlaytestHook {
         false
     }
 
+    /// Drains a one-shot non-lethal KO abort request for Galactic Unarmed Fighting Circuit cage
+    /// bouts so Exile drops to 1 HP, the bout ends cleanly (`THE VICTOR IS [OPPONENT]`), stowed
+    /// weapons restore, and Game Over never triggers.
+    fn take_unarmed_ring_ko_request(&mut self) -> bool {
+        false
+    }
+
     /// Party companions currently driven by the real-time combat controller (`(sim_id, pos, facing_rad)`).
     /// Empty out of combat so `PlaySim` resumes native follow formation cleanly.
     fn active_combat_companions(&self) -> Vec<(u32, Vec3, f32)> {
@@ -3220,6 +3244,10 @@ impl FramePacer {
         }
     }
 
+    pub fn reset(&mut self) {
+        self.next_deadline = None;
+    }
+
     pub fn target_frame_duration(fps_limit: u32) -> Option<std::time::Duration> {
         if fps_limit == 0 {
             None
@@ -3390,6 +3418,10 @@ pub struct Viewer {
     fps_limit: u32,
     /// Precision hybrid sleep + spin frame pacer (`0` = pure zero-wait uncapped rendering).
     frame_pacer: FramePacer,
+    /// Dedicated 60 Hz frame pacer for full-window movie/cutscene takeovers so unlocked
+    /// `FpsLimit=0` (`Mailbox`/`Immediate`) swapchains never spin at 1,500+ FPS and starve
+    /// background video/PNG decoder threads.
+    takeover_pacer: FramePacer,
     /// The overlay asked for the main menu (`Request::MainMenu`): the window closes after this frame's requests.
     leave_to_menu: bool,
     instance: wgpu::Instance,
@@ -3532,11 +3564,15 @@ impl Viewer {
             let kills = pt.take_sim_kills();
             let surrenders = pt.take_sim_surrenders();
             let polar_ko = pt.take_polar_vision_ko_request();
+            let ring_ko = pt.take_unarmed_ring_ko_request();
             let vitals = pt.take_sim_vitals_sync();
             let enemy_hps = pt.take_sim_enemy_hp_sync();
             if let Some(o) = self.overlay.as_mut() {
                 if polar_ko {
                     let _ = o.abort_polar_vision_ko(&mut self.scene, self.play.as_mut());
+                }
+                if ring_ko {
+                    let _ = o.abort_unarmed_ring_ko(&mut self.scene, self.play.as_mut());
                 }
                 for surr_id in surrenders {
                     o.trigger_sim_boss_surrender(surr_id, &mut self.scene);
@@ -3730,6 +3766,7 @@ impl Viewer {
             vsync: true,
             fps_limit: 0,
             frame_pacer: FramePacer::new(0),
+            takeover_pacer: FramePacer::new(60),
             instance: crate::gpu::preferred_wgpu_instance(),
             keys: HashSet::new(),
             pad: None,
@@ -4170,6 +4207,13 @@ impl Viewer {
                     self.last_sim_snap = None;
                     self.sim_snap_dirty = true;
                 }
+                if pt.take_unarmed_ring_ko_request()
+                    && let Some(o) = self.overlay.as_mut()
+                    && o.abort_unarmed_ring_ko(&mut self.scene, Some(play))
+                {
+                    self.last_sim_snap = None;
+                    self.sim_snap_dirty = true;
+                }
                 for surr_id in pt.take_sim_surrenders() {
                     if let Some(o) = self.overlay.as_mut() {
                         o.trigger_sim_boss_surrender(surr_id, &mut self.scene);
@@ -4362,6 +4406,22 @@ struct PadStep {
     walk: bool,
 }
 
+/// Converts raw analog stick input into a clean 360-degree unit drive vector + radial walk gate.
+/// Keeping `drive` unit-length prevents `CamRelative::control` from double-halving cardinal slow-walks
+/// (which stalled below `1.0 m/s` or snapped 2x faster when crossing diagonal normalization) and fixes
+/// full 45-degree diagonal stick pushes (`~0.707, ~0.707`) falsely triggering slow-walk.
+fn pad_drive_step(frame: &crate::gamepad::PadFrame) -> PadStep {
+    let lx = frame.left.0.clamp(-1.0, 1.0);
+    let ly = frame.left.1.clamp(-1.0, 1.0);
+    let mag = lx.hypot(ly);
+    let (drive, walk) = if mag < crate::gamepad::DEAD_ZONE {
+        ((0.0, 0.0), false)
+    } else {
+        ((lx / mag, ly / mag), mag < 0.75)
+    };
+    PadStep { drive, look: crate::gamepad::look_input(frame), walk }
+}
+
 impl Viewer {
     /// The controller once a frame: its sticks, and each pressed button as the key the game's menu key of that button
     /// is (gamepad::menu_events for the play class, then the key the viewer has for the event): A the default action
@@ -4475,8 +4535,7 @@ impl Viewer {
                 }
                 self.sim_snap_dirty = true;
             }
-            let drive = gamepad::drive_input(&frame);
-            return PadStep { drive, look: gamepad::look_input(&frame), walk: drive != (0.0, 0.0) && (drive.0.abs() < 0.75 && drive.1.abs() < 0.75) };
+            return pad_drive_step(&frame);
         }
         let mut pad_events = gamepad::menu_events(class, &records, false);
         // Let Left Stick edges also navigate menus, Level Up, Workbench, Lab Station, and dialogs
@@ -4625,7 +4684,11 @@ impl Viewer {
                 }
                 self.sim_snap_dirty = true;
             }
-            if lt_pressed
+            // In `Class::Play` (exploration & combat), ONLY `RT` changes party — `LT` is strictly
+            // reserved for Guard / Perfect Parry (and `LT + A/X/Y` combos) and must NEVER trigger
+            // an accidental party switch! Keep `LT` previous-character cycling strictly in `Class::Gui`.
+            if class == Class::Gui
+                && lt_pressed
                 && let Some(o) = self.overlay.as_mut()
             {
                 o.switch_party(false);
@@ -4683,8 +4746,7 @@ impl Viewer {
         } else {
             self.pad_stick_dir = (0, 0);
         }
-        let drive = gamepad::drive_input(&frame);
-        PadStep { drive, look: gamepad::look_input(&frame), walk: drive != (0.0, 0.0) && (drive.0.abs() < 0.75 && drive.1.abs() < 0.75) }
+        pad_drive_step(&frame)
     }
 
     /// What the overlay asked this frame: a slot loaded in place of the scene, or the game
@@ -5841,6 +5903,7 @@ impl ApplicationHandler for Viewer {
                     self.takeover = o.takeover();
                     if self.takeover.is_some() {
                         self.arcade_black_handoff = 0;
+                        self.takeover_pacer.reset();
                         // Drain Pause(MOVIE_OR_LOAD) / CutsceneSilence BEFORE the takeover plays frame 0!
                         if let Some(f) = &mut self.flush_sound {
                             f(&self.scene);
@@ -5861,6 +5924,7 @@ impl ApplicationHandler for Viewer {
                             t.draw(&a.gpu.device, &a.gpu.queue, &view, a.config.format, (a.config.width, a.config.height));
                         }
                         frame.present();
+                        self.takeover_pacer.pace();
                     } else if let Some(t) = self.takeover.take() {
                         let seconds = t.finish();
                         if let Some(o) = self.overlay.as_mut() {
@@ -5869,6 +5933,8 @@ impl ApplicationHandler for Viewer {
                         if let Some(f) = &mut self.flush_sound {
                             f(&self.scene);
                         }
+                        self.takeover_pacer.reset();
+                        self.frame_pacer.reset();
                         self.last = Instant::now();
                     }
                     return;
@@ -8175,5 +8241,31 @@ mod redeemed_platform_tests {
         // Switching to Unlimited clears pacing immediately.
         pacer.set_limit(0);
         assert_eq!(pacer.plan_step(t0 + std::time::Duration::from_millis(251)), None);
+    }
+
+    #[test]
+    fn pad_drive_step_normalizes_analog_walk_and_full_diagonal_run_cleanly() {
+        use crate::gamepad::PadFrame;
+        // Deadzone respected.
+        let dead = pad_drive_step(&PadFrame { left: (0.10, 0.20), ..PadFrame::default() });
+        assert_eq!(dead.drive, (0.0, 0.0));
+        assert!(!dead.walk);
+
+        // Straight gentle slow-walk (0.0, 0.35): unit vector + walk=true (never double-halved below 1 m/s!).
+        let slow_fwd = pad_drive_step(&PadFrame { left: (0.0, 0.35), ..PadFrame::default() });
+        assert!(slow_fwd.walk);
+        assert!((slow_fwd.drive.0).abs() < 1e-5 && (slow_fwd.drive.1 - 1.0).abs() < 1e-5);
+
+        // Gentle off-axis slow-walk (0.10, 0.45): exact radial unit direction + walk=true (zero square-deadzone snap!).
+        let slow_diag = pad_drive_step(&PadFrame { left: (0.10, 0.45), ..PadFrame::default() });
+        assert!(slow_diag.walk);
+        let len = slow_diag.drive.0.hypot(slow_diag.drive.1);
+        assert!((len - 1.0).abs() < 1e-5);
+        assert!((slow_diag.drive.0 / slow_diag.drive.1 - (0.10 / 0.45)).abs() < 1e-4);
+
+        // Full 45-degree diagonal stick push (~0.707, ~0.707): mag ~ 1.0 >= 0.75 -> RUN (`walk=false`)!
+        let run_diag = pad_drive_step(&PadFrame { left: (0.707, 0.707), ..PadFrame::default() });
+        assert!(!run_diag.walk, "full 45-deg diagonal stick must RUN, not falsely drop into slow-walk");
+        assert!((run_diag.drive.0.hypot(run_diag.drive.1) - 1.0).abs() < 1e-5);
     }
 }
