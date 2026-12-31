@@ -22,8 +22,13 @@ use crate::menu_data;
 
 /// The NPC numbers (NPC_ATTON .. NPC_DISCIPLE).
 const NPCS: usize = 12;
-/// The slots two NPCs share: Hanharr (10) shows in Mira's (7) when he is
-/// available, the Disciple (11) in the Handmaiden's (4).
+/// Companion slots for Handmaiden (Brianna) and Disciple (Mikal).
+const NPC_HANDMAIDEN: usize = 4;
+const NPC_DISCIPLE: usize = 11;
+/// The slots two NPCs share in vanilla: Hanharr (10) shows in Mira's (7) when he is
+/// available, and Disciple (11) shares Handmaiden's (4) when only one of them is available.
+/// When BOTH Handmaiden (4) and Disciple (11) are available simultaneously, Disciple moves
+/// cleanly into the open center of the 10-portrait ring so both are selectable together.
 const PAIRS: [(usize, usize); 2] = [(10, 7), (11, 4)];
 /// An entry's flags: it can be picked or dropped, its creature was there before the
 /// screen made one, the script forces it.
@@ -192,6 +197,11 @@ pub struct PartySelection {
     pub paused_by_combat: bool,
     /// What the screen asked of the client since the host last took it (`take_calls`).
     calls: Vec<ClientCall>,
+    /// Vanilla loaded extent of `BTN_NPC11` (Disciple, overlapping Handmaiden's ring slot).
+    disciple_default_extent: [i32; 4],
+    /// Scale-independent open center slot inside the portrait ring used for Disciple when BOTH
+    /// Handmaiden (`4`) and Disciple (`11`) are available simultaneously.
+    disciple_center_extent: [i32; 4],
 }
 
 /// The confirmation's callback, the one token a message box of this screen has.
@@ -236,8 +246,39 @@ impl PartySelection {
                 w.wbits(c + control::FLAGS, control::HIGHLIGHTS, 0)?;
             }
         }
+        let disciple_default_extent = if entries[NPC_DISCIPLE].button != 0 {
+            read_extent(w, entries[NPC_DISCIPLE].button)?
+        } else {
+            [325, 218, 80, 80]
+        };
+        let disciple_center_extent = if entries[1].button != 0 && entries[8].button != 0 {
+            let top = read_extent(w, entries[1].button)?;
+            let bot = read_extent(w, entries[8].button)?;
+            let cx = top[0];
+            let cy = (top[1] + top[3] + bot[1] - disciple_default_extent[3]) / 2;
+            [cx, cy, disciple_default_extent[2], disciple_default_extent[3]]
+        } else {
+            [201, 259, disciple_default_extent[2], disciple_default_extent[3]]
+        };
         w.reset_scratch();
-        Ok(PartySelection { p, entries, count: 0, forced_mode: false, from_script: false, can_cancel: false, can_change: true, refusal: CANT_CHANGE, current: None, last_portrait_click: None, exit_script: String::new(), message: None, calls: Vec::new(), paused_by_combat: false })
+        Ok(PartySelection {
+            p,
+            entries,
+            count: 0,
+            forced_mode: false,
+            from_script: false,
+            can_cancel: false,
+            can_change: true,
+            refusal: CANT_CHANGE,
+            current: None,
+            last_portrait_click: None,
+            exit_script: String::new(),
+            message: None,
+            calls: Vec::new(),
+            paused_by_combat: false,
+            disciple_default_extent,
+            disciple_center_extent,
+        })
     }
 
     pub fn target(&mut self, open: &tsl_sim::galaxy::PartySelectionOpen) {
@@ -383,11 +424,50 @@ impl PartySelection {
         Ok(())
     }
 
-    /// : Hanharr's and the Disciple's slots are Mira's and the Handmaiden's; the one
-    /// of each pair that isn't available is hidden (its button, labels) and marked replaced.
+    /// Repositions an entry's button, portrait label, and N/A label together via `V_SET_EXTENT`.
+    fn set_entry_extent(&self, w: &mut MemWorld<ResHost>, i: usize, extent: [i32; 4]) -> Res<()> {
+        let e = &self.entries[i];
+        for c in [e.button, e.portrait, e.na] {
+            if c != 0 {
+                let at = gui_menu::put_extent(w, extent)?;
+                w.vcall(c, gui_menu::V_SET_EXTENT, &[at])?;
+                w.reset_scratch();
+            }
+        }
+        Ok(())
+    }
+
+    /// Resolves vanilla shared portrait slots (`PAIRS`):
+    /// - When BOTH Handmaiden (`4`) and Disciple (`11`) are available simultaneously (outside
+    ///   `classic_vanilla_only`), keeps Handmaiden in her outer-ring slot and moves Disciple into
+    ///   the open center of the 10-portrait ring so both are visible and selectable together via
+    ///   mouse and keyboard/gamepad.
+    /// - Otherwise preserves exact vanilla pair replacement (the unavailable partner is hidden
+    ///   and marked `replaced`, restoring Disciple to its default slot).
     fn pairs(&mut self, w: &mut MemWorld<ResHost>, cx: &Ctx) -> Res<()> {
         for (late, early) in PAIRS {
-            let (shown, hidden) = if menu_data::npc_flags(cx.runner, late as i32).0 { (late, early) } else { (early, late) };
+            let late_avail = menu_data::npc_flags(cx.runner, late as i32).0;
+            let early_avail = menu_data::npc_flags(cx.runner, early as i32).0;
+            if late == NPC_DISCIPLE
+                && early == NPC_HANDMAIDEN
+                && late_avail
+                && early_avail
+                && !cx.runner.server.classic_vanilla_only
+            {
+                self.set_entry_extent(w, NPC_DISCIPLE, self.disciple_center_extent)?;
+                for i in [early, late] {
+                    let e = self.entries[i].clone();
+                    for c in [e.button, e.portrait, e.na] {
+                        self.visible(w, c, true)?;
+                    }
+                    self.entries[i].replaced = false;
+                }
+                continue;
+            }
+            if late == NPC_DISCIPLE {
+                self.set_entry_extent(w, NPC_DISCIPLE, self.disciple_default_extent)?;
+            }
+            let (shown, hidden) = if late_avail { (late, early) } else { (early, late) };
             for (i, on) in [(hidden, false), (shown, true)] {
                 let e = self.entries[i].clone();
                 for c in [e.button, e.portrait, e.na] {
@@ -730,6 +810,15 @@ fn put_colour(w: &mut MemWorld<ResHost>, at: u32, c: [f32; 3]) -> Res<()> {
         w.wf32(at + 4 * k as u32, *v)?;
     }
     Ok(())
+}
+
+fn read_extent(w: &mut MemWorld<ResHost>, c: u32) -> Res<[i32; 4]> {
+    Ok([
+        w.ri32(c + control::EXTENT)?,
+        w.ri32(c + control::EXTENT + 4)?,
+        w.ri32(c + control::EXTENT + 8)?,
+        w.ri32(c + control::EXTENT + 12)?,
+    ])
 }
 
 impl Screen for PartySelection {
@@ -1142,6 +1231,11 @@ mod tests {
             selected_boarding_pair_from_npcs(&[0, 7]),
             Some([CompanionId::Atton, CompanionId::Hk47])
         );
+        // Handmaiden (4) + Disciple (11) map to distinct boarding companions simultaneously!
+        assert_eq!(
+            selected_boarding_pair_from_npcs(&[-1, 4, 11]),
+            Some([CompanionId::Handmaiden, CompanionId::Disciple])
+        );
         // Solo Exile (-1 only) returns None so standalone picker opens
         assert_eq!(selected_boarding_pair_from_npcs(&[-1]), None);
         // Every mission slug round-trips cleanly through StarfighterMission::from_name
@@ -1211,7 +1305,17 @@ mod tests {
             let (avail, _) = menu_data::npc_flags(&r, npc as i32);
             let hidden_by_pair = PAIRS.iter().any(|&(late, early)| {
                 let late_avail = menu_data::npc_flags(&r, late as i32).0;
-                (late_avail && npc == early) || (!late_avail && npc == late)
+                let early_avail = menu_data::npc_flags(&r, early as i32).0;
+                if late == NPC_DISCIPLE
+                    && early == NPC_HANDMAIDEN
+                    && late_avail
+                    && early_avail
+                    && !r.server.classic_vanilla_only
+                {
+                    false
+                } else {
+                    (late_avail && npc == early) || (!late_avail && npc == late)
+                }
             });
             if !avail || hidden_by_pair {
                 continue;
@@ -1289,5 +1393,186 @@ mod tests {
         assert!(!r.server.party.npcs.contains(&1) && !r.server.party.npcs.contains(&3), "Bao-Dur & G0-T0 must be gone: {:?}", r.server.party.npcs);
         assert!(r.server.party.creature_of_npc(1).is_none() && r.server.party.creature_of_npc(3).is_none());
         assert!(r.server.party.creature_of_npc(6).is_some() && r.server.party.creature_of_npc(8).is_some());
+    }
+
+    /// Universal Dual Companion Party Selection regression test (Handmaiden `4` + Disciple `11`):
+    /// - Recruits BOTH Handmaiden (`p_handmaiden`) and Disciple (`p_disciple`) simultaneously via
+    ///   `tsl_sim::dual_companions::recruit_companion_by_template`.
+    /// - Verifies `BTN_NPC4` stays in its outer-ring slot while `BTN_NPC11` repositions cleanly
+    ///   into the dead center of the 10-portrait ring with ZERO bounding-box overlap against ALL
+    ///   other portrait buttons and panel controls (`BTN_ACCEPT`, `BTN_DONE`, `BTN_BACK`, `LBL_3D`).
+    /// - Verifies MOUSE selection: clicking exact screen centers of `BTN_NPC4` and `BTN_NPC11`
+    ///   focuses Handmaiden and Disciple respectively, and confirming places BOTH `[4, 11]` in
+    ///   `runner.server.party.npcs` and spawns both creatures.
+    /// - Verifies GAMEPAD / KEYBOARD selection: navigating with `EV_RIGHT` / `EV_LEFT` cycles onto
+    ///   both Handmaiden and Disciple, toggling both with `EV_ACCEPT` and confirming with `0x29`
+    ///   places BOTH `[4, 11]` into the active party.
+    /// - Verifies single-companion fallback restores `BTN_NPC11` to its vanilla slot cleanly.
+    #[test]
+    fn dual_handmaiden_and_disciple_simultaneous_layout_mouse_and_gamepad_selection() {
+        let Some(game) = tsl_render::steam_install() else {
+            return;
+        };
+        let game100 = game.join("saves").join("000101 - Game100");
+        let save = if game100.is_dir() {
+            game100
+        } else {
+            let fallback = std::path::PathBuf::from("__REDEMPTION_TEST_SAVES__/201TEL");
+            if !fallback.is_dir() {
+                return;
+            }
+            fallback
+        };
+        let mut w = crate::gui::Gui::world(&game, Some("301nar"), 1280, 720).expect("gui world");
+        let mut r = menu_data::runner_for_save(&game, &save).expect("runner");
+        let player = menu_data::player_of(&mut r);
+        let mut menu = crate::gui_menu::InGameMenu::new(&mut w).expect("menu");
+        let _ = tsl_sim::dual_companions::recruit_companion_by_template(
+            &mut r,
+            NPC_HANDMAIDEN as i32,
+            tsl_sim::dual_companions::TPL_HANDMAIDEN,
+        );
+        let _ = tsl_sim::dual_companions::recruit_companion_by_template(
+            &mut r,
+            NPC_DISCIPLE as i32,
+            tsl_sim::dual_companions::TPL_DISCIPLE,
+        );
+        assert!(menu_data::npc_flags(&r, NPC_HANDMAIDEN as i32).0);
+        assert!(menu_data::npc_flags(&r, NPC_DISCIPLE as i32).0);
+
+        // Clear any existing active party companions so both slots are free to pick Handmaiden + Disciple.
+        let existing: Vec<i32> = r.server.party.npcs.iter().copied().filter(|&n| n >= 0).collect();
+        for npc in existing {
+            let _ = r.remove_party_member(npc, true);
+        }
+
+        menu.open(&mut w, &mut r, &player, Some(crate::gui_menu::ScreenId::Party)).expect("open");
+        let open_log = crate::gui_menu::tests::log(&mut menu);
+        assert!(
+            !open_log.contains("hidden by its pair"),
+            "Handmaiden and Disciple must BOTH be visible, log: {open_log}"
+        );
+
+        let extent = |w: &mut MemWorld<ResHost>, at: u32| {
+            [0, 1, 2, 3].map(|i| w.ri32(at + control::EXTENT + 4 * i).expect("extent"))
+        };
+        let ctrl_ext = |w: &mut MemWorld<ResHost>, menu: &crate::gui_menu::InGameMenu, tag: &str| -> [i32; 4] {
+            let c = menu.controls().iter().find(|t| t.0 == tag).map(|t| t.2).unwrap_or_else(|| panic!("{tag}"));
+            extent(w, c)
+        };
+        let center = |w: &mut MemWorld<ResHost>, menu: &crate::gui_menu::InGameMenu, tag: &str| -> (i32, i32) {
+            let p = menu.panels().last().copied().expect("party panel");
+            let pe = extent(w, p);
+            let ce = ctrl_ext(w, menu, tag);
+            (pe[0] + ce[0] + ce[2] / 2, pe[1] + ce[1] + ce[3] / 2)
+        };
+        let label_text = |w: &mut MemWorld<ResHost>, menu: &crate::gui_menu::InGameMenu, tag: &str| -> String {
+            let (_, class, c) = menu.controls().into_iter().find(|t| t.0 == tag).unwrap_or_else(|| panic!("{tag}"));
+            gui_menu::text_of(w, class, c)
+        };
+        let click_at = |w: &mut MemWorld<ResHost>, r: &mut Runner, menu: &mut crate::gui_menu::InGameMenu, (x, y): (i32, i32)| -> Option<String> {
+            let m = w.manager;
+            w.take_events();
+            w.tcall(crate::gui::F_MOUSE_MOVE, m, &[x as u32, y as u32]).expect("mouse move");
+            w.reset_scratch();
+            let ev = w.take_events();
+            menu.mouse_moved_with(w, r, &player, ev).expect("mouse_moved_with");
+            menu.click(w, r, &player, true).expect("down");
+            menu.click(w, r, &player, false).expect("up")
+        };
+
+        // 1. Verify ZERO bounding-box overlap between BTN_NPC11 (center ring) and EVERY other button/panel control!
+        let e4 = ctrl_ext(&mut w, &menu, "BTN_NPC4");
+        let e11 = ctrl_ext(&mut w, &menu, "BTN_NPC11");
+        let e11_char = ctrl_ext(&mut w, &menu, "LBL_CHAR11");
+        assert_eq!(e11, e11_char, "LBL_CHAR11 must move with BTN_NPC11");
+        assert_ne!(e4, e11, "BTN_NPC11 must move out of BTN_NPC4's slot into center ring");
+        let overlaps = |a: [i32; 4], b: [i32; 4]| {
+            a[0] < b[0] + b[2] && a[0] + a[2] > b[0] && a[1] < b[1] + b[3] && a[1] + a[3] > b[1]
+        };
+        for other in [
+            "BTN_NPC0", "BTN_NPC1", "BTN_NPC2", "BTN_NPC3", "BTN_NPC4", "BTN_NPC5", "BTN_NPC6",
+            "BTN_NPC7", "BTN_NPC8", "BTN_NPC9", "BTN_ACCEPT", "BTN_DONE", "BTN_BACK", "LBL_3D",
+            "LBL_COUNT", "LBL_NPC_NAME",
+        ] {
+            let eo = ctrl_ext(&mut w, &menu, other);
+            assert!(
+                !overlaps(e11, eo),
+                "BTN_NPC11 {e11:?} must NOT overlap {other} {eo:?}"
+            );
+        }
+
+        // 2. MOUSE test: click exact centers of BTN_NPC4 (Handmaiden) and BTN_NPC11 (Disciple),
+        //    add BOTH via BTN_ACCEPT, and confirm with BTN_DONE.
+        let p4 = center(&mut w, &menu, "BTN_NPC4");
+        let p11 = center(&mut w, &menu, "BTN_NPC11");
+        let p_acc = center(&mut w, &menu, "BTN_ACCEPT");
+        let p_done = center(&mut w, &menu, "BTN_DONE");
+
+        assert_eq!(click_at(&mut w, &mut r, &mut menu, p4).as_deref(), Some("BTN_NPC4"));
+        let name4 = label_text(&mut w, &menu, "LBL_NPC_NAME");
+        assert!(name4.to_ascii_lowercase().contains("handmaiden"), "expected Handmaiden, got {name4:?}");
+        assert_eq!(click_at(&mut w, &mut r, &mut menu, p_acc).as_deref(), Some("BTN_ACCEPT"));
+
+        assert_eq!(click_at(&mut w, &mut r, &mut menu, p11).as_deref(), Some("BTN_NPC11"));
+        let name11 = label_text(&mut w, &menu, "LBL_NPC_NAME");
+        assert!(name11.to_ascii_lowercase().contains("disciple"), "expected Disciple, got {name11:?}");
+        assert_eq!(click_at(&mut w, &mut r, &mut menu, p_acc).as_deref(), Some("BTN_ACCEPT"));
+
+        assert_eq!(click_at(&mut w, &mut r, &mut menu, p_done).as_deref(), Some("BTN_DONE"));
+        assert!(!menu.is_open());
+        assert!(
+            r.server.party.npcs.contains(&(NPC_HANDMAIDEN as i32))
+                && r.server.party.npcs.contains(&(NPC_DISCIPLE as i32)),
+            "Mouse selection must put BOTH Handmaiden (4) and Disciple (11) in active party: {:?}",
+            r.server.party.npcs
+        );
+        assert!(r.server.party.creature_of_npc(NPC_HANDMAIDEN as i32).is_some());
+        assert!(r.server.party.creature_of_npc(NPC_DISCIPLE as i32).is_some());
+
+        // 3. GAMEPAD / KEYBOARD test: drop both, re-open, navigate with EV_RIGHT + EV_ACCEPT onto
+        //    both Handmaiden and Disciple, and confirm with 0x29 (Done).
+        let _ = r.remove_party_member(NPC_HANDMAIDEN as i32, true);
+        let _ = r.remove_party_member(NPC_DISCIPLE as i32, true);
+        menu.open(&mut w, &mut r, &player, Some(crate::gui_menu::ScreenId::Party)).expect("reopen");
+        let _ = crate::gui_menu::tests::log(&mut menu);
+
+        let mut saw_hand = false;
+        let mut saw_disc = false;
+        for _ in 0..NPCS {
+            let cur_name = label_text(&mut w, &menu, "LBL_NPC_NAME").to_ascii_lowercase();
+            if cur_name.contains("handmaiden") && !saw_hand {
+                saw_hand = true;
+                menu.input(&mut w, &mut r, &player, gui_menu::EV_ACCEPT).expect("pick handmaiden");
+            } else if cur_name.contains("disciple") && !saw_disc {
+                saw_disc = true;
+                menu.input(&mut w, &mut r, &player, gui_menu::EV_ACCEPT).expect("pick disciple");
+            }
+            if saw_hand && saw_disc {
+                break;
+            }
+            menu.input(&mut w, &mut r, &player, gui_menu::EV_RIGHT).expect("next companion");
+        }
+        assert!(saw_hand && saw_disc, "Gamepad/keyboard nav must reach BOTH Handmaiden and Disciple");
+        menu.input(&mut w, &mut r, &player, 0x29).expect("confirm done via gamepad X");
+        assert!(!menu.is_open());
+        assert!(
+            r.server.party.npcs.contains(&(NPC_HANDMAIDEN as i32))
+                && r.server.party.npcs.contains(&(NPC_DISCIPLE as i32)),
+            "Gamepad selection must put BOTH Handmaiden (4) and Disciple (11) in active party: {:?}",
+            r.server.party.npcs
+        );
+
+        // 4. Single-companion fallback: when Disciple is unavailable again, BTN_NPC11 restores to
+        //    its vanilla default extent matching BTN_NPC4.
+        let _ = r.remove_party_member(NPC_DISCIPLE as i32, true);
+        r.server.party.table.as_mut().unwrap().npcs[NPC_DISCIPLE].available = false;
+        menu.open(&mut w, &mut r, &player, Some(crate::gui_menu::ScreenId::Party)).expect("reopen single");
+        let e4_single = ctrl_ext(&mut w, &menu, "BTN_NPC4");
+        let e11_single = ctrl_ext(&mut w, &menu, "BTN_NPC11");
+        assert_eq!(e11_single, e4_single, "single-companion fallback must restore BTN_NPC11 to vanilla slot");
+        eprintln!(
+            "gui_party dual-companion VERIFIED LIVE: BTN_NPC4={e4:?}, BTN_NPC11(center)={e11:?}, BTN_NPC11(single)={e11_single:?}, mouse=[4,11] OK, gamepad=[4,11] OK"
+        );
     }
 }

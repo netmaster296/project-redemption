@@ -2859,6 +2859,7 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
     let mid_fac_added = crate::midgame_factions::ensure_module_hooks(runner);
     let res_cas_added = crate::resonance_cascades::ensure_module_hooks(runner);
     let pal_added = crate::telos_palindrome::ensure_module_hooks(runner);
+    let dual_comp_added = crate::dual_companions::ensure_module_hooks(runner);
     crate::citadel_orbital::ensure_globals(runner);
     crate::torment_philosophy::ensure_globals(runner);
     let ext_added = ond_dip_added
@@ -2870,7 +2871,8 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
         + offgrid_added
         + mid_fac_added
         + res_cas_added
-        + pal_added;
+        + pal_added
+        + dual_comp_added;
     let module = active_module_lower(runner);
     if !is_phase_a_module(&module) {
         return ext_added;

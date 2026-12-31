@@ -445,6 +445,7 @@ impl Runner {
             || crate::midgame_factions::run_custom_object_script(self, &name, self_object)
             || crate::resonance_cascades::run_custom_object_script(self, &name, self_object)
             || crate::telos_palindrome::run_custom_object_script(self, &name, self_object)
+            || crate::dual_companions::run_custom_object_script(self, &name, self_object)
         {
             return Some(Ok(()));
         }
