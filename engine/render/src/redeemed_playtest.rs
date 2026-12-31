@@ -7035,6 +7035,8 @@ struct CompanionRuntime {
     evade_rem_s: f32,
     ranged_wield: u8,
     weapon_bolt_style: WeaponBoltStyle,
+    /// Live HP from `SimCompanionRef` (`<= 0` when downed/dead; guards companion stagger).
+    current_hp: i16,
 }
 
 /// Returns crisp, weapon-matched blaster shooting animation candidates for an AI party companion
@@ -13964,6 +13966,13 @@ impl RedeemedPlaytest {
         self.player_echo_stagger_evade_cancel_at_s = 0.0;
     }
 
+    /// Returns the `StaggerCooldownTracker` actor ID for the currently controlled PC so
+    /// switching party leaders (`RT` / `Tab` / portrait) isolates anti-stunlock grace per character.
+    #[inline]
+    pub(crate) fn active_player_stagger_actor_id(&self) -> u32 {
+        self.last_synced_pc_id.unwrap_or(PLAYER_STAGGER_ACTOR_ID)
+    }
+
     /// Checks whether an evade input may execute during an active player Echo Stagger.
     ///
     /// - When not staggered: returns `true`.
@@ -13982,7 +13991,8 @@ impl RedeemedPlaytest {
             self.special_clip = None;
             self.controller.combo.reset_to_stance(&self.catalog);
         }
-        self.stagger_tracker.reset_to_post_stagger_grace(PLAYER_STAGGER_ACTOR_ID, false);
+        let actor_id = self.active_player_stagger_actor_id();
+        self.stagger_tracker.reset_to_post_stagger_grace(actor_id, false);
         true
     }
 
@@ -14072,6 +14082,7 @@ impl RedeemedPlaytest {
     ) -> StaggerResolution {
         let immune = defender_immune
             || self.player_dead
+            || self.stats.hp <= 0.0
             || self.is_player_invulnerable()
             || self.player_knockdown_s > 0.0
             || self.player_posture.is_guard_broken();
@@ -14086,7 +14097,8 @@ impl RedeemedPlaytest {
         if let Some(dc) = dc_override {
             req = req.with_dc_override(dc);
         }
-        let res = self.stagger_tracker.resolve_and_track(PLAYER_STAGGER_ACTOR_ID, &req);
+        let actor_id = self.active_player_stagger_actor_id();
+        let res = self.stagger_tracker.resolve_and_track(actor_id, &req);
         let log_line = format_stagger_log(&res);
         if res.staggered {
             self.player_echo_stagger_s = res.duration_s;
@@ -14171,6 +14183,9 @@ impl RedeemedPlaytest {
         scene: &mut Scene,
     ) -> Option<StaggerResolution> {
         let comp = self.companion_brains.get(comp_idx)?;
+        if comp.current_hp <= 0 || comp.scene_inst >= scene.instances.len() {
+            return None;
+        }
         let actor_id = comp.sim_id;
         let scene_inst = comp.scene_inst;
         let comp_pos = comp.brain.pos;
@@ -16694,10 +16709,12 @@ impl RedeemedPlaytest {
                 }
                 active_sim_ids.push(c.sim_id);
                 let live_pos = scene.instances[inst_idx].base.w_axis.truncate();
+                let live_hp = if c.max_hp > 0 { c.current_hp } else { c.current_hp.max(1) };
                 if let Some(existing) = self.companion_brains.iter_mut().find(|b| b.sim_id == c.sim_id) {
                     existing.scene_inst = inst_idx;
                     existing.ranged_wield = c.ranged_wield;
                     existing.weapon_bolt_style = c.weapon_bolt_style;
+                    existing.current_hp = live_hp;
                     if !self.combat_mode {
                         existing.brain.sync_position(live_pos);
                     }
@@ -16714,6 +16731,7 @@ impl RedeemedPlaytest {
                         evade_rem_s: 0.0,
                         ranged_wield: c.ranged_wield,
                         weapon_bolt_style: c.weapon_bolt_style,
+                        current_hp: live_hp,
                     });
                 }
             }
@@ -17611,6 +17629,7 @@ impl RedeemedPlaytest {
     /// lock when switching controlled party leaders (`RT` / `Tab` / portrait) mid-combat so the
     /// incoming leader NEVER inherits the outgoing leader's rifle/melee animation!
     pub(crate) fn reset_active_action_state_on_party_switch(&mut self) {
+        self.clear_player_echo_stagger();
         self.special_clip = None;
         self.pending_force_cast = None;
         self.pending_sniper_shots.clear();
@@ -19605,6 +19624,9 @@ impl RedeemedPlaytest {
     /// scaled by the active [`BlasterDiscipline`] (`GUNSLG` fast, `SNIPER` crit/precision, `SUPPRS` heavy damage)
     /// and authentic weapon reach (`30 m` Blaster Rifle, `28 m` Heavy Repeater, `22 m` Pistol)!
     fn fire_player_blaster_light(&mut self, scene: Option<&mut Scene>, mut play: Option<&mut Play>) {
+        if self.player_dead || self.player_knockdown_s > 0.0 || self.player_echo_stagger_s > 0.0 {
+            return;
+        }
         self.clear_guard_for_action();
         self.stats.out_of_combat_s = 0.0;
         let (origin, facing) = play
@@ -19644,6 +19666,9 @@ impl RedeemedPlaytest {
         scene: Option<&mut Scene>,
         mut play: Option<&mut Play>,
     ) {
+        if self.player_dead || self.player_knockdown_s > 0.0 || self.player_echo_stagger_s > 0.0 {
+            return;
+        }
         self.clear_guard_for_action();
         self.stats.out_of_combat_s = 0.0;
         let (origin, facing) = play
@@ -20624,7 +20649,11 @@ impl RedeemedPlaytest {
         scene: &mut Scene,
         play: Option<&mut Play>,
     ) -> bool {
-        if slot_idx >= 5 || self.player_dead || self.player_knockdown_s > 0.0 {
+        if slot_idx >= 5
+            || self.player_dead
+            || self.player_knockdown_s > 0.0
+            || self.player_echo_stagger_s > 0.0
+        {
             return false;
         }
         if self.is_playable_droid() {
@@ -20657,7 +20686,11 @@ impl RedeemedPlaytest {
         mut scene: Option<&mut Scene>,
         mut play: Option<&mut Play>,
     ) -> bool {
-        if self.player_dead || self.droid_light_cd_s > 0.0 {
+        if self.player_dead
+            || self.player_knockdown_s > 0.0
+            || self.player_echo_stagger_s > 0.0
+            || self.droid_light_cd_s > 0.0
+        {
             return false;
         }
         self.droid_light_cd_s = 0.62;
@@ -20843,7 +20876,11 @@ impl RedeemedPlaytest {
         mut scene: Option<&mut Scene>,
         mut play: Option<&mut Play>,
     ) -> bool {
-        if self.player_dead || self.droid_heavy_cd_s > 0.0 {
+        if self.player_dead
+            || self.player_knockdown_s > 0.0
+            || self.player_echo_stagger_s > 0.0
+            || self.droid_heavy_cd_s > 0.0
+        {
             return false;
         }
         self.droid_heavy_cd_s = 1.95;
@@ -20988,7 +21025,10 @@ impl RedeemedPlaytest {
     /// Playable Droid `B` / `Space` Evade: snappy walkmesh-clamped **Thruster / Booster Dash**
     /// with full i-frames (`droid_dash_s = 0.34 s`) that trigger Perfect Evade 0.35x bullet-time!
     pub fn trigger_droid_thruster_dash(&mut self, stick_xy: Vec2, play: Option<&mut Play>) -> bool {
-        if self.player_dead || self.droid_dash_cd_s > 0.0 {
+        if self.player_dead || self.player_knockdown_s > 0.0 || self.droid_dash_cd_s > 0.0 {
+            return false;
+        }
+        if self.player_echo_stagger_s > 0.0 && !self.try_cancel_echo_stagger_for_evade() {
             return false;
         }
         self.combat_exit_linger_s = COMBAT_EXIT_LINGER_S;
@@ -21038,7 +21078,11 @@ impl RedeemedPlaytest {
         scene: &mut Scene,
         mut play: Option<&mut Play>,
     ) -> bool {
-        if slot_idx >= 4 || self.player_dead {
+        if slot_idx >= 4
+            || self.player_dead
+            || self.player_knockdown_s > 0.0
+            || self.player_echo_stagger_s > 0.0
+        {
             return false;
         }
         let names = [
@@ -21318,6 +21362,9 @@ impl RedeemedPlaytest {
         scene: &mut Scene,
         mut play: Option<&mut Play>,
     ) -> bool {
+        if self.player_dead || self.player_knockdown_s > 0.0 || self.player_echo_stagger_s > 0.0 {
+            return false;
+        }
         if self.has_sim_snapshot && !self.is_arena_sandbox() {
             return false;
         }
@@ -21522,7 +21569,7 @@ impl RedeemedPlaytest {
 
     /// Triggers Low Sweep (`rk_low_sweep`) when unarmed, or Spin Finisher (`rk_dw_spin` / `rk_st_spin` / `rk_ls_hvy_spin`) when armed.
     pub fn trigger_sweep_finisher(&mut self, play: Option<&mut Play>) {
-        if self.player_dead || self.player_knockdown_s > 0.0 {
+        if self.player_dead || self.player_knockdown_s > 0.0 || self.player_echo_stagger_s > 0.0 {
             return;
         }
         if self.is_playable_droid() {
@@ -28863,7 +28910,12 @@ impl RedeemedPlaytest {
             self.show_banner("NO FORCE POWERS — UNARMED CAGE MATCH RULES!", 1.5);
             return false;
         }
-        if self.player_dead || self.player_knockdown_s > 0.0 || self.player_posture.is_guard_broken() || !self.can_cast_drain_force() {
+        if self.player_dead
+            || self.player_knockdown_s > 0.0
+            || self.player_echo_stagger_s > 0.0
+            || self.player_posture.is_guard_broken()
+            || !self.can_cast_drain_force()
+        {
             return false;
         }
         if self.force_gcd_s > 0.01 {
@@ -29422,7 +29474,7 @@ impl RedeemedPlaytest {
         scene: &mut Scene,
         mut play: Option<&mut Play>,
     ) -> bool {
-        if self.player_dead || self.player_knockdown_s > 0.0 {
+        if self.player_dead || self.player_knockdown_s > 0.0 || self.player_echo_stagger_s > 0.0 {
             return false;
         }
         if self.grenade_throw_cd_s > 0.02 {
@@ -30231,6 +30283,9 @@ impl RedeemedPlaytest {
         let (_, gren_dc, _) = Self::grenade_self_base_spec(g.kind);
         let thrower_lvl = self.build_profile.total_level().max(self.stats.level).max(1);
         for ci in 0..self.companion_brains.len() {
+            if self.companion_brains[ci].current_hp <= 0 {
+                continue;
+            }
             let cpos = self.companion_brains[ci].brain.pos;
             let cdist = (cpos - blast_pos).truncate().length();
             let cdz = (cpos.z - blast_pos.z).abs();
@@ -30273,6 +30328,7 @@ impl RedeemedPlaytest {
         }
         if self.player_dead
             || self.player_knockdown_s > 0.0
+            || self.player_echo_stagger_s > 0.0
             || self.player_posture.is_guard_broken()
             || !self.can_cast_throw_lightsaber()
         {
@@ -30589,7 +30645,7 @@ impl RedeemedPlaytest {
         scene: &mut Scene,
         mut play: Option<&mut Play>,
     ) -> bool {
-        if self.player_dead || self.player_knockdown_s > 0.0 {
+        if self.player_dead || self.player_knockdown_s > 0.0 || self.player_echo_stagger_s > 0.0 {
             return false;
         }
         if self.wrist_rocket_cd_s > 0.02 {
@@ -32663,6 +32719,7 @@ impl RedeemedPlaytest {
             if fire_held
                 && !self.player_dead
                 && self.player_knockdown_s <= 0.0
+                && self.player_echo_stagger_s <= 0.0
                 && !self.player_posture.is_guard_broken()
                 && !self.overlay_in_dialog
                 && !self.overlay_ui_capturing
@@ -32804,6 +32861,7 @@ impl RedeemedPlaytest {
             && !self.is_in_combat_action()
             && !pre_moving
             && self.player_knockdown_s <= 0.0
+            && self.player_echo_stagger_s <= 0.0
             && !self.player_posture.is_guard_broken();
         if self.guard_active {
             self.wake_from_calm_relax(Some(scene), Some(player_inst));
@@ -35436,6 +35494,7 @@ impl RedeemedPlaytest {
                             // campaign blaster fire + brief multi-enemy stacked-shot grace so two
                             // early Telos mercenaries never one-shot on the same frame!
                             let mut bolt_missed = false;
+                            let mut bolt_was_crit = bolt.is_crit;
                             if shooter_is_campaign {
                                 if self.campaign_hit_grace_s > 0.0 {
                                     bolt_missed = true;
@@ -35474,6 +35533,8 @@ impl RedeemedPlaytest {
                                             age_s: 0.0,
                                             lifetime_s: 0.75,
                                         });
+                                    } else {
+                                        bolt_was_crit |= roll.is_crit();
                                     }
                                 }
                             }
@@ -35577,7 +35638,7 @@ impl RedeemedPlaytest {
                                 lifetime_s: 1.15,
                             });
                             self.queue_rumble(if shattered { 0.80 } else { 0.45 }, if shattered { 0.90 } else { 0.55 }, 85);
-                            if !droid_deflected && !shattered && (bolt.is_crit || bolt.unblockable) {
+                            if !droid_deflected && !shattered && (bolt_was_crit || bolt.unblockable) {
                                 let shooter_lvl = self
                                     .enemies
                                     .get(bolt.shooter_idx)
@@ -35586,7 +35647,7 @@ impl RedeemedPlaytest {
                                     .enemies
                                     .get(bolt.shooter_idx)
                                     .map_or(2i32, |e| (e.attack_bonus / 3).clamp(0, 8));
-                                let stag_src = if bolt.is_crit {
+                                let stag_src = if bolt_was_crit {
                                     StaggerSource::EnemyCrit
                                 } else {
                                     StaggerSource::EnemyHeavyHit
@@ -39432,7 +39493,7 @@ impl RedeemedPlaytest {
         for (ram_pos, ram_dir) in pending_companion_rams {
             let ram_lvl = self.build_profile.total_level().max(self.stats.level).max(6);
             for ci in 0..self.companion_brains.len() {
-                if self.companion_brains[ci].action_anim_s > 0.35 {
+                if self.companion_brains[ci].current_hp <= 0 || self.companion_brains[ci].action_anim_s > 0.35 {
                     continue;
                 }
                 if (self.companion_brains[ci].brain.pos - ram_pos).truncate().length() <= 2.25 {
@@ -39842,20 +39903,6 @@ impl RedeemedPlaytest {
                     pushed
                 };
                 self.controller.set_position(play.player.pos);
-                let wave_lvl = self.enemies[e_idx].sim_level.clamp(1, 50) as u8;
-                let wave_mod = (self.enemies[e_idx].attack_bonus / 3).clamp(0, 6);
-                let wave_d20 = ((scene.rand.rand().unsigned_abs() % 20) as u8) + 1;
-                self.try_apply_player_stagger(
-                    StaggerSource::ForceWaveImpact,
-                    wave_lvl,
-                    wave_mod,
-                    None,
-                    wave_d20,
-                    false,
-                    Some(scene),
-                    player_pos,
-                    player_inst,
-                );
                 self.popups.push(DamagePopupHud {
                     world_pos: player_pos + Vec3::Z * 2.15,
                     text: "FORCE SCREAM!".to_string(),
@@ -40043,10 +40090,25 @@ impl RedeemedPlaytest {
                 println!("redeemed: Force cast wind-up interrupted by {}!", self.enemies[e_idx].name);
             }
 
-            // Save-gated Enemy-Staggers-Party (Spec Section 7.6): heavy/unblockable blows, swoop
-            // charges, and enemy critical hits stagger on a failed d20 save (unless guarded,
-            // parried, hyper-armored, i-framed, or on anti-stunlock grace cooldown).
-            if !blocked_normal && !guard_shattered && !hyper_armored {
+            // Save-gated Enemy-Staggers-Party (Spec Section 7.6): Force Scream waves, heavy/unblockable
+            // blows, swoop charges, and enemy critical hits stagger on a failed d20 save -- evaluated
+            // strictly AFTER the lethal HP check so killing blows never flash ghost "STAGGERED!" popups.
+            if strike.is_scream_knockback {
+                let wave_lvl = self.enemies[e_idx].sim_level.clamp(1, 50) as u8;
+                let wave_mod = (self.enemies[e_idx].attack_bonus / 3).clamp(0, 6);
+                let wave_d20 = ((scene.rand.rand().unsigned_abs() % 20) as u8) + 1;
+                self.try_apply_player_stagger(
+                    StaggerSource::ForceWaveImpact,
+                    wave_lvl,
+                    wave_mod,
+                    None,
+                    wave_d20,
+                    false,
+                    Some(scene),
+                    player_pos,
+                    player_inst,
+                );
+            } else if !blocked_normal && !guard_shattered && !hyper_armored {
                 let stagger_source = if enemy_was_crit {
                     Some(StaggerSource::EnemyCrit)
                 } else if strike.unblockable && !strike.is_force {
@@ -42529,6 +42591,9 @@ impl PlaytestHook for RedeemedPlaytest {
             self.idle_calm_timer_s = 0.0;
         } else if self.overlay_in_dialog && !in_dialog {
             self.idle_calm_timer_s = 0.0;
+            // Refresh script-mutated globals (e.g. `PR_UND_PRESTIGE` set by Kreia prestige
+            // dialogue) immediately on dialogue exit without waiting for a module transition!
+            self.force_wheel_globals_dirty = true;
             if self.saber_was_ignited_before_dialog && self.combat_mode && self.weapon_kind.is_lightsaber() {
                 self.saber_ignited = true;
             }
@@ -50956,6 +51021,7 @@ mod tests {
             evade_rem_s: 0.22,
             ranged_wield: 0,
             weapon_bolt_style: WeaponBoltStyle::RedBlaster,
+            current_hp: 80,
         });
         pt.pending_sim_kills.push(999);
         pt.pending_sniper_shots.push((
@@ -55220,6 +55286,7 @@ difficulty = 1.00
             evade_rem_s: 0.20,
             ranged_wield: 0,
             weapon_bolt_style: WeaponBoltStyle::RedBlaster,
+            current_hp: 80,
         });
         pt.active_combat_companion_poses
             .push((20, play.player.pos + Vec3::X * 1.5, 0.0));
@@ -55362,6 +55429,7 @@ difficulty = 1.00
             evade_rem_s: 0.0,
             ranged_wield: 0,
             weapon_bolt_style: WeaponBoltStyle::RedBlaster,
+            current_hp: 80,
         });
         pt.stats.force_tiers.set_tier(ForcePower::Speed, 2);
         pt.stats.force_tiers.set_tier(ForcePower::Valor, 2);
@@ -57387,6 +57455,7 @@ difficulty = 1.00
             evade_rem_s: 0.0,
             ranged_wield: 1,
             weapon_bolt_style: WeaponBoltStyle::RedBlaster,
+            current_hp: 80,
         }];
         pt.step_party_companions(0.016, &mut scene, &play);
         let atton_rt = &pt.companion_brains[0];
@@ -58174,5 +58243,525 @@ difficulty = 1.00
         // 6. Echo Duelist Perfect Parry refunds +8 FP!
         assert_eq!(pt.grant_echo_duelist_parry_fp_refund(), 8);
         assert!((pt.stats.fp - 72.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn stagger_action_lock_gates_block_offense_guard_gadgets_and_droid_dash_obeys_567ms_cancel() {
+        let Some((mut scene, mut play, mut pt)) = build_minimal_test_playtest("pfbam") else {
+            return;
+        };
+        let p_pos = play.player.pos;
+        let p_inst = play.instance;
+        pt.live_enabled = true;
+        pt.combat_mode = true;
+        pt.has_sim_snapshot = false;
+        pt.weapon_kind = WeaponKind::LightsaberSingle;
+        pt.stats.max_fp = 120.0;
+        pt.stats.fp = 100.0;
+        pt.force_gcd_s = 0.0;
+        pt.throw_saber_cd_s = 0.0;
+        pt.grenade_throw_cd_s = 0.0;
+        pt.wrist_rocket_cd_s = 0.0;
+        pt.action_bar.arena_frag_grenade_count = 3;
+
+        // Inflict a clean save-gated Echo Stagger (0.767 s, cc:evade @ 0.567 s).
+        let stag = pt.try_apply_player_stagger(
+            StaggerSource::EnemyHeavyHit,
+            10,
+            4,
+            Some(25),
+            1,
+            false,
+            Some(&mut scene),
+            p_pos,
+            p_inst,
+        );
+        assert!(stag.staggered);
+        assert!((pt.player_echo_stagger_s - 0.767).abs() < 1e-5);
+
+        // 1. All humanoid offensive / Force / gadget / grenade / wrist-rocket gates must block.
+        assert!(
+            !pt.activate_rb_slot(0, &mut scene, Some(&mut play)),
+            "activate_rb_slot must be blocked while staggered"
+        );
+        assert!(
+            !pt.activate_tech_gadget(0, &mut scene, Some(&mut play)),
+            "activate_tech_gadget must be blocked while staggered"
+        );
+        assert!(
+            !pt.cast_drain_force(&mut scene, Some(&mut play)),
+            "cast_drain_force must be blocked while staggered"
+        );
+        assert!(
+            !pt.cast_throw_lightsaber(&mut scene, Some(&mut play)),
+            "cast_throw_lightsaber must be blocked while staggered"
+        );
+        assert!(
+            !pt.throw_grenade_action_item(
+                "arena_frag_grenade",
+                "FRAG",
+                GrenadeKind::Frag,
+                &mut scene,
+                Some(&mut play),
+            ),
+            "throw_grenade_action_item must be blocked while staggered"
+        );
+        assert_eq!(
+            pt.action_bar.arena_frag_grenade_count, 3,
+            "Blocked grenade throw during stagger must not consume stock"
+        );
+        assert!(
+            !pt.fire_wrist_rocket_action_item(
+                "arena_rocket",
+                "ROCKET",
+                RocketKind::Plasma,
+                &mut scene,
+                Some(&mut play),
+            ),
+            "fire_wrist_rocket_action_item must be blocked while staggered"
+        );
+        pt.trigger_sweep_finisher(Some(&mut play));
+        assert_eq!(
+            pt.special_clip.as_ref().map(|s| s.display_name.as_str()),
+            Some("STAGGERED!"),
+            "trigger_sweep_finisher must not overwrite STAGGERED! clip"
+        );
+
+        // 2. Hold-to-fire blaster auto-cadence & Guard/Parry hold must stay blocked in pre_play_frame_inner.
+        pt.weapon_kind = WeaponKind::BlasterPistol;
+        pt.blaster_state.mode = BlasterMode::SinglePistol;
+        pt.blaster_state.shot_cooldown_s = 0.0;
+        pt.blaster_fire_pad_held = true;
+        pt.guard_pad_held = true;
+        pt.active_bolts.clear();
+        let _ = pt.pre_play_frame_inner(0.016, false, Vec2::ZERO, false, &mut scene, &mut play);
+        assert!(
+            !pt.guard_active,
+            "Guard/Parry hold must stay blocked while player_echo_stagger_s > 0.0"
+        );
+        assert!(
+            pt.active_bolts.is_empty(),
+            "Hold-to-fire blaster auto-cadence must stay blocked while staggered"
+        );
+        pt.blaster_fire_pad_held = false;
+
+        // 3. Playable Droid gates: blaster light, ion heavy, droid tech, deflector field, and
+        //    Thruster Dash obeying exact 0.567 s cc:evade window + grace trim!
+        pt.pc_is_droid = true;
+        pt.droid_light_cd_s = 0.0;
+        pt.droid_heavy_cd_s = 0.0;
+        pt.droid_dash_cd_s = 0.0;
+        pt.droid_dash_s = 0.0;
+        pt.droid_tech_cooldowns = [0.0; 4];
+        assert!(
+            !pt.trigger_droid_blaster_light(Some(&mut scene), Some(&mut play)),
+            "trigger_droid_blaster_light must be blocked while staggered"
+        );
+        assert!(
+            !pt.trigger_droid_ion_heavy(Some(&mut scene), Some(&mut play)),
+            "trigger_droid_ion_heavy must be blocked while staggered"
+        );
+        assert!(
+            !pt.activate_droid_tech(0, &mut scene, Some(&mut play)),
+            "activate_droid_tech must be blocked while staggered"
+        );
+        pt.guard_pad_held = true;
+        let _ = pt.pre_play_frame_inner(0.016, false, Vec2::ZERO, false, &mut scene, &mut play);
+        assert!(
+            !pt.guard_active,
+            "Staggered playable droid must NOT raise Deflector Field"
+        );
+
+        // Before 0.567 s elapsed: droid Thruster Dash MUST be blocked!
+        assert!(pt.player_echo_stagger_elapsed_s < 0.567);
+        assert!(
+            !pt.trigger_droid_thruster_dash(Vec2::X, Some(&mut play)),
+            "trigger_droid_thruster_dash must be blocked before 0.567 s cc:evade window"
+        );
+        assert_eq!(pt.droid_dash_s, 0.0);
+        assert!(pt.player_echo_stagger_s > 0.0);
+
+        // Advance past 0.567 s elapsed: droid Thruster Dash cancels stagger and trims grace to 2.0 s!
+        let step = (0.57 - pt.player_echo_stagger_elapsed_s).max(0.0);
+        pt.player_echo_stagger_s = (pt.player_echo_stagger_s - step).max(0.0);
+        pt.player_echo_stagger_elapsed_s += step;
+        pt.stagger_tracker.tick(step);
+        assert!(
+            pt.trigger_droid_thruster_dash(Vec2::X, Some(&mut play)),
+            "trigger_droid_thruster_dash must cancel stagger once >= 0.567 s cc:evade opens"
+        );
+        assert_eq!(pt.player_echo_stagger_s, 0.0);
+        assert!(pt.droid_dash_s > 0.0);
+        let actor_id = pt.active_player_stagger_actor_id();
+        assert!(
+            (pt.stagger_tracker.remaining_immunity_s(actor_id) - 2.0).abs() < 1e-4,
+            "Early droid dash cancel must trim grace to exact 2.0 s"
+        );
+    }
+
+    #[test]
+    fn stagger_party_switch_clears_lock_and_isolates_tracker_per_pc_id() {
+        let Some((mut scene, play, mut pt)) = build_minimal_test_playtest("pfbam") else {
+            return;
+        };
+        let p_pos = play.player.pos;
+        let p_inst = play.instance;
+
+        // 1. Exile (sim_id 101) takes a stagger -> lock active & actor 101 armed in tracker.
+        pt.last_synced_pc_id = Some(101);
+        assert_eq!(pt.active_player_stagger_actor_id(), 101);
+        let exile_hit = pt.try_apply_player_stagger(
+            StaggerSource::EnemyHeavyHit,
+            10,
+            4,
+            Some(25),
+            1,
+            false,
+            Some(&mut scene),
+            p_pos,
+            p_inst,
+        );
+        assert!(exile_hit.staggered);
+        assert!(pt.player_echo_stagger_s > 0.0);
+        assert!(pt.stagger_tracker.is_immune(101));
+        assert!(!pt.stagger_tracker.is_immune(202));
+
+        // 2. Switch controlled leader to Atton (sim_id 202): active stagger MUST clear cleanly
+        //    AND Atton must NOT inherit Exile's anti-stunlock grace!
+        pt.reset_active_action_state_on_party_switch();
+        pt.last_synced_pc_id = Some(202);
+        assert_eq!(pt.player_echo_stagger_s, 0.0);
+        assert_eq!(pt.player_echo_stagger_elapsed_s, 0.0);
+        assert_eq!(pt.active_player_stagger_actor_id(), 202);
+
+        let atton_hit = pt.try_apply_player_stagger(
+            StaggerSource::EnemyHeavyHit,
+            10,
+            4,
+            Some(25),
+            1,
+            false,
+            Some(&mut scene),
+            p_pos,
+            p_inst,
+        );
+        assert!(
+            atton_hit.staggered,
+            "Switching to Atton (id 202) must NOT inherit Exile's (id 101) stagger immunity"
+        );
+        assert!(pt.stagger_tracker.is_immune(202));
+
+        // 3. Switch back to Exile (sim_id 101): clears Atton's active stagger lock, while
+        //    Exile's own anti-stunlock grace remains intact!
+        pt.reset_active_action_state_on_party_switch();
+        pt.last_synced_pc_id = Some(101);
+        assert_eq!(pt.player_echo_stagger_s, 0.0);
+        let exile_followup = pt.try_apply_player_stagger(
+            StaggerSource::EnemyHeavyHit,
+            10,
+            4,
+            Some(25),
+            1,
+            false,
+            Some(&mut scene),
+            p_pos,
+            p_inst,
+        );
+        assert!(!exile_followup.staggered);
+        assert_eq!(exile_followup.outcome, StaggerOutcome::ResistedImmune);
+    }
+
+    #[test]
+    fn stagger_dialog_exit_marks_globals_dirty_for_mid_module_echo_duelist_activation() {
+        use tsl_nwscript::commands::globals::{Image, KIND_NUMBER, TableMut, set_value_number};
+
+        let Some((_scene, _play, mut pt)) = build_minimal_test_playtest("pfbam") else {
+            return;
+        };
+        pt.has_sim_snapshot = false;
+
+        let mut globals = Image::default();
+        globals.ext_add(b"PR_UND_PRESTIGE", KIND_NUMBER);
+        set_value_number(&mut globals, b"PR_UND_PRESTIGE", 0);
+        pt.sync_force_wheel_globals(&mut globals, true);
+        assert!(!pt.is_echo_duelist_exile());
+        assert!(!pt.take_force_wheel_globals_dirty());
+
+        // Enter dialogue with Kreia: does NOT dirty globals yet.
+        pt.set_overlay_state(true, false);
+        assert!(!pt.take_force_wheel_globals_dirty());
+
+        // Dialogue script selects Body Undivided Echo Duelist (`PR_UND_PRESTIGE = 1`).
+        set_value_number(&mut globals, b"PR_UND_PRESTIGE", 1);
+
+        // Exit dialogue: MUST set `force_wheel_globals_dirty = true` once so window.rs refreshes
+        // `undivided_prestige_id` via `sync_force_wheel_globals(&mut globals, false)` mid-module!
+        pt.set_overlay_state(false, false);
+        assert!(
+            pt.take_force_wheel_globals_dirty(),
+            "Exiting dialogue must mark force_wheel_globals_dirty to refresh PR_UND_PRESTIGE"
+        );
+        pt.sync_force_wheel_globals(&mut globals, false);
+        assert_eq!(pt.undivided_prestige_id, 1);
+        assert!(
+            pt.is_echo_duelist_exile(),
+            "Echo Duelist prestige must activate immediately after dialogue exit in same module"
+        );
+
+        // Subsequent non-transitioning calls must NOT re-dirty.
+        pt.set_overlay_state(false, false);
+        assert!(!pt.take_force_wheel_globals_dirty());
+    }
+
+    #[test]
+    fn stagger_enemy_blaster_d20_crit_downed_companion_guard_and_lethal_force_scream_order() {
+        let Some((mut scene, mut play, mut pt)) = build_minimal_test_playtest("pfbam") else {
+            return;
+        };
+        let p_pos = play.player.pos;
+        let p_inst = play.instance.unwrap_or(0);
+        pt.live_enabled = true;
+        pt.combat_mode = true;
+        pt.weapon_kind = WeaponKind::Unarmed;
+        pt.build_profile.base_level = 1;
+        pt.stats.level = 1;
+        pt.stats.con_base = 8;
+        pt.stats.dex_base = 8;
+        pt.stats.wis_base = 8;
+        pt.sim_pc_ac = Some(10);
+
+        // Build a campaign blaster shooter (`sim_id: Some(7701)`) at close range.
+        pt.enemies.clear();
+        pt.enemies.push(SparringEnemy {
+            name: "EXCHANGE GUNNER".to_string(),
+            sim_id: Some(7701),
+            archetype: EnemyArchetype::SwoopGoon,
+            is_boss: false,
+            is_droid: false,
+            is_beast: false,
+            is_turret: false,
+            is_floating_saber: false,
+            externally_piloted: false,
+            min_one_hp: false,
+            is_plot: false,
+            last_sim_hp: 150,
+            active: true,
+            instance: p_inst,
+            head_instance: None,
+            saber_instance: None,
+            armed: false,
+            hand_grip: HandGripPoseSolver::default(),
+            spawn_pos: p_pos + Vec3::new(3.0, 0.0, 0.0),
+            pos: p_pos + Vec3::new(3.0, 0.0, 0.0),
+            facing: std::f32::consts::PI,
+            hp: 150,
+            max_hp: 150,
+            guard: 40.0,
+            max_guard: 40.0,
+            enemy_saves: EnemySaves { fortitude: 4, reflex: 4, will: 2 },
+            ac: 12,
+            attack_bonus: 18,
+            sim_level: 10,
+            has_los: true,
+            world_los_clear: true,
+            boss_cc_dr: BossCcDiminishingReturns::new(),
+            shocked_s: 0.0,
+            cryo_slow_s: 0.0,
+            cryo_crit_vuln: 0.0,
+            suppressive_slow_s: 0.0,
+            suppressive_slow_frac: 0.0,
+            has_active_buffs: false,
+            idle_clip: "g8r1",
+            flinch_clip: "g8d1",
+            attack_clip: "g8a1",
+            stagger_s: 0.0,
+            stun_s: 0.0,
+            insanity_s: 0.0,
+            plague_s: 0.0,
+            plague_tick_s: 0.0,
+            mind_tricked_s: 0.0,
+            scorch_marks: Vec::new(),
+            trauma: CreatureTrauma::default(),
+            severed_arm: false,
+            detached_saber_attach: None,
+            blocking_s: 0.0,
+            guard_broken_s: 0.0,
+            light_hits_taken_streak: 0,
+            blocked_light_streak: 0,
+            time_since_hit_s: 0.0,
+            knockback_vel: Vec3::ZERO,
+            knockback_s: 0.0,
+            knockback_flinch_s: 0.0,
+            backpedal_lock_s: 0.0,
+            dead_respawn_s: None,
+            lightning_beam_s: 0.0,
+            telegraph_vfx_active: false,
+            getup_s: 0.0,
+            duel_attack: None,
+            duel_cooldown_s: 9.0,
+            evade_cd_s: 0.0,
+            evade_anim_s: 0.0,
+            strafe_dir: 1.0,
+            strafe_timer_s: 1.0,
+            attack_counter: 0,
+            is_module_hostile: true,
+            aggro: EnemyAggroState::Aggro,
+            reaggro_grace_s: 0.0,
+            return_stuck_s: 0.0,
+            memory: EnemyEncounterMemory::default(),
+            remembered_banner_shown: false,
+            cage_fighter_tier: 0,
+            live_torso_anchor: p_pos + Vec3::new(3.0, 0.0, 1.1),
+            dark_fury_active: false,
+            dark_fury_triggered: false,
+            furnace_droid: None,
+            weapon_bolt_style: WeaponBoltStyle::RedBlaster,
+            energy_shield_hp: 0,
+            energy_shield_max_hp: 0,
+            mocap_flinch_cd_s: 0.0,
+            is_exploding_droid: false,
+            death_exploded: false,
+            footstep_accum_m: 0.0,
+            footstep_parity: 0,
+        });
+
+        // 1. BLOCKER #3: Enemy blaster bolts spawned with `is_crit: false, unblockable: false`
+        //    must promote `roll.is_crit()` from `resolve_redeemed_d20_attack` into
+        //    `StaggerSource::EnemyCrit` (Fortitude save)!
+        let mut saw_blaster_crit_stagger = false;
+        for _ in 0..240 {
+            pt.stats.hp = 500.0;
+            pt.player_dead = false;
+            pt.campaign_hit_grace_s = 0.0;
+            pt.clear_player_echo_stagger();
+            pt.stagger_tracker.clear();
+            pt.popups.clear();
+            pt.active_bolts.clear();
+            pt.enemies[0].duel_cooldown_s = 9.0;
+            pt.active_bolts.push(ActiveBlasterBolt {
+                visual_inst: None,
+                team: BoltTeam::Enemy,
+                shooter_idx: 0,
+                target_idx: None,
+                pos: play.player.pos + Vec3::new(0.05, 0.0, 1.05),
+                vel: Vec3::new(-18.0, 0.0, 0.0),
+                base_dmg: 6,
+                attacker_ab: 18,
+                deflect_penalty: 0,
+                unblockable: false,
+                reflected: false,
+                reflected_by_perfect_parry: false,
+                shot_kind: BlasterShotKind::SnapShot,
+                is_crit: false,
+                poise_dmg: 8.0,
+                knockback_m: 0.0,
+                stagger_s: 0.0,
+                suppressive_slow: 0.0,
+                suppressive_duration_s: 0.0,
+                knockdown_on_crit: false,
+                chips_guard_on_graze: false,
+                source_label: "BLASTER",
+                bolt_style: WeaponBoltStyle::RedBlaster,
+                impact_sound: "cb_ht_blastleth1",
+                authentic_d20_roll: true,
+                d20_resolved: false,
+                missed_shot: false,
+                age_s: 0.0,
+                max_age_s: 1.5,
+            });
+            let _ = pt.pre_play_frame_inner(0.016, false, Vec2::ZERO, false, &mut scene, &mut play);
+            if pt.player_echo_stagger_s > 0.0
+                && pt
+                    .popups
+                    .iter()
+                    .any(|p| p.text.contains("Fortitude Save Failed") && p.text.contains("STAGGERED!"))
+            {
+                saw_blaster_crit_stagger = true;
+                break;
+            }
+        }
+        assert!(
+            saw_blaster_crit_stagger,
+            "Campaign enemy blaster roll.is_crit() must reach StaggerSource::EnemyCrit"
+        );
+
+        // 2. MAJOR #2: Downed/dead companions (`current_hp <= 0`) must NEVER stagger or spawn
+        //    popups, while conscious companions (`current_hp > 0`) still stagger cleanly!
+        pt.companion_brains.clear();
+        pt.companion_brains.push(CompanionRuntime {
+            sim_id: 401,
+            scene_inst: p_inst,
+            tag: "atton".to_string(),
+            name: "Atton".to_string(),
+            brain: CompanionCombatBrain::new(CompanionRole::AttonGunslinger, p_pos + Vec3::X * 1.2),
+            action_anim_s: 0.0,
+            evade_vel: Vec2::ZERO,
+            evade_rem_s: 0.0,
+            ranged_wield: 1,
+            weapon_bolt_style: WeaponBoltStyle::RedBlaster,
+            current_hp: 0,
+        });
+        pt.companion_brains.push(CompanionRuntime {
+            sim_id: 402,
+            scene_inst: p_inst,
+            tag: "handmaiden".to_string(),
+            name: "Handmaiden".to_string(),
+            brain: CompanionCombatBrain::new(CompanionRole::HandmaidenEchani, p_pos + Vec3::X * 1.4),
+            action_anim_s: 0.0,
+            evade_vel: Vec2::ZERO,
+            evade_rem_s: 0.0,
+            ranged_wield: 0,
+            weapon_bolt_style: WeaponBoltStyle::RedBlaster,
+            current_hp: 65,
+        });
+        pt.stagger_tracker.clear();
+        pt.popups.clear();
+        assert!(
+            pt.try_apply_companion_stagger(0, StaggerSource::GrenadeBlast, 10, 0, Some(25), 1, &mut scene)
+                .is_none(),
+            "Downed companion (current_hp == 0) must return None from try_apply_companion_stagger"
+        );
+        assert_eq!(pt.companion_brains[0].action_anim_s, 0.0);
+        assert!(!pt.stagger_tracker.is_immune(401));
+        assert!(pt.popups.is_empty());
+
+        let alive_comp = pt
+            .try_apply_companion_stagger(1, StaggerSource::GrenadeBlast, 10, 0, Some(25), 1, &mut scene)
+            .expect("Conscious companion must resolve stagger");
+        assert!(alive_comp.staggered);
+        assert!(pt.companion_brains[1].action_anim_s >= 0.766);
+
+        // 3. MAJOR #1: Lethal Force Scream (`is_scream_knockback`) must kill the player WITHOUT
+        //    flashing any ghost STAGGERED! popup or arming stagger_tracker!
+        pt.clear_player_echo_stagger();
+        pt.stagger_tracker.clear();
+        pt.popups.clear();
+        pt.active_bolts.clear();
+        pt.stats.hp = 1.0;
+        pt.player_dead = false;
+        pt.guard_active = false;
+        pt.enemies[0].archetype = EnemyArchetype::ShadowedApparition;
+        pt.enemies[0].pos = play.player.pos + Vec3::new(2.0, 0.0, 0.0);
+        pt.enemies[0].duel_attack = Some(ActiveDuelAttack {
+            kind: DuelAttackKind::ForceScream,
+            elapsed_s: 0.69,
+            hits_fired: 0,
+            telegraph_vfx_fired: true,
+        });
+        let _ = pt.pre_play_frame_inner(0.02, false, Vec2::ZERO, false, &mut scene, &mut play);
+        assert!(pt.player_dead && pt.stats.hp <= 0.0, "Force Scream must kill 1 HP player");
+        assert_eq!(
+            pt.player_echo_stagger_s, 0.0,
+            "Lethal Force Scream must NEVER set player_echo_stagger_s on a dead player"
+        );
+        assert!(
+            !pt.stagger_tracker.is_immune(pt.active_player_stagger_actor_id()),
+            "Lethal Force Scream must NEVER arm stagger_tracker for a dead player"
+        );
+        assert!(
+            !pt.popups.iter().any(|p| p.text.contains("STAGGERED!") || p.text.contains("Save Failed") || p.text.contains("Save Success")),
+            "Lethal Force Scream must NEVER flash a ghost stagger popup: {:?}",
+            pt.popups.iter().map(|p| &p.text).collect::<Vec<_>>()
+        );
     }
 }
