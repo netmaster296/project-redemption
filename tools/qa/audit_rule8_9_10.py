@@ -645,11 +645,59 @@ def collect_registered_pr_tags(repo: Path) -> set[str]:
     return tags
 
 
-def scan_repo(repo: Path, base: str | None, kotor_dir: Path | None) -> dict:
+def git_added_lines_by_file(repo: Path, base: str) -> dict[str, set[int]]:
+    """Returns `{rel_path: {1-based added/modified line numbers}}` from `git diff -U0 <base>`."""
+    added: dict[str, set[int]] = defaultdict(set)
+    proc = subprocess.run(
+        ["git", "-C", str(repo), "diff", "-U0", base, "--", "engine/", "tools/"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+    )
+    hunk_re = re.compile(r"^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@")
+    cur_file = ""
+    for line in proc.stdout.splitlines():
+        if line.startswith("+++ b/"):
+            cur_file = _unquote_git_path(line[6:]).replace("\\", "/")
+            continue
+        m = hunk_re.match(line)
+        if m and cur_file:
+            start = int(m.group(1))
+            count = int(m.group(2)) if m.group(2) is not None else 1
+            for ln in range(start, start + count):
+                added[cur_file].add(ln)
+    return added
+
+
+def git_newly_added_files(repo: Path, base: str) -> set[str]:
+    """Returns relative paths of files newly created since `base` (committed or staged)."""
+    proc = subprocess.run(
+        ["git", "-C", str(repo), "diff", "--name-status", "--diff-filter=A", base],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    out: set[str] = set()
+    if proc.returncode == 0:
+        for line in proc.stdout.splitlines():
+            parts = line.split("\t", 1)
+            if len(parts) == 2:
+                out.add(_unquote_git_path(parts[1]).replace("\\", "/"))
+    return out
+
+
+def scan_repo(repo: Path, base: str | None, kotor_dir: Path | None, delta: bool = False) -> dict:
     untracked_rels: set[str] = set()
+    added_lines_map: dict[str, set[int]] = {}
+    new_files: set[str] = set()
     if base:
         changed, untracked_rels = git_changed_and_untracked_files(repo, base)
         targets = [p for p in changed if p.suffix in {".rs", ".toml", ".py"}]
+        if delta:
+            added_lines_map = git_added_lines_by_file(repo, base)
+            new_files = git_newly_added_files(repo, base) | untracked_rels
     else:
         targets = sorted(
             list((repo / "engine" / "sim" / "src").rglob("*.rs"))
@@ -944,13 +992,50 @@ def scan_repo(repo: Path, base: str | None, kotor_dir: Path | None) -> dict:
                     }
                 )
 
+    baseline_debt: dict[str, list[dict]] = {k: [] for k in findings}
+    if delta and base:
+        # Partition findings on touched legacy files into NEW regressions vs PRE-EXISTING BASELINE DEBT.
+        def is_new_finding(key: str, item: dict) -> bool:
+            if key in ("rule5_non_ascii_added", "rule8_allow_dead_code"):
+                return True
+            rel_f = item.get("file", "")
+            if rel_f in new_files:
+                return True
+            ln_set = added_lines_map.get(rel_f, set())
+            if key == "rule5_utf8_boms":
+                return 1 in ln_set
+            if key == "rule10_duplicate_pr_vo_subtitle":
+                return any(ln in ln_set for ln in item.get("lines", []))
+            ln = item.get("line")
+            if isinstance(ln, int):
+                # Allow +/-1 line tolerance for multi-line helper calls whose opening line moved.
+                return (ln in ln_set) or ((ln + 1) in ln_set)
+            return True
+
+        filtered: dict[str, list[dict]] = {}
+        for k, items in findings.items():
+            if k in ("rule10_bespoke_vo_tracked_ok", "rule10_retail_alien_avo_ok"):
+                filtered[k] = items
+                continue
+            kept: list[dict] = []
+            for item in items:
+                if is_new_finding(k, item):
+                    kept.append(item)
+                else:
+                    baseline_debt[k].append(item)
+            filtered[k] = kept
+        findings = filtered
+
     return {
         "repo": str(repo),
         "base": base or "FULL_SCAN",
+        "delta": bool(delta and base),
         "kotor_index_loaded": bool(retail_english or retail_avo),
         "files_scanned": len(targets),
         "counts": {k: len(v) for k, v in findings.items()},
+        "baseline_debt_counts": {k: len(v) for k, v in baseline_debt.items()},
         "findings": findings,
+        "baseline_debt": baseline_debt,
     }
 
 
@@ -958,6 +1043,11 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="Project Redemption Chief QA Gate (Rules 5, 8, 9 & 10)")
     ap.add_argument("--repo", default=".", help="Worktree root to audit (read-only)")
     ap.add_argument("--base", default=None, help="Git base ref to audit changed files only")
+    ap.add_argument(
+        "--delta",
+        action="store_true",
+        help="With --base, separate NEW regressions on touched lines from pre-existing baseline debt",
+    )
     ap.add_argument(
         "--kotor-dir",
         default=str(DEFAULT_KOTOR_DIR),
@@ -973,13 +1063,33 @@ def main() -> int:
 
     repo = Path(args.repo).resolve()
     kotor_dir = Path(args.kotor_dir) if args.kotor_dir else None
-    report = scan_repo(repo, args.base, kotor_dir)
+    report = scan_repo(repo, args.base, kotor_dir, delta=args.delta)
     c = report["counts"]
+    debt_total = sum(
+        report["baseline_debt_counts"][k]
+        for k in (
+            "rule10_mismatched_retail_speech",
+            "rule10_untracked_or_missing_pr_vo",
+            "rule10_duplicate_pr_vo_subtitle",
+            "rule10_banned_ai_vo",
+            "rule9_briefing_blockers",
+            "rule8_dead_speakers",
+            "rule8_allow_dead_code",
+            "rule8_missing_pack_assets",
+            "rule5_overlong_pr_globals",
+            "rule5_utf8_boms",
+            "rule5_non_ascii_visible",
+            "rule5_non_ascii_added",
+        )
+    )
+    mode_tag = f"{report['base']} DELTA" if report["delta"] else report["base"]
 
     print(
-        f"=== Project Redemption Chief QA Audit ({report['base']}, "
+        f"=== Project Redemption Chief QA Audit ({mode_tag}, "
         f"{report['files_scanned']} files, retail_index={report['kotor_index_loaded']}) ==="
     )
+    if report["delta"] and debt_total > 0:
+        print(f"  (Filtered {debt_total} pre-existing baseline-debt items on untouched legacy lines)")
     print(f"  Rule 10a Mismatched Retail Speech : {c['rule10_mismatched_retail_speech']}  [BLOCKER]")
     print(f"  Rule 10b Untracked/Missing PR VO  : {c['rule10_untracked_or_missing_pr_vo']}  [BLOCKER]")
     print(f"  Rule 10c Duplicate PR VO Subtitle : {c['rule10_duplicate_pr_vo_subtitle']}  [BLOCKER]")
