@@ -276,6 +276,9 @@ pub struct PlaySim {
     /// Fractional millisecond remainder for `placeable_driver` so >1000 FPS frames (`dt < 1 ms`)
     /// never truncate `(dt * 1000.0) as u32` to `0` and freeze placeable animations/timers.
     placeable_dt_ms_rem: f64,
+    /// Live Telos Surface (`231tel`/`233tel`) + Military Base (`232tel`) overhaul runtime
+    /// (ocean ripple bridge, mercenary tactics, swoop drive-bys, HK-50 deathtrap, Tank Droid boss).
+    pub(crate) telos: crate::telos_runtime::TelosOverhaulRuntime,
 }
 
 impl PlaySim {
@@ -330,6 +333,7 @@ impl PlaySim {
             last_arcade_rpg_ctx: None,
             sim_dt_us_rem: 0.0,
             placeable_dt_ms_rem: 0.0,
+            telos: crate::telos_runtime::TelosOverhaulRuntime::new(),
         }
     }
 
@@ -386,7 +390,7 @@ impl PlaySim {
         let redeemed_live_active = if pack_mounted { Self::redeemed_mode_active_initial(scene) } else { false };
         // Expansion content (Phases A-D & Peragus Superboss) mounts whenever the pack is present,
         // independent of whether the player starts in Classic or Redeemed Action combat mode!
-        let mut sim = PlaySim { runner, lenient, save: save.map(Path::to_path_buf), instances: HashMap::new(), doors: HashMap::new(), placeables: HashMap::new(), door_sounds: None, placeable_driver: Default::default(), shown: HashMap::new(), requested: HashMap::new(), hands: HashMap::new(), injured: HashMap::new(), hit_points_read: 0, fight: None, pc: INVALID, pc_instance, pc_tag: None, client: None, pc_animation: None, player_redraw: false, last_synced_pc: None, pending_pc_snap: None, pc_look: None, looks_seen: HashMap::new(), body_looks: HashMap::new(), door_timed: HashSet::new(), doors_need_snap: false, stale_scene_instances: Vec::new(), traps: HashSet::new(), use_client_key: None, stealth_shown: HashMap::new(), stealth_hidden: HashMap::new(), external_combat_companions: HashMap::new(), last_creature_pos: HashMap::new(), spawn_failed: HashSet::new(), suppress_module_load_scripts: false, redeemed_live_active, freelook_active: false, redeemed_good_buffs: 0, redeemed_good_buffs_by_id: HashMap::new(), pack_mounted, phase_a_lights_module: None, last_space_quest_dialog_owner: INVALID, last_arcade_rpg_ctx: None, sim_dt_us_rem: 0.0, placeable_dt_ms_rem: 0.0 };
+        let mut sim = PlaySim { runner, lenient, save: save.map(Path::to_path_buf), instances: HashMap::new(), doors: HashMap::new(), placeables: HashMap::new(), door_sounds: None, placeable_driver: Default::default(), shown: HashMap::new(), requested: HashMap::new(), hands: HashMap::new(), injured: HashMap::new(), hit_points_read: 0, fight: None, pc: INVALID, pc_instance, pc_tag: None, client: None, pc_animation: None, player_redraw: false, last_synced_pc: None, pending_pc_snap: None, pc_look: None, looks_seen: HashMap::new(), body_looks: HashMap::new(), door_timed: HashSet::new(), doors_need_snap: false, stale_scene_instances: Vec::new(), traps: HashSet::new(), use_client_key: None, stealth_shown: HashMap::new(), stealth_hidden: HashMap::new(), external_combat_companions: HashMap::new(), last_creature_pos: HashMap::new(), spawn_failed: HashSet::new(), suppress_module_load_scripts: false, redeemed_live_active, freelook_active: false, redeemed_good_buffs: 0, redeemed_good_buffs_by_id: HashMap::new(), pack_mounted, phase_a_lights_module: None, last_space_quest_dialog_owner: INVALID, last_arcade_rpg_ctx: None, sim_dt_us_rem: 0.0, placeable_dt_ms_rem: 0.0, telos: crate::telos_runtime::TelosOverhaulRuntime::new() };
         if client {
             // The server's client updates from the load's first frame on (its 5/1 and 5/2 wait in the client's ring
             // for the load hold's first pump); the RenderClient with the viewer's area as its module's.
@@ -409,6 +413,7 @@ impl PlaySim {
         tsl_sim::load::run_load(&mut sim.runner, 0, &mut sim.lenient);
         sim.ensure_peragus_disturbance(scene);
         sim.ensure_phase_a();
+        sim.sync_room_replacement_colliders(scene);
         sim.pc = sim.runner.server.party.controlled_creature();
         sim.instances.remove(&sim.pc);
         sim.pc_look = sim.creature_look_sig(sim.pc).map(|(app, body, head)| (sim.pc, app, body, head));
@@ -496,6 +501,17 @@ impl PlaySim {
             println!("expansion: spawned {na} Phase A + {nb} Phase B + {nc} Phase C + {nd} Phase D + {nt} Telos Ambush entities in {m}");
         }
         self.ensure_space_quests();
+    }
+
+    /// Installs non-saved synthetic walkmesh colliders from `pack/env_models.toml`
+    /// `[[room_replacements]]` (`colliders = [...]`) into `server.area` so the player, party,
+    /// and NPCs physically collide with added architectural planters, tree trunks, and props.
+    pub fn sync_room_replacement_colliders(&mut self, scene: &Scene) {
+        let Some(area) = self.runner.server.area.as_mut() else {
+            return;
+        };
+        let boxes = tsl_render::env_overhaul::load_room_replacement_colliders_for_scene(scene);
+        area.set_extra_colliders(&boxes);
     }
 
     /// Applies any one-shot PC relocation queued by `ensure_phase_a()` save migration (e.g.
@@ -1669,8 +1685,10 @@ impl PlaySim {
         }
         tsl_sim::load::run_load(&mut self.runner, 0, &mut self.lenient);
         self.phase_a_lights_module = None;
+        self.telos.reset_for_module_leave(None);
         self.ensure_peragus_disturbance(scene);
         self.ensure_phase_a();
+        self.sync_room_replacement_colliders(scene);
         if self.client.is_none() {
             self.pc = self.runner.server.party.controlled_creature();
         }
@@ -2215,6 +2233,31 @@ impl PlaySim {
         self.sync_trap_animations(scene);
         let ts5 = prof.then(std::time::Instant::now);
         self.mirror_creatures(scene, dt);
+        {
+            let pc_id = self.pc;
+            let redeemed_live = self.redeemed_live_active;
+            let instances = &self.instances;
+            let pc_instance = self.pc_instance;
+            let client_ref = self.client.as_ref();
+            let instance_of = |id: u32| -> Option<usize> {
+                if id == pc_id && pc_instance.is_some() {
+                    return pc_instance;
+                }
+                if let Some(side) = client_ref {
+                    side.rc.instance_of(tsl_combat::client_id(id))
+                } else {
+                    instances.get(&id).copied()
+                }
+            };
+            self.telos.frame(
+                dt,
+                &mut self.runner,
+                pc_id,
+                redeemed_live,
+                scene,
+                &instance_of,
+            );
+        }
         if let (Some(t0), Some(t1), Some(t2), Some(t3), Some(t4), Some(t5)) = (ts0, ts1, ts2, ts3, ts4, ts5) {
             let t6 = std::time::Instant::now();
             let tot = (t6 - t0).as_secs_f64() * 1000.0;
@@ -3080,7 +3123,10 @@ impl PlaySim {
             if in_minigame {
                 scene.set_external_control(instance, false);
             }
-            if !in_minigame && self.external_combat_companions.contains_key(&id) {
+            if !in_minigame
+                && (self.external_combat_companions.contains_key(&id)
+                    || self.telos.is_creature_mounted(id))
+            {
                 continue;
             }
             let Some(c) = area.creature(ObjectId(id)) else { continue };
@@ -5039,6 +5085,7 @@ mod tests {
             last_arcade_rpg_ctx: None,
             sim_dt_us_rem: 0.0,
             placeable_dt_ms_rem: 0.0,
+            telos: crate::telos_runtime::TelosOverhaulRuntime::new(),
         };
 
         // 1. Varek NPC hook in 202tel discovers TelosExchangeAmbush AND grants Flexible Boarding Umbilical!

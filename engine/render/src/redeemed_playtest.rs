@@ -4226,6 +4226,9 @@ struct SparringEnemy {
     is_turret: bool,
     /// True for Darth Traya's floating lightsabers (`C_Lightsaber`, `904mal`/`907mal`): uses `c2a*`/`runss`/`die1` clips!
     is_floating_saber: bool,
+    /// True while an external Telos subsystem (mounted swoop bike or `232tel` `DrdTank` boss)
+    /// authoritatively pilots this enemy's 3D transform & attacks (keep targetable/damageable!).
+    externally_piloted: bool,
     /// True when `tsl-sim` has `min_one_hp != 0`: clamps HP at `1` and fires `OnDamaged`/`UserDefined(1006)` instead of dying!
     min_one_hp: bool,
     /// True when `tsl-sim` has `plot != 0`: takes 0 HP loss while still firing `OnDamaged` scripts!
@@ -8297,6 +8300,12 @@ pub struct RedeemedPlaytest {
     /// Live non-lethal enemy `(sim_id, current_hp)` updates synced back to `tsl-sim` so toggling
     /// `F7` mid-fight preserves exact damage in Classic Combat mode.
     pending_sim_enemy_hps: Vec<(u32, i16)>,
+    /// Live Telos combat hits queued for `SwoopDrivebyState::on_creature_damaged` & `TelosTankBossState::on_damaged`.
+    pending_telos_sim_hits: Vec<tsl_render::window::RedeemedSimHitEvent>,
+    /// Live Force Push / Whirlwind / Wave casts queued for `SwoopDrivebyState::on_force_push`.
+    pending_telos_force_pushes: Vec<tsl_render::window::RedeemedForcePushEvent>,
+    /// Live Force Stun / Stasis / Insanity hits queued for `SwoopDrivebyState::on_creature_stunned`.
+    pending_telos_creature_stuns: Vec<tsl_render::window::RedeemedCreatureStunEvent>,
     /// Hovered & pressed bottom-left action bar slot state for crisp hover highlights & press-release pairing.
     action_bar_hovered: Option<ActionBarHit>,
     action_bar_pressed: Option<ActionBarHit>,
@@ -12381,6 +12390,7 @@ fn spawn_sparring_enemies(
             is_beast: spec.archetype == EnemyArchetype::WildBeast,
             is_turret: false,
             is_floating_saber: false,
+            externally_piloted: false,
             min_one_hp: false,
             is_plot: false,
             last_sim_hp: spec.max_hp,
@@ -12552,6 +12562,7 @@ fn bind_module_hostile_creatures(
             is_beast: true,
             is_turret: false,
             is_floating_saber: false,
+            externally_piloted: false,
             min_one_hp: false,
             is_plot: false,
             last_sim_hp: max_hp,
@@ -12965,6 +12976,9 @@ impl RedeemedPlaytest {
             pending_sim_kills: Vec::new(),
             pending_sim_surrenders: Vec::new(),
             pending_sim_enemy_hps: Vec::new(),
+            pending_telos_sim_hits: Vec::new(),
+            pending_telos_force_pushes: Vec::new(),
+            pending_telos_creature_stuns: Vec::new(),
             action_bar_hovered: None,
             action_bar_pressed: None,
             action_bar_desc_timer_s: 0.0,
@@ -15776,6 +15790,7 @@ impl RedeemedPlaytest {
                     is_beast: h.is_beast,
                     is_turret: h.is_turret,
                     is_floating_saber: h.is_floating_saber,
+                    externally_piloted: false,
                     min_one_hp: h.min_one_hp,
                     is_plot: h.is_plot,
                     last_sim_hp: init_hp,
@@ -21348,6 +21363,13 @@ impl RedeemedPlaytest {
                         -1.0,
                         scene,
                     );
+                    self.pending_telos_force_pushes.push(tsl_render::window::RedeemedForcePushEvent {
+                        origin: player_pos,
+                        forward: Vec3::new(forward.x, forward.y, 0.0),
+                        radius: 8.8,
+                        cone_cos: -1.0,
+                        force_strength: 8.5,
+                    });
                     let mut hit_any = deflected_fb;
                     for idx in 0..self.enemies.len() {
                         if !self.is_enemy_lockable(player_pos, idx, 8.0) {
@@ -21487,6 +21509,13 @@ impl RedeemedPlaytest {
                         0.20,
                         scene,
                     );
+                    self.pending_telos_force_pushes.push(tsl_render::window::RedeemedForcePushEvent {
+                        origin: player_pos,
+                        forward: Vec3::new(forward.x, forward.y, 0.0),
+                        radius: 8.5,
+                        cone_cos: 0.25,
+                        force_strength: 7.0,
+                    });
                     let target_idx = self
                         .locked_enemy
                         .filter(|&i| self.is_enemy_lockable(player_pos, i, 8.5))
@@ -21617,6 +21646,13 @@ impl RedeemedPlaytest {
                         0.25,
                         scene,
                     );
+                    self.pending_telos_force_pushes.push(tsl_render::window::RedeemedForcePushEvent {
+                        origin: player_pos,
+                        forward: Vec3::new(forward.x, forward.y, 0.0),
+                        radius: 8.0,
+                        cone_cos: 0.30,
+                        force_strength: 6.2,
+                    });
                     let mut hit_any = deflected_fb;
                     for idx in 0..self.enemies.len() {
                         if !self.is_enemy_lockable(player_pos, idx, 7.0) {
@@ -22287,6 +22323,14 @@ impl RedeemedPlaytest {
                     };
                     count += 1;
                     self.enemies[idx].stun_s = self.enemies[idx].stun_s.max(eff_dur);
+                    if let Some(oid) = self.enemies[idx].sim_id {
+                        self.pending_telos_creature_stuns.push(
+                            tsl_render::window::RedeemedCreatureStunEvent {
+                                sim_id: oid,
+                                duration_s: eff_dur,
+                            },
+                        );
+                    }
                     self.enemies[idx].duel_attack = None;
                     self.enemies[idx].blocking_s = 0.0;
                     clear_enemy_telegraph_vfx(scene, &mut self.enemies[idx]);
@@ -22405,6 +22449,14 @@ impl RedeemedPlaytest {
                     count += 1;
                     self.enemies[idx].insanity_s = self.enemies[idx].insanity_s.max(eff_dur);
                     self.enemies[idx].stun_s = self.enemies[idx].stun_s.max(eff_dur * 0.85);
+                    if let Some(oid) = self.enemies[idx].sim_id {
+                        self.pending_telos_creature_stuns.push(
+                            tsl_render::window::RedeemedCreatureStunEvent {
+                                sim_id: oid,
+                                duration_s: eff_dur * 0.85,
+                            },
+                        );
+                    }
                     self.enemies[idx].duel_attack = None;
                     self.enemies[idx].blocking_s = 0.0;
                     clear_enemy_telegraph_vfx(scene, &mut self.enemies[idx]);
@@ -25763,6 +25815,39 @@ impl RedeemedPlaytest {
 
         if trigger_furnace_surrender {
             self.begin_furnace_boss_surrender(idx, enemy_sim_id, scene, player_pos);
+        }
+
+        if let Some(oid) = enemy_sim_id
+            .or_else(|| scene.instances.get(e_inst).and_then(|i| i.placed.object).map(|o| o.0))
+        {
+            let p_up = prefix.to_ascii_uppercase();
+            let dmg_kind = if p_up.contains("DROID") || p_up.contains("DISABLE") {
+                tsl_render::telos_tank_boss::TankDamageKind::DestroyDroid
+            } else if p_up.contains("LIGHTNING") || p_up.contains("STORM") || p_up.contains("SHOCK") {
+                tsl_render::telos_tank_boss::TankDamageKind::ForceLightning
+            } else if p_up.contains("ION") {
+                tsl_render::telos_tank_boss::TankDamageKind::Ion
+            } else if p_up.contains("FIRE") || p_up.contains("PLASMA") || p_up.contains("THERMAL") || p_up.contains("BURN") {
+                tsl_render::telos_tank_boss::TankDamageKind::FireThermal
+            } else if p_up.contains("POISON") || p_up.contains("PLAGUE") || p_up.contains("INSANITY") || p_up.contains("HORROR") || p_up.contains("MIND") {
+                tsl_render::telos_tank_boss::TankDamageKind::MindOrPoison
+            } else if is_force {
+                tsl_render::telos_tank_boss::TankDamageKind::KineticPhysical
+            } else if self.weapon_kind.is_lightsaber() && self.saber_ignited {
+                tsl_render::telos_tank_boss::TankDamageKind::Lightsaber
+            } else if self.weapon_kind.is_blaster() || p_up.contains("BLASTER") || p_up.contains("BOLT") {
+                tsl_render::telos_tank_boss::TankDamageKind::StandardBlaster
+            } else {
+                tsl_render::telos_tank_boss::TankDamageKind::KineticPhysical
+            };
+            self.pending_telos_sim_hits.push(tsl_render::window::RedeemedSimHitEvent {
+                sim_id: oid,
+                raw_damage: effective_amount.max(1),
+                kind: dmg_kind,
+                from_pos: player_pos,
+                new_hp: self.enemies[idx].hp,
+                max_hp: self.enemies[idx].max_hp.max(1),
+            });
         }
 
         if !defeated && self.enemies[idx].is_module_hostile {
@@ -34852,8 +34937,23 @@ impl RedeemedPlaytest {
             let cd_scale = enemy_cooldown_scale(difficulty, eff_intel)
                 * if e.sim_id.is_some() && !e.is_boss && e.sim_level <= 3 { 1.22 } else { 1.0 };
             // Keep sim-backed enemies synced with `scene.instances[e.instance].base` whenever
-            // `PlaySim` owns them (Idle/pre-aggro), and claim `external_control` while `Aggro` so
-            // `PlaySim` and `RedeemedPlaytest` never fight over enemy position (fixes Rodian melee misses!).
+            // `PlaySim` owns them (Idle/pre-aggro) or an external Telos subsystem (`SwoopDrivebyState`
+            // mounted rider or `232tel` `TelosTankBossState` `DrdTank`) authoritatively pilots them.
+            if e.externally_piloted {
+                if let Some(inst) = scene.instances.get(e.instance)
+                    && !inst.hidden
+                {
+                    let live_p = inst.base.w_axis.truncate();
+                    if live_p.is_finite() {
+                        e.pos = live_p;
+                    }
+                }
+                if e.is_alive() {
+                    e.aggro = EnemyAggroState::Aggro;
+                    e.duel_attack = None;
+                }
+                continue;
+            }
             if e.sim_id.is_some() {
                 if e.aggro == EnemyAggroState::Aggro && e.is_alive() {
                     scene.set_external_control(e.instance, true);
@@ -39030,13 +39130,7 @@ impl RedeemedPlaytest {
                 });
             }
         } else if ev.is_footstep() {
-            let at = play.player.pos.to_array();
-            tsl_render::sound_calls::push(tsl_render::sound_calls::Call::OneShot {
-                sound: "fs_stone_r1".to_string(),
-                at,
-                group: 12,
-                pitch: 0.08,
-            });
+            scene.trigger_surface_footstep_at_instance(player_inst);
         }
     }
 
@@ -40811,6 +40905,9 @@ impl RedeemedPlaytest {
         self.pending_sim_companions = None;
         self.pending_sim_kills.clear();
         self.pending_sim_enemy_hps.clear();
+        self.pending_telos_sim_hits.clear();
+        self.pending_telos_force_pushes.clear();
+        self.pending_telos_creature_stuns.clear();
         self.action_bar_hovered = None;
         self.action_bar_pressed = None;
         self.manual_build_override = false;
@@ -41246,6 +41343,32 @@ impl PlaytestHook for RedeemedPlaytest {
 
     fn take_polar_vision_ko_request(&mut self) -> bool {
         std::mem::take(&mut self.pending_polar_vision_ko)
+    }
+
+    fn player_combat_flags(&self) -> tsl_render::window::RedeemedPlayerCombatFlags {
+        tsl_render::window::RedeemedPlayerCombatFlags {
+            is_deflecting: self.live_enabled && self.guard_active && self.saber_ignited,
+            is_evading: self.live_enabled
+                && (self.is_player_invulnerable() || self.controller.combo.is_evading()),
+        }
+    }
+
+    fn set_telos_externally_piloted(&mut self, ids: &[u32]) {
+        for e in &mut self.enemies {
+            e.externally_piloted = e.sim_id.is_some_and(|sid| ids.contains(&sid));
+        }
+    }
+
+    fn take_telos_sim_hits(&mut self) -> Vec<tsl_render::window::RedeemedSimHitEvent> {
+        std::mem::take(&mut self.pending_telos_sim_hits)
+    }
+
+    fn take_telos_force_pushes(&mut self) -> Vec<tsl_render::window::RedeemedForcePushEvent> {
+        std::mem::take(&mut self.pending_telos_force_pushes)
+    }
+
+    fn take_telos_creature_stuns(&mut self) -> Vec<tsl_render::window::RedeemedCreatureStunEvent> {
+        std::mem::take(&mut self.pending_telos_creature_stuns)
     }
 
     fn take_interact_door_request(&mut self) -> bool {

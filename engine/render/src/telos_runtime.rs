@@ -1,0 +1,1489 @@
+//! Unified live runtime integration for the Telos IV Overhaul (`231tel` / `233tel` Surface +
+//! `232tel` Military Base):
+//!
+//! - **GPU Ocean Ripple Bridge:** Forwards `Scene::drain_water_ripples()` (footstep wading ripples)
+//!   and `SwoopDrivebyState::drain_water_ripples()` (repulsor hover wakes) into
+//!   `tsl_render::telos_surface::{push_water_ripple_aged, push_swoop_wake}` every frame.
+//! - **Telos Surface (`231tel` / `233tel`):** Drives `TelosMercTacticsController` +
+//!   `SwoopDrivebyState` connected 1:1 via `LiveSwoopMountBridge`, dispatching crossfire/kiting
+//!   locomotion, visual + mechanical close-range weapon swaps, SoundSet callouts, sentry alarm
+//!   runs, Droid Master war-droid buffs, swoop strafing runs, Force Push/Stun dismounts, and
+//!   quest-safe death syncs.
+//! - **Telos Military Base (`232tel`):** Drives `TelosBaseDeathtrapState` (8 gas chambers / 36
+//!   `G_T_TRAP012` nozzles synced to `Security` terminal, `232TEL_Reactor` multi-stage power-up
+//!   awakening respecting `TermB1`/`TermSA`, turret/droid crossfire) + `TelosTankBossState`
+//!   (`DrdTank` reinforced HP/AC/DR, Overcharge Short-Circuit Stagger, Enraged Overdrive,
+//!   sweeping flamethrower, infinite telegraphed grenades, ground-stomp shockwave, twin shoulder
+//!   rapid-fire turrets, and 1:1 `SyncBossDeath` protecting `tr_shuttle.ncs`).
+
+use std::collections::{HashMap, HashSet};
+
+use glam::Vec3;
+use tsl_nwscript::commands::{INVALID, globals, locals};
+use tsl_nwscript::vm::Value;
+use tsl_render::follow::shake_ms;
+use tsl_render::planetary_lighting::vanilla_lighting_override_disabled;
+use tsl_render::scene::Scene;
+use tsl_render::sound_calls::{self, Call};
+use tsl_render::swoop_driveby::{
+    SwoopCreatureSnap, SwoopDrivebyState, SwoopPartyMemberSnap, SwoopSimSyncEvent,
+    SwoopUpdateContext,
+};
+use tsl_render::telos_base_deathtrap::{
+    AirlockDoorInput, AlertSeverity, BaseDeathtrapAction, BaseDeathtrapContext,
+    BaseDefenseUnitInput, GLOBAL_232_REACTOR, GLOBAL_232_TURRETS_A, LOCAL_SECURITY_GAS_OFF,
+    PartyMemberInput, TAG_GAS_VENT_TRAP, TelosBaseDeathtrapState,
+};
+use tsl_render::telos_merc_ai::{
+    AreaWalkmeshAdapter, DroidMasterBuffOrder, ForceInterruptFlags, MercWeaponLoadout,
+    ParkedSwoopSlot, SentryDroidDirective, SwoopMountBridge, TelosMercConfig,
+    TelosMercTacticsController, apply_sim_tactical_directive, collect_sim_battlefield,
+    is_telos_surface_tactical_module, telos_roster,
+};
+use tsl_render::telos_surface;
+use tsl_render::telos_tank_boss::{
+    TankBossAction, TankBossSimInput, TankDamageKind, TankPartyTarget, TelosTankBossState,
+};
+use tsl_render::vfx::{On, Request as VfxRequest};
+use tsl_render::window::{
+    RedeemedCreatureStunEvent, RedeemedForcePushEvent, RedeemedPlayerCombatFlags,
+    RedeemedSimHitEvent,
+};
+use tsl_sim::area::Thing;
+use tsl_sim::script::Runner;
+use tsl_world::ObjectId;
+
+/// 1:1 `SwoopMountBridge` linking `TelosMercTacticsController` to `SwoopDrivebyState`.
+struct LiveSwoopMountBridge<'a> {
+    swoop: &'a mut SwoopDrivebyState,
+    scene: &'a mut Scene,
+}
+
+impl SwoopMountBridge for LiveSwoopMountBridge<'_> {
+    fn available_parked_swoops(&self) -> Vec<ParkedSwoopSlot> {
+        self.swoop
+            .available_parked_swoops()
+            .into_iter()
+            .map(|r| ParkedSwoopSlot {
+                bike_index: r.bike_index,
+                placeable_inst: r.placeable_inst,
+                position: r.position,
+                facing: r.facing,
+            })
+            .collect()
+    }
+
+    fn is_creature_mounted(&self, sim_id: u32) -> bool {
+        self.swoop.is_creature_mounted(sim_id)
+    }
+
+    fn try_request_mount(
+        &mut self,
+        sim_id: u32,
+        creature_inst: usize,
+        bike_index: usize,
+        creature_pos: Vec3,
+    ) -> bool {
+        self.swoop
+            .try_request_mount(sim_id, creature_inst, bike_index, creature_pos, self.scene)
+    }
+}
+
+/// Tactical floating alert queued for `PlayUi` HUD presentation (`(text, color_rgb, duration_s)`).
+#[derive(Clone, Debug)]
+pub struct TelosHudNotice {
+    pub text: String,
+    pub color: [f32; 3],
+    pub duration_s: f32,
+}
+
+/// Owns all live Telos Surface (`231tel`/`233tel`) & Military Base (`232tel`) overhaul controllers.
+pub struct TelosOverhaulRuntime {
+    active_module: String,
+    merc_ctrl: TelosMercTacticsController,
+    merc_loadouts: HashMap<u32, MercWeaponLoadout>,
+    merc_boss_tuned: HashSet<u32>,
+    swoop_driveby: SwoopDrivebyState,
+    base_deathtrap: TelosBaseDeathtrapState,
+    saw_gas_trap_triggers: bool,
+    tank_boss: TelosTankBossState,
+    bound_tank_sim_id: Option<u32>,
+    prev_hp_by_sim_id: HashMap<u32, i32>,
+    prev_stunned_ids: HashSet<u32>,
+    camera_pos: Vec3,
+    player_flags: RedeemedPlayerCombatFlags,
+    pending_kills: Vec<u32>,
+    pending_notices: Vec<TelosHudNotice>,
+}
+
+impl Default for TelosOverhaulRuntime {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl TelosOverhaulRuntime {
+    pub fn new() -> Self {
+        Self {
+            active_module: String::new(),
+            merc_ctrl: TelosMercTacticsController::new(TelosMercConfig::default()),
+            merc_loadouts: HashMap::new(),
+            merc_boss_tuned: HashSet::new(),
+            swoop_driveby: SwoopDrivebyState::new(),
+            base_deathtrap: TelosBaseDeathtrapState::new(),
+            saw_gas_trap_triggers: false,
+            tank_boss: TelosTankBossState::new(),
+            bound_tank_sim_id: None,
+            prev_hp_by_sim_id: HashMap::new(),
+            prev_stunned_ids: HashSet::new(),
+            camera_pos: Vec3::ZERO,
+            player_flags: RedeemedPlayerCombatFlags::default(),
+            pending_kills: Vec::new(),
+            pending_notices: Vec::new(),
+        }
+    }
+
+    /// Resets all module-scoped Telos subsystems on module leave / load.
+    pub fn reset_for_module_leave(&mut self, scene: Option<&mut Scene>) {
+        if let Some(sc) = scene {
+            self.swoop_driveby.shutdown(sc);
+        }
+        self.active_module.clear();
+        self.merc_ctrl.reset();
+        self.merc_loadouts.clear();
+        self.merc_boss_tuned.clear();
+        self.base_deathtrap.reset();
+        self.saw_gas_trap_triggers = false;
+        self.tank_boss.reset();
+        self.bound_tank_sim_id = None;
+        self.prev_hp_by_sim_id.clear();
+        self.prev_stunned_ids.clear();
+        self.pending_kills.clear();
+        self.pending_notices.clear();
+    }
+
+    pub fn set_view_state(&mut self, camera_pos: Vec3, flags: RedeemedPlayerCombatFlags) {
+        self.camera_pos = camera_pos;
+        self.player_flags = flags;
+    }
+
+    pub fn is_creature_mounted(&self, sim_id: u32) -> bool {
+        self.swoop_driveby.is_creature_mounted(sim_id)
+    }
+
+    /// Returns `true` when `sim_id` is the live `DrdTank` boss currently governed by `TelosTankBossState`.
+    pub fn is_bound_tank_boss(&self, sim_id: u32) -> bool {
+        self.bound_tank_sim_id == Some(sim_id) && self.tank_boss.hp() > 0
+    }
+
+    /// Returns all live `sim_id`s whose 3D transform/attacks are authoritatively driven by
+    /// `SwoopDrivebyState` (mounted swoop riders) or `TelosTankBossState` (`232tel` `DrdTank`),
+    /// so `RedeemedPlaytest` keeps them lock-on/damage/Force-Push-targetable without overwriting
+    /// their saddle flight transforms or multi-phase boss poses!
+    pub fn externally_piloted_sim_ids(&self) -> Vec<u32> {
+        let mut ids = self.swoop_driveby.mounted_sim_ids();
+        if let Some(tid) = self.bound_tank_sim_id
+            && self.tank_boss.hp() > 0
+            && !ids.contains(&tid)
+        {
+            ids.push(tid);
+        }
+        ids
+    }
+
+    pub fn take_pending_kills(&mut self) -> Vec<u32> {
+        std::mem::take(&mut self.pending_kills)
+    }
+
+    pub fn take_pending_notices(&mut self) -> Vec<TelosHudNotice> {
+        std::mem::take(&mut self.pending_notices)
+    }
+
+    /// Main per-frame tick called from `PlaySim::frame`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn frame(
+        &mut self,
+        dt: f32,
+        runner: &mut Runner,
+        pc_id: u32,
+        redeemed_live_active: bool,
+        scene: &mut Scene,
+        instance_of: &impl Fn(u32) -> Option<usize>,
+    ) {
+        // 1. Always bridge footstep shallow-water ripples -> GPU ocean shader (`telos_surface.rs`)!
+        for r in scene.drain_water_ripples() {
+            telos_surface::push_water_ripple_aged(r.world_xy, r.age_s, r.time_s, r.strength);
+        }
+
+        if vanilla_lighting_override_disabled() {
+            return;
+        }
+
+        let module = runner.server.module.name.trim().to_ascii_lowercase();
+        if module.is_empty() {
+            return;
+        }
+        if self.active_module != module {
+            self.reset_for_module_leave(Some(scene));
+            self.active_module = module.clone();
+            if is_telos_surface_tactical_module(&module) {
+                self.swoop_driveby.init_for_module(&module, scene);
+            }
+        }
+
+        let in_dialog = runner.server.dialogue.gui_state != 0
+            || (runner.server.dialogue.gui_owner != 0
+                && runner.server.dialogue.gui_owner != INVALID);
+
+        // 2. Telos Surface Exterior (`231tel` / `233tel`): Mercenary Tactics + Swoop Drive-Bys!
+        if is_telos_surface_tactical_module(&module) {
+            self.tick_telos_surface(
+                dt,
+                &module,
+                in_dialog,
+                runner,
+                pc_id,
+                redeemed_live_active,
+                scene,
+                instance_of,
+            );
+            return;
+        }
+
+        // 3. Telos Military Base (`232tel`): HK-50 Deathtrap Facility + Tank Droid Boss!
+        if TelosBaseDeathtrapState::is_telos_military_base(&module) {
+            self.tick_telos_military_base(
+                dt,
+                &module,
+                in_dialog,
+                runner,
+                pc_id,
+                redeemed_live_active,
+                scene,
+                instance_of,
+            );
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // Redeemed Action Combat Direct Event Handlers
+    // ------------------------------------------------------------------------
+
+    pub fn on_redeemed_sim_hit(
+        &mut self,
+        hit: RedeemedSimHitEvent,
+        runner: &mut Runner,
+        pc_id: u32,
+        scene: &mut Scene,
+        instance_of: &impl Fn(u32) -> Option<usize>,
+    ) {
+        if vanilla_lighting_override_disabled() {
+            return;
+        }
+        let module = runner.server.module.name.trim().to_ascii_lowercase();
+
+        // Mounted swoop mercenary reactivity (sparks, wobble, heavy-hit dismount, fiery crash!)
+        if self.swoop_driveby.is_creature_mounted(hit.sim_id) {
+            let wm = runner.server.area.as_ref().map(|a| &a.walkmesh);
+            let _ = self.swoop_driveby.on_creature_damaged(
+                hit.sim_id,
+                hit.raw_damage,
+                hit.from_pos,
+                hit.new_hp,
+                hit.max_hp,
+                scene,
+                wm,
+            );
+            self.dispatch_swoop_sim_events(runner, scene);
+        }
+
+        // `232tel` Tank Droid (`DrdTank`) authoritative armor DR, Overcharge Stagger, Enrage & Death!
+        if TelosBaseDeathtrapState::is_telos_military_base(&module)
+            && self.is_tank_droid_sim_id(runner, hit.sim_id, scene, instance_of)
+        {
+            self.bound_tank_sim_id = Some(hit.sim_id);
+            let (_, actions) =
+                self.tank_boss
+                    .on_damaged(hit.raw_damage, hit.kind, hit.from_pos, scene);
+            self.dispatch_tank_actions(&actions, runner, pc_id, scene, instance_of);
+        }
+    }
+
+    pub fn on_redeemed_force_push(
+        &mut self,
+        push: RedeemedForcePushEvent,
+        runner: &mut Runner,
+        scene: &mut Scene,
+    ) {
+        if vanilla_lighting_override_disabled() || !self.swoop_driveby.is_enabled() {
+            return;
+        }
+        let wm = runner.server.area.as_ref().map(|a| &a.walkmesh);
+        let knocked = self.swoop_driveby.on_force_push(
+            push.origin,
+            push.forward,
+            push.radius,
+            push.cone_cos,
+            push.force_strength,
+            scene,
+            wm,
+        );
+        if !knocked.is_empty() {
+            self.dispatch_swoop_sim_events(runner, scene);
+        }
+    }
+
+    pub fn on_redeemed_creature_stun(
+        &mut self,
+        stun: RedeemedCreatureStunEvent,
+        runner: &mut Runner,
+        scene: &mut Scene,
+    ) {
+        if vanilla_lighting_override_disabled() || !self.swoop_driveby.is_enabled() {
+            return;
+        }
+        let wm = runner.server.area.as_ref().map(|a| &a.walkmesh);
+        if self
+            .swoop_driveby
+            .on_creature_stunned(stun.sim_id, stun.duration_s, scene, wm)
+        {
+            self.dispatch_swoop_sim_events(runner, scene);
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // Telos Surface (`231tel` / `233tel`) Tick: Merc Tactics + Swoop Drive-Bys
+    // ------------------------------------------------------------------------
+
+    #[allow(clippy::too_many_arguments)]
+    fn tick_telos_surface(
+        &mut self,
+        dt: f32,
+        module: &str,
+        in_dialog: bool,
+        runner: &mut Runner,
+        pc_id: u32,
+        redeemed_live_active: bool,
+        scene: &mut Scene,
+        instance_of: &impl Fn(u32) -> Option<usize>,
+    ) {
+        // 1. Collect live battlefield snapshot (mercs, sentries, party, active mines).
+        let snap = collect_sim_battlefield(runner, module, |id| instance_of(id));
+
+        // 2. Classic-mode observer: forward sim HP drops & Force Stun on mounted swoop riders!
+        if !redeemed_live_active && !in_dialog {
+            let mounted = self.swoop_driveby.mounted_sim_ids();
+            let pc_pos = runner
+                .creature_of(pc_id)
+                .map_or(self.camera_pos, |c| Vec3::from(c.data.object.position()));
+            for sid in mounted {
+                if let Some(c) = runner.creature_of(sid) {
+                    let cur_hp = c.data.object.current_hit_points() as i32;
+                    let max_hp = (c.data.object.max_hp as i32).max(cur_hp).max(1);
+                    let prev = self.prev_hp_by_sim_id.insert(sid, cur_hp).unwrap_or(cur_hp);
+                    if cur_hp < prev {
+                        let dmg = (prev - cur_hp).max(1);
+                        let wm = runner.server.area.as_ref().map(|a| &a.walkmesh);
+                        let _ = self.swoop_driveby.on_creature_damaged(
+                            sid, dmg, pc_pos, cur_hp, max_hp, scene, wm,
+                        );
+                    }
+                    let interrupts = ForceInterruptFlags::from_sim_creature(runner, sid);
+                    let stunned_now = interrupts.is_interrupted();
+                    if stunned_now && self.prev_stunned_ids.insert(sid) {
+                        let wm = runner.server.area.as_ref().map(|a| &a.walkmesh);
+                        let _ = self.swoop_driveby.on_creature_stunned(sid, 2.0, scene, wm);
+                    } else if !stunned_now {
+                        self.prev_stunned_ids.remove(&sid);
+                    }
+                }
+            }
+        }
+
+        // 3. Run escalating Military Mercenary Tactics with live 1:1 SwoopMountBridge!
+        let tick_res = if let Some(area) = runner.server.area.as_ref() {
+            let wm = AreaWalkmeshAdapter::new(&area.walkmesh).with_deep_water(
+                module
+                    .eq_ignore_ascii_case("231tel")
+                    .then_some(telos_roster::TEL231_DEEP_OCEAN_MIN_Y),
+                None,
+                &[],
+            );
+            let mut bridge = LiveSwoopMountBridge {
+                swoop: &mut self.swoop_driveby,
+                scene,
+            };
+            self.merc_ctrl.tick_campaign(
+                module,
+                in_dialog,
+                dt,
+                &snap.mercs,
+                &snap.sentries,
+                snap.minefield_ridge.as_ref(),
+                &snap.party,
+                &wm,
+                &mut bridge,
+            )
+        } else {
+            Default::default()
+        };
+
+        // 4. Dispatch merc tactical directives (crossfire, kiting, visual + mechanical weapon swaps, callouts).
+        for directive in &tick_res.directives {
+            let loadout = self.merc_loadouts.entry(directive.sim_id).or_insert_with(|| {
+                runner
+                    .creature_of(directive.sim_id)
+                    .map(|c| MercWeaponLoadout::from_sim_creature(&c.data, directive.role))
+                    .unwrap_or_else(|| MercWeaponLoadout::for_role(directive.role, 20, 1))
+            });
+            let _ = apply_sim_tactical_directive(runner, scene, directive, loadout, dt);
+
+            // Apply boss/elite tuning once upon live combat engagement (strictly post-hostility!).
+            if let Some(tuning) = directive.boss_tuning
+                && !directive.suppress_ground_ai
+                && directive.aim_target_id.is_some()
+                && self.merc_boss_tuned.insert(directive.sim_id)
+                && let Some(Thing::Creature(cr)) = runner
+                    .server
+                    .area
+                    .as_mut()
+                    .and_then(|a| a.objects.get_mut(&ObjectId(directive.sim_id)))
+            {
+                let cur = cr.data.object.current_hit_points() as i32;
+                let base_max = (cr.data.object.max_hp as i32).max(cur).max(1);
+                let boosted = ((base_max as f32) * tuning.hp_scale_mult).round() as i32;
+                if boosted > base_max {
+                    let delta = boosted - base_max;
+                    cr.data.object.max_hp = boosted.clamp(1, i32::from(i16::MAX)) as u32;
+                    cr.data.object.current_hp = (cur + delta).clamp(1, boosted) as u32;
+                    cr.data.current_hit_points_read = (cur + delta).clamp(1, boosted) as i16;
+                }
+                cr.data.stats.natural_ac =
+                    cr.data.stats.natural_ac.saturating_add(tuning.ac_bonus.max(0) as u8);
+            }
+            if directive.boss_phase_shift_triggered {
+                self.pending_notices.push(TelosHudNotice {
+                    text: "MERCENARY COMMANDER SURGE!".to_string(),
+                    color: [1.0, 0.52, 0.22],
+                    duration_s: 3.0,
+                });
+            }
+        }
+
+        // 5. Dispatch Sentry Droid alarm flee directives (`231_D_SentryCut`, `231_D_SentryB`, `233_D_SentryD`).
+        for sd in &tick_res.sentry_directives {
+            self.apply_sentry_directive(runner, sd, dt);
+        }
+
+        // 6. Dispatch Droid Master (`233_mercdm`) War Droid Overdrive buff orders!
+        for buff in &tick_res.droid_buff_orders {
+            self.apply_droid_master_buff(runner, scene, buff, instance_of);
+        }
+
+        // 7. Build live `SwoopUpdateContext` & tick + render Swoop Bike Drive-Bys!
+        let swoop_ctx =
+            self.build_swoop_context(module, in_dialog, runner, pc_id, scene, instance_of);
+        {
+            let wm = runner.server.area.as_ref().map(|a| &a.walkmesh);
+            self.swoop_driveby.update(dt, &swoop_ctx, scene, wm);
+            self.swoop_driveby.render(scene);
+        }
+
+        // 8. Bridge Swoop shallow-water repulsor wakes -> GPU ocean shader!
+        for w in self.swoop_driveby.drain_water_ripples() {
+            telos_surface::push_swoop_wake(w.world_xy, w.time_s, w.strength, w.radius_m);
+        }
+
+        // 9. Dispatch authoritative Swoop sim sync events & resolved twin-laser party hits!
+        self.dispatch_swoop_sim_events(runner, scene);
+        self.dispatch_swoop_party_hits(runner, pc_id, scene);
+    }
+
+    fn apply_sentry_directive(&mut self, runner: &mut Runner, sd: &SentryDroidDirective, dt: f32) {
+        if sd.alarm_triggered_this_tick {
+            if let Some(c) = runner.creature_of(sd.sim_id) {
+                sound_calls::push(Call::OneShot {
+                    sound: "cs_warnsiren".to_string(),
+                    at: c.data.object.position(),
+                    group: 13,
+                    pitch: 1.05,
+                });
+            }
+            self.pending_notices.push(TelosHudNotice {
+                text: "SENTRY DROID ALERTED MERCENARY PATROLS!".to_string(),
+                color: [1.0, 0.35, 0.25],
+                duration_s: 3.5,
+            });
+        }
+        let Some(target) = sd.move_target else {
+            return;
+        };
+        if sd.move_speed_mps <= 0.01 {
+            return;
+        }
+        let dt = dt.clamp(0.0, 0.1);
+        let Some(area) = runner.server.area.as_mut() else {
+            return;
+        };
+        let Some(Thing::Creature(cr)) = area.objects.get_mut(&ObjectId(sd.sim_id)) else {
+            return;
+        };
+        if cr.data.object.current_hit_points() <= 0 {
+            return;
+        }
+        let cur = Vec3::from(cr.data.object.position());
+        let delta = (target - cur).truncate();
+        let dist = delta.length();
+        if dist <= 0.15 {
+            return;
+        }
+        let step = (sd.move_speed_mps * dt).min(dist);
+        let next_xy = cur.truncate() + (delta / dist) * step;
+        if let Ok((gz, found)) = tsl_walkmesh::compute_height(
+            &area.walkmesh,
+            [next_xy.x, next_xy.y, cur.z + 0.5],
+            true,
+            None,
+        ) && found.room.is_some()
+            && (gz - cur.z).abs() <= 1.5
+        {
+            let yaw = delta.y.atan2(delta.x);
+            cr.data
+                .object
+                .set_orientation([yaw.cos(), yaw.sin(), 0.0].map(f32::to_bits));
+            area.set_position(
+                ObjectId(sd.sim_id),
+                [next_xy.x, next_xy.y, gz].map(f32::to_bits),
+                true,
+            );
+            let st = runner.server.state_mut(sd.sim_id);
+            st.motion.running = true;
+            st.motion.animation = 0x2714;
+        }
+    }
+
+    fn apply_droid_master_buff(
+        &mut self,
+        runner: &mut Runner,
+        scene: &mut Scene,
+        buff: &DroidMasterBuffOrder,
+        instance_of: &impl Fn(u32) -> Option<usize>,
+    ) {
+        for &droid_id in &buff.target_droid_ids {
+            if let Some(Thing::Creature(cr)) = runner
+                .server
+                .area
+                .as_mut()
+                .and_then(|a| a.objects.get_mut(&ObjectId(droid_id)))
+            {
+                let cur = cr.data.object.current_hit_points() as i32;
+                let max_hp = (cr.data.object.max_hp as i32).max(cur);
+                if cur > 0 && buff.shield_recharge_hp > 0 {
+                    let healed = (cur + buff.shield_recharge_hp).min(max_hp);
+                    cr.data.object.current_hp = healed as u32;
+                    cr.data.current_hit_points_read = healed as i16;
+                }
+                let pos = Vec3::from(cr.data.object.position());
+                sound_calls::push(Call::OneShot {
+                    sound: "cs_droidactive".to_string(),
+                    at: pos.to_array(),
+                    group: 13,
+                    pitch: 1.08,
+                });
+                let on = instance_of(droid_id)
+                    .map(On::Instance)
+                    .unwrap_or(On::Point(pos + Vec3::Z * 1.1));
+                let _ = scene.add_visual_effect(&VfxRequest {
+                    visual: 1025,
+                    once: true,
+                    on,
+                    other: None,
+                    source_flag: 0,
+                    target_flag: 0,
+                    size: None,
+                });
+            }
+        }
+    }
+
+    fn build_swoop_context(
+        &self,
+        module: &str,
+        in_dialog: bool,
+        runner: &Runner,
+        pc_id: u32,
+        scene: &Scene,
+        instance_of: &impl Fn(u32) -> Option<usize>,
+    ) -> SwoopUpdateContext {
+        let mut ctx = SwoopUpdateContext {
+            module_name: module.to_string(),
+            listener_pos: self.camera_pos,
+            party_engaged_in_combat: false,
+            paused: in_dialog,
+            party: Vec::new(),
+            creatures: Vec::new(),
+            external_mount_ai_active: true,
+        };
+        let Some(area) = runner.server.area.as_ref() else {
+            return ctx;
+        };
+
+        let party_set: HashSet<u32> = runner.server.party.creatures.iter().copied().collect();
+        for &cid in &runner.server.party.creatures {
+            let Some(cr) = area.creature(ObjectId(cid)) else {
+                continue;
+            };
+            let hp = cr.data.object.current_hit_points() as i32;
+            let pos = Vec3::from(cr.data.object.position());
+            let right_base = cr
+                .data
+                .equipment
+                .iter()
+                .find(|(m, _)| *m == telos_roster::SLOT_RIGHT_HAND)
+                .map_or(u32::MAX, |(_, it)| it.base_item);
+            let wielding_saber = matches!(right_base, 8..=10);
+            if tsl_sim::combat::in_combat(runner, cid) {
+                ctx.party_engaged_in_combat = true;
+            }
+            if cid == pc_id && self.camera_pos.length_squared() < 1e-4 {
+                ctx.listener_pos = pos;
+            }
+            ctx.party.push(SwoopPartyMemberSnap {
+                sim_id: cid,
+                position: pos,
+                velocity: Vec3::ZERO,
+                alive: hp > 0,
+                wielding_saber,
+            });
+        }
+
+        let party_centroid = if !ctx.party.is_empty() {
+            let sum: Vec3 = ctx.party.iter().map(|p| p.position).sum();
+            Some(sum / (ctx.party.len() as f32))
+        } else {
+            None
+        };
+
+        for &oid in &area.list {
+            let cid = oid.0;
+            if party_set.contains(&cid) {
+                continue;
+            }
+            let Some(cr) = area.creature(oid) else {
+                continue;
+            };
+            let Some(inst) = instance_of(cid) else {
+                continue;
+            };
+            let c = &cr.data;
+            let hp = c.object.current_hit_points() as i32;
+            let max_hp = (c.object.max_hp as i32).max(hp).max(1);
+            let tag = String::from_utf8_lossy(&c.object.tag).trim().to_string();
+            let template = scene
+                .instances
+                .get(inst)
+                .map(|i| i.placed.template.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| tag.clone());
+            let pos = Vec3::from(c.object.position());
+            let is_hostile = creature_is_hostile(runner, cid, pc_id, c.stats.faction);
+            let in_combat = tsl_sim::combat::in_combat(runner, cid);
+            if is_hostile
+                && hp > 0
+                && (in_combat
+                    || party_centroid
+                        .is_some_and(|pc| pc.truncate().distance(pos.truncate()) <= 26.0))
+            {
+                ctx.party_engaged_in_combat = true;
+            }
+            let stunned = ForceInterruptFlags::from_sim_creature(runner, cid).is_interrupted();
+            ctx.creatures.push(SwoopCreatureSnap {
+                sim_id: cid,
+                scene_inst: inst,
+                tag,
+                template,
+                position: pos,
+                current_hp: hp,
+                max_hp,
+                hostile: is_hostile,
+                stunned,
+                in_combat,
+            });
+        }
+
+        ctx
+    }
+
+    fn dispatch_swoop_sim_events(&mut self, runner: &mut Runner, scene: &mut Scene) {
+        let events = self.swoop_driveby.drain_sim_events();
+        for ev in events {
+            match ev {
+                SwoopSimSyncEvent::CreaturePositionSync {
+                    sim_id,
+                    pos,
+                    facing,
+                } => {
+                    if let Some(area) = runner.server.area.as_mut() {
+                        if let Some(Thing::Creature(cr)) = area.objects.get_mut(&ObjectId(sim_id)) {
+                            cr.data
+                                .object
+                                .set_orientation([facing.cos(), facing.sin(), 0.0].map(f32::to_bits));
+                        }
+                        area.set_position(
+                            ObjectId(sim_id),
+                            pos.to_array().map(f32::to_bits),
+                            true,
+                        );
+                    }
+                }
+                SwoopSimSyncEvent::CreatureDismounted {
+                    sim_id,
+                    creature_inst,
+                    land_pos,
+                    facing,
+                    stunned_s,
+                    knocked_down,
+                } => {
+                    scene.set_external_control(creature_inst, false);
+                    scene.set_transform(
+                        creature_inst,
+                        land_pos,
+                        facing - std::f32::consts::FRAC_PI_2,
+                    );
+                    if let Some(area) = runner.server.area.as_mut() {
+                        if let Some(Thing::Creature(cr)) = area.objects.get_mut(&ObjectId(sim_id)) {
+                            cr.data
+                                .object
+                                .set_orientation([facing.cos(), facing.sin(), 0.0].map(f32::to_bits));
+                        }
+                        area.set_position(
+                            ObjectId(sim_id),
+                            land_pos.to_array().map(f32::to_bits),
+                            true,
+                        );
+                    }
+                    if stunned_s > 0.0 || knocked_down {
+                        let _ = scene.set_animation(
+                            creature_inst,
+                            &["kneel", "horror", "whirlwind", "cpause1"],
+                        );
+                    }
+                }
+                SwoopSimSyncEvent::CreatureKilled {
+                    sim_id,
+                    creature_inst,
+                    death_pos,
+                    ..
+                } => {
+                    scene.set_external_control(creature_inst, false);
+                    scene.set_transform(creature_inst, death_pos, 0.0);
+                    if let Some(area) = runner.server.area.as_mut() {
+                        area.set_position(
+                            ObjectId(sim_id),
+                            death_pos.to_array().map(f32::to_bits),
+                            true,
+                        );
+                    }
+                    if !self.pending_kills.contains(&sim_id) {
+                        self.pending_kills.push(sim_id);
+                    }
+                }
+            }
+        }
+    }
+
+    fn dispatch_swoop_party_hits(&mut self, runner: &mut Runner, pc_id: u32, scene: &mut Scene) {
+        let hits = self.swoop_driveby.drain_party_hits();
+        for hit in hits {
+            if hit.deflectable
+                && hit.target_sim_id == pc_id
+                && (self.player_flags.is_deflecting || self.player_flags.is_evading)
+            {
+                if self.player_flags.is_deflecting {
+                    emit_deflect_feedback(scene, hit.hit_pos);
+                }
+                continue;
+            }
+            let _ = tsl_sim::combat::apply_redeemed_damage(
+                runner,
+                hit.attacker_sim_id,
+                hit.target_sim_id,
+                hit.damage.max(1),
+            );
+            let _ = scene.add_visual_effect(&VfxRequest {
+                visual: 1004,
+                once: true,
+                on: On::Point(hit.hit_pos),
+                other: None,
+                source_flag: 0,
+                target_flag: 0,
+                size: None,
+            });
+        }
+    }
+
+    // ------------------------------------------------------------------------
+    // Telos Military Base (`232tel`) Tick: HK-50 Deathtrap + Tank Droid Boss
+    // ------------------------------------------------------------------------
+
+    #[allow(clippy::too_many_arguments)]
+    fn tick_telos_military_base(
+        &mut self,
+        dt: f32,
+        module: &str,
+        in_dialog: bool,
+        runner: &mut Runner,
+        pc_id: u32,
+        redeemed_live_active: bool,
+        scene: &mut Scene,
+        instance_of: &impl Fn(u32) -> Option<usize>,
+    ) {
+        if in_dialog {
+            return;
+        }
+
+        // 1. Build live `BaseDeathtrapContext` & tick HK-50 Deathtrap facility!
+        let base_ctx =
+            self.build_base_deathtrap_context(module, runner, pc_id, scene, instance_of);
+        let base_actions = self.base_deathtrap.update(dt, &base_ctx, scene);
+        self.dispatch_base_actions(&base_actions, runner, pc_id, scene);
+
+        // 2. Build live `TankBossSimInput` for `DrdTank` (`c_drdmkfour001`) & tick boss!
+        if let Some(tank_input) =
+            self.build_tank_boss_input(module, runner, pc_id, scene, instance_of)
+        {
+            let tid = tank_input.sim_id;
+            self.bound_tank_sim_id = Some(tid);
+
+            // In Classic KOTOR II mode, route sim HP drops through `tank_boss.on_damaged` so
+            // heavy armor DR, Overcharge Stagger, Enraged Overdrive, & core explosion all fire live!
+            if !redeemed_live_active
+                && tank_input.is_alive
+                && let Some(cur_hp) = tank_input.sim_current_hp
+            {
+                let prev = self.prev_hp_by_sim_id.insert(tid, cur_hp).unwrap_or(cur_hp);
+                if cur_hp < prev {
+                    let raw = (prev - cur_hp).max(1);
+                    let pc_pos = runner
+                        .creature_of(pc_id)
+                        .map_or(self.camera_pos, |c| Vec3::from(c.data.object.position()));
+                    let (_, dmg_actions) = self.tank_boss.on_damaged(
+                        raw,
+                        TankDamageKind::StandardBlaster,
+                        pc_pos,
+                        scene,
+                    );
+                    self.dispatch_tank_actions(&dmg_actions, runner, pc_id, scene, instance_of);
+                }
+            }
+
+            let tank_actions = self.tank_boss.update(dt, &tank_input, scene);
+            self.dispatch_tank_actions(&tank_actions, runner, pc_id, scene, instance_of);
+
+            if let Some(c) = runner.creature_of(tid) {
+                self.prev_hp_by_sim_id
+                    .insert(tid, c.data.object.current_hit_points() as i32);
+            }
+        }
+    }
+
+    fn build_base_deathtrap_context(
+        &mut self,
+        module: &str,
+        runner: &Runner,
+        pc_id: u32,
+        scene: &Scene,
+        instance_of: &impl Fn(u32) -> Option<usize>,
+    ) -> BaseDeathtrapContext {
+        let g = &runner.server.globals;
+        let reactor_online = globals::get_value_number(g, GLOBAL_232_REACTOR.as_bytes()).1 != 0
+            || globals::get_value_boolean(g, GLOBAL_232_REACTOR.as_bytes()).1 != 0;
+        let turrets_a_active = globals::get_value_number(g, GLOBAL_232_TURRETS_A.as_bytes()).1 != 0
+            || globals::get_value_boolean(g, GLOBAL_232_TURRETS_A.as_bytes()).1 != 0;
+
+        let mut security_gas_disabled = false;
+        let mut gas_trap_positions = Vec::new();
+        let mut airlock_doors = Vec::new();
+        let mut party_members = Vec::new();
+        let mut defenses = Vec::new();
+
+        if let Some(area) = runner.server.area.as_ref() {
+            let party_set: HashSet<u32> = runner.server.party.creatures.iter().copied().collect();
+
+            for &oid in &area.list {
+                match area.get(oid) {
+                    Some(Thing::Placeable(p)) => {
+                        let tag = String::from_utf8_lossy(&p.object.tag);
+                        let end = p
+                            .template
+                            .iter()
+                            .position(|&b| b == 0)
+                            .unwrap_or(p.template.len());
+                        let tpl = String::from_utf8_lossy(&p.template[..end]);
+                        if tag.trim().eq_ignore_ascii_case("security")
+                            || tpl.trim().eq_ignore_ascii_case("pnltel002")
+                        {
+                            let purged = runner.server.state(oid.0).is_some_and(|s| {
+                                locals::value(
+                                    &s.locals,
+                                    LOCAL_SECURITY_GAS_OFF as i32,
+                                    globals::Kind::Boolean,
+                                ) != 0
+                            });
+                            if purged {
+                                security_gas_disabled = true;
+                            }
+                        }
+                    }
+                    Some(Thing::Trigger(t)) => {
+                        let tag = String::from_utf8_lossy(&t.object.tag);
+                        if tag.trim().eq_ignore_ascii_case(TAG_GAS_VENT_TRAP)
+                            || (t.is_trap != 0
+                                && tag.to_ascii_lowercase().contains("trap012"))
+                        {
+                            self.saw_gas_trap_triggers = true;
+                            gas_trap_positions.push(Vec3::from(t.object.position()));
+                        }
+                    }
+                    Some(Thing::Door(d)) => {
+                        let tag = String::from_utf8_lossy(&d.object.tag).trim().to_string();
+                        if tag.to_ascii_lowercase().starts_with("telosdoor3") {
+                            airlock_doors.push(AirlockDoorInput {
+                                tag,
+                                is_closed: d.open_state == 0,
+                            });
+                        }
+                    }
+                    Some(Thing::Creature(cr)) => {
+                        let cid = oid.0;
+                        let c = &cr.data;
+                        let hp = c.object.current_hit_points() as i32;
+                        let max_hp = (c.object.max_hp as i32).max(hp).max(1);
+                        let pos = Vec3::from(c.object.position());
+                        let is_droid = c.stats.race == 5;
+                        if party_set.contains(&cid) {
+                            party_members.push(PartyMemberInput {
+                                sim_id: cid,
+                                pos,
+                                is_droid,
+                                is_alive: hp > 0,
+                                poison_immune: is_droid,
+                                is_deflecting: cid == pc_id && self.player_flags.is_deflecting,
+                                hp,
+                                max_hp,
+                            });
+                        } else {
+                            let tag = String::from_utf8_lossy(&c.object.tag).trim().to_string();
+                            let inst_opt = instance_of(cid);
+                            let resref = inst_opt
+                                .and_then(|i| scene.instances.get(i))
+                                .map(|i| i.placed.template.trim().to_string())
+                                .filter(|s| !s.is_empty())
+                                .unwrap_or_else(|| tag.clone());
+                            let model_name = inst_opt
+                                .and_then(|i| scene.instances.get(i))
+                                .map(|i| i.model.name.as_str())
+                                .unwrap_or("");
+                            let tag_lo = tag.to_ascii_lowercase();
+                            let res_lo = resref.to_ascii_lowercase();
+                            let is_turret = tag_lo.contains("turret") || res_lo.contains("turret");
+                            let is_tank = TelosTankBossState::is_tank_droid_entity(
+                                &tag, &resref, model_name,
+                            );
+                            if is_droid
+                                || is_turret
+                                || is_tank
+                                || TelosBaseDeathtrapState::is_generator_awakened_unit(
+                                    &tag, &resref,
+                                )
+                            {
+                                let is_hostile =
+                                    creature_is_hostile(runner, cid, pc_id, c.stats.faction);
+                                let o = c.object.orientation();
+                                let facing =
+                                    if o[0] == 0.0 && o[1] == 0.0 { 0.0 } else { o[1].atan2(o[0]) };
+                                let is_ion_weapon = tag_lo.contains("turreti")
+                                    || res_lo.contains("ion")
+                                    || res_lo.contains("turret");
+                                defenses.push(BaseDefenseUnitInput {
+                                    sim_id: cid,
+                                    scene_inst: instance_of(cid),
+                                    tag,
+                                    resref,
+                                    pos,
+                                    facing,
+                                    is_turret,
+                                    is_ion_weapon,
+                                    is_hostile,
+                                    is_alive: hp > 0,
+                                    is_dormant: !is_hostile && hp > 0,
+                                    is_tank_droid: is_tank,
+                                });
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        let live_gas_trap_positions = if self.saw_gas_trap_triggers {
+            Some(gas_trap_positions)
+        } else {
+            None
+        };
+
+        BaseDeathtrapContext {
+            module_name: module.to_string(),
+            reactor_online,
+            turrets_a_active,
+            security_gas_disabled,
+            live_gas_trap_positions,
+            airlock_doors,
+            party_members,
+            defenses,
+            camera_pos: self.camera_pos,
+        }
+    }
+
+    fn dispatch_base_actions(
+        &mut self,
+        actions: &[BaseDeathtrapAction],
+        runner: &mut Runner,
+        pc_id: u32,
+        scene: &mut Scene,
+    ) {
+        for act in actions {
+            match act {
+                BaseDeathtrapAction::ApplyPoisonGasDamage {
+                    target_sim_id,
+                    damage,
+                    ..
+                }
+                | BaseDeathtrapAction::ApplyPoisonDotTick {
+                    target_sim_id,
+                    damage,
+                    ..
+                } => {
+                    let _ = tsl_sim::combat::apply_redeemed_damage(
+                        runner,
+                        INVALID,
+                        *target_sim_id,
+                        (*damage).max(1),
+                    );
+                }
+                BaseDeathtrapAction::ActivateDefenseUnit {
+                    sim_id,
+                    rally_point,
+                    ..
+                } => {
+                    let _ = runner.engine_call(
+                        "ChangeToStandardFaction",
+                        &[Value::Object(*sim_id), Value::Int(1)],
+                        *sim_id,
+                    );
+                    if let Some(rally) = rally_point
+                        && let Some(area) = runner.server.area.as_mut()
+                        && let Some(Thing::Creature(cr)) = area.objects.get_mut(&ObjectId(*sim_id))
+                    {
+                        let cur = Vec3::from(cr.data.object.position());
+                        let delta = (*rally - cur).truncate();
+                        if delta.length_squared() > 0.25 {
+                            let yaw = delta.y.atan2(delta.x);
+                            cr.data
+                                .object
+                                .set_orientation([yaw.cos(), yaw.sin(), 0.0].map(f32::to_bits));
+                        }
+                    }
+                }
+                BaseDeathtrapAction::UnlockSecurityDoor { door_tag } => {
+                    let door_id = runner.server.area.as_ref().and_then(|area| {
+                        area.list.iter().copied().find(|&oid| {
+                            matches!(
+                                area.get(oid),
+                                Some(Thing::Door(d))
+                                    if String::from_utf8_lossy(&d.object.tag)
+                                        .trim()
+                                        .eq_ignore_ascii_case(door_tag)
+                            )
+                        })
+                    });
+                    if let Some(did) = door_id {
+                        if let Some(Thing::Door(d)) = runner
+                            .server
+                            .area
+                            .as_mut()
+                            .and_then(|a| a.objects.get_mut(&did))
+                        {
+                            d.locked = 0;
+                        }
+                        let _ = runner.engine_call(
+                            "SetLocked",
+                            &[Value::Object(did.0), Value::Int(0)],
+                            pc_id,
+                        );
+                        let _ = runner.engine_call(
+                            "ActionOpenDoor",
+                            &[Value::Object(did.0)],
+                            did.0,
+                        );
+                    }
+                }
+                BaseDeathtrapAction::ApplyCrossfireHit {
+                    attacker_sim_id,
+                    target_sim_id,
+                    damage,
+                    ..
+                } => {
+                    if *target_sim_id == pc_id && self.player_flags.is_evading {
+                        continue;
+                    }
+                    let _ = tsl_sim::combat::apply_redeemed_damage(
+                        runner,
+                        *attacker_sim_id,
+                        *target_sim_id,
+                        (*damage).max(1),
+                    );
+                }
+                BaseDeathtrapAction::CrossfireBoltDeflected { impact_pos, .. } => {
+                    emit_deflect_feedback(scene, *impact_pos);
+                }
+                BaseDeathtrapAction::HudAlert {
+                    text,
+                    severity,
+                    duration_s,
+                } => {
+                    let color = match severity {
+                        AlertSeverity::Info => [0.45, 0.92, 0.72],
+                        AlertSeverity::Warning => [1.0, 0.78, 0.25],
+                        AlertSeverity::Critical => [1.0, 0.28, 0.22],
+                    };
+                    println!("telos 232tel: {text}");
+                    self.pending_notices.push(TelosHudNotice {
+                        text: text.clone(),
+                        color,
+                        duration_s: *duration_s,
+                    });
+                }
+                BaseDeathtrapAction::CameraShake { duration_s, .. } => {
+                    scene.vfx.shake.shake_camera(0, shake_ms(*duration_s));
+                }
+            }
+        }
+    }
+
+    fn is_tank_droid_sim_id(
+        &self,
+        runner: &Runner,
+        sim_id: u32,
+        scene: &Scene,
+        instance_of: &impl Fn(u32) -> Option<usize>,
+    ) -> bool {
+        if self.bound_tank_sim_id == Some(sim_id) {
+            return true;
+        }
+        let Some(c) = runner.creature_of(sim_id) else {
+            return false;
+        };
+        let tag = String::from_utf8_lossy(&c.data.object.tag);
+        let inst_opt = instance_of(sim_id);
+        let resref = inst_opt
+            .and_then(|i| scene.instances.get(i))
+            .map(|i| i.placed.template.as_str())
+            .unwrap_or("");
+        let model_name = inst_opt
+            .and_then(|i| scene.instances.get(i))
+            .map(|i| i.model.name.as_str())
+            .unwrap_or("");
+        TelosTankBossState::is_tank_droid_entity(tag.trim(), resref.trim(), model_name)
+    }
+
+    fn build_tank_boss_input(
+        &self,
+        module: &str,
+        runner: &Runner,
+        pc_id: u32,
+        scene: &Scene,
+        instance_of: &impl Fn(u32) -> Option<usize>,
+    ) -> Option<TankBossSimInput> {
+        let area = runner.server.area.as_ref()?;
+        let mut tank_oid = None;
+        for &oid in &area.list {
+            let Some(cr) = area.creature(oid) else {
+                continue;
+            };
+            let tag = String::from_utf8_lossy(&cr.data.object.tag);
+            let inst_opt = instance_of(oid.0);
+            let resref = inst_opt
+                .and_then(|i| scene.instances.get(i))
+                .map(|i| i.placed.template.as_str())
+                .unwrap_or("");
+            let model_name = inst_opt
+                .and_then(|i| scene.instances.get(i))
+                .map(|i| i.model.name.as_str())
+                .unwrap_or("");
+            if TelosTankBossState::is_tank_droid_entity(tag.trim(), resref.trim(), model_name) {
+                tank_oid = Some(oid);
+                break;
+            }
+        }
+        let oid = tank_oid?;
+        let cr = area.creature(oid)?;
+        let c = &cr.data;
+        let tag = String::from_utf8_lossy(&c.object.tag).trim().to_string();
+        let inst_opt = instance_of(oid.0);
+        let resref = inst_opt
+            .and_then(|i| scene.instances.get(i))
+            .map(|i| i.placed.template.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "c_drdmkfour001".to_string());
+        let model_name = inst_opt
+            .and_then(|i| scene.instances.get(i))
+            .map(|i| i.model.name.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "c_tankdroid".to_string());
+        let hp = c.object.current_hit_points() as i32;
+        let pos = Vec3::from(c.object.position());
+        let o = c.object.orientation();
+        let facing = if o[0] == 0.0 && o[1] == 0.0 { 0.0 } else { o[1].atan2(o[0]) };
+        let is_hostile = creature_is_hostile(runner, oid.0, pc_id, c.stats.faction);
+
+        let pc_level = area
+            .creature(ObjectId(pc_id))
+            .map(|pc| {
+                let sum: i32 = pc
+                    .data
+                    .stats
+                    .rules
+                    .classes
+                    .iter()
+                    .map(|cl| i32::from(cl.level))
+                    .sum();
+                sum.max(1)
+            })
+            .unwrap_or(10);
+
+        let mut party = Vec::new();
+        for &cid in &runner.server.party.creatures {
+            let Some(pm) = area.creature(ObjectId(cid)) else {
+                continue;
+            };
+            let pm_hp = pm.data.object.current_hit_points() as i32;
+            party.push(TankPartyTarget {
+                sim_id: cid,
+                pos: Vec3::from(pm.data.object.position()),
+                is_alive: pm_hp > 0,
+                is_deflecting: cid == pc_id && self.player_flags.is_deflecting,
+                is_evading: cid == pc_id && self.player_flags.is_evading,
+            });
+        }
+
+        Some(TankBossSimInput {
+            module_name: module.to_string(),
+            sim_id: oid.0,
+            scene_inst: inst_opt,
+            tag,
+            resref,
+            model_name,
+            pos,
+            facing,
+            is_hostile,
+            is_alive: hp > 0,
+            sim_current_hp: Some(hp),
+            pc_level,
+            camera_pos: self.camera_pos,
+            party,
+        })
+    }
+
+    fn dispatch_tank_actions(
+        &mut self,
+        actions: &[TankBossAction],
+        runner: &mut Runner,
+        pc_id: u32,
+        scene: &mut Scene,
+        instance_of: &impl Fn(u32) -> Option<usize>,
+    ) {
+        let tank_id = self.bound_tank_sim_id.unwrap_or(INVALID);
+        for act in actions {
+            match act {
+                TankBossAction::SyncBossStats {
+                    sim_id,
+                    hp,
+                    max_hp,
+                    ac,
+                    ..
+                } => {
+                    if let Some(Thing::Creature(cr)) = runner
+                        .server
+                        .area
+                        .as_mut()
+                        .and_then(|a| a.objects.get_mut(&ObjectId(*sim_id)))
+                    {
+                        let clamped_max = (*max_hp).clamp(1, i32::from(i16::MAX));
+                        let clamped_hp = (*hp).clamp(0, clamped_max);
+                        cr.data.object.max_hp = clamped_max as u32;
+                        cr.data.object.current_hp = clamped_hp as u32;
+                        cr.data.current_hit_points_read = clamped_hp as i16;
+                        // Base creature AC is 10 + dex; store reinforced armor delta cleanly.
+                        cr.data.stats.natural_ac = (*ac - 10).clamp(0, 30) as u8;
+                    }
+                    self.prev_hp_by_sim_id.insert(*sim_id, *hp);
+                }
+                TankBossAction::SyncBossPose {
+                    sim_id,
+                    pos,
+                    facing,
+                    anim_clip,
+                } => {
+                    if let Some(area) = runner.server.area.as_mut() {
+                        if let Some(Thing::Creature(cr)) = area.objects.get_mut(&ObjectId(*sim_id)) {
+                            cr.data
+                                .object
+                                .set_orientation([facing.cos(), facing.sin(), 0.0].map(f32::to_bits));
+                        }
+                        area.set_position(
+                            ObjectId(*sim_id),
+                            pos.to_array().map(f32::to_bits),
+                            true,
+                        );
+                    }
+                    if let Some(inst) = instance_of(*sim_id) {
+                        scene.set_transform(inst, *pos, *facing - std::f32::consts::FRAC_PI_2);
+                        if !anim_clip.is_empty() {
+                            let _ = scene.set_animation(inst, &[anim_clip, "cpause1", "pause1"]);
+                        }
+                    }
+                }
+                TankBossAction::SyncBossDeath { sim_id } => {
+                    if !self.pending_kills.contains(sim_id) {
+                        self.pending_kills.push(*sim_id);
+                    }
+                }
+                TankBossAction::ApplyFlamethrowerHit {
+                    target_sim_id,
+                    damage,
+                    ..
+                }
+                | TankBossAction::ApplyBurnDotTick {
+                    target_sim_id,
+                    damage,
+                    ..
+                }
+                | TankBossAction::ApplyShoulderBoltHit {
+                    target_sim_id,
+                    damage,
+                    ..
+                } => {
+                    let _ = tsl_sim::combat::apply_redeemed_damage(
+                        runner,
+                        tank_id,
+                        *target_sim_id,
+                        (*damage).max(1),
+                    );
+                }
+                TankBossAction::ApplyGrenadeExplosionHit {
+                    target_sim_id,
+                    damage,
+                    knockback_vel,
+                    ..
+                }
+                | TankBossAction::ApplyGroundStompHit {
+                    target_sim_id,
+                    damage,
+                    knockback_vel,
+                    ..
+                } => {
+                    let _ = tsl_sim::combat::apply_redeemed_damage(
+                        runner,
+                        tank_id,
+                        *target_sim_id,
+                        (*damage).max(1),
+                    );
+                    apply_walkmesh_knockback(runner, *target_sim_id, *knockback_vel);
+                    let _ = pc_id;
+                }
+                TankBossAction::ShoulderBoltDeflected { impact_pos, .. } => {
+                    emit_deflect_feedback(scene, *impact_pos);
+                }
+                TankBossAction::CameraShake { duration_s, .. } => {
+                    scene.vfx.shake.shake_camera(0, shake_ms(*duration_s));
+                }
+                TankBossAction::BossBanner {
+                    text,
+                    urgent,
+                    duration_s,
+                } => {
+                    println!("telos tank boss: {text}");
+                    self.pending_notices.push(TelosHudNotice {
+                        text: text.clone(),
+                        color: if *urgent {
+                            [1.0, 0.30, 0.20]
+                        } else {
+                            [1.0, 0.80, 0.28]
+                        },
+                        duration_s: *duration_s,
+                    });
+                }
+            }
+        }
+    }
+}
+
+fn creature_is_hostile(runner: &Runner, cid: u32, pc_id: u32, faction: u32) -> bool {
+    if runner.server.factions.count > 0 {
+        runner
+            .reputation(cid, pc_id)
+            .map_or(matches!(faction, 1 | 3), |r| r <= 10)
+    } else {
+        matches!(faction, 1 | 3)
+    }
+}
+
+fn emit_deflect_feedback(scene: &mut Scene, pos: Vec3) {
+    sound_calls::push(Call::OneShot {
+        sound: "cb_ht_saber1".to_string(),
+        at: pos.to_array(),
+        group: 13,
+        pitch: 1.0,
+    });
+    let _ = scene.add_visual_effect(&VfxRequest {
+        visual: 1004,
+        once: true,
+        on: On::Point(pos),
+        other: None,
+        source_flag: 0,
+        target_flag: 0,
+        size: None,
+    });
+}
+
+fn apply_walkmesh_knockback(runner: &mut Runner, sim_id: u32, vel: Vec3) {
+    let impulse = vel.truncate();
+    if impulse.length_squared() < 0.04 {
+        return;
+    }
+    let Some(area) = runner.server.area.as_mut() else {
+        return;
+    };
+    let Some(cr) = area.creature(ObjectId(sim_id)) else {
+        return;
+    };
+    let cur = Vec3::from(cr.data.object.position());
+    let disp = impulse.clamp_length_max(2.2) * 0.25;
+    let next_xy = cur.truncate() + disp;
+    if let Ok((gz, found)) = tsl_walkmesh::compute_height(
+        &area.walkmesh,
+        [next_xy.x, next_xy.y, cur.z + 0.5],
+        true,
+        None,
+    ) && found.room.is_some()
+        && (gz - cur.z).abs() <= 1.25
+    {
+        area.set_position(
+            ObjectId(sim_id),
+            [next_xy.x, next_xy.y, gz].map(f32::to_bits),
+            true,
+        );
+    }
+}

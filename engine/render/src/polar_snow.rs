@@ -102,12 +102,12 @@ impl PolarSnowClass {
     pub const fn initial_accumulation(self) -> f32 {
         match self {
             Self::None => 0.0,
-            Self::HumanBody => 0.22,
-            Self::HeadAndHair => 0.28,
-            Self::Headgear => 0.34,
+            Self::HumanBody => 0.26,
+            Self::HeadAndHair => 0.36,
+            Self::Headgear => 0.44,
             // HK-50s have already been lying in ambush out in the polar snowstorm.
-            Self::Hk50Droid => 0.80,
-            Self::PolarProp => 0.72,
+            Self::Hk50Droid => 0.84,
+            Self::PolarProp => 0.76,
         }
     }
 
@@ -115,11 +115,11 @@ impl PolarSnowClass {
     pub const fn max_accumulation(self) -> f32 {
         match self {
             Self::None => 0.0,
-            Self::HumanBody => 0.76,
-            Self::HeadAndHair => 0.84,
-            Self::Headgear => 0.88,
+            Self::HumanBody => 0.82,
+            Self::HeadAndHair => 0.88,
+            Self::Headgear => 0.90,
             Self::Hk50Droid => 0.94,
-            Self::PolarProp => 0.86,
+            Self::PolarProp => 0.88,
         }
     }
 
@@ -127,11 +127,11 @@ impl PolarSnowClass {
     pub const fn accumulation_rate_per_sec(self) -> f32 {
         match self {
             Self::None => 0.0,
-            Self::HumanBody => 0.011,
-            Self::HeadAndHair => 0.014,
-            Self::Headgear => 0.016,
-            Self::Hk50Droid => 0.008,
-            Self::PolarProp => 0.006,
+            Self::HumanBody => 0.048,
+            Self::HeadAndHair => 0.056,
+            Self::Headgear => 0.058,
+            Self::Hk50Droid => 0.012,
+            Self::PolarProp => 0.010,
         }
     }
 
@@ -1216,44 +1216,44 @@ pub fn eval_polar_snow_surface(
     let (up_lo, up_hi, region_weight, max_cov) = if class_code < 1.5 {
         // Class 1: Humanoid Body — strong snow on shoulders/collar/cowl (`z >= 1.05m`), light mid-torso,
         // subtle boot-cuff snow near toes (`z < 0.16m`).
-        let shoulder_bias = smoothstep_cpu(0.75, 1.38, height_above_feet);
-        let boot_cuff = (1.0 - smoothstep_cpu(0.05, 0.22, height_above_feet)) * 0.42;
-        let w = (0.28 + 0.88 * shoulder_bias + boot_cuff).clamp(0.0, 1.15);
-        (0.32, 0.78, w, 0.76)
+        let shoulder_bias = smoothstep_cpu(0.75, 1.35, height_above_feet);
+        let boot_cuff = (1.0 - smoothstep_cpu(0.05, 0.22, height_above_feet)) * 0.45;
+        let w = (0.32 + 0.98 * shoulder_bias + boot_cuff).clamp(0.0, 1.25);
+        (0.18, 0.62, w, 0.80)
     } else if class_code < 2.5 {
         // Class 2: Attached Head & Hair (`headhook`, ~0.22 m scale, +Y face, +Z crown/hair).
         // Strictly protect eyes/nose/mouth/cheeks so skin NEVER gets painted like white chalk!
-        let crown_hair = smoothstep_cpu(0.025, 0.095, local_pos.z);
+        let crown_hair = smoothstep_cpu(0.020, 0.088, local_pos.z);
         let back_hair = 1.0 - smoothstep_cpu(0.005, 0.060, local_pos.y);
         let front_face_guard =
             smoothstep_cpu(0.015, 0.065, local_pos.y) * (1.0 - smoothstep_cpu(0.055, 0.105, local_pos.z));
-        let hair_zone = (crown_hair * 0.85 + back_hair * 0.55).clamp(0.0, 1.0) * (1.0 - front_face_guard * 0.96);
-        (0.24, 0.72, 0.12 + 1.08 * hair_zone, 0.78)
+        let hair_zone = (crown_hair * 0.92 + back_hair * 0.62).clamp(0.0, 1.0) * (1.0 - front_face_guard * 0.97);
+        (0.14, 0.56, 0.10 + 1.24 * hair_zone, 0.78)
     } else if class_code < 3.5 {
         // Class 3: Headgear / Helmets / Visors (`GoggleHook`): crisp powdery snow cap on top rim!
-        let top_cap = 0.55 + 0.55 * smoothstep_cpu(-0.02, 0.06, local_pos.z);
-        (0.20, 0.68, top_cap, 0.82)
+        let top_cap = 0.62 + 0.58 * smoothstep_cpu(-0.02, 0.06, local_pos.z);
+        (0.14, 0.56, top_cap, 0.84)
     } else if class_code < 4.5 {
         // Class 4: HK-50 Assassination Droid — crisp powdery frosting on head dome, sensor brow,
         // collar plates & broad shoulder pauldrons (`z >= 1.10 m`), wind-scoured darker chassis below.
-        let upper_chassis = smoothstep_cpu(0.82, 1.48, height_above_feet);
-        let w = 0.42 + 0.78 * upper_chassis;
-        (0.24, 0.70, w, 0.82)
+        let upper_chassis = smoothstep_cpu(0.78, 1.42, height_above_feet);
+        let w = 0.48 + 0.86 * upper_chassis;
+        (0.14, 0.56, w, 0.86)
     } else {
         // Class 5: Outdoor Polar Prop / Glacier Door Surround.
-        (0.36, 0.80, 0.90, 0.78)
+        (0.26, 0.70, 0.94, 0.80)
     };
 
     let raw_up = smoothstep_cpu(up_lo, up_hi, up + (n_clump - 0.5) * 0.24);
     let coverage = (raw_up * accum * region_weight * clump_mod).clamp(0.0, max_cov);
 
     // Physically grounded polar snow colour: sunlit warm-pale Arctic snow vs. cool glacial-blue
-    // shadow troughs (NEVER flat `(1, 1, 1)` chalk washout!).
+    // shadow troughs (NEVER flat `(1, 1, 1)` chalk washout, strictly bloom-safe <= 0.835!).
     let ndl = (n.dot(s) * 0.5 + 0.5).clamp(0.0, 1.0);
-    let shadow_snow = Vec3::new(0.42, 0.54, 0.68);
-    let sunlit_snow = Vec3::new(0.80, 0.84, 0.88);
-    let grain_mod = 0.94 + 0.10 * n_grain;
-    let snow_srgb = (shadow_snow + (sunlit_snow - shadow_snow) * smoothstep_cpu(0.18, 0.86, ndl)) * grain_mod;
+    let shadow_snow = Vec3::new(0.54, 0.65, 0.79);
+    let sunlit_snow = Vec3::new(0.80, 0.83, 0.84);
+    let grain_mod = 0.94 + 0.09 * n_grain;
+    let snow_srgb = (shadow_snow + (sunlit_snow - shadow_snow) * smoothstep_cpu(0.16, 0.84, ndl)) * grain_mod;
 
     // Sparse view-dependent crystalline ice micro-sparkle glints (strictly bloom-safe!).
     let half_v = (v + s).normalize_or_zero();

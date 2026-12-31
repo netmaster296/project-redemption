@@ -333,9 +333,11 @@ impl Weather {
                     base.set(particles::key::BIRTHRATE, &[(cur_birth * 1.55).min(92.0)]);
                     let cur_rand = base.get(particles::key::RANDVEL).max(0.45);
                     base.set(particles::key::RANDVEL, &[(cur_rand * 1.45).min(2.2)]);
-                    base.set(particles::key::COLOR_START, &[0.88, 0.94, 1.00]);
-                    base.set(particles::key::COLOR_MID, &[0.82, 0.90, 0.98]);
-                    base.set(particles::key::COLOR_END, &[0.72, 0.84, 0.96]);
+                    // Keep snow/spindrift strictly bloom-safe (<= 0.82 < glow.rs 0.847 threshold)
+                    // so individual flakes stay crisp instead of blowing out into glowing blue orbs.
+                    base.set(particles::key::COLOR_START, &[0.75, 0.79, 0.82]);
+                    base.set(particles::key::COLOR_MID, &[0.70, 0.76, 0.81]);
+                    base.set(particles::key::COLOR_END, &[0.62, 0.69, 0.77]);
                 }
             }
             // Add low ground-hugging blowing spindrift emitters sweeping across the snowdrifts.
@@ -353,9 +355,9 @@ impl Weather {
                     base.set(particles::key::ALPHA_START, &[0.0]);
                     base.set(particles::key::ALPHA_MID, &[0.36]);
                     base.set(particles::key::ALPHA_END, &[0.0]);
-                    base.set(particles::key::COLOR_START, &[0.84, 0.92, 0.99]);
-                    base.set(particles::key::COLOR_MID, &[0.78, 0.88, 0.97]);
-                    base.set(particles::key::COLOR_END, &[0.68, 0.80, 0.94]);
+                    base.set(particles::key::COLOR_START, &[0.72, 0.77, 0.82]);
+                    base.set(particles::key::COLOR_MID, &[0.66, 0.72, 0.79]);
+                    base.set(particles::key::COLOR_END, &[0.58, 0.66, 0.75]);
                 }
             }
             drift

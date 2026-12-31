@@ -197,6 +197,8 @@ struct DrawUniform {
     wounds: [[f32; 4]; 4],
     /// x = is_env_non_character (0/1), y = uv_pulse_hz, z = neon_emissive_boost, w = receive_sun_shadow (0/1).
     sun_flags: [f32; 4],
+    /// Telos Polar Plateau (`261tel`) real-time snow accumulation: `[accum_01, class_code, feet_z, frost_rim]`.
+    polar_snow: [f32; 4],
 }
 
 #[cfg(test)]
@@ -590,8 +592,18 @@ impl Gpu {
 
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("mesh"),
-            // The ARB fragment combiner functions first (`arb_modes.wgsl`), then the draws that select among them.
-            source: wgpu::ShaderSource::Wgsl(concat!(include_str!("arb_modes.wgsl"), "\n", include_str!("shader.wgsl")).into()),
+            // The ARB fragment combiner functions (`arb_modes.wgsl`), polar snow helpers (`skin_vp.wgsl`),
+            // and the main mesh/particle draws (`shader.wgsl`).
+            source: wgpu::ShaderSource::Wgsl(
+                concat!(
+                    include_str!("arb_modes.wgsl"),
+                    "\n",
+                    include_str!("skin_vp.wgsl"),
+                    "\n",
+                    include_str!("shader.wgsl")
+                )
+                .into(),
+            ),
         });
         let post_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("post"),
@@ -4407,6 +4419,11 @@ fn draw_uniform<'a>(scene: &'a Scene, frame_lights: &crate::scene::FrameLights<'
             let receive_sun = if m.receive_sun_shadow && !is_sky { 1.0 } else { 0.0 };
             [is_env_non_char, m.uv_pulse_hz, m.neon_emissive_boost, receive_sun]
         },
+        polar_snow: crate::weather::polar_snow::polar_snow_draw_params(
+            scene,
+            item.instance,
+            trauma_vec[3] > 0.5,
+        ),
     };
     (uniform, fragment)
 }

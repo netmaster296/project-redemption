@@ -2353,6 +2353,7 @@ struct PbrDrawUniform {
     trauma: [f32; 4],
     wounds: [[f32; 4]; 4],
     uv_scroll_pulse: [f32; 4],
+    polar_snow: [f32; 4],
 }
 
 const _: () = assert!(size_of::<PbrDrawUniform>() as u64 <= PBR_DRAW_STRIDE);
@@ -3958,6 +3959,11 @@ impl RedeemedPbrGpu {
                     ],
                     wounds,
                     uv_scroll_pulse,
+                    polar_snow: crate::weather::polar_snow::polar_snow_draw_params(
+                        scene,
+                        inst_idx,
+                        inst.trauma.is_head > 0.5,
+                    ),
                 };
                 let dst_off = slot as usize * PBR_DRAW_STRIDE as usize;
                 self.uniform_bytes[dst_off..dst_off + size_of::<PbrDrawUniform>()]

@@ -718,6 +718,8 @@ pub struct Scene {
     pub area_module: String,
     /// Optional Nar Shaddaa M4 sky-traffic & neon light animation state.
     pub nar_shaddaa: Option<crate::nar_shaddaa::NarShaddaaState>,
+    /// Optional Telos Surface (`231tel`/`233tel`) Restoration Shield & 4K sky animation state.
+    pub restoration_shields: Option<crate::restoration_shields::RestorationShieldState>,
     /// Last animation name requested per instance via `play_channel`/`set_animation` (even if the
     /// vanilla carrier `.mdl` lacks that clip, e.g. `plc_bag02` receiving `"open"`/`"close"`),
     /// kept on `Scene` so `Instance` struct layout remains untouched across all files.
@@ -907,6 +909,7 @@ impl Scene {
             dynamic_textures: std::collections::HashMap::new(),
             area_module: String::new(),
             nar_shaddaa: None,
+            restoration_shields: None,
             requested_anims: std::collections::HashMap::new(),
             retained_hoods: std::collections::HashMap::new(),
             static_base_cache: Vec::new(),
@@ -973,6 +976,7 @@ impl Scene {
             dynamic_textures: std::collections::HashMap::new(),
             area_module: area.module.clone(),
             nar_shaddaa: None,
+            restoration_shields: None,
             requested_anims: std::collections::HashMap::new(),
             retained_hoods: std::collections::HashMap::new(),
             static_base_cache: Vec::new(),
@@ -1123,6 +1127,34 @@ impl Scene {
         let t_after_upgrade = std::time::Instant::now();
 
         crate::env_overhaul::apply_sky_dome(&mut scene, res, area);
+        let shield_state = crate::restoration_shields::apply_telos_surface_sky_and_shields(&mut scene, res, area);
+        if shield_state.sky_swapped
+            || shield_state.canopy_beams_added > 0
+            || shield_state.sun_shafts_added > 0
+            || !shield_state.beacons.is_empty()
+        {
+            scene.restoration_shields = Some(shield_state);
+        }
+        if crate::gpu::telos_surface::is_telos_surface_module(&area.module) {
+            crate::gpu::telos_surface::clear_water_ripples();
+            crate::gpu::telos_surface::set_water_level_z(
+                crate::gpu::telos_surface::DEFAULT_TELOS_SURFACE_WATER_Z,
+            );
+            scene.set_water_level_z(crate::gpu::telos_surface::DEFAULT_TELOS_SURFACE_WATER_Z);
+        }
+        if crate::weather::polar_snow::is_polar_plateau_module(&area.module)
+            && !crate::planetary_lighting::vanilla_lighting_override_disabled()
+        {
+            // Keep `261teld`'s camouflaged snowdrift bunker (`hut1`) blended cleanly with the
+            // surrounding Arctic snow terrain without triggering `glow.rs` cyan bloom on its north face.
+            for item in &mut scene.items {
+                if !item.is_object && item.name.eq_ignore_ascii_case("hut1") {
+                    item.material.self_illum = Vec3::ZERO;
+                    item.material.diffuse = item.material.diffuse.min(Vec3::splat(0.76));
+                    item.material.ambient = item.material.ambient.min(Vec3::splat(0.62));
+                }
+            }
+        }
         crate::nar_shaddaa::apply_nar_shaddaa(&mut scene, res, area);
         let env_keys = crate::env_overhaul::active_env_override_keys();
         crate::env_overhaul::guard_tweak_and_non_placeable_overrides(&mut scene, &env_keys);
@@ -3777,6 +3809,10 @@ impl Scene {
         self.step_sight(dt, &gob_frames);
         self.update_lights(time);
         crate::nar_shaddaa::update_nar_shaddaa(self, time);
+        if let Some(shields) = self.restoration_shields.take() {
+            crate::restoration_shields::update_restoration_shields(&shields, self, time);
+            self.restoration_shields = Some(shields);
+        }
         self.refresh_materials();
         let dt = time - self.wind_time;
         if dt > 0.0 {

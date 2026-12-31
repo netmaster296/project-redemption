@@ -110,6 +110,87 @@ pub(crate) fn placed<'a>(mesh: &'a Bwm, position: Vec3, orientation: [f32; 4]) -
     RoomMesh::new(MeshRef::from(mesh).placed(Placement { position, offset: mesh.position, orientation }), OBJECT_MASKS)
 }
 
+/// Reserved synthetic ObjectId base for non-saved declarative `[[room_replacements]]` walkmesh
+/// colliders (participates in `Statics` movement & pathfinding collision without polluting
+/// `area.objects`, `area.list`, scripts, or save serialization).
+pub const EXTRA_COLLIDER_ID_BASE: u32 = 0x7f10_0000;
+
+/// Builds a closed 12-triangle non-walkable world-space oriented box `Bwm` + tight AABB `StaticBox`
+/// centered at `center` with half-extents `half` and Z rotation `yaw_rad`.
+pub fn build_oriented_box_collider(id: u32, center: Vec3, half: Vec3, yaw_rad: f32) -> (StaticBox, Bwm) {
+    let (s, c) = yaw_rad.sin_cos();
+    let (cx, cy, cz) = (center[0], center[1], center[2]);
+    let (hx, hy, hz) = (half[0].abs().max(0.02), half[1].abs().max(0.02), half[2].abs().max(0.02));
+    let mut verts = Vec::with_capacity(8);
+    let mut bmin = [f32::INFINITY; 3];
+    let mut bmax = [f32::NEG_INFINITY; 3];
+    for &sz in &[-hz, hz] {
+        for &(lx, ly) in &[(-hx, -hy), (hx, -hy), (hx, hy), (-hx, hy)] {
+            let wx = cx + lx * c - ly * s;
+            let wy = cy + lx * s + ly * c;
+            let wz = cz + sz;
+            verts.push([wx, wy, wz]);
+            for k in 0..3 {
+                let v = [wx, wy, wz][k];
+                bmin[k] = bmin[k].min(v);
+                bmax[k] = bmax[k].max(v);
+            }
+        }
+    }
+    // 12 outward-wound triangles (bottom 0..3, top 4..7): non-walkable material 7.
+    let faces: Vec<[u32; 3]> = vec![
+        // Bottom (-Z)
+        [0, 3, 2], [0, 2, 1],
+        // Top (+Z)
+        [4, 5, 6], [4, 6, 7],
+        // Front (-Y local)
+        [0, 1, 5], [0, 5, 4],
+        // Right (+X local)
+        [1, 2, 6], [1, 6, 5],
+        // Back (+Y local)
+        [2, 3, 7], [2, 7, 6],
+        // Left (-X local)
+        [3, 0, 4], [3, 4, 7],
+    ];
+    let mut normals = Vec::with_capacity(faces.len());
+    let mut distances = Vec::with_capacity(faces.len());
+    for &[i0, i1, i2] in &faces {
+        let a = verts[i0 as usize];
+        let b = verts[i1 as usize];
+        let d = verts[i2 as usize];
+        let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+        let ad = [d[0] - a[0], d[1] - a[1], d[2] - a[2]];
+        let n = [
+            ab[1] * ad[2] - ab[2] * ad[1],
+            ab[2] * ad[0] - ab[0] * ad[2],
+            ab[0] * ad[1] - ab[1] * ad[0],
+        ];
+        let len = (n[0] * n[0] + n[1] * n[1] + n[2] * n[2]).sqrt().max(1e-6);
+        let un = [n[0] / len, n[1] / len, n[2] / len];
+        let dist = -(un[0] * a[0] + un[1] * a[1] + un[2] * a[2]);
+        normals.push(un);
+        distances.push(dist);
+    }
+    let mesh = Bwm {
+        mesh_type: 1, // vertices already in world space
+        use_positions: [[0.0; 3]; 2],
+        world_use_positions: [[0.0; 3]; 2],
+        position: [0.0; 3],
+        vertices: verts,
+        materials: vec![7; faces.len()],
+        faces,
+        normals,
+        distances,
+        aabbs: Vec::new(),
+        aabb_root: 0,
+        adjacency: Vec::new(),
+        edges: Vec::new(),
+        perimeters: Vec::new(),
+    };
+    let sbox = StaticBox { min: bmin, max: bmax, id };
+    (sbox, mesh)
+}
+
 /// An area: its header, its walkmesh, and its objects.
 pub struct Area<W> {
     pub header: tsl_world::Area,
@@ -124,6 +205,9 @@ pub struct Area<W> {
     pub statics_capacity: u32,
     /// The doors' and placeables' walkmeshes.
     pub walkmeshes: HashMap<ObjectId, ObjectWalkmesh>,
+    /// Synthetic non-saved static box colliders for declarative `[[room_replacements]]` props
+    /// (e.g. Ithorian Compound terraforming planters, Czerka office cubicles, atrium tree trunks).
+    pub extra_colliders: Vec<(StaticBox, Bwm)>,
     /// The doors, triggers, encounters and areas of effect, in the order their AddToArea
     /// appended them.
     pub subareas: Vec<ObjectId>,
@@ -134,7 +218,18 @@ pub struct Area<W> {
 
 impl<W: Walkmesh> Area<W> {
     pub fn new(header: tsl_world::Area, walkmesh: W) -> Area<W> {
-        Area { header, walkmesh, list: Vec::new(), objects: HashMap::new(), statics: Vec::new(), statics_capacity: 0, walkmeshes: HashMap::new(), subareas: Vec::new(), door_outlines: HashMap::new() }
+        Area { header, walkmesh, list: Vec::new(), objects: HashMap::new(), statics: Vec::new(), statics_capacity: 0, walkmeshes: HashMap::new(), extra_colliders: Vec::new(), subareas: Vec::new(), door_outlines: HashMap::new() }
+    }
+
+    /// Replaces the area's non-saved synthetic `[[room_replacements]]` walkmesh colliders from a
+    /// list of world-space oriented boxes `(center_xyz, half_extents_xyz, yaw_rad)`.
+    pub fn set_extra_colliders(&mut self, boxes: &[([f32; 3], [f32; 3], f32)]) {
+        self.extra_colliders.clear();
+        self.extra_colliders.reserve(boxes.len());
+        for (i, &(center, half, yaw_rad)) in boxes.iter().enumerate() {
+            let id = EXTRA_COLLIDER_ID_BASE.wrapping_add(i as u32);
+            self.extra_colliders.push(build_oriented_box_collider(id, center, half, yaw_rad));
+        }
     }
 
     pub fn get(&self, id: ObjectId) -> Option<&Thing> {
@@ -256,14 +351,22 @@ impl<W> Area<W> {
 
 impl<W> Statics for Area<W> {
     fn box_count(&self) -> usize {
-        self.statics.len()
+        self.statics.len() + self.extra_colliders.len()
     }
 
     fn static_box(&self, index: usize) -> StaticBox {
-        self.statics[index]
+        if index < self.statics.len() {
+            self.statics[index]
+        } else {
+            self.extra_colliders[index - self.statics.len()].0
+        }
     }
 
     fn door(&self, id: u32) -> Option<Option<u8>> {
+        if id >= EXTRA_COLLIDER_ID_BASE {
+            let idx = (id - EXTRA_COLLIDER_ID_BASE) as usize;
+            return (idx < self.extra_colliders.len()).then_some(None);
+        }
         match self.objects.get(&ObjectId(id))? {
             Thing::Door(d) => Some(Some(d.open_state)),
             _ => Some(None),
@@ -273,6 +376,14 @@ impl<W> Statics for Area<W> {
     /// (a placeable: its walkmesh at its position, turned by the quaternion its
     /// SetOrientation kept) and (a door: the walkmesh for its open state, the same).
     fn walkmesh_clear(&self, id: u32, start: Vec3, end: Vec3, min_z: f32, max_z: f32, radius: f32, report: Option<&mut WalkHitInfo>) -> Checked<bool> {
+        if id >= EXTRA_COLLIDER_ID_BASE {
+            let idx = (id - EXTRA_COLLIDER_ID_BASE) as usize;
+            let Some((_, mesh)) = self.extra_colliders.get(idx) else {
+                return Ok(true);
+            };
+            let rm = RoomMesh::new(MeshRef::from(mesh), OBJECT_MASKS);
+            return tsl_walkmesh::no_non_walk_polys_report(&rm, start, end, min_z, max_z, radius, report);
+        }
         let id = ObjectId(id);
         let (mesh, object, quaternion) = match self.objects.get(&id) {
             Some(Thing::Placeable(p)) => match self.walkmeshes.get(&id) {
@@ -301,5 +412,40 @@ impl<W> Statics for Area<W> {
         };
         let mesh = placed(mesh, object.position(), quaternion.map(f32::from_bits));
         tsl_walkmesh::no_non_walk_polys_report(&mesh, start, end, min_z, max_z, radius, report)
+    }
+}
+
+#[cfg(test)]
+mod extra_collider_tests {
+    use super::*;
+
+    #[test]
+    fn extra_colliders_block_walkmesh_without_mutating_objects() {
+        let masks = tsl_walkmesh::MaterialMasks { walkable: 0, walk_check: 0, line_of_sight: 0, all: 0 };
+        let walkmesh = tsl_walkmesh::Area::new(
+            &tsl_formats::lyt::Layout::default(),
+            tsl_walkmesh::SurfaceMaterials::from_masks(masks),
+            |_| Ok(None),
+        )
+        .unwrap();
+        let mut area = Area::new(tsl_world::Area::new(ObjectId(1)), walkmesh);
+        assert_eq!(area.box_count(), 0);
+        assert!(area.objects.is_empty());
+
+        // Add a 2m x 2m planter box centered at (10.0, 5.0), Z in [0.0, 1.5].
+        area.set_extra_colliders(&[([10.0, 5.0, 0.75], [1.0, 1.0, 0.75], 0.0)]);
+        assert_eq!(area.box_count(), 1);
+        assert!(area.objects.is_empty(), "extra_colliders must never mutate area.objects or saves");
+        let sb = area.static_box(0);
+        assert!(sb.id >= EXTRA_COLLIDER_ID_BASE);
+        assert_eq!(area.door(sb.id), Some(None));
+
+        // Segment straight through the planter box must be blocked!
+        let blocked = area.walkmesh_clear(sb.id, [8.0, 5.0, 0.0], [12.0, 5.0, 0.0], 0.0, 1.5, 0.35, None).unwrap();
+        assert!(!blocked, "segment crossing planter collider must be blocked");
+
+        // Segment passing well outside the planter box must be clear!
+        let clear = area.walkmesh_clear(sb.id, [8.0, 8.0, 0.0], [12.0, 8.0, 0.0], 0.0, 1.5, 0.35, None).unwrap();
+        assert!(clear, "segment clear of planter collider must pass");
     }
 }

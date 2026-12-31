@@ -136,6 +136,7 @@ mod input_blocks;
 mod frame_clock;
 mod play_ui;
 mod playsim;
+mod telos_runtime;
 mod gap_log;
 mod control_follows_party;
 mod walk_creatures;
@@ -1732,6 +1733,15 @@ fn run(mut args: Args) -> Result<(), String> {
             s.borrow_mut().module = m.clone();
         }
     } else if let Some(p) = play.as_mut().filter(|_| !args.drive.is_empty()) {
+        // Warm weather unconditionally before `--drive` (even without `--record-dir`) so
+        // `Weather::frame` and `261tel` `polar_snow::step_polar_plateau` tick during driven frames!
+        {
+            let mut init_cam = args.camera.clone().unwrap_or_else(|| p.camera(&default_camera));
+            init_cam.fov = args.fov.unwrap_or(fov);
+            init_cam.near = args.near.unwrap_or(init_cam.near);
+            init_cam.far = args.far.unwrap_or(init_cam.far);
+            start_weather(&mut scene, &args, &init_cam);
+        }
         // Optional headless 30fps frame-by-frame recorder (`--record-dir DIR [--record-stride N]`).
         let mut recorder: Option<(PathBuf, Gpu, u32, u32)> = if let Some(dir) = &args.record_dir {
             std::fs::create_dir_all(dir).map_err(|e| format!("--record-dir {}: {e}", dir.display()))?;
@@ -1739,14 +1749,6 @@ fn run(mut args: Args) -> Result<(), String> {
             let mut gpu = pollster::block_on(Gpu::new(&instance, None, args.samples))?;
             options.glow = gpu.initialize_frame_buffer_modifications(options.glow);
             options.clear = scene.lighting.fog_colour;
-            let init_cam = {
-                let mut c = args.camera.clone().unwrap_or_else(|| p.camera(&default_camera));
-                c.fov = args.fov.unwrap_or(fov);
-                c.near = args.near.unwrap_or(c.near);
-                c.far = args.far.unwrap_or(c.far);
-                c
-            };
-            start_weather(&mut scene, &args, &init_cam);
             let pack_models = redeemed_pack.as_ref().map(|p| p.manifest.resolved_model_overrides());
             tsl_render::env_overhaul::apply_env_models_for_scene(&mut gpu, &scene, pack_models.as_ref());
             gpu.load_scene(&scene);
@@ -1755,11 +1757,13 @@ fn run(mut args: Args) -> Result<(), String> {
             None
         };
         let stride = args.record_stride.max(1);
+        let mut drive_cam: Option<Camera> = args.camera.clone();
         let capture_step = |rec: &mut Option<(PathBuf, Gpu, u32, u32)>,
                             scene: &Scene,
                             p: &Play,
                             pt: Option<&mut redeemed_playtest::RedeemedPlaytest>,
-                            options: &Options|
+                            options: &Options,
+                            override_cam: Option<&Camera>|
          -> Result<(), String> {
             let Some((dir, gpu, step_idx, frame_idx)) = rec.as_mut() else {
                 return Ok(());
@@ -1769,7 +1773,7 @@ fn run(mut args: Args) -> Result<(), String> {
             if !take {
                 return Ok(());
             }
-            let mut cam = args.camera.clone().unwrap_or_else(|| p.camera(&default_camera));
+            let mut cam = override_cam.cloned().unwrap_or_else(|| p.camera(&default_camera));
             cam.fov = args.fov.unwrap_or(fov);
             cam.near = args.near.unwrap_or(cam.near);
             cam.far = args.far.unwrap_or(cam.far);
@@ -1789,6 +1793,144 @@ fn run(mut args: Args) -> Result<(), String> {
 
         // --drive: the keys held for a while, frame by frame, as the window would.
         for (keys, secs) in &args.drive {
+            if let Some(spec) = keys.strip_prefix("pos=") {
+                let v: Vec<f32> = spec.split(',').filter_map(|s| s.trim().parse().ok()).collect();
+                if v.len() >= 3 {
+                    let pos = glam::Vec3::new(v[0], v[1], v[2]);
+                    p.player.pos = pos;
+                    if let Some(&yaw_deg) = v.get(3) {
+                        p.player.facing = yaw_deg.to_radians();
+                        p.follow.yaw = yaw_deg - 90.0;
+                        p.follow.look_yaw = yaw_deg - 90.0;
+                    }
+                    if let Some(inst) = p.instance {
+                        scene.set_transform(inst, pos, p.player.facing - std::f32::consts::FRAC_PI_2);
+                    }
+                    if let Some(u) = ui.as_mut() {
+                        u.sim.jump_player(pos);
+                        if let Some(area) = u.sim.runner.server.area.as_mut() {
+                            for &cid in &u.sim.runner.server.party.creatures {
+                                if cid != u.sim.pc {
+                                    let off = glam::Vec3::new(pos.x - 1.4, pos.y - 1.1, pos.z);
+                                    area.set_position(
+                                        tsl_world::ObjectId(cid),
+                                        off.to_array().map(f32::to_bits),
+                                        true,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
+            if let Some(spec) = keys.strip_prefix("cam=") {
+                let v: Vec<f32> = spec.split(',').filter_map(|s| s.trim().parse().ok()).collect();
+                if v.len() == 6 {
+                    drive_cam = Some(Camera::looking_at(
+                        glam::Vec3::new(v[0], v[1], v[2]),
+                        glam::Vec3::new(v[3], v[4], v[5]),
+                    ));
+                }
+                continue;
+            }
+            if let Some(spec) = keys.strip_prefix("global=")
+                && let Some((name, val_s)) = spec.split_once('=')
+                && let Ok(val) = val_s.trim().parse::<u8>()
+                && let Some(u) = ui.as_mut()
+            {
+                let key = name.trim().as_bytes();
+                if tsl_nwscript::commands::globals::find(&u.sim.runner.server.globals, key).is_none() {
+                    let _ = tsl_nwscript::commands::globals::add(
+                        &mut u.sim.runner.server.globals,
+                        key,
+                        tsl_nwscript::commands::globals::KIND_NUMBER,
+                    );
+                }
+                tsl_nwscript::commands::globals::set_value_number(&mut u.sim.runner.server.globals, key, val);
+                continue;
+            }
+            if let Some(tag_q) = keys.strip_prefix("hostile=")
+                && let Some(u) = ui.as_mut()
+            {
+                let q = tag_q.trim().to_ascii_lowercase();
+                let ids: Vec<u32> = u
+                    .sim
+                    .runner
+                    .server
+                    .area
+                    .as_ref()
+                    .map(|area| {
+                        area.list
+                            .iter()
+                            .copied()
+                            .filter(|&oid| {
+                                area.creature(oid).is_some_and(|c| {
+                                    String::from_utf8_lossy(&c.data.object.tag)
+                                        .trim()
+                                        .to_ascii_lowercase()
+                                        .contains(&q)
+                                })
+                            })
+                            .map(|o| o.0)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                for cid in ids {
+                    let _ = u.sim.runner.engine_call(
+                        "ChangeToStandardFaction",
+                        &[tsl_nwscript::vm::Value::Object(cid), tsl_nwscript::vm::Value::Int(1)],
+                        cid,
+                    );
+                }
+                continue;
+            }
+            if let Some(hp_s) = keys.strip_prefix("hp=")
+                && let Ok(hp_val) = hp_s.trim().parse::<i32>()
+                && let Some(u) = ui.as_mut()
+            {
+                let clamped = hp_val.clamp(1, i32::from(i16::MAX));
+                if let Some(area) = u.sim.runner.server.area.as_mut() {
+                    for &cid in &u.sim.runner.server.party.creatures {
+                        if let Some(tsl_sim::area::Thing::Creature(cr)) = area.objects.get_mut(&tsl_world::ObjectId(cid)) {
+                            cr.data.object.max_hp = clamped as u32;
+                            cr.data.object.current_hp = clamped as u32;
+                            cr.data.current_hit_points_read = clamped as i16;
+                        }
+                    }
+                }
+                continue;
+            }
+            if let Some(door_q) = keys.strip_prefix("open=")
+                && let Some(u) = ui.as_mut()
+            {
+                let q = door_q.trim().to_ascii_lowercase();
+                let dids: Vec<u32> = u
+                    .sim
+                    .runner
+                    .server
+                    .area
+                    .as_ref()
+                    .map(|area| {
+                        area.list
+                            .iter()
+                            .copied()
+                            .filter(|&oid| {
+                                matches!(area.get(oid), Some(tsl_sim::area::Thing::Door(d)) if String::from_utf8_lossy(&d.object.tag).trim().to_ascii_lowercase().contains(&q))
+                            })
+                            .map(|o| o.0)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                for did in dids {
+                    if let Some(tsl_sim::area::Thing::Door(d)) = u.sim.runner.server.area.as_mut().and_then(|a| a.objects.get_mut(&tsl_world::ObjectId(did))) {
+                        d.locked = 0;
+                    }
+                    let _ = u.sim.runner.engine_call("SetLocked", &[tsl_nwscript::vm::Value::Object(did), tsl_nwscript::vm::Value::Int(0)], did);
+                    let _ = u.sim.runner.engine_call("ActionOpenDoor", &[tsl_nwscript::vm::Value::Object(did)], did);
+                }
+                continue;
+            }
             if keys == "grant_force_sight"
                 && let Some(u) = ui.as_mut()
             {
@@ -1855,6 +1997,8 @@ fn run(mut args: Args) -> Result<(), String> {
                     if let Some(u) = ui.as_mut() {
                         use tsl_render::overlay::Overlay as _;
                         use tsl_render::window::PlaytestHook as _;
+                        let cam_pos = drive_cam.as_ref().map_or(p.player.pos, |c| c.position);
+                        u.set_telos_runtime_view(cam_pos, pt.player_combat_flags());
                         u.frame(1.0 / 30.0, &mut scene, Some(p), false);
                         if let Some(snap) = u.redeemed_sim_snapshot(&scene) {
                             pt.sync_sim_snapshot(&snap);
@@ -1871,6 +2015,15 @@ fn run(mut args: Args) -> Result<(), String> {
                         for id in pt.take_sim_kills() {
                             u.kill_sim_creature(id, &mut scene);
                         }
+                        for hit in pt.take_telos_sim_hits() {
+                            u.on_redeemed_sim_hit(hit, &mut scene);
+                        }
+                        for push in pt.take_telos_force_pushes() {
+                            u.on_redeemed_force_push(push, &mut scene);
+                        }
+                        for stun in pt.take_telos_creature_stuns() {
+                            u.on_redeemed_creature_stun(stun, &mut scene);
+                        }
                         if let Some((text, dur)) = pt.take_bark_request() {
                             u.show_bark(&text, dur);
                         }
@@ -1884,7 +2037,7 @@ fn run(mut args: Args) -> Result<(), String> {
                             let _ = u.set_mandalore_implant(idx);
                         }
                     }
-                    capture_step(&mut recorder, &scene, p, Some(pt), &options)?;
+                    capture_step(&mut recorder, &scene, p, Some(pt), &options, drive_cam.as_ref())?;
                 }
                 continue;
             }
@@ -1898,7 +2051,7 @@ fn run(mut args: Args) -> Result<(), String> {
                     } else {
                         p.frame(&mut scene, glam::Vec2::ZERO, false, 1.0 / 30.0, true, None);
                     }
-                    capture_step(&mut recorder, &scene, p, redeemed_pt.as_mut(), &options)?;
+                    capture_step(&mut recorder, &scene, p, redeemed_pt.as_mut(), &options, drive_cam.as_ref())?;
                 }
                 continue;
             }
@@ -1931,8 +2084,16 @@ fn run(mut args: Args) -> Result<(), String> {
             }
             let _ = tilt;
             for _ in 0..(secs * 30.0).round() as u32 {
+                let view_cam = drive_cam.clone().unwrap_or_else(|| p.camera(&default_camera));
+                scene.set_view(view_cam.position, view_cam.orientation());
                 if let Some(u) = ui.as_mut() {
                     use tsl_render::overlay::Overlay as _;
+                    use tsl_render::window::PlaytestHook as _;
+                    let cam_pos = view_cam.position;
+                    let flags = redeemed_pt
+                        .as_ref()
+                        .map_or_else(Default::default, |pt| pt.player_combat_flags());
+                    u.set_telos_runtime_view(cam_pos, flags);
                     u.frame(1.0 / 30.0, &mut scene, Some(p), false);
                 }
                 p.follow_input = FollowInput { axis, ..FollowInput::default() };
@@ -1942,6 +2103,7 @@ fn run(mut args: Args) -> Result<(), String> {
                         use tsl_render::window::PlaytestHook as _;
                         let (in_dialog, ui_capturing) = tsl_render::window::classify_overlay_input(u.input_class());
                         pt.set_overlay_state(in_dialog, ui_capturing);
+                        pt.set_telos_externally_piloted(&u.telos_externally_piloted_sim_ids());
                         if let Some(snap) = u.redeemed_sim_snapshot(&scene) {
                             pt.sync_sim_snapshot(&snap);
                         }
@@ -1955,6 +2117,15 @@ fn run(mut args: Args) -> Result<(), String> {
                         }
                         for id in pt.take_sim_kills() {
                             u.kill_sim_creature(id, &mut scene);
+                        }
+                        for hit in pt.take_telos_sim_hits() {
+                            u.on_redeemed_sim_hit(hit, &mut scene);
+                        }
+                        for push in pt.take_telos_force_pushes() {
+                            u.on_redeemed_force_push(push, &mut scene);
+                        }
+                        for stun in pt.take_telos_creature_stuns() {
+                            u.on_redeemed_creature_stun(stun, &mut scene);
                         }
                         if let Some((text, dur)) = pt.take_bark_request() {
                             u.show_bark(&text, dur);
@@ -1972,10 +2143,10 @@ fn run(mut args: Args) -> Result<(), String> {
                 } else {
                     p.frame(&mut scene, input, walking, 1.0 / 30.0, true, None);
                 }
-                capture_step(&mut recorder, &scene, p, redeemed_pt.as_mut(), &options)?;
+                capture_step(&mut recorder, &scene, p, redeemed_pt.as_mut(), &options, drive_cam.as_ref())?;
             }
         }
-        default_camera = p.camera(&default_camera);
+        default_camera = drive_cam.clone().unwrap_or_else(|| p.camera(&default_camera));
         let at = p.player.pos;
         let playing = if let Some(pt) = redeemed_pt.as_ref() {
             format!("{} ({})", pt.active_clip_name(), pt.current_stance_label())

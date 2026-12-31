@@ -228,49 +228,49 @@ fn polar_snow_eval_mask(
     let clump_mod = 0.68 + 0.56 * n_clump;
     let height_rel = max(world_pos.z - feet_z, 0.0);
 
-    var up_lo = 0.32;
-    var up_hi = 0.78;
-    var region_w = 0.90;
-    var max_cov = 0.76;
+    var up_lo = 0.18;
+    var up_hi = 0.62;
+    var region_w = 0.94;
+    var max_cov = 0.80;
     if (cls < 1.5) {
         // Class 1: Humanoid Body — strong snow on shoulders/collar/cloak, subtle boot-cuff dusting.
-        let shoulder_bias = smoothstep(0.75, 1.38, height_rel);
-        let boot_cuff = (1.0 - smoothstep(0.05, 0.22, height_rel)) * 0.42;
-        region_w = clamp(0.28 + 0.88 * shoulder_bias + boot_cuff, 0.0, 1.15);
-        up_lo = 0.32;
-        up_hi = 0.78;
-        max_cov = 0.76;
+        let shoulder_bias = smoothstep(0.75, 1.35, height_rel);
+        let boot_cuff = (1.0 - smoothstep(0.05, 0.22, height_rel)) * 0.45;
+        region_w = clamp(0.32 + 0.98 * shoulder_bias + boot_cuff, 0.0, 1.25);
+        up_lo = 0.18;
+        up_hi = 0.62;
+        max_cov = 0.80;
     } else if (cls < 2.5) {
         // Class 2: Head & Hair (`headhook`) — crown & hair collect powdery snow; face/eyes spared!
-        let crown_hair = smoothstep(0.025, 0.095, local_pos.z);
+        let crown_hair = smoothstep(0.020, 0.088, local_pos.z);
         let back_hair = 1.0 - smoothstep(0.005, 0.060, local_pos.y);
         let front_face_guard =
             smoothstep(0.015, 0.065, local_pos.y) * (1.0 - smoothstep(0.055, 0.105, local_pos.z));
-        let hair_zone = clamp(crown_hair * 0.85 + back_hair * 0.55, 0.0, 1.0)
-            * (1.0 - front_face_guard * 0.96);
-        region_w = 0.12 + 1.08 * hair_zone;
-        up_lo = 0.24;
-        up_hi = 0.72;
+        let hair_zone = clamp(crown_hair * 0.92 + back_hair * 0.62, 0.0, 1.0)
+            * (1.0 - front_face_guard * 0.97);
+        region_w = 0.10 + 1.24 * hair_zone;
+        up_lo = 0.14;
+        up_hi = 0.56;
         max_cov = 0.78;
     } else if (cls < 3.5) {
         // Class 3: Headgear / Helmets / Visors (`GoggleHook`).
-        region_w = 0.55 + 0.55 * smoothstep(-0.02, 0.06, local_pos.z);
-        up_lo = 0.20;
-        up_hi = 0.68;
-        max_cov = 0.82;
+        region_w = 0.62 + 0.58 * smoothstep(-0.02, 0.06, local_pos.z);
+        up_lo = 0.14;
+        up_hi = 0.56;
+        max_cov = 0.84;
     } else if (cls < 4.5) {
         // Class 4: HK-50 Assassination Droids — dome, optical brow, collar & broad shoulders.
-        let upper_chassis = smoothstep(0.82, 1.48, height_rel);
-        region_w = 0.42 + 0.78 * upper_chassis;
-        up_lo = 0.24;
-        up_hi = 0.70;
-        max_cov = 0.82;
+        let upper_chassis = smoothstep(0.78, 1.42, height_rel);
+        region_w = 0.48 + 0.86 * upper_chassis;
+        up_lo = 0.14;
+        up_hi = 0.56;
+        max_cov = 0.86;
     } else {
         // Class 5: Exposed Polar Plateau architectural prop.
-        region_w = 0.90;
-        up_lo = 0.36;
-        up_hi = 0.80;
-        max_cov = 0.78;
+        region_w = 0.94;
+        up_lo = 0.26;
+        up_hi = 0.70;
+        max_cov = 0.80;
     }
 
     let raw_up = smoothstep(up_lo, up_hi, n.z + (n_clump - 0.5) * 0.24);
@@ -307,9 +307,9 @@ fn apply_polar_snow_srgb(
     let n_grain = mg.y;
 
     let ndl = clamp(dot(n, s) * 0.5 + 0.5, 0.0, 1.0);
-    let shadow_snow = vec3<f32>(0.42, 0.54, 0.68);
-    let sunlit_snow = vec3<f32>(0.80, 0.84, 0.88);
-    let snow_col = mix(shadow_snow, sunlit_snow, smoothstep(0.18, 0.86, ndl)) * (0.94 + 0.10 * n_grain);
+    let shadow_snow = vec3<f32>(0.54, 0.65, 0.79);
+    let sunlit_snow = vec3<f32>(0.80, 0.83, 0.84);
+    let snow_col = mix(shadow_snow, sunlit_snow, smoothstep(0.16, 0.84, ndl)) * (0.94 + 0.09 * n_grain);
 
     let half_raw = v + s;
     let half_sq = dot(half_raw, half_raw);

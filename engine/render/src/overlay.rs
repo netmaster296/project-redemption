@@ -361,6 +361,21 @@ pub trait Overlay {
     /// (with their live world `(sim_id, position, facing_rad)`) so `PlaySim::mirror_creatures`
     /// yields ownership without rubber-banding while keeping `tsl-sim` coordinates in sync.
     fn set_external_companions(&mut self, _overrides: &[(u32, glam::Vec3, f32)]) {}
+    /// Updates live camera world position and player parry/evade state for Telos Surface /
+    /// Military Base spatial VFX, crossfire deflection, and Tank Droid boss telegraph checks.
+    fn set_telos_runtime_view(
+        &mut self,
+        _camera_pos: glam::Vec3,
+        _flags: crate::window::RedeemedPlayerCombatFlags,
+    ) {
+    }
+    /// Forwards a real-time Redeemed combat hit on a module creature to live Telos subsystems
+    /// (`SwoopDrivebyState::on_creature_damaged` and `TelosTankBossState::on_damaged`).
+    fn on_redeemed_sim_hit(&mut self, _hit: crate::window::RedeemedSimHitEvent, _scene: &mut Scene) {}
+    /// Forwards a Force Push / Whirlwind / Force Wave cast to `SwoopDrivebyState::on_force_push`.
+    fn on_redeemed_force_push(&mut self, _push: crate::window::RedeemedForcePushEvent, _scene: &mut Scene) {}
+    /// Forwards a Force Stun / Stasis / Insanity / Knockdown on a module creature to `SwoopDrivebyState`.
+    fn on_redeemed_creature_stun(&mut self, _stun: crate::window::RedeemedCreatureStunEvent, _scene: &mut Scene) {}
     /// F5: the quicksave's request (slot 0, "QUICKSAVE"), if the overlay can make one.
     fn quicksave(&mut self) -> Option<SaveRequest> {
         None
@@ -475,6 +490,12 @@ pub trait Overlay {
     /// Stealth vs Awareness check).
     fn break_pc_stealth(&mut self) -> bool {
         false
+    }
+    /// Returns live `sim_id`s whose 3D transform/attacks are authoritatively driven by Telos
+    /// subsystems (mounted swoop riders, `232tel` `DrdTank` boss) so `RedeemedPlaytest` keeps them
+    /// targetable/damageable without overwriting their flight/boss transforms.
+    fn telos_externally_piloted_sim_ids(&self) -> Vec<u32> {
+        Vec::new()
     }
     /// Prewarms GPU pipelines, vertex buffers, and initial HUD textures before frame 0 so the
     /// first live gameplay frame does not stall compiling GUI shaders or uploading UI atlases.

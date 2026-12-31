@@ -350,7 +350,7 @@ mod tests {
     fn globals_layout_matches_wgsl_256_bytes() {
         // 2 * mat4x4<f32> (128) + 8 * vec4<f32> (128) = 256 bytes, 16-byte aligned.
         assert_eq!(crate::gpu::GLOBALS_BYTE_SIZE, 256);
-        assert_eq!(crate::gpu::DRAW_UNIFORM_BYTE_SIZE, 688);
+        assert_eq!(crate::gpu::DRAW_UNIFORM_BYTE_SIZE, 704);
         assert!(crate::gpu::DRAW_UNIFORM_BYTE_SIZE <= 768);
     }
 

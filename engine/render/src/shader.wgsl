@@ -56,6 +56,8 @@ struct Draw {
     wounds: array<vec4<f32>, 4>,
     // x = is_env_non_character (0/1), y = uv_pulse_hz, z = neon_emissive_boost, w = receive_sun_shadow (0/1)
     sun_flags: vec4<f32>,
+    // Telos Polar Plateau (`261tel`) real-time snow accumulation: [accum_01, class_code, feet_z, frost_rim]
+    polar_snow: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> globals: Globals;
@@ -751,8 +753,36 @@ fn fs_main(in: VertexOut, @builtin(front_facing) front_facing: bool) -> @locatio
                 rgb = rgb * (compressed / peak);
             }
         }
+    } else if (globals.misc.w > 0.5 && draw.sun_flags.x > 0.5 && abs(draw.extra.w - 1.0) > 0.25) {
+        // Also keep non-emissive env-mapped outdoor snow/ice surfaces (e.g. `261teld` snowdrifts)
+        // strictly below glow.rs's 0.847 green/blue bloom threshold so sunlit drifts never glow cyan.
+        let is_em = max(draw.emissive.r, max(draw.emissive.g, draw.emissive.b)) > 0.35 || draw.sun_flags.z > 1.05;
+        if (!is_em) {
+            let peak = max(rgb.r, max(rgb.g, rgb.b));
+            if (peak > 0.66) {
+                let excess = peak - 0.66;
+                let compressed = 0.66 + (0.170 * excess) / (excess + 0.170);
+                rgb = rgb * (compressed / peak);
+            }
+        }
     }
     rgb = apply_creature_trauma(clamp(rgb, vec3<f32>(0.0), vec3<f32>(1.0)), tex.rgb, in.local_pos);
+    if (draw.polar_snow.x > 0.001 && draw.polar_snow.y >= 0.5) {
+        let wn_sq_p = dot(in.world_normal, in.world_normal);
+        var n_p = select(vec3<f32>(0.0, 0.0, 1.0), in.world_normal * inverseSqrt(wn_sq_p), wn_sq_p > 1e-8);
+        if (!front_facing) {
+            n_p = -n_p;
+        }
+        rgb = apply_polar_snow_srgb(
+            rgb,
+            in.world_pos,
+            in.local_pos,
+            n_p,
+            globals.camera.xyz,
+            globals.sun_dir.xyz,
+            draw.polar_snow,
+        );
+    }
     rgb = fog(rgb, in.fog_distance);
     if (draw.extra.w > 1.5) {
         alpha = 1.0;

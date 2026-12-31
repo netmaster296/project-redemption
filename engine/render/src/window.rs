@@ -2416,6 +2416,42 @@ pub fn classify_overlay_input(class: crate::gamepad::Class) -> (bool, bool) {
     (in_dialog, ui_capturing)
 }
 
+/// Player lightsaber-deflect & dodge-evade snapshot forwarded each frame to Telos combat hooks.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct RedeemedPlayerCombatFlags {
+    pub is_deflecting: bool,
+    pub is_evading: bool,
+}
+
+/// Real-time Redeemed hit event forwarded to `SwoopDrivebyState::on_creature_damaged` and
+/// `TelosTankBossState::on_damaged` so mounted mercs & `DrdTank` react authoritatively.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RedeemedSimHitEvent {
+    pub sim_id: u32,
+    pub raw_damage: i32,
+    pub kind: crate::telos_tank_boss::TankDamageKind,
+    pub from_pos: Vec3,
+    pub new_hp: i32,
+    pub max_hp: i32,
+}
+
+/// Real-time Force Push / Whirlwind / Force Wave cast event forwarded to `SwoopDrivebyState::on_force_push`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RedeemedForcePushEvent {
+    pub origin: Vec3,
+    pub forward: Vec3,
+    pub radius: f32,
+    pub cone_cos: f32,
+    pub force_strength: f32,
+}
+
+/// Real-time Force Stun / Stasis / Insanity / Knockdown event forwarded to `SwoopDrivebyState::on_creature_stunned`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RedeemedCreatureStunEvent {
+    pub sim_id: u32,
+    pub duration_s: f32,
+}
+
 /// Runtime combat mode when a Redeemed Combat pack is mounted (`Classic` = dormant 100% vanilla
 /// KOTOR II round-based combat; `Action` = live Redeemed real-time combat).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
@@ -2747,6 +2783,31 @@ pub trait PlaytestHook {
     /// `true` while live real-time combat is active so the area's KOTOR II battle music plays.
     fn in_active_combat(&self) -> bool {
         false
+    }
+
+    /// Live player lightsaber-deflect / dodge-evade flags for crossfire & boss attack resolution.
+    fn player_combat_flags(&self) -> RedeemedPlayerCombatFlags {
+        RedeemedPlayerCombatFlags::default()
+    }
+
+    /// Tells `RedeemedPlaytest` which live `sim_id`s are currently piloted externally by Telos
+    /// subsystems (mounted swoop riders, `232tel` `DrdTank` boss) so it preserves targetability
+    /// and hit/Force-Push forwarding without overwriting their 3D transforms.
+    fn set_telos_externally_piloted(&mut self, _ids: &[u32]) {}
+
+    /// Drains live enemy hit events for `SwoopDrivebyState::on_creature_damaged` & `TelosTankBossState::on_damaged`.
+    fn take_telos_sim_hits(&mut self) -> Vec<RedeemedSimHitEvent> {
+        Vec::new()
+    }
+
+    /// Drains live Force Push / Whirlwind / Force Wave casts for `SwoopDrivebyState::on_force_push`.
+    fn take_telos_force_pushes(&mut self) -> Vec<RedeemedForcePushEvent> {
+        Vec::new()
+    }
+
+    /// Drains live Force Stun / Knockdown events for `SwoopDrivebyState::on_creature_stunned`.
+    fn take_telos_creature_stuns(&mut self) -> Vec<RedeemedCreatureStunEvent> {
+        Vec::new()
     }
 
     /// Draws the opt-in Redeemed combat HUD, bullet-time Radial Style Wheel, and/or 4-tab overlay.
@@ -3993,9 +4054,27 @@ impl Viewer {
         self.last_step_play_ms = 0.0;
         self.last_step_scene_ms = 0.0;
         let t_ui_sim = Instant::now();
+        if let Some(o) = self.overlay.as_mut() {
+            let flags = self
+                .playtest
+                .as_ref()
+                .map_or_else(RedeemedPlayerCombatFlags::default, |pt| pt.player_combat_flags());
+            o.set_telos_runtime_view(self.camera.position, flags);
+        }
         let framed = match self.overlay.as_mut() {
             Some(o) => o.frame(dt, &mut self.scene, self.play.as_mut(), paused),
-            None => Framed::default(),
+            None => {
+                // Standalone viewer (no `PlaySim` overlay): still bridge footstep water ripples into GPU ocean!
+                for r in self.scene.drain_water_ripples() {
+                    crate::gpu::telos_surface::push_water_ripple_aged(
+                        r.world_xy,
+                        r.age_s,
+                        r.time_s,
+                        r.strength,
+                    );
+                }
+                Framed::default()
+            }
         };
         self.last_step_ui_sim_ms = t_ui_sim.elapsed().as_secs_f32() * 1000.0;
         if let Some(enabled) = self.overlay.as_mut().and_then(|o| o.take_redeemed_combat_toggle()) {
@@ -4144,6 +4223,9 @@ impl Viewer {
                 }
             }
             let raw_input = self.overlay.as_mut().map_or(input, |o| Vec2::from(o.drive_input(input.into(), dt)));
+            if let (Some(pt), Some(o)) = (self.playtest.as_mut(), self.overlay.as_deref()) {
+                pt.set_telos_externally_piloted(&o.telos_externally_piloted_sim_ids());
+            }
             let input = match self.playtest.as_mut() {
                 Some(pt) => pt.pre_play_frame(dt, paused, raw_input, walking, &mut self.scene, play),
                 None => raw_input,
@@ -4190,6 +4272,24 @@ impl Viewer {
                 for (eid, ehp) in pt.take_sim_enemy_hp_sync() {
                     if let Some(o) = self.overlay.as_mut() {
                         o.sync_enemy_hp(eid, ehp);
+                    }
+                }
+                for hit in pt.take_telos_sim_hits() {
+                    if let Some(o) = self.overlay.as_mut() {
+                        o.on_redeemed_sim_hit(hit, &mut self.scene);
+                        self.sim_snap_dirty = true;
+                    }
+                }
+                for push in pt.take_telos_force_pushes() {
+                    if let Some(o) = self.overlay.as_mut() {
+                        o.on_redeemed_force_push(push, &mut self.scene);
+                        self.sim_snap_dirty = true;
+                    }
+                }
+                for stun in pt.take_telos_creature_stuns() {
+                    if let Some(o) = self.overlay.as_mut() {
+                        o.on_redeemed_creature_stun(stun, &mut self.scene);
+                        self.sim_snap_dirty = true;
                     }
                 }
                 let overrides = pt.active_combat_companions();

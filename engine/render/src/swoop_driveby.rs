@@ -1413,7 +1413,7 @@ impl SwoopDrivebyState {
                 });
             if any_merc_engaged {
                 self.camp_engage_timer_s += dt;
-                let auto_delay = if ctx.external_mount_ai_active { 3.0 } else { 0.45 };
+                let auto_delay = if ctx.external_mount_ai_active { 1.4 } else { 0.45 };
                 if self.camp_engage_timer_s >= auto_delay
                     && self.active_mounted_count() < MAX_ACTIVE_SWOOPS
                 {

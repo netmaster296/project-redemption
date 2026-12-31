@@ -767,6 +767,7 @@ struct Draw {
     trauma: vec4<f32>,
     wounds: array<vec4<f32>, 4>,
     sun_flags: vec4<f32>,
+    polar_snow: vec4<f32>,
 };
 
 struct TelosSurfaceUniform {
@@ -1122,9 +1123,10 @@ fn vs_telos_ocean_deep(v: VertexIn) -> SurfaceOut {
     var world = draw.model * vec4<f32>(v.position, 1.0);
     let depth01 = coastal_bay_depth01(world.xy);
     let wv = eval_ocean_waves(world.xy, t, depth01);
-    // Gentle swell lift offshore while staying cleanly beneath `Box02` in the overlap band (`Y < 348`)
-    let offshore = smoothstep(344.0, 368.0, world.y);
-    world.z += wv.x * 0.65 * offshore;
+    // Smoothly lift `Plane02new` offshore (`Z=93.53` -> `Z=94.09`) once past `Box02` seabed (`Y > 346`)
+    // so it aligns flush with `Box12` shallow bay water (eliminating any vertical step/seam line!).
+    let offshore = smoothstep(344.0, 372.0, world.y);
+    world.z += (0.55 + wv.x * 0.55) * offshore;
     out.world_pos = world.xyz;
     out.world_normal = vec3<f32>(0.0, 0.0, 1.0);
     out.clip = globals.view_proj * world;
@@ -1163,15 +1165,18 @@ fn shade_telos_ocean_water(in: SurfaceOut, is_shallow_overlay: bool) -> vec4<f32
     let p_xy = in.world_pos.xy;
     let depth01 = coastal_bay_depth01(p_xy);
 
-    // On `Box12` shallow bay overlay, honor KOTOR's painted shoreline alpha feather cleanly so the
-    // beach edge merges organically onto wet sunlit sand with ZERO hard polygon boundary!
-    let edge_alpha = select(1.0, smoothstep(0.03, 0.72, base_tex.a), is_shallow_overlay);
+    // On `Box12` shallow bay overlay, honor KOTOR's painted shoreline alpha feather on the south
+    // beach AND smoothly feather its northern polygon edge (`Y=358..400`) into `Plane02new`
+    // (NOTE: WGSL smoothstep strictly requires edge0 < edge1 -> `1.0 - smoothstep(lo, hi, x)`!).
+    let shore_edge = select(1.0, smoothstep(0.03, 0.72, base_tex.a), is_shallow_overlay);
+    let north_feather = select(1.0, 1.0 - smoothstep(358.0, 400.0, p_xy.y), is_shallow_overlay);
+    let edge_alpha = shore_edge * north_feather;
     if (is_shallow_overlay && edge_alpha <= 0.01) {
         discard;
     }
-    // On `Plane02new` deep ocean, seamlessly fade out where `Box02` seabed sits 0.5m above it (`Y < 346`),
-    // avoiding any double-water tint behind the beach while meeting `Box12`'s northern feather seamlessly!
-    let deep_vis = select(smoothstep(336.0, 354.0, p_xy.y), 1.0, is_shallow_overlay);
+    // On `Plane02new` deep ocean, fade smoothly in right past `Box02`'s northern seabed edge (`Y=348.6`)
+    // so `Plane02new` is already 100% opaque underneath before `Box12` begins feathering out at `Y=358`!
+    let deep_vis = select(smoothstep(349.0, 366.0, p_xy.y), 1.0, is_shallow_overlay);
     if (!is_shallow_overlay && deep_vis <= 0.01) {
         discard;
     }
@@ -1217,7 +1222,7 @@ fn shade_telos_ocean_water(in: SurfaceOut, is_shallow_overlay: bool) -> vec4<f32
 
     // Chromatic Voronoi caustics glowing visibly inside the translucent shallow-to-mid turquoise volume!
     let caust = ocean_caustics_rgb(p_xy + n.xy * 0.85, t * 0.95);
-    let shallow_vis = smoothstep(0.68, 0.0, depth01);
+    let shallow_vis = 1.0 - smoothstep(0.0, 0.68, depth01);
     let opt_d = 0.15 + depth01 * 5.2;
     let beer = exp(-opt_d * vec3<f32>(1.35, 0.30, 0.14));
     // Translucent emerald-cyan subsurface wave-crest glow when backlit by the radiant Telos sun!
@@ -1233,8 +1238,8 @@ fn shade_telos_ocean_water(in: SurfaceOut, is_shallow_overlay: bool) -> vec4<f32
 
     // Rhythmic coastal surf wave trains washing toward shore along the shallow bay beach!
     let shore_prox = select(
-        smoothstep(0.16, 0.0, depth01),
-        max(smoothstep(0.18, 0.0, depth01), smoothstep(0.68, 0.12, base_tex.a) * smoothstep(0.03, 0.16, base_tex.a)),
+        1.0 - smoothstep(0.0, 0.16, depth01),
+        max(1.0 - smoothstep(0.0, 0.18, depth01), (1.0 - smoothstep(0.12, 0.68, base_tex.a)) * smoothstep(0.03, 0.16, base_tex.a)),
         is_shallow_overlay
     );
     let surf_phase = depth01 * 38.0 + t * 2.35 + foam_n * 3.6;
@@ -1296,14 +1301,12 @@ fn shade_telos_ocean_water(in: SurfaceOut, is_shallow_overlay: bool) -> vec4<f32
     rgb = apply_telos_fog(rgb, in.fog_distance);
 
     // Crystal-clear transparency in the shallow wading bay (shows sunlit sand & chromatic caustics
-    // straight underneath!), deepening naturally to lush sapphire opacity offshore + bright surf foam!
+    // straight underneath!), deepening smoothly BEFORE `Box02` seabed ends (`Y=348.6`) into lush
+    // opaque turquoise/sapphire so the cross-fade from `Box12` to `Plane02new` is 100% invisible!
     let spec_luma = clamp(max(spec_col.r, max(spec_col.g, spec_col.b)), 0.0, 1.0);
-    let base_alpha = select(
-        0.58 + 0.36 * smoothstep(0.15, 0.75, depth01),
-        0.18 + 0.42 * smoothstep(0.0, 0.36, depth01),
-        is_shallow_overlay
-    );
-    let out_alpha = clamp((base_alpha + 0.54 * fres + 0.38 * spec_luma + foam * 0.74) * edge_alpha * deep_vis, 0.0, 0.96);
+    let seabed_cover = smoothstep(322.0, 347.0, p_xy.y);
+    let base_alpha = max(0.20 + 0.72 * smoothstep(0.0, 0.55, depth01), 0.92 * seabed_cover);
+    let out_alpha = clamp((base_alpha + 0.50 * fres + 0.36 * spec_luma + foam * 0.74) * edge_alpha * deep_vis, 0.0, 0.98);
     return vec4<f32>(rgb, out_alpha);
 }
 
@@ -1607,7 +1610,7 @@ fn shade_telos_cliff(in: SurfaceOut, preserve_oasis_grass: bool) -> vec4<f32> {
     // Also wet creek bed (`Loft02` around X=372..408, Y=110..195, Z < 96.3)
     let in_creek_box = step(372.0, in.world_pos.x) * step(in.world_pos.x, 408.0)
                      * step(110.0, in.world_pos.y) * step(in.world_pos.y, 195.0)
-                     * smoothstep(96.35, 95.60, in.world_pos.z);
+                     * (1.0 - smoothstep(95.60, 96.35, in.world_pos.z));
     let wet_m = clamp(max(wet_cliff, in_creek_box * 0.85), 0.0, 1.0);
     albedo = mix(albedo, albedo * vec3<f32>(0.46, 0.52, 0.56), wet_m * 0.85);
     rough = mix(rough, 0.18, wet_m * 0.80);

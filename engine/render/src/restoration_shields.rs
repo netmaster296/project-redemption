@@ -65,9 +65,9 @@ pub const TELOS_231_PERIMETER_PYLONS: &[PylonAnchor] = &[
     PylonAnchor { id: "north_04", world_pos: [340.0, 642.0, 91.0], yaw_deg: 16.0, crown_height: 85.0 },
     PylonAnchor { id: "north_05", world_pos: [406.0, 718.0, 91.0], yaw_deg: -4.0, crown_height: 85.0 },
     PylonAnchor { id: "north_06", world_pos: [494.0, 735.0, 91.0], yaw_deg: -26.0, crown_height: 85.0 },
-    // 2 Distant Eastern Framing Pylons behind blasted east cliffs (X >= 560 -> >> 66 m clear of walkable X <= 493.3)
+    // 2 Distant Eastern Framing Pylons behind blasted east cliffs (X >= 560 -> >> 66 m clear of walkable X <= 493.3, ocean seabed Z = 91.0)
     PylonAnchor { id: "east_01", world_pos: [565.0, 645.0, 91.0], yaw_deg: -58.0, crown_height: 85.0 },
-    PylonAnchor { id: "east_02", world_pos: [560.0, 445.0, 114.0], yaw_deg: -88.0, crown_height: 85.0 },
+    PylonAnchor { id: "east_02", world_pos: [560.0, 445.0, 91.0], yaw_deg: -88.0, crown_height: 85.0 },
 ];
 
 /// Localized pulsing cyan-emerald atmospheric bounce light attached to a cliff-edge pylon.

@@ -6502,6 +6502,10 @@ impl Overlay for PlayUi {
         if sim_id == INVALID || sim_id == self.sim.pc {
             return;
         }
+        // `232tel` Tank Droid (`DrdTank`) routes authoritative DR-adjusted HP through `on_redeemed_sim_hit`.
+        if self.sim.telos.is_bound_tank_boss(sim_id) {
+            return;
+        }
         let rules_max_hp = tsl_sim::combat::with_creature_view(&mut self.sim.runner, sim_id, |v| {
             tsl_rules::creature::max_hit_points_virtual(v, tsl_world::ObjectId(sim_id), true).ok().map(i32::from)
         })
@@ -7354,6 +7358,9 @@ impl Overlay for PlayUi {
         let mut tp_after_walk_mir = tp_pre_sim;
         if !paused {
             self.sim.frame(dt, scene);
+            for killed_id in self.sim.telos.take_pending_kills() {
+                self.kill_sim_creature(killed_id, scene);
+            }
             tp_after_sim_frame = prof.then(std::time::Instant::now);
             // A script's SwitchPlayerCharacter or SetPartyLeader this frame (control_follows_party.rs).
             let pc_before_post = self.sim.pc;
@@ -7826,6 +7833,14 @@ impl Overlay for PlayUi {
         // Co-op's lines (a friend joined, paused, the host refused...) float over the player.
         for line in crate::coop::take_notices() {
             notes.push(tsl_render::floaty::Note { object: tsl_combat::client_id(self.sim.pc), text: line.into_bytes(), color: [0.55, 0.85, 1.0], duration: tsl_render::floaty::LONG * 1.5 });
+        }
+        for notice in self.sim.telos.take_pending_notices() {
+            notes.push(tsl_render::floaty::Note {
+                object: tsl_combat::client_id(self.sim.pc),
+                text: notice.text.into_bytes(),
+                color: notice.color,
+                duration: notice.duration_s.max(2.0),
+            });
         }
         let frame = crate::hud_frame::gather(&mut self.sim, &self.world.host, scene, camera.as_ref(), self.size, self.fb_size, self.target, sticky, paused, self.input.combat_mode);
         let tp_after_gather = prof.then(std::time::Instant::now);
@@ -8828,10 +8843,61 @@ impl Overlay for PlayUi {
         self.sim.set_external_companions(overrides);
     }
 
+    fn set_telos_runtime_view(
+        &mut self,
+        camera_pos: glam::Vec3,
+        flags: tsl_render::window::RedeemedPlayerCombatFlags,
+    ) {
+        self.sim.telos.set_view_state(camera_pos, flags);
+    }
+
+    fn on_redeemed_sim_hit(&mut self, hit: tsl_render::window::RedeemedSimHitEvent, scene: &mut Scene) {
+        let pc_id = self.sim.pc;
+        let instances = &self.sim.instances;
+        let pc_instance = self.sim.pc_instance;
+        let client_ref = self.sim.client.as_ref();
+        let instance_of = |id: u32| -> Option<usize> {
+            if id == pc_id && pc_instance.is_some() {
+                return pc_instance;
+            }
+            if let Some(side) = client_ref {
+                side.rc.instance_of(tsl_combat::client_id(id))
+            } else {
+                instances.get(&id).copied()
+            }
+        };
+        self.sim.telos.on_redeemed_sim_hit(hit, &mut self.sim.runner, pc_id, scene, &instance_of);
+        for killed_id in self.sim.telos.take_pending_kills() {
+            self.kill_sim_creature(killed_id, scene);
+        }
+    }
+
+    fn on_redeemed_force_push(&mut self, push: tsl_render::window::RedeemedForcePushEvent, scene: &mut Scene) {
+        self.sim.telos.on_redeemed_force_push(push, &mut self.sim.runner, scene);
+        for killed_id in self.sim.telos.take_pending_kills() {
+            self.kill_sim_creature(killed_id, scene);
+        }
+    }
+
+    fn on_redeemed_creature_stun(&mut self, stun: tsl_render::window::RedeemedCreatureStunEvent, scene: &mut Scene) {
+        self.sim.telos.on_redeemed_creature_stun(stun, &mut self.sim.runner, scene);
+        for killed_id in self.sim.telos.take_pending_kills() {
+            self.kill_sim_creature(killed_id, scene);
+        }
+    }
+
+    fn telos_externally_piloted_sim_ids(&self) -> Vec<u32> {
+        self.sim.telos.externally_piloted_sim_ids()
+    }
+
     fn kill_sim_creature(&mut self, id: u32, scene: &mut Scene) {
         use tsl_nwscript::vm::Value;
         use tsl_world::ObjectId;
         if id == tsl_nwscript::commands::INVALID || id == self.sim.pc {
+            return;
+        }
+        // Prevent raw Redeemed damage from killing `DrdTank` before `TelosTankBossState` reaches 0 HP.
+        if self.sim.telos.is_bound_tank_boss(id) {
             return;
         }
         // Sync the slain creature's final scene position so its lootable corpse/body bag lands right where it fell!

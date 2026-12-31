@@ -57,6 +57,8 @@ struct PbrDraw {
     wounds: array<vec4<f32>, 4>,
     // xy = UV scroll velocity (uv/s), z = pulse_hz, w = emissive_boost
     uv_scroll_pulse: vec4<f32>,
+    // Telos Polar Plateau (`261tel`) real-time snow accumulation: [accum_01, class_code, feet_z, frost_rim]
+    polar_snow: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> globals: Globals;
@@ -589,36 +591,56 @@ fn apply_polar_snow(
         return vec4<f32>(albedo, roughness);
     }
     let class_code = i32(polar_snow.y + 0.5);
-    let z_ref = polar_snow.z;
+    let feet_z = polar_snow.z;
     let frost_rim = clamp(polar_snow.w, 0.0, 1.0);
-    let up = smoothstep(0.28, 0.82, n_world.z);
-    let snow_n = pbr_fbm(world_pos * 5.2 + vec3<f32>(1.7, 3.1, 0.9));
+    let height_rel = max(world_pos.z - feet_z, 0.0);
+    let snow_n = pbr_fbm(local_pos * 11.0 + world_pos * 1.35);
     let flake_n = pbr_noise3(world_pos * 42.0);
     // Bias accumulation onto hair/crown/headgear/shoulders/HK-50 domes while sparing front face/eyes!
-    var region_mask = smoothstep(z_ref - 0.55, z_ref + 0.25, local_pos.z);
-    if (class_code == 2) {
-        // Head/hair: crown & hairline top (`local_pos.z > 0.04` or rear hair), spare front face!
-        let crown = smoothstep(0.035, 0.095, local_pos.z);
-        let front_face = smoothstep(-0.01, 0.055, local_pos.y) * (1.0 - crown);
-        region_mask = clamp(crown + 0.35 * (1.0 - front_face), 0.0, 1.0) * (1.0 - front_face * 0.92);
+    var up_lo = 0.18;
+    var up_hi = 0.62;
+    var region_mask = 0.94;
+    var max_cov = 0.80;
+    if (class_code == 1) {
+        let shoulder_bias = smoothstep(0.75, 1.35, height_rel);
+        let boot_cuff = (1.0 - smoothstep(0.05, 0.22, height_rel)) * 0.45;
+        region_mask = clamp(0.32 + 0.98 * shoulder_bias + boot_cuff, 0.0, 1.25);
+    } else if (class_code == 2) {
+        // Head/hair: crown & rear hair collect powdery snow; spare front face/eyes!
+        let crown = smoothstep(0.020, 0.088, local_pos.z);
+        let back_hair = 1.0 - smoothstep(0.005, 0.060, local_pos.y);
+        let front_face = smoothstep(0.015, 0.065, local_pos.y) * (1.0 - smoothstep(0.055, 0.105, local_pos.z));
+        let hair_zone = clamp(crown * 0.92 + back_hair * 0.62, 0.0, 1.0) * (1.0 - front_face * 0.97);
+        region_mask = 0.10 + 1.24 * hair_zone;
+        up_lo = 0.14;
+        up_hi = 0.56;
+        max_cov = 0.78;
     } else if (class_code == 3) {
-        // Headgear/helmets collect thick crisp snow caps across top crown
-        region_mask = 1.0;
+        // Headgear/helmets collect crisp snow caps across top crown
+        region_mask = 0.62 + 0.58 * smoothstep(-0.02, 0.06, local_pos.z);
+        up_lo = 0.14;
+        up_hi = 0.56;
+        max_cov = 0.84;
     } else if (class_code == 4) {
         // HK-50 droid chassis dome, shoulders, collar plates
-        region_mask = smoothstep(0.55, 1.35, local_pos.z);
+        region_mask = 0.48 + 0.86 * smoothstep(0.78, 1.42, height_rel);
+        up_lo = 0.14;
+        up_hi = 0.56;
+        max_cov = 0.86;
+    } else {
+        up_lo = 0.26;
+        up_hi = 0.70;
+        max_cov = 0.80;
     }
-    let snow_cov = clamp(
-        smoothstep(0.26, 0.78, up * 0.78 + snow_n * 0.42) * accum * region_mask,
-        0.0,
-        0.86
-    );
-    let snow_alb = vec3<f32>(0.76, 0.82, 0.88) + vec3<f32>(0.10, 0.11, 0.12) * smoothstep(0.68, 0.96, flake_n);
+    let up = smoothstep(up_lo, up_hi, n_world.z + (snow_n - 0.5) * 0.24);
+    let snow_cov = clamp(up * accum * region_mask * (0.68 + 0.56 * snow_n), 0.0, max_cov);
+    // Linear powdery snow albedo (bloom-safe sRGB ~[0.78, 0.83, 0.86] -> linear ~[0.58, 0.66, 0.74]).
+    let snow_alb = vec3<f32>(0.58, 0.66, 0.74) * (0.92 + 0.12 * flake_n);
     let ndv = max(dot(n_world, v_world), 0.0);
-    let frost = pow(clamp(1.0 - ndv, 0.0, 1.0), 3.6) * frost_rim * accum * 0.18;
-    let out_alb = mix(albedo, snow_alb, snow_cov) + vec3<f32>(0.68, 0.78, 0.90) * frost;
-    let out_rough = mix(roughness, 0.58 - 0.22 * smoothstep(0.72, 0.95, flake_n), snow_cov);
-    return vec4<f32>(clamp(out_alb, vec3<f32>(0.0), vec3<f32>(0.90)), clamp(out_rough, 0.18, 0.95));
+    let frost = pow(clamp(1.0 - ndv, 0.0, 1.0), 3.6) * smoothstep(-0.20, 0.65, n_world.z) * frost_rim * accum * 0.16;
+    let out_alb = mix(albedo, snow_alb, snow_cov) + vec3<f32>(0.32, 0.54, 0.78) * frost;
+    let out_rough = mix(roughness, 0.82 - 0.14 * flake_n, snow_cov);
+    return vec4<f32>(clamp(out_alb, vec3<f32>(0.0), vec3<f32>(0.80)), clamp(out_rough, 0.12, 0.95));
 }
 
 @fragment
@@ -1058,7 +1080,7 @@ fn fs_pbr(in: PbrVertexOut, @builtin(front_facing) front_facing: bool) -> @locat
 
     // Clamp minimum roughness to 0.10 to keep highlights grounded and MSAA-clean.
     var roughness = clamp(mr_sample.g * draw.pbr_params.y, 0.10, 1.0);
-    let metallic = clamp(mr_sample.b * draw.pbr_params.x, 0.0, 1.0);
+    var metallic = clamp(mr_sample.b * draw.pbr_params.x, 0.0, 1.0);
     let ao = mix(1.0, occ_sample, clamp(draw.pbr_params.w, 0.0, 1.0));
     var wound_ember = vec3<f32>(0.0);
 
@@ -1168,6 +1190,15 @@ fn fs_pbr(in: PbrVertexOut, @builtin(front_facing) front_facing: bool) -> @locat
     let cam_len_sq = dot(to_cam, to_cam);
     let v = select(vec3<f32>(0.0, 0.0, 1.0), to_cam * inverseSqrt(cam_len_sq), cam_len_sq > 1e-10);
     let n_dot_v = max(dot(n, v), 0.001);
+
+    // Telos Polar Plateau (`261tel`) real-time snow accumulation on remodeled `.glb` heads/hair/bodies/props!
+    if (draw.polar_snow.x > 0.001 && draw.polar_snow.y >= 0.5) {
+        let snow_res = apply_polar_snow(albedo, roughness, n, v, in.world_pos, in.local_pos, draw.polar_snow);
+        let snow_shift = clamp(length(snow_res.rgb - albedo) * 1.4, 0.0, 0.92);
+        albedo = snow_res.rgb;
+        roughness = snow_res.w;
+        metallic = metallic * (1.0 - snow_shift);
+    }
 
     // KOTOR II cohesive matte realism: zero glossy plastic sheen on wool, linen, leather, or skin!
     // Dielectric F0 drops cleanly toward matte wool/velvet at high roughness while preserving crisp
