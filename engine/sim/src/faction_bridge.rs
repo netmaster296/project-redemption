@@ -1683,8 +1683,9 @@ pub fn sync_retail_reputation_ledgers(runner: &mut Runner) -> Vec<RepDelta> {
         ));
     }
     let sting_val = read_global_any(runner, "200TEL_Sting");
-    // Only apply real Samhan smuggling thefts when NOT planting Grenn's sting fakes (`Sting != 8`).
-    if sting_val != 8 {
+    let samhan_gone = read_global_any(runner, "202TEL_Samhan_Gone") != 0;
+    // Only apply real Samhan smuggling thefts when NOT on Grenn's sting/bust path (`Sting 8..=15` or `Samhan_Gone`).
+    if !samhan_gone && !(8..=15).contains(&sting_val) {
         if (cit_ex & CIT_EX_SMUGGLE_M1) == 0 && read_global_any(runner, "200TEL_SmugglingM1") == 3 {
             cit_ex |= CIT_EX_SMUGGLE_M1;
             write_raw_u8(runner, GLOBAL_REP_CIT_EX, cit_ex);
@@ -1811,7 +1812,7 @@ pub fn sync_retail_reputation_ledgers(runner: &mut Runner) -> Vec<RepDelta> {
     let samhan_gone = read_global_any(runner, "202TEL_Samhan_Gone") != 0;
     let smuggling = read_global_any(runner, "200TEL_Smuggling");
     if (ledger_a & (LEDGER_A_SAMHAN_BUSTED | LEDGER_A_SAMHAN_HELPED)) == 0 {
-        if samhan_gone || (8..=15).contains(&sting_val) {
+        if samhan_gone || (9..=15).contains(&sting_val) {
             ledger_a |= LEDGER_A_SAMHAN_BUSTED;
             write_raw_u8(runner, GLOBAL_REP_APPLIED_A, ledger_a);
             out.push(adjust_rep_with_notice(
@@ -1846,32 +1847,34 @@ pub fn sync_retail_reputation_ledgers(runner: &mut Runner) -> Vec<RepDelta> {
     let slusk_dead = read_global_any(runner, "203TEL_Slusk_Dead") != 0;
     let luxa_dead = read_global_any(runner, "207TEL_Destroy_Luxa") != 0;
     let exch_choice = read_global_any(runner, "203TEL_ExchangeChoice");
-    if (ledger_a & (LEDGER_A_EXCHANGE_SIDED | LEDGER_A_EXCHANGE_BOTH_DEAD)) == 0 {
-        if slusk_dead && luxa_dead {
-            ledger_a |= LEDGER_A_EXCHANGE_BOTH_DEAD;
-            write_raw_u8(runner, GLOBAL_REP_APPLIED_A, ledger_a);
-            out.push(adjust_rep_with_notice(
-                runner,
-                FactionId::Exchange,
-                -25,
-                "Eliminated Both Loppak Slusk and Luxa on Citadel Station",
-            ));
-            out.push(adjust_rep_with_notice(
-                runner,
-                FactionId::Tsf,
-                6,
-                "Decapitated Citadel Exchange Leadership",
-            ));
-        } else if (slusk_dead ^ luxa_dead) || exch_choice > 0 {
-            ledger_a |= LEDGER_A_EXCHANGE_SIDED;
-            write_raw_u8(runner, GLOBAL_REP_APPLIED_A, ledger_a);
-            out.push(adjust_rep_with_notice(
-                runner,
-                FactionId::Exchange,
-                15,
-                "Brokered Exchange Leadership Succession on Citadel Station",
-            ));
-        }
+    if slusk_dead && luxa_dead && (ledger_a & LEDGER_A_EXCHANGE_BOTH_DEAD) == 0 {
+        let had_sided = (ledger_a & LEDGER_A_EXCHANGE_SIDED) != 0;
+        ledger_a |= LEDGER_A_EXCHANGE_BOTH_DEAD;
+        write_raw_u8(runner, GLOBAL_REP_APPLIED_A, ledger_a);
+        let exch_delta = if had_sided { -40 } else { -25 };
+        out.push(adjust_rep_with_notice(
+            runner,
+            FactionId::Exchange,
+            exch_delta,
+            "Eliminated Both Loppak Slusk and Luxa on Citadel Station",
+        ));
+        out.push(adjust_rep_with_notice(
+            runner,
+            FactionId::Tsf,
+            6,
+            "Decapitated Citadel Exchange Leadership",
+        ));
+    } else if (ledger_a & (LEDGER_A_EXCHANGE_SIDED | LEDGER_A_EXCHANGE_BOTH_DEAD)) == 0
+        && ((slusk_dead ^ luxa_dead) || exch_choice > 0)
+    {
+        ledger_a |= LEDGER_A_EXCHANGE_SIDED;
+        write_raw_u8(runner, GLOBAL_REP_APPLIED_A, ledger_a);
+        out.push(adjust_rep_with_notice(
+            runner,
+            FactionId::Exchange,
+            15,
+            "Brokered Exchange Leadership Succession on Citadel Station",
+        ));
     }
     if (ledger_a & LEDGER_A_FUEL_VOGGA) == 0
         && (read_global_any(runner, "200TEL_Fuel") >= 4
@@ -2485,7 +2488,7 @@ fn spawn_or_find_rep_intro_proxy(runner: &mut Runner) -> u32 {
         strings: vec![(0, b"Citadel Intelligence Briefing".to_vec())],
         fetched: false,
     };
-    p.appearance = 347;
+    p.appearance = 0; // placeables.2da row 0 = Invisible (PLC_Invis)
     p.object.set_position(pc_pos.map(f32::to_bits), false);
     p.faction = 5;
     p.object.plot = 1;
@@ -3407,6 +3410,23 @@ mod tests {
         assert!(r.server.summary_events.contains(&(SUMMARY_EVENT_REP_GAINED, FactionId::Ithorians.index() as u32)));
         assert!(r.server.summary_events.contains(&(SUMMARY_EVENT_REP_LOST, FactionId::Czerka.index() as u32)));
 
+        // Intro proxy must be genuinely invisible (placeables.2da row 0 = PLC_Invis, NEVER Shelf_Metal_04!).
+        let proxy_app = r
+            .server
+            .area
+            .as_ref()
+            .unwrap()
+            .objects
+            .values()
+            .find_map(|t| match t {
+                Thing::Placeable(p) if p.object.tag.eq_ignore_ascii_case(TAG_REP_INTRO_PROXY) => {
+                    Some(p.appearance)
+                }
+                _ => None,
+            })
+            .expect("pr_rep_intro_p comm proxy spawned");
+        assert_eq!(proxy_app, 0, "pr_rep_intro_p must use Invisible appearance row 0");
+
         // Intro dialogue must be pure ASCII and never re-trigger after closing!
         let intro = r.server.dialogue.custom_dlgs.get(DLG_REP_INTRO).expect("pr_rep_intro registered");
         for node in intro.entries.iter().chain(intro.replies.iter()) {
@@ -3457,7 +3477,21 @@ mod tests {
         assert_ne!(read_raw_u8(&r_bat, GLOBAL_REP_APPLIED_A) & LEDGER_A_BATONO_LORSO, 0);
         assert_eq!(read_raw_u8(&r_bat, GLOBAL_REP_APPLIED_A) & LEDGER_A_BATONO_TSF, 0);
 
-        // Bug Fix #3: Samhan `200TEL_Smuggling == 11` (raid survival) + M1..M3 thefts skipped during Grenn sting (`Sting==8`).
+        // Bug Fix #3: Samhan `200TEL_Sting == 8` (fake sting items handed over by Grenn) must NOT
+        // prematurely trigger `LEDGER_A_SAMHAN_BUSTED` OR `M1..M3` theft penalties until `9..=15`!
+        let mut r_sting = bare_runner("202tel");
+        write_raw_u8(&mut r_sting, GLOBAL_REP_UNLOCKED, 1);
+        write_raw_u8(&mut r_sting, "200TEL_Sting", 8);
+        write_raw_u8(&mut r_sting, "200TEL_SmugglingM1", 3);
+        assert!(poll_and_sync(&mut r_sting).is_empty(), "Sting==8 must not prematurely fire bust or M1 theft");
+        assert_eq!(read_raw_u8(&r_sting, GLOBAL_REP_APPLIED_A) & LEDGER_A_SAMHAN_BUSTED, 0);
+        write_raw_u8(&mut r_sting, "200TEL_Sting", 9);
+        let _ = poll_and_sync(&mut r_sting);
+        assert_eq!(get_rep(&r_sting, FactionId::Tsf), 12);
+        assert_eq!(get_rep(&r_sting, FactionId::Exchange), -15);
+        assert_ne!(read_raw_u8(&r_sting, GLOBAL_REP_APPLIED_A) & LEDGER_A_SAMHAN_BUSTED, 0);
+
+        // Bug Fix #3b: Samhan `200TEL_Smuggling == 11` (raid survival) + M1 theft when NOT on Sting==8.
         let mut r_sam = bare_runner("202tel");
         write_raw_u8(&mut r_sam, GLOBAL_REP_UNLOCKED, 1);
         write_raw_u8(&mut r_sam, "200TEL_SmugglingM1", 3);
@@ -3467,6 +3501,20 @@ mod tests {
         assert_eq!(get_rep(&r_sam, FactionId::Ithorians), -5); // -5 M1
         assert_eq!(get_rep(&r_sam, FactionId::Tsf), -10);
         assert_ne!(read_raw_u8(&r_sam, GLOBAL_REP_APPLIED_A) & LEDGER_A_SAMHAN_HELPED, 0);
+
+        // Bug Fix #4: Sequential Luxa -> Slusk kill in `208tel` reconciles +15 -> -25 Exchange & +6 TSF!
+        let mut r_ex = bare_runner("208tel");
+        write_raw_u8(&mut r_ex, GLOBAL_REP_UNLOCKED, 1);
+        write_raw_u8(&mut r_ex, "207TEL_Destroy_Luxa", 1);
+        let _ = poll_and_sync(&mut r_ex);
+        assert_eq!(get_rep(&r_ex, FactionId::Exchange), 15);
+        assert_ne!(read_raw_u8(&r_ex, GLOBAL_REP_APPLIED_A) & LEDGER_A_EXCHANGE_SIDED, 0);
+        write_raw_u8(&mut r_ex, "203TEL_Slusk_Dead", 1);
+        let _ = poll_and_sync(&mut r_ex);
+        assert_eq!(get_rep(&r_ex, FactionId::Exchange), -25);
+        assert_eq!(get_rep(&r_ex, FactionId::Tsf), 6);
+        assert_ne!(read_raw_u8(&r_ex, GLOBAL_REP_APPLIED_A) & LEDGER_A_EXCHANGE_BOTH_DEAD, 0);
+        assert!(poll_and_sync(&mut r_ex).is_empty(), "both-dead reconciliation must be idempotent");
 
         // Custom PR quests (`PR_REP_CUST_A/B`) apply idempotently once on post-Citadel modules!
         let mut r_cust = bare_runner("301nar");
