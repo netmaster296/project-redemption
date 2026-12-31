@@ -1854,4 +1854,215 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn cross_module_swarm_03cec081_smoke_coexists_with_zero_global_collisions() {
+        use std::collections::HashSet;
+        use tsl_world::ObjectId;
+
+        let mut server = Server::blank_for_test();
+        server.module.name = "003ebo".to_string();
+        server.module.entry_area = "003ebo".to_string();
+        let area_id = server.ids.allocate(false);
+        server.area = Some(crate::server::SimArea::new(
+            tsl_world::Area::new(area_id),
+            tsl_walkmesh::test_mesh::two_rooms(),
+        ));
+        let pc_id = server.ids.allocate(false);
+        let mut pc = tsl_world::Creature::new(pc_id);
+        pc.stats.is_pc = 1;
+        pc.player_created = 1;
+        pc.party_member = 1;
+        pc.stats.good_evil = 50;
+        pc.stats.base_alignment = 50;
+        pc.stats.abilities = [12, 12, 16, 14, 12, 12]; // GFF INT=16, WIS=14
+        pc.stats.rules.skill_ranks = vec![10, 0, 0, 10, 14, 0, 0, 0]; // Comp=10, Awr=10, Pers=14
+        server.register_creature(pc, None);
+        server.party.creatures = vec![pc_id.0];
+        server.party.controlled = Some(pc_id.0);
+        server.party.table = Some(tsl_formats::save::PartyTable {
+            pc_name: "Exile".into(),
+            credits: 1000,
+            components: 0,
+            chemicals: 0,
+            swoop_times: [0; 3],
+            xp_pool: 0,
+            seconds_played: 0,
+            controlled_npc: -1,
+            solo_mode: false,
+            cheat_used: 0,
+            members: Vec::new(),
+            puppets: Vec::new(),
+            npcs: Vec::new(),
+            puppets_available: Vec::new(),
+            influence: vec![50; 12],
+            ai_state: 0,
+            follow_state: 0,
+            galaxy_map: None,
+            pazaak_cards: Vec::new(),
+            pazaak_side_deck: Vec::new(),
+            tutorials_shown: Vec::new(),
+            last_gui_panel: 0,
+            cost_multipliers: Vec::new(),
+            journal_sort_order: 0,
+            journal: Vec::new(),
+            feedback_log: Vec::new(),
+            dialogue_log: Vec::new(),
+            combat_log: Vec::new(),
+        });
+        let mut r = Runner::new(server, tsl_nwscript::nss::Definitions::parse("").unwrap());
+        let mut quiet = crate::script::Quiet;
+
+        // Seed post-Polar retail flags + 7b4daae5 bits 0..=3 on PR_ALIGN_CHOICE_M.
+        write_raw_u8(&mut r, crate::telos_tsf_dispatch::RETAIL_ESCAPE_TELOS, 1);
+        write_raw_u8(&mut r, crate::telos_tsf_dispatch::RETAIL_TEL_CONTROL, 1);
+        write_raw_u8(&mut r, crate::torment_philosophy::GLOBAL_ALIGN_CHOICE_M, 0x0F);
+
+        // 1. Unified module init registers globals for citadel_orbital, faction_bridge,
+        //    telos_tsf_dispatch, telos_surface_politics, and torment_philosophy cleanly.
+        let _ = crate::phase_a::ensure_module_spawns(&mut r);
+        let orb0 = crate::citadel_orbital::read_orbital_state(&r);
+        assert_eq!(orb0.prosperity, crate::citadel_orbital::BASELINE_PROSPERITY);
+        assert!(!orb0.tsf_hangar_unlocked);
+
+        // 2. Calm hub poll (`undivided::poll_undivided_reactions`) fires post-Polar TSF hail
+        //    even when the Exile is not Undivided, then `dialogue::run_vm` resolves it cleanly.
+        assert!(crate::undivided::poll_undivided_reactions(&mut r));
+        assert!(r.server.dialogue.custom_dlgs.contains_key(crate::telos_tsf_dispatch::DLG_TSF_HAIL));
+        assert_eq!(crate::dialogue::run_vm(&mut r, &mut quiet, b"pr_td_c_int15", pc_id.0), 1);
+        assert_eq!(r.server.dialogue.vm_result, (3, 1));
+        assert_eq!(crate::dialogue::run_vm(&mut r, &mut quiet, b"pr_td_a_hint", pc_id.0), 1);
+        assert_eq!(crate::dialogue::run_vm(&mut r, &mut quiet, b"pr_td_a_hwrm", pc_id.0), 1);
+        assert_eq!(read_raw_u8(&r, crate::telos_tsf_dispatch::GLOBAL_TSF_HAIL_DONE), 1);
+        assert_eq!(read_raw_u8(&r, crate::telos_tsf_dispatch::GLOBAL_CIT_TSF_OPEN), 1);
+        assert!(crate::telos_tsf_dispatch::is_tsf_hangar_unlocked(&r.server));
+        assert!(crate::citadel_orbital::read_orbital_state(&r).tsf_hangar_unlocked);
+        assert_eq!(get_rep(&r, FactionId::Tsf), 5);
+        assert_eq!(crate::citadel_orbital::get_rep_i8(&r, GLOBAL_REP_TSF), 5);
+        assert!(!crate::undivided::poll_undivided_reactions(&mut r));
+
+        // 3. `202tel` TSF Back Offices module init, lights, and `script.rs` object dispatch.
+        r.server.module.name = "202tel".to_string();
+        r.server.module.entry_area = "202tel".to_string();
+        assert!(crate::phase_a::ensure_module_spawns(&mut r) >= 7);
+        assert_eq!(crate::phase_a::ensure_module_spawns(&mut r), 0);
+        assert!(!crate::phase_a::module_lights("202tel").is_empty());
+        let portal_id = r
+            .server
+            .area
+            .as_ref()
+            .unwrap()
+            .objects
+            .iter()
+            .find_map(|(&ObjectId(id), t)| match t {
+                crate::area::Thing::Placeable(p)
+                    if p.object.tag.eq_ignore_ascii_case(crate::telos_tsf_dispatch::TAG_TSF_PORTAL) =>
+                {
+                    Some(id)
+                }
+                _ => None,
+            })
+            .expect("202tel TSF portal spawned via phase_a::ensure_module_spawns");
+        assert!(matches!(r.run_script(b"pr_td_port_u", portal_id, &mut quiet), Some(Ok(()))));
+
+        // Cross-module signed-i8 Exchange reputation check between citadel_orbital & faction_bridge.
+        assert_eq!(crate::citadel_orbital::adjust_rep_i8(&mut r, GLOBAL_REP_EXCHANGE, -12), -12);
+        assert_eq!(get_rep(&r, FactionId::Exchange), -12);
+        assert_eq!(read_raw_u8(&r, GLOBAL_REP_EXCHANGE), (-12i8) as u8);
+
+        // 4. `telos_surface_politics` (PR_TEL_DISPUTE_Q1..3 + PR_TEL_COURT_RULING) via `dialogue::run_vm`.
+        for sc in [b"pr_tp_q1bl".as_slice(), b"pr_tp_q2bl", b"pr_tp_q3bl"] {
+            assert_eq!(crate::dialogue::run_vm(&mut r, &mut quiet, sc, pc_id.0), 1);
+        }
+        assert_eq!(crate::dialogue::run_vm(&mut r, &mut quiet, b"pr_tp_3way", pc_id.0), 1);
+        assert_eq!(r.server.dialogue.vm_result, (3, 1));
+        assert_eq!(crate::dialogue::run_vm(&mut r, &mut quiet, b"pr_tp_c3w", pc_id.0), 1);
+        assert_eq!(read_raw_u8(&r, GLOBAL_TEL_DISPUTE_Q1), DISPUTE_BALANCED_COMPROMISE);
+        assert_eq!(read_raw_u8(&r, GLOBAL_TEL_DISPUTE_Q2), DISPUTE_BALANCED_COMPROMISE);
+        assert_eq!(read_raw_u8(&r, GLOBAL_TEL_DISPUTE_Q3), DISPUTE_BALANCED_COMPROMISE);
+        assert_eq!(read_raw_u8(&r, GLOBAL_TEL_COURT_RULING), COURT_RULING_THIRD_WAY_COMPROMISE);
+        assert_eq!(get_rep(&r, FactionId::Ithorians), -3);
+        assert_eq!(get_rep(&r, FactionId::Czerka), -3);
+        assert_eq!(get_rep(&r, FactionId::Republic), 24);
+        assert_eq!(get_rep(&r, FactionId::Tsf), 15);
+        assert_eq!(get_rep(&r, FactionId::GotoShadowNetwork), 14);
+
+        // 5. `torment_philosophy` (PR_PHIL_EPIPH + 204tel bit 4) via `dialogue::run_vm`.
+        assert_eq!(crate::dialogue::run_vm(&mut r, &mut quiet, b"pr_ph_c0", pc_id.0), 1);
+        assert_eq!(r.server.dialogue.vm_result, (3, 1));
+        assert_eq!(crate::dialogue::run_vm(&mut r, &mut quiet, b"pr_ph_a0", pc_id.0), 1);
+        assert_eq!(
+            crate::dialogue::run_vm(
+                &mut r,
+                &mut quiet,
+                crate::torment_philosophy::SCRIPT_HABAT_RUTHLESS_DS.as_bytes(),
+                pc_id.0,
+            ),
+            1
+        );
+        assert_eq!(read_raw_u8(&r, crate::torment_philosophy::GLOBAL_PHIL_EPIPH) & 1, 1);
+        assert_eq!(
+            read_raw_u8(&r, crate::torment_philosophy::GLOBAL_ALIGN_CHOICE_M),
+            0x1F,
+            "204tel bit 4 must coexist cleanly with 7b4daae5 bits 0..=3"
+        );
+
+        // 6. Verify zero state corruption and distinct GLOBALVARS.res number slots across all 5 modules.
+        assert_eq!(read_raw_u8(&r, crate::telos_tsf_dispatch::GLOBAL_TSF_HAIL_DONE), 1);
+        assert_eq!(read_raw_u8(&r, crate::telos_tsf_dispatch::GLOBAL_CIT_TSF_OPEN), 1);
+        let orb_end = crate::citadel_orbital::read_orbital_state(&r);
+        assert!(orb_end.tsf_hangar_unlocked);
+        assert_eq!(orb_end.prosperity, crate::citadel_orbital::BASELINE_PROSPERITY);
+        assert_eq!(orb_end.rep_tsf, 15);
+        assert_eq!(orb_end.rep_exchange, -12);
+
+        let all_keys = [
+            crate::telos_tsf_dispatch::GLOBAL_TSF_HAIL_DONE,
+            crate::telos_tsf_dispatch::GLOBAL_CIT_TSF_OPEN,
+            crate::telos_tsf_dispatch::GLOBAL_TSF_PATROL_Q,
+            crate::telos_tsf_dispatch::GLOBAL_TSF_DISPATCH_F,
+            crate::citadel_orbital::GLOBAL_CIT_INIT,
+            crate::citadel_orbital::GLOBAL_CIT_MODS,
+            crate::citadel_orbital::GLOBAL_CIT_VEH,
+            crate::citadel_orbital::GLOBAL_CIT_VEH_OWN,
+            crate::citadel_orbital::GLOBAL_CIT_V_ENG,
+            crate::citadel_orbital::GLOBAL_CIT_V_WPN,
+            crate::citadel_orbital::GLOBAL_CIT_V_SHD,
+            crate::citadel_orbital::GLOBAL_CIT_V_ECM,
+            crate::citadel_orbital::GLOBAL_CIT_PROSP,
+            GLOBAL_REP_TSF,
+            GLOBAL_REP_EXCHANGE,
+            GLOBAL_REP_ITHORIANS,
+            GLOBAL_REP_CZERKA,
+            GLOBAL_REP_REPUBLIC,
+            GLOBAL_REP_ONDERON_ROYALISTS,
+            GLOBAL_REP_ONDERON_SEPARATISTS,
+            GLOBAL_REP_MANDALORIANS,
+            GLOBAL_REP_NAR_SHADDAA_REFUGEES,
+            GLOBAL_REP_SERROCO,
+            GLOBAL_REP_HUTTS,
+            GLOBAL_REP_GOTO_NETWORK,
+            GLOBAL_TEL_DISPUTE_Q1,
+            GLOBAL_TEL_DISPUTE_Q2,
+            GLOBAL_TEL_DISPUTE_Q3,
+            GLOBAL_TEL_COURT_RULING,
+            GLOBAL_REP_BRG_MASK,
+            GLOBAL_REP_ECON_SYNC,
+            crate::torment_philosophy::GLOBAL_PHIL_EPIPH,
+            crate::torment_philosophy::GLOBAL_PHIL_EPIPH2,
+            crate::torment_philosophy::GLOBAL_PHIL_TIER,
+            crate::torment_philosophy::GLOBAL_PHIL_BONUS,
+            crate::torment_philosophy::GLOBAL_ALIGN_CHOICE_M,
+        ];
+        let mut used_slots = HashSet::new();
+        for key in all_keys {
+            assert!(key.is_ascii() && key.len() <= 21, "invalid global key: {key}");
+            let slot = globals::find(&r.server.globals, key.as_bytes())
+                .unwrap_or_else(|| panic!("global {key} missing from GLOBALVARS table"));
+            assert!(
+                used_slots.insert(slot),
+                "global {key} collided on GLOBALVARS table slot {slot}"
+            );
+        }
+    }
 }

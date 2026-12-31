@@ -397,6 +397,7 @@ impl Runner {
             || crate::phase_c::run_custom_object_script(self, &name, self_object)
             || crate::phase_d::run_custom_object_script(self, &name, self_object)
             || crate::telos_ambush::run_custom_object_script(self, &name, self_object)
+            || crate::telos_tsf_dispatch::run_custom_object_script(self, &name, self_object)
             || crate::onderon_diplomat::run_custom_object_script(self, &name, self_object)
             || crate::polar_vision::run_custom_object_script(self, &name, self_object)
             || crate::telos_surface_politics::run_custom_object_script(self, &name, self_object)

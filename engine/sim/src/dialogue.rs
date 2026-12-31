@@ -645,6 +645,7 @@ pub fn run_vm(runner: &mut Runner, observer: &mut dyn Observer, name: &[u8], obj
         .or_else(|| crate::phase_c::run_custom_dialogue_script(runner, &name, object))
         .or_else(|| crate::phase_d::run_custom_dialogue_script(runner, &name, object))
         .or_else(|| crate::telos_ambush::run_custom_dialogue_script(runner, &name, object))
+        .or_else(|| crate::telos_tsf_dispatch::run_custom_dialogue_script(runner, &name, object))
         .or_else(|| crate::onderon_diplomat::run_custom_dialogue_script(runner, &name, object))
         .or_else(|| crate::polar_vision::run_custom_dialogue_script(runner, &name, object))
         .or_else(|| crate::torment_philosophy::run_custom_dialogue_script(runner, &name, object))

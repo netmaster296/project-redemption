@@ -270,6 +270,7 @@ pub fn module_lights(module: &str) -> Vec<PhaseALight> {
     let m = module.to_ascii_lowercase();
     match m.as_str() {
         "003ebo" => Vec::new(),
+        "202tel" => crate::telos_tsf_dispatch::module_lights(&m),
         "207tel" => vec![
             // Swoop Lounge North Wall Dueling Ring Entry Doorway & Viewscreens glow
             PhaseALight {
@@ -2522,12 +2523,15 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
     let ond_dip_added = crate::onderon_diplomat::ensure_module_hooks(runner);
     let polar_added = crate::polar_vision::ensure_module_hooks(runner);
     let surf_pol_added = crate::telos_surface_politics::ensure_module_hooks(runner);
+    let tsf_disp_added = crate::telos_tsf_dispatch::ensure_module_hooks(runner);
+    crate::citadel_orbital::ensure_globals(runner);
+    crate::torment_philosophy::ensure_globals(runner);
     let module = active_module_lower(runner);
     if !is_phase_a_module(&module) {
-        return ond_dip_added + polar_added + surf_pol_added;
+        return ond_dip_added + polar_added + surf_pol_added + tsf_disp_added;
     }
     register_dialogues(runner);
-    let mut spawned = ond_dip_added + polar_added + surf_pol_added;
+    let mut spawned = ond_dip_added + polar_added + surf_pol_added + tsf_disp_added;
 
     match module.as_str() {
         "003ebo" => {

@@ -24,7 +24,7 @@ use glam::{Mat3, Mat4, Quat, Vec3};
 use tsl_sim::citadel_orbital::{
     CITADEL_MODULES, CitadelMissionKind, CitadelMissionResult, CitadelModuleId,
     CitadelOrbitalState, EffectiveVehicleStats, ModuleArchStyle, OrbitalMapBounds,
-    OrbitalTrafficLane, OrbitalVehicleId, VehicleBodyStyle, VehicleWeaponSuite,
+    OrbitalTrafficLane, VehicleBodyStyle, VehicleWeaponSuite,
     orbital_traffic_lanes, public_transit_route,
 };
 use winit::keyboard::KeyCode;
@@ -125,6 +125,7 @@ fn orient_along(fwd_in: Vec3, bank_rad: f32) -> Quat {
     }
 }
 
+#[allow(dead_code)]
 fn draw_citadel_panel(hud: &mut Hud2D, x: f32, y: f32, w: f32, h: f32, border: [f32; 4]) {
     let c = 9.0f32.min(w * 0.16).min(h * 0.25);
     let oct = [
@@ -1938,10 +1939,14 @@ impl CitadelFlightState {
         }
     }
 
-    // =============================================================================================
-    // 3D Procedural Scene (All 8 Citadel Modules, Gridded Traffic Lanes, Docking Rings & Craft)
-    // =============================================================================================
+}
 
+// =================================================================================================
+// 3D Procedural Scene (All 8 Citadel Modules, Gridded Traffic Lanes, Docking Rings & Craft)
+// =================================================================================================
+
+#[allow(dead_code)]
+impl CitadelFlightState {
     pub(crate) fn build_scene(
         &self,
         aspect: f32,
@@ -2745,7 +2750,7 @@ impl CitadelFlightState {
 mod tests {
     use super::*;
     use tsl_sim::citadel_orbital::{
-        CANON_MODULES_MASK, CitadelProsperityTier, VehicleUpgrades,
+        CANON_MODULES_MASK, CitadelProsperityTier, OrbitalVehicleId, VehicleUpgrades,
     };
 
     fn personal_state(vehicle: OrbitalVehicleId, prosperity: u8) -> CitadelOrbitalState {
