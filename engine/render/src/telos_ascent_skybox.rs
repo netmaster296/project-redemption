@@ -1,20 +1,28 @@
-//! Wave 5B (Entry #43 Section 7.7): `003ebo` Post-Polar Mid-Orbit Telos IV Ascent
-//! Skybox, High-Altitude Blue-Ochre Earthshine, Cyan Holo-Bounce Light & Append-Only
-//! Holo-Projector Motes.
+//! Wave 5B (Entry #43 Section 7.7 + Entry #56/#58): `003ebo` Post-Polar Mid-Orbit
+//! Telos IV Ascent Skybox, High-Altitude Blue-Ochre Earthshine, Cyan Holo-Bounce Light
+//! & Append-Only Holo-Projector Motes.
 //!
-//! Strictly gated to `003ebo` while `PR_TSF_HAIL_DONE == 0 && 262TEL_Escape_Telos > 0`
-//! (when the Exile has escaped Atris's Polar Academy and is climbing out of Telos IV's
-//! atmosphere into Citadel Station's orbital transponder corridor) and 100% disabled
-//! under `PR_VANILLA_LIGHTING=1`.
+//! Strictly gated to `003ebo` when `(holocall_active || (PR_TSF_HAIL_DONE == 0 &&
+//! 262TEL_Escape_Telos > 0 && 003EBO_BACKGROUND < 8))` so retro late-campaign saves
+//! orbiting other planets (`003EBO_BACKGROUND >= 8`) never flash Telos and an active
+//! TSF holocall never snaps off mid-conversation, and 100% disabled under
+//! `PR_VANILLA_LIGHTING=1`.
 //!
-//! Design & Engine Invariants:
+//! Design & Engine Invariants (Lane A `43d7978` Stage 0 Skybox GPU Primitives):
+//! - Marks `pr_tel_ascent_sky` via `Scene::set_instance_skybox_bg(inst_idx, true)` so
+//!   Stage 0 PBR (`PBR_FLAG_SKYBOX`) renders it unfogged, unshadowed, and cleanly behind
+//!   `003eboq::Plane06` cockpit glass, toggling visibility via `inst.hidden` &
+//!   `Scene::set_item_hidden`.
+//! - Hides/restores competing retail `003eboq` `skybox_*`/`warp*` submeshes strictly via
+//!   `Scene::set_item_hidden(item_idx, bool)` (zero `Geometry` mutation, zero GPU re-upload,
+//!   preserving cockpit glass `Plane06` and outer `sphere` starfield).
 //! - Custom dynamic point lights use `owner: usize::MAX` (unowned synthetic atmospheric
 //!   lights; zeroed cleanly in-place upon restoration once `PR_TSF_HAIL_DONE != 0`).
 //! - Cyan holo-projector rising motes are appended strictly via `scene.emitters.push(...)`
 //!   and silenced in-place upon restoration (ZERO `emitters.retain`/`remove`/`clear`!).
 //! - Automatically aligns the cyan holo-bounce light & holo-mote anchor to Officer Mei-Lin
-//!   Korr (`pr_npc_meilin_korr` / `pr_tsf_korr`) if present in `scene.instances`, falling
-//!   back to the verified cockpit comm holo-projector pedestal lens (`EBO_HOLO_LENS_WORLD`).
+//!   Korr (`pr_npc_meilin_korr` / `pr_tsf_holo` / `pr_tsf_korr`) if present in
+//!   `scene.instances`, falling back to `pr_ebo_holo_proj`'s optical lens (`EBO_HOLO_LENS_WORLD`).
 //! - Bloom-safe ceiling (`<= MAX_ASCENT_EMISSIVE = 0.74`) enforced on every RGB channel.
 
 use std::f32::consts::TAU;
@@ -63,19 +71,30 @@ const HOLO_MOTE_BIRTHRATE: f32 = 12.0;
 const HOLO_MOTE_ALPHA_MID: f32 = 0.42;
 
 /// Returns `true` strictly during the post-Polar-Academy mid-orbit Telos IV ascent aboard the
-/// *Ebon Hawk* (`003ebo`) while Officer Mei-Lin Korr's TSF orbital hail is pending
-/// (`PR_TSF_HAIL_DONE == 0 && 262TEL_Escape_Telos > 0`) and `PR_VANILLA_LIGHTING` is NOT enabled.
+/// *Ebon Hawk* (`003ebo`):
+/// - Always `false` under `PR_VANILLA_LIGHTING=1` or on any module other than `003ebo`.
+/// - Active when `holocall_active` is true (so Officer Mei-Lin Korr's TSF orbital hail never
+///   snaps off mid-conversation when `PR_TSF_HAIL_DONE` flips to `1`), OR when
+///   `tsf_hail_done == 0 && escape_telos > 0 && ebo_bg < 8` (preventing retro late-campaign
+///   saves orbiting other planets at `003EBO_BACKGROUND >= 8` from flashing Telos).
 #[inline]
-pub fn is_telos_ascent_active(module: &str, tsf_hail_done: i32, escape_telos: i32) -> bool {
+pub fn is_telos_ascent_active(
+    module: &str,
+    tsf_hail_done: i32,
+    escape_telos: i32,
+    ebo_bg: i32,
+    holocall_active: bool,
+) -> bool {
     if vanilla_lighting_override_disabled() {
         return false;
     }
-    module.trim().eq_ignore_ascii_case("003ebo") && tsf_hail_done == 0 && escape_telos > 0
+    module.trim().eq_ignore_ascii_case("003ebo")
+        && (holocall_active || (tsf_hail_done == 0 && escape_telos > 0 && ebo_bg < 8))
 }
 
 /// Live runtime state handle returned by [`apply_telos_ascent_atmosphere`], updated each frame by
-/// [`update_telos_ascent_atmosphere`], and restored cleanly once `PR_TSF_HAIL_DONE != 0` via
-/// [`restore_telos_ascent_atmosphere`] or [`sync_telos_ascent_atmosphere`].
+/// [`update_telos_ascent_atmosphere`], and restored cleanly once `PR_TSF_HAIL_DONE != 0` and
+/// the holocall finishes via [`restore_telos_ascent_atmosphere`] or [`sync_telos_ascent_atmosphere`].
 #[derive(Clone, Debug, Default)]
 pub struct TelosAscentAtmosphereState {
     pub active: bool,
@@ -84,7 +103,7 @@ pub struct TelosAscentAtmosphereState {
     holo_light_idx: Option<usize>,
     mote_emitter_idx: Option<usize>,
     mote_anchor_inst: Option<usize>,
-    stashed_vanilla_sky_items: Vec<(usize, Rc<Geometry>, bool)>,
+    hidden_vanilla_sky_items: Vec<usize>,
     clock_s: f32,
 }
 
@@ -131,8 +150,7 @@ fn build_holo_mote_texture(name: &str) -> Rc<LoadedTexture> {
 }
 
 fn is_resref_match(name: &str, target: &str) -> bool {
-    let trimmed = name.trim();
-    trimmed.eq_ignore_ascii_case(target)
+    name.trim().eq_ignore_ascii_case(target)
 }
 
 fn is_meilin_korr_instance(inst: &crate::scene::Instance) -> bool {
@@ -146,8 +164,8 @@ fn is_meilin_korr_instance(inst: &crate::scene::Instance) -> bool {
 }
 
 /// Resolves the live world anchor `(lens_origin, bounce_light_pos)` for the cockpit holo-projector.
-/// Aligns cleanly with Officer Mei-Lin Korr (`pr_npc_meilin_korr` / `pr_tsf_korr`) if spawned,
-/// otherwise uses the verified cockpit `pr_ebo_holo_proj` optical lens coordinates.
+/// Aligns cleanly with Officer Mei-Lin Korr (`pr_npc_meilin_korr` / `pr_tsf_holo` / `pr_tsf_korr`)
+/// if spawned, otherwise uses the verified cockpit `pr_ebo_holo_proj` optical lens coordinates.
 fn resolve_holo_anchor(scene: &Scene) -> (Vec3, Vec3) {
     if let Some(inst) = scene
         .instances
@@ -173,8 +191,8 @@ fn resolve_holo_anchor(scene: &Scene) -> (Vec3, Vec3) {
     (EBO_HOLO_LENS_WORLD, EBO_HOLO_LENS_WORLD + Vec3::new(0.0, 0.0, 0.48))
 }
 
-/// Sets visibility on every `pr_tel_ascent_sky` instance in `scene.instances`, marking visible
-/// sky items as unshadowed background skybox items (`is_skybox_bg = true`).
+/// Flags every `pr_tel_ascent_sky` instance as a Stage 0 PBR skybox (`set_instance_skybox_bg`)
+/// and toggles live GPU visibility cleanly via `inst.hidden` & `Scene::set_item_hidden`.
 fn set_ascent_sky_visibility(scene: &mut Scene, visible: bool) {
     let mut sky_inst_indices = Vec::new();
     for (idx, inst) in scene.instances.iter_mut().enumerate() {
@@ -186,27 +204,34 @@ fn set_ascent_sky_visibility(scene: &mut Scene, visible: bool) {
             sky_inst_indices.push(idx);
         }
     }
-    if visible && !sky_inst_indices.is_empty() {
-        for item in &mut scene.items {
+    for &inst_idx in &sky_inst_indices {
+        scene.set_instance_skybox_bg(inst_idx, true);
+    }
+    if !sky_inst_indices.is_empty() {
+        let mut owned_items = Vec::new();
+        for (item_idx, item) in scene.items.iter_mut().enumerate() {
             if sky_inst_indices.contains(&item.instance) {
                 item.is_skybox_bg = true;
                 item.affected_by_fog = false;
                 item.material.receive_sun_shadow = false;
+                owned_items.push(item_idx);
             }
+        }
+        for item_idx in owned_items {
+            scene.set_item_hidden(item_idx, !visible);
         }
     }
 }
 
-/// Losslessly stashes & clears competing retail `003eboq` `skybox_*` draw items while the
-/// Telos IV Ascent sky dome is active so no other planet skybox occludes the viewport.
-fn hide_vanilla_003eboq_skyboxes(
-    scene: &mut Scene,
-    stash: &mut Vec<(usize, Rc<Geometry>, bool)>,
-) {
-    if !stash.is_empty() {
+/// Hides competing retail `003eboq` `skybox_*` and `warp*` draw items strictly via
+/// `Scene::set_item_hidden(item_idx, true)` while preserving `Plane06` cockpit glass, outer
+/// `sphere` starfield, and all baked vertex buffers untouched on the GPU.
+fn hide_vanilla_003eboq_skyboxes(scene: &mut Scene, hidden_items: &mut Vec<usize>) {
+    if !hidden_items.is_empty() {
         return;
     }
-    for (item_idx, item) in scene.items.iter_mut().enumerate() {
+    let mut to_hide = Vec::new();
+    for (item_idx, item) in scene.items.iter().enumerate() {
         let Some(inst) = scene.instances.get(item.instance) else {
             continue;
         };
@@ -224,29 +249,21 @@ fn hide_vanilla_003eboq_skyboxes(
             || node_low.starts_with("skybox_")
             || item_low.starts_with("warp")
             || node_low.starts_with("warp");
-        if is_vanilla_planet && !item.geometry.positions.is_empty() {
-            stash.push((
-                item_idx,
-                Rc::clone(&item.geometry),
-                item.material.receive_sun_shadow,
-            ));
-            item.geometry = Rc::new(Geometry::default());
-            item.material.receive_sun_shadow = false;
+        if is_vanilla_planet && !scene.item_hidden(item_idx) {
+            to_hide.push(item_idx);
         }
+    }
+    for item_idx in to_hide {
+        scene.set_item_hidden(item_idx, true);
+        hidden_items.push(item_idx);
     }
 }
 
-/// Restores any retail `003eboq` `skybox_*` geometries previously stashed by
-/// [`hide_vanilla_003eboq_skyboxes`].
-fn restore_vanilla_003eboq_skyboxes(
-    scene: &mut Scene,
-    stash: &mut Vec<(usize, Rc<Geometry>, bool)>,
-) {
-    for (item_idx, geom, recv_shadow) in stash.drain(..) {
-        if let Some(item) = scene.items.get_mut(item_idx) {
-            item.geometry = geom;
-            item.material.receive_sun_shadow = recv_shadow;
-        }
+/// Restores all retail `003eboq` `skybox_*`/`warp*` items previously hidden via
+/// `Scene::set_item_hidden(item_idx, false)`, restoring `hidden_item_count` cleanly.
+fn restore_vanilla_003eboq_skyboxes(scene: &mut Scene, hidden_items: &mut Vec<usize>) {
+    for item_idx in hidden_items.drain(..) {
+        scene.set_item_hidden(item_idx, false);
     }
 }
 
@@ -383,9 +400,10 @@ fn apply_earthshine_lighting_override(lighting: &mut ActiveLighting) {
 
 /// Initializes the `003ebo` Post-Polar Mid-Orbit Telos IV Ascent atmosphere on area load:
 /// - When `active == true` (and inside `003ebo`, with `PR_VANILLA_LIGHTING` disabled):
-///   - Snapshots `scene.lighting` for clean restoration once `PR_TSF_HAIL_DONE != 0`.
+///   - Snapshots `scene.lighting` for clean restoration once the hail ends.
 ///   - Blends high-altitude planetary blue-ochre earthshine onto `scene.lighting`.
-///   - Shows `pr_tel_ascent_sky` and losslessly stashes competing retail `003eboq` `skybox_*` items.
+///   - Shows `pr_tel_ascent_sky` in Stage 0 PBR (`set_instance_skybox_bg(inst_idx, true)`)
+///     and hides competing retail `003eboq` `skybox_*` items via `Scene::set_item_hidden`.
 ///   - Injects two `owner: usize::MAX` point lights (canopy blue-ochre earthshine + cyan holo-bounce).
 ///   - Appends one subtle rising cyan holo-projector mote emitter strictly via `scene.emitters.push`.
 /// - When `active == false`:
@@ -394,7 +412,9 @@ pub fn apply_telos_ascent_atmosphere(
     scene: &mut Scene,
     active: bool,
 ) -> TelosAscentAtmosphereState {
-    if vanilla_lighting_override_disabled() || !scene.area_module.trim().eq_ignore_ascii_case("003ebo") {
+    if vanilla_lighting_override_disabled()
+        || !scene.area_module.trim().eq_ignore_ascii_case("003ebo")
+    {
         return TelosAscentAtmosphereState::default();
     }
 
@@ -410,16 +430,16 @@ pub fn apply_telos_ascent_atmosphere(
         holo_light_idx: None,
         mote_emitter_idx: None,
         mote_anchor_inst: None,
-        stashed_vanilla_sky_items: Vec::new(),
+        hidden_vanilla_sky_items: Vec::new(),
         clock_s: 0.0,
     };
 
     // 1. High-altitude blue-ochre planetary earthshine ambient/hemisphere bounce
     apply_earthshine_lighting_override(&mut scene.lighting);
 
-    // 2. Reveal pr_tel_ascent_sky & losslessly hide competing retail 003eboq skyboxes
+    // 2. Reveal pr_tel_ascent_sky in Stage 0 PBR skybox pass & hide retail 003eboq skyboxes
     set_ascent_sky_visibility(scene, true);
-    hide_vanilla_003eboq_skyboxes(scene, &mut state.stashed_vanilla_sky_items);
+    hide_vanilla_003eboq_skyboxes(scene, &mut state.hidden_vanilla_sky_items);
 
     // 3. Inject custom `owner: usize::MAX` planetary earthshine + cyan holo-bounce point lights
     let (mote_origin, holo_light_pos) = resolve_holo_anchor(scene);
@@ -446,8 +466,9 @@ pub fn apply_telos_ascent_atmosphere(
     state
 }
 
-/// Cleanly restores `003ebo` to normal ship-interior lighting & hides `pr_tel_ascent_sky`
-/// once Officer Mei-Lin Korr's TSF orbital hail concludes (`PR_TSF_HAIL_DONE != 0`).
+/// Cleanly restores `003ebo` to normal ship-interior lighting, hides `pr_tel_ascent_sky`, and
+/// un-hides retail `003eboq` `skybox_*` items via `Scene::set_item_hidden(idx, false)` once
+/// Officer Mei-Lin Korr's TSF orbital hail concludes (`PR_TSF_HAIL_DONE != 0`).
 /// Preserves all `scene.lights` and `scene.emitters` indices (zero `retain`/`remove`/`clear`!).
 pub fn restore_telos_ascent_atmosphere(
     state: &mut TelosAscentAtmosphereState,
@@ -457,7 +478,7 @@ pub fn restore_telos_ascent_atmosphere(
         scene.lighting = saved;
     }
     set_ascent_sky_visibility(scene, false);
-    restore_vanilla_003eboq_skyboxes(scene, &mut state.stashed_vanilla_sky_items);
+    restore_vanilla_003eboq_skyboxes(scene, &mut state.hidden_vanilla_sky_items);
 
     for light_idx in [state.earthshine_light_idx, state.holo_light_idx]
         .into_iter()
@@ -477,13 +498,15 @@ pub fn restore_telos_ascent_atmosphere(
 }
 
 /// Synchronizes live `TelosAscentAtmosphereState` with an updated `active` flag (e.g., when
-/// `PR_TSF_HAIL_DONE` transitions `0 -> 1` mid-module on `003ebo`).
+/// `PR_TSF_HAIL_DONE` transitions `0 -> 1` and the TSF holocall ends mid-module on `003ebo`).
 pub fn sync_telos_ascent_atmosphere(
     state: &mut TelosAscentAtmosphereState,
     scene: &mut Scene,
     active: bool,
 ) {
-    if vanilla_lighting_override_disabled() || !scene.area_module.trim().eq_ignore_ascii_case("003ebo") {
+    if vanilla_lighting_override_disabled()
+        || !scene.area_module.trim().eq_ignore_ascii_case("003ebo")
+    {
         if state.active {
             restore_telos_ascent_atmosphere(state, scene);
         }
@@ -496,11 +519,10 @@ pub fn sync_telos_ascent_atmosphere(
             && state.holo_light_idx.is_some()
             && state.mote_emitter_idx.is_some()
         {
-            // Re-activate existing light & append-only emitter slots without duplicating entries!
             state.saved_lighting = Some(scene.lighting.clone());
             apply_earthshine_lighting_override(&mut scene.lighting);
             set_ascent_sky_visibility(scene, true);
-            hide_vanilla_003eboq_skyboxes(scene, &mut state.stashed_vanilla_sky_items);
+            hide_vanilla_003eboq_skyboxes(scene, &mut state.hidden_vanilla_sky_items);
             if let Some(idx) = state.earthshine_light_idx
                 && let Some(l) = scene.lights.get_mut(idx)
             {
@@ -531,7 +553,7 @@ pub fn sync_telos_ascent_atmosphere(
 
 /// Per-frame zero-allocation animation stepping high-altitude planetary blue-ochre earthshine
 /// roll modulation, subtle hologram scanline cyan bounce flicker, and live alignment to
-/// `pr_npc_meilin_korr` / `pr_ebo_holo_proj`.
+/// `pr_npc_meilin_korr` / `pr_tsf_holo` / `pr_ebo_holo_proj`.
 pub fn update_telos_ascent_atmosphere(
     state: &mut TelosAscentAtmosphereState,
     scene: &mut Scene,
@@ -590,28 +612,42 @@ mod tests {
     use std::path::PathBuf;
 
     #[test]
-    fn ascent_activation_gate_strictly_requires_003ebo_post_polar_pre_hail() {
+    fn ascent_activation_gate_guards_retro_saves_and_active_holocall() {
         if vanilla_lighting_override_disabled() {
-            assert!(!is_telos_ascent_active("003ebo", 0, 1));
-            assert!(!is_telos_ascent_active("003EBO", 0, 2));
+            assert!(!is_telos_ascent_active("003ebo", 0, 1, 2, false));
+            assert!(!is_telos_ascent_active("003ebo", 1, 1, 8, true));
             return;
         }
-        assert!(is_telos_ascent_active("003ebo", 0, 1));
-        assert!(is_telos_ascent_active("003EBO", 0, 2));
-        // Inactive once PR_TSF_HAIL_DONE != 0
-        assert!(!is_telos_ascent_active("003ebo", 1, 1));
-        assert!(!is_telos_ascent_active("003ebo", 2, 1));
+        // Active immediately post-Polar ascent while orbiting Telos (ebo_bg < 8)
+        assert!(is_telos_ascent_active("003ebo", 0, 1, 0, false));
+        assert!(is_telos_ascent_active("003EBO", 0, 2, 7, false));
+        // Active mid-conversation during holocall even after PR_TSF_HAIL_DONE flips to 1 or ebo_bg >= 8
+        assert!(is_telos_ascent_active("003ebo", 1, 1, 2, true));
+        assert!(is_telos_ascent_active("003ebo", 1, 1, 8, true));
+        // Inactive on retro late-campaign saves orbiting other planets (003EBO_BACKGROUND >= 8)
+        assert!(!is_telos_ascent_active("003ebo", 0, 1, 8, false));
+        assert!(!is_telos_ascent_active("003ebo", 0, 1, 10, false));
+        // Inactive once PR_TSF_HAIL_DONE != 0 and holocall has ended
+        assert!(!is_telos_ascent_active("003ebo", 1, 1, 2, false));
+        assert!(!is_telos_ascent_active("003ebo", 2, 1, 2, false));
         // Inactive pre-Polar escape (262TEL_Escape_Telos == 0)
-        assert!(!is_telos_ascent_active("003ebo", 0, 0));
-        assert!(!is_telos_ascent_active("003ebo", 0, -1));
-        // Inactive on all other modules
+        assert!(!is_telos_ascent_active("003ebo", 0, 0, 0, false));
+        assert!(!is_telos_ascent_active("003ebo", 0, -1, 0, false));
+        // Inactive on all non-003ebo modules even if holocall_active is true
         for other in ["201tel", "202tel", "231tel", "261tel", "262tel", "004ebo", ""] {
-            assert!(!is_telos_ascent_active(other, 0, 1), "{other} must never activate telos ascent");
+            assert!(
+                !is_telos_ascent_active(other, 0, 1, 2, false),
+                "{other} must never activate telos ascent"
+            );
+            assert!(
+                !is_telos_ascent_active(other, 0, 1, 2, true),
+                "{other} must never activate telos ascent during holocall"
+            );
         }
     }
 
     #[test]
-    fn apply_update_and_restore_manage_unowned_lights_emitters_and_lighting_cleanly() {
+    fn apply_update_and_restore_manage_stage0_skybox_lights_emitters_and_lighting() {
         let mut scene = Scene::blank();
         scene.area_module = "003ebo".to_string();
         let orig_lighting = scene.lighting.clone();
@@ -620,7 +656,8 @@ mod tests {
         let (pre_em, _) = append_holo_mote_emitter(&mut scene, Vec3::ZERO);
         assert_eq!(pre_em, 0);
 
-        // Seed a synthetic pr_tel_ascent_sky instance so visibility toggling is tested end-to-end
+        // Seed a zero-geometry [[room_replacements]] PBR anchor (exact env_overhaul.rs path)
+        // AND a DrawItem-backed instance so both Stage 0 skybox & set_item_hidden paths are verified.
         let sky_placed = Placed {
             kind: ObjectKind::Placeable,
             object: None,
@@ -638,13 +675,33 @@ mod tests {
         };
         let sky_inst = scene.add_synthetic_item(
             TELOS_ASCENT_SKY_RESREF,
-            sky_placed,
+            sky_placed.clone(),
             Geometry::default(),
             Material::default(),
             false,
             true,
-            false,
+            true,
         );
+        let sky_mesh_inst = scene.add_synthetic_item(
+            TELOS_ASCENT_SKY_RESREF,
+            sky_placed,
+            Geometry {
+                positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
+                normals: vec![[0.0, 0.0, 1.0]; 3],
+                uv0: vec![[0.0, 0.0]; 3],
+                uv1: vec![[0.0, 0.0]; 3],
+                indices: vec![0, 1, 2],
+            },
+            Material::default(),
+            false,
+            true,
+            true,
+        );
+        let sky_item_idx = scene
+            .items
+            .iter()
+            .position(|it| it.instance == sky_mesh_inst)
+            .expect("DrawItem-backed skybox item");
 
         let mut state = apply_telos_ascent_atmosphere(&mut scene, true);
         if vanilla_lighting_override_disabled() {
@@ -655,7 +712,20 @@ mod tests {
             return;
         }
         assert!(state.active);
-        assert!(!scene.instances[sky_inst].hidden, "pr_tel_ascent_sky must be visible while active");
+        assert!(
+            !scene.instances[sky_inst].hidden,
+            "zero-geometry pr_tel_ascent_sky PBR anchor must be visible while active"
+        );
+        assert!(
+            scene.instance_is_skybox_bg(sky_inst),
+            "zero-geometry pr_tel_ascent_sky PBR anchor must be flagged Stage 0 via set_instance_skybox_bg"
+        );
+        assert!(
+            !scene.instance_affected_by_fog(sky_inst),
+            "Stage 0 skybox dome must never be fogged"
+        );
+        assert!(scene.instance_is_skybox_bg(sky_mesh_inst));
+        assert!(!scene.item_hidden(sky_item_idx));
         assert_eq!(scene.lighting.hemi_sky, EARTHSHINE_HEMI_SKY);
         assert_eq!(scene.lighting.hemi_ground, EARTHSHINE_HEMI_GROUND);
         assert_eq!(scene.emitters.len(), 2, "must append cleanly after pre-existing emitter");
@@ -679,10 +749,12 @@ mod tests {
         assert!(scene.lights[hl_idx].plain.max_element() <= MAX_ASCENT_EMISSIVE + 1e-5);
         assert!(scene.lights[es_idx].plain.max_element() <= MAX_ASCENT_EMISSIVE + 1e-5);
 
-        // Restore cleanly once PR_TSF_HAIL_DONE != 0 via sync_telos_ascent_atmosphere(..., false)
+        // Restore cleanly once hail concludes via sync_telos_ascent_atmosphere(..., false)
         sync_telos_ascent_atmosphere(&mut state, &mut scene, false);
         assert!(!state.active);
-        assert!(scene.instances[sky_inst].hidden, "pr_tel_ascent_sky must hide after hail clears");
+        assert!(scene.instances[sky_inst].hidden, "pr_tel_ascent_sky anchor must hide after hail clears");
+        assert!(scene.instances[sky_mesh_inst].hidden);
+        assert!(scene.item_hidden(sky_item_idx), "sky draw item must hide via set_item_hidden");
         assert_eq!(scene.lighting, orig_lighting, "original 003ebo lighting must restore bit-for-bit");
         assert_eq!(scene.emitters.len(), 2, "scene.emitters must NEVER shrink on restore");
         assert_eq!(scene.lights[es_idx].radius, 0.0);
@@ -741,9 +813,21 @@ mod tests {
     }
 
     #[test]
-    fn vanilla_003eboq_skyboxes_stash_and_restore_losslessly() {
+    fn vanilla_003eboq_skyboxes_hide_via_set_item_hidden_preserving_plane06_and_geometry() {
         let mut scene = Scene::blank();
         scene.area_module = "003ebo".to_string();
+        let make_node = |idx: u16, name: &str| tsl_formats::mdl::Node {
+            flags: tsl_formats::mdl::NODE_HEADER,
+            supernode: 0,
+            name_index: idx,
+            name: name.to_string(),
+            parent: None,
+            children: Vec::new(),
+            position: [0.0; 3],
+            orientation: [1.0, 0.0, 0.0, 0.0],
+            controllers: Vec::new(),
+            part: tsl_formats::mdl::Part::None,
+        };
         let room_mdl = Rc::new(tsl_formats::mdl::Model {
             game: tsl_formats::mdl::Game::Kotor2,
             function_pointers: tsl_formats::mdl::Game::KOTOR2_MODEL,
@@ -752,7 +836,7 @@ mod tests {
             subclassification: 0,
             unknown: 0,
             affected_by_fog: true,
-            node_count: 1,
+            node_count: 2,
             child_model_count: 0,
             bounding_box: [[-50.0; 3], [50.0; 3]],
             radius: 50.0,
@@ -761,19 +845,8 @@ mod tests {
             head_root: None,
             mdx_offset: 0,
             mdx_size: 0,
-            names: vec!["skybox_262TEL".to_string()],
-            nodes: vec![tsl_formats::mdl::Node {
-                flags: tsl_formats::mdl::NODE_HEADER,
-                supernode: 0,
-                name_index: 0,
-                name: "skybox_262TEL".to_string(),
-                parent: None,
-                children: Vec::new(),
-                position: [0.0; 3],
-                orientation: [1.0, 0.0, 0.0, 0.0],
-                controllers: Vec::new(),
-                part: tsl_formats::mdl::Part::None,
-            }],
+            names: vec!["skybox_262TEL".to_string(), "Plane06".to_string()],
+            nodes: vec![make_node(0, "skybox_262TEL"), make_node(1, "Plane06")],
             animations: Vec::new(),
         });
         let room_placed = Placed {
@@ -792,42 +865,61 @@ mod tests {
             template: "003eboq".to_string(),
         };
         let room_idx = scene.add_instance_for_test(room_mdl, room_placed, None, false);
-        scene.items.push(crate::scene::DrawItem {
-            instance: room_idx,
-            node: 0,
-            name: "skybox_262TEL".to_string(),
-            geometry: Rc::new(Geometry {
+        let tri = || {
+            Rc::new(Geometry {
                 positions: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]],
                 normals: vec![[0.0, 0.0, 1.0]; 3],
                 uv0: vec![[0.0, 0.0]; 3],
                 uv1: vec![[0.0, 0.0]; 3],
                 indices: vec![0, 1, 2],
-            }),
-            skin: None,
-            material: Material::default(),
-            is_object: false,
-            tweak: None,
-            affected_by_fog: true,
-            grass: None,
-            dangly: None,
-            is_skybox_bg: false,
-        });
+            })
+        };
+        for (node, name) in [(0, "skybox_262TEL"), (1, "Plane06")] {
+            scene.items.push(crate::scene::DrawItem {
+                instance: room_idx,
+                node,
+                name: name.to_string(),
+                geometry: tri(),
+                skin: None,
+                material: Material::default(),
+                is_object: false,
+                tweak: None,
+                affected_by_fog: true,
+                grass: None,
+                dangly: None,
+                is_skybox_bg: false,
+            });
+        }
 
         let mut state = apply_telos_ascent_atmosphere(&mut scene, true);
         if vanilla_lighting_override_disabled() {
             assert!(!state.active);
-            assert_eq!(scene.items[0].geometry.positions.len(), 3);
+            assert!(!scene.item_hidden(0));
+            assert!(!scene.item_hidden(1));
             return;
         }
         assert!(
-            scene.items[0].geometry.positions.is_empty(),
-            "vanilla 003eboq skybox_262TEL must hide while Telos ascent sky is active"
+            scene.item_hidden(0),
+            "vanilla 003eboq skybox_262TEL must hide via Scene::set_item_hidden"
         );
-        restore_telos_ascent_atmosphere(&mut state, &mut scene);
         assert_eq!(
             scene.items[0].geometry.positions.len(),
             3,
-            "vanilla 003eboq skybox_262TEL geometry must restore losslessly after hail clears"
+            "baked GPU geometry must remain untouched (zero Geometry::default swap)"
+        );
+        assert!(
+            !scene.item_hidden(1),
+            "cockpit viewport glass Plane06 must remain visible"
+        );
+        assert_eq!(scene.hidden_item_count(), 1);
+
+        restore_telos_ascent_atmosphere(&mut state, &mut scene);
+        assert!(!scene.item_hidden(0), "vanilla skybox_262TEL must restore via set_item_hidden");
+        assert!(!scene.item_hidden(1));
+        assert_eq!(
+            scene.hidden_item_count(),
+            0,
+            "hidden_item_count must return cleanly to 0 for O(1) GPU short-circuit"
         );
     }
 
