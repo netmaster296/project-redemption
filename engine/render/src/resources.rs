@@ -925,24 +925,79 @@ pub fn find_malachor_voice_lip(resref: &str) -> Option<PathBuf> {
     find_malachor_media_file(&format!("voices/{low}.lip"))
 }
 
+/// Returns all candidate `pack/ui/` directories in priority order for Project Redemption
+/// runtime UI textures (such as `pr_align_{light,dark,purple}.tga`).
+pub fn pack_ui_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    let mut push_if_dir = |p: PathBuf| {
+        if p.is_dir() && !dirs.contains(&p) {
+            dirs.push(p);
+        }
+    };
+    if let Some(pack) = crate::discover_pack_dir() {
+        push_if_dir(pack.join("ui"));
+    }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        for rel in ["pack/ui", "../pack/ui", "../../pack/ui", "../../../pack/ui"] {
+            push_if_dir(dir.join(rel));
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        push_if_dir(cwd.join("pack").join("ui"));
+    }
+    push_if_dir(
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("pack")
+            .join("ui"),
+    );
+    push_if_dir(PathBuf::from(r"C:\Users\Jack\project-redemption\pack\ui"));
+    dirs
+}
+
+/// Finds a UI texture file relative to `pack/ui/` across all discovered pack directories.
+pub fn find_pack_ui_file(rel: &str) -> Option<PathBuf> {
+    pack_ui_dirs()
+        .into_iter()
+        .map(|d| d.join(rel))
+        .find(|p| p.is_file())
+}
+
 fn redemption_runtime_texture_file(name: &str) -> Option<&'static str> {
     match name.to_ascii_lowercase().as_str() {
         "pfbm99" | "pmbm99" => Some("pr_exile_general_robe.tga"),
+        "pr_align_light" => Some("pr_align_light.tga"),
+        "pr_align_dark" => Some("pr_align_dark.tga"),
+        "pr_align_purple" => Some("pr_align_purple.tga"),
         "pr_iundiv" => Some("pr_iundiv.tga"),
         _ => None,
     }
 }
 
+fn find_redemption_runtime_texture_path(name: &str) -> Option<PathBuf> {
+    match name.to_ascii_lowercase().as_str() {
+        "pr_align_light" => find_pack_ui_file("pr_align_light.tga"),
+        "pr_align_dark" => find_pack_ui_file("pr_align_dark.tga"),
+        "pr_align_purple" | "pr_iundiv" => find_pack_ui_file("pr_align_purple.tga")
+            .or_else(|| find_malachor_media_file("pr_iundiv.tga")),
+        "pfbm99" | "pmbm99" => find_malachor_media_file("pr_exile_general_robe.tga"),
+        _ => None,
+    }
+}
+
 /// Returns `true` if `name` is a known Project Redemption runtime-injected texture (such as the
-/// Exile's Clone Wars Jedi General armored robe `pfbm99` / `pmbm99`, or the purple Undivided
-/// Force icon `pr_iundiv`) whose backing `.tga` exists.
+/// Exile's Clone Wars Jedi General armored robe `pfbm99` / `pmbm99`, or the 3 unique Blue/Red/Purple
+/// alignment icons `pr_align_light` / `pr_align_dark` / `pr_align_purple` / `pr_iundiv`) whose
+/// backing `.tga` exists.
 pub fn has_redemption_runtime_texture(name: &str) -> bool {
-    redemption_runtime_texture_file(name).is_some_and(|f| find_malachor_media_file(f).is_some())
+    find_redemption_runtime_texture_path(name).is_some()
 }
 
 fn load_redemption_runtime_texture(name: &str) -> Option<Vec<u8>> {
-    let file = redemption_runtime_texture_file(name)?;
-    let path = find_malachor_media_file(file)?;
+    let path = find_redemption_runtime_texture_path(name)?;
     std::fs::read(path).ok()
 }
 
@@ -991,5 +1046,18 @@ mod fast_alpha_tests {
         assert!(!texture_uses_alpha_fast(&t5_op));
         assert_eq!(texture_uses_alpha_fast(&t5_tr), t5_tr.uses_alpha());
         assert!(texture_uses_alpha_fast(&t5_tr));
+    }
+
+    #[test]
+    fn alignment_icon_runtime_textures_resolve_and_parse_when_present() {
+        for name in ["pr_align_light", "pr_align_dark", "pr_align_purple", "pr_iundiv"] {
+            assert!(super::redemption_runtime_texture_file(name).is_some(), "{name} must be mapped");
+            if let Some(bytes) = super::load_redemption_runtime_texture(name) {
+                let tex = Texture::parse("tga", &bytes)
+                    .unwrap_or_else(|e| panic!("{name} failed to parse as TGA: {e}"));
+                assert!(tex.width >= 64 && tex.height >= 64, "{name} dimensions {}x{}", tex.width, tex.height);
+                assert!(super::texture_uses_alpha_fast(&tex), "{name} should preserve icon transparency");
+            }
+        }
     }
 }

@@ -392,6 +392,13 @@ impl Texts for HostTexts<'_> {
     }
 }
 
+/// Project Redemption unique alignment icon texture ResRefs (`pack/ui/pr_align_*.tga`, <= 16 ASCII bytes).
+pub const ICON_ALIGN_LIGHT: &str = "pr_align_light";
+pub const ICON_ALIGN_DARK: &str = "pr_align_dark";
+pub const ICON_ALIGN_PURPLE: &str = "pr_align_purple";
+/// Pure-white border fill tint so Blue / Red / Purple alignment icons render at full saturation.
+pub const ALIGN_ICON_TINT_WHITE: [f32; 3] = [1.0, 1.0, 1.0];
+
 /// One row as virtual method's switch settles it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Row {
@@ -404,7 +411,8 @@ pub struct Row {
     pub flash: bool,
     /// Row 6: the net shift label takes the fill image of this row's label (4 dark, 5 light).
     pub fill_from: Option<usize>,
-    /// Optional explicit texture resref override for this row's icon (e.g., `"pr_iundiv"` purple medallion).
+    /// Optional explicit texture resref override for this row's icon
+    /// (`"pr_align_light"`, `"pr_align_dark"`, `"pr_align_purple"`).
     pub fill_texture: Option<&'static str>,
 }
 
@@ -448,10 +456,16 @@ impl Summary {
             4 => {
                 r.show = self.dark != 0;
                 r.flash = self.light < self.dark;
+                if r.show {
+                    r.fill_texture = Some(ICON_ALIGN_DARK);
+                }
             }
             5 => {
                 r.show = self.light != 0;
                 r.flash = self.dark < self.light;
+                if r.show {
+                    r.fill_texture = Some(ICON_ALIGN_LIGHT);
+                }
             }
             6 => {
                 r.flash = false;
@@ -459,7 +473,7 @@ impl Summary {
                     r.show = true;
                     r.has_text = true;
                     r.text = b"Undivided Points Gained".to_vec();
-                    r.fill_texture = Some("pr_iundiv");
+                    r.fill_texture = Some(ICON_ALIGN_PURPLE);
                 } else {
                     r.show = self.light != 0 && self.dark != 0 && self.light != self.dark;
                     if r.show {
@@ -467,9 +481,11 @@ impl Summary {
                         if self.dark < self.light {
                             r.text = texts.gui_string(text::NET_LIGHT, None);
                             r.fill_from = Some(5);
+                            r.fill_texture = Some(ICON_ALIGN_LIGHT);
                         } else {
                             r.text = texts.gui_string(text::NET_DARK, None);
                             r.fill_from = Some(4);
+                            r.fill_texture = Some(ICON_ALIGN_DARK);
                         }
                     }
                 }
@@ -628,18 +644,28 @@ impl StatusSummary {
                 let _ = gui_menu::set_color_at(w, params, text_col);
                 let _ = gui_menu::set_default_color_at(w, params, text_col);
             }
-            if let Some(tex) = row.fill_texture {
+            let resolved_fill = row.fill_texture.and_then(|tex| {
+                if w.host.texture(tex).is_some() {
+                    Some(tex)
+                } else if tex == ICON_ALIGN_PURPLE && w.host.texture("pr_iundiv").is_some() {
+                    Some("pr_iundiv")
+                } else {
+                    None
+                }
+            });
+            if let Some(tex) = resolved_fill {
                 let r = w.scratch(16)?;
                 w.write(r, &tsl_gui::funcs::draw::resref_of(tex.as_bytes()))?;
                 let mine = lbl + label::BORDER + tsl_gui::obj::border::PARAMS;
                 w.tcall(gui_menu::F_BORDER_SET_FILL, mine, &[r, 0])?;
                 w.reset_scratch();
-                // Keep icon fill tint pure white so custom purple medallion (`pr_iundiv.tga`)
-                // renders at full royal-amethyst saturation without vanilla cyan/green tinting!
+                // Keep icon fill tint pure white [1.0, 1.0, 1.0] so custom alignment icons
+                // (`pr_align_light`, `pr_align_dark`, `pr_align_purple`) render at full saturation
+                // without vanilla cyan/green GUI tinting!
                 let col_addr = lbl + label::BORDER + tsl_gui::obj::border::COLOR;
-                let _ = w.w32(col_addr, 1.0f32.to_bits());
-                let _ = w.w32(col_addr + 4, 1.0f32.to_bits());
-                let _ = w.w32(col_addr + 8, 1.0f32.to_bits());
+                let _ = w.w32(col_addr, ALIGN_ICON_TINT_WHITE[0].to_bits());
+                let _ = w.w32(col_addr + 4, ALIGN_ICON_TINT_WHITE[1].to_bits());
+                let _ = w.w32(col_addr + 8, ALIGN_ICON_TINT_WHITE[2].to_bits());
             } else if let Some(from) = row.fill_from
                 && let Some((src, _)) = self.row_controls(from)
             {
@@ -1217,10 +1243,96 @@ mod tests {
         assert!(!r[4].show && !r[5].show, "no light/dark rows shown for pure Undivided gain");
         assert!(r[6].show && r[6].has_text);
         assert_eq!(r[6].text, b"Undivided Points Gained");
-        assert_eq!(r[6].fill_texture, Some("pr_iundiv"));
+        assert_eq!(r[6].fill_texture, Some(ICON_ALIGN_PURPLE));
         let fx = s.flush_sounds(true);
         assert_eq!(fx, vec![Effect::GuiSound(0x12)]);
         s.clear();
         assert_eq!((s.undivided, s.flags), (0, 0));
+    }
+
+    #[test]
+    fn three_unique_alignment_icons_wire_rows_4_5_6_with_pure_white_tint() {
+        // ResRef length & lowercase ASCII contract (<= 16 bytes for Odyssey CResRef).
+        for icon in [ICON_ALIGN_LIGHT, ICON_ALIGN_DARK, ICON_ALIGN_PURPLE] {
+            assert!(icon.len() <= 16 && icon.is_ascii() && icon == icon.to_ascii_lowercase(), "bad resref: {icon}");
+        }
+        assert_eq!(ALIGN_ICON_TINT_WHITE, [1.0, 1.0, 1.0]);
+
+        // Pure Dark gain -> Row 4 uses pr_align_dark
+        let s_dark = Summary { dark: 8, ..Summary::default() };
+        let r_dark = rows(&s_dark);
+        assert!(r_dark[4].show);
+        assert_eq!(r_dark[4].fill_texture, Some("pr_align_dark"));
+        assert!(!r_dark[5].show && !r_dark[6].show);
+
+        // Pure Light gain -> Row 5 uses pr_align_light
+        let s_light = Summary { light: 6, ..Summary::default() };
+        let r_light = rows(&s_light);
+        assert!(r_light[5].show);
+        assert_eq!(r_light[5].fill_texture, Some("pr_align_light"));
+        assert!(!r_light[4].show && !r_light[6].show);
+
+        // Mixed Net Dark -> Row 4 & Row 6 use pr_align_dark; Row 5 uses pr_align_light
+        let s_net_dark = Summary { light: 2, dark: 9, ..Summary::default() };
+        let r_nd = rows(&s_net_dark);
+        assert_eq!(r_nd[4].fill_texture, Some("pr_align_dark"));
+        assert_eq!(r_nd[5].fill_texture, Some("pr_align_light"));
+        assert_eq!(r_nd[6].fill_texture, Some("pr_align_dark"));
+        assert_eq!(r_nd[6].fill_from, Some(4));
+
+        // Mixed Net Light -> Row 5 & Row 6 use pr_align_light; Row 4 uses pr_align_dark
+        let s_net_light = Summary { light: 10, dark: 3, ..Summary::default() };
+        let r_nl = rows(&s_net_light);
+        assert_eq!(r_nl[4].fill_texture, Some("pr_align_dark"));
+        assert_eq!(r_nl[5].fill_texture, Some("pr_align_light"));
+        assert_eq!(r_nl[6].fill_texture, Some("pr_align_light"));
+        assert_eq!(r_nl[6].fill_from, Some(5));
+
+        // Undivided takes precedence on Row 6 with pr_align_purple
+        let s_undiv = Summary { undivided: 2, ..Summary::default() };
+        let r_u = rows(&s_undiv);
+        assert_eq!(r_u[6].fill_texture, Some("pr_align_purple"));
+    }
+
+    #[test]
+    fn alignment_icons_apply_pure_white_border_tint_on_live_panel() {
+        let Some(game) = tsl_render::steam_install() else { return };
+        if !tsl_render::resources::has_redemption_runtime_texture(ICON_ALIGN_LIGHT)
+            || !tsl_render::resources::has_redemption_runtime_texture(ICON_ALIGN_DARK)
+            || !tsl_render::resources::has_redemption_runtime_texture(ICON_ALIGN_PURPLE)
+        {
+            return;
+        }
+        let mut w = crate::gui::Gui::world(&game, None, 1280, 720).expect("world");
+        let mut st = StatusSummary::new(&mut w).expect("summary");
+        st.data.add_event(event::DARK_SIDE, (-5i8) as u8 as u32);
+        st.data.add_event(event::LIGHT_SIDE, 3);
+        st.data.add_event(event::UNDIVIDED, 2);
+        let player = Player::default();
+        let table = gui_dialog::token_table(&mut w.host);
+        let settled = st.settle(&mut HostTexts { host: &mut w.host, player: &player, table: &table });
+        let _ = st.added(&mut w, settled, &Ctx::default()).expect("added");
+
+        for (tag, expected_resref) in [
+            ("LBL_DARKSIDE", ICON_ALIGN_DARK),
+            ("LBL_LIGHTSIDE", ICON_ALIGN_LIGHT),
+            ("LBL_NETSHIFT", ICON_ALIGN_PURPLE),
+        ] {
+            let lbl = st.p.get(tag).expect(tag);
+            let fill_addr = lbl + label::BORDER + tsl_gui::obj::border::PARAMS + tsl_gui::obj::border::P_FILL;
+            let mut raw = [0u8; 16];
+            for (k, slot) in raw.iter_mut().enumerate() {
+                *slot = w.r8(fill_addr + k as u32).expect("fill byte");
+            }
+            let name = String::from_utf8_lossy(&raw[..raw.iter().position(|&b| b == 0).unwrap_or(16)]).to_string();
+            assert_eq!(name, expected_resref, "{tag} fill texture");
+            let col_addr = lbl + label::BORDER + tsl_gui::obj::border::COLOR;
+            let rgb = [
+                f32::from_bits(w.r32(col_addr).unwrap()),
+                f32::from_bits(w.r32(col_addr + 4).unwrap()),
+                f32::from_bits(w.r32(col_addr + 8).unwrap()),
+            ];
+            assert_eq!(rgb, ALIGN_ICON_TINT_WHITE, "{tag} must keep pure-white [1,1,1] tint");
+        }
     }
 }

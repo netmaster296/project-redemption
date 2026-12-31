@@ -48,6 +48,7 @@ pub mod telos_ambush;
 pub mod telos_tsf_dispatch;
 pub mod onderon_diplomat;
 pub mod polar_vision;
+pub mod torment_philosophy;
 pub mod undivided;
 pub mod faction_bridge;
 pub mod telos_surface_politics;
