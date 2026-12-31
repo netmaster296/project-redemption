@@ -39,6 +39,7 @@ use tsl_render::malachor_emperor_env::{self, MalachorEmperorEnvState};
 use tsl_render::nar_shaddaa_env::{self, NarShaddaaEnvState};
 use tsl_render::peragus_atmosphere::{self, PeragusAtmosphereState};
 use tsl_render::polar_academy::{self, PolarAcademyState};
+use tsl_render::telos_ascent_skybox::{self, TelosAscentAtmosphereState};
 use tsl_render::scene::Scene;
 use tsl_render::sound_calls::{self, Call};
 use tsl_render::swoop_driveby::{
@@ -145,6 +146,7 @@ pub struct TelosOverhaulRuntime {
     polar_academy: Option<PolarAcademyState>,
     peragus_atmosphere: Option<PeragusAtmosphereState>,
     nar_shaddaa_env: Option<NarShaddaaEnvState>,
+    telos_ascent: Option<TelosAscentAtmosphereState>,
     dxun_onderon: Option<DxunOnderonEnvState>,
     dantooine_korriban: Option<DantooineKorribanEnvState>,
     malachor_emperor: Option<MalachorEmperorEnvState>,
@@ -192,6 +194,7 @@ impl TelosOverhaulRuntime {
             polar_academy: None,
             peragus_atmosphere: None,
             nar_shaddaa_env: None,
+            telos_ascent: None,
             dxun_onderon: None,
             dantooine_korriban: None,
             malachor_emperor: None,
@@ -238,6 +241,7 @@ impl TelosOverhaulRuntime {
         self.polar_academy = None;
         self.peragus_atmosphere = None;
         self.nar_shaddaa_env = None;
+        self.telos_ascent = None;
         self.dxun_onderon = None;
         self.dantooine_korriban = None;
         self.malachor_emperor = None;
@@ -476,6 +480,13 @@ impl TelosOverhaulRuntime {
             if nar_shaddaa_env::is_nar_shaddaa_env_module(&module) {
                 self.nar_shaddaa_env = Some(nar_shaddaa_env::apply_nar_shaddaa_env(scene));
             }
+            if module == "003ebo" {
+                let ascent_active = is_telos_ascent_live(runner, &module);
+                self.telos_ascent = Some(telos_ascent_skybox::apply_telos_ascent_atmosphere(
+                    scene,
+                    ascent_active,
+                ));
+            }
             if dxun_onderon_env::is_dxun_onderon_env_module(&module) {
                 self.dxun_onderon = Some(dxun_onderon_env::apply_dxun_onderon_env(scene));
             }
@@ -509,6 +520,11 @@ impl TelosOverhaulRuntime {
         }
         if let Some(nar) = self.nar_shaddaa_env.as_mut() {
             nar_shaddaa_env::update_nar_shaddaa_env(nar, scene, dt.clamp(0.0, 0.1));
+        }
+        if let Some(ascent) = self.telos_ascent.as_mut() {
+            let ascent_active = is_telos_ascent_live(runner, &module);
+            telos_ascent_skybox::sync_telos_ascent_atmosphere(ascent, scene, ascent_active);
+            telos_ascent_skybox::update_telos_ascent_atmosphere(ascent, scene, dt.clamp(0.0, 0.1));
         }
         if let Some(dxn) = self.dxun_onderon.as_mut() {
             dxun_onderon_env::update_dxun_onderon_env(dxn, scene, dt.clamp(0.0, 0.1));
@@ -2609,6 +2625,47 @@ fn spawn_telos_narrative_placeable(
     } else {
         false
     }
+}
+
+fn is_telos_ascent_live(runner: &Runner, module: &str) -> bool {
+    let tsf_hail_done = i32::from(
+        tsl_nwscript::commands::globals::get_value_number(
+            &runner.server.globals,
+            b"PR_TSF_HAIL_DONE",
+        )
+        .1,
+    );
+    let escape_telos = i32::from(
+        tsl_nwscript::commands::globals::get_value_number(
+            &runner.server.globals,
+            b"262TEL_Escape_Telos",
+        )
+        .1,
+    );
+    let ebo_bg = i32::from(
+        tsl_nwscript::commands::globals::get_value_number(
+            &runner.server.globals,
+            b"003EBO_BACKGROUND",
+        )
+        .1,
+    );
+    let holocall_active = runner.server.area.as_ref().is_some_and(|area| {
+        area.list.iter().any(|&oid| {
+            matches!(
+                area.get(oid),
+                Some(Thing::Creature(c))
+                    if c.data.object.tag.eq_ignore_ascii_case(b"pr_tsf_holo")
+                        || c.data.object.tag.eq_ignore_ascii_case(b"pr_tsf_korr")
+            )
+        })
+    });
+    telos_ascent_skybox::is_telos_ascent_active(
+        module,
+        tsf_hail_done,
+        escape_telos,
+        ebo_bg,
+        holocall_active,
+    )
 }
 
 fn is_malachor_emperor_threshold_live(runner: &Runner) -> bool {

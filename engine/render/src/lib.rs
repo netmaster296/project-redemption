@@ -14,6 +14,7 @@ pub mod weapon_overhaul;
 pub mod nar_shaddaa;
 pub mod nar_shaddaa_env;
 pub mod peragus_atmosphere;
+pub mod telos_ascent_skybox;
 pub mod dxun_onderon_env;
 pub mod dantooine_korriban_env;
 pub mod malachor_emperor_env;

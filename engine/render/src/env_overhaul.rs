@@ -239,6 +239,7 @@ pub fn load_room_replacements() -> Vec<RoomReplacement> {
         "telos_polar_academy_262tel.toml",
         "peragus_harbinger_overhaul_fragment.toml",
         "nar_shaddaa_overhaul_fragment.toml",
+        "telos_ascent_skybox_fragment.toml",
         "dxun_onderon_overhaul_fragment.toml",
         "dantooine_korriban_overhaul_fragment.toml",
         "malachor_emperor_fragment.toml",
@@ -478,6 +479,7 @@ pub fn load_citadel_expansion_models(pack_dir: &Path) -> HashMap<String, PathBuf
         "peragus_harbinger_overhaul_fragment.toml",
         "nar_shaddaa_overhaul_fragment.toml",
         "wave5_companions_pbr.toml",
+        "telos_ascent_skybox_fragment.toml",
         "dxun_onderon_overhaul_fragment.toml",
         "dantooine_korriban_overhaul_fragment.toml",
         "malachor_emperor_fragment.toml",
@@ -555,6 +557,8 @@ pub fn load_citadel_expansion_models(pack_dir: &Path) -> HashMap<String, PathBuf
         ("pr_nar_hutt_holopylon", "models/pr_nar_hutt_holopylon.glb"),
         ("pr_nar_refugee_barricade", "models/pr_nar_refugee_barricade.glb"),
         ("pr_nar_refugee_canopy", "models/pr_nar_refugee_canopy.glb"),
+        ("pr_tel_ascent_sky", "models/pr_tel_ascent_sky.glb"),
+        ("pr_ebo_holo_proj", "models/pr_ebo_holo_proj.glb"),
         ("pr_dxn_mando_beacon", "models/pr_dxn_mando_beacon.glb"),
         ("pr_dxn_sith_obelisk", "models/pr_dxn_sith_obelisk.glb"),
         ("pr_dxn_supply_cache", "models/pr_dxn_supply_cache.glb"),
@@ -2095,14 +2099,14 @@ colliders = [
     }
 
     #[test]
-    fn wave5_drop1_all_168_pack_binaries_and_6_toml_fragments_verify_cleanly() {
+    fn wave5_all_171_pack_binaries_and_7_toml_fragments_verify_cleanly() {
         let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("..")
             .join("..");
         let pack_dir = repo_root.join("pack");
         let tools_dir = repo_root.join("tools").join("assets");
 
-        // 1. Verify all 6 Wave 5 Drop 1 TOML fragments parse strictly against real committed pack/.
+        // 1. Verify all 7 Wave 5 TOML fragments parse strictly against real committed pack/.
         let comp_toml = std::fs::read_to_string(tools_dir.join("wave5_companions_pbr.toml"))
             .expect("read wave5_companions_pbr.toml");
         assert!(comp_toml.is_ascii(), "wave5_companions_pbr.toml must be pure ASCII");
@@ -2121,9 +2125,10 @@ colliders = [
             );
         }
 
-        let rr_specs: [(&str, usize); 5] = [
+        let rr_specs: [(&str, usize); 6] = [
             ("peragus_harbinger_overhaul_fragment.toml", 34),
             ("nar_shaddaa_overhaul_fragment.toml", 33),
+            ("telos_ascent_skybox_fragment.toml", 2),
             ("dxun_onderon_overhaul_fragment.toml", 34),
             ("dantooine_korriban_overhaul_fragment.toml", 38),
             ("malachor_emperor_fragment.toml", 24),
@@ -2136,7 +2141,7 @@ colliders = [
             assert_eq!(rr.len(), expected_len, "unexpected placement count in {frag}");
         }
 
-        // Verify `load_citadel_expansion_models` resolves all Wave 5 Drop 1 GLBs + pr_tsf_holo alias.
+        // Verify `load_citadel_expansion_models` resolves all Wave 5 GLBs + pr_tsf_holo alias.
         let exp = load_citadel_expansion_models(&pack_dir);
         for key in [
             "pr_tsf_holo",
@@ -2156,6 +2161,8 @@ colliders = [
             "pr_nar_hutt_holopylon",
             "pr_nar_refugee_barricade",
             "pr_nar_refugee_canopy",
+            "pr_tel_ascent_sky",
+            "pr_ebo_holo_proj",
             "pr_dxn_mando_beacon",
             "pr_dxn_sith_obelisk",
             "pr_dxn_supply_cache",
@@ -2180,11 +2187,11 @@ colliders = [
             );
         }
 
-        // 2. Verify all 168 Wave 5 Drop 1 pack binaries exist on disk and carry valid binary headers:
-        //    29 GLBs + 18 PNGs + 1 TGA + 60 WAVs + 60 LIPs = 168 binaries.
+        // 2. Verify all 171 Wave 5 pack binaries exist on disk and carry valid binary headers:
+        //    31 GLBs + 19 PNGs + 1 TGA + 60 WAVs + 60 LIPs = 171 binaries.
         let mut verified = 0usize;
 
-        let hero_glbs: [(&str, bool); 29] = [
+        let hero_glbs: [(&str, bool); 31] = [
             ("models/pr_npc_brianna.glb", true),
             ("models/pr_npc_mikal.glb", true),
             ("models/pr_per_asteroid_drift.glb", false),
@@ -2197,6 +2204,8 @@ colliders = [
             ("models/pr_nar_hutt_holopylon.glb", false),
             ("models/pr_nar_refugee_barricade.glb", false),
             ("models/pr_nar_refugee_canopy.glb", false),
+            ("models/pr_tel_ascent_sky.glb", false),
+            ("models/pr_ebo_holo_proj.glb", false),
             ("models/pr_dxn_mando_beacon.glb", false),
             ("models/pr_dxn_sith_obelisk.glb", false),
             ("models/pr_dxn_supply_cache.glb", false),
@@ -2237,6 +2246,7 @@ colliders = [
             "textures/pr_nar_refugee_tarp_albedo.png",
             "textures/pr_nar_smog_gantry_albedo.png",
             "textures/pr_nar_smog_gantry_normal.png",
+            "textures/pr_tel_ascent_sky.png",
             "textures/pr_dxn_mando_armor_albedo.png",
             "textures/pr_dxn_sith_basalt_albedo.png",
             "textures/pr_dxn_sith_basalt_normal.png",
@@ -2310,7 +2320,7 @@ colliders = [
             assert!(lip.len() > 16 && &lip[..8] == b"LIP V1.0");
             verified += 2;
         }
-        assert_eq!(verified, 168, "all 168 Wave 5 Drop 1 pack binaries must be verified");
+        assert_eq!(verified, 171, "all 171 Wave 5 pack binaries must be verified");
 
         // 3. Verify guard exemption for pr_tsf_holo, Brianna, and Mikal on ObjectKind::Creature.
         for key in [
