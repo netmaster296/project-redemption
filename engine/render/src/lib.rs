@@ -12,6 +12,8 @@ pub mod texture_upgrade;
 pub mod env_overhaul;
 pub mod weapon_overhaul;
 pub mod nar_shaddaa;
+pub mod telos_base_deathtrap;
+pub mod telos_tank_boss;
 pub mod phase_d_arcade;
 pub mod space_boarding;
 pub mod space_combat;
