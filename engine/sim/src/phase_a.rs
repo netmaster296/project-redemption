@@ -20,7 +20,6 @@
 //! and load natively through `GLOBALVARS.res`.
 
 use std::f32::consts::{FRAC_1_SQRT_2, FRAC_PI_2, FRAC_PI_4, FRAC_PI_8, PI};
-use std::sync::Mutex;
 
 use tsl_dialogue::model::{
     Camera, Dlg, Link, LocText, Node, Res, Stage, angle_cycle, res_from_text,
@@ -184,6 +183,7 @@ const S_UFC_FIGHT1: &str = "pr_ufc_fgt_1";
 const S_UFC_FIGHT2: &str = "pr_ufc_fgt_2";
 const S_UFC_FIGHT3: &str = "pr_ufc_fgt_3";
 const S_UFC_FIGHT4: &str = "pr_ufc_fgt_4";
+const S_UFC_ABORT: &str = "pr_ufc_abort";
 const S_UFC_RING_RET: &str = "pr_tel_ring_ret";
 const S_UFC_GO_DAN: &str = "pr_ufc_go_dan";
 const S_UFC_GO_OND: &str = "pr_ufc_go_ond";
@@ -534,10 +534,12 @@ fn kill_creature_effect_death(runner: &mut Runner, target: u32) {
     }
 }
 
-/// Session-side `(equipment_slot, item_object_id)` record of Exile weapons stowed by
-/// [`stow_exile_weapons_for_unarmed_bout`] into `server.party.items` so
-/// [`restore_exile_weapons_after_unarmed_bout`] re-equips the exact original weapons on exit!
-static STOWED_UNARMED_WEAPONS: Mutex<Vec<(u32, u32)>> = Mutex::new(Vec::new());
+/// High private `Item::flags` marker bits (outside vanilla `flags::LOADED` bits `0..=8`)
+/// attached to Exile weapons stowed into `server.party.items` during an Unarmed Circuit bout so
+/// [`restore_exile_weapons_after_unarmed_bout`] re-equips the exact original main-hand / off-hand
+/// weapons per-`Server` with zero global static state or cross-session leakage.
+const ITEM_FLAG_UFC_STOWED_RIGHT: u32 = 1 << 28;
+const ITEM_FLAG_UFC_STOWED_LEFT: u32 = 1 << 29;
 
 /// Safely stows the Exile's equipped main-hand and off-hand weapons into party inventory
 /// so every Galactic Unarmed Circuit bout is fought strictly bare-handed (zero lost gear!).
@@ -566,13 +568,18 @@ pub fn stow_exile_weapons_for_unarmed_bout(runner: &mut Runner) -> usize {
         return 0;
     }
     let count = stowed.len();
-    if let Ok(mut rec) = STOWED_UNARMED_WEAPONS.lock() {
-        for (slot, item) in stowed {
-            let item_id = item.object.id.0;
-            rec.retain(|&(s, _)| s != slot);
-            rec.push((slot, item_id));
-            runner.server.party.items.push(item);
+    for (slot, mut item) in stowed {
+        let marker = if slot == SLOT_RIGHTWEAPON {
+            ITEM_FLAG_UFC_STOWED_RIGHT
+        } else {
+            ITEM_FLAG_UFC_STOWED_LEFT
+        };
+        // Clear any older marker for the same slot in this party's inventory before stowing.
+        for existing in &mut runner.server.party.items {
+            existing.flags &= !marker;
         }
+        item.flags = (item.flags & !(ITEM_FLAG_UFC_STOWED_RIGHT | ITEM_FLAG_UFC_STOWED_LEFT)) | marker;
+        runner.server.party.items.push(item);
     }
     count
 }
@@ -583,31 +590,29 @@ pub fn restore_exile_weapons_after_unarmed_bout(runner: &mut Runner) -> usize {
     let Some(exile) = crate::disturbances::exile_pc(runner) else {
         return 0;
     };
-    let saved: Vec<(u32, u32)> = match STOWED_UNARMED_WEAPONS.lock() {
-        Ok(mut rec) => rec.drain(..).collect(),
-        Err(_) => return 0,
-    };
-    if saved.is_empty() {
-        return 0;
-    }
     let mut restored = 0usize;
-    for (slot, item_id) in saved {
-        let already_filled = runner
-            .creature_of(exile)
-            .is_some_and(|c| c.data.equipment.iter().any(|(s, _)| *s == slot));
-        if already_filled {
-            continue;
-        }
+    for (slot, marker) in [
+        (SLOT_RIGHTWEAPON, ITEM_FLAG_UFC_STOWED_RIGHT),
+        (SLOT_LEFTWEAPON, ITEM_FLAG_UFC_STOWED_LEFT),
+    ] {
         let Some(pos) = runner
             .server
             .party
             .items
             .iter()
-            .position(|it| it.object.id.0 == item_id)
+            .position(|it| (it.flags & marker) != 0)
         else {
             continue;
         };
-        let item = runner.server.party.items.remove(pos);
+        let already_filled = runner
+            .creature_of(exile)
+            .is_some_and(|c| c.data.equipment.iter().any(|(s, _)| *s == slot));
+        if already_filled {
+            runner.server.party.items[pos].flags &= !(ITEM_FLAG_UFC_STOWED_RIGHT | ITEM_FLAG_UFC_STOWED_LEFT);
+            continue;
+        }
+        let mut item = runner.server.party.items.remove(pos);
+        item.flags &= !(ITEM_FLAG_UFC_STOWED_RIGHT | ITEM_FLAG_UFC_STOWED_LEFT);
         if let Some(Thing::Creature(c)) = runner
             .server
             .area
@@ -623,13 +628,119 @@ pub fn restore_exile_weapons_after_unarmed_bout(runner: &mut Runner) -> usize {
     restored
 }
 
-fn begin_unarmed_bout(runner: &mut Runner, opponent_tag: &[u8], fallback_owner: u32) -> Option<u32> {
-    stow_exile_weapons_for_unarmed_bout(runner);
-    // Clear any queued combat actions on party companions so 1v1 fighting-ring bouts stay strictly
-    // one-on-one (companions watch from the sidelines unless it is a team fight!).
-    let companions: Vec<u32> = runner.server.party.creatures.iter().skip(1).copied().collect();
-    for cid in companions {
+/// Ensures the Exile is the active controlled party leader (even if the player spoke to Jax Vorn
+/// or a ring challenger while controlling a companion like Atton/Kreia!), clears Exile stealth
+/// mode so the challenger spots them on frame 0, and guarantees at least 1 HP.
+fn ensure_exile_controls_party(runner: &mut Runner) -> Option<u32> {
+    let exile = crate::disturbances::exile_pc(runner)?;
+    let prev = runner.server.party.controlled_creature();
+    let needs_switch = prev != exile
+        || runner
+            .server
+            .party
+            .client_slots
+            .first()
+            .copied()
+            .is_some_and(|c| c != exile);
+    if needs_switch {
+        if runner.set_party_leader(-1).is_none() {
+            if let Some(slot) = runner
+                .server
+                .party
+                .client_slots
+                .iter()
+                .position(|&c| c == exile)
+            {
+                let _ = runner.server.party.set_leader_slot(slot);
+            }
+            runner.server.party.set_leader_npc(-1);
+            runner.server.party.controlled = Some(exile);
+            if prev != tsl_nwscript::commands::INVALID && prev != exile {
+                runner.leader_perception(exile, prev);
+            }
+        }
+        if let Some(table) = runner.server.party.table.as_mut() {
+            table.controlled_npc = -1;
+        }
+        if prev != tsl_nwscript::commands::INVALID && prev != exile {
+            crate::dialogue::rebind_player_creature(runner, prev, exile);
+        }
+    }
+    runner.server.state_mut(exile).perception.stealth_mode = 0;
+    if let Some(Thing::Creature(c)) = runner
+        .server
+        .area
+        .as_mut()
+        .and_then(|a| a.objects.get_mut(&ObjectId(exile)))
+        && c.data.object.current_hp == 0
+    {
+        c.data.object.current_hp = 1;
+        c.data.current_hit_points_read = 1;
+    }
+    Some(exile)
+}
+
+/// Clears queued actions on every non-Exile party companion and (inside `207tel`) parks any
+/// companion sitting north of the Swoop Lounge doorway safely outside the 1v1 fighting cage.
+fn park_companions_outside_telos_ring(runner: &mut Runner, exile: u32) {
+    let is_207tel = active_module_lower(runner).eq_ignore_ascii_case("207tel");
+    let companions: Vec<u32> = runner
+        .server
+        .party
+        .creatures
+        .iter()
+        .copied()
+        .filter(|&id| id != exile)
+        .collect();
+    for (idx, cid) in companions.into_iter().enumerate() {
         runner.clear_all_actions(cid, false);
+        if is_207tel {
+            let cur = runner
+                .creature_of(cid)
+                .map(|c| c.data.object.position())
+                .unwrap_or(TEL_CANTINA_RETURN);
+            if cur[1] > -20.2 {
+                let dst = TEL_RING_COMPANION_CANTINA_SPOTS[idx % TEL_RING_COMPANION_CANTINA_SPOTS.len()];
+                teleport_creature(runner, cid, dst, FRAC_PI_2);
+            }
+        }
+    }
+}
+
+/// Ensures standard KOTOR II combat AI scripts are attached to an Unarmed Circuit fighter
+/// (matching `polar_vision.rs`) while keeping `scripts[7] = k_hen_dialogue01` intact so BOTH
+/// Classic Combat and Redeemed Action Combat engage immediately without stalling.
+fn attach_unarmed_combat_ai_scripts(c: &mut tsl_world::Creature) {
+    if c.scripts[0].is_empty() {
+        c.scripts[0] = b"k_def_heartbt01".to_vec();
+    }
+    if c.scripts[1].is_empty() {
+        c.scripts[1] = b"k_def_percept01".to_vec();
+    }
+    if c.scripts[3].is_empty() {
+        c.scripts[3] = b"k_def_attacked01".to_vec();
+    }
+    if c.scripts[4].is_empty() {
+        c.scripts[4] = b"k_def_damage01".to_vec();
+    }
+    if c.scripts[6].is_empty() {
+        c.scripts[6] = b"k_def_endround01".to_vec();
+    }
+    if c.scripts[7].is_empty() {
+        c.scripts[7] = b"k_hen_dialogue01".to_vec();
+    }
+}
+
+fn begin_unarmed_bout(runner: &mut Runner, opponent_tag: &[u8], fallback_owner: u32) -> Option<u32> {
+    let exile_opt = ensure_exile_controls_party(runner);
+    stow_exile_weapons_for_unarmed_bout(runner);
+    if let Some(exile) = exile_opt {
+        park_companions_outside_telos_ring(runner, exile);
+    } else {
+        let companions: Vec<u32> = runner.server.party.creatures.iter().skip(1).copied().collect();
+        for cid in companions {
+            runner.clear_all_actions(cid, false);
+        }
     }
     let target = find_creature_by_tag(runner, opponent_tag).unwrap_or(fallback_owner);
     if runner.creature_of(target).is_none() {
@@ -652,14 +763,31 @@ fn begin_unarmed_bout(runner: &mut Runner, opponent_tag: &[u8], fallback_owner: 
             .retain(|(slot, _)| *slot != SLOT_RIGHTWEAPON && *slot != SLOT_LEFTWEAPON);
         let full = c.data.object.max_hp.max(1);
         c.data.object.current_hp = full;
-        c.data.current_hit_points_read = full as i16;
+        c.data.current_hit_points_read = full.min(i16::MAX as u32) as i16;
+        c.data.object.plot = 0;
+        c.data.object.min_one_hp = 0;
         c.data.stats.faction = FACTION_HOSTILE_1;
         c.data.commandable = 1;
+        attach_unarmed_combat_ai_scripts(&mut c.data);
+    }
+    {
+        let st = runner.server.state_mut(target);
+        st.spawned = true;
+        st.commandable = true;
     }
     if runner.server.ai.levels.contains_key(&target) {
         runner.server.ai.set_level(target, 4);
     } else {
         runner.server.ai.add(target, 4);
+    }
+    runner.clear_all_actions(target, false);
+    if let Some(exile) = exile_opt {
+        let _ = runner.action_call(
+            target,
+            "ActionAttack",
+            &[Value::Object(exile), Value::Int(0)],
+            None,
+        );
     }
     Some(target)
 }
@@ -744,6 +872,11 @@ pub fn abort_unarmed_ring_bout_on_ko(runner: &mut Runner) -> bool {
         return false;
     }
     for fid in fighter_ids {
+        let _ = runner.engine_call(
+            "ChangeToStandardFaction",
+            &[Value::Object(fid), Value::Int(FACTION_STANDARD_NEUTRAL as i32)],
+            fid,
+        );
         runner.clear_all_actions(fid, false);
         if let Some(Thing::Creature(c)) = runner
             .server
@@ -773,6 +906,72 @@ pub fn abort_unarmed_ring_bout_on_ko(runner: &mut Runner) -> bool {
     if active_module_lower(runner).eq_ignore_ascii_case("207tel") {
         set_telos_ring_door_locked(runner, false, Some(true));
     }
+    true
+}
+
+/// Self-heals a `207tel` Cantina Dueling Ring that was left stuck locked (e.g. from an older
+/// broken save or an aborted staging dialogue) with NO living hostile circuit opponent:
+/// unlocks & opens `pr_tel_ring_dr`, neutralizes any 0-HP hostile ladder remnants, and restores
+/// stowed weapons so the Exile is never permanently soft-locked inside the cage!
+pub fn recover_stale_locked_telos_ring(runner: &mut Runner) -> bool {
+    if !active_module_lower(runner).eq_ignore_ascii_case("207tel") || is_unarmed_ring_bout(runner) {
+        return false;
+    }
+    let stale_fighters: Vec<u32> = runner
+        .server
+        .area
+        .as_ref()
+        .map(|area| {
+            area.list
+                .iter()
+                .filter_map(|&oid| match area.get(oid) {
+                    Some(Thing::Creature(c)) => {
+                        let tag = &c.data.object.tag;
+                        let is_tel = tag.eq_ignore_ascii_case(TAG_TORV)
+                            || tag.eq_ignore_ascii_case(TAG_TEL_VEXX)
+                            || tag.eq_ignore_ascii_case(TAG_TEL_TALA)
+                            || tag.eq_ignore_ascii_case(TAG_TEL_KORR);
+                        (is_tel && c.data.stats.faction == FACTION_HOSTILE_1).then_some(oid.0)
+                    }
+                    _ => None,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    let door_locked = find_door_by_tag(runner, TAG_TEL_RING_DOOR).is_some_and(|did| {
+        runner
+            .server
+            .area
+            .as_ref()
+            .and_then(|a| a.get(ObjectId(did)))
+            .is_some_and(|t| matches!(t, Thing::Door(d) if d.locked != 0))
+    });
+    if !door_locked && stale_fighters.is_empty() {
+        return false;
+    }
+    for fid in stale_fighters {
+        let _ = runner.engine_call(
+            "ChangeToStandardFaction",
+            &[Value::Object(fid), Value::Int(FACTION_STANDARD_NEUTRAL as i32)],
+            fid,
+        );
+        runner.clear_all_actions(fid, false);
+        if let Some(Thing::Creature(c)) = runner
+            .server
+            .area
+            .as_mut()
+            .and_then(|a| a.objects.get_mut(&ObjectId(fid)))
+        {
+            c.data.stats.faction = FACTION_STANDARD_NEUTRAL;
+            let full = c.data.object.max_hp.max(1);
+            c.data.object.current_hp = full;
+            c.data.current_hit_points_read = full.min(i16::MAX as u32) as i16;
+        }
+    }
+    if door_locked {
+        set_telos_ring_door_locked(runner, false, Some(true));
+    }
+    restore_exile_weapons_after_unarmed_bout(runner);
     true
 }
 
@@ -865,6 +1064,9 @@ pub fn custom_journal_entry(plot_id: &str, state: i64) -> Option<(&'static str, 
 /// their purse/XP/Championship gear, updates `PR_UFC_RANK`, and triggers their voiced concession
 /// dialogue!
 pub fn try_yield_unarmed_fighter(runner: &mut Runner, id: u32) -> bool {
+    if crate::disturbances::exile_pc(runner) == Some(id) && is_unarmed_ring_bout(runner) {
+        return abort_unarmed_ring_bout_on_ko(runner);
+    }
     let Some(tag) = runner.creature_of(id).map(|c| c.data.object.tag.clone()) else {
         return false;
     };
@@ -1105,40 +1307,44 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
                 + u8::from(get_global(runner, GLOBAL_UFC_OND) > 0);
             Some(Some(i32::from(q > 0)))
         }
-        S_UFC_STAGE1 | S_UFC_GO_TEL => {
+        S_UFC_STAGE1 => {
             stage_telos_dueling_ring_bout(runner, TAG_TORV, owner);
             Some(None)
         }
-        S_UFC_STAGE2 | S_UFC_GO_T2 => {
+        S_UFC_STAGE2 => {
             stage_telos_dueling_ring_bout(runner, TAG_TEL_VEXX, owner);
             Some(None)
         }
-        S_UFC_STAGE3 | S_UFC_GO_T3 => {
+        S_UFC_STAGE3 => {
             stage_telos_dueling_ring_bout(runner, TAG_TEL_TALA, owner);
             Some(None)
         }
-        S_UFC_STAGE4 | S_UFC_GO_T4 => {
+        S_UFC_STAGE4 => {
             stage_telos_dueling_ring_bout(runner, TAG_TEL_KORR, owner);
             Some(None)
         }
-        S_UFC_FIGHT1 => {
+        S_UFC_FIGHT1 | S_UFC_GO_TEL => {
             stage_telos_dueling_ring_bout(runner, TAG_TORV, owner);
             let _ = begin_unarmed_bout(runner, TAG_TORV, owner);
             Some(None)
         }
-        S_UFC_FIGHT2 => {
+        S_UFC_FIGHT2 | S_UFC_GO_T2 => {
             stage_telos_dueling_ring_bout(runner, TAG_TEL_VEXX, owner);
             let _ = begin_unarmed_bout(runner, TAG_TEL_VEXX, owner);
             Some(None)
         }
-        S_UFC_FIGHT3 => {
+        S_UFC_FIGHT3 | S_UFC_GO_T3 => {
             stage_telos_dueling_ring_bout(runner, TAG_TEL_TALA, owner);
             let _ = begin_unarmed_bout(runner, TAG_TEL_TALA, owner);
             Some(None)
         }
-        S_UFC_FIGHT4 => {
+        S_UFC_FIGHT4 | S_UFC_GO_T4 => {
             stage_telos_dueling_ring_bout(runner, TAG_TEL_KORR, owner);
             let _ = begin_unarmed_bout(runner, TAG_TEL_KORR, owner);
+            Some(None)
+        }
+        S_UFC_ABORT => {
+            let _ = recover_stale_locked_telos_ring(runner);
             Some(None)
         }
         S_UFC_RING_RET => {
@@ -1186,13 +1392,40 @@ const KORR_PATROL: [[f32; 3]; 4] = [
     [-24.2, -11.5, NAR_RING_Z],
 ];
 
-/// Gently advances Wandering Bazaar Hawker *Korr*'s promenade patrol in `301nar` so the
-/// Nar Shaddaa Center Ring Bazaar feels alive with moving merchants.
+/// Gently advances Wandering Bazaar Hawker *Korr*'s promenade patrol in `301nar` AND enforces
+/// `207tel` Telos Cantina Dueling Ring runtime invariants (self-healing any stale locked ring door
+/// when no dialogue or bout is active, keeping Exile in control during an active 1v1 bout, and
+/// keeping Classic Combat ring challengers actively attacking).
 pub fn tick_bazaar_patrol(runner: &mut Runner, time_secs: f32) {
-    if !active_module_lower(runner).eq_ignore_ascii_case("301nar") {
+    let module = active_module_lower(runner);
+    let in_dialog = runner.server.dialogue.gui_state != 0 || !runner.server.dialogue.dialogs.is_empty();
+    if module.eq_ignore_ascii_case("207tel") {
+        if !in_dialog {
+            if is_unarmed_ring_bout(runner) {
+                if let Some(exile) = ensure_exile_controls_party(runner) {
+                    park_companions_outside_telos_ring(runner, exile);
+                    for tag in [TAG_TORV, TAG_TEL_VEXX, TAG_TEL_TALA, TAG_TEL_KORR] {
+                        let Some(fid) = find_creature_by_tag(runner, tag) else { continue };
+                        let is_live_hostile = runner.creature_of(fid).is_some_and(|c| {
+                            c.data.object.current_hp > 0 && c.data.stats.faction == FACTION_HOSTILE_1
+                        });
+                        if is_live_hostile && runner.queue_mut(fid).nodes.is_empty() {
+                            let _ = runner.action_call(
+                                fid,
+                                "ActionAttack",
+                                &[Value::Object(exile), Value::Int(0)],
+                                None,
+                            );
+                        }
+                    }
+                }
+            } else {
+                let _ = recover_stale_locked_telos_ring(runner);
+            }
+        }
         return;
     }
-    if runner.server.dialogue.gui_state != 0 || !runner.server.dialogue.dialogs.is_empty() {
+    if !module.eq_ignore_ascii_case("301nar") || in_dialog {
         return;
     }
     let Some(korr_id) = find_creature_by_tag(runner, TAG_KORR) else {
@@ -2250,35 +2483,18 @@ pub fn walk_into_telos_dueling_ring(runner: &mut Runner) {
 /// other 3 ladder fighters to their ringside corners.
 fn stage_telos_dueling_ring_bout(runner: &mut Runner, fighter_tag: &[u8], fallback_owner: u32) {
     ensure_telos_ring_walkmesh(runner);
-    stow_exile_weapons_for_unarmed_bout(runner);
-    let exile_opt = crate::disturbances::exile_pc(runner);
-    let companions: Vec<u32> = runner
-        .server
-        .party
-        .creatures
-        .iter()
-        .copied()
-        .filter(|&id| Some(id) != exile_opt)
-        .collect();
-    for (idx, cid) in companions.into_iter().enumerate() {
-        runner.clear_all_actions(cid, false);
-        let cur = runner
-            .creature_of(cid)
-            .map(|c| c.data.object.position())
-            .unwrap_or(TEL_CANTINA_RETURN);
-        if cur[1] > -20.2 {
-            let dst = TEL_RING_COMPANION_CANTINA_SPOTS[idx % TEL_RING_COMPANION_CANTINA_SPOTS.len()];
-            teleport_creature(runner, cid, dst, FRAC_PI_2);
-        }
-    }
-    let Some(exile) = exile_opt else {
+    let Some(exile) = ensure_exile_controls_party(runner) else {
         return;
     };
+    stow_exile_weapons_for_unarmed_bout(runner);
+    park_companions_outside_telos_ring(runner, exile);
     let fighter = find_creature_by_tag(runner, fighter_tag).unwrap_or(fallback_owner);
     if active_module_lower(runner).eq_ignore_ascii_case("207tel") {
-        // Seal the cage blast door during the 1v1 bout (unlocked & opened automatically on yield!).
+        let _ = spawn_telos_ring_door(runner);
+        // Seal the cage blast door during the 1v1 bout (unlocked & opened automatically on yield/KO/abort!).
         set_telos_ring_door_locked(runner, true, Some(false));
-        // Park non-active challengers cleanly at their ringside corners so the central mat is open.
+        // Park non-active challengers cleanly at their ringside corners & ensure only the active
+        // challenger can be hostile during the 1v1 bout.
         for (tag, pos, yaw) in [
             (TAG_TORV, TEL_RING_TORV_HOME, 0.40),
             (TAG_TEL_VEXX, TEL_RING_VEXX_HOME, 2.45),
@@ -2288,8 +2504,39 @@ fn stage_telos_dueling_ring_bout(runner: &mut Runner, fighter_tag: &[u8], fallba
             if !tag.eq_ignore_ascii_case(fighter_tag)
                 && let Some(other_id) = find_creature_by_tag(runner, tag)
             {
+                if runner
+                    .creature_of(other_id)
+                    .is_some_and(|c| c.data.stats.faction == FACTION_HOSTILE_1)
+                {
+                    let _ = runner.engine_call(
+                        "ChangeToStandardFaction",
+                        &[Value::Object(other_id), Value::Int(FACTION_STANDARD_NEUTRAL as i32)],
+                        other_id,
+                    );
+                    if let Some(Thing::Creature(c)) = runner
+                        .server
+                        .area
+                        .as_mut()
+                        .and_then(|a| a.objects.get_mut(&ObjectId(other_id)))
+                    {
+                        c.data.stats.faction = FACTION_STANDARD_NEUTRAL;
+                    }
+                }
                 teleport_creature(runner, other_id, pos, yaw);
             }
+        }
+        if let Some(Thing::Creature(c)) = runner
+            .server
+            .area
+            .as_mut()
+            .and_then(|a| a.objects.get_mut(&ObjectId(fighter)))
+        {
+            let full = c.data.object.max_hp.max(1);
+            c.data.object.current_hp = full;
+            c.data.current_hit_points_read = full.min(i16::MAX as u32) as i16;
+            c.data.object.plot = 0;
+            c.data.object.min_one_hp = 0;
+            c.data.commandable = 1;
         }
         teleport_creature(runner, exile, TEL_RING_PC, 0.0);
         teleport_creature(runner, fighter, TEL_RING_OPP, PI);
@@ -2417,16 +2664,19 @@ fn migrate_legacy_207tel_ring_objects(runner: &mut Runner) {
     }
 
     // 3. Ensure the single real bidirectional `DOR_TEL14` door exists flush in the north wall and
-    //    is unlocked whenever no 1v1 cage bout is currently active!
+    //    self-heal any stale-locked ring door (unlock + open + restore weapons) when no active
+    //    1v1 cage bout is currently underway!
     let door_id = spawn_telos_ring_door(runner);
-    if !is_unarmed_ring_bout(runner)
-        && let Some(area) = runner.server.area.as_mut()
-        && let Some(Thing::Door(d)) = area.objects.get_mut(&ObjectId(door_id))
-    {
-        d.locked = 0;
-        d.is_static = 0;
-        d.generic_type = TEL_RING_DOOR_GENERIC_TYPE;
-        d.visible_model = 1;
+    if !is_unarmed_ring_bout(runner) {
+        let _ = recover_stale_locked_telos_ring(runner);
+        if let Some(area) = runner.server.area.as_mut()
+            && let Some(Thing::Door(d)) = area.objects.get_mut(&ObjectId(door_id))
+        {
+            d.locked = 0;
+            d.is_static = 0;
+            d.generic_type = TEL_RING_DOOR_GENERIC_TYPE;
+            d.visible_model = 1;
+        }
     }
 
     // 4. Relocate any legacy ring NPCs cleanly to their new Octagon Cage perimeter spots (while
@@ -3443,7 +3693,10 @@ pub fn build_torv_dlg() -> Dlg {
         reply_node("Good bout, Torv. I'm staying in the ring hall for the next challenger.", "", vec![]),
         reply_node("[Raise Fists - FIGHT!]", S_UFC_FIGHT1, vec![]),
     ];
-    wrap_dlg(vec![link(0, S_UFC_IS_TEL), rlink(1)], entries, replies)
+    let mut dlg = wrap_dlg(vec![link(0, S_UFC_IS_TEL), rlink(1)], entries, replies);
+    dlg.end_conversation = res(S_UFC_ABORT);
+    dlg.end_abort = res(S_UFC_ABORT);
+    dlg
 }
 
 /// 6b. Telos Cantina Duros Ring Announcer & Promoter — *Jax Vorn* (`pr_tel_ann`, `207tel`).
@@ -3513,14 +3766,20 @@ pub fn build_telos_announcer_dlg() -> Dlg {
         reply_node("[Raise Fists - FIGHT!]", S_UFC_FIGHT4, vec![]),
         reply_node("I'm stepping back out to the Cantina.", S_UFC_RING_RET, vec![]),
     ];
-    wrap_dlg(vec![link(0, S_UFC_IS_T4), rlink(1)], entries, replies)
+    let mut dlg = wrap_dlg(vec![link(0, S_UFC_IS_T4), rlink(1)], entries, replies);
+    dlg.end_conversation = res(S_UFC_ABORT);
+    dlg.end_abort = res(S_UFC_ABORT);
+    dlg
 }
 
 /// 6c. Booming In-Ring Announcer Intro (`pr_ann_in1`..`pr_ann_in4`) — Duros VO.
 pub fn build_announcer_intro_dlg(vo: &str, callout: &str, start_fight_script: &str) -> Dlg {
     let entries = vec![voiced_entry(callout, vo, "", vec![rlink(0)])];
     let replies = vec![reply_node("[Raise Fists - FIGHT!]", start_fight_script, vec![])];
-    wrap_dlg(vec![rlink(0)], entries, replies)
+    let mut dlg = wrap_dlg(vec![rlink(0)], entries, replies);
+    dlg.end_conversation = res(S_UFC_ABORT);
+    dlg.end_abort = res(S_UFC_ABORT);
+    dlg
 }
 
 /// 6d. Telos Ladder Bout 2 — *Vexx the Bruiser* (`pr_tel_vexx`, `207tel`).
@@ -3552,7 +3811,10 @@ pub fn build_telos_vexx_dlg() -> Dlg {
         reply_node("Good fight, Vexx. I'm ready for Tala Ren next.", "", vec![]),
         reply_node("[Raise Fists - FIGHT!]", S_UFC_FIGHT2, vec![]),
     ];
-    wrap_dlg(vec![link(0, S_UFC_IS_T2), rlink(1)], entries, replies)
+    let mut dlg = wrap_dlg(vec![link(0, S_UFC_IS_T2), rlink(1)], entries, replies);
+    dlg.end_conversation = res(S_UFC_ABORT);
+    dlg.end_abort = res(S_UFC_ABORT);
+    dlg
 }
 
 /// 6e. Telos Ladder Bout 3 — *Tala Ren* (`pr_tel_tala`, `207tel`).
@@ -3584,7 +3846,10 @@ pub fn build_telos_tala_dlg() -> Dlg {
         reply_node("Respect, Tala. Korr is next.", "", vec![]),
         reply_node("[Raise Fists - FIGHT!]", S_UFC_FIGHT3, vec![]),
     ];
-    wrap_dlg(vec![link(0, S_UFC_IS_T3), rlink(1)], entries, replies)
+    let mut dlg = wrap_dlg(vec![link(0, S_UFC_IS_T3), rlink(1)], entries, replies);
+    dlg.end_conversation = res(S_UFC_ABORT);
+    dlg.end_abort = res(S_UFC_ABORT);
+    dlg
 }
 
 /// 6f. Telos Ladder Bout 4 (Telos Cantina Championship) — *Korr "The Anvil"* (`pr_tel_korr`, `207tel`).
@@ -3616,7 +3881,10 @@ pub fn build_telos_korr_dlg() -> Dlg {
         reply_node("Honor fighting you, Korr.", "", vec![]),
         reply_node("[Raise Fists - FIGHT!]", S_UFC_FIGHT4, vec![]),
     ];
-    wrap_dlg(vec![link(0, S_UFC_IS_T4), rlink(1)], entries, replies)
+    let mut dlg = wrap_dlg(vec![link(0, S_UFC_IS_T4), rlink(1)], entries, replies);
+    dlg.end_conversation = res(S_UFC_ABORT);
+    dlg.end_abort = res(S_UFC_ABORT);
+    dlg
 }
 
 /// 7. Qualifier #2 — *Sera Vane* (`pr_ufc_sera`, Dantooine `601dan`).
@@ -4623,6 +4891,260 @@ mod tests {
                 checked += 1;
             }
             assert!(checked >= 1, "{module}: checked at least 1 Phase A entity");
+        }
+    }
+
+    #[test]
+    fn telos_arena_end_to_end_dialogue_companion_start_ko_victory_and_stale_recovery() {
+        let mut r = minimal_runner("207tel");
+        ensure_module_spawns(&mut r);
+        let exile = crate::disturbances::exile_pc(&r).expect("exile");
+        let ann_id = find_creature_by_tag(&r, TAG_TEL_ANN).expect("Jax Vorn");
+        let door_id = find_door_by_tag(&r, TAG_TEL_RING_DOOR).expect("DOR_TEL14");
+
+        // Equip main-hand and off-hand weapons on Exile to verify stow + restore across abort, KO, and victory.
+        let mh_id = r.server.ids.allocate(false);
+        let mut mh = tsl_world::Item::new(mh_id);
+        mh.object.tag = b"arena_e2e_mh".to_vec();
+        let oh_id = r.server.ids.allocate(false);
+        let mut oh = tsl_world::Item::new(oh_id);
+        oh.object.tag = b"arena_e2e_oh".to_vec();
+        if let Some(Thing::Creature(c)) = r.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(exile)) {
+            c.data.equipment.push((SLOT_RIGHTWEAPON, mh));
+            c.data.equipment.push((SLOT_LEFTWEAPON, oh));
+        }
+
+        // Add companion Atton standing inside the octagon AND make Atton the active controlled leader!
+        let atton_id = r.server.ids.allocate(false);
+        let mut atton = tsl_world::Creature::new(atton_id);
+        atton.object.tag = b"atton".to_vec();
+        atton.party_member = 1;
+        atton.object.max_hp = 120;
+        atton.object.current_hp = 120;
+        atton.object.set_position([28.0, -14.0, TEL_RING_Z].map(f32::to_bits), false);
+        r.server.register_creature(atton, None);
+        r.server.party.creatures.push(atton_id.0);
+        r.server.party.npcs = vec![-1, 0];
+        r.server.party.client_slots = vec![atton_id.0, exile];
+        r.server.party.controlled = Some(atton_id.0);
+        r.server.state_mut(exile).perception.stealth_mode = 1;
+        r.server.dialogue.client_known_below = u32::MAX;
+
+        let mut quiet = crate::script::Quiet;
+
+        // 1. Start REAL dialogue with Jax Vorn while controlling companion Atton + Exile stealthed!
+        assert!(
+            crate::dialogue::start(&mut r, &mut quiet, ann_id, atton_id.0, DLG_TEL_ANN, 0),
+            "Jax Vorn dialogue must start cleanly"
+        );
+        crate::dialogue::skip(&mut r, ann_id);
+        crate::dialogue::update(&mut r, &mut quiet);
+        let e1 = r.server.dialogue.owned(ann_id).and_then(|d| d.shown.as_ref()).expect("E1 shown").entry;
+        // Pick link 0 -> [Bout 1 - Bare-Handed] -> E2 runs S_UFC_STAGE1!
+        assert_ne!(
+            crate::dialogue::reply_dialog(&mut r, &mut quiet, ann_id, crate::dialogue::PLAYER, 0, 0, e1, 0),
+            0
+        );
+        crate::dialogue::skip(&mut r, ann_id);
+        crate::dialogue::update(&mut r, &mut quiet);
+
+        // Staging MUST switch control back to Exile, clear stealth, park Atton outside, stow weapons, lock door!
+        assert_eq!(r.server.party.controlled_creature(), exile, "staging must switch control to Exile");
+        assert_eq!(r.server.party.client_slots.first().copied(), Some(exile), "Exile must be client_slots[0]");
+        assert_eq!(r.server.state(exile).unwrap().perception.stealth_mode, 0, "staging must clear Exile stealth");
+        assert!(r.creature_of(exile).unwrap().data.equipment.iter().all(|(s, _)| *s != SLOT_RIGHTWEAPON && *s != SLOT_LEFTWEAPON));
+        let atton_pos = r.creature_of(atton_id.0).unwrap().data.object.position();
+        assert!(atton_pos[1] <= -20.2, "Atton must be parked outside ring in Cantina, got {atton_pos:?}");
+        if let Some(Thing::Door(d)) = r.server.area.as_ref().unwrap().get(ObjectId(door_id)) {
+            assert_eq!(d.locked, 1, "staged ring door must lock");
+            assert_eq!(d.open_state, crate::door::CLOSED, "staged ring door must close");
+        }
+
+        // 2. Aborting after staging (`S_UFC_ABORT` via `end_abort`/`end_conversation`) must unlock door & restore weapons!
+        assert_eq!(run_custom_dialogue_script(&mut r, S_UFC_ABORT, ann_id), Some(None));
+        if let Some(Thing::Door(d)) = r.server.area.as_ref().unwrap().get(ObjectId(door_id)) {
+            assert_eq!(d.locked, 0, "abort must unlock ring door");
+            assert_ne!(d.open_state, crate::door::CLOSED, "abort must open ring door");
+        }
+        assert!(
+            r.creature_of(exile).unwrap().data.equipment.iter().any(|(s, it)| *s == SLOT_RIGHTWEAPON && it.object.id == mh_id),
+            "abort must restore mainhand weapon"
+        );
+        // Clean up open dialogue handle before starting full fight dialogue.
+        crate::dialogue::destroy_object(&mut r, ann_id);
+        let ann_id = find_creature_by_tag(&r, TAG_TEL_ANN).unwrap();
+
+        // 3. Full real dialogue -> [Bout 1] -> [Raise Fists - FIGHT!] across ALL 4 ladder bouts!
+        for (tier_idx, (reply_link, tag)) in [
+            (1u8, (0i32, TAG_TORV)),
+            (2u8, (1i32, TAG_TEL_VEXX)),
+            (3u8, (2i32, TAG_TEL_TALA)),
+            (4u8, (3i32, TAG_TEL_KORR)),
+        ] {
+            // Even if player swapped to companion before talking, starting a bout switches cleanly back to Exile.
+            r.server.party.controlled = Some(atton_id.0);
+            r.server.party.client_slots = vec![atton_id.0, exile];
+            teleport_creature(&mut r, atton_id.0, [28.0, -14.0, TEL_RING_Z], 0.0);
+            r.server.state_mut(exile).perception.stealth_mode = 1;
+
+            assert!(
+                crate::dialogue::start(&mut r, &mut quiet, ann_id, atton_id.0, DLG_TEL_ANN, 0),
+                "Bout {tier_idx}: Jax Vorn dialogue must start"
+            );
+            crate::dialogue::skip(&mut r, ann_id);
+            crate::dialogue::update(&mut r, &mut quiet);
+            let entry_menu = r.server.dialogue.owned(ann_id).and_then(|d| d.shown.as_ref()).unwrap().entry;
+            assert_ne!(
+                crate::dialogue::reply_dialog(&mut r, &mut quiet, ann_id, crate::dialogue::PLAYER, reply_link, 0, entry_menu, 0),
+                0,
+                "Bout {tier_idx}: selecting bout link {reply_link} must advance to staging callout"
+            );
+            crate::dialogue::skip(&mut r, ann_id);
+            crate::dialogue::update(&mut r, &mut quiet);
+            let entry_stage = r.server.dialogue.owned(ann_id).and_then(|d| d.shown.as_ref()).unwrap().entry;
+            // Pick [Raise Fists - FIGHT!] (reply link 0 on the staging entry)!
+            assert_ne!(
+                crate::dialogue::reply_dialog(&mut r, &mut quiet, ann_id, crate::dialogue::PLAYER, 0, 0, entry_stage, 0),
+                0,
+                "Bout {tier_idx}: [Raise Fists - FIGHT!] must execute S_UFC_FIGHT{tier_idx}"
+            );
+            crate::dialogue::update(&mut r, &mut quiet);
+            assert_eq!(r.server.dialogue.gui_state, 0, "Bout {tier_idx}: conversation must close cleanly after FIGHT!");
+
+            let fid = find_creature_by_tag(&r, tag).unwrap();
+            assert!(is_unarmed_ring_bout(&r), "Bout {tier_idx}: unarmed ring bout must be active");
+            assert!(active_solo_ring_bout_in_server(&r.server), "Bout {tier_idx}: solo ring bout must be active");
+            assert_eq!(r.server.party.controlled_creature(), exile, "Bout {tier_idx}: Exile must control party");
+            assert_eq!(r.server.state(exile).unwrap().perception.stealth_mode, 0, "Bout {tier_idx}: stealth cleared");
+            assert!(
+                r.creature_of(atton_id.0).unwrap().data.object.position()[1] <= -20.2,
+                "Bout {tier_idx}: companion parked outside locked cage"
+            );
+            let exile_p = r.creature_of(exile).unwrap().data.object.position();
+            let foe = &r.creature_of(fid).unwrap().data;
+            let foe_p = foe.object.position();
+            assert!((exile_p[0] - TEL_RING_PC[0]).abs() < 0.05 && (foe_p[0] - TEL_RING_OPP[0]).abs() < 0.05);
+            assert_eq!(foe.stats.faction, FACTION_HOSTILE_1, "Bout {tier_idx}: foe must be HOSTILE_1");
+            assert!(foe.object.current_hp > 0 && foe.object.min_one_hp == 0 && foe.object.plot == 0);
+            assert_eq!(foe.scripts[0], b"k_def_heartbt01", "Bout {tier_idx}: combat AI heartbeat script attached");
+            assert_eq!(foe.scripts[1], b"k_def_percept01", "Bout {tier_idx}: combat AI perception script attached");
+            assert_eq!(foe.scripts[3], b"k_def_attacked01", "Bout {tier_idx}: combat AI attacked script attached");
+            assert!(
+                !r.queue_mut(fid).nodes.is_empty(),
+                "Bout {tier_idx}: opponent must immediately have ActionAttack queued"
+            );
+            if let Some(Thing::Door(d)) = r.server.area.as_ref().unwrap().get(ObjectId(door_id)) {
+                assert_eq!(d.locked, 1, "Bout {tier_idx}: ring door locked during active bout");
+            }
+
+            // On Bout 1, also prove Classic Combat Exile KO (`try_yield_unarmed_fighter(exile)`)
+            // clamps Exile to 1 HP, stands down Torv, unlocks/opens door, and restores weapons!
+            if tier_idx == 1 {
+                assert!(try_yield_unarmed_fighter(&mut r, exile), "Exile KO in active bout must be non-lethal");
+                assert!(!is_unarmed_ring_bout(&r));
+                assert_eq!(r.creature_of(exile).unwrap().data.object.current_hp, 1);
+                assert_eq!(r.creature_of(fid).unwrap().data.stats.faction, FACTION_STANDARD_NEUTRAL);
+                if let Some(Thing::Door(d)) = r.server.area.as_ref().unwrap().get(ObjectId(door_id)) {
+                    assert_eq!(d.locked, 0, "Exile KO must unlock ring door");
+                    assert_ne!(d.open_state, crate::door::CLOSED, "Exile KO must open ring door");
+                }
+                assert!(
+                    r.creature_of(exile).unwrap().data.equipment.iter().any(|(s, it)| *s == SLOT_RIGHTWEAPON && it.object.id == mh_id),
+                    "Exile KO must restore stowed weapons"
+                );
+                // Re-enter Bout 1 cleanly for Victory!
+                run_custom_dialogue_script(&mut r, S_UFC_FIGHT1, ann_id);
+                assert!(is_unarmed_ring_bout(&r));
+            }
+
+            // Victory -> yields non-lethally, unlocks & opens door, restores weapons, advances ladder!
+            assert!(try_yield_unarmed_fighter(&mut r, fid), "Bout {tier_idx}: foe yield must succeed");
+            assert!(!is_unarmed_ring_bout(&r), "Bout {tier_idx}: bout ends on victory");
+            assert_eq!(telos_ladder_tier(&r), tier_idx, "Bout {tier_idx}: ladder tier advances");
+            if let Some(Thing::Door(d)) = r.server.area.as_ref().unwrap().get(ObjectId(door_id)) {
+                assert_eq!(d.locked, 0, "Bout {tier_idx}: victory unlocks door");
+                assert_ne!(d.open_state, crate::door::CLOSED, "Bout {tier_idx}: victory opens door");
+            }
+            let eq = &r.creature_of(exile).unwrap().data.equipment;
+            assert!(eq.iter().any(|(s, it)| *s == SLOT_RIGHTWEAPON && it.object.id == mh_id));
+            assert!(eq.iter().any(|(s, it)| *s == SLOT_LEFTWEAPON && it.object.id == oh_id));
+            // Clear queued concession dialogue action so next Jax Vorn dialogue starts cleanly.
+            r.clear_all_actions(fid, false);
+        }
+
+        // 4. Stale-locked ring recovery (broken save with locked door + 0-HP hostile fighter remnant + stowed weapons):
+        let torv = find_creature_by_tag(&r, TAG_TORV).unwrap();
+        stow_exile_weapons_for_unarmed_bout(&mut r);
+        set_telos_ring_door_locked(&mut r, true, Some(false));
+        if let Some(Thing::Creature(c)) = r.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(torv)) {
+            c.data.stats.faction = FACTION_HOSTILE_1;
+            c.data.object.current_hp = 0;
+        }
+        assert!(!is_unarmed_ring_bout(&r), "0-HP fighter must not count as active bout");
+        tick_bazaar_patrol(&mut r, 1.0);
+        if let Some(Thing::Door(d)) = r.server.area.as_ref().unwrap().get(ObjectId(door_id)) {
+            assert_eq!(d.locked, 0, "stale-locked ring must auto-unlock on tick");
+            assert_ne!(d.open_state, crate::door::CLOSED, "stale-locked ring must auto-open on tick");
+        }
+        assert_eq!(r.creature_of(torv).unwrap().data.stats.faction, FACTION_STANDARD_NEUTRAL);
+        assert!(r.creature_of(torv).unwrap().data.object.current_hp > 0);
+        assert!(
+            r.creature_of(exile).unwrap().data.equipment.iter().any(|(s, it)| *s == SLOT_RIGHTWEAPON && it.object.id == mh_id),
+            "stale-locked recovery must restore stowed weapons"
+        );
+
+        // 5. Live retail `207tel` verification: reputation <= 10 AND walkmesh LOS clear between TEL_RING_PC & TEL_RING_OPP!
+        let game = [
+            std::env::var_os("TSL_GAME_DIR").map(std::path::PathBuf::from),
+            Some(std::path::PathBuf::from(
+                r"D:\SteamLibrary\steamapps\common\Knights of the Old Republic II",
+            )),
+            Some(std::path::PathBuf::from(
+                r"C:\Program Files (x86)\Steam\steamapps\common\Knights of the Old Republic II",
+            )),
+        ]
+        .into_iter()
+        .flatten()
+        .find(|p| p.join("chitin.key").is_file());
+        if let Some(game) = game {
+            let defs = crate::script::definitions(&game).expect("nwscript defs");
+            let server = Server::load_module(&game, "207tel").expect("load 207tel");
+            let mut lr = Runner::new(server, defs);
+            ensure_module_spawns(&mut lr);
+            let lpc = lr.server.ids.allocate(false);
+            let mut pc = tsl_world::Creature::new(lpc);
+            pc.object.tag = b"exile_live_arena".to_vec();
+            pc.object.max_hp = 200;
+            pc.object.current_hp = 200;
+            pc.current_hit_points_read = 200;
+            pc.stats.is_pc = 1;
+            pc.player_created = 1;
+            pc.party_member = 1;
+            pc.stats.faction = 2; // PC faction
+            lr.server.register_creature(pc, None);
+            lr.server.party.creatures.push(lpc.0);
+            lr.server.party.controlled = Some(lpc.0);
+
+            let live_ann = find_creature_by_tag(&lr, TAG_TEL_ANN).unwrap();
+            let live_torv = find_creature_by_tag(&lr, TAG_TORV).unwrap();
+            run_custom_dialogue_script(&mut lr, S_UFC_FIGHT1, live_ann);
+            assert!(is_unarmed_ring_bout(&lr));
+            let rep = lr.reputation(live_torv, lpc.0).unwrap_or(50);
+            assert!(rep <= 10, "live 207tel Torv reputation toward Exile must be hostile (<= 10), got {rep}");
+            let area = lr.server.area.as_ref().unwrap();
+            let pc_eye = [TEL_RING_PC[0], TEL_RING_PC[1], TEL_RING_PC[2] + 1.35];
+            let opp_eye = [TEL_RING_OPP[0], TEL_RING_OPP[1], TEL_RING_OPP[2] + 1.35];
+            let los = tsl_walkmesh::clear_line_of_sight_whole(
+                &area.walkmesh,
+                area,
+                pc_eye,
+                opp_eye,
+                vec![lpc.0, live_torv],
+                None,
+                false,
+            )
+            .expect("walkmesh LOS check");
+            assert!(los.clear, "live 207tel walkmesh LOS between TEL_RING_PC and TEL_RING_OPP must be clear!");
         }
     }
 }

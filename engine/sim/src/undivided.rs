@@ -61,6 +61,121 @@ const S_VIS_UND_END: &str = "pr_vis_und_end";
 /// Royal amethyst smoke color for Visas's Ravager (`851nih46`) Undivided meditation.
 pub const VISAS_PURPLE_SMOKE_RGB: [f32; 3] = [0.64, 0.24, 0.94];
 
+/// Canonical Balance Zone alignment bounds (`good_evil` on KOTOR II's `0..=100` scale).
+/// Matches `undivided_tier`'s balanced neutral zone (`30..=70`, spanning KOTOR II's `41..=60`
+/// neutral center and gentle Light/Dark tilts up to 30 / 70) so Force Sight aligns seamlessly
+/// with the Character Sheet's `"UNDIVIDED BALANCE"` zone.
+pub const BALANCE_ZONE_MIN: u16 = 30;
+pub const BALANCE_ZONE_MAX: u16 = 70;
+
+/// Total alignment experience at which Balance Zone Force Sight purple reaches peak saturation
+/// and full glow intensity (`alpha = 1.0`, matching vanilla 100 LS / 0 DS peak luminosity).
+pub const FORCE_SIGHT_PURPLE_FULL_POINTS: u32 = 100;
+
+/// Weight applied to each `PR_UNDIVIDED_PTS` choice so pure Undivided decisions grow the purple
+/// Force Sight aura smoothly alongside `G_PC_Light_Total + G_PC_Dark_Total`.
+pub const FORCE_SIGHT_UNDIVIDED_PT_WEIGHT: u32 = 8;
+
+/// Returns `true` when `good_evil` (`0..=100`) lies inside the canonical Balance Zone (`30..=70`).
+#[inline]
+pub fn in_balance_zone(good_evil: u16) -> bool {
+    (BALANCE_ZONE_MIN..=BALANCE_ZONE_MAX).contains(&good_evil)
+}
+
+/// Identifies the Exile PC's object id independent of which party member is currently controlled
+/// (e.g. when Kreia is the controlled leader viewing the Exile through Force Sight).
+pub fn exile_id(server: &Server) -> Option<u32> {
+    let area = server.area.as_ref()?;
+    for &id in &server.party.creatures {
+        if area.creature(ObjectId(id)).is_some_and(|c| c.data.player_created != 0) {
+            return Some(id);
+        }
+    }
+    for &oid in &area.list {
+        if area.creature(oid).is_some_and(|c| c.data.player_created != 0) {
+            return Some(oid.0);
+        }
+    }
+    server.party.creatures.first().copied().filter(|&id| {
+        server.party.npc_of(id).is_none_or(|n| n < 0)
+            || area.creature(ObjectId(id)).is_some_and(|c| c.data.stats.is_pc != 0)
+    })
+}
+
+/// Computes total accumulated alignment experience from `G_PC_Light_Total + G_PC_Dark_Total` plus
+/// weighted `PR_UNDIVIDED_PTS` so Light, Dark, and pure Undivided choices all deepen the Exile's
+/// Balance Zone purple Force Sight aura.
+pub fn total_alignment_points(server: &Server) -> u32 {
+    let ls_tot = u32::from(get_global(server, "G_PC_Light_Total"));
+    let ds_tot = u32::from(get_global(server, "G_PC_Dark_Total"));
+    let und_pts = u32::from(get_global(server, GLOBAL_UNDIVIDED_PTS));
+    ls_tot
+        .saturating_add(ds_tot)
+        .saturating_add(und_pts.saturating_mul(FORCE_SIGHT_UNDIVIDED_PT_WEIGHT))
+}
+
+/// Progressive Balance Zone purple Force Sight colour `[r, g, b, a]` for `total_points`:
+/// - At `0` points: clearly recognizable soft lavender-amethyst tint (`[0.56, 0.38, 0.78]`) with
+///   minimal additive glow (`alpha = 0.10`, never blasting neon at game start).
+/// - Ramps smoothly across `0..=100` total alignment points into vivid royal amethyst-violet
+///   (`[0.48, 0.07, 1.00]`) at peak glow (`alpha = 1.00`), matching vanilla pure LS/DS intensity
+///   without clipping bright skin/robes into pink/magenta.
+pub fn balance_zone_purple_colour(total_points: u32) -> [f32; 4] {
+    let t = (total_points as f32 / FORCE_SIGHT_PURPLE_FULL_POINTS as f32).clamp(0.0, 1.0);
+    // Gentle power curve on glow alpha (`0.10 -> 0.48 @ 50pts -> 1.00 @ 100pts`) so 0, mid, and
+    // high alignment tiers remain visually distinct across both dark robes and bright skin.
+    let t_glow = t.powf(1.25);
+    let r = 0.56 + (0.48 - 0.56) * t;
+    let g = 0.38 + (0.07 - 0.38) * t;
+    let b = 0.78 + (1.00 - 0.78) * t;
+    let a = 0.10 + (1.00 - 0.10) * t_glow;
+    [r, g, b, a]
+}
+
+/// Returns the Balance Zone progressive purple Force Sight highlight colour `[r, g, b, a]` for
+/// `creature_id`, or `None` when vanilla KOTOR II alignment colours (`alignment_colour(good_evil)`)
+/// apply untouched:
+/// - Droids (`race == 5`): always `None` (never Force Sight highlighted).
+/// - **Exile:** Whenever `good_evil` is in the Balance Zone (`30..=70`), ALWAYS returns progressive
+///   purple scaled by [`total_alignment_points`] — even at `0` total points! Outside `30..=70`
+///   (pure Light Side `> 70` or pure Dark Side `< 30`), returns `None` (vanilla blue / red).
+/// - **Force-bonded Visas Marr:** When Visas is in the party (or `undivided_tier >= 1`) and BOTH
+///   Visas and the Exile are in the Balance Zone (`30..=70`), shares the Exile's progressive purple
+///   aura; outside `30..=70`, returns `None` (vanilla blue / red).
+/// - **All other NPCs** (Kreia, Atton, Bao-Dur, neutral citizens, enemies): always `None`.
+pub fn force_sight_override_colour(server: &Server, creature_id: u32) -> Option<[f32; 4]> {
+    let area = server.area.as_ref()?;
+    let cr = area.creature(ObjectId(creature_id))?;
+    if cr.data.stats.race == 5 {
+        return None;
+    }
+    let pc_id = exile_id(server);
+    let is_exile = pc_id == Some(creature_id)
+        || cr.data.player_created != 0
+        || (cr.data.stats.is_pc != 0 && server.party.npc_of_creature(creature_id).is_none());
+    let ge = cr.data.stats.good_evil;
+
+    if is_exile {
+        if in_balance_zone(ge) {
+            return Some(balance_zone_purple_colour(total_alignment_points(server)));
+        }
+        return None;
+    }
+
+    if cr.data.object.tag.eq_ignore_ascii_case(b"visasmarr") && in_balance_zone(ge) {
+        let in_party =
+            server.party.creatures.contains(&creature_id) || cr.data.party_member != 0;
+        let pc_in_balance = pc_id
+            .and_then(|id| area.creature(ObjectId(id)))
+            .is_some_and(|pc| in_balance_zone(pc.data.stats.good_evil));
+        if (in_party && pc_in_balance) || undivided_tier(server, creature_id) >= 1 {
+            return Some(balance_zone_purple_colour(total_alignment_points(server)));
+        }
+    }
+
+    None
+}
+
 fn ensure_number_global(server: &mut Server, name: &str) {
     let bytes = name.as_bytes();
     if globals::find(&server.globals, bytes).is_none() {
@@ -750,5 +865,128 @@ mod tests {
         }));
         let p = build_party_undivided_dlg();
         assert_eq!(p.starting.len(), 6);
+    }
+
+    fn test_server_with_party() -> (Server, u32, u32, u32, u32, u32) {
+        let mut s = Server::blank_for_test();
+        let masks = tsl_walkmesh::MaterialMasks { walkable: 0, walk_check: 0, line_of_sight: 0, all: 0 };
+        let wm = tsl_walkmesh::Area::new(
+            &tsl_formats::lyt::Layout::default(),
+            tsl_walkmesh::SurfaceMaterials::from_masks(masks),
+            |_| Ok(None),
+        )
+        .unwrap();
+        let mut area = crate::area::Area::new(tsl_world::Area::new(ObjectId(1)), wm);
+        let mut insert_cr = |raw_id: u32, tag: &[u8], ge: u16, race: u16, player_created: u32, party_member: u32| {
+            let oid = ObjectId(raw_id);
+            let mut c = tsl_world::Creature::new(oid);
+            c.object.tag = tag.to_vec();
+            c.stats.good_evil = ge;
+            c.stats.race = race;
+            c.player_created = player_created;
+            c.stats.is_pc = player_created;
+            c.party_member = party_member;
+            area.list.push(oid);
+            area.objects.insert(
+                oid,
+                Thing::Creature(Box::new(crate::area::Creature {
+                    data: c,
+                    pathfind: tsl_walkmesh::Walker::new(raw_id, 0.4, 0.4, 1.8),
+                })),
+            );
+            raw_id
+        };
+        let exile = insert_cr(0x8000_0001, b"exile", 50, 6, 1, 1);
+        let kreia = insert_cr(0x8000_0002, b"kreia", 50, 6, 0, 1);
+        let visas = insert_cr(0x8000_0003, b"visasmarr", 50, 6, 0, 1);
+        let atton = insert_cr(0x8000_0004, b"atton", 50, 6, 0, 1);
+        let t3m4 = insert_cr(0x8000_0005, b"t3m4", 50, 5, 0, 1);
+        s.area = Some(area);
+        s.party.creatures = vec![exile, kreia, visas, atton, t3m4];
+        s.party.npcs = vec![-1, 6, 9, 0, 7];
+        (s, exile, kreia, visas, atton, t3m4)
+    }
+
+    #[test]
+    fn force_sight_balance_zone_purple_even_at_zero_and_scales_progressively() {
+        let (mut s, exile, kreia, visas, atton, t3m4) = test_server_with_party();
+
+        // 1. Even at 0 total alignment points, Exile in Balance Zone (30..=70) renders soft lavender purple
+        //    with minimal glow intensity (alpha in 0.08..=0.14).
+        for ge in [BALANCE_ZONE_MIN, 40, 50, 60, BALANCE_ZONE_MAX] {
+            if let Some(Thing::Creature(c)) = s.area.as_mut().unwrap().objects.get_mut(&ObjectId(exile)) {
+                c.data.stats.good_evil = ge;
+            }
+            let c0 = force_sight_override_colour(&s, exile)
+                .expect("Exile in Balance Zone must be purple even at 0 total alignment points");
+            assert!(c0[2] > c0[0] && c0[0] > c0[1], "0-pt Balance Zone must be purple hue (B>R>G), got {c0:?}");
+            assert!(
+                (0.08..=0.14).contains(&c0[3]),
+                "0-pt Balance Zone glow alpha must be subtle (0.08..=0.14), got {}",
+                c0[3]
+            );
+        }
+        if let Some(Thing::Creature(c)) = s.area.as_mut().unwrap().objects.get_mut(&ObjectId(exile)) {
+            c.data.stats.good_evil = 50;
+        }
+        let c0 = force_sight_override_colour(&s, exile).unwrap();
+
+        // 2. Pure Undivided choices (`PR_UNDIVIDED_PTS`) grow the purple aura even with 0 LS/DS totals.
+        set_global(&mut s, GLOBAL_UNDIVIDED_PTS, 3);
+        let c_und = force_sight_override_colour(&s, exile).unwrap();
+        assert!(c_und[3] > c0[3], "PR_UNDIVIDED_PTS must increase glow alpha ({} -> {})", c0[3], c_und[3]);
+        assert!(c_und[1] < c0[1] && c_und[2] > c0[2], "PR_UNDIVIDED_PTS must deepen purple saturation");
+
+        // 3. Mid total alignment (ls=25, ds=25, und=0 -> total=50) vs High total alignment (ls=50, ds=50 -> total=100).
+        set_global(&mut s, GLOBAL_UNDIVIDED_PTS, 0);
+        set_global(&mut s, "G_PC_Light_Total", 25);
+        set_global(&mut s, "G_PC_Dark_Total", 25);
+        let c_mid = force_sight_override_colour(&s, exile).unwrap();
+
+        set_global(&mut s, "G_PC_Light_Total", 50);
+        set_global(&mut s, "G_PC_Dark_Total", 50);
+        let c_high = force_sight_override_colour(&s, exile).unwrap();
+
+        assert!(c0[3] < c_mid[3] && c_mid[3] < c_high[3], "alpha must ramp strictly: 0={} < mid={} < high={}", c0[3], c_mid[3], c_high[3]);
+        assert!((c_high[3] - 1.0).abs() < 1e-5, "peak purple alpha must reach 1.0 (got {})", c_high[3]);
+        assert!(c0[1] > c_mid[1] && c_mid[1] > c_high[1], "green must drop for richer royal violet saturation");
+        assert!(c0[2] < c_mid[2] && c_mid[2] < c_high[2], "blue channel must climb toward 1.0");
+        assert!(c_high[2] > c_high[0] && c_high[0] > c_high[1], "peak purple must stay true royal amethyst (B>R>G)");
+
+        // 4. Switching controlled party leader to Kreia (Kreia looking at Exile in Force Sight!):
+        //    Exile & Force-bonded balanced Visas stay purple; Kreia, Atton, and droid T3-M4 stay vanilla (None).
+        s.party.controlled = Some(kreia);
+        assert_eq!(force_sight_override_colour(&s, exile), Some(c_high));
+        assert_eq!(force_sight_override_colour(&s, visas), Some(c_high));
+        assert_eq!(force_sight_override_colour(&s, kreia), None, "Kreia must keep vanilla Force Sight colour");
+        assert_eq!(force_sight_override_colour(&s, atton), None, "Atton must keep vanilla Force Sight colour");
+        assert_eq!(force_sight_override_colour(&s, t3m4), None, "Droid T3-M4 must never get purple override");
+
+        // 5. Pure Light Side (>70) or Pure Dark Side (<30) preserves vanilla blue / red 100% untouched.
+        for pure_ge in [0u16, 15, 29, 71, 85, 100] {
+            if let Some(Thing::Creature(c)) = s.area.as_mut().unwrap().objects.get_mut(&ObjectId(exile)) {
+                c.data.stats.good_evil = pure_ge;
+            }
+            assert_eq!(
+                force_sight_override_colour(&s, exile),
+                None,
+                "Exile outside Balance Zone (good_evil={pure_ge}) must preserve vanilla LS blue / DS red"
+            );
+        }
+
+        // 6. Pure LS/DS Visas outside Balance Zone stays vanilla blue/red even when Exile is balanced.
+        if let Some(Thing::Creature(c)) = s.area.as_mut().unwrap().objects.get_mut(&ObjectId(exile)) {
+            c.data.stats.good_evil = 50;
+        }
+        for visas_ge in [15u16, 85] {
+            if let Some(Thing::Creature(c)) = s.area.as_mut().unwrap().objects.get_mut(&ObjectId(visas)) {
+                c.data.stats.good_evil = visas_ge;
+            }
+            assert_eq!(
+                force_sight_override_colour(&s, visas),
+                None,
+                "Visas outside Balance Zone (good_evil={visas_ge}) must preserve vanilla blue/red"
+            );
+        }
     }
 }
