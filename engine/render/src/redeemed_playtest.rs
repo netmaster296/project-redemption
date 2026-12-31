@@ -735,8 +735,10 @@ pub struct CharacterCombatStats {
     pub trained_combat_anims: bool,
     /// Handmaiden's Battle Precognition (`0xf9`): adds Wisdom modifier to Defense/AC when unarmored (robes).
     pub feat_battle_precognition: bool,
-    /// Plot / Companion Feat — Force Resonance (`0x10d`): lets Charisma ALSO scale Force cooldown & Global Force Cooldown!
+    /// Plot / Companion Feat -- Force Resonance (`0x10d`): lets Charisma ALSO scale Force cooldown & Global Force Cooldown!
     pub feat_charisma_force_cadence: bool,
+    /// Unarmed melee feat -- Cantina Brawler (`0x10e`): adds positive Strength modifier a second time to unarmed damage!
+    pub feat_cantina_brawler: bool,
 }
 
 impl Default for CharacterCombatStats {
@@ -788,6 +790,7 @@ impl Default for CharacterCombatStats {
             trained_combat_anims: true,
             feat_battle_precognition: false,
             feat_charisma_force_cadence: false,
+            feat_cantina_brawler: false,
         };
         s.recompute_pools();
         s.hp = s.max_hp;
@@ -933,6 +936,7 @@ impl CharacterCombatStats {
         s.feat_master_toughness = s.feat_toughness_tier >= 3;
         s.feat_battle_precognition = has_feat(0xf9);
         s.feat_charisma_force_cadence = has_feat(0x10d);
+        s.feat_cantina_brawler = has_feat(0x10e);
         let mut forms = [true, false, false, false, false, false, false];
         for (i, fid) in (0x102u16..=0x108u16).enumerate() {
             if has_feat(fid) {
@@ -1215,12 +1219,22 @@ impl CharacterCombatStats {
 
     pub fn unarmed_light_damage(&self) -> i32 {
         let atk_mod = Self::ability_mod(self.effective_str()).max(Self::ability_mod(self.effective_dex()));
-        (18 + atk_mod * 4).max(8)
+        let brawler = if self.feat_cantina_brawler {
+            Self::ability_mod(self.effective_str()).max(0)
+        } else {
+            0
+        };
+        (18 + atk_mod * 4 + brawler).max(8)
     }
 
     pub fn unarmed_heavy_damage(&self) -> i32 {
         let atk_mod = Self::ability_mod(self.effective_str()).max(Self::ability_mod(self.effective_dex()));
-        (32 + atk_mod * 5).max(14)
+        let brawler = if self.feat_cantina_brawler {
+            Self::ability_mod(self.effective_str()).max(0)
+        } else {
+            0
+        };
+        (32 + atk_mod * 5 + brawler).max(14)
     }
 
     pub fn crit_chance(&self) -> f32 {
@@ -8526,6 +8540,17 @@ pub struct RedeemedPlaytest {
     pending_telos_force_pushes: Vec<tsl_render::window::RedeemedForcePushEvent>,
     /// Live Force Stun / Stasis / Insanity hits queued for `SwoopDrivebyState::on_creature_stunned`.
     pending_telos_creature_stuns: Vec<tsl_render::window::RedeemedCreatureStunEvent>,
+    /// Live Hold-`RB` Radial Force Wheel + 6-button prepared spell dock controller (`force_wheel.rs`).
+    force_wheel: tsl_render::force_wheel::ForceWheelState,
+    force_wheel_globals_dirty: bool,
+    force_wheel_last_pad_at: Option<Instant>,
+    /// Live Telos Surface swoop finisher / ram telegraph / party utility speeder state.
+    telos_live: tsl_render::window::TelosLiveHudContext,
+    pending_telos_finisher: bool,
+    pending_telos_speeder_interact: bool,
+    pending_speeder_force_slot: Option<u8>,
+    speeder_drive_input: tsl_render::player_speeder::SpeederDriveInput,
+    speeder_combat_input: tsl_render::player_speeder::SpeederCombatInput,
     /// Hovered & pressed bottom-left action bar slot state for crisp hover highlights & press-release pairing.
     action_bar_hovered: Option<ActionBarHit>,
     action_bar_pressed: Option<ActionBarHit>,
@@ -13213,6 +13238,15 @@ impl RedeemedPlaytest {
             pending_telos_sim_hits: Vec::new(),
             pending_telos_force_pushes: Vec::new(),
             pending_telos_creature_stuns: Vec::new(),
+            force_wheel: tsl_render::force_wheel::ForceWheelState::new(),
+            force_wheel_globals_dirty: false,
+            force_wheel_last_pad_at: None,
+            telos_live: tsl_render::window::TelosLiveHudContext::default(),
+            pending_telos_finisher: false,
+            pending_telos_speeder_interact: false,
+            pending_speeder_force_slot: None,
+            speeder_drive_input: tsl_render::player_speeder::SpeederDriveInput::default(),
+            speeder_combat_input: tsl_render::player_speeder::SpeederCombatInput::default(),
             action_bar_hovered: None,
             action_bar_pressed: None,
             action_bar_desc_timer_s: 0.0,
@@ -14670,6 +14704,7 @@ impl RedeemedPlaytest {
         self.stats.force_jump_unlocked = passives.has_force_jump;
         self.stats.feat_battle_precognition = passives.has_battle_precognition;
         self.stats.feat_charisma_force_cadence = passives.has_force_resonance;
+        self.stats.feat_cantina_brawler = passives.has_cantina_brawler;
         self.stats.unlocked_forms = unlocked.lightsaber;
 
         let valor_con = self.stats.valor_bonus() as i32;
@@ -15579,6 +15614,7 @@ impl RedeemedPlaytest {
         self.stats.feat_master_force_focus = has_sim_feat(0x5a) || has_sim_feat(0x59) || has_sim_feat(0x58);
         self.stats.force_jump_unlocked = has_sim_feat(0x65) || has_sim_feat(0x66) || has_sim_feat(0x67);
         self.stats.feat_battle_precognition = has_sim_feat(0xf9) || snap.known_powers.contains(&179);
+        self.stats.feat_cantina_brawler = has_sim_feat(0x10e);
 
         if self.arena_weapon_pool.is_empty() {
             let is_non_force_user = self.is_playable_droid()
@@ -15597,6 +15633,8 @@ impl RedeemedPlaytest {
             } else {
                 snap.known_powers.clone()
             };
+            self.force_wheel
+                .sync_known_powers(&self.campaign_raw_known_powers);
             for p in ForcePower::ALL {
                 let learned = known_tiers[p.index()];
                 self.stats.force_tiers.set_tier(p, learned.max(1));
@@ -26193,6 +26231,8 @@ impl RedeemedPlaytest {
                 from_pos: player_pos,
                 new_hp: self.enemies[idx].hp,
                 max_hp: self.enemies[idx].max_hp.max(1),
+                forward_dodge_light: !is_force
+                    && self.active_forward_dodge_strike == Some(ForwardDodgeStrikeKind::LightLunge),
             });
         }
 
@@ -26739,6 +26779,15 @@ impl RedeemedPlaytest {
         }
         let lower = token.trim().to_ascii_lowercase();
         if matches!(lower.as_str(), "wait" | "idle" | "hold" | "pause" | "stand") {
+            return true;
+        }
+        if lower == "force_wheel=open" {
+            let mut pad = PadFrame::default();
+            pad.buttons = 1u32 << pad_btn::RIGHT_SHOULDER;
+            let fw_ctx = self.build_force_wheel_context();
+            let _ = self.force_wheel.step_pad(&pad, 0.05, &fw_ctx);
+            let _ = self.force_wheel.step_pad(&pad, 0.30, &fw_ctx);
+            self.rb_held = self.force_wheel.is_rb_held();
             return true;
         }
         if let Some(num) = lower.strip_prefix("form=") {
@@ -28163,10 +28212,20 @@ impl RedeemedPlaytest {
         }
     }
 
-    /// Moves horizontal selection across the 8 bottom-left KOTOR II action bar slots (`0..8`).
+    /// Moves horizontal selection across the visible bottom-left KOTOR II action bar slots.
     pub fn action_bar_move_slot(&mut self, delta: i32, play: Option<&Play>) {
-        let cur = self.action_bar.selected_slot as i32;
-        self.action_bar.selected_slot = (cur + delta).rem_euclid(ACTION_BAR_SLOTS as i32) as usize;
+        if self.use_force_wheel_dock() {
+            const COMPACT_SLOTS: [usize; 4] = [0, 5, 6, 7];
+            let cur_pos = COMPACT_SLOTS
+                .iter()
+                .position(|&s| s == self.action_bar.selected_slot)
+                .unwrap_or(0) as i32;
+            let next_pos = (cur_pos + delta).rem_euclid(COMPACT_SLOTS.len() as i32) as usize;
+            self.action_bar.selected_slot = COMPACT_SLOTS[next_pos];
+        } else {
+            let cur = self.action_bar.selected_slot as i32;
+            self.action_bar.selected_slot = (cur + delta).rem_euclid(ACTION_BAR_SLOTS as i32) as usize;
+        }
         self.action_bar_desc_timer_s = 2.2;
         let at = play.map_or(self.controller.position().to_array(), |p| p.player.pos.to_array());
         tsl_render::sound_calls::push(tsl_render::sound_calls::Call::OneShot {
@@ -30409,9 +30468,108 @@ impl RedeemedPlaytest {
         }
     }
 
-    /// Builds the live 8-slot `ActionBarSnap` fed to `redeemed_hud.rs` (`MED | BUFF | STUN | OFF | DEBUF | SABER/IMPLT | FORCE | MINE`).
+    /// Returns `true` when the compact bottom-left `[RB]` Prepared Force Dock should replace the
+    /// 4 legacy Force action-bar slots (`BUFF | STUN | OFF | DEBUF`) on Force-using characters.
+    fn use_force_wheel_dock(&self) -> bool {
+        !self.is_playable_droid()
+            && !self.player_is_mandalore
+            && (!self
+                .force_wheel
+                .wedges_for_page(tsl_render::force_wheel::ForceWheelPage::Attack)
+                .is_empty()
+                || !self
+                    .force_wheel
+                    .wedges_for_page(tsl_render::force_wheel::ForceWheelPage::BuffDebuff)
+                    .is_empty()
+                || self.force_wheel.prepared_slots().iter().any(Option::is_some))
+    }
+
+    fn build_force_wheel_context(&self) -> tsl_render::force_wheel::ForceWheelCastContext {
+        let mut spell_cooldowns = std::collections::HashMap::new();
+        for slot_spell in self.force_wheel.prepared_slots().into_iter().flatten() {
+            if let Some((idx, _)) = tsl_render::force_wheel::spell_to_redeemed_power(slot_spell)
+                && let Some(&cd) = self.force_cooldowns.get(idx as usize)
+                && cd > 0.01
+            {
+                spell_cooldowns.insert(slot_spell, cd);
+            }
+        }
+        tsl_render::force_wheel::ForceWheelCastContext {
+            current_fp: self.stats.fp,
+            max_fp: self.stats.max_fp.max(1.0),
+            fp_cost_mult: self.stats.force_form.modifiers().fp_cost_mult,
+            gcd_remaining_s: self.force_gcd_s,
+            force_blocked: self.player_dead || self.overlay_in_dialog || self.overlay_ui_capturing,
+            mounted_on_speeder: self.telos_live.speeder_mounted,
+            spell_cooldowns,
+        }
+    }
+
+    /// Steps the Hold-`RB` Radial Force Wheel (`force_wheel.rs`) and dispatches quick-casts,
+    /// live assignments, SFX, and silent quick-tap target cycling cleanly.
+    fn step_force_wheel_pad(
+        &mut self,
+        now: &PadFrame,
+        in_exploration: bool,
+        scene: &mut Scene,
+        mut play: Option<&mut Play>,
+    ) -> bool {
+        if !self.use_force_wheel_dock() {
+            return false;
+        }
+        let dt = self
+            .force_wheel_last_pad_at
+            .replace(Instant::now())
+            .map_or(1.0 / 60.0, |t0| t0.elapsed().as_secs_f32().clamp(0.001, 0.1));
+        let fw_ctx = self.build_force_wheel_context();
+        let out = self.force_wheel.step_pad(now, dt, &fw_ctx);
+        self.rb_held = self.force_wheel.is_rb_held();
+        for sfx in out.sfx {
+            tsl_render::sound_calls::push(tsl_render::sound_calls::Call::OneShot2d {
+                sound: sfx.resref().to_string(),
+                group: 2,
+                volume: 112,
+            });
+        }
+        for act in out.actions {
+            match act {
+                tsl_render::force_wheel::ForceWheelAction::CastPrepared {
+                    slot,
+                    spell_id,
+                    from_speeder,
+                    ..
+                } => {
+                    if from_speeder {
+                        self.pending_speeder_force_slot = Some(slot.to_speeder_power_slot());
+                    } else if let Some((idx, _tier)) =
+                        tsl_render::force_wheel::spell_to_redeemed_power(spell_id)
+                        && let Some(&fp) = ForcePower::ALL.get(idx as usize)
+                    {
+                        self.cast_force_power(fp, scene, play.as_deref_mut());
+                    }
+                }
+                tsl_render::force_wheel::ForceWheelAction::Assigned { .. } => {
+                    self.force_wheel_globals_dirty = true;
+                }
+                tsl_render::force_wheel::ForceWheelAction::QuickTapNextTarget => {
+                    if in_exploration && self.is_campaign_live() {
+                        self.pending_cycle_target = Some(1);
+                    } else {
+                        self.cycle_target_lock_dir_with_scene(1, scene, play.as_deref());
+                    }
+                }
+                _ => {}
+            }
+        }
+        out.consumed_pad
+    }
+
+    /// Builds the live `ActionBarSnap` fed to `redeemed_hud.rs`. When the active character uses
+    /// the Radial Force Wheel, compacts the bottom-left bar cleanly to the 4 non-Force utility
+    /// slots (`MED | SABER | FORCE | MINE`, `x = 10..261.5`) flush beside the `[RB]` Prepared Dock!
     fn build_action_bar_snap(&self) -> ActionBarSnap {
         let is_droid = self.is_playable_droid();
+        let compact_utility = self.use_force_wheel_dock();
         let visible = self.hud_visible && !self.overlay_in_dialog && !self.overlay_ui_capturing && !self.player_dead;
         let categories = [
             ActionSlotCategory::Medical,
@@ -30423,7 +30581,7 @@ impl RedeemedPlaytest {
             ActionSlotCategory::ForceForm,
             ActionSlotCategory::Mine,
         ];
-        let mut slots = Vec::with_capacity(ACTION_BAR_SLOTS);
+        let mut slots = Vec::with_capacity(if compact_utility { 4 } else { ACTION_BAR_SLOTS });
         let mut hint_line = String::new();
         let active_quick_powers = self.active_force_slots();
         let quick_binds_for = |slot_idx: usize| -> (&'static str, &'static str) {
@@ -30438,6 +30596,9 @@ impl RedeemedPlaytest {
         };
 
         for (slot_i, category) in categories.into_iter().enumerate() {
+            if compact_utility && matches!(slot_i, 1..=4) {
+                continue;
+            }
             let short_tag = match slot_i {
                 0 => if is_droid { "REPR" } else { "MED" },
                 1 => "BUFF",
@@ -31098,9 +31259,20 @@ impl RedeemedPlaytest {
         } else {
             (self.action_bar_desc_timer_s / 0.45).clamp(0.0, 1.0)
         };
+        let selected_slot = if compact_utility {
+            match self.action_bar.selected_slot {
+                0 => 0,
+                5 => 1,
+                6 => 2,
+                7 => 3,
+                _ => 0,
+            }
+        } else {
+            self.action_bar.selected_slot.min(ACTION_BAR_SLOTS - 1)
+        };
         ActionBarSnap {
             visible,
-            selected_slot: self.action_bar.selected_slot.min(ACTION_BAR_SLOTS - 1),
+            selected_slot,
             hovered: self.action_bar_hovered,
             desc_alpha,
             slots,
@@ -31488,6 +31660,10 @@ impl RedeemedPlaytest {
                 outcome_line: sc.outcome.as_ref().map(|(_, line, _)| line.clone()),
                 use_pad: self.pad_connected && !self.keyboard_active,
             }),
+            force_wheel: self.force_wheel.clone(),
+            force_wheel_ctx: self.build_force_wheel_context(),
+            show_force_wheel_dock: self.use_force_wheel_dock(),
+            telos_live: self.telos_live.clone(),
         }
     }
 
@@ -40276,6 +40452,7 @@ impl RedeemedPlaytest {
                 * twf_dmg_mult
                 * mandalore_melee_mult;
             let flat = passives.flat_passive_damage(self.weapon_kind)
+                + (passives.cantina_brawler_bonus(self.weapon_kind, eff_str) as f32)
                 + (tactical_int_bonus as f32)
                 + if heavy { self.stats.power_attack_bonus_dmg() as f32 } else { 0.0 };
             (base.max(1.0), flat)
@@ -40293,6 +40470,7 @@ impl RedeemedPlaytest {
                 * twf_dmg_mult
                 * mandalore_melee_mult;
             let arena_flat = passives.flat_passive_damage(self.weapon_kind)
+                + (passives.cantina_brawler_bonus(self.weapon_kind, eff_str) as f32)
                 + self.weapon_dmg_bonus as f32
                 + (tactical_int_bonus as f32 * 1.5)
                 + if heavy { self.stats.power_attack_bonus_dmg() as f32 } else { 0.0 };
@@ -41968,16 +42146,98 @@ impl PlaytestHook for RedeemedPlaytest {
     }
 
     fn player_combat_flags(&self) -> tsl_render::window::RedeemedPlayerCombatFlags {
+        let mut speeder_combat = self.speeder_combat_input.clone();
+        speeder_combat.force_power_slot = self.pending_speeder_force_slot;
+        let parry_window_s = lightsaber_form_modifiers(self.controller.combo.active_form()).parry_window_s();
         tsl_render::window::RedeemedPlayerCombatFlags {
             is_deflecting: self.live_enabled && self.guard_active && self.saber_ignited,
             is_evading: self.live_enabled
                 && (self.is_player_invulnerable() || self.controller.combo.is_evading()),
+            is_perfect_parry: self.live_enabled
+                && self.guard_active
+                && self.guard_press_age_s <= parry_window_s,
+            speeder_drive: self.speeder_drive_input.clone(),
+            speeder_combat,
         }
     }
 
     fn set_telos_externally_piloted(&mut self, ids: &[u32]) {
         for e in &mut self.enemies {
             e.externally_piloted = e.sim_id.is_some_and(|sid| ids.contains(&sid));
+        }
+    }
+
+    fn mask_pad_frame(&self, frame: &PadFrame) -> PadFrame {
+        self.force_wheel.mask_pad_frame(frame)
+    }
+
+    fn sync_force_wheel_globals(
+        &mut self,
+        globals: &mut tsl_nwscript::commands::globals::Image,
+        load: bool,
+    ) {
+        if load {
+            let _ = self
+                .force_wheel
+                .load_from_globals_image(globals, &self.campaign_raw_known_powers);
+        } else {
+            let _ = self.force_wheel.save_to_globals_image(globals);
+        }
+    }
+
+    fn take_force_wheel_globals_dirty(&mut self) -> bool {
+        std::mem::take(&mut self.force_wheel_globals_dirty)
+    }
+
+    fn set_telos_live_context(&mut self, ctx: tsl_render::window::TelosLiveHudContext) {
+        self.telos_live = ctx;
+        self.pending_speeder_force_slot = None;
+        self.speeder_combat_input.light_attack = false;
+        self.speeder_combat_input.heavy_attack = false;
+        self.speeder_combat_input.throw_grenade = false;
+    }
+
+    fn take_telos_finisher_request(&mut self) -> bool {
+        std::mem::take(&mut self.pending_telos_finisher)
+    }
+
+    fn take_telos_speeder_interact_request(&mut self) -> bool {
+        std::mem::take(&mut self.pending_telos_speeder_interact)
+    }
+
+    fn on_telos_finisher_executed(
+        &mut self,
+        exec: &tsl_render::swoop_driveby::SwoopFinisherExecution,
+        play: Option<&mut Play>,
+    ) {
+        self.perfect_parry_slowmo_s = self.perfect_parry_slowmo_s.max(exec.slowmo_s);
+        if let Some(p) = play {
+            p.player.pos = exec.exile_lunge_pos;
+            p.player.facing = exec.exile_facing;
+        }
+        self.banner = Some(("SWOOP FINISHER!".to_string(), 1.6, 1.6));
+    }
+
+    fn on_telos_speeder_combat_actions(
+        &mut self,
+        actions: &[tsl_render::player_speeder::SpeederCombatAction],
+        scene: &mut Scene,
+        mut play: Option<&mut Play>,
+    ) {
+        for act in actions {
+            match act {
+                tsl_render::player_speeder::SpeederCombatAction::CastForcePowerFromSpeeder {
+                    power_slot,
+                    ..
+                } => {
+                    if let Some(&fp) = ForcePower::ALL.get(*power_slot as usize) {
+                        self.cast_force_power(fp, scene, play.as_deref_mut());
+                    }
+                }
+                tsl_render::player_speeder::SpeederCombatAction::ThrowGrenadeFromSpeeder { .. } => {
+                    self.try_quick_throw_grenade(scene, play.as_deref_mut());
+                }
+            }
         }
     }
 
@@ -42008,6 +42268,11 @@ impl PlaytestHook for RedeemedPlaytest {
     fn allow_pad_party_switch(&self) -> bool {
         self.is_campaign_live()
             && !self.captures_sticks()
+            && !self.force_wheel.is_open()
+            && !self.force_wheel.is_rb_held()
+            && !self
+                .force_wheel
+                .is_button_suppressed(tsl_render::force_wheel::suppress_bit::RT)
             && !self.overlay_in_dialog
             && !self.overlay_ui_capturing
             && !self.player_dead
@@ -42056,7 +42321,9 @@ impl PlaytestHook for RedeemedPlaytest {
         if !self.live_enabled {
             return 1.0;
         }
-        if self.wheel.open && !self.menu.open {
+        if self.force_wheel.is_open() && !self.menu.open {
+            tsl_render::force_wheel::FORCE_WHEEL_TIME_SCALE
+        } else if self.wheel.open && !self.menu.open {
             WHEEL_BULLET_TIME_SCALE
         } else if self.perfect_evade_slowmo_s > 0.0 && !self.menu.open {
             PERFECT_EVADE_TIME_SCALE
@@ -42270,59 +42537,98 @@ impl PlaytestHook for RedeemedPlaytest {
             } else {
                 self.lb_held = false;
             }
-            let rb_bind = self.controls.pad_bind(PadAction::FormNext);
-            let rb_down = rb_bind.is_down(&now);
-            let rb_was = rb_bind.is_down(&prev);
-            self.rb_held = rb_down;
-            if rb_down {
-                if !rb_was {
-                    self.rb_hold_s = 0.0;
-                    self.rb_press_at = Some(Instant::now());
-                    self.rb_power_used = false;
-                } else {
-                    self.rb_hold_s = self.rb_press_at.map_or(0.0, |t0| t0.elapsed().as_secs_f32());
+            if self.use_force_wheel_dock() {
+                if self.step_force_wheel_pad(&now, true, scene, play.as_deref_mut()) {
+                    return true;
                 }
-                let cast_slot = if PadBind::X.just_pressed(&prev, &now) {
-                    Some(0)
-                } else if PadBind::Y.just_pressed(&prev, &now) {
-                    Some(1)
-                } else if PadBind::A.just_pressed(&prev, &now) {
-                    Some(2)
-                } else if PadBind::B.just_pressed(&prev, &now) {
-                    Some(3)
-                } else if PadBind::LT.just_pressed(&prev, &now) {
-                    Some(4)
-                } else {
-                    None
-                };
-                if let Some(slot) = cast_slot {
-                    self.rb_power_used = true;
-                    if self.activate_rb_slot(slot, scene, play.as_deref_mut()) {
+            } else {
+                let rb_bind = self.controls.pad_bind(PadAction::FormNext);
+                let rb_down = rb_bind.is_down(&now);
+                let rb_was = rb_bind.is_down(&prev);
+                self.rb_held = rb_down;
+                if rb_down {
+                    if !rb_was {
+                        self.rb_hold_s = 0.0;
+                        self.rb_press_at = Some(Instant::now());
+                        self.rb_power_used = false;
+                    } else {
+                        self.rb_hold_s = self.rb_press_at.map_or(0.0, |t0| t0.elapsed().as_secs_f32());
+                    }
+                    let cast_slot = if PadBind::X.just_pressed(&prev, &now) {
+                        Some(0)
+                    } else if PadBind::Y.just_pressed(&prev, &now) {
+                        Some(1)
+                    } else if PadBind::A.just_pressed(&prev, &now) {
+                        Some(2)
+                    } else if PadBind::B.just_pressed(&prev, &now) {
+                        Some(3)
+                    } else if PadBind::LT.just_pressed(&prev, &now) {
+                        Some(4)
+                    } else {
+                        None
+                    };
+                    if let Some(slot) = cast_slot {
+                        self.rb_power_used = true;
+                        if self.activate_rb_slot(slot, scene, play.as_deref_mut()) {
+                            return true;
+                        }
+                    }
+                    return true;
+                } else if rb_was {
+                    let held_s = self
+                        .rb_press_at
+                        .take()
+                        .map_or(self.rb_hold_s, |t0| t0.elapsed().as_secs_f32());
+                    let activated = if !self.rb_power_used && held_s < 0.50 {
+                        if self.is_campaign_live() {
+                            self.pending_cycle_target = Some(1);
+                            true
+                        } else {
+                            self.cycle_target_lock_dir_with_scene(1, scene, play.as_deref());
+                            true
+                        }
+                    } else {
+                        false
+                    };
+                    self.rb_hold_s = 0.0;
+                    self.rb_power_used = false;
+                    if activated {
                         return true;
                     }
                 }
-                return true;
-            } else if rb_was {
-                let held_s = self
-                    .rb_press_at
-                    .take()
-                    .map_or(self.rb_hold_s, |t0| t0.elapsed().as_secs_f32());
-                let activated = if !self.rb_power_used && held_s < 0.50 {
-                    if self.is_campaign_live() {
-                        self.pending_cycle_target = Some(1);
-                        true
-                    } else {
-                        self.cycle_target_lock_dir_with_scene(1, scene, play.as_deref());
-                        true
-                    }
-                } else {
-                    false
-                };
-                self.rb_hold_s = 0.0;
-                self.rb_power_used = false;
-                if activated {
+            }
+            let now = self.force_wheel.mask_pad_frame(&now);
+            let prev = self.force_wheel.mask_pad_frame(&prev);
+            if self.telos_live.speeder_mounted {
+                self.speeder_drive_input.throttle = now.left.1;
+                self.speeder_drive_input.steer = -now.left.0;
+                self.speeder_drive_input.boost = now.pressed(pad_btn::B) || now.triggers.1 > 0.35;
+                if self.controls.pad_bind(PadAction::LightAttack).just_pressed(&prev, &now) {
+                    self.speeder_combat_input.light_attack = true;
+                }
+                if self.controls.pad_bind(PadAction::HeavyAttack).just_pressed(&prev, &now) {
+                    self.speeder_combat_input.heavy_attack = true;
+                }
+                if self.controls.pad_bind(PadAction::Interact).just_pressed(&prev, &now) {
+                    self.pending_telos_speeder_interact = true;
                     return true;
                 }
+                return true;
+            } else if self.telos_live.speeder_interact_prompt.is_some()
+                && self.controls.pad_bind(PadAction::Interact).just_pressed(&prev, &now)
+            {
+                self.pending_telos_speeder_interact = true;
+                return true;
+            }
+            if self
+                .telos_live
+                .swoop_finisher_prompt
+                .as_ref()
+                .is_some_and(|p| p.in_range)
+                && self.controls.pad_bind(PadAction::HeavyAttack).just_pressed(&prev, &now)
+            {
+                self.pending_telos_finisher = true;
+                return true;
             }
             // `LT + A` activates the currently selected bottom-left action bar slot (Medpac/Repair/Buff/Mine)
             // cleanly in BOTH exploration and combat without ever colliding with `LB`/`RB` target cycling!
@@ -42446,51 +42752,86 @@ impl PlaytestHook for RedeemedPlaytest {
             self.lb_hold_s = 0.0;
         }
 
-        // 5. HOLD RB + X/Y/A/B/LT -> 5 Castable Force/Tech Powers! Quick tap RB cycles Next Target
-        //    (NEVER activates action bar slot so cycling targets never burns Repair Kits / Medpacs!).
-        let rb_bind = self.controls.pad_bind(PadAction::FormNext);
-        let rb_down = rb_bind.is_down(&now);
-        let rb_was = rb_bind.is_down(&prev);
-        self.rb_held = rb_down;
-        if rb_down {
-            if !rb_was {
-                self.rb_hold_s = 0.0;
-                self.rb_press_at = Some(Instant::now());
-                self.rb_power_used = false;
-            } else {
-                self.rb_hold_s = self.rb_press_at.map_or(0.0, |t0| t0.elapsed().as_secs_f32());
-            }
-            if PadBind::X.just_pressed(&prev, &now) {
-                self.rb_power_used = true;
-                self.activate_rb_slot(0, scene, play.as_deref_mut());
-            } else if PadBind::Y.just_pressed(&prev, &now) {
-                self.rb_power_used = true;
-                self.activate_rb_slot(1, scene, play.as_deref_mut());
-            } else if PadBind::A.just_pressed(&prev, &now) {
-                self.rb_power_used = true;
-                self.activate_rb_slot(2, scene, play.as_deref_mut());
-            } else if PadBind::B.just_pressed(&prev, &now) {
-                self.rb_power_used = true;
-                self.activate_rb_slot(3, scene, play.as_deref_mut());
-            } else if PadBind::LT.just_pressed(&prev, &now) {
-                self.rb_power_used = true;
-                self.activate_rb_slot(4, scene, play.as_deref_mut());
-            }
-            return true;
-        } else if rb_was {
-            let held_s = self
-                .rb_press_at
-                .take()
-                .map_or(self.rb_hold_s, |t0| t0.elapsed().as_secs_f32());
-            let cycled = !self.rb_power_used && held_s < 0.50;
-            if cycled {
-                self.cycle_target_lock_dir_with_scene(1, scene, play.as_deref());
-            }
-            self.rb_hold_s = 0.0;
-            self.rb_power_used = false;
-            if cycled {
+        // 5. HOLD RB -> Radial Force Wheel (`force_wheel.rs`) with 0.12s arm threshold, neutral-stick
+        //    quick-cast, live right-stick assignment, and early-RB-release button suppression!
+        let rb_down = if self.use_force_wheel_dock() {
+            if self.step_force_wheel_pad(&now, false, scene, play.as_deref_mut()) {
                 return true;
             }
+            self.force_wheel.is_rb_held()
+        } else {
+            let rb_bind = self.controls.pad_bind(PadAction::FormNext);
+            let rb_d = rb_bind.is_down(&now);
+            let rb_was = rb_bind.is_down(&prev);
+            self.rb_held = rb_d;
+            if rb_d {
+                if !rb_was {
+                    self.rb_hold_s = 0.0;
+                    self.rb_press_at = Some(Instant::now());
+                    self.rb_power_used = false;
+                } else {
+                    self.rb_hold_s = self.rb_press_at.map_or(0.0, |t0| t0.elapsed().as_secs_f32());
+                }
+                if PadBind::X.just_pressed(&prev, &now) {
+                    self.rb_power_used = true;
+                    self.activate_rb_slot(0, scene, play.as_deref_mut());
+                } else if PadBind::Y.just_pressed(&prev, &now) {
+                    self.rb_power_used = true;
+                    self.activate_rb_slot(1, scene, play.as_deref_mut());
+                } else if PadBind::A.just_pressed(&prev, &now) {
+                    self.rb_power_used = true;
+                    self.activate_rb_slot(2, scene, play.as_deref_mut());
+                } else if PadBind::B.just_pressed(&prev, &now) {
+                    self.rb_power_used = true;
+                    self.activate_rb_slot(3, scene, play.as_deref_mut());
+                } else if PadBind::LT.just_pressed(&prev, &now) {
+                    self.rb_power_used = true;
+                    self.activate_rb_slot(4, scene, play.as_deref_mut());
+                }
+                return true;
+            } else if rb_was {
+                let held_s = self
+                    .rb_press_at
+                    .take()
+                    .map_or(self.rb_hold_s, |t0| t0.elapsed().as_secs_f32());
+                let cycled = !self.rb_power_used && held_s < 0.50;
+                if cycled {
+                    self.cycle_target_lock_dir_with_scene(1, scene, play.as_deref());
+                }
+                self.rb_hold_s = 0.0;
+                self.rb_power_used = false;
+                if cycled {
+                    return true;
+                }
+            }
+            rb_d
+        };
+        let now = self.force_wheel.mask_pad_frame(&now);
+        let prev = self.force_wheel.mask_pad_frame(&prev);
+        if self
+            .telos_live
+            .swoop_finisher_prompt
+            .as_ref()
+            .is_some_and(|p| p.in_range)
+            && self.controls.pad_bind(PadAction::HeavyAttack).just_pressed(&prev, &now)
+        {
+            self.pending_telos_finisher = true;
+            return true;
+        }
+        if self.telos_live.speeder_mounted {
+            self.speeder_drive_input.throttle = now.left.1;
+            self.speeder_drive_input.steer = -now.left.0;
+            self.speeder_drive_input.boost = now.pressed(pad_btn::B) || now.triggers.1 > 0.35;
+            if self.controls.pad_bind(PadAction::LightAttack).just_pressed(&prev, &now) {
+                self.speeder_combat_input.light_attack = true;
+            }
+            if self.controls.pad_bind(PadAction::HeavyAttack).just_pressed(&prev, &now) {
+                self.speeder_combat_input.heavy_attack = true;
+            }
+            if self.controls.pad_bind(PadAction::Interact).just_pressed(&prev, &now) {
+                self.pending_telos_speeder_interact = true;
+            }
+            return true;
         }
 
         // 6. R3 Click -> Target Lock-On / Cycle! Plus Right-Stick horizontal flick switches locked targets!
@@ -43070,7 +43411,25 @@ impl PlaytestHook for RedeemedPlaytest {
             return true;
         }
         if code == self.controls.key_bind(KeyAction::InteractDoor) {
-            self.pending_interact_door = true;
+            if self.telos_live.speeder_mounted || self.telos_live.speeder_interact_prompt.is_some() {
+                self.pending_telos_speeder_interact = true;
+            } else {
+                self.pending_interact_door = true;
+            }
+            return true;
+        }
+        // Hold Backquote (`~`) on keyboard opens the Radial Force Wheel cleanly alongside
+        // controller `Hold RB` (leaving `R` free for exit-combat / death-restart)!
+        if code == KeyCode::Backquote && !self.player_dead && self.use_force_wheel_dock() {
+            let mut fake_pad = PadFrame::default();
+            if pressed {
+                fake_pad.buttons |= 1 << pad_btn::RIGHT_SHOULDER;
+            }
+            let _ = self.step_force_wheel_pad(&fake_pad, !self.combat_mode, scene, play.as_deref_mut());
+            if pressed {
+                let fw_ctx = self.build_force_wheel_context();
+                let _ = self.force_wheel.step_pad(&fake_pad, 0.16, &fw_ctx);
+            }
             return true;
         }
 
@@ -43178,25 +43537,47 @@ impl PlaytestHook for RedeemedPlaytest {
         if !driving {
             return false;
         }
-        // Bottom-Left 8-Slot KOTOR II Action Bar Mouse Interaction (BOTH Exploration & Combat!):
-        // Checked FIRST so clicking `▲` / icon / `▼` activates or cycles the slot without attacking or moving!
+        // Bottom-Left KOTOR II Action Bar Mouse Interaction (BOTH Exploration & Combat!):
+        // Checked FIRST so clicking up/icon/down activates or cycles the slot without attacking or moving!
         if button == MouseButton::Left && pressed && !looking && self.hud_visible && !self.player_dead {
             let ui_w = self.window_size.0.max(1) as f32;
             let ui_h = self.window_size.1.max(1) as f32;
             if let Some(hit) = hit_test_action_bar(self.mouse_pos.0, self.mouse_pos.1, ui_w, ui_h) {
+                let compact = self.use_force_wheel_dock();
+                let map_slot = |visual: usize| -> Option<usize> {
+                    if !compact {
+                        Some(visual)
+                    } else {
+                        match visual {
+                            0 => Some(0),
+                            1 => Some(5),
+                            2 => Some(6),
+                            3 => Some(7),
+                            _ => None,
+                        }
+                    }
+                };
                 match hit {
-                    ActionBarHit::Activate(slot) => {
-                        self.action_bar.selected_slot = slot;
-                        self.activate_action_bar_slot(slot, scene, play.as_deref_mut());
+                    ActionBarHit::Activate(visual) => {
+                        if let Some(slot) = map_slot(visual) {
+                            self.action_bar.selected_slot = slot;
+                            self.activate_action_bar_slot(slot, scene, play.as_deref_mut());
+                            return true;
+                        }
                     }
-                    ActionBarHit::CycleUp(slot) => {
-                        self.action_bar_cycle_option(slot, -1, scene, play.as_deref_mut());
+                    ActionBarHit::CycleUp(visual) => {
+                        if let Some(slot) = map_slot(visual) {
+                            self.action_bar_cycle_option(slot, -1, scene, play.as_deref_mut());
+                            return true;
+                        }
                     }
-                    ActionBarHit::CycleDown(slot) => {
-                        self.action_bar_cycle_option(slot, 1, scene, play.as_deref_mut());
+                    ActionBarHit::CycleDown(visual) => {
+                        if let Some(slot) = map_slot(visual) {
+                            self.action_bar_cycle_option(slot, 1, scene, play.as_deref_mut());
+                            return true;
+                        }
                     }
                 }
-                return true;
             }
         }
         // Exploration Pass-Through: out of combat (`!is_combat_mode_engaged()`) in campaign RPG mode,
@@ -43255,6 +43636,21 @@ impl PlaytestHook for RedeemedPlaytest {
         scene: &mut Scene,
         play: &mut Play,
     ) -> Vec2 {
+        if self.telos_live.speeder_mounted {
+            // Keyboard WASD fallback for utility speeder driving when gamepad stick is idle.
+            if self.held_wasd.iter().any(|&h| h) {
+                self.speeder_drive_input.throttle =
+                    (if self.held_wasd[0] { 1.0 } else { 0.0 }) - (if self.held_wasd[1] { 1.0 } else { 0.0 });
+                self.speeder_drive_input.steer =
+                    (if self.held_wasd[2] { 1.0 } else { 0.0 }) - (if self.held_wasd[3] { 1.0 } else { 0.0 });
+                self.speeder_drive_input.boost = self.guard_key_held;
+            }
+            if let Some(pose) = self.telos_live.speeder_rider_pose {
+                play.player.pos = pose.root_pos;
+            }
+            let _ = self.pre_play_frame_inner(dt, paused, Vec2::ZERO, walking, scene, play);
+            return Vec2::ZERO;
+        }
         self.pre_play_frame_inner(dt, paused, input, walking, scene, play)
     }
 
@@ -44110,6 +44506,44 @@ mod tests {
         assert_eq!(ForceForm::None.step(1), ForceForm::Channel);
         assert_eq!(ForceForm::Mastery.step(1), ForceForm::None);
         assert_eq!(ForceForm::None.step(-1), ForceForm::Mastery);
+    }
+
+    #[test]
+    fn cantina_brawler_adds_exact_str_mod_to_redeemed_unarmed_only() {
+        let mut base = CharacterCombatStats::default();
+        base.gear_endgame_robes = false;
+        base.str_base = 18; // +4 STR mod
+        base.dex_base = 12;
+        base.feat_cantina_brawler = false;
+
+        let mut brawler = base.clone();
+        brawler.feat_cantina_brawler = true;
+
+        assert_eq!(brawler.unarmed_light_damage() - base.unarmed_light_damage(), 4);
+        assert_eq!(brawler.unarmed_heavy_damage() - base.unarmed_heavy_damage(), 4);
+        assert_eq!(brawler.saber_light_damage(), base.saber_light_damage());
+        assert_eq!(brawler.saber_heavy_damage(), base.saber_heavy_damage());
+
+        // Negative STR mod never penalizes unarmed strikes
+        let mut weak = brawler.clone();
+        weak.str_base = 6; // -2 STR mod
+        let mut weak_base = base.clone();
+        weak_base.str_base = 6;
+        assert_eq!(weak.unarmed_light_damage(), weak_base.unarmed_light_damage());
+        assert_eq!(weak.unarmed_heavy_damage(), weak_base.unarmed_heavy_damage());
+
+        // Verify live `ClassPassives::cantina_brawler_bonus` adds +STR_mod ONLY for Unarmed
+        let p_with = crate::redeemed_classes::ClassPassives::compute(
+            KotorClass::JediGuardian,
+            8,
+            None,
+            0,
+            50,
+            &[crate::redeemed_classes::feat_id::CANTINA_BRAWLER],
+        );
+        assert_eq!(p_with.cantina_brawler_bonus(WeaponKind::Unarmed, 18), 4);
+        assert_eq!(p_with.cantina_brawler_bonus(WeaponKind::LightsaberSingle, 18), 0);
+        assert_eq!(p_with.cantina_brawler_bonus(WeaponKind::MeleeOneHand, 18), 0);
     }
 
     #[test]
@@ -50083,6 +50517,7 @@ mod tests {
                 death_exploded: false,
                 footstep_accum_m: 0.0,
                 footstep_parity: 0,
+                externally_piloted: false,
             });
         }
         pt.blaster_state.reset();
@@ -50504,6 +50939,7 @@ mod tests {
             death_exploded: false,
             footstep_accum_m: 0.0,
             footstep_parity: 0,
+            externally_piloted: false,
         });
         pt.damage_enemy(0, 9999, true, false, true, "TEST", &mut scene, p_pos, 0.0);
         assert_eq!(pt.enemies[0].hp, 1, "Min1HP boss must clamp at 1 HP on massive hit");
@@ -50602,6 +51038,7 @@ mod tests {
             death_exploded: false,
             footstep_accum_m: 0.0,
             footstep_parity: 0,
+            externally_piloted: false,
         });
         pt.step_sparring_enemies(1.0 / 30.0, &mut scene, &mut play);
         assert!(
@@ -50791,6 +51228,7 @@ mod tests {
                 death_exploded: false,
                 footstep_accum_m: 0.0,
                 footstep_parity: 0,
+                externally_piloted: false,
             });
         }
 
@@ -50942,6 +51380,7 @@ mod tests {
             death_exploded: false,
             footstep_accum_m: 0.0,
             footstep_parity: 0,
+            externally_piloted: false,
         };
 
         pt.enemies.push(make_foe("DARTH NIHILUS", true, 200));
@@ -51249,6 +51688,7 @@ difficulty = 1.00
                 death_exploded: false,
                 footstep_accum_m: 0.0,
                 footstep_parity: 0,
+                externally_piloted: false,
             });
         }
         assert!(pt.enemies[0].is_low_intel_mining_droid(), "Peragus Mining Droid must be classified as low-intel mining droid!");
@@ -51579,6 +52019,7 @@ difficulty = 1.00
             death_exploded: false,
             footstep_accum_m: 0.0,
             footstep_parity: 0,
+            externally_piloted: false,
         });
         pt.pc_stealth_skill = 30;
         let held = pt.resolve_stealth_attack_check(10, play.player.pos, Some(&mut scene));
@@ -51766,6 +52207,7 @@ difficulty = 1.00
             death_exploded: false,
             footstep_accum_m: 0.0,
             footstep_parity: 0,
+            externally_piloted: false,
         };
         // Enemy 0: Closer in 2D XY, BUT behind a wall (`has_los = false`) & on another deck (`z - 10.0`)!
         pt.enemies.push(mk_droid("LOWER DECK DROID", p_pos + fwd * 3.0 - Vec3::Z * 10.0, false));
@@ -51985,6 +52427,7 @@ difficulty = 1.00
             death_exploded: false,
             footstep_accum_m: 0.0,
             footstep_parity: 0,
+            externally_piloted: false,
         });
         for _ in 0..15 {
             pt.step_sparring_enemies(1.0 / 30.0, &mut scene, &mut play);
@@ -52259,6 +52702,7 @@ difficulty = 1.00
             death_exploded: false,
             footstep_accum_m: 0.0,
             footstep_parity: 0,
+            externally_piloted: false,
         };
 
         // Enemy 0: 5 m directly ahead, BEHIND a solid closed bulkhead/wall box at 2.5 m!
@@ -52623,6 +53067,7 @@ difficulty = 1.00
             death_exploded: false,
             footstep_accum_m: 0.0,
             footstep_parity: 0,
+            externally_piloted: false,
         });
 
         // 1. Grenade throw MUST NEVER fall back to Force Lightning (`rk_force_light`) or nonexistent `g1t1`/`g2t1`!
@@ -52888,6 +53333,7 @@ difficulty = 1.00
             death_exploded: false,
             footstep_accum_m: 0.0,
             footstep_parity: 0,
+            externally_piloted: false,
         });
         pt.locked_enemy = Some(0);
         pt.weapon_kind = WeaponKind::BlasterDualPistols;
@@ -53144,6 +53590,7 @@ difficulty = 1.00
             death_exploded: false,
             footstep_accum_m: 0.0,
             footstep_parity: 0,
+            externally_piloted: false,
         });
         // RedBlaster 20 dmg -> absorbed entirely by 60 HP shield (40 shield left, 200 HP intact!).
         pt.spawn_friendly_blaster_bolt(
@@ -53384,6 +53831,7 @@ difficulty = 1.00
             death_exploded: false,
             footstep_accum_m: 0.0,
             footstep_parity: 0,
+            externally_piloted: false,
         };
         // Enemy 0: Maintenance Droid 1.6 m from player (will die).
         // Enemy 1: Low-HP Maintenance Droid 2.0 m from Enemy 0 (chain-reacts!).
@@ -54436,6 +54884,7 @@ difficulty = 1.00
                 death_exploded: false,
                 footstep_accum_m: 0.0,
                 footstep_parity: 0,
+                externally_piloted: false,
             });
             pt.locked_enemy = Some(0);
             pt.trigger_light_in_scene(Some(&mut scene), Some(&mut play));
@@ -55425,6 +55874,7 @@ difficulty = 1.00
                 death_exploded: false,
                 footstep_accum_m: 0.0,
                 footstep_parity: 0,
+                externally_piloted: false,
             });
         }
         pt.enemies.truncate(1);
@@ -55924,6 +56374,7 @@ difficulty = 1.00
                 death_exploded: false,
                 footstep_accum_m: 0.0,
                 footstep_parity: 0,
+                externally_piloted: false,
             });
         }
         for (idx, pos) in [(0usize, Vec3::new(1.8, 0.0, 0.0)), (1usize, Vec3::new(2.5, 1.4, 0.0))] {
@@ -56179,6 +56630,7 @@ difficulty = 1.00
                 death_exploded: false,
                 footstep_accum_m: 0.0,
                 footstep_parity: 0,
+                externally_piloted: false,
             });
         } else {
             pt.enemies.truncate(1);

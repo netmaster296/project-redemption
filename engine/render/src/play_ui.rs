@@ -8902,6 +8902,65 @@ impl Overlay for PlayUi {
         }
     }
 
+    fn sync_force_wheel_globals(
+        &mut self,
+        load: bool,
+        pt: &mut dyn tsl_render::window::PlaytestHook,
+    ) {
+        pt.sync_force_wheel_globals(&mut self.sim.runner.server.globals, load);
+    }
+
+    fn telos_live_hud_context(&self) -> tsl_render::window::TelosLiveHudContext {
+        self.sim.telos.live_hud_context()
+    }
+
+    fn on_telos_finisher_request(
+        &mut self,
+        scene: &mut Scene,
+    ) -> Option<tsl_render::swoop_driveby::SwoopFinisherExecution> {
+        let pc_id = self.sim.pc;
+        let exec = self
+            .sim
+            .telos
+            .execute_ground_finisher(&mut self.sim.runner, pc_id, scene);
+        for killed_id in self.sim.telos.take_pending_kills() {
+            self.kill_sim_creature(killed_id, scene);
+        }
+        exec
+    }
+
+    fn on_telos_speeder_interact(&mut self, scene: &mut Scene) -> bool {
+        let pc_id = self.sim.pc;
+        let instances = &self.sim.instances;
+        let pc_instance = self.sim.pc_instance;
+        let client_ref = self.sim.client.as_ref();
+        let instance_of = |id: u32| -> Option<usize> {
+            if id == pc_id && pc_instance.is_some() {
+                return pc_instance;
+            }
+            if let Some(side) = client_ref {
+                side.rc.instance_of(tsl_combat::client_id(id))
+            } else {
+                instances.get(&id).copied()
+            }
+        };
+        self.sim
+            .telos
+            .on_speeder_interact(&mut self.sim.runner, pc_id, scene, &instance_of)
+    }
+
+    fn take_telos_speeder_combat_actions(&mut self) -> Vec<tsl_render::player_speeder::SpeederCombatAction> {
+        self.sim.telos.take_speeder_combat_actions()
+    }
+
+    fn apply_telos_golem_vision(
+        &mut self,
+        fx: &mut tsl_render::effects::FrameEffects,
+        camera: &mut tsl_render::camera::Camera,
+    ) {
+        self.sim.telos.apply_golem_vision(fx, camera);
+    }
+
     fn telos_externally_piloted_sim_ids(&self) -> Vec<u32> {
         self.sim.telos.externally_piloted_sim_ids()
     }
@@ -12891,6 +12950,25 @@ pub fn drive(
             // stand-in that cycles targets).
             for line in ui.input.party_switch(&mut ui.sim, None) {
                 println!("{line}");
+            }
+        } else if keys == "stealth" {
+            ui.press_stealth();
+            let sm = ui
+                .sim
+                .runner
+                .server
+                .state(ui.sim.pc)
+                .map_or(0, |s| s.perception.stealth_mode);
+            println!("ui: stealth toggle -> stealth_mode={sm}");
+        } else if let Some(tag) = keys.strip_prefix("menuclick=") {
+            if ui.menu.is_open() {
+                let clicked = ui
+                    .menu
+                    .click_control(&mut ui.world, &mut ui.sim.runner, &ui.player, tag)
+                    .map_err(|e| format!("--drive menuclick={tag}: {e}"))?;
+                println!("ui: menuclick={tag} -> {clicked}");
+            } else {
+                return Err(format!("--drive menuclick={tag}: no in-game menu open"));
             }
         } else if let Some(ev_name) = keys.strip_prefix("padhud=") {
             // Gamepad HUD slot event (`left`, `right`, `up`, `down`, `a`, `b`): drives `Overlay::pad_hud_event`.

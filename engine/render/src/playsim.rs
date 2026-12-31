@@ -3819,9 +3819,11 @@ impl PlaySim {
         // Mirror custom per-room particle emitter tint (e.g., Visas Ravager `851nih46` Undivided
         // purple-smoke meditation).
         scene.room_emitter_tint = self.runner.server.cutscene.room_emitter_tint.clone();
-        // Subtle royal-amethyst Force-harmony aura light following Undivided (Purple) PC in 3D space.
+        // Subtle royal-amethyst Force-harmony aura light following Undivided (Purple) PC in 3D space,
+        // and live HUD Undivided tier publication for amethyst Force bar + purple alignment banners.
         if self.pc != INVALID {
             let tier = tsl_sim::undivided::undivided_tier(&self.runner.server, self.pc);
+            crate::feedback_play::set_hud_undivided_tier(tier);
             if tier >= 1
                 && let Some(inst) = self.instance_of(self.pc)
                 && let Some(i) = scene.instances.get(inst)

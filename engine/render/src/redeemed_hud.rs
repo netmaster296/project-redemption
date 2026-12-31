@@ -739,6 +739,12 @@ pub struct HudSnapshot {
     pub boss_scream_bark: Option<(String, f32)>,
     /// Interactive letterboxed cinematic surrender cutscene for Prototype Mining Droid in Arena Sandbox.
     pub surrender_cutscene: Option<BossSurrenderCutsceneHud>,
+    /// Live Hold-`RB` Radial Force Wheel + 6-button prepared spell dock state (`force_wheel.rs`).
+    pub force_wheel: tsl_render::force_wheel::ForceWheelState,
+    pub force_wheel_ctx: tsl_render::force_wheel::ForceWheelCastContext,
+    pub show_force_wheel_dock: bool,
+    /// Live Telos Surface swoop finisher / ram telegraph / utility speeder HUD telemetry.
+    pub telos_live: tsl_render::window::TelosLiveHudContext,
 }
 
 /// Live 3D ground impact reticle rendered on the floor plane during the Prototype Mining Droid's
@@ -1806,9 +1812,22 @@ impl RedeemedUiRenderer {
         let has_surrender = hud.surrender_cutscene.is_some();
         let has_custom_bark = hud.boss_scream_bark.is_some() && !hud.use_vanilla_bark_overlay;
         let show_action_bar = hud.action_bar.visible && !hud.action_bar.slots.is_empty() && !has_surrender;
+        let show_force_wheel_overlay = hud.force_wheel.is_visible() && !has_surrender;
+        let show_force_dock =
+            hud.show_force_wheel_dock && show_action_bar && !wheel.open && !show_force_wheel_overlay;
+        let has_telos_live = (hud.telos_live.swoop_finisher_prompt.is_some()
+            || hud
+                .telos_live
+                .swoop_ram_telegraph
+                .is_some_and(|t| t.parry_window_open)
+            || hud.telos_live.speeder_mounted)
+            && !has_surrender;
         let has_alignment_toasts = !self.alignment_toasts.is_empty();
         if !hud.visible
             && !show_action_bar
+            && !show_force_dock
+            && !show_force_wheel_overlay
+            && !has_telos_live
             && !wheel.open
             && !hud.player_dead
             && !has_custom_bark
@@ -1858,7 +1877,7 @@ impl RedeemedUiRenderer {
         } else if hud.visible {
             build_combat_hud(
                 hud,
-                !wheel.open,
+                !wheel.open && !show_force_wheel_overlay,
                 camera,
                 aspect,
                 font,
@@ -1875,7 +1894,7 @@ impl RedeemedUiRenderer {
             if has_world_vfx {
                 draw_world_vfx_layer(hud, camera, aspect, font, &mut solid_under, &mut solid_over, &mut text_quads);
             }
-            if show_action_bar && !wheel.open {
+            if show_action_bar && !wheel.open && !show_force_wheel_overlay {
                 draw_action_bar(
                     hud,
                     font,
@@ -1886,14 +1905,62 @@ impl RedeemedUiRenderer {
                     &mut text_quads,
                 );
             }
-            if has_custom_bark && !wheel.open {
+            if has_custom_bark && !wheel.open && !show_force_wheel_overlay {
                 draw_boss_scream_bark(hud, 14.0, font, &mut solid_over, &mut text_quads);
             }
             if hud.player_dead {
                 draw_player_defeat_overlay(hud, font, &mut solid_over, &mut text_quads);
             }
         }
-        if has_alignment_toasts && !wheel.open {
+        if has_telos_live && !wheel.open && !show_force_wheel_overlay {
+            draw_telos_live_overlays(
+                hud,
+                camera,
+                aspect,
+                font,
+                &mut solid_under,
+                &mut solid_over,
+                &mut text_quads,
+            );
+        }
+        if show_force_dock || show_force_wheel_overlay {
+            let fw_font = font.map(|fd| tsl_render::force_wheel::WheelFontRef {
+                width: fd.width,
+                height: fd.height,
+                ul: &fd.ul,
+                lr: &fd.lr,
+                font_height: fd.font_height,
+            });
+            let fw_atlas = icon_atlas.map(|ia| tsl_render::force_wheel::WheelIconAtlasRef {
+                uv_rects: &ia.uv_rects,
+                spell_icons: &ia.spell_icons,
+            });
+            let mut fw_bufs = tsl_render::force_wheel::WheelDrawBuffers::default();
+            if show_force_dock {
+                tsl_render::force_wheel::draw_compact_prepared_dock(
+                    &hud.force_wheel,
+                    &hud.force_wheel_ctx,
+                    tsl_render::force_wheel::COMPACT_DOCK_DEFAULT_ORIGIN,
+                    fw_font,
+                    fw_atlas,
+                    &mut fw_bufs,
+                );
+            }
+            if show_force_wheel_overlay {
+                tsl_render::force_wheel::draw_force_wheel_overlay(
+                    &hud.force_wheel,
+                    &hud.force_wheel_ctx,
+                    fw_font,
+                    fw_atlas,
+                    &mut fw_bufs,
+                );
+            }
+            solid_under.extend_from_slice(bytemuck::cast_slice(&fw_bufs.under));
+            icon_quads.extend_from_slice(bytemuck::cast_slice(&fw_bufs.icons));
+            solid_over.extend_from_slice(bytemuck::cast_slice(&fw_bufs.over));
+            text_quads.extend_from_slice(bytemuck::cast_slice(&fw_bufs.text));
+        }
+        if has_alignment_toasts && !wheel.open && !show_force_wheel_overlay {
             draw_alignment_gain_toasts(
                 self.alignment_toasts.active(),
                 hud.vanilla_hud_integrated,
@@ -4112,6 +4179,85 @@ fn resolve_action_slot_icon_uv(atlas: &KotorIconAtlas, slot: &ActionBarSlotSnap)
     atlas.uv_rects.get(cat_resref).copied()
 }
 
+/// Renders live Telos Surface HUD elements: `[Y] FINISHER!` prone swoop rider prompt,
+/// `PARRY [LT]!` incoming swoop ram telegraph, and compact mounted utility speeder telemetry.
+fn draw_telos_live_overlays(
+    hud: &HudSnapshot,
+    camera: &Camera,
+    aspect: f32,
+    font: Option<&FontAtlasData>,
+    under: &mut Vec<UiVertex>,
+    over: &mut Vec<UiVertex>,
+    text: &mut Vec<UiVertex>,
+) {
+    let bg = [0.025, 0.068, 0.088, 0.90];
+    let gold = [0.98, 0.84, 0.30, 1.0];
+    let cyan = [0.34, 0.98, 0.92, 1.0];
+    let text_hi = [0.96, 1.0, 0.98, 1.0];
+
+    if let Some(prompt) = hud.telos_live.swoop_finisher_prompt.as_ref() {
+        let (cx, cy) = project_world_to_virtual(prompt.world_anchor, camera, aspect)
+            .map(|(x, y)| (x.clamp(120.0, UI_W - 120.0), y.clamp(90.0, UI_H - 150.0)))
+            .unwrap_or((UI_W * 0.5, UI_H * 0.58));
+        let w = 152.0;
+        let h = 30.0;
+        let rect = [cx - w * 0.5, cy - h * 0.5, w, h];
+        push_chamfered_rect(under, rect, 5.0, bg);
+        push_chamfered_border(under, rect, 5.0, 1.6, gold);
+        let tw = measure_text(font, prompt.label, 11.4, 0.35);
+        draw_text(
+            text,
+            over,
+            font,
+            prompt.label,
+            cx - tw * 0.5,
+            rect[1] + 5.0,
+            11.4,
+            gold,
+            0.35,
+        );
+        let bar = [rect[0] + 10.0, rect[1] + h - 7.0, (w - 20.0) * prompt.remaining_frac, 3.5];
+        push_rect(over, bar, gold);
+    }
+
+    if let Some(tele) = hud.telos_live.swoop_ram_telegraph
+        && tele.parry_window_open
+    {
+        let flash = (hud.hud_clock_s * 16.0).sin() >= 0.0;
+        let lbl = "PARRY SWOOP RAM [LT]!";
+        let w = 216.0;
+        let h = 26.0;
+        let rect = [(UI_W - w) * 0.5, 118.0, w, h];
+        let bcol = if flash { gold } else { [1.0, 0.34, 0.24, 1.0] };
+        push_chamfered_rect(under, rect, 4.5, [0.10, 0.04, 0.03, 0.90]);
+        push_chamfered_border(under, rect, 4.5, 1.6, bcol);
+        let tw = measure_text(font, lbl, 11.0, 0.30);
+        draw_text(text, over, font, lbl, rect[0] + (w - tw) * 0.5, rect[1] + 7.0, 11.0, text_hi, 0.30);
+    }
+
+    if hud.telos_live.speeder_mounted
+        && let Some(sh) = hud.telos_live.speeder_hud
+    {
+        let w = 242.0;
+        let h = 34.0;
+        let rect = [(UI_W - w) * 0.5, 640.0, w, h];
+        push_chamfered_rect(under, rect, 4.5, bg);
+        push_chamfered_border(under, rect, 4.5, 1.15, cyan);
+        let header = format!(
+            "SPEEDER  {:.0} M/S{}",
+            sh.speed_mps,
+            if sh.boosting { " [BOOST]" } else { "" }
+        );
+        draw_text(text, over, font, &header, rect[0] + 10.0, rect[1] + 4.0, 9.2, text_hi, 0.25);
+        let hull_f = (sh.hull_hp.max(0) as f32 / sh.hull_max_hp.max(1) as f32).clamp(0.0, 1.0);
+        let shld_f = (sh.shield_hp.max(0) as f32 / sh.shield_max_hp.max(1) as f32).clamp(0.0, 1.0);
+        push_rect(under, [rect[0] + 10.0, rect[1] + 17.5, w - 20.0, 5.0], [0.08, 0.20, 0.24, 0.9]);
+        push_rect(over, [rect[0] + 10.0, rect[1] + 17.5, (w - 20.0) * shld_f, 5.0], cyan);
+        push_rect(under, [rect[0] + 10.0, rect[1] + 24.5, w - 20.0, 5.0], [0.22, 0.10, 0.08, 0.9]);
+        push_rect(over, [rect[0] + 10.0, rect[1] + 24.5, (w - 20.0) * hull_f, 5.0], gold);
+    }
+}
+
 /// Renders the authentic KOTOR II (`mipc28x6_p.gui`)-styled 8-slot bottom-left Action Bar
 /// (`MED | BUFF | STUN | OFF | DEBUF | SABER/IMPLT | FORCE | MINE`) plus the `LBL_ACTIONDESC`
 /// description pill directly above it.
@@ -4226,7 +4372,13 @@ fn draw_action_bar(
     let legend_rect = [ACTION_BAR_X, 602.0, tray_w, 17.0];
     push_chamfered_rect(under, legend_rect, 3.0, [0.016, 0.048, 0.064, 0.86]);
     push_chamfered_border(under, legend_rect, 3.0, 0.85, [border_teal[0], border_teal[1], border_teal[2], 0.70]);
-    let legend_str = if use_pad_prompts {
+    let legend_str = if hud.show_force_wheel_dock {
+        if use_pad_prompts {
+            "D-PAD: UTIL | LT+A: USE | RB: FORCE"
+        } else {
+            "1-4: UTIL | G: GREN | RB: FORCE"
+        }
+    } else if use_pad_prompts {
         "D-PAD: SLOT/CYCLE  |  LT+A: USE  |  LT+X: GRENADE  |  LB/RB: TARGET"
     } else {
         "1-8: USE SLOT  |  WHEEL: CYCLE  |  G: GRENADE  |  Q/E: TARGET"

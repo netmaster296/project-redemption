@@ -2434,10 +2434,24 @@ pub fn classify_overlay_input(class: crate::gamepad::Class) -> (bool, bool) {
 }
 
 /// Player lightsaber-deflect & dodge-evade snapshot forwarded each frame to Telos combat hooks.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct RedeemedPlayerCombatFlags {
     pub is_deflecting: bool,
     pub is_evading: bool,
+    pub is_perfect_parry: bool,
+    pub speeder_drive: crate::player_speeder::SpeederDriveInput,
+    pub speeder_combat: crate::player_speeder::SpeederCombatInput,
+}
+
+/// Live Telos Surface / Speeder / Swoop Finisher HUD context bridged from `PlayUi` -> `RedeemedPlaytest`.
+#[derive(Clone, Debug, Default)]
+pub struct TelosLiveHudContext {
+    pub swoop_finisher_prompt: Option<crate::swoop_driveby::SwoopFinisherPrompt>,
+    pub swoop_ram_telegraph: Option<crate::swoop_driveby::SwoopRamTelegraph>,
+    pub speeder_hud: Option<crate::player_speeder::SpeederHudSnapshot>,
+    pub speeder_mounted: bool,
+    pub speeder_interact_prompt: Option<crate::player_speeder::SpeederInteractPrompt>,
+    pub speeder_rider_pose: Option<crate::player_speeder::MountedRiderPose>,
 }
 
 /// Real-time Redeemed hit event forwarded to `SwoopDrivebyState::on_creature_damaged` and
@@ -2450,6 +2464,7 @@ pub struct RedeemedSimHitEvent {
     pub from_pos: Vec3,
     pub new_hp: i32,
     pub max_hp: i32,
+    pub forward_dodge_light: bool,
 }
 
 /// Real-time Force Push / Whirlwind / Force Wave cast event forwarded to `SwoopDrivebyState::on_force_push`.
@@ -2827,6 +2842,46 @@ pub trait PlaytestHook {
     /// Drains live Force Push / Whirlwind / Force Wave casts for `SwoopDrivebyState::on_force_push`.
     fn take_telos_force_pushes(&mut self) -> Vec<RedeemedForcePushEvent> {
         Vec::new()
+    }
+
+    /// Returns a sanitized copy of `frame` with any release-suppressed Force Wheel chord buttons
+    /// (`X/A/B/LT/RT/Y`, `D-Pad`, `R3`) masked out so early `RB` release never leaks into dodge,
+    /// parry, or party switching.
+    fn mask_pad_frame(&self, frame: &crate::gamepad::PadFrame) -> crate::gamepad::PadFrame {
+        *frame
+    }
+
+    /// Loads or saves `ForceWheelState` (`PR_FW_LOADOUT` `KIND_STRING`) against `GLOBALVARS.res`.
+    fn sync_force_wheel_globals(&mut self, _globals: &mut tsl_nwscript::commands::globals::Image, _load: bool) {}
+
+    /// Returns `true` once when `ForceWheelState` bindings changed and should flush to `GLOBALVARS.res`.
+    fn take_force_wheel_globals_dirty(&mut self) -> bool {
+        false
+    }
+
+    /// Feeds live Telos Surface swoop finisher / ram telegraph / utility speeder HUD context.
+    fn set_telos_live_context(&mut self, _ctx: TelosLiveHudContext) {}
+
+    /// Drains a pending `[Y] FINISHER!` request against a prone thrown swoop mercenary.
+    fn take_telos_finisher_request(&mut self) -> bool {
+        false
+    }
+
+    /// Drains a pending interact request aimed at Camp #1 broken speeder / enemy wreck / utility speeder.
+    fn take_telos_speeder_interact_request(&mut self) -> bool {
+        false
+    }
+
+    /// Applies feedback/hitstop/slow-mo from an executed `[Y] FINISHER!` against a prone swoop rider.
+    fn on_telos_finisher_executed(&mut self, _exec: &crate::swoop_driveby::SwoopFinisherExecution, _play: Option<&mut Play>) {}
+
+    /// Executes mounted utility speeder Force/Grenade saddle actions without dismounting.
+    fn on_telos_speeder_combat_actions(
+        &mut self,
+        _actions: &[crate::player_speeder::SpeederCombatAction],
+        _scene: &mut Scene,
+        _play: Option<&mut Play>,
+    ) {
     }
 
     /// Drains live Force Stun / Knockdown events for `SwoopDrivebyState::on_creature_stunned`.
@@ -3778,8 +3833,14 @@ impl Viewer {
             return;
         };
         if force || self.last_sim_snap.as_ref() != Some(&snap) {
+            let first_sync = self.last_sim_snap.is_none();
             if let Some(pt) = self.playtest.as_mut() {
                 pt.sync_sim_snapshot(&snap);
+                if first_sync
+                    && let Some(o) = self.overlay.as_mut()
+                {
+                    o.sync_force_wheel_globals(true, pt.as_mut());
+                }
             }
             self.last_sim_snap = Some(snap);
         }
@@ -4260,8 +4321,13 @@ impl Viewer {
                 }
             }
             let raw_input = self.overlay.as_mut().map_or(input, |o| Vec2::from(o.drive_input(input.into(), dt)));
-            if let (Some(pt), Some(o)) = (self.playtest.as_mut(), self.overlay.as_deref()) {
+            if let (Some(pt), Some(o)) = (self.playtest.as_mut(), self.overlay.as_mut()) {
                 pt.set_telos_externally_piloted(&o.telos_externally_piloted_sim_ids());
+                pt.set_telos_live_context(o.telos_live_hud_context());
+                let load_fw = pt.take_force_wheel_globals_dirty();
+                if load_fw {
+                    o.sync_force_wheel_globals(false, pt.as_mut());
+                }
             }
             let input = match self.playtest.as_mut() {
                 Some(pt) => pt.pre_play_frame(dt, paused, raw_input, walking, &mut self.scene, play),
@@ -4333,6 +4399,26 @@ impl Viewer {
                 for stun in pt.take_telos_creature_stuns() {
                     if let Some(o) = self.overlay.as_mut() {
                         o.on_redeemed_creature_stun(stun, &mut self.scene);
+                        self.sim_snap_dirty = true;
+                    }
+                }
+                if pt.take_telos_finisher_request()
+                    && let Some(o) = self.overlay.as_mut()
+                    && let Some(exec) = o.on_telos_finisher_request(&mut self.scene)
+                {
+                    pt.on_telos_finisher_executed(&exec, Some(play));
+                    self.sim_snap_dirty = true;
+                }
+                if pt.take_telos_speeder_interact_request()
+                    && let Some(o) = self.overlay.as_mut()
+                    && o.on_telos_speeder_interact(&mut self.scene)
+                {
+                    self.sim_snap_dirty = true;
+                }
+                if let Some(o) = self.overlay.as_mut() {
+                    let speeder_acts = o.take_telos_speeder_combat_actions();
+                    if !speeder_acts.is_empty() {
+                        pt.on_telos_speeder_combat_actions(&speeder_acts, &mut self.scene, Some(play));
                         self.sim_snap_dirty = true;
                     }
                 }
@@ -4603,9 +4689,11 @@ impl Viewer {
                 }
             }
         }
+        let eff_frame = self.playtest.as_ref().map_or(frame, |pt| pt.mask_pad_frame(&frame));
+        let records = gamepad::diff(&self.pad_last, &eff_frame);
         let prev_pad = self.pad_last;
-        self.pad_last = frame;
-        let (next_triggers, (lt_pressed, rt_pressed)) = step_triggers(self.pad_triggers_down, frame.triggers);
+        self.pad_last = eff_frame;
+        let (next_triggers, (lt_pressed, rt_pressed)) = step_triggers(self.pad_triggers_down, eff_frame.triggers);
         self.pad_triggers_down = next_triggers;
         if loading_wait {
             let confirmed = records.iter().any(|r| {
@@ -6089,6 +6177,9 @@ impl ApplicationHandler for Viewer {
                 options.height = a.config.height;
                 if let Some(change) = self.overlay.as_mut().and_then(|o| o.video_effect()) {
                     crate::effects::apply_script_effect(&mut a.gpu, change);
+                }
+                if let Some(o) = self.overlay.as_mut() {
+                    o.apply_telos_golem_vision(a.gpu.frame_effects_mut(), &mut self.camera);
                 }
                 a.gpu.render(&self.scene, &self.camera, &options, &view, a.config.format);
                 let gpu_t = a.gpu.last_frame_telemetry();

@@ -21,13 +21,28 @@ use std::collections::{HashMap, HashSet};
 use glam::Vec3;
 use tsl_nwscript::commands::{INVALID, globals, locals};
 use tsl_nwscript::vm::Value;
+use tsl_render::camera::Camera;
+use tsl_render::effects::FrameEffects;
+use tsl_render::faction_reputation::{
+    FactionId, FactionSnapshot, evaluate_resonances, snapshot_from_runner,
+    sync_runner_galactic_globals, sync_runner_telos_globals,
+};
 use tsl_render::follow::shake_ms;
 use tsl_render::planetary_lighting::vanilla_lighting_override_disabled;
+use tsl_render::player_speeder::{
+    GLOBAL_TELOS_SPEEDER_FLAGS, GLOBAL_TELOS_SPEEDER_STATE, PartySpeederState,
+    SPEEDER_FLAG_BAODUR_INFLUENCE, SPEEDER_FLAG_SCAVENGED_BROKEN, SpeederCombatAction,
+    SpeederCompanionSnap, SpeederCondition, SpeederDialogueContext, SpeederEvent,
+    SpeederHostileSnap, SpeederInteractKind, SpeederSimEvent, SpeederUpdateContext,
+    WreckSalvageSpot, apply_baodur_repair_influence, build_baodur_speeder_dlg,
+    detect_baodur_presence, effective_repair_skill, get_speeder_global,
+    is_telos_surface_speeder_module, set_speeder_global,
+};
 use tsl_render::scene::Scene;
 use tsl_render::sound_calls::{self, Call};
 use tsl_render::swoop_driveby::{
-    SwoopCreatureSnap, SwoopDrivebyState, SwoopPartyMemberSnap, SwoopSimSyncEvent,
-    SwoopUpdateContext,
+    SwoopCreatureSnap, SwoopDrivebyState, SwoopFinisherExecution, SwoopFinisherPrompt,
+    SwoopPartyMemberSnap, SwoopRamTelegraph, SwoopSimSyncEvent, SwoopUpdateContext,
 };
 use tsl_render::telos_base_deathtrap::{
     AirlockDoorInput, AlertSeverity, BaseDeathtrapAction, BaseDeathtrapContext,
@@ -37,19 +52,26 @@ use tsl_render::telos_base_deathtrap::{
 use tsl_render::telos_merc_ai::{
     AreaWalkmeshAdapter, DroidMasterBuffOrder, ForceInterruptFlags, MercWeaponLoadout,
     ParkedSwoopSlot, SentryDroidDirective, SwoopMountBridge, TelosMercConfig,
-    TelosMercTacticsController, apply_sim_tactical_directive, collect_sim_battlefield,
+    TelosMercTacticsController, apply_sim_tactical_directive, collect_sim_battlefield_with_locks,
     is_telos_surface_tactical_module, telos_roster,
 };
 use tsl_render::telos_surface;
 use tsl_render::telos_tank_boss::{
     TankBossAction, TankBossSimInput, TankDamageKind, TankPartyTarget, TelosTankBossState,
 };
+use tsl_render::telos_tank_golem_narrative::{
+    ExileNarrativeStats, GLOBAL_GOLEM_EARLY_FORCE_SIGHT, GLOBAL_GOLEM_STATE,
+    GLOBAL_KREIA_OUTSIDE_FSIGHT, GOLEM_STATE_CONFRONTATION_DONE, GOLEM_STATE_HONOR_COMBAT,
+    KREIA_EXT_AVAILABLE, TelosGolemNarrativeState, build_golem_cutscene_dlg,
+    build_kreia_confrontation_dlg,
+};
 use tsl_render::vfx::{On, Request as VfxRequest};
 use tsl_render::window::{
     RedeemedCreatureStunEvent, RedeemedForcePushEvent, RedeemedPlayerCombatFlags,
-    RedeemedSimHitEvent,
+    RedeemedSimHitEvent, TelosLiveHudContext,
 };
 use tsl_sim::area::Thing;
+use tsl_sim::disturbances::{GLOBAL_FORCE_SIGHT, grant_force_sight};
 use tsl_sim::script::Runner;
 use tsl_world::ObjectId;
 
@@ -97,17 +119,33 @@ pub struct TelosHudNotice {
     pub duration_s: f32,
 }
 
-/// Owns all live Telos Surface (`231tel`/`233tel`) & Military Base (`232tel`) overhaul controllers.
+/// Owns all live Telos Surface (`231tel`/`233tel`), Military Base (`232tel`), and
+/// galaxy-wide Faction Reputation / Awakened Golem Narrative controllers.
 pub struct TelosOverhaulRuntime {
     active_module: String,
     merc_ctrl: TelosMercTacticsController,
     merc_loadouts: HashMap<u32, MercWeaponLoadout>,
     merc_boss_tuned: HashSet<u32>,
     swoop_driveby: SwoopDrivebyState,
+    party_speeder: PartySpeederState,
+    speeder_dlg_running: bool,
+    speeder_extra_colliders: Vec<([f32; 3], [f32; 3], f32)>,
+    pending_speeder_combat_actions: Vec<SpeederCombatAction>,
+    cached_finisher_prompt: Option<SwoopFinisherPrompt>,
+    cached_ram_telegraph: Option<SwoopRamTelegraph>,
+    cached_speeder_interact: Option<tsl_render::player_speeder::SpeederInteractPrompt>,
     base_deathtrap: TelosBaseDeathtrapState,
     saw_gas_trap_triggers: bool,
     tank_boss: TelosTankBossState,
+    golem_narrative: TelosGolemNarrativeState,
+    golem_cutscene_dlg_running: bool,
+    golem_defeat_dlg_running: bool,
     bound_tank_sim_id: Option<u32>,
+    faction_sync_accum_s: f32,
+    faction_seeded: bool,
+    faction_seen_toasts: HashSet<(FactionId, String)>,
+    last_in_dialog: bool,
+    last_faction_snapshot: Option<FactionSnapshot>,
     prev_hp_by_sim_id: HashMap<u32, i32>,
     prev_stunned_ids: HashSet<u32>,
     camera_pos: Vec3,
@@ -130,10 +168,25 @@ impl TelosOverhaulRuntime {
             merc_loadouts: HashMap::new(),
             merc_boss_tuned: HashSet::new(),
             swoop_driveby: SwoopDrivebyState::new(),
+            party_speeder: PartySpeederState::new(),
+            speeder_dlg_running: false,
+            speeder_extra_colliders: Vec::new(),
+            pending_speeder_combat_actions: Vec::new(),
+            cached_finisher_prompt: None,
+            cached_ram_telegraph: None,
+            cached_speeder_interact: None,
             base_deathtrap: TelosBaseDeathtrapState::new(),
             saw_gas_trap_triggers: false,
             tank_boss: TelosTankBossState::new(),
+            golem_narrative: TelosGolemNarrativeState::new(),
+            golem_cutscene_dlg_running: false,
+            golem_defeat_dlg_running: false,
             bound_tank_sim_id: None,
+            faction_sync_accum_s: 0.0,
+            faction_seeded: false,
+            faction_seen_toasts: HashSet::new(),
+            last_in_dialog: false,
+            last_faction_snapshot: None,
             prev_hp_by_sim_id: HashMap::new(),
             prev_stunned_ids: HashSet::new(),
             camera_pos: Vec3::ZERO,
@@ -147,19 +200,175 @@ impl TelosOverhaulRuntime {
     pub fn reset_for_module_leave(&mut self, scene: Option<&mut Scene>) {
         if let Some(sc) = scene {
             self.swoop_driveby.shutdown(sc);
+            self.party_speeder.shutdown(sc);
         }
         self.active_module.clear();
         self.merc_ctrl.reset();
         self.merc_loadouts.clear();
         self.merc_boss_tuned.clear();
+        self.speeder_dlg_running = false;
+        self.speeder_extra_colliders.clear();
+        self.pending_speeder_combat_actions.clear();
+        self.cached_finisher_prompt = None;
+        self.cached_ram_telegraph = None;
+        self.cached_speeder_interact = None;
         self.base_deathtrap.reset();
         self.saw_gas_trap_triggers = false;
         self.tank_boss.reset();
+        self.golem_cutscene_dlg_running = false;
+        self.golem_defeat_dlg_running = false;
         self.bound_tank_sim_id = None;
+        self.faction_sync_accum_s = 0.0;
+        self.faction_seeded = false;
+        self.faction_seen_toasts.clear();
+        self.last_in_dialog = false;
         self.prev_hp_by_sim_id.clear();
         self.prev_stunned_ids.clear();
         self.pending_kills.clear();
         self.pending_notices.clear();
+    }
+
+    pub fn live_hud_context(&self) -> TelosLiveHudContext {
+        TelosLiveHudContext {
+            swoop_finisher_prompt: self.cached_finisher_prompt.clone(),
+            swoop_ram_telegraph: self.cached_ram_telegraph,
+            speeder_hud: self
+                .party_speeder
+                .is_enabled()
+                .then(|| self.party_speeder.hud_snapshot()),
+            speeder_mounted: self.party_speeder.is_mounted(),
+            speeder_interact_prompt: self.cached_speeder_interact.clone(),
+            speeder_rider_pose: self.party_speeder.mounted_rider_pose(),
+        }
+    }
+
+    pub fn take_speeder_combat_actions(&mut self) -> Vec<SpeederCombatAction> {
+        std::mem::take(&mut self.pending_speeder_combat_actions)
+    }
+
+    pub fn apply_golem_vision(&mut self, fx: &mut FrameEffects, camera: &mut Camera) {
+        let vis = self.golem_narrative.vision_state();
+        if vis.active {
+            vis.apply_to_frame_effects(fx);
+            if vis.pov_camera_active {
+                let pos = vis.pov_eye;
+                let tgt = vis.pov_target;
+                camera.position = pos;
+                let dir = (tgt - pos).normalize_or_zero();
+                if dir.length_squared() > 1e-4 {
+                    camera.yaw = dir.y.atan2(dir.x);
+                    camera.pitch = dir.z.clamp(-0.98, 0.98).asin();
+                }
+            }
+        }
+    }
+
+    pub fn execute_ground_finisher(
+        &mut self,
+        runner: &mut Runner,
+        pc_id: u32,
+        scene: &mut Scene,
+    ) -> Option<SwoopFinisherExecution> {
+        let exile_pos = runner
+            .creature_of(pc_id)
+            .map_or(self.camera_pos, |c| Vec3::from(c.data.object.position()));
+        let exec = self.swoop_driveby.try_execute_ground_finisher(exile_pos, scene)?;
+        self.dispatch_swoop_sim_events(runner, scene);
+        self.cached_finisher_prompt = self.swoop_driveby.active_finisher_prompt(exile_pos);
+        Some(exec)
+    }
+
+    pub fn on_speeder_interact(
+        &mut self,
+        runner: &mut Runner,
+        pc_id: u32,
+        scene: &mut Scene,
+        instance_of: &impl Fn(u32) -> Option<usize>,
+    ) -> bool {
+        if !self.party_speeder.is_enabled() {
+            return false;
+        }
+        let exile_pos = runner
+            .creature_of(pc_id)
+            .map_or(self.camera_pos, |c| Vec3::from(c.data.object.position()));
+        let exile_inst = instance_of(pc_id);
+        let solid_obstacles = runner
+            .server
+            .area
+            .as_ref()
+            .map(tsl_render::window::extract_solid_placeable_obstacles)
+            .unwrap_or_default();
+        if self.party_speeder.is_mounted() {
+            let wm = runner.server.area.as_ref().map(|a| &a.walkmesh);
+            let _ = self.party_speeder.toggle_mount(
+                pc_id,
+                exile_inst,
+                exile_pos,
+                scene,
+                wm,
+                &self.speeder_extra_colliders,
+                &solid_obstacles,
+            );
+            self.dispatch_speeder_outputs(runner, pc_id, scene, instance_of);
+            return true;
+        }
+        let Some(prompt) = self.party_speeder.nearest_interact_prompt(exile_pos) else {
+            return false;
+        };
+        match prompt.kind {
+            SpeederInteractKind::SalvageEnemyWreck(_) => {
+                if let Some(bike_idx) = self.party_speeder.try_salvage_wreck(exile_pos, Some(runner)) {
+                    let _ = self.swoop_driveby.claim_wreck_salvage(bike_idx);
+                    self.dispatch_speeder_outputs(runner, pc_id, scene, instance_of);
+                    return true;
+                }
+                false
+            }
+            SpeederInteractKind::InspectBrokenSpeeder | SpeederInteractKind::RepairScavengedSpeeder => {
+                let dctx = SpeederDialogueContext::from_runner(runner);
+                let dlg = build_baodur_speeder_dlg(&dctx);
+                runner
+                    .server
+                    .dialogue
+                    .register_custom_dlg("pr_baodur_spdr", dlg);
+                let _ = runner.engine_call(
+                    "ActionStartConversation",
+                    &[
+                        Value::Object(pc_id),
+                        Value::String("pr_baodur_spdr".into()),
+                        Value::Int(0),
+                        Value::Int(0),
+                        Value::Int(1),
+                    ],
+                    pc_id,
+                );
+                self.speeder_dlg_running = true;
+                true
+            }
+            SpeederInteractKind::FieldPatchDisabledSpeeder => {
+                let (baodur_in_party, _) = detect_baodur_presence(runner);
+                let repair_skill = effective_repair_skill(runner, pc_id);
+                let ok = self
+                    .party_speeder
+                    .field_repair_disabled(baodur_in_party, repair_skill);
+                self.dispatch_speeder_outputs(runner, pc_id, scene, instance_of);
+                ok
+            }
+            SpeederInteractKind::MountSpeeder => {
+                let wm = runner.server.area.as_ref().map(|a| &a.walkmesh);
+                let ok = self.party_speeder.toggle_mount(
+                    pc_id,
+                    exile_inst,
+                    exile_pos,
+                    scene,
+                    wm,
+                    &self.speeder_extra_colliders,
+                    &solid_obstacles,
+                );
+                self.dispatch_speeder_outputs(runner, pc_id, scene, instance_of);
+                ok
+            }
+        }
     }
 
     pub fn set_view_state(&mut self, camera_pos: Vec3, flags: RedeemedPlayerCombatFlags) {
@@ -230,14 +439,72 @@ impl TelosOverhaulRuntime {
         if self.active_module != module {
             self.reset_for_module_leave(Some(scene));
             self.active_module = module.clone();
+            self.golem_narrative.sync_from_runner(runner);
+            self.sync_factions_and_resonances(runner);
             if is_telos_surface_tactical_module(&module) {
                 self.swoop_driveby.init_for_module(&module, scene);
+            }
+            if is_telos_surface_speeder_module(&module) {
+                self.speeder_extra_colliders =
+                    tsl_render::env_overhaul::load_room_replacement_colliders_for_scene(scene);
+                self.party_speeder
+                    .set_water_level_z(telos_surface::water_level_z());
+                let wm = runner.server.area.as_ref().map(|a| &a.walkmesh);
+                self.party_speeder
+                    .init_for_module(&module, Some(runner), scene, wm);
             }
         }
 
         let in_dialog = runner.server.dialogue.gui_state != 0
             || (runner.server.dialogue.gui_owner != 0
                 && runner.server.dialogue.gui_owner != INVALID);
+        let dialog_just_closed = self.last_in_dialog && !in_dialog;
+        self.last_in_dialog = in_dialog;
+
+        // Sync 12-faction reputation standings & Force Sight x G0-T0 Resonance on dialogue close & every 3s.
+        self.faction_sync_accum_s += dt.clamp(0.0, 0.25);
+        if dialog_just_closed || self.faction_sync_accum_s >= 3.0 {
+            self.faction_sync_accum_s = 0.0;
+            self.sync_factions_and_resonances(runner);
+        }
+
+        // Complete pending native speeder repair dialogue cleanly on conversation exit.
+        if dialog_just_closed && self.speeder_dlg_running {
+            self.speeder_dlg_running = false;
+            self.finalize_speeder_dialogue_outcome(runner, pc_id, scene, instance_of);
+        }
+
+        // Resume `232tel` Tank Droid boss cleanly into Honor-Awakened combat once 75% cutscene closes.
+        if dialog_just_closed && self.golem_cutscene_dlg_running {
+            self.golem_cutscene_dlg_running = false;
+            let stats = ExileNarrativeStats::from_runner(runner);
+            let early_sight = stats.passes_early_force_sight();
+            if early_sight {
+                grant_force_sight(runner);
+                set_telos_global_num(runner, GLOBAL_GOLEM_EARLY_FORCE_SIGHT, 1);
+                set_telos_global_num(runner, GLOBAL_FORCE_SIGHT, 1);
+                set_telos_global_num(runner, GLOBAL_KREIA_OUTSIDE_FSIGHT, KREIA_EXT_AVAILABLE);
+                self.pending_notices.push(TelosHudNotice {
+                    text: "FORCE SIGHT AWAKENED [INT 16]".to_string(),
+                    color: [0.68, 0.48, 1.0],
+                    duration_s: 4.0,
+                });
+            }
+            set_telos_global_num(runner, GLOBAL_GOLEM_STATE, GOLEM_STATE_HONOR_COMBAT);
+            let _ = self.golem_narrative.abort_active_dialogue(Some(runner));
+            self.golem_narrative.sync_from_runner(runner);
+            let resume_actions = self
+                .tank_boss
+                .resume_from_awakened_cutscene(early_sight, scene);
+            self.dispatch_tank_actions(&resume_actions, runner, pc_id, scene, instance_of);
+        }
+        if dialog_just_closed && self.golem_defeat_dlg_running {
+            self.golem_defeat_dlg_running = false;
+            set_telos_global_num(runner, GLOBAL_GOLEM_STATE, GOLEM_STATE_CONFRONTATION_DONE);
+            let _ = self.golem_narrative.abort_active_dialogue(Some(runner));
+            self.golem_narrative.sync_from_runner(runner);
+        }
+        self.golem_narrative.step_vision(dt.clamp(0.0, 0.1));
 
         // 2. Telos Surface Exterior (`231tel` / `233tel`): Mercenary Tactics + Swoop Drive-Bys!
         if is_telos_surface_tactical_module(&module) {
@@ -285,6 +552,11 @@ impl TelosOverhaulRuntime {
             return;
         }
         let module = runner.server.module.name.trim().to_ascii_lowercase();
+
+        // Forward-Dodge `X` light lunge locks retreating mercenaries out of backpedaling (`2.6 s`)!
+        if hit.forward_dodge_light && is_telos_surface_tactical_module(&module) {
+            let _ = self.merc_ctrl.on_forward_dodge_light_hit(hit.sim_id);
+        }
 
         // Mounted swoop mercenary reactivity (sparks, wobble, heavy-hit dismount, fiery crash!)
         if self.swoop_driveby.is_creature_mounted(hit.sim_id) {
@@ -371,8 +643,13 @@ impl TelosOverhaulRuntime {
         scene: &mut Scene,
         instance_of: &impl Fn(u32) -> Option<usize>,
     ) {
-        // 1. Collect live battlefield snapshot (mercs, sentries, party, active mines).
-        let snap = collect_sim_battlefield(runner, module, |id| instance_of(id));
+        // 1. Collect live battlefield snapshot (mercs, sentries, party, active mines) with live backpedal locks!
+        let snap = collect_sim_battlefield_with_locks(
+            runner,
+            module,
+            |id| instance_of(id),
+            |id| self.merc_ctrl.backpedal_lock_remaining(id),
+        );
 
         // 2. Classic-mode observer: forward sim HP drops & Force Stun on mounted swoop riders!
         if !redeemed_live_active && !in_dialog {
@@ -498,9 +775,64 @@ impl TelosOverhaulRuntime {
             telos_surface::push_swoop_wake(w.world_xy, w.time_s, w.strength, w.radius_m);
         }
 
+        // 8b. Check live parryable incoming swoop ram passes & cache `[Y] FINISHER!` prompt!
+        let exile_pos = runner
+            .creature_of(pc_id)
+            .map_or(self.camera_pos, |c| Vec3::from(c.data.object.position()));
+        let ram_teles = self.swoop_driveby.active_ram_telegraphs();
+        self.cached_ram_telegraph = ram_teles.first().copied();
+        if !in_dialog
+            && (self.player_flags.is_perfect_parry || self.player_flags.is_deflecting)
+            && let Some(tele) = ram_teles.iter().find(|t| t.parry_window_open)
+        {
+            let wm = runner.server.area.as_ref().map(|a| &a.walkmesh);
+            if let Some(outcome) = self.swoop_driveby.on_ram_parry(
+                tele.bike_index,
+                self.player_flags.is_perfect_parry,
+                exile_pos,
+                scene,
+                wm,
+            ) {
+                scene
+                    .vfx
+                    .shake
+                    .shake_camera(0, shake_ms((outcome.camera_shake * 0.45).clamp(0.15, 0.55)));
+                self.pending_notices.push(TelosHudNotice {
+                    text: if outcome.bike_destroyed {
+                        "PERFECT PARRY! SPEEDER DESTROYED -- [Y] FINISHER!".to_string()
+                    } else {
+                        "SWOOP RAM DEFLECTED!".to_string()
+                    },
+                    color: if outcome.bike_destroyed {
+                        [1.0, 0.82, 0.24]
+                    } else {
+                        [0.40, 0.94, 0.92]
+                    },
+                    duration_s: 2.6,
+                });
+            }
+        }
+        self.cached_finisher_prompt = self.swoop_driveby.active_finisher_prompt(exile_pos);
+
         // 9. Dispatch authoritative Swoop sim sync events & resolved twin-laser party hits!
         self.dispatch_swoop_sim_events(runner, scene);
         self.dispatch_swoop_party_hits(runner, pc_id, scene);
+
+        // 10. Sync enemy swoop wrecks -> Party Utility Speeder (`player_speeder.rs`) and tick live!
+        if self.party_speeder.is_enabled() {
+            let wrecks: Vec<WreckSalvageSpot> = self
+                .swoop_driveby
+                .all_wrecks()
+                .iter()
+                .map(|w| WreckSalvageSpot {
+                    bike_index: w.bike_index,
+                    pos: w.pos,
+                    salvaged: w.salvaged,
+                })
+                .collect();
+            self.party_speeder.sync_enemy_wrecks(&wrecks);
+            self.tick_party_speeder(dt, module, in_dialog, runner, pc_id, scene, instance_of);
+        }
     }
 
     fn apply_sentry_directive(&mut self, runner: &mut Runner, sd: &SentryDroidDirective, dt: f32) {
@@ -624,6 +956,9 @@ impl TelosOverhaulRuntime {
             listener_pos: self.camera_pos,
             party_engaged_in_combat: false,
             paused: in_dialog,
+            player_guard_active: self.player_flags.is_deflecting,
+            player_perfect_parry_active: self.player_flags.is_perfect_parry,
+            player_evading: self.player_flags.is_evading,
             party: Vec::new(),
             creatures: Vec::new(),
             external_mount_ai_active: true,
@@ -778,6 +1113,11 @@ impl TelosOverhaulRuntime {
                     creature_inst,
                     death_pos,
                     ..
+                }
+                | SwoopSimSyncEvent::CreatureExecuted {
+                    sim_id,
+                    creature_inst,
+                    pos: death_pos,
                 } => {
                     scene.set_external_control(creature_inst, false);
                     scene.set_transform(creature_inst, death_pos, 0.0);
@@ -790,6 +1130,55 @@ impl TelosOverhaulRuntime {
                     }
                     if !self.pending_kills.contains(&sim_id) {
                         self.pending_kills.push(sim_id);
+                    }
+                }
+                SwoopSimSyncEvent::CreatureThrownProne {
+                    sim_id,
+                    creature_inst,
+                    land_pos,
+                    facing,
+                    nonlethal_blast_damage,
+                    ..
+                } => {
+                    scene.set_external_control(creature_inst, true);
+                    scene.set_transform(
+                        creature_inst,
+                        land_pos,
+                        facing - std::f32::consts::FRAC_PI_2,
+                    );
+                    let _ = scene.set_animation(creature_inst, &["dead", "dead1", "kneel"]);
+                    if let Some(area) = runner.server.area.as_mut() {
+                        if let Some(Thing::Creature(cr)) = area.objects.get_mut(&ObjectId(sim_id)) {
+                            cr.data
+                                .object
+                                .set_orientation([facing.cos(), facing.sin(), 0.0].map(f32::to_bits));
+                            let cur = cr.data.object.current_hit_points() as i32;
+                            if cur > 1 && nonlethal_blast_damage > 0 {
+                                let clamped = (cur - nonlethal_blast_damage).max(1);
+                                cr.data.object.current_hp = clamped as u32;
+                                cr.data.current_hit_points_read = clamped as i16;
+                            }
+                        }
+                        area.set_position(
+                            ObjectId(sim_id),
+                            land_pos.to_array().map(f32::to_bits),
+                            true,
+                        );
+                    }
+                }
+                SwoopSimSyncEvent::CreatureGettingUp {
+                    sim_id,
+                    creature_inst,
+                    pos,
+                } => {
+                    scene.set_external_control(creature_inst, false);
+                    let _ = scene.set_animation(creature_inst, &["getupdead", "cpause1", "pause1"]);
+                    if let Some(area) = runner.server.area.as_mut() {
+                        area.set_position(
+                            ObjectId(sim_id),
+                            pos.to_array().map(f32::to_bits),
+                            true,
+                        );
                     }
                 }
             }
@@ -1390,6 +1779,90 @@ impl TelosOverhaulRuntime {
                         self.pending_kills.push(*sim_id);
                     }
                 }
+                TankBossAction::TriggerAwakenedGolemCutscene {
+                    sim_id,
+                    boss_pos,
+                    boss_facing,
+                    boss_hp_frac,
+                    optical_pov_pos,
+                } => {
+                    let exile_pos = runner
+                        .creature_of(pc_id)
+                        .map_or(self.camera_pos, |c| Vec3::from(c.data.object.position()));
+                    let _ = self.golem_narrative.on_tank_boss_cutscene_trigger(
+                        *sim_id,
+                        *boss_pos,
+                        *boss_facing,
+                        *boss_hp_frac,
+                        *optical_pov_pos,
+                        exile_pos,
+                        Some(runner),
+                    );
+                    let stats = ExileNarrativeStats::from_runner(runner);
+                    let dlg = build_golem_cutscene_dlg(&stats);
+                    runner
+                        .server
+                        .dialogue
+                        .register_custom_dlg("pr_tel_golem75", dlg);
+                    let _ = runner.engine_call(
+                        "ActionStartConversation",
+                        &[
+                            Value::Object(pc_id),
+                            Value::String("pr_tel_golem75".into()),
+                            Value::Int(0),
+                            Value::Int(0),
+                            Value::Int(1),
+                        ],
+                        *sim_id,
+                    );
+                    self.golem_cutscene_dlg_running = true;
+                }
+                TankBossAction::NotifyBossDefeatedForNarrative {
+                    sim_id,
+                    boss_pos,
+                    honor_awakened,
+                } => {
+                    let stats = ExileNarrativeStats::from_runner(runner);
+                    let _ = self.golem_narrative.on_tank_boss_defeated(
+                        *sim_id,
+                        *boss_pos,
+                        *honor_awakened,
+                        &stats,
+                        Some(runner),
+                    );
+                    let early_sight = self.golem_narrative.early_force_sight_unlocked();
+                    let dlg = build_kreia_confrontation_dlg(&stats, early_sight, *honor_awakened);
+                    runner
+                        .server
+                        .dialogue
+                        .register_custom_dlg("pr_tel_kreia_g", dlg);
+                    let _ = runner.engine_call(
+                        "ActionStartConversation",
+                        &[
+                            Value::Object(pc_id),
+                            Value::String("pr_tel_kreia_g".into()),
+                            Value::Int(0),
+                            Value::Int(0),
+                            Value::Int(1),
+                        ],
+                        pc_id,
+                    );
+                    self.golem_defeat_dlg_running = true;
+                }
+                TankBossAction::ApplyThrusterExhaustHit {
+                    target_sim_id,
+                    damage,
+                    push_vel,
+                    ..
+                } => {
+                    let _ = tsl_sim::combat::apply_redeemed_damage(
+                        runner,
+                        tank_id,
+                        *target_sim_id,
+                        (*damage).max(1),
+                    );
+                    apply_walkmesh_knockback(runner, *target_sim_id, *push_vel);
+                }
                 TankBossAction::ApplyFlamethrowerHit {
                     target_sim_id,
                     damage,
@@ -1458,6 +1931,325 @@ impl TelosOverhaulRuntime {
             }
         }
     }
+    // ------------------------------------------------------------------------
+    // Party Utility Speeder (`player_speeder.rs`) + 12-Faction Reputation Helpers
+    // ------------------------------------------------------------------------
+
+    #[allow(clippy::too_many_arguments)]
+    fn tick_party_speeder(
+        &mut self,
+        dt: f32,
+        module: &str,
+        in_dialog: bool,
+        runner: &mut Runner,
+        pc_id: u32,
+        scene: &mut Scene,
+        instance_of: &impl Fn(u32) -> Option<usize>,
+    ) {
+        let exile_pos = runner
+            .creature_of(pc_id)
+            .map_or(self.camera_pos, |c| Vec3::from(c.data.object.position()));
+        let exile_inst = instance_of(pc_id);
+        let mut hostiles = Vec::new();
+        let mut companions = Vec::new();
+        if let Some(area) = runner.server.area.as_ref() {
+            let party_set: HashSet<u32> = runner.server.party.creatures.iter().copied().collect();
+            for &cid in &runner.server.party.creatures {
+                if cid == pc_id {
+                    continue;
+                }
+                if let Some(cr) = area.creature(ObjectId(cid)) {
+                    companions.push(SpeederCompanionSnap {
+                        sim_id: cid,
+                        scene_inst: instance_of(cid),
+                        position: Vec3::from(cr.data.object.position()),
+                        alive: cr.data.object.current_hit_points() > 0,
+                    });
+                }
+            }
+            for &oid in &area.list {
+                let cid = oid.0;
+                if party_set.contains(&cid) {
+                    continue;
+                }
+                let Some(cr) = area.creature(oid) else {
+                    continue;
+                };
+                let hp = cr.data.object.current_hit_points() as i32;
+                if hp <= 0 {
+                    continue;
+                }
+                if creature_is_hostile(runner, cid, pc_id, cr.data.stats.faction) {
+                    hostiles.push(SpeederHostileSnap {
+                        sim_id: cid,
+                        position: Vec3::from(cr.data.object.position()),
+                        radius_m: 0.75,
+                        height_m: 1.85,
+                        alive: true,
+                        is_droid_or_turret: cr.data.stats.race == 5,
+                        is_mounted_swoop: self.swoop_driveby.is_creature_mounted(cid),
+                    });
+                }
+            }
+        }
+        let solid_obstacles = runner
+            .server
+            .area
+            .as_ref()
+            .map(tsl_render::window::extract_solid_placeable_obstacles)
+            .unwrap_or_default();
+        let s_ctx = SpeederUpdateContext {
+            module_name: module,
+            paused: false,
+            in_dialog,
+            listener_pos: self.camera_pos,
+            exile_pos,
+            exile_sim_id: pc_id,
+            exile_scene_inst: exile_inst,
+            drive: self.player_flags.speeder_drive.clone(),
+            combat: self.player_flags.speeder_combat.clone(),
+            hostiles: &hostiles,
+            companions: &companions,
+            extra_colliders: &self.speeder_extra_colliders,
+            solid_obstacles: &solid_obstacles,
+            indoor_zones: &[],
+        };
+        {
+            let wm = runner.server.area.as_ref().map(|a| &a.walkmesh);
+            self.party_speeder.update(dt, &s_ctx, scene, wm);
+            self.party_speeder.render(scene);
+        }
+        self.cached_speeder_interact = self.party_speeder.nearest_interact_prompt(exile_pos);
+        self.dispatch_speeder_outputs(runner, pc_id, scene, instance_of);
+    }
+
+    fn dispatch_speeder_outputs(
+        &mut self,
+        runner: &mut Runner,
+        pc_id: u32,
+        scene: &mut Scene,
+        instance_of: &impl Fn(u32) -> Option<usize>,
+    ) {
+        for w in self.party_speeder.drain_water_wakes() {
+            telos_surface::push_swoop_wake(w.world_xy, w.time_s, w.strength, w.radius_m);
+        }
+        self.pending_speeder_combat_actions
+            .extend(self.party_speeder.drain_combat_actions());
+        for sev in self.party_speeder.drain_sim_events() {
+            match sev {
+                SpeederSimEvent::SyncRiderPosition { sim_id, pos, yaw } => {
+                    if let Some(area) = runner.server.area.as_mut() {
+                        if let Some(Thing::Creature(cr)) = area.objects.get_mut(&ObjectId(sim_id)) {
+                            cr.data
+                                .object
+                                .set_orientation([yaw.cos(), yaw.sin(), 0.0].map(f32::to_bits));
+                        }
+                        area.set_position(
+                            ObjectId(sim_id),
+                            pos.to_array().map(f32::to_bits),
+                            true,
+                        );
+                    }
+                }
+                SpeederSimEvent::DamageHostile {
+                    target_sim_id,
+                    damage,
+                    hit_pos,
+                    impulse,
+                    ..
+                } => {
+                    let _ = tsl_sim::combat::apply_redeemed_damage(
+                        runner,
+                        pc_id,
+                        target_sim_id,
+                        damage.max(1),
+                    );
+                    apply_walkmesh_knockback(runner, target_sim_id, impulse);
+                    let _ = scene.add_visual_effect(&VfxRequest {
+                        visual: 1004,
+                        once: true,
+                        on: On::Point(hit_pos),
+                        other: None,
+                        source_flag: 0,
+                        target_flag: 0,
+                        size: None,
+                    });
+                }
+                SpeederSimEvent::EscortCompanion(order) => {
+                    if order.needs_catchup_warp
+                        && let Some(area) = runner.server.area.as_mut()
+                    {
+                        area.set_position(
+                            ObjectId(order.sim_id),
+                            order.target_pos.to_array().map(f32::to_bits),
+                            true,
+                        );
+                        if let Some(inst) = order.scene_inst.or_else(|| instance_of(order.sim_id)) {
+                            scene.set_transform(
+                                inst,
+                                order.target_pos,
+                                order.target_yaw - std::f32::consts::FRAC_PI_2,
+                            );
+                        }
+                    }
+                }
+                SpeederSimEvent::RiderDismounted {
+                    sim_id,
+                    land_pos,
+                    yaw,
+                    nonlethal_chip_damage,
+                    ..
+                } => {
+                    if let Some(area) = runner.server.area.as_mut() {
+                        if let Some(Thing::Creature(cr)) = area.objects.get_mut(&ObjectId(sim_id)) {
+                            cr.data
+                                .object
+                                .set_orientation([yaw.cos(), yaw.sin(), 0.0].map(f32::to_bits));
+                            if nonlethal_chip_damage > 0 {
+                                let cur = cr.data.object.current_hit_points() as i32;
+                                let clamped = (cur - nonlethal_chip_damage).max(1);
+                                cr.data.object.current_hp = clamped as u32;
+                                cr.data.current_hit_points_read = clamped as i16;
+                            }
+                        }
+                        area.set_position(
+                            ObjectId(sim_id),
+                            land_pos.to_array().map(f32::to_bits),
+                            true,
+                        );
+                    }
+                }
+            }
+        }
+        for ev in self.party_speeder.drain_events() {
+            if let SpeederEvent::HudNotice(msg) = ev {
+                self.pending_notices.push(TelosHudNotice {
+                    text: msg,
+                    color: [0.46, 0.94, 0.88],
+                    duration_s: 3.4,
+                });
+            } else if let SpeederEvent::AutoDismountedForIndoor { reason, .. } = ev {
+                self.pending_notices.push(TelosHudNotice {
+                    text: reason,
+                    color: [0.96, 0.82, 0.36],
+                    duration_s: 3.2,
+                });
+            }
+        }
+    }
+
+    fn finalize_speeder_dialogue_outcome(
+        &mut self,
+        runner: &mut Runner,
+        pc_id: u32,
+        scene: &mut Scene,
+        instance_of: &impl Fn(u32) -> Option<usize>,
+    ) {
+        let dctx = SpeederDialogueContext::from_runner(runner);
+        match self.party_speeder.condition() {
+            SpeederCondition::Broken => {
+                if dctx.can_scavenge_broken() || dctx.has_repair_parts() {
+                    self.party_speeder.mark_scavenged(false);
+                    set_speeder_global(
+                        runner,
+                        GLOBAL_TELOS_SPEEDER_STATE,
+                        SpeederCondition::Scavenged.to_global_state(),
+                    );
+                    let fl = get_speeder_global(runner, GLOBAL_TELOS_SPEEDER_FLAGS);
+                    set_speeder_global(
+                        runner,
+                        GLOBAL_TELOS_SPEEDER_FLAGS,
+                        fl | SPEEDER_FLAG_SCAVENGED_BROKEN,
+                    );
+                }
+                if dctx.baodur_in_party || dctx.baodur_on_comlink || dctx.can_solo_juryrig() {
+                    let tuned = dctx.can_baodur_collab_influence();
+                    if tuned {
+                        let fl = get_speeder_global(runner, GLOBAL_TELOS_SPEEDER_FLAGS);
+                        if (fl & SPEEDER_FLAG_BAODUR_INFLUENCE) == 0 {
+                            apply_baodur_repair_influence(runner, 8);
+                            set_speeder_global(
+                                runner,
+                                GLOBAL_TELOS_SPEEDER_FLAGS,
+                                fl | SPEEDER_FLAG_BAODUR_INFLUENCE,
+                            );
+                        }
+                    }
+                    self.party_speeder.complete_field_repair(tuned);
+                    set_speeder_global(
+                        runner,
+                        GLOBAL_TELOS_SPEEDER_STATE,
+                        SpeederCondition::Operational.to_global_state(),
+                    );
+                }
+            }
+            SpeederCondition::Scavenged => {
+                if dctx.baodur_in_party || dctx.baodur_on_comlink || dctx.can_solo_juryrig() {
+                    let tuned = dctx.can_baodur_collab_influence();
+                    if tuned {
+                        let fl = get_speeder_global(runner, GLOBAL_TELOS_SPEEDER_FLAGS);
+                        if (fl & SPEEDER_FLAG_BAODUR_INFLUENCE) == 0 {
+                            apply_baodur_repair_influence(runner, 8);
+                            set_speeder_global(
+                                runner,
+                                GLOBAL_TELOS_SPEEDER_FLAGS,
+                                fl | SPEEDER_FLAG_BAODUR_INFLUENCE,
+                            );
+                        }
+                    }
+                    self.party_speeder.complete_field_repair(tuned);
+                    set_speeder_global(
+                        runner,
+                        GLOBAL_TELOS_SPEEDER_STATE,
+                        SpeederCondition::Operational.to_global_state(),
+                    );
+                }
+            }
+            _ => {}
+        }
+        self.dispatch_speeder_outputs(runner, pc_id, scene, instance_of);
+    }
+
+    fn sync_factions_and_resonances(&mut self, runner: &mut Runner) {
+        let rep_telos = sync_runner_telos_globals(runner);
+        let rep_gal = sync_runner_galactic_globals(runner);
+        let snap = snapshot_from_runner(runner);
+        let _resonances = evaluate_resonances(&snap);
+        let seeded = self.faction_seeded;
+        self.faction_seeded = true;
+        for toast in rep_telos.toasts.into_iter().chain(rep_gal.toasts.into_iter()) {
+            let key = (toast.faction, toast.reason.clone());
+            if !self.faction_seen_toasts.insert(key) || !seeded {
+                continue;
+            }
+            let color = if toast.delta >= 0 {
+                [0.42, 0.94, 0.80]
+            } else {
+                [1.0, 0.44, 0.34]
+            };
+            let sign = if toast.delta >= 0 { "+" } else { "" };
+            self.pending_notices.push(TelosHudNotice {
+                text: format!(
+                    "{} {}{} ({})",
+                    toast.faction.short_label(),
+                    sign,
+                    toast.delta,
+                    toast.standing.label()
+                ),
+                color,
+                duration_s: 3.2,
+            });
+        }
+        self.last_faction_snapshot = Some(snap);
+    }
+}
+
+fn set_telos_global_num(runner: &mut Runner, name: &str, value: u8) {
+    let g = &mut runner.server.globals;
+    if globals::find(g, name.as_bytes()).is_none() {
+        let _ = globals::add(g, name.as_bytes(), globals::KIND_NUMBER);
+    }
+    let _ = globals::set_value_number(g, name.as_bytes(), value);
 }
 
 fn creature_is_hostile(runner: &Runner, cid: u32, pc_id: u32, faction: u32) -> bool {

@@ -163,7 +163,7 @@ pub const INDOOR_TRANSITION_TO_232TEL_POS: [f32; 3] = [523.84, 205.20, 107.11];
 pub const INDOOR_AUTO_DISMOUNT_RADIUS_M: f32 = 6.5;
 
 /// Canonical `231tel` coastal wading bay water level (`surfacemat 13`, matches `telos_surface.rs`).
-pub const CANONICAL_WATER_LEVEL_Z: f32 = 94.12;
+pub const CANONICAL_WATER_LEVEL_Z: f32 = 94.09;
 /// Deep-ocean offshore Y limit in `231tel` (keeps player inside shallow wading bay, never into deep void).
 pub const TEL231_DEEP_OCEAN_MIN_Y: f32 = 324.5;
 
@@ -5100,7 +5100,7 @@ mod tests {
     #[test]
     fn sand_vs_water_wake_classification_and_pure_ascii_dialogue_prose() {
         assert_eq!(
-            classify_surface_kind(Vec3::new(380.0, 304.0, 94.10), Some(13), CANONICAL_WATER_LEVEL_Z),
+            classify_surface_kind(Vec3::new(380.0, 304.0, 94.07), Some(13), CANONICAL_WATER_LEVEL_Z),
             SpeederSurfaceKind::WaterSpray
         );
         assert_eq!(

@@ -2098,8 +2098,7 @@ impl InGameMenu {
     }
 
     /// The screen's click handler for the control with this tag (a mouse click on it without the
-    /// pointer: the tests); false when the screen has no such control.
-    #[cfg(test)]
+    /// pointer: tests and `--drive menuclick=TAG`); false when the screen has no such control.
     pub fn click_control(&mut self, w: &mut MemWorld<ResHost>, runner: &mut Runner, player: &Player, tag: &str) -> Res<bool> {
         let Some(c) = self.controls().iter().find(|t| t.0 == tag).map(|t| t.2) else { return Ok(false) };
         if let Some(m) = self.msgbox {

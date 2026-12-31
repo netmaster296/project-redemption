@@ -382,6 +382,26 @@ pub trait Overlay {
     fn on_redeemed_force_push(&mut self, _push: crate::window::RedeemedForcePushEvent, _scene: &mut Scene) {}
     /// Forwards a Force Stun / Stasis / Insanity / Knockdown on a module creature to `SwoopDrivebyState`.
     fn on_redeemed_creature_stun(&mut self, _stun: crate::window::RedeemedCreatureStunEvent, _scene: &mut Scene) {}
+    /// Syncs `ForceWheelState` `PR_FW_LOADOUT` (`KIND_STRING`) into/out of `GLOBALVARS.res`.
+    fn sync_force_wheel_globals(&mut self, _load: bool, _pt: &mut dyn crate::window::PlaytestHook) {}
+    /// Snapshot of live Telos Surface / speeder / swoop finisher HUD & prompt context.
+    fn telos_live_hud_context(&self) -> crate::window::TelosLiveHudContext {
+        crate::window::TelosLiveHudContext::default()
+    }
+    /// Executes an instant `[Y] FINISHER!` on a prone swoop mercenary when in strict prone window.
+    fn on_telos_finisher_request(&mut self, _scene: &mut Scene) -> Option<crate::swoop_driveby::SwoopFinisherExecution> {
+        None
+    }
+    /// Handles Interact press near Camp #1 broken speeder, enemy swoop wreck, or operational utility speeder.
+    fn on_telos_speeder_interact(&mut self, _scene: &mut Scene) -> bool {
+        false
+    }
+    /// Drains mounted utility speeder Force/Grenade pass-through actions (never forcing dismount).
+    fn take_telos_speeder_combat_actions(&mut self) -> Vec<crate::player_speeder::SpeederCombatAction> {
+        Vec::new()
+    }
+    /// Applies active `232tel` Awakened Tank Golem Force-Sight POV camera & `FrameEffects` when running.
+    fn apply_telos_golem_vision(&mut self, _fx: &mut crate::effects::FrameEffects, _camera: &mut Camera) {}
     /// F5: the quicksave's request (slot 0, "QUICKSAVE"), if the overlay can make one.
     fn quicksave(&mut self) -> Option<SaveRequest> {
         None
