@@ -2,20 +2,20 @@
 //!
 //! Turns the entire Telos Surface Restoration Zone journey (`231tel` Plateau/Beach -> `233tel`
 //! Czerka Site Blockades & Mercenary Encampment) into the player's first genuine tactical test
-//! against seasoned military veterans — replacing vanilla's single-file clumping statues with:
+//! against seasoned military veterans -- replacing vanilla's single-file clumping statues with:
 //!
 //! 1. **Squad Crossfire Positioning (Flanking & Firing Arcs):**
 //!    Fireteams coordinate around the live party centroid, splitting ranged veterans onto opposite
-//!    flanks (`60°–140°` angular separation at optimal `8–16 m` rifle range), validated against
+//!    flanks (`60-140 deg` angular separation at optimal `8-16 m` rifle range), validated against
 //!    the area walkmesh, offshore deep-ocean bounds, active mine hazards, line-of-sight, and
 //!    minimum squad spacing, with commitment timers and hysteresis to prevent oscillation.
 //! 2. **Smart Ranged Kiting:**
 //!    Ranged-spec veterans (blaster rifles, carbines, disruptors, heavy repeaters, pistols)
-//!    actively evaluate closing melee threats (`4.5–7.0 m`), scoring multi-ray walkmesh-clear
+//!    actively evaluate closing melee threats (`4.5-7.0 m`), scoring multi-ray walkmesh-clear
 //!    backpedal and lateral kite vectors to preserve firing distance while firing moving bursts.
 //! 3. **Dynamic Close-Range Melee Weapon Swap (Visual + Mechanical):**
 //!    When cornered against cliffs/water/mines (`<= 4.6 m`) or rushed into strict CQC
-//!    (`<= 3.3 m`), veterans dynamically draw a close-range vibroblade / vibrosword — updating
+//!    (`<= 3.3 m`), veterans dynamically draw a close-range vibroblade / vibrosword -- updating
 //!    BOTH the live character model's right-hand attachment + weapon stance/audio
 //!    (`Scene::equip_hands` + `Scene::client_draw`) AND simulation/combat weapon mechanics
 //!    (slot `0x10` equipment swap + melee damage/range/clip profile), switching back once the
@@ -73,7 +73,7 @@ pub mod telos_roster {
     /// Note: inland Camp #2 grass valley (`Y=230..275`) legitimately dips to `Z=92.45..93.57`, so
     /// deep-water avoidance checks offshore `Y` + walkmesh `walk(mat)==0`, never a global Z floor!
     pub const TEL231_DEEP_OCEAN_MIN_Y: f32 = 325.5;
-    /// Verified `231tel` Plateau Outpost #1 vs Lower Valley elevation split (`231telA` Z≈110.6 vs `231telC/D`).
+    /// Verified `231tel` Plateau Outpost #1 vs Lower Valley elevation split (`231telA` Z~110.6 vs `231telC/D`).
     pub const TEL231_PLATEAU_MIN_Z: f32 = 106.5;
 
     /// Verified `231tel` Camp #1 (Upper Plateau Outpost) & Camp #2 (Lower Valley/Beach) rally anchors.
@@ -280,7 +280,7 @@ pub fn infer_merc_group(module: &str, tag: &str, pos: Vec3, role: MercCombatRole
 /// boss tuning, and specialized blockade behaviors.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MercCombatRole {
-    /// Blaster rifle / carbine infantry (`231_merc01`, `231_cmerc03`, `merc_rep1..3`): flanks 60°–140°, kites, draws Vibroblade.
+    /// Blaster rifle / carbine infantry (`231_merc01`, `231_cmerc03`, `merc_rep1..3`): flanks 60-140 deg, kites, draws Vibroblade.
     Rifleman,
     /// Heavy repeating blaster specialist: holds suppressive firing arc, draws Vibrosword when cornered/rushed.
     HeavyGunner,
@@ -434,7 +434,7 @@ pub struct BossEncounterTuning {
 }
 
 impl BossEncounterTuning {
-    /// Iconic Telos Mercenary Leader (`233_mercc`) — terrifying, unforgettable boss-tier commander!
+    /// Iconic Telos Mercenary Leader (`233_mercc`) -- terrifying, unforgettable boss-tier commander!
     pub const fn mercenary_leader() -> Self {
         Self {
             hp_scale_mult: 2.85,
@@ -449,7 +449,7 @@ impl BossEncounterTuning {
         }
     }
 
-    /// Escaped TSF Bounty Criminals (`rod_killer`, `dev_killer`, etc.) — SUPER TOUGH hardened mini-bosses!
+    /// Escaped TSF Bounty Criminals (`rod_killer`, `dev_killer`, etc.) -- SUPER TOUGH hardened mini-bosses!
     pub const fn tsf_bounty_criminal() -> Self {
         Self {
             hp_scale_mult: 2.15,
@@ -464,7 +464,7 @@ impl BossEncounterTuning {
         }
     }
 
-    /// Alerted Encampment Elites (`233_merc01a..03a`, `231_merce*`) — veteran military elites.
+    /// Alerted Encampment Elites (`233_merc01a..03a`, `231_merce*`) -- veteran military elites.
     pub const fn camp_elite() -> Self {
         Self {
             hp_scale_mult: 1.55,
@@ -479,7 +479,7 @@ impl BossEncounterTuning {
         }
     }
 
-    /// Droid Master Lady (`233_mercdm`) — tactical rear-line robotics officer.
+    /// Droid Master Lady (`233_mercdm`) -- tactical rear-line robotics officer.
     pub const fn droid_master() -> Self {
         Self {
             hp_scale_mult: 1.65,
@@ -1696,7 +1696,7 @@ impl ForceInterruptFlags {
 // ============================================================================
 
 /// Universal backwards combat movement speed multiplier for enemies retreating/kiting away
-/// from the player (`40%` speed — mirrors `redeemed_playtest::ENEMY_BACKPEDAL_SPEED_MULT`).
+/// from the player (`40%` speed -- mirrors `redeemed_playtest::ENEMY_BACKPEDAL_SPEED_MULT`).
 pub const ENEMY_BACKPEDAL_SPEED_MULT: f32 = 0.40;
 /// Duration (s) a Forward Dodge + Light (`X`) lunging strike pins an enemy against moving backwards.
 pub const FORWARD_DODGE_LIGHT_BACKPEDAL_LOCK_S: f32 = 2.6;
@@ -1764,9 +1764,11 @@ pub fn apply_enemy_backpedal_movement_rules(
 }
 
 /// Returns `true` ONLY for thruster-powered or floating/hover droids that legitimately glide
-/// instead of running on legs (mirrors `redeemed_playtest::is_thruster_or_hover_droid`).
+/// instead of running on legs (mirrors `redeemed_playtest::is_thruster_or_hover_droid` 1:1).
 ///
-/// Humanoid mercenaries and legged war droids (`233_warbot`, `233_warbot2`) ALWAYS return `false`.
+/// Humanoid mercenaries, legged war droids (`C_DrdWar` / `233_warbot*`), and legged sentry droids
+/// (`C_DrdSentry` / `231_D_Sentry*` / `233_D_SentryD` / `g_drdtelsentr001`, which have `crun`/`foot`
+/// bones in retail KOTOR II `models.bif`) ALWAYS return `false` so zero legged droids skate.
 pub fn is_thruster_or_hover_droid(tag: &str, resref: &str, name: &str, is_droid: bool) -> bool {
     if !is_droid {
         return false;
@@ -1788,11 +1790,13 @@ pub fn is_thruster_or_hover_droid(tag: &str, resref: &str, name: &str, is_droid:
         || hay.contains("turret")
         || hay.contains("drdrem")
         || hay.contains("furnace")
-        || hay.contains("sentry")
 }
 
 /// Computes the mandatory speed-matched run animation hint for a moving combat actor
 /// (enforcing **NO SKATING IN COMBAT** unless `is_thruster_or_hover_droid` is true).
+///
+/// The lower clamp (`0.35`) tracks `0.40x` backwards movement 1:1 so retreating combatants never
+/// treadmill-skate at 2.5x foot speed while moving at 40% ground velocity.
 pub fn combat_move_anim_hint(
     tag: &str,
     resref: &str,
@@ -1805,7 +1809,7 @@ pub fn combat_move_anim_hint(
     if is_thruster_or_hover_droid(tag, resref, name, is_droid) {
         return CombatMoveAnimHint {
             clip_candidates: &["cwalk", "walk", "run"],
-            playback_rate: (move_speed_mps / 3.00).clamp(0.65, 1.50),
+            playback_rate: (move_speed_mps / 3.00).clamp(0.35, 1.50),
             sim_anim_id: SIM_ANIM_WALK,
             thruster_glide_exempt: true,
         };
@@ -1813,24 +1817,67 @@ pub fn combat_move_anim_hint(
     if is_floating_saber {
         CombatMoveAnimHint {
             clip_candidates: &["runss", "run", "crun"],
-            playback_rate: (move_speed_mps / 3.80).clamp(0.75, 1.55),
+            playback_rate: (move_speed_mps / 3.80).clamp(0.35, 1.55),
             sim_anim_id: SIM_ANIM_RUN,
             thruster_glide_exempt: false,
         }
     } else if is_droid {
         CombatMoveAnimHint {
             clip_candidates: &["crun", "run", "runss"],
-            playback_rate: (move_speed_mps / 3.10).clamp(0.75, 1.65),
+            playback_rate: (move_speed_mps / 3.10).clamp(0.35, 1.65),
             sim_anim_id: SIM_ANIM_RUN,
             thruster_glide_exempt: false,
         }
     } else {
         CombatMoveAnimHint {
             clip_candidates: &["run", "crun", "runss"],
-            playback_rate: (move_speed_mps / 4.20).clamp(0.70, 1.55),
+            playback_rate: (move_speed_mps / 4.20).clamp(0.35, 1.55),
             sim_anim_id: SIM_ANIM_RUN,
             thruster_glide_exempt: false,
         }
+    }
+}
+
+/// Concrete speed-matched locomotion parameters resolved from a [`MercTacticalDirective`] for both
+/// `tsl-sim` (`state.motion`) and live `Scene` / `RedeemedPlaytest` combat animation clocks.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AppliedCombatLocomotion {
+    pub sim_anim_id: u16,
+    pub running: bool,
+    pub playback_rate: f32,
+    pub clip_candidates: &'static [&'static str],
+    pub thruster_glide_exempt: bool,
+}
+
+/// Resolves exact locomotion animation ID, `running` flag, and speed-matched `playback_rate`
+/// for a translating directive (returns `None` when stationary or suppressed).
+#[inline]
+pub fn applied_locomotion_state(directive: &MercTacticalDirective) -> Option<AppliedCombatLocomotion> {
+    if directive.suppress_ground_ai
+        || directive.move_target.is_none()
+        || directive.move_speed_mps <= 0.01
+    {
+        return None;
+    }
+    let hint = directive.move_anim.unwrap_or_else(|| {
+        combat_move_anim_hint("", "", "", directive.role, directive.move_speed_mps, false)
+    });
+    if hint.thruster_glide_exempt {
+        Some(AppliedCombatLocomotion {
+            sim_anim_id: hint.sim_anim_id,
+            running: directive.move_speed_mps >= 3.2,
+            playback_rate: hint.playback_rate,
+            clip_candidates: hint.clip_candidates,
+            thruster_glide_exempt: true,
+        })
+    } else {
+        Some(AppliedCombatLocomotion {
+            sim_anim_id: SIM_ANIM_RUN,
+            running: true,
+            playback_rate: hint.playback_rate,
+            clip_candidates: hint.clip_candidates,
+            thruster_glide_exempt: false,
+        })
     }
 }
 
@@ -1935,15 +1982,15 @@ impl TacticalCalloutKind {
         match self {
             Self::FlankLeft => "Flanking left! Catch them in a crossfire!",
             Self::FlankRight => "Moving right flank! Box them in!",
-            Self::SuppressingFire => "Pinning them down—keep firing!",
-            Self::TacticalFallback => "Falling back—keep distance!",
-            Self::DrawingBlade => "Too close—drawing vibroblade!",
+            Self::SuppressingFire => "Pinning them down -- keep firing!",
+            Self::TacticalFallback => "Falling back -- keep distance!",
+            Self::DrawingBlade => "Too close -- drawing vibroblade!",
             Self::MountingSwoop => "Grabbing a swoop! Watch my six!",
-            Self::SentryAlarmHunt => "Sentry spotted hostiles! All squads—hunt them down!",
-            Self::DroidOverdrive => "Overclocking war droids—focus fire!",
+            Self::SentryAlarmHunt => "Sentry spotted hostiles! All squads -- hunt them down!",
+            Self::DroidOverdrive => "Overclocking war droids -- focus fire!",
             Self::HoldTheRidge => "Hold the ridge! Force them through the mines!",
-            Self::BountyCriminalTaunt => "TSF couldn't hold us—neither will you!",
-            Self::LeaderNoQuarter => "Enough games! Cut them down—no quarter!",
+            Self::BountyCriminalTaunt => "TSF couldn't hold us -- neither will you!",
+            Self::LeaderNoQuarter => "Enough games! Cut them down -- no quarter!",
         }
     }
 }
@@ -1990,7 +2037,7 @@ pub struct MercTacticalDirective {
     pub boss_phase_shift_triggered: bool,
     pub callout: Option<TacticalCalloutKind>,
     pub mount_request: Option<SwoopMountRequest>,
-    /// True while riding a swoop bike — ground AI & weapon swaps yield completely to `SwoopDrivebyState`.
+    /// True while riding a swoop bike -- ground AI & weapon swaps yield completely to `SwoopDrivebyState`.
     pub suppress_ground_ai: bool,
 }
 
@@ -2130,6 +2177,14 @@ impl TelosMercTacticsController {
             mem.kite_commit_s = 0.0;
             mem.kite_target = None;
         }
+    }
+
+    /// Direct runtime combat hook for Forward Dodge + `X` (Light Lunge) hits on Telos mercenaries:
+    /// applies the standard [`FORWARD_DODGE_LIGHT_BACKPEDAL_LOCK_S`] (`2.6 s`) pin lock and returns
+    /// the resulting remaining lock duration.
+    pub fn on_forward_dodge_light_hit(&mut self, sim_id: u32) -> f32 {
+        self.apply_backpedal_lock(sim_id, FORWARD_DODGE_LIGHT_BACKPEDAL_LOCK_S);
+        self.backpedal_lock_remaining(sim_id)
     }
 
     /// Returns remaining anti-backpedal lock time (s) tracked on the controller for `sim_id`.
@@ -3226,7 +3281,7 @@ impl TelosMercTacticsController {
                     ..
                 } => {
                     let Some(live_merc_pos) = nearest_living_group_merc_pos(home_group, s.pos, mercs) else {
-                        // Entire parent merc group is already dead — nobody left to report to!
+                        // Entire parent merc group is already dead -- nobody left to report to!
                         *entry = SentryAlertState::Patrolling;
                         out.push(SentryDroidDirective {
                             sim_id: s.sim_id,
@@ -3819,7 +3874,7 @@ impl TelosMercTacticsController {
         best.map(|(_, p)| p)
     }
 
-    /// Assigns non-clumping `60°–140°` crossfire flanking arcs around `party_centroid`.
+    /// Assigns non-clumping `60-140 deg` crossfire flanking arcs around `party_centroid`.
     #[allow(clippy::too_many_arguments)]
     fn assign_squad_crossfire<W: TacticalWalkmesh>(
         &mut self,
@@ -4266,19 +4321,17 @@ pub fn apply_sim_tactical_directive(
 
     if let Some(next_p) = moved_pos {
         area.set_position(ObjectId(directive.sim_id), next_p.map(f32::to_bits), true);
-        let anim = directive.move_anim.unwrap_or_else(|| {
-            combat_move_anim_hint("", "", "", directive.role, directive.move_speed_mps, false)
-        });
-        let state = runner.server.state_mut(directive.sim_id);
-        state.motion.movement_state = 0;
-        if anim.thruster_glide_exempt {
-            state.motion.running = directive.move_speed_mps >= 3.2;
-            state.motion.animation = u32::from(anim.sim_anim_id);
-        } else {
+        if let Some(loco) = applied_locomotion_state(directive) {
+            let state = runner.server.state_mut(directive.sim_id);
+            state.motion.movement_state = 0;
             // Universal NO-SKATING combat rule: every translating non-thruster combatant
-            // MUST drive RUN (`0x2714`, mapped to `run`/`crun`/`runss`) — never skate in walk/pause!
-            state.motion.running = true;
-            state.motion.animation = u32::from(SIM_ANIM_RUN);
+            // MUST drive RUN (`0x2714`, mapped to `run`/`crun`/`runss`) at speed-matched playback_rate!
+            state.motion.running = loco.running;
+            state.motion.animation = u32::from(loco.sim_anim_id);
+            if let Some(inst) = directive.creature_inst {
+                scene.client_sync(inst, loco.sim_anim_id, loco.playback_rate);
+                scene.set_animation_rate(inst, loco.playback_rate);
+            }
         }
         acted = true;
     } else {
@@ -4286,6 +4339,9 @@ pub fn apply_sim_tactical_directive(
         if matches!(state.motion.animation, 0x2712 | 0x2713 | 0x2714) {
             state.motion.running = false;
             state.motion.animation = u32::from(SIM_ANIM_READY);
+        }
+        if let Some(inst) = directive.creature_inst {
+            scene.set_animation_rate(inst, 1.0);
         }
     }
 
@@ -4352,11 +4408,22 @@ pub fn extract_sim_mine_hazards(
 }
 
 /// Collects all living mercenaries, patrolling sentry droids, party threats, and live active mines
-/// straight from a `tsl-sim` [`tsl_sim::script::Runner`] — keeping `playsim.rs` integration minimal!
+/// straight from a `tsl-sim` [`tsl_sim::script::Runner`] -- keeping `playsim.rs` integration minimal!
 pub fn collect_sim_battlefield(
     runner: &tsl_sim::script::Runner,
     module: &str,
     instance_of: impl Fn(u32) -> Option<usize>,
+) -> SimBattlefieldSnapshot {
+    collect_sim_battlefield_with_locks(runner, module, instance_of, |_| 0.0)
+}
+
+/// Variant of [`collect_sim_battlefield`] accepting a live `backpedal_lock_of(sim_id)` callback
+/// (e.g. from `RedeemedPlaytest::enemy_backpedal_lock_s`) so Forward Dodge + `X` pins propagate every frame.
+pub fn collect_sim_battlefield_with_locks(
+    runner: &tsl_sim::script::Runner,
+    module: &str,
+    instance_of: impl Fn(u32) -> Option<usize>,
+    backpedal_lock_of: impl Fn(u32) -> f32,
 ) -> SimBattlefieldSnapshot {
     let mut snap = SimBattlefieldSnapshot::default();
     if !is_telos_surface_tactical_module(module) {
@@ -4527,7 +4594,7 @@ pub fn collect_sim_battlefield(
             is_faction_hostile: is_hostile,
             engaged_hostile,
             in_attack_swing: false,
-            backpedal_lock_s: 0.0,
+            backpedal_lock_s: backpedal_lock_of(cid).max(0.0),
             force_cc,
             loadout,
         });
@@ -4570,7 +4637,7 @@ pub fn path_crosses_active_mine(from: Vec2, to: Vec2, mines: &[MineHazard], marg
     false
 }
 
-/// Computes symmetrical fireteam angular offsets (radians) splitting mercenaries across `60°–140°` arcs.
+/// Computes symmetrical fireteam angular offsets (radians) splitting mercenaries across `60-140 deg` arcs.
 pub fn compute_crossfire_slot_offsets(count: usize, min_spread_deg: f32, max_spread_deg: f32) -> Vec<f32> {
     let min_rad = min_spread_deg.clamp(45.0, 90.0).to_radians();
     let max_rad = max_spread_deg.clamp(min_spread_deg, 170.0).to_radians();
@@ -5578,9 +5645,19 @@ mod tests {
         assert!(snap.sentries[0].is_faction_hostile);
         assert_eq!(snap.mercs.len(), 1);
         assert_eq!(snap.mercs[0].role, MercCombatRole::RidgeMarksman);
+        assert_eq!(snap.mercs[0].backpedal_lock_s, 0.0);
         let ridge = snap.minefield_ridge.expect("active minefield ridge");
         assert_eq!(ridge.mines.len(), 1);
         assert_eq!(ridge.ridge_min_z, telos_roster::TEL231_MINEFIELD_RIDGE_MIN_Z);
+
+        // Pull-style Forward Dodge + X lock lookup propagates cleanly into MercActorSnapshot.
+        let snap_locked = collect_sim_battlefield_with_locks(
+            &runner,
+            "231tel",
+            |id| Some(id as usize),
+            |id| if id == merc_id { FORWARD_DODGE_LIGHT_BACKPEDAL_LOCK_S } else { 0.0 },
+        );
+        assert!((snap_locked.mercs[0].backpedal_lock_s - FORWARD_DODGE_LIGHT_BACKPEDAL_LOCK_S).abs() < 1e-4);
     }
 
     #[test]
@@ -5737,10 +5814,14 @@ mod tests {
 
     #[test]
     fn combat_movement_enforces_speed_matched_run_anim_for_non_thrusters_and_exempts_hover_droids() {
-        // 1. Thruster / hover droid classifier parity.
+        // 1. Thruster / hover droid classifier parity (verified against retail KOTOR II models.bif):
+        //    - Humanoids, legged warbots (`C_DrdWar`), AND legged sentry droids (`C_DrdSentry` /
+        //      `231_D_SentryB` / `233_D_SentryD` / `g_drdtelsentr001`) MUST NOT be glide-exempt!
         assert!(!is_thruster_or_hover_droid("231_merc01", "g_mandalor002", "Mercenary", false));
         assert!(!is_thruster_or_hover_droid("233_warbot", "c_drdwar", "War Droid", true));
-        assert!(is_thruster_or_hover_droid("231_D_SentryB", "c_drdprobe", "Sentry Droid", true));
+        assert!(!is_thruster_or_hover_droid("231_D_SentryB", "c_drdsentry", "Sentry Droid", true));
+        assert!(!is_thruster_or_hover_droid("233_D_SentryD", "g_drdtelsentr001", "Droid_Telos_Sentry", true));
+        assert!(is_thruster_or_hover_droid("c_drdprobe", "c_drdprobe", "Probe Droid", true));
         assert!(is_thruster_or_hover_droid("drd_furnace", "c_drdhover", "PrototypeFurnaceDroid", true));
         assert!(is_thruster_or_hover_droid("p_t3m4", "c_drdastro", "T3-M4", true));
         assert!(!is_thruster_or_hover_droid("probe_hunter", "g_merc", "Probe Hunter", false));
@@ -5752,7 +5833,8 @@ mod tests {
         assert_eq!(saber_hint.clip_candidates[0], "runss");
 
         // 2. Live directives: every moving humanoid & legged warbot MUST emit a mandatory
-        //    speed-matched run animation hint (NO SKATING), while hover/probe droids are exempted.
+        //    speed-matched run animation hint (NO SKATING), with proportional 0.40x backpedal
+        //    playback_rate (zero 2.5x treadmill skating!), while hover/probe droids are exempted.
         let mut ctrl = TelosMercTacticsController::default();
         let wm = MockWalkmesh { ground_z: 1.0, ..MockWalkmesh::default() };
         let mut swoops = NullSwoopBridge;
@@ -5764,6 +5846,12 @@ mod tests {
             telos_roster::BASE_ITEM_BLASTER_RIFLE,
             Vec3::new(5.0, 0.0, 1.0),
         );
+        let forward_merc = mk_merc(
+            923,
+            MercCombatRole::VanguardMelee,
+            telos_roster::BASE_ITEM_FORCE_PIKE,
+            Vec3::new(8.0, 0.0, 1.0),
+        );
         let mut warbot = mk_merc(
             921,
             MercCombatRole::CombatDroid,
@@ -5773,6 +5861,16 @@ mod tests {
         warbot.tag = "233_warbot".to_string();
         warbot.resref = "c_drdwar".to_string();
         warbot.name = "War Droid".to_string();
+
+        let mut legged_sentry = mk_merc(
+            924,
+            MercCombatRole::CombatDroid,
+            telos_roster::BASE_ITEM_BLASTER_CARBINE,
+            Vec3::new(16.0, -2.0, 1.0),
+        );
+        legged_sentry.tag = "231_D_SentryB".to_string();
+        legged_sentry.resref = "c_drdsentry".to_string();
+        legged_sentry.name = "Telos Sentry Droid".to_string();
 
         let mut hover_probe = mk_merc(
             922,
@@ -5788,7 +5886,7 @@ mod tests {
             "233tel",
             false,
             0.05,
-            &[kiting_merc, warbot, hover_probe],
+            &[kiting_merc, forward_merc, warbot, legged_sentry, hover_probe],
             &party,
             &wm,
             &mut swoops,
@@ -5799,7 +5897,27 @@ mod tests {
         assert!(!h_merc.thruster_glide_exempt);
         assert_eq!(h_merc.sim_anim_id, SIM_ANIM_RUN);
         assert_eq!(h_merc.clip_candidates, &["run", "crun", "runss"]);
-        assert!(h_merc.playback_rate >= 0.70 && h_merc.playback_rate <= 1.55);
+        // At 0.40x speed (1.62 m/s), playback_rate must match ground velocity (~0.386x), NOT 1.0x!
+        assert!(
+            (0.35..=0.45).contains(&h_merc.playback_rate),
+            "expected speed-matched 0.40x playback_rate in 0.35..=0.45, got {}",
+            h_merc.playback_rate
+        );
+        let loco_kite = applied_locomotion_state(d_merc).expect("applied locomotion for kiting merc");
+        assert_eq!(loco_kite.sim_anim_id, SIM_ANIM_RUN);
+        assert!(loco_kite.running);
+        assert!((loco_kite.playback_rate - h_merc.playback_rate).abs() < 1e-6);
+
+        let d_fwd = res.directives.iter().find(|d| d.sim_id == 923).unwrap();
+        let loco_fwd = applied_locomotion_state(d_fwd).expect("applied locomotion for forward charger");
+        assert_eq!(loco_fwd.sim_anim_id, SIM_ANIM_RUN);
+        assert!(loco_fwd.running);
+        assert!(
+            loco_fwd.playback_rate > h_merc.playback_rate * 2.0,
+            "forward run playback_rate ({}) must scale proportionally above 0.40x backpedal ({})",
+            loco_fwd.playback_rate,
+            h_merc.playback_rate
+        );
 
         let d_warbot = res.directives.iter().find(|d| d.sim_id == 921).unwrap();
         let h_warbot = d_warbot.move_anim.expect("moving legged warbot must emit mandatory crun/run hint");
@@ -5807,13 +5925,43 @@ mod tests {
         assert_eq!(h_warbot.sim_anim_id, SIM_ANIM_RUN);
         assert_eq!(h_warbot.clip_candidates[0], "crun");
 
+        let d_sentry = res.directives.iter().find(|d| d.sim_id == 924).unwrap();
+        let h_sentry = d_sentry.move_anim.expect("moving legged sentry droid must emit mandatory crun hint");
+        assert!(!h_sentry.thruster_glide_exempt, "legged C_DrdSentry must NOT be glide-exempt");
+        assert_eq!(h_sentry.sim_anim_id, SIM_ANIM_RUN);
+        assert_eq!(h_sentry.clip_candidates[0], "crun");
+
         let d_hover = res.directives.iter().find(|d| d.sim_id == 922).unwrap();
         let h_hover = d_hover.move_anim.expect("moving hover droid still gets anim hint");
         assert!(h_hover.thruster_glide_exempt, "thruster/hover droid must be glide-exempt");
 
-        // Verify `creature_ai::*` re-exports match 1:1!
+        // Verify `on_forward_dodge_light_hit` public hook + `creature_ai::*` re-exports match 1:1!
+        let rem = ctrl.on_forward_dodge_light_hit(920);
+        assert!((rem - FORWARD_DODGE_LIGHT_BACKPEDAL_LOCK_S).abs() < 1e-4);
         assert_eq!(crate::creature_ai::ENEMY_BACKPEDAL_SPEED_MULT, 0.40);
         assert_eq!(crate::creature_ai::BACKWARD_MOVE_DOT_THRESHOLD, -0.25);
         assert_eq!(crate::creature_ai::SIM_ANIM_RUN, 0x2714);
+    }
+
+    #[test]
+    fn all_player_visible_callout_barks_are_strictly_pure_ascii() {
+        let all = [
+            TacticalCalloutKind::FlankLeft,
+            TacticalCalloutKind::FlankRight,
+            TacticalCalloutKind::SuppressingFire,
+            TacticalCalloutKind::TacticalFallback,
+            TacticalCalloutKind::DrawingBlade,
+            TacticalCalloutKind::MountingSwoop,
+            TacticalCalloutKind::SentryAlarmHunt,
+            TacticalCalloutKind::DroidOverdrive,
+            TacticalCalloutKind::HoldTheRidge,
+            TacticalCalloutKind::BountyCriminalTaunt,
+            TacticalCalloutKind::LeaderNoQuarter,
+        ];
+        for kind in all {
+            let text = kind.bark_text();
+            assert!(text.is_ascii(), "non-ASCII bark detected for {kind:?}: {text:?}");
+            assert!(!text.is_empty());
+        }
     }
 }

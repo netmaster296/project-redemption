@@ -499,9 +499,10 @@ pub mod telos_merc_ai;
 /// Re-exported universal combat movement & anti-skate rules (`0.40x` backwards speed,
 /// Forward Dodge + `X` anti-backpedal lock, and mandatory non-thruster combat run animation).
 pub use telos_merc_ai::{
-    BACKWARD_MOVE_DOT_THRESHOLD, CombatMoveAnimHint, ENEMY_BACKPEDAL_SPEED_MULT,
-    FORWARD_DODGE_LIGHT_BACKPEDAL_LOCK_S, SIM_ANIM_RUN, apply_enemy_backpedal_movement_rules,
-    combat_move_anim_hint, is_moving_backwards_from_player, is_thruster_or_hover_droid,
+    AppliedCombatLocomotion, BACKWARD_MOVE_DOT_THRESHOLD, CombatMoveAnimHint,
+    ENEMY_BACKPEDAL_SPEED_MULT, FORWARD_DODGE_LIGHT_BACKPEDAL_LOCK_S, SIM_ANIM_RUN,
+    applied_locomotion_state, apply_enemy_backpedal_movement_rules, combat_move_anim_hint,
+    is_moving_backwards_from_player, is_thruster_or_hover_droid,
 };
 
 #[cfg(test)]
