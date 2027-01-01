@@ -663,16 +663,35 @@ impl SwoopLeaderboardSnapshot {
 
     /// Applies a locally completed lap to this snapshot (used by `phase_d_arcade.rs` so immediate
     /// post-race boards and `[R]` rematches stay 100% synced without double-displaying a bounty!).
+    /// Standard Top-4 runs and Standard Rival Record-Reclaim Bounties strictly apply only to
+    /// `SwoopLeague::Standard` so Gear-6 Master/Apex runs never pollute or cheese Standard boards.
     pub fn apply_local_run(&mut self, lap_s: f32, league: SwoopLeague) -> SwoopRunOutcome {
         if !(lap_s > 1.0 && lap_s < 250.0) {
             return SwoopRunOutcome::default();
         }
         let lap_cs = seconds_to_cs(lap_s);
+        let target_cs = seconds_to_cs(self.active_record_s(league));
+        let beat_active_record = lap_cs <= target_cs;
+
+        if league != SwoopLeague::Standard {
+            return SwoopRunOutcome {
+                entered_top4: false,
+                new_personal_best: false,
+                beat_active_record,
+                reclaimed_comeback_bounty: false,
+                reclaim_credits_awarded: 0,
+                new_rank: None,
+            };
+        }
+
         let prev_best_cs = self.player_runs_s.first().map(|&t| seconds_to_cs(t));
         let new_personal_best = prev_best_cs.is_none_or(|p| lap_cs < p);
 
         let prev_len = self.player_runs_s.len();
-        let prev_fourth_cs = self.player_runs_s.get(MAX_PLAYER_LEADERBOARD_RUNS - 1).map(|&t| seconds_to_cs(t));
+        let prev_fourth_cs = self
+            .player_runs_s
+            .get(MAX_PLAYER_LEADERBOARD_RUNS - 1)
+            .map(|&t| seconds_to_cs(t));
         let entered_top4 = prev_len < MAX_PLAYER_LEADERBOARD_RUNS
             || prev_fourth_cs.is_none_or(|fourth| lap_cs < fourth);
 
@@ -682,9 +701,6 @@ impl SwoopLeaderboardSnapshot {
                 .sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
             self.player_runs_s.truncate(MAX_PLAYER_LEADERBOARD_RUNS);
         }
-
-        let target_cs = seconds_to_cs(self.active_record_s(league));
-        let beat_active_record = lap_cs <= target_cs;
 
         let mut reclaimed_comeback_bounty = false;
         let mut reclaim_credits_awarded = 0u32;
@@ -906,12 +922,12 @@ impl SwoopTrack {
         }
     }
 
-    /// Escalating canon comeback contender for tiers `1..=3` on `self`.
+    /// Escalating canon comeback contender (`#3 -> #2 -> #1`) for tiers `1..=3` on `self`.
     pub fn comeback_rival_name(self, tier: u8) -> &'static str {
         match (self, tier) {
-            (Self::TelosOrbital, 1) => "Ov Darum",
+            (Self::TelosOrbital, 1) => "Nikylitis",
             (Self::TelosOrbital, 2) => "Requel Sorm",
-            (Self::TelosOrbital, _) => "Syla'na",
+            (Self::TelosOrbital, _) => "Ov Darum",
             (Self::NarShaddaaGrandPrix, 1) => "Queedle",
             (Self::NarShaddaaGrandPrix, 2) => "Nodobo",
             (Self::NarShaddaaGrandPrix, _) => "Redros",
@@ -3403,6 +3419,32 @@ pub fn record_swoop_result_league(
                 xp = (swoop_tier_xp(beat_tier) - swoop_tier_xp(prev_tier)).max(0);
             }
             beat_record = beat_tier >= 3;
+
+            // Entry #69 Rival Record-Reclaim Bounty: strictly Standard league, strictly one-time
+            // per comeback tier (clears `PR_SWP_CA_* = 0` immediately so Master/Apex Gear-6 runs
+            // can never cheese Standard reclaim purses or deadlock future Standard comebacks!).
+            if valid_lap
+                && let Some(alert) = active_rival_upset(runner, track)
+                && seconds_to_cs(best_lap_s) <= seconds_to_cs(alert.rival_time_s)
+            {
+                let (_, g_ca, _, _) = comeback_globals(track);
+                set_global(runner, g_ca, 0);
+                let notif = get_global(runner, GLOBAL_SWOOP_NOTIF) & !track.bit();
+                set_global(runner, GLOBAL_SWOOP_NOTIF, notif);
+                payout = payout.saturating_add(alert.reclaim_credits);
+                xp = xp.saturating_add(RECLAIM_BOUNTY_XP);
+                beat_record = true;
+                runner.server.barks.said.push(Said::Log {
+                    line: format!(
+                        "[RECORD RECLAIMED] Beat {} on {} ({}) -- +{} cr Reclaim Purse!",
+                        alert.rival_name,
+                        track.short_name(),
+                        SwoopTrack::format_time(best_lap_s),
+                        alert.reclaim_credits,
+                    )
+                    .into_bytes(),
+                });
+            }
         }
         SwoopLeague::Master => {
             if valid_lap && best_lap_s <= track.league_record_s(SwoopLeague::Master) {
@@ -3428,41 +3470,16 @@ pub fn record_swoop_result_league(
         }
     }
 
-    // Entry #69 Rival Record-Reclaim Bounty: strictly one-time per comeback tier (clears
-    // `PR_SWP_CA_* = 0` immediately so it can never be farmed, and guarantees the Living Board can
-    // never show the player at #1 above an uncleared rival bounty on any league!).
-    if valid_lap
-        && let Some(alert) = active_rival_upset(runner, track)
-        && seconds_to_cs(best_lap_s) <= seconds_to_cs(alert.rival_time_s)
-    {
-        let (_, g_ca, _, _) = comeback_globals(track);
-        set_global(runner, g_ca, 0);
-        let notif = get_global(runner, GLOBAL_SWOOP_NOTIF) & !track.bit();
-        set_global(runner, GLOBAL_SWOOP_NOTIF, notif);
-        payout = payout.saturating_add(alert.reclaim_credits);
-        xp = xp.saturating_add(RECLAIM_BOUNTY_XP);
-        beat_record = true;
-        runner.server.barks.said.push(Said::Log {
-            line: format!(
-                "[RECORD RECLAIMED] Beat {} on {} ({}) -- +{} cr Reclaim Purse!",
-                alert.rival_name,
-                track.short_name(),
-                SwoopTrack::format_time(best_lap_s),
-                alert.reclaim_credits,
-            )
-            .into_bytes(),
-        });
-    }
-
     if payout > 0 && adjust_pc_gold(runner, payout as i32) {
         runner.server.summary_events.push((1, payout));
     }
     if xp > 0 {
         award_xp(runner, 0, xp);
     }
-    // Persist player's Top-4 fastest lap times per planet (ignoring early forfeits >= 250 s).
-    // Slot #1 mirrors `PR_SWP_BS_*`/`PR_SWP_BM_*` for 100% backwards compatibility.
-    if valid_lap {
+    // Persist player's Standard-league Top-4 fastest lap times per planet (ignoring early forfeits
+    // >= 250 s and Gear-6 Master/Apex runs so 26-30 s overdrive laps never pollute Standard boards
+    // or deadlock future Standard rival comebacks!). Slot #1 mirrors `PR_SWP_BS_*`/`PR_SWP_BM_*`.
+    if valid_lap && league == SwoopLeague::Standard {
         record_player_top4_run(runner, track, best_lap_s);
         let cur_bucket = planet_bucket_for_track(track);
         if get_global(runner, GLOBAL_SWOOP_LAST_T) == 0 {
@@ -5133,10 +5150,8 @@ fn refresh_paddock_racer_titles(runner: &mut Runner) {
         "510ond" => SwoopTrack::OnderonColiseum,
         _ => return,
     };
-    let snap = swoop_leaderboard_snapshot(runner, track);
-    let active_t1 = snap.active_record_s(SwoopLeague::Standard);
     let best = player_best_time_s(runner, track);
-    let [t3, t2, _] = track.racer_times_s();
+    let [t3, t2, t1] = track.racer_times_s();
     let names = track.racer_names();
     let planet_lbl = match track {
         SwoopTrack::TelosOrbital => "Telos",
@@ -5144,7 +5159,7 @@ fn refresh_paddock_racer_titles(runner: &mut Runner) {
         SwoopTrack::OnderonColiseum => "Onderon",
         SwoopTrack::DantooineTriOval => "Dantooine",
     };
-    let beat_t1 = !snap.rival_reclaim_active && best.is_some_and(|t| t <= active_t1);
+    let beat_t1 = best.is_some_and(|t| t <= t1);
     let beat_t2 = best.is_some_and(|t| t <= t2);
     let beat_t3 = best.is_some_and(|t| t <= t3);
     let updated: [(&[u8], String); 3] = [
@@ -5172,13 +5187,13 @@ fn refresh_paddock_racer_titles(runner: &mut Runner) {
                 format!(
                     "{} (#2 Former {planet_lbl} Champion - {})",
                     names[2],
-                    SwoopTrack::format_time(active_t1)
+                    SwoopTrack::format_time(t1)
                 )
             } else {
                 format!(
                     "{} ({planet_lbl} Swoop Champion - {})",
                     names[2],
-                    SwoopTrack::format_time(active_t1)
+                    SwoopTrack::format_time(t1)
                 )
             },
         ),
@@ -5840,7 +5855,7 @@ fn build_swoop_garage_dlg_with_ctx(ctx: &SwoopGarageBoardContext) -> Dlg {
             &upset_text,
             "",
             "",
-            vec![rlink(30), rlink(0), link(19, S_SWP_MSTR_ANY), link(20, S_SWP_APEX_OK), rlink(1), rlink(14)],
+            vec![rlink(30), rlink(0), link(19, S_SWP_MSTR_ANY), link(20, S_SWP_APEX_OK), rlink(1), rlink(2), rlink(14)],
         ),
         // E9: Entry #69 Living Leaderboards Directory (Rule 10 staged silent; `pr_w6_swp02`, Rule 13 1-chunk/track)
         voiced_entry(
@@ -7672,10 +7687,47 @@ mod tests {
             assert_eq!(local_snap.reclaim_bounty_credits, purse);
             assert!((local_snap.active_record_s(SwoopLeague::Standard) - alert.rival_time_s).abs() < 0.02);
 
-            // Slower lap OR Master-league cheese MUST NOT claim the Standard Reclaim Purse!
+            // Slower Standard lap MUST NOT claim the Standard Reclaim Purse!
             record_swoop_result(&mut r, SwoopTrack::TelosOrbital, 2, alert.rival_time_s + 0.50);
             assert_eq!(pc_gold(&r), gold_expected, "slower run must not pay reclaim purse");
             assert!(active_rival_upset(&r, SwoopTrack::TelosOrbital).is_some());
+
+            // On Tier 1, prove Gear-6 Master Class (30.80 s) MUST NOT claim the Standard Reclaim
+            // Purse, MUST NOT clear PR_SWP_CA_TEL, and MUST NOT pollute Standard Top-4 / best time!
+            if tier == 1 {
+                let runs_before = player_top_runs_s(&r, SwoopTrack::TelosOrbital);
+                let local_master = local_snap.apply_local_run(30.80, SwoopLeague::Master);
+                assert!(!local_master.reclaimed_comeback_bounty);
+                assert!(!local_master.entered_top4);
+                assert!(local_snap.rival_reclaim_active);
+
+                record_swoop_result_league(&mut r, SwoopTrack::TelosOrbital, SwoopLeague::Master, 1, 30.80);
+                // Master pays its own 1,800 cr Master prize once, NEVER the Standard 1,000 cr reclaim purse!
+                gold_expected += SwoopTrack::TelosOrbital.league_prize_credits(SwoopLeague::Master);
+                assert_eq!(pc_gold(&r), gold_expected, "Master run must NOT pay Standard reclaim purse");
+                assert!(
+                    active_rival_upset(&r, SwoopTrack::TelosOrbital).is_some(),
+                    "Master run must NOT clear active Standard comeback PR_SWP_CA_TEL"
+                );
+                assert_eq!(
+                    player_top_runs_s(&r, SwoopTrack::TelosOrbital),
+                    runs_before,
+                    "Master 30.80 s lap must NOT pollute Standard Top-4 leaderboard!"
+                );
+                assert!(
+                    (player_best_time_s(&r, SwoopTrack::TelosOrbital).unwrap() - prev_best_s).abs() < 0.02,
+                    "Master lap must NOT overwrite Standard personal best!"
+                );
+            }
+
+            // Verify consistent #3 -> #2 -> #1 canon comeback progression on Telos!
+            let expected_telos_rival = match tier {
+                1 => "Nikylitis",
+                2 => "Requel Sorm",
+                _ => "Ov Darum",
+            };
+            assert_eq!(alert.rival_name, expected_telos_rival);
+            assert_eq!(local_snap.rows(&local_snap.player_name).len(), 3 + local_snap.player_runs_s.len());
 
             // Beating the comeback mark in Standard pays exact Reclaim Purse ONCE and clears upset!
             let winning_lap = alert.rival_time_s - 0.15;
@@ -7745,6 +7797,10 @@ mod tests {
         let e8_txt = String::from_utf8_lossy(&garage.entries[8].text.as_ref().unwrap().strings[0].1);
         assert!(e8_txt.contains(RIXX_UPSET_SPOKEN));
         assert!(e8_txt.contains(&alert.headline));
+        assert!(
+            garage.entries[8].links.iter().any(|lk| lk.index == 2),
+            "pr_swp_garage E8 upset greeting must keep [Paint Shop] reply R2 accessible"
+        );
         let r3_txt = String::from_utf8_lossy(&garage.replies[3].text.as_ref().unwrap().strings[0].1);
         assert!(r3_txt.contains("[RECLAIM #1]") && r3_txt.contains("1000 cr Purse!"));
 
