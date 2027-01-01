@@ -1,0 +1,6 @@
+# Project Redemption -- Wave 7 Track 5: 207tel Underground Fight Dojo Manifest
+# Maps the secret sliding Citadel Cantina bookcase door into [models] cleanly.
+# Strictly pure 7-bit ASCII, zero UTF-8 BOM, tomllib-valid.
+
+[models]
+pr_tel_dojo_bookcase = "models/pr_tel_dojo_bookcase.glb"
