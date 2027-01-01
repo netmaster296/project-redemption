@@ -625,7 +625,8 @@ mod tests {
                 let (_, q, t) = scene.instances[i].base.to_scale_rotation_translation();
                 let class = crate::gobhits::class_word(&scene.instances[i].model);
                 let point = gob_filing_point(class, t, q, DEFAULT_BOX);
-                let mut kept = gob_rooms(class, point, &scene.light_rooms.boxes).into_iter().any(|r| on[r]);
+                let mut kept = scene.instances[i].force_visible
+                    || gob_rooms(class, point, &scene.light_rooms.boxes).into_iter().any(|r| on[r]);
                 if !kept && matches!(scene.instances[i].placed.kind, crate::area::ObjectKind::Placeable | crate::area::ObjectKind::Door) {
                     kept = gob_rooms(class, t.to_array(), &scene.light_rooms.boxes).into_iter().any(|r| on[r]);
                     if !kept {
