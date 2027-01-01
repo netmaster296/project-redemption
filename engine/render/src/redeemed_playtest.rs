@@ -31210,7 +31210,7 @@ impl RedeemedPlaytest {
             let icon_resref = if is_droid {
                 self.pick_atlas_icon("ii_drdshld_001", "ip_shield")
             } else {
-                self.pick_atlas_icon("ii_frarmband_001", "ii_drdshld_001")
+                self.pick_atlas_icon("ii_frarmbnds_001", "ii_drdshld_001")
             };
             out.push(UseableItemEntry {
                 resref: self.equipped_shield_resref.to_ascii_lowercase(),
@@ -31424,22 +31424,23 @@ impl RedeemedPlaytest {
                     .iter()
                     .find(|(r, _, _, cnt)| r.eq_ignore_ascii_case(resref) && *cnt > 0)
                     .map(|(r, n, _, _)| (r.clone(), n.to_ascii_uppercase()));
-                let Some((exact_resref, name)) = found else {
-                    return false;
-                };
-                let icon_key = Self::medical_item_icon_key(&exact_resref, &name, is_droid);
-                let used = self.use_medical_action_item(&exact_resref, &name, icon_key, scene, play);
-                if used {
-                    if let Some(slot) = self
-                        .sim_medical_items
-                        .iter_mut()
-                        .find(|(r, _, _, cnt)| r.eq_ignore_ascii_case(&exact_resref) && *cnt > 0)
-                    {
-                        slot.3 = slot.3.saturating_sub(1);
+                if let Some((exact_resref, name)) = found {
+                    let icon_key = Self::medical_item_icon_key(&exact_resref, &name, is_droid);
+                    let used = self.use_medical_action_item(&exact_resref, &name, icon_key, scene, play);
+                    if used {
+                        if let Some(slot) = self
+                            .sim_medical_items
+                            .iter_mut()
+                            .find(|(r, _, _, cnt)| r.eq_ignore_ascii_case(&exact_resref) && *cnt > 0)
+                        {
+                            slot.3 = slot.3.saturating_sub(1);
+                        }
+                        self.sim_medical_items.retain(|(_, _, _, cnt)| *cnt > 0);
                     }
-                    self.sim_medical_items.retain(|(_, _, _, cnt)| *cnt > 0);
+                    used
+                } else {
+                    false
                 }
-                used
             }
             UseableItemKind::EnergyShield => {
                 self.activate_equipped_shield_action_item(resref, scene, play)
@@ -31453,27 +31454,30 @@ impl RedeemedPlaytest {
                         let gkind = GrenadeKind::from_item(r, n);
                         (r.clone(), n.to_ascii_uppercase(), gkind)
                     });
-                let Some((exact_resref, name, gkind)) = found else {
-                    return false;
-                };
-                self.throw_grenade_action_item(&exact_resref, &name, gkind, scene, play)
+                if let Some((exact_resref, name, gkind)) = found {
+                    self.throw_grenade_action_item(&exact_resref, &name, gkind, scene, play)
+                } else {
+                    false
+                }
             }
             UseableItemKind::WristRocket => {
                 if !self.sim_wrist_launcher_equipped {
-                    return false;
+                    false
+                } else {
+                    let found = self
+                        .sim_rocket_items
+                        .iter()
+                        .find(|(r, _, _, cnt)| r.eq_ignore_ascii_case(resref) && *cnt > 0)
+                        .map(|(r, n, _, _)| {
+                            let rkind = RocketKind::from_item(r, n);
+                            (r.clone(), n.to_ascii_uppercase(), rkind)
+                        });
+                    if let Some((exact_resref, name, rkind)) = found {
+                        self.fire_wrist_rocket_action_item(&exact_resref, &name, rkind, scene, play)
+                    } else {
+                        false
+                    }
                 }
-                let found = self
-                    .sim_rocket_items
-                    .iter()
-                    .find(|(r, _, _, cnt)| r.eq_ignore_ascii_case(resref) && *cnt > 0)
-                    .map(|(r, n, _, _)| {
-                        let rkind = RocketKind::from_item(r, n);
-                        (r.clone(), n.to_ascii_uppercase(), rkind)
-                    });
-                let Some((exact_resref, name, rkind)) = found else {
-                    return false;
-                };
-                self.fire_wrist_rocket_action_item(&exact_resref, &name, rkind, scene, play)
             }
             UseableItemKind::Mine => {
                 let found = self
@@ -31484,21 +31488,22 @@ impl RedeemedPlaytest {
                         let mkind = PlacedMineKind::from_item(r, n);
                         (r.clone(), n.to_ascii_uppercase(), mkind)
                     });
-                let Some((exact_resref, name, mkind)) = found else {
-                    return false;
-                };
-                let used = self.use_mine_action_item(&exact_resref, &name, mkind, scene, play);
-                if used {
-                    if let Some(slot) = self
-                        .sim_mine_items
-                        .iter_mut()
-                        .find(|(r, _, _, cnt)| r.eq_ignore_ascii_case(&exact_resref) && *cnt > 0)
-                    {
-                        slot.3 = slot.3.saturating_sub(1);
+                if let Some((exact_resref, name, mkind)) = found {
+                    let used = self.use_mine_action_item(&exact_resref, &name, mkind, scene, play);
+                    if used {
+                        if let Some(slot) = self
+                            .sim_mine_items
+                            .iter_mut()
+                            .find(|(r, _, _, cnt)| r.eq_ignore_ascii_case(&exact_resref) && *cnt > 0)
+                        {
+                            slot.3 = slot.3.saturating_sub(1);
+                        }
+                        self.sim_mine_items.retain(|(_, _, _, cnt)| *cnt > 0);
                     }
-                    self.sim_mine_items.retain(|(_, _, _, cnt)| *cnt > 0);
+                    used
+                } else {
+                    false
                 }
-                used
             }
         };
         self.sync_force_wheel_useable_items();
@@ -31521,6 +31526,12 @@ impl RedeemedPlaytest {
             item_cooldowns.insert(
                 tsl_render::force_wheel::UseableItemKind::Grenade,
                 self.grenade_throw_cd_s,
+            );
+        }
+        if self.wrist_rocket_cd_s > 0.01 {
+            item_cooldowns.insert(
+                tsl_render::force_wheel::UseableItemKind::WristRocket,
+                self.wrist_rocket_cd_s,
             );
         }
         let ui_blocked = self.player_dead || self.overlay_in_dialog || self.overlay_ui_capturing;
@@ -31957,7 +31968,7 @@ impl RedeemedPlaytest {
                                 "ENERGY SHIELD",
                                 "SHLD",
                                 "shield",
-                                self.pick_atlas_icon("ii_drdshld_001", "ii_frarmband_001"),
+                                self.pick_atlas_icon("ii_drdshld_001", "ii_frarmbnds_001"),
                                 14.0,
                             ),
                             _ => ("HYPER-ADRENAL STIM", "STIM", "stim", "ii_adrnaline_001".to_string(), 14.0),
@@ -58465,6 +58476,89 @@ difficulty = 1.00
         // Reload from GLOBALVARS.res cleanly restores identical mixed bindings!
         pt.sync_force_wheel_globals(&mut globals, true);
         assert_eq!(pt.force_wheel.prepared_bindings(), &expected_exile);
+
+        // 4. Wrist Rocket cooldown surfaces in ForceWheelCastContext, and refused activation
+        //    always reconciles optimistic wheel inventory counts cleanly!
+        let mira = SimPartySnapshot {
+            pc_id: 703,
+            pc_name: "Mira".to_string(),
+            pc_is_droid: false,
+            level: 10,
+            classes: vec![(1, 10)],
+            abilities: [12, 16, 12, 14, 12, 12],
+            current_hp: 95,
+            max_hp: 95,
+            pc_wrist_launcher_equipped: true,
+            pc_rocket_items: vec![
+                ("w_rok_001".to_string(), "Plasma Rocket".to_string(), "iw_rocket_001".to_string(), 3),
+            ],
+            ..SimPartySnapshot::default()
+        };
+        pt.sync_sim_snapshot(&mira);
+        let rocket_slot = pt
+            .force_wheel
+            .slot_for_item("w_rok_001")
+            .expect("Mira's Plasma Rocket must bind automatically");
+        assert_eq!(pt.force_wheel.resolve_item_count("w_rok_001"), 3);
+
+        // Active wrist_rocket_cd_s must surface in item_cooldowns & deny cast cleanly with gui_error.
+        pt.wrist_rocket_cd_s = 1.15;
+        let ctx_cd = pt.build_force_wheel_context();
+        assert!(
+            (ctx_cd.item_cooldown_remaining_s(tsl_render::force_wheel::UseableItemKind::WristRocket) - 1.15).abs() < 1e-3,
+            "build_force_wheel_context must propagate wrist_rocket_cd_s"
+        );
+        let mut pad_cd = PadFrame::default();
+        pad_cd.buttons = 1 << pad_btn::RIGHT_SHOULDER;
+        let _ = pt.force_wheel.step_pad(&pad_cd, 0.05, &ctx_cd);
+        match rocket_slot {
+            PreparedSlot::X => pad_cd.buttons |= 1 << pad_btn::X,
+            PreparedSlot::A => pad_cd.buttons |= 1 << pad_btn::A,
+            PreparedSlot::B => pad_cd.buttons |= 1 << pad_btn::B,
+            PreparedSlot::Y => pad_cd.buttons |= 1 << pad_btn::Y,
+            PreparedSlot::Lt => pad_cd.triggers.0 = 1.0,
+            PreparedSlot::Rt => pad_cd.triggers.1 = 1.0,
+        }
+        let denied = pt.force_wheel.step_pad(&pad_cd, 0.05, &ctx_cd);
+        assert!(denied.actions.iter().any(|a| matches!(
+            a,
+            tsl_render::force_wheel::ForceWheelAction::CastDenied {
+                reason: tsl_render::force_wheel::CastDenyReason::OnCooldown { .. },
+                ..
+            }
+        )));
+        assert!(denied.sfx.contains(&tsl_render::force_wheel::ForceWheelSfx::Error));
+        assert_eq!(pt.force_wheel.resolve_item_count("w_rok_001"), 3);
+        let _ = pt.force_wheel.step_pad(&PadFrame::default(), 0.05, &ctx_cd);
+
+        // Refused use_force_wheel_item (unequipped launcher) must still reconcile wheel count unconditionally!
+        pt.wrist_rocket_cd_s = 0.0;
+        pt.sim_wrist_launcher_equipped = false;
+        let ctx_ok = pt.build_force_wheel_context();
+        let mut pad_fire = PadFrame::default();
+        pad_fire.buttons = 1 << pad_btn::RIGHT_SHOULDER;
+        let _ = pt.force_wheel.step_pad(&pad_fire, 0.05, &ctx_ok);
+        match rocket_slot {
+            PreparedSlot::X => pad_fire.buttons |= 1 << pad_btn::X,
+            PreparedSlot::A => pad_fire.buttons |= 1 << pad_btn::A,
+            PreparedSlot::B => pad_fire.buttons |= 1 << pad_btn::B,
+            PreparedSlot::Y => pad_fire.buttons |= 1 << pad_btn::Y,
+            PreparedSlot::Lt => pad_fire.triggers.0 = 1.0,
+            PreparedSlot::Rt => pad_fire.triggers.1 = 1.0,
+        }
+        let out_fire = pt.force_wheel.step_pad(&pad_fire, 0.05, &ctx_ok);
+        assert!(out_fire
+            .actions
+            .iter()
+            .any(|a| matches!(a, tsl_render::force_wheel::ForceWheelAction::UsePreparedItem { .. })));
+        // Optimistic decrement dropped live_items from 3 -> 2 before dispatch; refused dispatch
+        // must unconditionally resync wheel items back to live truth (0 owned when launcher unequipped)!
+        pt.dispatch_force_wheel_output(out_fire, false, &mut scene, Some(&mut play));
+        assert_eq!(
+            pt.force_wheel.resolve_item_count("w_rok_001"),
+            0,
+            "refused use_force_wheel_item must reconcile wheel counts unconditionally"
+        );
     }
 
     #[test]

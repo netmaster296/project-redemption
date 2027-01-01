@@ -1321,7 +1321,7 @@ pub fn load_kotor_icon_atlas(res: &mut Resources) -> Option<KotorIconAtlas> {
         "iw_cryobgren_001",
         "iw_firegren_001",
         "iw_iongren_001",
-        "ii_frarmband_001",
+        "ii_frarmbnds_001",
         "iw_rocket_001",
     ] {
         enqueue(gren_icon);

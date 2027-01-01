@@ -376,6 +376,17 @@ pub enum UseableItemKind {
 }
 
 impl UseableItemKind {
+    pub const ALL: [Self; 8] = [
+        Self::Medpac,
+        Self::RepairKit,
+        Self::Antidote,
+        Self::Stim,
+        Self::EnergyShield,
+        Self::Grenade,
+        Self::WristRocket,
+        Self::Mine,
+    ];
+
     #[inline]
     pub const fn label(self) -> &'static str {
         match self {
@@ -423,7 +434,7 @@ impl UseableItemKind {
             Self::RepairKit => "ii_drdrepeqp_001",
             Self::Antidote => "ii_medeqpmnt_004",
             Self::Stim => "ii_adrnaline_001",
-            Self::EnergyShield => "ii_frarmband_001",
+            Self::EnergyShield => "ii_frarmbnds_001",
             Self::Grenade => "iw_fraggren_001",
             Self::WristRocket => "iw_rocket_001",
             Self::Mine => "ii_trapkit_001",
@@ -503,7 +514,7 @@ pub fn infer_useable_item_fallback(resref: &str) -> UseableItemEntry {
                 "ENERGY SHIELD",
                 "SHIELD",
                 "SHIELD",
-                "ii_frarmband_001",
+                "ii_frarmbnds_001",
             )
         } else if clean.contains("rocket") || clean.contains("dart") || clean.starts_with("w_rok") {
             (
@@ -4954,7 +4965,7 @@ mod tests {
                 name: "ENERGY SHIELD".to_string(),
                 short_name: "SHIELD".to_string(),
                 dock_short_name: "SHIELD".to_string(),
-                icon_resref: "ii_frarmband_001".to_string(),
+                icon_resref: "ii_frarmbnds_001".to_string(),
                 kind: UseableItemKind::EnergyShield,
                 count: 4,
             },
@@ -6053,6 +6064,48 @@ mod tests {
                 found,
                 "missing retail Force icon '{}' for spell {} ({})",
                 meta.icon_resref, meta.spell_id, meta.name
+            );
+        }
+        // Verify all UseableItemKind fallback icons & infer_useable_item_fallback icons exist in retail swpc_tex_gui.erf
+        for kind in UseableItemKind::ALL {
+            let icon = kind.fallback_icon_resref();
+            let found = resman.read(icon, tpc_type).ok().flatten().is_some()
+                || resman.read(icon, tga_type).ok().flatten().is_some();
+            assert!(
+                found,
+                "missing retail UseableItemKind fallback icon '{}' for {:?}",
+                icon, kind
+            );
+        }
+        for sample_resref in [
+            "g_i_medeqpmnt01",
+            "g_i_medeqpmnt02",
+            "g_i_medeqpmnt03",
+            "g_i_medeqpt04",
+            "g_i_drdrepeqp001",
+            "g_i_drdrepeqp003",
+            "g_i_adrnaline001",
+            "g_a_class4001_shield",
+            "w_rok_001",
+            "g_i_trapkit001",
+            "g_w_fraggren01",
+            "g_w_stungren01",
+            "g_w_thermdet01",
+            "g_w_poisngren01",
+            "g_w_flashgren01",
+            "g_w_sonicgren01",
+            "g_w_adhsvgren01",
+            "g_w_cryobgren01",
+            "g_w_firegren01",
+            "g_w_iongren01",
+        ] {
+            let entry = infer_useable_item_fallback(sample_resref);
+            let found = resman.read(&entry.icon_resref, tpc_type).ok().flatten().is_some()
+                || resman.read(&entry.icon_resref, tga_type).ok().flatten().is_some();
+            assert!(
+                found,
+                "missing retail inferred item icon '{}' for resref '{}'",
+                entry.icon_resref, sample_resref
             );
         }
     }
