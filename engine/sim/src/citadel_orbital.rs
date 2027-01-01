@@ -1691,13 +1691,73 @@ impl CitadelOrbitalState {
 
     /// True if the Exile can fly/transit to `module`.
     /// Canon modules (`082`, `081`, `126`) are always reachable; the five outer modules
-    /// require owning a personal orbital vehicle!
+    /// require owning a personal orbital vehicle (or an active TSF Docking Embargo routing
+    /// arrival into alternate Telos ports `063`, `118`, or `099`).
     pub const fn can_reach_module(&self, module: CitadelModuleId) -> bool {
         if module.is_canon_public_transit() {
             true
         } else {
             self.owns_any_personal_vehicle()
         }
+    }
+
+    /// Evaluates TSF Docking Embargo (`PR_REP_TSF <= -25`) and alternate Telos port clearances
+    /// ("All Roads Lead to Telos", Entry #77).
+    pub const fn embargo_routing(&self) -> crate::cut_the_threads::EmbargoRouting {
+        crate::cut_the_threads::EmbargoRouting::evaluate(crate::cut_the_threads::EmbargoStandings {
+            tsf: self.rep_tsf,
+            czerka: self.rep_czerka,
+            ithorians: self.rep_ithorians,
+            exchange: self.rep_exchange,
+        })
+    }
+
+    /// Returns `true` when TSF has sealed Docking Module 126 (`PR_REP_TSF <= -25`).
+    pub const fn is_tsf_embargoed(&self) -> bool {
+        self.embargo_routing().embargo_active
+    }
+
+    /// Returns `true` when `module` is permitted to receive a docking clamp under current
+    /// TSF Embargo rules: Docking 126 is denied while embargoed, whereas eligible alternate
+    /// ports (`063`, `118`, `099`) open cleanly even before buying a personal orbital craft.
+    pub const fn can_dock_at_module(&self, module: CitadelModuleId) -> bool {
+        let routing = self.embargo_routing();
+        match module {
+            CitadelModuleId::Docking126 => routing.docking_126_allowed,
+            CitadelModuleId::CzerkaVault063 => {
+                if routing.embargo_active {
+                    routing.czerka_063_open
+                } else {
+                    self.can_reach_module(module)
+                }
+            }
+            CitadelModuleId::IthorianRelay118 => {
+                if routing.embargo_active {
+                    routing.ithorian_118_open
+                } else {
+                    self.can_reach_module(module)
+                }
+            }
+            CitadelModuleId::UndercitySalvage099 => {
+                if routing.embargo_active {
+                    routing.exchange_099_open || routing.emergency_fallback_only
+                } else {
+                    self.can_reach_module(module)
+                }
+            }
+            _ => self.can_reach_module(module),
+        }
+    }
+
+    /// Resolves the default legal Telos landing port (`0=126`, `1=063`, `2=118`, `3=099`).
+    pub const fn resolved_telos_dock_port(&self) -> crate::cut_the_threads::TelosDockPort {
+        let standings = crate::cut_the_threads::EmbargoStandings {
+            tsf: self.rep_tsf,
+            czerka: self.rep_czerka,
+            ithorians: self.rep_ithorians,
+            exchange: self.rep_exchange,
+        };
+        crate::cut_the_threads::EmbargoRouting::evaluate(standings).default_port(standings)
     }
 
     /// Current macro economic stage of Citadel Station.
@@ -2235,9 +2295,28 @@ pub fn format_orbital_grid_report(state: &CitadelOrbitalState) -> String {
         stats.boost_kmh(),
         state.discovered_count(),
     );
+    let embargo = state.embargo_routing();
+    if embargo.embargo_active {
+        s.push_str(&format!(
+            "TSF Docking Embargo: ACTIVE (Mod 126 DENIED -> Default Alt Port: {})\n",
+            state.resolved_telos_dock_port().label(),
+        ));
+    }
     for &m in &CitadelModuleId::ALL {
         let spec = m.spec();
-        let status = if state.is_discovered(m) {
+        let status = if embargo.embargo_active && m == CitadelModuleId::Docking126 {
+            "TSF EMBARGO -- DENIED"
+        } else if embargo.embargo_active
+            && matches!(
+                m,
+                CitadelModuleId::CzerkaVault063
+                    | CitadelModuleId::IthorianRelay118
+                    | CitadelModuleId::UndercitySalvage099
+            )
+            && state.can_dock_at_module(m)
+        {
+            "EMBARGO ALT PORT OPEN"
+        } else if state.is_discovered(m) {
             if spec.has_tsf_hq_hangar && state.tsf_hangar_unlocked {
                 "OPEN [TSF HANGAR ONLINE]"
             } else {

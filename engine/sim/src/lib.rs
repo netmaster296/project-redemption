@@ -62,6 +62,7 @@ pub mod kreia_telepathy;
 pub mod undivided_prestige;
 pub mod alignment_choices;
 pub mod faction_bridge;
+pub mod cut_the_threads;
 pub mod telos_surface_politics;
 pub mod midgame_factions;
 pub mod cycles_echoes;
