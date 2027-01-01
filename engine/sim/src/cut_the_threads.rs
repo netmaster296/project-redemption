@@ -750,11 +750,6 @@ fn read_embargo_standings_server(server: &Server) -> EmbargoStandings {
     }
 }
 
-/// Evaluates the current TSF Docking Embargo & alternate Telos ports from `Server` globals.
-pub fn evaluate_embargo_server(server: &Server) -> EmbargoRouting {
-    EmbargoRouting::evaluate(read_embargo_standings_server(server))
-}
-
 /// Returns `true` when Citadel reputation is active AND `PR_REP_TSF <= -25` (Hostile/Hated),
 /// sealing Docking Module 126 and engaging "All Roads Lead to Telos" alternate port routing.
 pub fn is_tsf_embargo_active(runner: &Runner) -> bool {
@@ -802,22 +797,18 @@ fn matches_plot_keyholder(module_lower: &str, tag: &str) -> Option<(SeveredThrea
         "202_gren" | "203_gren" | "pr_tsf_korr" => {
             Some((SeveredThreadId::CitadelTsfCommand, true))
         }
-        // Citadel Station Exchange (Slusk/Luxa are armed underworld bosses; Samhan is a shopkeeper)
-        "203_slusk" | "207_luxa" | "203_luxa" => Some((SeveredThreadId::CitadelExchange, true)),
+        // Citadel Station non-hostile merchant/fence (Samhan; Slusk & Luxa are vanilla hostile bosses!)
         "samhan" => Some((SeveredThreadId::CitadelExchange, false)),
-        // Nar Shaddaa Refugee Quad Boss (Saquesh is armed enforcer; Chano is unarmed mechanic)
-        "overseer" if module_lower == "302nar" => {
-            Some((SeveredThreadId::NarShaddaaRefugeeBoss, true))
-        }
+        // Nar Shaddaa non-hostile dock mechanic (Chano; Saquesh `overseer` is a vanilla hostile boss!)
         "chano" if module_lower == "301nar" => {
             Some((SeveredThreadId::NarShaddaaRefugeeBoss, false))
         }
         // Onderon Iziz Starport Authority (Port Master unarmed; Bostuco armed captain)
         "port_master" => Some((SeveredThreadId::OnderonPortAuthority, false)),
         "bostuco" => Some((SeveredThreadId::OnderonPortAuthority, true)),
-        // Dantooine Khoonda Administration (Adare unarmed; Zherron/Azkul armed commanders)
+        // Dantooine Khoonda Administration (Adare unarmed; Zherron armed commander; Azkul is a vanilla hostile boss!)
         "npc_terena" => Some((SeveredThreadId::DantooineKhoonda, false)),
-        "npc_zherron" | "npc_azkul" => Some((SeveredThreadId::DantooineKhoonda, true)),
+        "npc_zherron" => Some((SeveredThreadId::DantooineKhoonda, true)),
         _ => None,
     }
 }
@@ -886,11 +877,12 @@ fn is_known_unarmed_civilian_tag(tag: &str, tpl: &str) -> bool {
 }
 
 fn creature_has_equipped_weapon(creature: &tsl_world::Creature) -> bool {
-    // Right hand = 0x10 (slot 4 bit), Left hand = 0x20 (slot 5 bit) in KOTOR II equipment masks.
+    // Check standard right/left hand slots (`0x10`, `0x20`) AND creature-weapon slots
+    // (`0x08`, `0x4000`, `0x8000`, `0x10000`) so beasts/claws/natural weapons are never unarmed.
     creature
         .equipment
         .iter()
-        .any(|(slot, _)| *slot == 0x10 || *slot == 0x20)
+        .any(|(slot, _)| matches!(*slot, 0x08 | 0x10 | 0x20 | 0x4000 | 0x8000 | 0x10000))
 }
 
 /// Classifies a slain creature using live hub jurisdiction, verified retail tags, equipment,
@@ -916,10 +908,19 @@ pub fn classify_creature(
     }
     let module = active_module_lower(runner);
     if let Some((thread, armed_combatant)) = matches_plot_keyholder(&module, &tag) {
-        return KillVictimClass::PlotKeyholder {
-            thread,
-            armed_combatant,
-        };
+        // Never penalize legal vanilla quest combat (Grenn's Samhan sting or Iziz Civil War).
+        let legal_story_combat = (tag == "samhan"
+            && faction_at_death == FACTION_HOSTILE_1
+            && faction_bridge::read_global_any(runner, "200TEL_Sting") >= 8)
+            || (tag == "bostuco"
+                && faction_at_death == FACTION_HOSTILE_1
+                && faction_bridge::read_global_any(runner, "500OND_Civil_War") >= 1);
+        if !legal_story_combat {
+            return KillVictimClass::PlotKeyholder {
+                thread,
+                armed_combatant,
+            };
+        }
     }
     if hub_jurisdiction_for_module(&module) == HubJurisdiction::Unregulated {
         return KillVictimClass::StandardCombatant;
@@ -930,13 +931,14 @@ pub fn classify_creature(
     if is_known_unarmed_civilian_tag(&tag, &conv) {
         return KillVictimClass::UnarmedCivilian;
     }
-    let cr = f32::from_bits(c.data.stats.challenge_rating);
     let unarmed = !creature_has_equipped_weapon(&c.data);
     let non_hostile_faction = matches!(
         faction_at_death,
         FACTION_FRIENDLY_1 | FACTION_COMMONER | FACTION_STANDARD_NEUTRAL
     );
-    if unarmed && (non_hostile_faction || cr <= 0.0) {
+    // Strictly require non-hostile faction so `FACTION_HOSTILE_1` enemies (even brawlers or
+    // `cr <= 0.0` hostiles) are NEVER misclassified as unarmed civilians.
+    if unarmed && non_hostile_faction {
         return KillVictimClass::UnarmedCivilian;
     }
     KillVictimClass::StandardCombatant
@@ -1119,8 +1121,9 @@ fn apply_anti_softlock_plot_state(runner: &mut Runner, thread: SeveredThreadId) 
             set_retail_global_if_below(runner, "501OND_Iziz_Visited", 1);
         }
         SeveredThreadId::DantooineKhoonda => {
+            // Do NOT prematurely set `602DAN_End = 1` (which would short-circuit the Khoonda/Vrook
+            // battle arc); `pr_ctt_dp_dan` + `602DAN_Redeem_Bad = 1` unlocks brutal progression safely.
             set_retail_global_if_below(runner, "602DAN_Redeem_Bad", 1);
-            set_retail_global_if_below(runner, "602DAN_End", 1);
         }
         SeveredThreadId::CitadelCivilianMassacre => {}
     }
@@ -2011,6 +2014,9 @@ fn commit_embargo_port_landing(runner: &mut Runner, port: TelosDockPort, fee_cr:
         ],
         caller,
     );
+    if runner.server.presentation.move_to_module == 0 {
+        EMBARGO_TRANSITION_BYPASS.store(false, Ordering::SeqCst);
+    }
 }
 
 /// Live `StartNewModule` intercept wired in `presentation.rs` right alongside `visas-gate`.
@@ -2133,31 +2139,41 @@ pub fn run_custom_dialogue_script(
         ))),
         S_CHK_PORT_EMRG => Some(Some(i32::from(routing.emergency_fallback_only))),
         S_ACT_DOCK_063 => {
-            commit_embargo_port_landing(runner, TelosDockPort::CzerkaPort063, 0);
+            if routing.can_dock_at(TelosDockPort::CzerkaPort063) {
+                commit_embargo_port_landing(runner, TelosDockPort::CzerkaPort063, 0);
+            }
             Some(None)
         }
         S_ACT_DOCK_118 => {
-            commit_embargo_port_landing(runner, TelosDockPort::IthorianPort118, 0);
+            if routing.can_dock_at(TelosDockPort::IthorianPort118) {
+                commit_embargo_port_landing(runner, TelosDockPort::IthorianPort118, 0);
+            }
             Some(None)
         }
         S_ACT_DOCK_099_FEE => {
-            commit_embargo_port_landing(
-                runner,
-                TelosDockPort::ExchangePort099,
-                EXCHANGE_NEUTRAL_FEE_CR,
-            );
+            if routing.exchange_099_open && routing.exchange_099_fee_cr > 0 {
+                commit_embargo_port_landing(
+                    runner,
+                    TelosDockPort::ExchangePort099,
+                    EXCHANGE_NEUTRAL_FEE_CR,
+                );
+            }
             Some(None)
         }
         S_ACT_DOCK_099_FREE => {
-            commit_embargo_port_landing(runner, TelosDockPort::ExchangePort099, 0);
+            if routing.exchange_099_open && routing.exchange_099_fee_cr == 0 {
+                commit_embargo_port_landing(runner, TelosDockPort::ExchangePort099, 0);
+            }
             Some(None)
         }
         S_ACT_DOCK_099_EMRG => {
-            commit_embargo_port_landing(
-                runner,
-                TelosDockPort::ExchangePort099,
-                EXCHANGE_EMERGENCY_BRIBE_CR,
-            );
+            if routing.emergency_fallback_only {
+                commit_embargo_port_landing(
+                    runner,
+                    TelosDockPort::ExchangePort099,
+                    EXCHANGE_EMERGENCY_BRIBE_CR,
+                );
+            }
             Some(None)
         }
         _ => None,
@@ -2187,7 +2203,7 @@ pub fn format_dossier_status_lines(runner: &Runner) -> Vec<String> {
         lines.push(format!(
             "- Hub Security Heat   : {} ({})",
             heat,
-            SecurityResponseTier::from_heat(heat).label()
+            security_tier(&runner.server).label()
         ));
     }
     if threads != 0 {
@@ -2811,5 +2827,95 @@ mod tests {
         assert!(r.server.presentation.module.eq_ignore_ascii_case("201tel"));
         // Drain pending off-grid arrival cleanly.
         let _ = citadel_offgrid_rooms::ensure_module_hooks(&mut r);
+    }
+
+    #[test]
+    fn vanilla_hostile_bosses_and_hostile_unarmed_enemies_never_trigger_murder_penalties() {
+        // 1. Killing vanilla hostile antagonists (Azkul, Slusk, Luxa, Saquesh) must award normal
+        //    combat XP with 0 threads cut, 0 rep penalty, 0 heat, 0 security spawns, and 0 bad quest flags.
+        for &(module, tag, conv) in &[
+            ("602dan", "npc_azkul", "azkul"),
+            ("208tel", "203_Slusk", "203slusk"),
+            ("207tel", "207_Luxa", "207luxa"),
+            ("208tel", "203_Luxa", "203luxa"),
+            ("302nar", "Overseer", "saquesh"),
+        ] {
+            let mut r = make_test_runner(module, 500);
+            let pc = exile_pc(&r).unwrap();
+            let boss = spawn_dummy_npc(&mut r, tag, conv, FACTION_HOSTILE_1, 8.0, true);
+            assert_eq!(
+                classify_creature(&r, boss, FACTION_HOSTILE_1),
+                KillVictimClass::StandardCombatant,
+                "{module}/{tag} must classify as StandardCombatant"
+            );
+            let policy = on_creature_killed_by_party(&mut r, boss, FACTION_HOSTILE_1, pc);
+            assert_eq!(policy, KillXpPolicy::NormalCombatXp);
+            assert_eq!(get_threads_cut_mask(&r.server), 0);
+            assert_eq!(get_hub_heat(&r.server), 0);
+            assert_eq!(active_security_responder_count(&r), 0);
+            assert_eq!(get_rep(&r, FactionId::Republic), 0);
+            assert_eq!(get_rep(&r, FactionId::Tsf), 0);
+            assert_eq!(get_rep(&r, FactionId::Exchange), 0);
+            assert_eq!(faction_bridge::read_global_any(&r, "602DAN_Redeem_Bad"), 0);
+            assert_eq!(faction_bridge::read_global_any(&r, "302NAR_RefugeeDespair"), 0);
+        }
+
+        // 2. Hostile enemies with `cr == 0.0` or creature-weapon slot `0x08` are NEVER false-positived as civilians.
+        let mut r_hostile = make_test_runner("202tel", 500);
+        let pc = exile_pc(&r_hostile).unwrap();
+        let hostile_cr0 =
+            spawn_dummy_npc(&mut r_hostile, "custom_brawler", "", FACTION_HOSTILE_1, 0.0, false);
+        assert_eq!(
+            classify_creature(&r_hostile, hostile_cr0, FACTION_HOSTILE_1),
+            KillVictimClass::StandardCombatant
+        );
+        assert_eq!(
+            on_creature_killed_by_party(&mut r_hostile, hostile_cr0, FACTION_HOSTILE_1, pc),
+            KillXpPolicy::NormalCombatXp
+        );
+        assert_eq!(get_hub_heat(&r_hostile.server), 0);
+        assert_eq!(active_security_responder_count(&r_hostile), 0);
+
+        let beast_id =
+            spawn_dummy_npc(&mut r_hostile, "custom_beast", "", FACTION_STANDARD_NEUTRAL, 3.0, false);
+        if let Some(Thing::Creature(c)) = r_hostile
+            .server
+            .area
+            .as_mut()
+            .unwrap()
+            .objects
+            .get_mut(&ObjectId(beast_id))
+        {
+            let claw_id = r_hostile.server.ids.allocate(false);
+            c.data.equipment.push((0x08, tsl_world::Item::new(claw_id)));
+        }
+        assert_eq!(
+            classify_creature(&r_hostile, beast_id, FACTION_STANDARD_NEUTRAL),
+            KillVictimClass::StandardCombatant,
+            "creature-weapon slot 0x08 must count as armed"
+        );
+
+        // 3. Killing `npc_terena` drops `pr_ctt_dp_dan` + sets `602DAN_Redeem_Bad=1` WITHOUT prematurely setting `602DAN_End=1`.
+        let mut r_dan = make_test_runner("602dan", 500);
+        let pc_dan = exile_pc(&r_dan).unwrap();
+        let adare = spawn_dummy_npc(&mut r_dan, "npc_terena", "terena", FACTION_FRIENDLY_1, 2.0, false);
+        assert_eq!(
+            on_creature_killed_by_party(&mut r_dan, adare, FACTION_FRIENDLY_1, pc_dan),
+            KillXpPolicy::SuppressInnocentZeroXp
+        );
+        assert_eq!(faction_bridge::read_global_any(&r_dan, "602DAN_Redeem_Bad"), 1);
+        assert_eq!(
+            faction_bridge::read_global_any(&r_dan, "602DAN_End"),
+            0,
+            "killing npc_terena must NOT prematurely set 602DAN_End=1"
+        );
+
+        // 4. S_ACT_DOCK_* re-validates standing gates (denies Czerka 063 when PR_REP_CZERKA < 0).
+        let mut r_gate = make_test_runner("003ebo", 500);
+        faction_bridge::set_rep(&mut r_gate, FactionId::Tsf, -35);
+        faction_bridge::set_rep(&mut r_gate, FactionId::Czerka, -20);
+        assert_eq!(run_custom_dialogue_script(&mut r_gate, S_ACT_DOCK_063, 0), Some(None));
+        assert_eq!(r_gate.server.presentation.move_to_module, 0);
+        assert_eq!(get_telos_dock_port(&r_gate.server), TelosDockPort::TsfDocking126);
     }
 }
