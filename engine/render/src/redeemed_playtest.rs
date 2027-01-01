@@ -8568,8 +8568,16 @@ pub struct RedeemedPlaytest {
     pending_telos_force_pushes: Vec<tsl_render::window::RedeemedForcePushEvent>,
     /// Live Force Stun / Stasis / Insanity hits queued for `SwoopDrivebyState::on_creature_stunned`.
     pending_telos_creature_stuns: Vec<tsl_render::window::RedeemedCreatureStunEvent>,
-    /// Live Hold-`RB` Radial Force Wheel + 6-button prepared spell dock controller (`force_wheel.rs`).
+    /// Live Hold-`RB` Radial Force & Useable Items Wheel + 6-button hotkey dock (`force_wheel.rs`).
     force_wheel: tsl_render::force_wheel::ForceWheelState,
+    force_wheel_per_pc: HashMap<
+        u32,
+        (
+            [Option<tsl_render::force_wheel::WheelSlotBinding>; 6],
+            tsl_render::force_wheel::ForceWheelPage,
+            bool,
+        ),
+    >,
     force_wheel_globals_dirty: bool,
     force_wheel_last_pad_at: Option<Instant>,
     /// Live Telos Surface swoop finisher / ram telegraph / party utility speeder state.
@@ -13278,6 +13286,7 @@ impl RedeemedPlaytest {
             pending_telos_force_pushes: Vec::new(),
             pending_telos_creature_stuns: Vec::new(),
             force_wheel: tsl_render::force_wheel::ForceWheelState::new(),
+            force_wheel_per_pc: HashMap::new(),
             force_wheel_globals_dirty: false,
             force_wheel_last_pad_at: None,
             telos_live: tsl_render::window::TelosLiveHudContext::default(),
@@ -15616,9 +15625,21 @@ impl RedeemedPlaytest {
                     self.pending_clear_buff_vfx_inst = self.last_player_inst;
                     self.speed_aura_active = false;
                 }
+                self.force_wheel_per_pc
+                    .insert(old_id, self.force_wheel.save_loadout_snapshot());
             }
             let incoming = self.character_buffs.remove(&snap.pc_id).unwrap_or_default();
             self.restore_character_buffs(incoming);
+            self.force_wheel.force_close();
+            if let Some((slots, page, init)) = self.force_wheel_per_pc.get(&snap.pc_id).cloned() {
+                self.force_wheel.restore_loadout_snapshot(slots, page, init);
+            } else {
+                self.force_wheel.restore_loadout_snapshot(
+                    std::array::from_fn(|_| None),
+                    tsl_render::force_wheel::ForceWheelPage::ForceAttack,
+                    false,
+                );
+            }
 
             self.last_synced_pc_id = Some(snap.pc_id);
             self.manual_build_override = false;
@@ -15884,6 +15905,7 @@ impl RedeemedPlaytest {
         }
 
         if self.manual_build_override {
+            self.sync_force_wheel_useable_items();
             self.sync_menu_campaign_state();
             return;
         }
@@ -16063,8 +16085,9 @@ impl RedeemedPlaytest {
             } else {
                 snap.known_powers.clone()
             };
+            let useable_items = self.collect_force_wheel_useable_items();
             self.force_wheel
-                .sync_known_powers(&self.campaign_raw_known_powers);
+                .sync_known_powers_and_items(&self.campaign_raw_known_powers, &useable_items);
             for p in ForcePower::ALL {
                 let learned = known_tiers[p.index()];
                 self.stats.force_tiers.set_tier(p, learned.max(1));
@@ -31091,46 +31114,434 @@ impl RedeemedPlaytest {
         }
     }
 
-    /// Returns `true` when the compact bottom-left `[RB]` Prepared Force Dock should replace the
-    /// 4 legacy Force action-bar slots (`BUFF | STUN | OFF | DEBUF`) on Force-using characters.
+    /// Returns `true` when the compact bottom-left `[RB]` Prepared Force & Items Dock should
+    /// replace the 4 legacy Force action-bar slots (`BUFF | STUN | OFF | DEBUF`) and enable
+    /// the `Hold RB` Radial Force & Useable Items Wheel (for both Force users and non-Jedi companions!).
     fn use_force_wheel_dock(&self) -> bool {
-        !self.is_playable_droid()
-            && !self.player_is_mandalore
-            && (!self
-                .force_wheel
-                .wedges_for_page(tsl_render::force_wheel::ForceWheelPage::Attack)
-                .is_empty()
-                || !self
-                    .force_wheel
-                    .wedges_for_page(tsl_render::force_wheel::ForceWheelPage::BuffDebuff)
-                    .is_empty()
-                || self.force_wheel.prepared_slots().iter().any(Option::is_some))
+        self.force_wheel.has_any_wedges() || self.force_wheel.has_any_bound_slots()
+    }
+
+    fn item_dock_short_label(short_name: &str) -> String {
+        let ascii: String = short_name
+            .chars()
+            .filter(|c| c.is_ascii())
+            .map(|c| c.to_ascii_uppercase())
+            .collect();
+        let trimmed = ascii.trim();
+        if trimmed.len() <= 6 {
+            trimmed.to_string()
+        } else {
+            trimmed.chars().take(6).collect()
+        }
+    }
+
+    /// Collects all species-valid owned useable items (Medpacs/Repair Kits, Antidotes, Stims/Adrenals,
+    /// Equipped Energy/Melee Shield charges, Thrown Grenades, Wrist Rockets, and Mines/Traps) for the
+    /// `USEABLE ITEMS` page of the Hold-`RB` Radial Wheel.
+    fn collect_force_wheel_useable_items(&self) -> Vec<tsl_render::force_wheel::UseableItemEntry> {
+        use tsl_render::force_wheel::{UseableItemEntry, UseableItemKind};
+
+        let mut out = Vec::new();
+        let is_droid = self.is_playable_droid();
+
+        // 1. Species-aware Medpacs / Antidotes / Stims (organic) or Repair / Construction Kits (droid)
+        for (resref, name, icon_resref, count) in &self.sim_medical_items {
+            if *count == 0 {
+                continue;
+            }
+            let lo = format!("{} {}", resref.to_ascii_lowercase(), name.to_ascii_lowercase());
+            let is_repair = lo.contains("repair") || lo.contains("construct") || lo.contains("drdrepeqp");
+            if is_droid && !is_repair {
+                continue;
+            }
+            if !is_droid && is_repair {
+                continue;
+            }
+            let icon_key = Self::medical_item_icon_key(resref, name, is_droid);
+            let kind = match icon_key {
+                "repair" => UseableItemKind::RepairKit,
+                "antidote" => UseableItemKind::Antidote,
+                "stim" => UseableItemKind::Stim,
+                _ => UseableItemKind::Medpac,
+            };
+            let short_name = Self::medical_item_short_label(name, icon_key);
+            let dock_short_name = Self::item_dock_short_label(&short_name);
+            let resolved_icon = if !icon_resref.trim().is_empty() {
+                icon_resref.to_ascii_lowercase()
+            } else {
+                Self::medical_item_fallback_icon(icon_key, name).to_string()
+            };
+            let clean_name: String = name
+                .chars()
+                .filter(|c| c.is_ascii())
+                .map(|c| c.to_ascii_uppercase())
+                .collect();
+            out.push(UseableItemEntry {
+                resref: resref.to_ascii_lowercase(),
+                name: if clean_name.trim().is_empty() {
+                    kind.label().to_string()
+                } else {
+                    clean_name
+                },
+                short_name,
+                dock_short_name,
+                icon_resref: resolved_icon,
+                kind,
+                count: *count,
+            });
+        }
+
+        // 2. Equipped personal Energy / Melee Shield (Left/Right Arm or Droid Utility)
+        if self.equipped_shield_slot.is_some()
+            && self.equipped_shield_charges > 0
+            && !self.equipped_shield_resref.is_empty()
+        {
+            let clean_name: String = self
+                .equipped_shield_name
+                .chars()
+                .filter(|c| c.is_ascii())
+                .map(|c| c.to_ascii_uppercase())
+                .collect();
+            let short_name = if self.equipped_shield_absorbs_melee {
+                "M.SHIELD".to_string()
+            } else {
+                "SHIELD".to_string()
+            };
+            let icon_resref = if is_droid {
+                self.pick_atlas_icon("ii_drdshld_001", "ip_shield")
+            } else {
+                self.pick_atlas_icon("ii_frarmband_001", "ii_drdshld_001")
+            };
+            out.push(UseableItemEntry {
+                resref: self.equipped_shield_resref.to_ascii_lowercase(),
+                name: if clean_name.trim().is_empty() {
+                    "ENERGY SHIELD".to_string()
+                } else {
+                    clean_name
+                },
+                short_name,
+                dock_short_name: "SHIELD".to_string(),
+                icon_resref,
+                kind: UseableItemKind::EnergyShield,
+                count: self.equipped_shield_charges,
+            });
+        }
+
+        // 3. Thrown Grenades
+        for (resref, name, icon_resref, count) in &self.sim_grenade_items {
+            if *count == 0 {
+                continue;
+            }
+            let gkind = GrenadeKind::from_item(resref, name);
+            let short_name = gkind.short_label().to_string();
+            let dock_short_name = Self::item_dock_short_label(&short_name);
+            let resolved_icon = if !icon_resref.trim().is_empty() {
+                icon_resref.to_ascii_lowercase()
+            } else {
+                gkind.fallback_icon().to_string()
+            };
+            let clean_name: String = name
+                .chars()
+                .filter(|c| c.is_ascii())
+                .map(|c| c.to_ascii_uppercase())
+                .collect();
+            out.push(UseableItemEntry {
+                resref: resref.to_ascii_lowercase(),
+                name: if clean_name.trim().is_empty() {
+                    gkind.display_name().to_string()
+                } else {
+                    clean_name
+                },
+                short_name,
+                dock_short_name,
+                icon_resref: resolved_icon,
+                kind: UseableItemKind::Grenade,
+                count: *count,
+            });
+        }
+
+        // 4. Mira's Wrist Launcher Rockets & Darts (when Wrist Launcher equipped)
+        if self.sim_wrist_launcher_equipped {
+            for (resref, name, icon_resref, count) in &self.sim_rocket_items {
+                if *count == 0 {
+                    continue;
+                }
+                let rkind = RocketKind::from_item(resref, name);
+                let short_name = rkind.short_label().to_string();
+                let dock_short_name = Self::item_dock_short_label(&short_name);
+                let resolved_icon = if !icon_resref.trim().is_empty() {
+                    icon_resref.to_ascii_lowercase()
+                } else {
+                    "iw_rocket_001".to_string()
+                };
+                let clean_name: String = name
+                    .chars()
+                    .filter(|c| c.is_ascii())
+                    .map(|c| c.to_ascii_uppercase())
+                    .collect();
+                out.push(UseableItemEntry {
+                    resref: resref.to_ascii_lowercase(),
+                    name: if clean_name.trim().is_empty() {
+                        "WRIST ROCKET".to_string()
+                    } else {
+                        clean_name
+                    },
+                    short_name,
+                    dock_short_name,
+                    icon_resref: resolved_icon,
+                    kind: UseableItemKind::WristRocket,
+                    count: *count,
+                });
+            }
+        }
+
+        // 5. Mines / Trap Kits
+        for (resref, name, icon_resref, count) in &self.sim_mine_items {
+            if *count == 0 {
+                continue;
+            }
+            let mkind = PlacedMineKind::from_item(resref, name);
+            let short_name = mkind.short_label().to_string();
+            let dock_short_name = Self::item_dock_short_label(&short_name);
+            let resolved_icon = if !icon_resref.trim().is_empty() {
+                icon_resref.to_ascii_lowercase()
+            } else {
+                Self::mine_kind_fallback_icon(mkind).to_string()
+            };
+            let clean_name: String = name
+                .chars()
+                .filter(|c| c.is_ascii())
+                .map(|c| c.to_ascii_uppercase())
+                .collect();
+            out.push(UseableItemEntry {
+                resref: resref.to_ascii_lowercase(),
+                name: if clean_name.trim().is_empty() {
+                    mkind.display_name().to_string()
+                } else {
+                    clean_name
+                },
+                short_name,
+                dock_short_name,
+                icon_resref: resolved_icon,
+                kind: UseableItemKind::Mine,
+                count: *count,
+            });
+        }
+
+        out
+    }
+
+    /// Refreshes `self.force_wheel`'s `USEABLE ITEMS` page and live stack counts from current inventory.
+    fn sync_force_wheel_useable_items(&mut self) {
+        let items = self.collect_force_wheel_useable_items();
+        self.force_wheel.sync_useable_items(&items);
+    }
+
+    /// Activates/recharges the equipped Energy or Melee Shield from a `Hold RB` hotkey, consuming
+    /// 1 real charge via `pending_shield_charge_consumes` and refreshing full barrier absorption!
+    fn activate_equipped_shield_action_item(
+        &mut self,
+        resref: &str,
+        scene: &mut Scene,
+        play: Option<&mut Play>,
+    ) -> bool {
+        if self.player_dead {
+            return false;
+        }
+        if resref == "arena_energy_shield" {
+            return self.activate_tech_gadget(3, scene, play);
+        }
+        let Some(equip_slot) = self.equipped_shield_slot else {
+            return false;
+        };
+        if !self.equipped_shield_resref.eq_ignore_ascii_case(resref) || self.equipped_shield_charges == 0 {
+            return false;
+        }
+        let (player_pos, player_inst) = play
+            .as_deref()
+            .map_or((self.controller.position(), None), |p| (p.player.pos, p.instance));
+        self.pending_shield_charge_consumes.push(equip_slot);
+        self.equipped_shield_charges = self.equipped_shield_charges.saturating_sub(1);
+        let absorb = self.equipped_shield_max_hp.max(30);
+        if self.equipped_shield_charges > 0 {
+            self.equipped_shield_hp = absorb;
+        } else {
+            // Final charge spent: keep active deflector protection for 30s while equipped charges hits x0!
+            self.equipped_shield_hp = 0;
+            self.tech_loadout.shield_remaining_s = self.tech_loadout.shield_remaining_s.max(30.0);
+            self.tech_loadout.shield_hp_remaining = self.tech_loadout.shield_hp_remaining.max(absorb);
+        }
+        if let Some(pi) = player_inst {
+            let _ = scene.add_visual_effect(&VfxRequest {
+                visual: self.equipped_shield_vfx_id,
+                once: true,
+                on: On::Instance(pi),
+                other: None,
+                source_flag: 0,
+                target_flag: 0,
+                size: None,
+            });
+        }
+        tsl_render::sound_calls::push(tsl_render::sound_calls::Call::OneShot {
+            sound: "v_pro_frcshield".to_string(),
+            at: player_pos.to_array(),
+            group: 13,
+            pitch: 0.08,
+        });
+        let shield_label = if self.equipped_shield_name.trim().is_empty() {
+            "ENERGY SHIELD".to_string()
+        } else {
+            self.equipped_shield_name.to_ascii_uppercase()
+        };
+        self.show_banner(
+            format!(
+                "ACTIVATED {} ({} ABSORB | {} USES LEFT)",
+                shield_label, absorb, self.equipped_shield_charges
+            ),
+            1.6,
+        );
+        true
+    }
+
+    /// Executes a useable item bound on the `Hold RB` Radial Wheel through the live playtest/sim
+    /// consumption path and reconciles live stack counts on the wheel & compact dock immediately.
+    fn use_force_wheel_item(
+        &mut self,
+        resref: &str,
+        kind: tsl_render::force_wheel::UseableItemKind,
+        scene: &mut Scene,
+        play: Option<&mut Play>,
+    ) -> bool {
+        use tsl_render::force_wheel::UseableItemKind;
+        let is_droid = self.is_playable_droid();
+        let ok = match kind {
+            UseableItemKind::Medpac
+            | UseableItemKind::RepairKit
+            | UseableItemKind::Antidote
+            | UseableItemKind::Stim => {
+                let found = self
+                    .sim_medical_items
+                    .iter()
+                    .find(|(r, _, _, cnt)| r.eq_ignore_ascii_case(resref) && *cnt > 0)
+                    .map(|(r, n, _, _)| (r.clone(), n.to_ascii_uppercase()));
+                let Some((exact_resref, name)) = found else {
+                    return false;
+                };
+                let icon_key = Self::medical_item_icon_key(&exact_resref, &name, is_droid);
+                let used = self.use_medical_action_item(&exact_resref, &name, icon_key, scene, play);
+                if used {
+                    if let Some(slot) = self
+                        .sim_medical_items
+                        .iter_mut()
+                        .find(|(r, _, _, cnt)| r.eq_ignore_ascii_case(&exact_resref) && *cnt > 0)
+                    {
+                        slot.3 = slot.3.saturating_sub(1);
+                    }
+                    self.sim_medical_items.retain(|(_, _, _, cnt)| *cnt > 0);
+                }
+                used
+            }
+            UseableItemKind::EnergyShield => {
+                self.activate_equipped_shield_action_item(resref, scene, play)
+            }
+            UseableItemKind::Grenade => {
+                let found = self
+                    .sim_grenade_items
+                    .iter()
+                    .find(|(r, _, _, cnt)| r.eq_ignore_ascii_case(resref) && *cnt > 0)
+                    .map(|(r, n, _, _)| {
+                        let gkind = GrenadeKind::from_item(r, n);
+                        (r.clone(), n.to_ascii_uppercase(), gkind)
+                    });
+                let Some((exact_resref, name, gkind)) = found else {
+                    return false;
+                };
+                self.throw_grenade_action_item(&exact_resref, &name, gkind, scene, play)
+            }
+            UseableItemKind::WristRocket => {
+                if !self.sim_wrist_launcher_equipped {
+                    return false;
+                }
+                let found = self
+                    .sim_rocket_items
+                    .iter()
+                    .find(|(r, _, _, cnt)| r.eq_ignore_ascii_case(resref) && *cnt > 0)
+                    .map(|(r, n, _, _)| {
+                        let rkind = RocketKind::from_item(r, n);
+                        (r.clone(), n.to_ascii_uppercase(), rkind)
+                    });
+                let Some((exact_resref, name, rkind)) = found else {
+                    return false;
+                };
+                self.fire_wrist_rocket_action_item(&exact_resref, &name, rkind, scene, play)
+            }
+            UseableItemKind::Mine => {
+                let found = self
+                    .sim_mine_items
+                    .iter()
+                    .find(|(r, _, _, cnt)| r.eq_ignore_ascii_case(resref) && *cnt > 0)
+                    .map(|(r, n, _, _)| {
+                        let mkind = PlacedMineKind::from_item(r, n);
+                        (r.clone(), n.to_ascii_uppercase(), mkind)
+                    });
+                let Some((exact_resref, name, mkind)) = found else {
+                    return false;
+                };
+                let used = self.use_mine_action_item(&exact_resref, &name, mkind, scene, play);
+                if used {
+                    if let Some(slot) = self
+                        .sim_mine_items
+                        .iter_mut()
+                        .find(|(r, _, _, cnt)| r.eq_ignore_ascii_case(&exact_resref) && *cnt > 0)
+                    {
+                        slot.3 = slot.3.saturating_sub(1);
+                    }
+                    self.sim_mine_items.retain(|(_, _, _, cnt)| *cnt > 0);
+                }
+                used
+            }
+        };
+        self.sync_force_wheel_useable_items();
+        ok
     }
 
     fn build_force_wheel_context(&self) -> tsl_render::force_wheel::ForceWheelCastContext {
         let mut spell_cooldowns = std::collections::HashMap::new();
-        for slot_spell in self.force_wheel.prepared_slots().into_iter().flatten() {
-            if let Some((idx, _)) = tsl_render::force_wheel::spell_to_redeemed_power(slot_spell)
+        for binding in self.force_wheel.prepared_bindings().iter().flatten() {
+            if let tsl_render::force_wheel::WheelSlotBinding::ForcePower(slot_spell) = binding
+                && let Some((idx, _)) = tsl_render::force_wheel::spell_to_redeemed_power(*slot_spell)
                 && let Some(&cd) = self.force_cooldowns.get(idx as usize)
                 && cd > 0.01
             {
-                spell_cooldowns.insert(slot_spell, cd);
+                spell_cooldowns.insert(*slot_spell, cd);
             }
         }
+        let mut item_cooldowns = std::collections::HashMap::new();
+        if self.grenade_throw_cd_s > 0.01 {
+            item_cooldowns.insert(
+                tsl_render::force_wheel::UseableItemKind::Grenade,
+                self.grenade_throw_cd_s,
+            );
+        }
+        let ui_blocked = self.player_dead || self.overlay_in_dialog || self.overlay_ui_capturing;
         tsl_render::force_wheel::ForceWheelCastContext {
             current_fp: self.stats.fp,
             max_fp: self.stats.max_fp.max(1.0),
             fp_cost_mult: self.stats.force_form.modifiers().fp_cost_mult,
             gcd_remaining_s: self.force_gcd_s,
-            force_blocked: self.player_dead || self.overlay_in_dialog || self.overlay_ui_capturing,
+            force_blocked: ui_blocked
+                || self.is_force_blocked_by_unarmed_ring()
+                || !self.force_wheel.has_force_powers(),
+            items_blocked: ui_blocked,
             mounted_on_speeder: self.telos_live.speeder_mounted,
             spell_cooldowns,
+            item_cooldowns,
         }
     }
 
     /// Advances `fw.step_pad` in `<= 0.20 s` chunks until `fw.hold_threshold_secs() + 0.01` has
     /// elapsed, avoiding `step_pad`'s per-call `0.25 s` dt clamp so keyboard/debug hold shortcuts
-    /// arm cleanly across every Options preset (`0.05..=1.00 s`).
+    /// arm cleanly across every Options preset (`0.05..=2.00 s`).
     fn step_force_wheel_hold_open_chunks(
         fw: &mut tsl_render::force_wheel::ForceWheelState,
         pad: &PadFrame,
@@ -31152,25 +31563,15 @@ impl RedeemedPlaytest {
         self.rb_held = self.force_wheel.is_rb_held();
     }
 
-    /// Steps the Hold-`RB` Radial Force Wheel (`force_wheel.rs`) and dispatches quick-casts,
-    /// live assignments, SFX, and silent quick-tap target cycling cleanly.
-    fn step_force_wheel_pad(
+    /// Dispatches SFX, Force quick-casts, Useable Item activations, live assignments, and
+    /// silent quick-tap target cycling emitted by `ForceWheelState`.
+    fn dispatch_force_wheel_output(
         &mut self,
-        now: &PadFrame,
+        out: tsl_render::force_wheel::ForceWheelStepOutput,
         in_exploration: bool,
         scene: &mut Scene,
         mut play: Option<&mut Play>,
     ) -> bool {
-        if !self.use_force_wheel_dock() {
-            return false;
-        }
-        let dt = self
-            .force_wheel_last_pad_at
-            .replace(Instant::now())
-            .map_or(1.0 / 60.0, |t0| t0.elapsed().as_secs_f32().clamp(0.001, 0.1));
-        let fw_ctx = self.build_force_wheel_context();
-        let out = self.force_wheel.step_pad(now, dt, &fw_ctx);
-        self.rb_held = self.force_wheel.is_rb_held();
         for sfx in out.sfx {
             tsl_render::sound_calls::push(tsl_render::sound_calls::Call::OneShot2d {
                 sound: sfx.resref().to_string(),
@@ -31188,6 +31589,10 @@ impl RedeemedPlaytest {
                 } => {
                     if from_speeder {
                         self.pending_speeder_force_slot = Some(slot.to_speeder_power_slot());
+                    } else if matches!(spell_id, 49 | 4) {
+                        self.cast_throw_lightsaber(scene, play.as_deref_mut());
+                    } else if matches!(spell_id, 153 | 154 | 155) {
+                        self.cast_drain_force(scene, play.as_deref_mut());
                     } else if let Some((idx, _tier)) =
                         tsl_render::force_wheel::spell_to_redeemed_power(spell_id)
                         && let Some(&fp) = ForcePower::ALL.get(idx as usize)
@@ -31195,8 +31600,17 @@ impl RedeemedPlaytest {
                         self.cast_force_power(fp, scene, play.as_deref_mut());
                     }
                 }
+                tsl_render::force_wheel::ForceWheelAction::UsePreparedItem {
+                    resref, kind, ..
+                } => {
+                    self.use_force_wheel_item(&resref, kind, scene, play.as_deref_mut());
+                }
                 tsl_render::force_wheel::ForceWheelAction::Assigned { .. } => {
                     self.force_wheel_globals_dirty = true;
+                    if let Some(pc_id) = self.last_synced_pc_id {
+                        self.force_wheel_per_pc
+                            .insert(pc_id, self.force_wheel.save_loadout_snapshot());
+                    }
                 }
                 tsl_render::force_wheel::ForceWheelAction::QuickTapNextTarget => {
                     if in_exploration && self.is_campaign_live() {
@@ -31209,6 +31623,28 @@ impl RedeemedPlaytest {
             }
         }
         out.consumed_pad
+    }
+
+    /// Steps the Hold-`RB` Radial Force & Useable Items Wheel (`force_wheel.rs`) and dispatches
+    /// quick-casts, useable item activations, live assignments, SFX, and silent quick-tap target cycling.
+    fn step_force_wheel_pad(
+        &mut self,
+        now: &PadFrame,
+        in_exploration: bool,
+        scene: &mut Scene,
+        play: Option<&mut Play>,
+    ) -> bool {
+        if !self.use_force_wheel_dock() {
+            return false;
+        }
+        let dt = self
+            .force_wheel_last_pad_at
+            .replace(Instant::now())
+            .map_or(1.0 / 60.0, |t0| t0.elapsed().as_secs_f32().clamp(0.001, 0.1));
+        let fw_ctx = self.build_force_wheel_context();
+        let out = self.force_wheel.step_pad(now, dt, &fw_ctx);
+        self.rb_held = self.force_wheel.is_rb_held();
+        self.dispatch_force_wheel_output(out, in_exploration, scene, play)
     }
 
     /// Builds the live `ActionBarSnap` fed to `redeemed_hud.rs`. When the active character uses
@@ -42983,6 +43419,11 @@ impl PlaytestHook for RedeemedPlaytest {
             let _ = self
                 .force_wheel
                 .load_from_globals_image(globals, &self.campaign_raw_known_powers);
+            self.sync_force_wheel_useable_items();
+            if let Some(pc_id) = self.last_synced_pc_id {
+                self.force_wheel_per_pc
+                    .insert(pc_id, self.force_wheel.save_loadout_snapshot());
+            }
         } else {
             let _ = self.force_wheel.save_to_globals_image(globals);
         }
@@ -43557,8 +43998,8 @@ impl PlaytestHook for RedeemedPlaytest {
             self.lb_hold_s = 0.0;
         }
 
-        // 5. HOLD RB -> Radial Force Wheel (`force_wheel.rs`) with 0.12s arm threshold, neutral-stick
-        //    quick-cast, live right-stick assignment, and early-RB-release button suppression!
+        // 5. HOLD RB -> Radial Force & Items Wheel (`force_wheel.rs`) with configurable 1.00s default
+        //    arm threshold, neutral-stick quick-cast/use, live right-stick assignment, and suppression!
         let rb_down = if self.use_force_wheel_dock() {
             if self.step_force_wheel_pad(&now, false, scene, play.as_deref_mut()) {
                 return true;
@@ -44269,6 +44710,17 @@ impl PlaytestHook for RedeemedPlaytest {
                 sc.selected_idx = idx;
             }
             self.action_bar_hovered = None;
+        } else if self.force_wheel.is_open() {
+            let vx = x / window.0.max(1) as f32 * UI_W;
+            let vy = y / window.1.max(1) as f32 * UI_H;
+            if let Some(sfx) = self.force_wheel.update_mouse_hover(vx, vy) {
+                tsl_render::sound_calls::push(tsl_render::sound_calls::Call::OneShot2d {
+                    sound: sfx.resref().to_string(),
+                    group: 2,
+                    volume: 112,
+                });
+            }
+            self.action_bar_hovered = None;
         } else if self.wheel.open {
             let vx = x / window.0.max(1) as f32 * UI_W;
             let vy = y / window.1.max(1) as f32 * UI_H;
@@ -44331,6 +44783,16 @@ impl PlaytestHook for RedeemedPlaytest {
                         self.resolve_arena_boss_surrender(choice, scene, play);
                     }
                 }
+            }
+            return true;
+        }
+        if self.force_wheel.is_open() {
+            if button == MouseButton::Left && pressed {
+                let vx = self.mouse_pos.0 / self.window_size.0.max(1) as f32 * UI_W;
+                let vy = self.mouse_pos.1 / self.window_size.1.max(1) as f32 * UI_H;
+                let fw_ctx = self.build_force_wheel_context();
+                let out = self.force_wheel.click_mouse(vx, vy, &fw_ctx);
+                let _ = self.dispatch_force_wheel_output(out, !self.combat_mode, scene, play);
             }
             return true;
         }
@@ -50546,15 +51008,23 @@ mod tests {
         };
         pt.manual_build_override = false;
         pt.sync_sim_snapshot(&non_droid_camp);
+        assert!(
+            pt.use_force_wheel_dock(),
+            "Non-Jedi companion Atton with owned useable items must enable the RB Items Wheel dock"
+        );
+        assert_eq!(
+            pt.force_wheel.active_page(),
+            tsl_render::force_wheel::ForceWheelPage::UseableItems
+        );
         let nd_snap = pt.build_action_bar_snap();
-        assert_eq!(nd_snap.slots.len(), ACTION_BAR_SLOTS);
+        assert_eq!(nd_snap.slots.len(), 4, "Compact utility bar sits flush beside the RB Items Wheel dock");
         assert_eq!(nd_snap.slots[0].short_tag, "MED");
         assert_eq!(nd_snap.slots[0].icon_key, "med");
         assert_eq!(nd_snap.slots[0].icon_resref, "ii_medeqpmnt_001");
         assert_eq!(nd_snap.slots[0].option_count, 3);
-        assert_eq!(nd_snap.slots[7].short_tag, "MINE");
-        assert_eq!(nd_snap.slots[7].icon_key, "mine");
-        assert_eq!(nd_snap.slots[7].icon_resref, "ii_trapkit_003");
+        assert_eq!(nd_snap.slots[3].short_tag, "MINE");
+        assert_eq!(nd_snap.slots[3].icon_key, "mine");
+        assert_eq!(nd_snap.slots[3].icon_resref, "ii_trapkit_003");
         // Activating Slot 0 queues `take_medpac_use_request()`, activating Slot 7 queues `take_mine_use_request()`!
         pt.action_bar.slot_indices[0] = 0;
         assert!(pt.activate_action_bar_slot(0, &mut scene, Some(&mut play)));
@@ -57799,12 +58269,12 @@ difficulty = 1.00
     }
 
     #[test]
-    fn arm_force_wheel_hold_open_chunks_open_at_300ms_default_and_500ms_preset() {
+    fn arm_force_wheel_hold_open_chunks_open_at_1000ms_default_and_presets() {
         let mut rb_pad = PadFrame::default();
         rb_pad.buttons = 1u32 << pad_btn::RIGHT_SHOULDER;
         let ctx = tsl_render::force_wheel::ForceWheelCastContext::default();
 
-        for threshold_ms in [300u32, 500, 1000] {
+        for threshold_ms in [250u32, 500, 1000, 1500, 2000] {
             let mut fw = tsl_render::force_wheel::ForceWheelState::new();
             fw.set_hold_threshold_ms(threshold_ms);
             fw.sync_known_powers(&[26, 29, 35, 37]);
@@ -57833,6 +58303,168 @@ difficulty = 1.00
             assert!(!fw.is_open());
             assert!(!fw.is_rb_held());
         }
+    }
+
+    #[test]
+    fn force_wheel_mixed_items_and_non_jedi_companions_activate_and_consume_live() {
+        use tsl_render::force_wheel::{
+            ForceWheelPage, PreparedSlot, WheelSlotBinding,
+        };
+        let Some((mut scene, mut play, mut pt)) = build_minimal_test_playtest("pmbim") else {
+            return;
+        };
+        pt.manual_build_override = false;
+        pt.arena_weapon_pool = ArenaWeaponPool::default();
+
+        // 1. Non-Jedi companion (Atton Rand) with Medpac, Stim, Equipped Energy Shield, Ion Grenade, Plasma Mine
+        let atton = SimPartySnapshot {
+            pc_id: 701,
+            pc_name: "Atton Rand".to_string(),
+            pc_is_droid: false,
+            level: 8,
+            classes: vec![(8, 8)],
+            abilities: [12, 16, 12, 10, 12, 12],
+            current_hp: 55,
+            max_hp: 80,
+            current_fp: 0,
+            max_fp: 0,
+            pc_medical_items: vec![
+                ("g_i_medeqpmnt01".to_string(), "Medpac".to_string(), "ii_medeqpmnt_001".to_string(), 2),
+                ("g_i_adrnaline01".to_string(), "Adrenal Alacrity".to_string(), "ii_adrnaline_001".to_string(), 2),
+            ],
+            pc_grenade_items: vec![
+                ("g_w_iongren01".to_string(), "Ion Grenade".to_string(), "iw_iongren_001".to_string(), 2),
+            ],
+            pc_mine_items: vec![
+                ("g_i_trapkit02".to_string(), "Plasma Mine".to_string(), "ii_trapkit_003".to_string(), 1),
+            ],
+            pc_equipped_shield: Some(tsl_render::window::SimEquippedShield {
+                slot: 0x80,
+                resref: "a_shield_01".to_string(),
+                name: "Energy Shield".to_string(),
+                spell_id: 0,
+                charges: 3,
+                absorb_per_charge: 40,
+                vfx_id: 2040,
+                absorbs_energy: true,
+                absorbs_melee: false,
+            }),
+            ..SimPartySnapshot::default()
+        };
+        pt.sync_sim_snapshot(&atton);
+        assert!(pt.use_force_wheel_dock(), "Atton must be able to use RB Items Wheel");
+        assert!(!pt.force_wheel.has_force_powers());
+        assert_eq!(pt.force_wheel.active_page(), ForceWheelPage::UseableItems);
+        assert_eq!(
+            pt.force_wheel.prepared_bindings()[PreparedSlot::Lt.index()],
+            Some(WheelSlotBinding::UseableItem("g_i_medeqpmnt01".to_string()))
+        );
+        assert_eq!(
+            pt.force_wheel.prepared_bindings()[PreparedSlot::B.index()],
+            Some(WheelSlotBinding::UseableItem("a_shield_01".to_string()))
+        );
+        assert_eq!(
+            pt.force_wheel.prepared_bindings()[PreparedSlot::X.index()],
+            Some(WheelSlotBinding::UseableItem("g_w_iongren01".to_string()))
+        );
+
+        // Quick-use RB + LT (Medpac) -> consumes 1 Medpac & queues pending_medpac_use!
+        let mut rb_pad = PadFrame::default();
+        rb_pad.buttons = 1u32 << pad_btn::RIGHT_SHOULDER;
+        assert!(pt.step_force_wheel_pad(&rb_pad, false, &mut scene, Some(&mut play)));
+        let mut rb_lt = rb_pad;
+        rb_lt.triggers.0 = 0.90;
+        assert!(pt.step_force_wheel_pad(&rb_lt, false, &mut scene, Some(&mut play)));
+        assert_eq!(pt.take_medpac_use_request().as_deref(), Some("g_i_medeqpmnt01"));
+        assert_eq!(pt.force_wheel.resolve_item_count("g_i_medeqpmnt01"), 1);
+
+        // Quick-use RB + B (Equipped Energy Shield) -> consumes 1 shield charge & queues 0x80!
+        let mut rb_b = rb_pad;
+        rb_b.buttons |= 1u32 << pad_btn::B;
+        assert!(pt.step_force_wheel_pad(&rb_b, false, &mut scene, Some(&mut play)));
+        assert_eq!(pt.take_shield_charge_consume_requests(), vec![0x80]);
+        assert_eq!(pt.equipped_shield_charges, 2);
+        assert_eq!(pt.force_wheel.resolve_item_count("a_shield_01"), 2);
+
+        // Quick-use RB + X (Ion Grenade) -> consumes 1 grenade, launches parabolic grenade, queues grenade use!
+        pt.grenade_throw_cd_s = 0.0;
+        let mut rb_x = rb_pad;
+        rb_x.buttons |= 1u32 << pad_btn::X;
+        assert!(pt.step_force_wheel_pad(&rb_x, false, &mut scene, Some(&mut play)));
+        assert_eq!(pt.take_grenade_use_request().as_deref(), Some("g_w_iongren01"));
+        assert_eq!(pt.force_wheel.resolve_item_count("g_w_iongren01"), 1);
+        let _ = pt.step_force_wheel_pad(&PadFrame::default(), false, &mut scene, Some(&mut play));
+
+        // 2. Non-Jedi Droid (HK-47) opens straight onto UseableItems with Repair Kits only!
+        let hk47 = SimPartySnapshot {
+            pc_id: 702,
+            pc_name: "HK-47".to_string(),
+            pc_is_droid: true,
+            level: 10,
+            classes: vec![(10, 10)],
+            abilities: [14, 18, 14, 12, 12, 10],
+            current_hp: 90,
+            max_hp: 110,
+            pc_medical_items: vec![
+                ("g_i_medeqpmnt01".to_string(), "Medpac".to_string(), "ii_medeqpmnt_001".to_string(), 5),
+                ("g_i_drdrepeqp001".to_string(), "Repair Kit".to_string(), "ii_drdrepeqp_001".to_string(), 3),
+            ],
+            ..SimPartySnapshot::default()
+        };
+        pt.sync_sim_snapshot(&hk47);
+        assert!(pt.use_force_wheel_dock(), "HK-47 with Repair Kits must enable RB Items Wheel");
+        assert_eq!(pt.force_wheel.active_page(), ForceWheelPage::UseableItems);
+        assert_eq!(pt.force_wheel.item_wedges().len(), 1);
+        assert_eq!(pt.force_wheel.item_wedges()[0].resref, "g_i_drdrepeqp001");
+
+        // 3. Switch to Jedi Exile -> binds mixed Force + Item loadout, saves & reloads via GLOBALVARS.res!
+        let exile = SimPartySnapshot {
+            pc_id: 700,
+            pc_name: "Exile".to_string(),
+            pc_is_droid: false,
+            level: 12,
+            classes: vec![(3, 12)],
+            abilities: [14, 14, 12, 16, 14, 14],
+            current_hp: 120,
+            max_hp: 120,
+            current_fp: 140,
+            max_fp: 160,
+            known_powers: vec![26, 35, 37, 28],
+            pc_medical_items: vec![
+                ("g_i_medeqpmnt01".to_string(), "Medpac".to_string(), "ii_medeqpmnt_001".to_string(), 4),
+            ],
+            pc_grenade_items: vec![
+                ("g_w_iongren01".to_string(), "Ion Grenade".to_string(), "iw_iongren_001".to_string(), 3),
+            ],
+            ..SimPartySnapshot::default()
+        };
+        pt.sync_sim_snapshot(&exile);
+        assert!(pt.force_wheel.has_force_powers());
+        // With 4 Force powers + 2 items, auto-fill populates ALL 6 slots (4 Force + 2 Items)!
+        assert!(pt.force_wheel.prepared_bindings().iter().all(Option::is_some));
+        assert!(pt
+            .force_wheel
+            .prepared_bindings()
+            .iter()
+            .any(|b| matches!(b, Some(WheelSlotBinding::ForcePower(_)))));
+        assert!(pt
+            .force_wheel
+            .prepared_bindings()
+            .iter()
+            .any(|b| matches!(b, Some(WheelSlotBinding::UseableItem(_)))));
+
+        // Save mixed Exile loadout into GLOBALVARS.res and restore cleanly!
+        let expected_exile = pt.force_wheel.prepared_bindings().clone();
+        let mut globals = tsl_world::save::globals::new_table();
+        pt.sync_force_wheel_globals(&mut globals, false);
+        // Switch away to Atton, then back to Exile -> Exile's loadout stays intact!
+        pt.sync_sim_snapshot(&atton);
+        assert_eq!(pt.force_wheel.active_page(), ForceWheelPage::UseableItems);
+        pt.sync_sim_snapshot(&exile);
+        assert_eq!(pt.force_wheel.prepared_bindings(), &expected_exile);
+        // Reload from GLOBALVARS.res cleanly restores identical mixed bindings!
+        pt.sync_force_wheel_globals(&mut globals, true);
+        assert_eq!(pt.force_wheel.prepared_bindings(), &expected_exile);
     }
 
     #[test]

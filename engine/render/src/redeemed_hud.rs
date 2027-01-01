@@ -1321,6 +1321,8 @@ pub fn load_kotor_icon_atlas(res: &mut Resources) -> Option<KotorIconAtlas> {
         "iw_cryobgren_001",
         "iw_firegren_001",
         "iw_iongren_001",
+        "ii_frarmband_001",
+        "iw_rocket_001",
     ] {
         enqueue(gren_icon);
     }
@@ -4374,9 +4376,9 @@ fn draw_action_bar(
     push_chamfered_border(under, legend_rect, 3.0, 0.85, [border_teal[0], border_teal[1], border_teal[2], 0.70]);
     let legend_str = if hud.show_force_wheel_dock {
         if use_pad_prompts {
-            "D-PAD: UTIL | LT+A: USE | RB: FORCE"
+            "D-PAD: UTIL | LT+A: USE | RB: WHEEL"
         } else {
-            "1-4: UTIL | G: GREN | RB: FORCE"
+            "1-4: UTIL | G: GREN | RB: WHEEL"
         }
     } else if use_pad_prompts {
         "D-PAD: SLOT/CYCLE  |  LT+A: USE  |  LT+X: GRENADE  |  LB/RB: TARGET"

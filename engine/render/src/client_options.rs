@@ -227,8 +227,8 @@ pub struct ClientOptions {
     /// [Redemption Options] FpsLimit: frame-rate cap (`0` = Unlimited, else `30 | 60 | 120 | 144`).
     /// Defaults to `0` (Unlimited).
     pub fps_limit: u32,
-    /// [Redemption Options] RbWheelHoldMs: hold duration in milliseconds (`50..=1000`, default `300` = `0.30 s`)
-    /// before holding `RB` (`RightShoulder`) opens the Radial Force Wheel.
+    /// [Redemption Options] RbWheelHoldMs: hold duration in milliseconds (`50..=2000`, default `1000` = `1.00 s`)
+    /// before holding `RB` (`RightShoulder`) opens the Radial Force & Items Wheel.
     pub rb_wheel_hold_ms: u32,
     /// Opt-in Redeemed Combat overhaul toggle (Main Menu -> Options -> Mods; persisted in `[Mods]`).
     pub redeemed_combat: bool,
@@ -1291,7 +1291,7 @@ mod tests {
     }
 
     #[test]
-    fn rb_wheel_hold_ms_defaults_300ms_normalizes_and_round_trips() {
+    fn rb_wheel_hold_ms_defaults_1000ms_normalizes_and_round_trips() {
         use tsl_render::force_wheel::{
             ForceWheelCastContext, ForceWheelState, RB_HOLD_ARM_THRESHOLD_DEFAULT_MS,
             RB_WHEEL_HOLD_PRESETS_MS, rb_hold_label, step_rb_hold_ms,
@@ -1300,11 +1300,11 @@ mod tests {
 
         let o = ClientOptions::default();
         assert_eq!(o.rb_wheel_hold_ms, RB_HOLD_ARM_THRESHOLD_DEFAULT_MS);
-        assert_eq!(o.rb_wheel_hold_ms, 300, "RB wheel hold delay must default to 300 ms (0.30 s)");
+        assert_eq!(o.rb_wheel_hold_ms, 1000, "RB wheel hold delay must default to 1000 ms (1.00 s)");
         assert_eq!(o.entries().len(), 61, "vanilla SaveOptions entry count unchanged");
-        assert_eq!(rb_hold_label(o.rb_wheel_hold_ms), "0.30s (Default)");
+        assert_eq!(rb_hold_label(o.rb_wheel_hold_ms), "1.00s (Default)");
 
-        // Round-trip every UI preset including 0.15 s (150 ms) and 0.50 s (500 ms).
+        // Round-trip every UI preset including 0.25 s (250 ms), 1.00 s (1000 ms), and 1.50 s (1500 ms).
         for &preset in &RB_WHEEL_HOLD_PRESETS_MS {
             let mut opt = ClientOptions::default();
             opt.rb_wheel_hold_ms = preset;
@@ -1319,10 +1319,10 @@ mod tests {
             assert_eq!(back, opt);
         }
 
-        // Verify persisted 0.15 s and 0.50 s values drive live ForceWheelState hold thresholds cleanly.
+        // Verify persisted 0.25 s and 1.50 s values drive live ForceWheelState hold thresholds cleanly.
         let ctx = ForceWheelCastContext::default();
         let rb = PadFrame { buttons: 1 << pad_btn::RIGHT_SHOULDER, ..PadFrame::default() };
-        for (saved_ms, just_under_s, step_open_s) in [(150u32, 0.14f32, 0.01f32), (500u32, 0.49f32, 0.01f32)] {
+        for (saved_ms, just_under_s, step_open_s) in [(250u32, 0.24f32, 0.01f32), (1500u32, 1.49f32, 0.01f32)] {
             let mut opt = ClientOptions::default();
             opt.rb_wheel_hold_ms = saved_ms;
             let loaded = ClientOptions::from_ini(&opt.written(""));
@@ -1345,22 +1345,22 @@ mod tests {
             assert!((opened.time_scale - tsl_render::force_wheel::FORCE_WHEEL_TIME_SCALE).abs() < 1e-5);
         }
 
-        // Clamping and normalization on edge/invalid INI values.
-        assert_eq!(ClientOptions::from_ini("[Redemption Options]\nRbWheelHoldMs=0\n").rb_wheel_hold_ms, 300);
-        assert_eq!(ClientOptions::from_ini("[Redemption Options]\nRbWheelHoldMs=-100\n").rb_wheel_hold_ms, 300);
+        // Clamping and normalization on edge/invalid INI values (`50..=2000 ms`, default `1000 ms`).
+        assert_eq!(ClientOptions::from_ini("[Redemption Options]\nRbWheelHoldMs=0\n").rb_wheel_hold_ms, 1000);
+        assert_eq!(ClientOptions::from_ini("[Redemption Options]\nRbWheelHoldMs=-100\n").rb_wheel_hold_ms, 1000);
         assert_eq!(ClientOptions::from_ini("[Redemption Options]\nRbWheelHoldMs=20\n").rb_wheel_hold_ms, 50);
-        assert_eq!(ClientOptions::from_ini("[Redemption Options]\nRbWheelHoldMs=250\n").rb_wheel_hold_ms, 250);
-        assert_eq!(ClientOptions::from_ini("[Redemption Options]\nRbWheelHoldMs=5000\n").rb_wheel_hold_ms, 1000);
+        assert_eq!(ClientOptions::from_ini("[Redemption Options]\nRbWheelHoldMs=450\n").rb_wheel_hold_ms, 450);
+        assert_eq!(ClientOptions::from_ini("[Redemption Options]\nRbWheelHoldMs=5000\n").rb_wheel_hold_ms, 2000);
 
         // Preset stepping, Gameplay Default non-clobber, and full set_defaults() reset.
-        assert_eq!(step_rb_hold_ms(300, true), 400);
-        assert_eq!(step_rb_hold_ms(300, false), 200);
-        let mut reset = ClientOptions::from_ini("[Redemption Options]\nRbWheelHoldMs=150\n");
-        assert_eq!(reset.rb_wheel_hold_ms, 150);
+        assert_eq!(step_rb_hold_ms(1000, true), 1250);
+        assert_eq!(step_rb_hold_ms(1000, false), 750);
+        let mut reset = ClientOptions::from_ini("[Redemption Options]\nRbWheelHoldMs=250\n");
+        assert_eq!(reset.rb_wheel_hold_ms, 250);
         reset.default_gameplay();
-        assert_eq!(reset.rb_wheel_hold_ms, 150, "Gameplay default must not clobber Mods RB hold setting");
+        assert_eq!(reset.rb_wheel_hold_ms, 250, "Gameplay default must not clobber Mods RB hold setting");
         reset.set_defaults();
-        assert_eq!(reset.rb_wheel_hold_ms, 300, "Full set_defaults must restore 300 ms default");
+        assert_eq!(reset.rb_wheel_hold_ms, 1000, "Full set_defaults must restore 1000 ms default");
     }
 }
 

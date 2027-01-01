@@ -1025,7 +1025,7 @@ impl OptionsMods {
                 owned.as_bytes()
             }
             "BTN_RBWHEELHOLD" => {
-                b"RB Wheel Hold Delay: How long to hold RB before opening the Force Wheel (0.10s, 0.15s, 0.20s, 0.30s Default, 0.40s, or 0.50s). Tapping RB shorter than this delay cycles targets without flashing the wheel or slowing time. Takes effect immediately."
+                b"RB Wheel Hold Delay: How long to hold RB before opening the Force & Items Wheel (0.25s, 0.50s, 0.75s, 1.00s Default, 1.25s, or 1.50s). Tapping RB shorter than this delay cycles targets without flashing the wheel or slowing time. Takes effect immediately."
             }
             "BTN_DEFAULT" => b"Restore default mod settings.",
             "BTN_BACK" => b"Return to the Options menu and save mod preferences.",
@@ -1246,14 +1246,14 @@ mod tests {
         };
         let o = ClientOptions::default();
         assert_eq!(o.rb_wheel_hold_ms, RB_HOLD_ARM_THRESHOLD_DEFAULT_MS);
-        assert_eq!(o.rb_wheel_hold_ms, 300);
+        assert_eq!(o.rb_wheel_hold_ms, 1000);
         let expected_labels = [
-            (100, "0.10s"),
-            (150, "0.15s"),
-            (200, "0.20s"),
-            (300, "0.30s (Default)"),
-            (400, "0.40s"),
+            (250, "0.25s"),
             (500, "0.50s"),
+            (750, "0.75s"),
+            (1000, "1.00s (Default)"),
+            (1250, "1.25s"),
+            (1500, "1.50s"),
         ];
         assert_eq!(RB_WHEEL_HOLD_PRESETS_MS.len(), expected_labels.len());
         for (ms, label) in expected_labels {
@@ -1261,10 +1261,10 @@ mod tests {
             assert!(got.is_ascii());
             assert_eq!(got, label);
         }
-        assert_eq!(step_rb_hold_ms(300, true), 400);
-        assert_eq!(step_rb_hold_ms(500, true), 100);
-        assert_eq!(step_rb_hold_ms(100, false), 500);
-        assert_eq!(step_rb_hold_ms(300, false), 200);
+        assert_eq!(step_rb_hold_ms(1000, true), 1250);
+        assert_eq!(step_rb_hold_ms(1500, true), 250);
+        assert_eq!(step_rb_hold_ms(250, false), 1500);
+        assert_eq!(step_rb_hold_ms(1000, false), 750);
     }
 
     #[test]
@@ -1277,7 +1277,7 @@ mod tests {
 
         let Some(game) = tsl_render::steam_install() else { return };
         let _restore = LiveHoldRestoreGuard(live_rb_hold_threshold_ms());
-        set_live_rb_hold_threshold_ms(300);
+        set_live_rb_hold_threshold_ms(1000);
 
         for (width, height) in [(1280u32, 720u32), (2560, 1440)] {
             let mut w = crate::gui::Gui::world(&game, None, width, height).expect("GUI world");
@@ -1344,23 +1344,23 @@ mod tests {
             };
             s.opened(&mut w, &mut cx).unwrap();
             let init_txt = w.exo_get(gui_menu::text_params(Class::Button, btn_hold)).unwrap();
-            assert_eq!(init_txt, b"RB Wheel Hold: 0.30s (Default)");
+            assert_eq!(init_txt, b"RB Wheel Hold: 1.00s (Default)");
 
             // Hover populates LB_DETAILS with pure-ASCII description.
             s.hovered(&mut w, &mut cx, btn_hold).unwrap();
             let desc_txt = w.exo_get(gui_menu::text_params(Class::Label, s.desc.label)).unwrap();
             let desc_str = String::from_utf8_lossy(&desc_txt);
             assert!(desc_str.is_ascii(), "description must be pure ASCII: {desc_str}");
-            assert!(desc_str.contains("0.30s Default"), "description missing default: {desc_str}");
+            assert!(desc_str.contains("1.00s Default"), "description missing default: {desc_str}");
 
-            // Clicking cycles 300 -> 400 -> 500 -> 100 -> 150 -> 200 -> 300, emitting WriteKey + Options!
+            // Clicking cycles 1000 -> 1250 -> 1500 -> 250 -> 500 -> 750 -> 1000, emitting WriteKey + Options!
             let cycle = [
-                (400u32, "RB Wheel Hold: 0.40s"),
+                (1250u32, "RB Wheel Hold: 1.25s"),
+                (1500, "RB Wheel Hold: 1.50s"),
+                (250, "RB Wheel Hold: 0.25s"),
                 (500, "RB Wheel Hold: 0.50s"),
-                (100, "RB Wheel Hold: 0.10s"),
-                (150, "RB Wheel Hold: 0.15s"),
-                (200, "RB Wheel Hold: 0.20s"),
-                (300, "RB Wheel Hold: 0.30s (Default)"),
+                (750, "RB Wheel Hold: 0.75s"),
+                (1000, "RB Wheel Hold: 1.00s (Default)"),
             ];
             for (want_ms, want_label) in cycle {
                 cx.requests.clear();
@@ -1386,62 +1386,66 @@ mod tests {
                 );
             }
 
-            // Left arrow (0x2f) steps backward (300 -> 200 -> 150); apply live to ForceWheelState!
+            // Left arrow (0x2f) steps backward (1000 -> 750 -> 500 -> 250); apply live to ForceWheelState!
             set_active(&mut w, &s.p, "BTN_RBWHEELHOLD").unwrap();
             s.input(&mut w, &mut cx, 0x2f).unwrap();
-            assert_eq!(cx.options.rb_wheel_hold_ms, 200);
+            assert_eq!(cx.options.rb_wheel_hold_ms, 750);
             s.input(&mut w, &mut cx, 0x2f).unwrap();
-            assert_eq!(cx.options.rb_wheel_hold_ms, 150);
+            assert_eq!(cx.options.rb_wheel_hold_ms, 500);
+            s.input(&mut w, &mut cx, 0x2f).unwrap();
+            assert_eq!(cx.options.rb_wheel_hold_ms, 250);
 
-            // Live wiring check on 1280x720 pass: 0.15 s -> 0.50 s -> Default (0.30 s).
+            // Live wiring check on 1280x720 pass: 0.25 s -> 1.50 s -> Default (1.00 s).
             if width == 1280 {
                 let mut fw = ForceWheelState::new();
                 fw.sync_known_powers(&[26, 35, 37, 28]);
                 let fw_ctx = ForceWheelCastContext::default();
                 let rb = PadFrame { buttons: 1 << pad_btn::RIGHT_SHOULDER, ..PadFrame::default() };
 
-                set_live_rb_hold_threshold_ms(cx.options.rb_wheel_hold_ms); // 150 ms
-                let pre15 = fw.step_pad(&rb, 0.14, &fw_ctx);
-                assert!(!fw.is_open() && pre15.sfx.is_empty() && pre15.time_scale == 1.0);
-                let open15 = fw.step_pad(&rb, 0.01, &fw_ctx);
-                assert!(fw.is_open() && open15.sfx.contains(&ForceWheelSfx::Open));
-                assert!((open15.time_scale - FORCE_WHEEL_TIME_SCALE).abs() < 1e-5);
+                set_live_rb_hold_threshold_ms(cx.options.rb_wheel_hold_ms); // 250 ms
+                let pre25 = fw.step_pad(&rb, 0.24, &fw_ctx);
+                assert!(!fw.is_open() && pre25.sfx.is_empty() && pre25.time_scale == 1.0);
+                let open25 = fw.step_pad(&rb, 0.01, &fw_ctx);
+                assert!(fw.is_open() && open25.sfx.contains(&ForceWheelSfx::Open));
+                assert!((open25.time_scale - FORCE_WHEEL_TIME_SCALE).abs() < 1e-5);
                 let _ = fw.step_pad(&PadFrame::default(), 0.05, &fw_ctx);
 
-                // Step to 0.50 s via Right arrow / Enter (150 -> 200 -> 300 -> 400 -> 500)
-                s.input(&mut w, &mut cx, 0x30).unwrap(); // 200
-                s.input(&mut w, &mut cx, 0x30).unwrap(); // 300
-                s.input(&mut w, &mut cx, 0x2d).unwrap(); // 400
-                s.input(&mut w, &mut cx, 0x2d).unwrap(); // 500
-                assert_eq!(cx.options.rb_wheel_hold_ms, 500);
+                // Step to 1.50 s via Right arrow / Enter (250 -> 500 -> 750 -> 1000 -> 1250 -> 1500)
+                s.input(&mut w, &mut cx, 0x30).unwrap(); // 500
+                s.input(&mut w, &mut cx, 0x30).unwrap(); // 750
+                s.input(&mut w, &mut cx, 0x2d).unwrap(); // 1000
+                s.input(&mut w, &mut cx, 0x2d).unwrap(); // 1250
+                s.input(&mut w, &mut cx, 0x2d).unwrap(); // 1500
+                assert_eq!(cx.options.rb_wheel_hold_ms, 1500);
                 set_live_rb_hold_threshold_ms(cx.options.rb_wheel_hold_ms);
-                let _ = fw.step_pad(&rb, 0.25, &fw_ctx);
-                let pre50 = fw.step_pad(&rb, 0.24, &fw_ctx); // 0.49 s
-                assert!(!fw.is_open() && pre50.sfx.is_empty() && pre50.time_scale == 1.0);
-                let open50 = fw.step_pad(&rb, 0.01, &fw_ctx); // 0.50 s
-                assert!(fw.is_open() && open50.sfx.contains(&ForceWheelSfx::Open));
+                for step_s in [0.20f32, 0.20, 0.20, 0.20, 0.20, 0.20, 0.20, 0.09] {
+                    let pre = fw.step_pad(&rb, step_s, &fw_ctx);
+                    assert!(!fw.is_open() && pre.sfx.is_empty() && pre.time_scale == 1.0);
+                }
+                let open150 = fw.step_pad(&rb, 0.01, &fw_ctx); // 1.50 s
+                assert!(fw.is_open() && open150.sfx.contains(&ForceWheelSfx::Open));
                 let _ = fw.step_pad(&PadFrame::default(), 0.05, &fw_ctx);
 
                 // Persist to INI text & reload cleanly.
                 let saved_ini = cx.options.written("");
                 let reloaded = ClientOptions::from_ini(&saved_ini);
-                assert_eq!(reloaded.rb_wheel_hold_ms, 500);
+                assert_eq!(reloaded.rb_wheel_hold_ms, 1500);
             }
 
-            // Default button restores 300 ms (0.30s (Default)) and emits WriteKey + Options.
+            // Default button restores 1000 ms (1.00s (Default)) and emits WriteKey + Options.
             cx.requests.clear();
             s.clicked(&mut w, &mut cx, s.p.get("BTN_DEFAULT").unwrap()).unwrap();
-            assert_eq!(cx.options.rb_wheel_hold_ms, 300);
+            assert_eq!(cx.options.rb_wheel_hold_ms, 1000);
             assert_eq!(
                 w.exo_get(gui_menu::text_params(Class::Button, btn_hold)).unwrap(),
-                b"RB Wheel Hold: 0.30s (Default)"
+                b"RB Wheel Hold: 1.00s (Default)"
             );
             assert!(cx.requests.iter().any(|r| matches!(
                 r,
                 Request::WriteKey { section, key, value }
                     if section == client_options::REDEMPTION
                         && key == client_options::RB_WHEEL_HOLD_MS_KEY
-                        && value == "300"
+                        && value == "1000"
             )));
         }
     }
