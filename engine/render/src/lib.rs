@@ -149,6 +149,7 @@ pub mod abilities_text;
 pub mod lights_check;
 pub mod gobhits;
 pub mod hit_check;
+pub mod hot_reload;
 pub mod input;
 pub mod client_input;
 pub mod event_table;

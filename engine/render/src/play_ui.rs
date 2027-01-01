@@ -933,8 +933,14 @@ impl PlayUi {
     /// What savenfo.res takes from the game's state: the area's name, the party's
     /// portraits (the leader first), the seconds played, the cheat flag.
     fn save_request(&mut self, folder: String, number: u32, name: String) -> SaveRequest {
+        self.build_save_request(folder, number, name, true)
+    }
+
+    fn build_save_request(&mut self, folder: String, number: u32, name: String, track_last: bool) -> SaveRequest {
         self.sync_area_map_to_server();
-        self.last_save_folder = Some(folder.clone());
+        if track_last {
+            self.last_save_folder = Some(folder.clone());
+        }
         let area_name = String::from_utf8_lossy(&crate::menu_data::loc_text(&self.world.host, &self.sim.runner.server.area_header.name)).into_owned();
         let portraits = crate::menu_data::party(&self.sim.runner).into_iter().map(|id| crate::menu_data::portrait(&self.sim.runner, id)).collect();
         SaveRequest { folder, number, name, area_name, portraits, played: self.played_seconds(), cheat: 0 }
@@ -8916,6 +8922,31 @@ impl Overlay for PlayUi {
         Some(self.save_request(crate::saveslots::game_folder(0), 0, String::new()))
     }
 
+    fn hot_reload_save_request(&mut self) -> Result<SaveRequest, &'static str> {
+        let dialog_running = self.in_conversation()
+            || self.sim.runner.server.dialogue.gui_state != 0
+            || !self.sim.runner.server.dialogue.dialogs.is_empty();
+        if let Some(reason) = hot_reload_defer_reason(
+            crate::coop::is_guest(),
+            self.death_captures(),
+            self.minigame_on(),
+            self.pazaak.is_open(),
+            self.trade.is_open(),
+            self.menu.is_open(),
+            self.loading_up() || self.loading_waiting(),
+            self.movies_pending(),
+            dialog_running,
+        ) {
+            return Err(reason);
+        }
+        Ok(self.build_save_request(
+            tsl_render::hot_reload::slot_folder(),
+            tsl_render::hot_reload::HOT_RELOAD_SLOT_NUMBER,
+            tsl_render::hot_reload::HOT_RELOAD_SLOT_NAME.to_string(),
+            false,
+        ))
+    }
+
     fn autosave_request(&mut self, module: &str) -> Option<SaveRequest> {
         let cell = self.autosave_module_cell(module);
         let opt = self.options.game_bit(crate::client_options::game::AUTOSAVE);
@@ -14307,4 +14338,99 @@ pub fn drive(
         println!("drove to {:.3},{:.3},{:.3} facing {:.1}°, speed {:.2} m/s", at.x, at.y, at.z, p.player.facing.to_degrees(), p.motion.drive.speed);
     }
     Ok(())
+}
+
+/// Evaluates whether active gameplay UI/session state must defer a live hot-reload save so
+/// uncommitted menus (Level-Up, Workbench, Party, Inventory, Options), Pazaak, Trade/Containers,
+/// co-op guest sessions, dialogues/cutscenes, minigames, loading screens, or game-over screens
+/// are never interrupted or wiped.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn hot_reload_defer_reason(
+    coop_guest: bool,
+    death_captures: bool,
+    minigame_on: bool,
+    pazaak_open: bool,
+    trade_open: bool,
+    menu_open: bool,
+    loading_active: bool,
+    movies_pending: bool,
+    dialog_running: bool,
+) -> Option<&'static str> {
+    if coop_guest {
+        return Some("co-op guest session active");
+    }
+    if death_captures {
+        return Some("game over screen active");
+    }
+    if minigame_on {
+        return Some("minigame active");
+    }
+    if pazaak_open {
+        return Some("pazaak game active");
+    }
+    if trade_open {
+        return Some("trade or container screen active");
+    }
+    if menu_open {
+        return Some("in-game menu active");
+    }
+    if loading_active {
+        return Some("loading screen active");
+    }
+    if movies_pending {
+        return Some("cutscene movie pending");
+    }
+    if dialog_running {
+        return Some("dialogue or cutscene active");
+    }
+    None
+}
+
+#[cfg(test)]
+mod hot_reload_guard_tests {
+    use super::hot_reload_defer_reason;
+
+    #[test]
+    fn hot_reload_defers_for_coop_guest_menu_pazaak_trade_and_dialog() {
+        assert_eq!(
+            hot_reload_defer_reason(false, false, false, false, false, false, false, false, false),
+            None
+        );
+        assert_eq!(
+            hot_reload_defer_reason(true, false, false, false, false, false, false, false, false),
+            Some("co-op guest session active")
+        );
+        assert_eq!(
+            hot_reload_defer_reason(false, true, false, false, false, false, false, false, false),
+            Some("game over screen active")
+        );
+        assert_eq!(
+            hot_reload_defer_reason(false, false, true, false, false, false, false, false, false),
+            Some("minigame active")
+        );
+        assert_eq!(
+            hot_reload_defer_reason(false, false, false, true, false, false, false, false, false),
+            Some("pazaak game active")
+        );
+        assert_eq!(
+            hot_reload_defer_reason(false, false, false, false, true, false, false, false, false),
+            Some("trade or container screen active")
+        );
+        assert_eq!(
+            hot_reload_defer_reason(false, false, false, false, false, true, false, false, false),
+            Some("in-game menu active")
+        );
+        assert_eq!(
+            hot_reload_defer_reason(false, false, false, false, false, false, true, false, false),
+            Some("loading screen active")
+        );
+        assert_eq!(
+            hot_reload_defer_reason(false, false, false, false, false, false, false, true, false),
+            Some("cutscene movie pending")
+        );
+        assert_eq!(
+            hot_reload_defer_reason(false, false, false, false, false, false, false, false, true),
+            Some("dialogue or cutscene active")
+        );
+    }
 }

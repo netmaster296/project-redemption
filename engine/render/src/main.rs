@@ -451,6 +451,10 @@ struct Args {
     dx12: bool,
     /// --xbox-dev: Xbox Series X|S Dev Mode preset (DX12 + console gamepad focus).
     xbox_dev: bool,
+    /// --resources DIR (repeatable): overlay directories recorded for hot-reload relaunch parity.
+    resources: Vec<PathBuf>,
+    /// --hot-reload-resume: skip optional load-screen click-gate after a live hot-reload reboot.
+    hot_reload_resume: bool,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -534,6 +538,8 @@ fn parse_args_from<I: IntoIterator<Item = String>>(raw_args: I) -> Result<Args, 
         swg_dir: None,
         dx12: false,
         xbox_dev: false,
+        resources: Vec::new(),
+        hot_reload_resume: false,
     };
     let mut it = raw_args.into_iter().peekable();
     let number = |v: Option<String>, what: &str| -> Result<f32, String> {
@@ -601,7 +607,12 @@ fn parse_args_from<I: IntoIterator<Item = String>>(raw_args: I) -> Result<Args, 
             }
             "--effect" => args.effects.extend(it.next().ok_or("--effect needs a name")?.split(',').filter(|n| !n.is_empty()).map(str::to_string)),
             "--texture-pack" => args.texture_pack = it.next().ok_or("--texture-pack needs a name")?,
-            "--resources" => tsl_resman::add_overlay(PathBuf::from(it.next().ok_or("--resources needs a folder")?)),
+            "--resources" => {
+                let dir = PathBuf::from(it.next().ok_or("--resources needs a folder")?);
+                tsl_resman::add_overlay(dir.clone());
+                args.resources.push(dir);
+            }
+            "--hot-reload-resume" => args.hot_reload_resume = true,
             "--redeemed-pack" => {
                 let pack_path = PathBuf::from(it.next().ok_or("--redeemed-pack needs a manifest file")?);
                 mount_redeemed_pack_overlay(&pack_path);
@@ -2914,28 +2925,71 @@ fn run(mut args: Args) -> Result<(), String> {
         }));
     }
     if let Some(traveller) = traveller {
+        let load_game = game.clone();
         let pack = args.texture_pack.clone();
         let session = session.clone();
         let rp = redeemed_pack.clone();
         viewer.load_module = Some(Box::new(move |destination: &Destination, from: &tsl_render::window::Play| {
             // The player the session stands on (a save loaded since changes it).
             let traveller = session.as_ref().map_or_else(|| traveller.clone(), |s| s.borrow().traveller.clone());
-            let arrival = travel_to_with_redeemed(&game, &pack, destination, from, &traveller, rp.as_ref())?;
+            let arrival = travel_to_with_redeemed(&load_game, &pack, destination, from, &traveller, rp.as_ref())?;
             if let Some(s) = &session {
                 s.borrow_mut().module = destination.module.to_ascii_lowercase();
             }
             Ok(arrival)
         }));
     }
-    if let Some(mod_name) = &current_module
+    if !args.hot_reload_resume
+        && let Some(mod_name) = &current_module
         && viewer.overlay.as_deref().is_some_and(|o| o.wait_on_load_screen())
     {
-        // `Sound::open` already started `mod_name`'s music above — keep it playing continuously
+        // `Sound::open` already started `mod_name`'s music above -- keep it playing continuously
         // through the loading screen and past confirmation without clearing or resetting it.
         if let Some(o) = viewer.overlay.as_mut() {
             o.loading(tsl_render::overlay::Loading::Show { module: mod_name, saving: false });
             o.loading(tsl_render::overlay::Loading::Ready);
         }
+    }
+    if args.hot_reload_resume
+        && let Some(o) = viewer.overlay.as_mut()
+    {
+        o.show_bark("HOT-RELOAD COMPLETE", 2.5);
+    }
+    if is_interactive_play && viewer.overlay.is_some() && viewer.save_slot.is_some() {
+        viewer.hot_reload_ctx = Some(tsl_render::hot_reload::ResumeContext {
+            game: Some(game.clone()),
+            saves_dir: saves.clone(),
+            ini: args.ini.clone(),
+            width: args.width,
+            height: args.height,
+            sound: args.sound,
+            texture_pack: (args.texture_pack != DEFAULT_TEXTURE_PACK).then(|| args.texture_pack.clone()),
+            client: args.client.map(|c| c.name().to_string()),
+            redeemed_pack: args.redeemed_pack.clone(),
+            no_redeemed: args.no_redeemed,
+            samples: (args.samples != 4).then_some(args.samples),
+            glow: args.glow,
+            soft_shadows: args.soft_shadows,
+            fog: match args.fog {
+                FogMode::Game => None,
+                FogMode::Off => Some("off".to_string()),
+                FogMode::FlatOnly => Some("flat".to_string()),
+            },
+            gamma: args.gamma,
+            gpu_class: match args.gpu_class {
+                tsl_render::render_states::GpuClass::Amd => None,
+                tsl_render::render_states::GpuClass::NoNv2x => Some("no-nv2x".to_string()),
+            },
+            focus_pause: args.focus_pause,
+            no_pad: args.no_pad,
+            no_weather: !args.weather,
+            no_lightning: !args.lightning,
+            powered: args.powered,
+            dx12: args.dx12,
+            xbox_dev: args.xbox_dev,
+            swg_dir: args.swg_dir.clone(),
+            resources: args.resources.clone(),
+        });
     }
     if let Some(pack) = &redeemed_pack {
         viewer.redeemed_models = pack.manifest.resolved_model_overrides();
@@ -3688,5 +3742,38 @@ mod space_cli_tests {
 
         let all = parse(&["--space-mission", "all"]).expect("--space-mission all");
         assert!(all.starfighter_gauntlet);
+    }
+
+    #[test]
+    fn cli_parses_hot_reload_resume_args_matching_default_gameplay_launch() {
+        let save_dir = PathBuf::from(r"C:\Users\Jack\AppData\Local\ProjectRedemption\saves\000099 - PR_HOTRELOAD");
+        let saves_dir = PathBuf::from(r"C:\Users\Jack\AppData\Local\ProjectRedemption\saves");
+        let ctx = tsl_render::hot_reload::ResumeContext {
+            game: Some(PathBuf::from(r"C:\KOTOR2")),
+            saves_dir: saves_dir.clone(),
+            ini: Some(PathBuf::from(r"C:\Users\Jack\AppData\Local\ProjectRedemption\swkotor2.ini")),
+            width: 1280,
+            height: 720,
+            sound: true,
+            client: Some("messages".to_string()),
+            no_redeemed: false,
+            ..tsl_render::hot_reload::ResumeContext::default()
+        };
+        let full = ctx.full_launch_args(&save_dir, (1920, 1080), Some(false));
+        let parsed = parse_args_from(full).expect("parse hot-reload resume args");
+        assert_eq!(parsed.save.as_deref(), Some(save_dir.as_path()));
+        assert_eq!(parsed.saves.as_deref(), Some(saves_dir.as_path()));
+        assert_eq!(parsed.game.as_deref(), Some(std::path::Path::new(r"C:\KOTOR2")));
+        assert!(parsed.play);
+        assert!(parsed.scripts);
+        assert!(parsed.sound);
+        assert!(parsed.hot_reload_resume);
+        assert_eq!((parsed.width, parsed.height), (1920, 1080));
+        assert_eq!(parsed.client, Some(playsim::ClientMode::Messages));
+        assert!(!parsed.no_redeemed);
+        assert!(parsed.screenshot.is_none());
+        assert!(parsed.drive.is_empty());
+        assert!(!parsed.save_now);
+        assert!(parsed.bench.is_none());
     }
 }

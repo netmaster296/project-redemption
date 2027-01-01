@@ -459,6 +459,8 @@ pub struct Gui {
     update_check: Option<crate::updater::BackgroundCheck>,
     /// User-accepted update queued to run as soon as the Main Menu window closes cleanly.
     pending_update: Option<crate::updater::UpdateOffer>,
+    /// Set when the Main Menu accepted a graceful hot-reload request and must exit cleanly (`0`).
+    pub(crate) hot_reload_exit: bool,
 }
 
 fn stop(e: tsl_gui::world::Stop) -> String {
@@ -489,7 +491,7 @@ impl Gui {
             Some(rows) => world.load_gui_sounds(&rows).is_ok(),
             None => false,
         };
-        Gui { world, panels, controls, kind, player: Player::default(), tokens, backdrop: None, next: None, done: false, width, height, saves: PathBuf::new(), loaded: None, underneath: Vec::new(), sounds_loaded, game: PathBuf::new(), ini: None, main_box: None, movies: None, movie: None, legal: None, front: None, dev: false, module_start: None, dev_modules: None, main_menu: None, main_controls: Vec::new(), seed: 1, ms: 0, last_press: None, double_rule: crate::double_click::DEFAULT, display: None, redeemed_tagline_rect: None, redeemed_logo_time_s: 0.0, redeemed_pack_candidate: None, redeemed_combat: false, coop_host: None, coop_host_new: None, coop_guest_create: false, coop_join_chargen: None, coop_join: None, update_check: None, pending_update: None }
+        Gui { world, panels, controls, kind, player: Player::default(), tokens, backdrop: None, next: None, done: false, width, height, saves: PathBuf::new(), loaded: None, underneath: Vec::new(), sounds_loaded, game: PathBuf::new(), ini: None, main_box: None, movies: None, movie: None, legal: None, front: None, dev: false, module_start: None, dev_modules: None, main_menu: None, main_controls: Vec::new(), seed: 1, ms: 0, last_press: None, double_rule: crate::double_click::DEFAULT, display: None, redeemed_tagline_rect: None, redeemed_logo_time_s: 0.0, redeemed_pack_candidate: None, redeemed_combat: false, coop_host: None, coop_host_new: None, coop_guest_create: false, coop_join_chargen: None, coop_join: None, update_check: None, pending_update: None, hot_reload_exit: false }
     }
 
     /// A screen of one panel, loaded like `layout`, added to the manager.
@@ -3682,6 +3684,11 @@ pub fn main(raw: &[String]) -> Result<(), String> {
         }
         None => run_window_gui(gui)?,
     };
+    if gui.hot_reload_exit {
+        tsl_render::winit_loop::close_window();
+        crate::ui_audio::stop_menu_music();
+        return Ok(());
+    }
     if let Some(offer) = gui.pending_update.take() {
         tsl_render::winit_loop::close_window();
         crate::ui_audio::stop_menu_music();
@@ -3710,6 +3717,11 @@ pub fn main(raw: &[String]) -> Result<(), String> {
             // menu, so the music starts here (a decision of the viewer, logged as the event's).
             crate::ui_audio::menu_event(MenuEvent::MoviesClosed);
             gui = run_window_gui(Gui::new(&args)?)?;
+            if gui.hot_reload_exit {
+                tsl_render::winit_loop::close_window();
+                crate::ui_audio::stop_menu_music();
+                return Ok(());
+            }
         }
         // The screens' window goes before a game is started in a window of its own (a process of its own, below).
         tsl_render::winit_loop::close_window();
@@ -3803,6 +3815,11 @@ pub fn main(raw: &[String]) -> Result<(), String> {
         }
         args.screen = Some("mainmenu".to_string());
         gui = run_window_gui(Gui::new(&args)?)?;
+        if gui.hot_reload_exit {
+            tsl_render::winit_loop::close_window();
+            crate::ui_audio::stop_menu_music();
+            return Ok(());
+        }
     }
 }
 
@@ -3819,7 +3836,7 @@ pub(crate) fn run_legal(game: &Path, width: u32, height: u32) -> Result<(), Stri
 /// The screen in a window until it's done; the GUI back.
 fn run_window_gui(mut gui: Gui) -> Result<Gui, String> {
     gui.window_double_rule();
-    let mut app = App { gui, instance: tsl_render::gpu::preferred_wgpu_instance(), window: None, active: None, cursor_up: None, cursor_down: None, cursor_pressed: false, minimized: false, gpu_retry_at: None, last: std::time::Instant::now() };
+    let mut app = App { gui, instance: tsl_render::gpu::preferred_wgpu_instance(), window: None, active: None, cursor_up: None, cursor_down: None, cursor_pressed: false, minimized: false, gpu_retry_at: None, last: std::time::Instant::now(), hot_reload_last_poll: std::time::Instant::now() };
     tsl_render::winit_loop::run(&mut app)?;
     Ok(app.gui)
 }
@@ -3830,7 +3847,7 @@ pub(crate) fn run_window(mut gui: Gui, next: Option<Box<dyn FnMut(usize) -> Opti
         gui.next = next;
     }
     gui.window_double_rule();
-    let mut app = App { gui, instance: tsl_render::gpu::preferred_wgpu_instance(), window: None, active: None, cursor_up: None, cursor_down: None, cursor_pressed: false, minimized: false, gpu_retry_at: None, last: std::time::Instant::now() };
+    let mut app = App { gui, instance: tsl_render::gpu::preferred_wgpu_instance(), window: None, active: None, cursor_up: None, cursor_down: None, cursor_pressed: false, minimized: false, gpu_retry_at: None, last: std::time::Instant::now(), hot_reload_last_poll: std::time::Instant::now() };
     tsl_render::winit_loop::run(&mut app)
 }
 
@@ -3924,9 +3941,61 @@ struct App {
     minimized: bool,
     gpu_retry_at: Option<std::time::Instant>,
     last: std::time::Instant,
+    hot_reload_last_poll: std::time::Instant,
 }
 
 impl App {
+    /// Polls for `.pr_hot_reload_request` every `0.5 s` while sitting on the Main Menu.
+    /// Defers cleanly if Character Creation or a standalone dialog window is active so user
+    /// progress is never lost; otherwise writes `{"mode":"menu","args":[...]}` and exits cleanly.
+    fn poll_hot_reload(&mut self) -> bool {
+        if self.gui.hot_reload_exit {
+            return true;
+        }
+        if self.hot_reload_last_poll.elapsed() < tsl_render::hot_reload::POLL_INTERVAL {
+            return false;
+        }
+        self.hot_reload_last_poll = std::time::Instant::now();
+        let Some(req_path) = tsl_render::hot_reload::find_request() else {
+            return false;
+        };
+        let sentinel_dir = req_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(std::path::Path::to_path_buf)
+            .unwrap_or_else(|| PathBuf::from("."));
+        let defer_reason: Option<&'static str> = if self.gui.pending_update.is_some() {
+            Some("self-update handoff pending")
+        } else if self.gui.movie.is_some() {
+            Some("movie playback pending")
+        } else if matches!(self.gui.kind, Kind::Chargen(_)) {
+            Some("character creation in progress")
+        } else if matches!(self.gui.kind, Kind::Dialog(_)) {
+            Some("standalone dialog window active")
+        } else {
+            None
+        };
+        if let Some(reason) = defer_reason {
+            eprintln!("hot-reload: deferred ({reason})");
+            tsl_render::hot_reload::remove_request(&req_path);
+            let _ = tsl_render::hot_reload::write_ready(
+                &sentinel_dir,
+                &tsl_render::hot_reload::ReadyPayload::Deferred { reason: reason.to_string() },
+            );
+            return false;
+        }
+        let launch_args: Vec<String> = std::env::args().skip(1).collect();
+        tsl_render::hot_reload::remove_request(&req_path);
+        let payload = tsl_render::hot_reload::ReadyPayload::Menu { args: launch_args };
+        if let Err(e) = tsl_render::hot_reload::write_ready(&sentinel_dir, &payload) {
+            eprintln!("hot-reload: failed to write menu ready receipt: {e}");
+            return false;
+        }
+        println!("hot-reload: main menu exiting cleanly for update");
+        self.gui.hot_reload_exit = true;
+        true
+    }
+
     fn init_gpu(&mut self, window: Arc<Window>) -> Result<(), String> {
         self.instance = tsl_render::gpu::preferred_wgpu_instance();
         let surface = self.instance.create_surface(window.clone()).map_err(|e| e.to_string())?;
@@ -4120,7 +4189,11 @@ impl ApplicationHandler for App {
         }
     }
 
-    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        if self.poll_hot_reload() {
+            event_loop.exit();
+            return;
+        }
         if let Some(window) = self.active.as_ref().map(|a| &a.window).or(self.window.as_ref()) {
             window.request_redraw();
         }

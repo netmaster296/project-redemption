@@ -2728,6 +2728,11 @@ pub trait PlaytestHook {
         self.menu_open()
     }
 
+    /// True while a Redeemed modal overlay or radial wheel is capturing UI/controller focus.
+    fn wants_ui_capture(&self) -> bool {
+        self.menu_open() || self.captures_sticks()
+    }
+
     /// Gameplay dt multiplier (`1.0` normally; `0.22` during bullet-time Radial Style Wheel).
     fn time_scale(&self) -> f32 {
         1.0
@@ -3623,6 +3628,16 @@ pub struct Viewer {
     last_step_ui_sim_ms: f32,
     last_step_play_ms: f32,
     last_step_scene_ms: f32,
+    /// Graceful live hot-reload resume context populated by `main.rs` for interactive gameplay.
+    pub hot_reload_ctx: Option<crate::hot_reload::ResumeContext>,
+    /// True while a native save write is in flight (prevents mid-save hot-reload interruption).
+    save_in_progress: bool,
+    /// Wall-clock timestamp of the most recent `.pr_hot_reload_request` sentinel check.
+    hot_reload_last_poll: Instant,
+    /// First time the active `.pr_hot_reload_request` was observed (for transient retry deadline).
+    hot_reload_first_seen: Option<Instant>,
+    /// Set once a hot-reload snapshot is verified and `.pr_hot_reload_ready` is written.
+    hot_reload_exit: bool,
 }
 
 impl Viewer {
@@ -3951,6 +3966,11 @@ impl Viewer {
             last_step_ui_sim_ms: 0.0,
             last_step_play_ms: 0.0,
             last_step_scene_ms: 0.0,
+            hot_reload_ctx: None,
+            save_in_progress: false,
+            hot_reload_last_poll: Instant::now(),
+            hot_reload_first_seen: None,
+            hot_reload_exit: false,
         }
     }
 
@@ -5102,7 +5122,9 @@ impl Viewer {
         }
         let server = self.overlay.as_ref().and_then(|o| o.server());
         let (Some(write), Some(play)) = (self.save_slot.as_mut(), self.play.as_ref()) else { return };
+        self.save_in_progress = true;
         let result = shot.and_then(|tga| write(&request, play, server, tga));
+        self.save_in_progress = false;
         let mut ev = crate::perf_telemetry::take_last_save_stage_timings().unwrap_or_default();
         ev.mode = "autosave".into();
         if ev.module.is_empty() {
@@ -5293,7 +5315,9 @@ impl Viewer {
         }
         let server = self.overlay.as_ref().and_then(|o| o.server());
         let (Some(write), Some(play)) = (self.save_slot.as_mut(), self.play.as_ref()) else { return };
+        self.save_in_progress = true;
         let result = shot.and_then(|tga| write(&request, play, server, tga));
+        self.save_in_progress = false;
         let mut ev = crate::perf_telemetry::take_last_save_stage_timings().unwrap_or_default();
         ev.mode = if request.number == 0 { "quicksave".into() } else { "manual".into() };
         if ev.module.is_empty() {
@@ -5314,6 +5338,233 @@ impl Viewer {
         if let Some(o) = self.overlay.as_mut() {
             o.loading(crate::overlay::Loading::Hide);
             o.saved(&result);
+        }
+    }
+
+    /// Polls for `.pr_hot_reload_request` every `0.5 s` (or `0.25 s` while retrying a transient
+    /// unsavable moment). On a verified save into isolated slot `000099 - PR_HOTRELOAD`, deletes
+    /// `.pr_hot_reload_request`, atomically writes `.pr_hot_reload_ready`, and returns `true` so
+    /// the event loop exits cleanly (`0`).
+    fn poll_hot_reload(&mut self) -> bool {
+        if self.hot_reload_exit {
+            return true;
+        }
+        let interval = if self.hot_reload_first_seen.is_some() {
+            crate::hot_reload::RETRY_INTERVAL
+        } else {
+            crate::hot_reload::POLL_INTERVAL
+        };
+        if self.hot_reload_last_poll.elapsed() < interval {
+            return false;
+        }
+        self.hot_reload_last_poll = Instant::now();
+
+        let Some(req_path) = crate::hot_reload::find_request() else {
+            self.hot_reload_first_seen = None;
+            return false;
+        };
+        let sentinel_dir = req_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(std::path::Path::to_path_buf)
+            .unwrap_or_else(|| std::path::PathBuf::from("."));
+
+        // Permanent unsavable session (e.g. walkmesh-only viewer without --scripts or save_slot).
+        if self.hot_reload_ctx.is_none()
+            || self.save_slot.is_none()
+            || self.play.is_none()
+            || self.overlay.is_none()
+        {
+            let reason = "active session has no saveable gameplay state";
+            eprintln!("hot-reload: deferred ({reason})");
+            let payload = crate::hot_reload::ReadyPayload::Deferred { reason: reason.to_string() };
+            crate::hot_reload::remove_request(&req_path);
+            let _ = crate::hot_reload::write_ready(&sentinel_dir, &payload);
+            self.hot_reload_first_seen = None;
+            return false;
+        }
+
+        let first_seen = *self.hot_reload_first_seen.get_or_insert_with(Instant::now);
+
+        let transient_block = hot_reload_viewer_defer_reason(
+            self.save_in_progress,
+            self.takeover.is_some(),
+            self.arcade.is_active(),
+            self.pending_travel.is_some(),
+            self.loading_waiting() || self.overlay.as_deref().is_some_and(|o| o.loading_up()),
+            self.overlay.as_deref().is_some_and(|o| o.movies_pending()),
+            self.playtest.as_deref().is_some_and(|pt| pt.wants_ui_capture()),
+            self.leave_to_menu,
+        );
+
+        if let Some(reason) = transient_block {
+            if first_seen.elapsed() >= crate::hot_reload::RETRY_TIMEOUT {
+                eprintln!("hot-reload: deferred after retry timeout ({reason})");
+                let payload = crate::hot_reload::ReadyPayload::Deferred { reason: reason.to_string() };
+                crate::hot_reload::remove_request(&req_path);
+                let _ = crate::hot_reload::write_ready(&sentinel_dir, &payload);
+                self.hot_reload_first_seen = None;
+            }
+            return false;
+        }
+
+        // Drain pending Redeemed consumable/mine/grenade/implant requests AND combat outcomes
+        // (kills, boss surrenders, KO aborts, live vitals, enemy HP, Force Wheel globals) into
+        // `tsl-sim` BEFORE `hot_reload_save_request()` and `sync_before_save()` so `about_to_wait`
+        // hot-reloads never drop pending items or kills (and any triggered surrender dialogue is
+        // caught by `hot_reload_save_request`).
+        self.flush_playtest_before_hot_reload();
+
+        let request = match self.overlay.as_mut().expect("overlay checked").hot_reload_save_request() {
+            Ok(req) => req,
+            Err(reason) => {
+                if first_seen.elapsed() >= crate::hot_reload::RETRY_TIMEOUT {
+                    eprintln!("hot-reload: deferred after retry timeout ({reason})");
+                    let payload = crate::hot_reload::ReadyPayload::Deferred { reason: reason.to_string() };
+                    crate::hot_reload::remove_request(&req_path);
+                    let _ = crate::hot_reload::write_ready(&sentinel_dir, &payload);
+                    self.hot_reload_first_seen = None;
+                }
+                return false;
+            }
+        };
+
+        let ctx = self.hot_reload_ctx.as_ref().expect("hot_reload_ctx checked").clone();
+        let save_dir = ctx.saves_dir.join(&request.folder);
+
+        let t_total = Instant::now();
+        let t_shot = Instant::now();
+        let shot = if let Some(a) = self.active.as_mut()
+            && !self.minimized
+            && !a.gpu.is_device_lost()
+            && a.config.width > 0
+            && a.config.height > 0
+        {
+            let mut options = self.options.clone();
+            options.width = a.config.width;
+            options.height = a.config.height;
+            a.gpu
+                .render_rgba(&self.scene, &self.camera, &options, &mut |_, _, _, _| {})
+                .map(|rgba| crate::snapshot::screen_tga(&rgba, options.width as usize, options.height as usize))
+        } else {
+            Ok(crate::snapshot::screen_tga(&vec![0u8; 64 * 64 * 4], 64, 64))
+        };
+        let screenshot_ms = t_shot.elapsed().as_secs_f32() * 1000.0;
+
+        let show_bar = !self.minimized && self.active.is_some();
+        if show_bar {
+            if let Some(o) = self.overlay.as_mut() {
+                o.loading(crate::overlay::Loading::Show { module: "", saving: true });
+                o.loading(crate::overlay::Loading::Bar(crate::overlay::SAVE_BAR_START));
+            }
+            self.present_loading_sync();
+        }
+        if let Some(o) = self.overlay.as_mut() {
+            o.sync_before_save();
+        }
+
+        let server = self.overlay.as_ref().and_then(|o| o.server());
+        self.save_in_progress = true;
+        let write_result = match (self.save_slot.as_mut(), self.play.as_ref()) {
+            (Some(write), Some(play)) => shot.and_then(|tga| write(&request, play, server, tga)),
+            _ => Err("save slot unavailable".to_string()),
+        };
+        self.save_in_progress = false;
+
+        let verified = write_result.and_then(|line| {
+            crate::hot_reload::verify_saved_slot(&save_dir)?;
+            Ok(line)
+        });
+
+        let mut ev = crate::perf_telemetry::take_last_save_stage_timings().unwrap_or_default();
+        ev.mode = "hot_reload".into();
+        if ev.module.is_empty() {
+            ev.module = self.scene.area_module.clone();
+        }
+        ev.ok = verified.is_ok();
+        ev.screenshot_ms = screenshot_ms;
+        ev.total_ms = t_total.elapsed().as_secs_f32() * 1000.0;
+        self.telemetry.record_save(ev);
+
+        match verified {
+            Ok(line) => {
+                if show_bar {
+                    if let Some(o) = self.overlay.as_mut() {
+                        o.loading(crate::overlay::Loading::Bar(crate::overlay::SAVE_BAR_END));
+                    }
+                    self.present_loading_sync();
+                }
+                println!("hot-reload: {line}");
+                crate::texture_upgrade::flush_disk_cache_writes();
+                let window_size = self
+                    .active
+                    .as_ref()
+                    .filter(|a| !self.minimized && a.config.width > 0 && a.config.height > 0)
+                    .map_or((self.options.width, self.options.height), |a| (a.config.width, a.config.height));
+                let redeemed_live = self.playtest.as_ref().map(|pt| pt.is_live_enabled());
+                let payload = ctx.build_save_payload(&save_dir, window_size, redeemed_live);
+                crate::hot_reload::remove_request(&req_path);
+                if let Err(e) = crate::hot_reload::write_ready(&sentinel_dir, &payload) {
+                    eprintln!("hot-reload: failed to write ready receipt: {e}");
+                    if show_bar && let Some(o) = self.overlay.as_mut() {
+                        o.loading(crate::overlay::Loading::Hide);
+                    }
+                    self.hot_reload_first_seen = None;
+                    return false;
+                }
+                self.telemetry.flush_and_shutdown();
+                self.hot_reload_first_seen = None;
+                self.hot_reload_exit = true;
+                true
+            }
+            Err(err) => {
+                eprintln!("hot-reload: save attempt failed: {err}");
+                if show_bar && let Some(o) = self.overlay.as_mut() {
+                    o.loading(crate::overlay::Loading::Hide);
+                }
+                if first_seen.elapsed() >= crate::hot_reload::RETRY_TIMEOUT {
+                    let payload = crate::hot_reload::ReadyPayload::Deferred {
+                        reason: format!("save failed: {err}"),
+                    };
+                    crate::hot_reload::remove_request(&req_path);
+                    let _ = crate::hot_reload::write_ready(&sentinel_dir, &payload);
+                    self.hot_reload_first_seen = None;
+                }
+                false
+            }
+        }
+    }
+
+    /// Flushes all pending Redeemed playtest item/mine/kill/surrender/vitals/Force-Wheel state into
+    /// `self.overlay` right before a hot-reload snapshot so `about_to_wait` saves never drop events.
+    fn flush_playtest_before_hot_reload(&mut self) {
+        self.drain_playtest_requests();
+        if let (Some(pt), Some(o)) = (self.playtest.as_mut(), self.overlay.as_mut()) {
+            let polar_ko = pt.take_polar_vision_ko_request();
+            let ring_ko = pt.take_unarmed_ring_ko_request();
+            let surrenders = pt.take_sim_surrenders();
+            let kills = pt.take_sim_kills();
+            if polar_ko {
+                let _ = o.abort_polar_vision_ko(&mut self.scene, self.play.as_mut());
+            }
+            if ring_ko {
+                let _ = o.abort_unarmed_ring_ko(&mut self.scene, self.play.as_mut());
+            }
+            for surr_id in surrenders {
+                o.trigger_sim_boss_surrender(surr_id, &mut self.scene);
+            }
+            for killed_id in kills {
+                o.kill_sim_creature(killed_id, &mut self.scene);
+            }
+            if pt.is_live_enabled() {
+                if let Some((sim_id, hp, fp)) = pt.take_sim_vitals_sync() {
+                    o.sync_pc_vitals(sim_id, hp, fp);
+                }
+                for (eid, ehp) in pt.take_sim_enemy_hp_sync() {
+                    o.sync_enemy_hp(eid, ehp);
+                }
+            }
+            o.sync_force_wheel_globals(false, pt.as_mut());
         }
     }
 
@@ -5590,7 +5841,9 @@ impl Viewer {
                     }
                     let server = self.overlay.as_ref().and_then(|o| o.server());
                     if let (Some(write), Some(play)) = (self.save_slot.as_mut(), self.play.as_ref()) {
+                        self.save_in_progress = true;
                         let res = shot.and_then(|tga| write(&req, play, server, tga));
+                        self.save_in_progress = false;
                         autosave_ms = t_auto.elapsed().as_secs_f32() * 1000.0;
                         let mut ev = crate::perf_telemetry::take_last_save_stage_timings().unwrap_or_default();
                         ev.mode = "transition_autosave".into();
@@ -5930,7 +6183,9 @@ impl Viewer {
                     }
                     match (&self.save_game, &self.play) {
                         (Some(save), Some(play)) => {
+                            self.save_in_progress = true;
                             let res = save(play, self.overlay.as_ref().and_then(|o| o.server()));
+                            self.save_in_progress = false;
                             let mut ev = crate::perf_telemetry::take_last_save_stage_timings().unwrap_or_default();
                             ev.mode = "quicksave".into();
                             if ev.module.is_empty() {
@@ -6224,7 +6479,7 @@ impl ApplicationHandler for Viewer {
                 let t_redraw_start = Instant::now();
                 self.step();
                 self.requests();
-                if self.leave_to_menu {
+                if self.leave_to_menu || self.poll_hot_reload() {
                     event_loop.exit();
                     return;
                 }
@@ -6403,6 +6658,10 @@ impl ApplicationHandler for Viewer {
     }
 
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        if self.poll_hot_reload() {
+            event_loop.exit();
+            return;
+        }
         if let (Some(cursor), Some(a)) = (self.cursor_pending.take(), &self.active) {
             use crate::overlay::WindowCursor;
             // The cursor is held in the window only while the overlay asks for it (a minigame).
@@ -6453,6 +6712,39 @@ impl ApplicationHandler for Viewer {
         if let Some(window) = self.active.as_ref().map(|a| &a.window).or(self.window.as_ref()) {
             window.request_redraw();
         }
+    }
+}
+
+/// Pure viewer-level transient deferral predicate for live hot-reload polling.
+#[allow(clippy::too_many_arguments)]
+fn hot_reload_viewer_defer_reason(
+    save_in_progress: bool,
+    takeover_active: bool,
+    arcade_active: bool,
+    pending_travel: bool,
+    loading_active: bool,
+    movies_pending: bool,
+    playtest_ui_capture: bool,
+    leave_to_menu: bool,
+) -> Option<&'static str> {
+    if save_in_progress {
+        Some("active save write in progress")
+    } else if takeover_active {
+        Some("movie or cutscene takeover playing")
+    } else if arcade_active {
+        Some("3D arcade minigame in progress")
+    } else if pending_travel {
+        Some("module transition pending")
+    } else if loading_active {
+        Some("loading screen active")
+    } else if movies_pending {
+        Some("cutscene movie pending")
+    } else if playtest_ui_capture {
+        Some("redeemed overlay or wheel active")
+    } else if leave_to_menu {
+        Some("returning to main menu")
+    } else {
+        None
     }
 }
 
@@ -8694,5 +8986,138 @@ mod redeemed_platform_tests {
         })));
         let _ = viewer.poll_pad();
         assert_eq!(*switches.borrow(), 1, "RT party switch resumes normally after ring bout");
+    }
+
+    #[test]
+    fn hot_reload_defers_when_playtest_wants_ui_capture_and_flushes_pending_items_and_kills() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        struct HotReloadMockOverlay {
+            medpacs: Rc<RefCell<Vec<String>>>,
+            mines: Rc<RefCell<Vec<String>>>,
+            kills: Rc<RefCell<Vec<u32>>>,
+            vitals: Rc<RefCell<Vec<(u32, i16, i16)>>>,
+        }
+        impl Overlay for HotReloadMockOverlay {
+            fn frame(&mut self, _dt: f32, _scene: &mut Scene, _play: Option<&mut Play>, _paused: bool) -> Framed {
+                Framed::default()
+            }
+            fn key(&mut self, _key: KeyCode, _pressed: bool, _scene: &Scene, _play: Option<&mut Play>) -> bool {
+                false
+            }
+            fn mouse_move(&mut self, _x: f32, _y: f32, _window: (u32, u32)) {}
+            fn mouse_button(&mut self, _down: bool, _scene: &Scene, _camera: &Camera, _play: Option<&mut Play>) -> bool {
+                false
+            }
+            fn wheel(&mut self, _up: bool) {}
+            fn travelled(&mut self, _module: &str, _scene: &Scene, _play: &Play) {}
+            fn draw(&mut self, _device: &wgpu::Device, _queue: &wgpu::Queue, _target: &wgpu::TextureView, _format: wgpu::TextureFormat, _size: (u32, u32), _gamma: f32) {}
+            fn use_medical_item(&mut self, resref: &str) -> bool {
+                self.medpacs.borrow_mut().push(resref.to_string());
+                true
+            }
+            fn use_mine_item(&mut self, resref: &str) -> bool {
+                self.mines.borrow_mut().push(resref.to_string());
+                true
+            }
+            fn kill_sim_creature(&mut self, id: u32, _scene: &mut Scene) {
+                self.kills.borrow_mut().push(id);
+            }
+            fn sync_pc_vitals(&mut self, sim_id: u32, hp: i16, fp: i16) {
+                self.vitals.borrow_mut().push((sim_id, hp, fp));
+            }
+        }
+
+        struct HotReloadMockPlaytest {
+            menu: bool,
+            sticks: bool,
+            medpac: Option<String>,
+            mine: Option<String>,
+            kills: Vec<u32>,
+            vitals: Option<(u32, i16, i16)>,
+        }
+        impl PlaytestHook for HotReloadMockPlaytest {
+            fn is_live_enabled(&self) -> bool {
+                true
+            }
+            fn menu_open(&self) -> bool {
+                self.menu
+            }
+            fn captures_sticks(&self) -> bool {
+                self.sticks
+            }
+            fn take_medpac_use_request(&mut self) -> Option<String> {
+                self.medpac.take()
+            }
+            fn take_mine_use_request(&mut self) -> Option<String> {
+                self.mine.take()
+            }
+            fn take_sim_kills(&mut self) -> Vec<u32> {
+                std::mem::take(&mut self.kills)
+            }
+            fn take_sim_vitals_sync(&mut self) -> Option<(u32, i16, i16)> {
+                self.vitals.take()
+            }
+            fn draw(&mut self, _device: &wgpu::Device, _queue: &wgpu::Queue, _target: &wgpu::TextureView, _format: wgpu::TextureFormat, _size: (u32, u32), _gamma: f32, _camera: &Camera) {}
+        }
+
+        let pt_menu = HotReloadMockPlaytest { menu: true, sticks: false, medpac: None, mine: None, kills: Vec::new(), vitals: None };
+        assert!(pt_menu.wants_ui_capture(), "menu_open must trigger wants_ui_capture");
+        assert_eq!(
+            hot_reload_viewer_defer_reason(false, false, false, false, false, false, pt_menu.wants_ui_capture(), false),
+            Some("redeemed overlay or wheel active")
+        );
+
+        let pt_wheel = HotReloadMockPlaytest { menu: false, sticks: true, medpac: None, mine: None, kills: Vec::new(), vitals: None };
+        assert!(pt_wheel.wants_ui_capture(), "radial wheel captures_sticks must trigger wants_ui_capture");
+        assert_eq!(
+            hot_reload_viewer_defer_reason(false, false, false, false, false, false, pt_wheel.wants_ui_capture(), false),
+            Some("redeemed overlay or wheel active")
+        );
+        assert_eq!(
+            hot_reload_viewer_defer_reason(false, false, false, false, false, false, false, false),
+            None
+        );
+
+        let medpacs = Rc::new(RefCell::new(Vec::new()));
+        let mines = Rc::new(RefCell::new(Vec::new()));
+        let kills = Rc::new(RefCell::new(Vec::new()));
+        let vitals = Rc::new(RefCell::new(Vec::new()));
+        let mut viewer = Viewer::new(
+            Scene::blank(),
+            Camera::new(Vec3::ZERO, 0.0, 0.0),
+            Options {
+                width: 1280,
+                height: 720,
+                samples: 1,
+                fog: crate::gpu::FogMode::Off,
+                gamma: 1.0,
+                clear: [0.0; 3],
+                glow: false,
+                soft_shadows: false,
+            },
+            "hot-reload-flush-test".into(),
+        );
+        viewer.overlay = Some(Box::new(HotReloadMockOverlay {
+            medpacs: medpacs.clone(),
+            mines: mines.clone(),
+            kills: kills.clone(),
+            vitals: vitals.clone(),
+        }));
+        viewer.playtest = Some(Box::new(HotReloadMockPlaytest {
+            menu: false,
+            sticks: false,
+            medpac: Some("g_i_medeqpmnt01".into()),
+            mine: Some("g_i_trapkit001".into()),
+            kills: vec![42, 99],
+            vitals: Some((7, 88, 64)),
+        }));
+
+        viewer.flush_playtest_before_hot_reload();
+        assert_eq!(*medpacs.borrow(), vec!["g_i_medeqpmnt01".to_string()]);
+        assert_eq!(*mines.borrow(), vec!["g_i_trapkit001".to_string()]);
+        assert_eq!(*kills.borrow(), vec![42, 99]);
+        assert_eq!(*vitals.borrow(), vec![(7, 88, 64)]);
     }
 }
