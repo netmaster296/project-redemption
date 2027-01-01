@@ -212,8 +212,11 @@ if (Test-Path -LiteralPath $RequestFile) {
 Move-Item -LiteralPath $reqTmp -Destination $RequestFile -Force
 
 # Step 2: Wait cleanly up to TimeoutSeconds for ready receipt AND full clean exit (ZERO force kills).
+# Once a save/menu ready receipt is observed, grant an extra +15 s teardown grace so slow GPU/audio
+# shutdown right near the initial deadline never aborts without relaunching.
 $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
 $ready = $null
+$readyGraceExtended = $false
 $exitedWithoutReady = $false
 
 while ([DateTime]::UtcNow -lt $deadline) {
@@ -229,6 +232,13 @@ while ([DateTime]::UtcNow -lt $deadline) {
             }
             if ($parsed.mode -eq "save" -or $parsed.mode -eq "menu") {
                 $ready = $parsed
+                if (-not $readyGraceExtended) {
+                    $readyGraceExtended = $true
+                    $graceDeadline = [DateTime]::UtcNow.AddSeconds(15)
+                    if ($graceDeadline -gt $deadline) {
+                        $deadline = $graceDeadline
+                    }
+                }
             }
         }
     }

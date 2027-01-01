@@ -3964,18 +3964,18 @@ impl App {
             .filter(|p| !p.as_os_str().is_empty())
             .map(std::path::Path::to_path_buf)
             .unwrap_or_else(|| PathBuf::from("."));
-        if matches!(self.gui.kind, Kind::Chargen(_)) {
-            let reason = "character creation in progress";
-            eprintln!("hot-reload: deferred ({reason})");
-            tsl_render::hot_reload::remove_request(&req_path);
-            let _ = tsl_render::hot_reload::write_ready(
-                &sentinel_dir,
-                &tsl_render::hot_reload::ReadyPayload::Deferred { reason: reason.to_string() },
-            );
-            return false;
-        }
-        if matches!(self.gui.kind, Kind::Dialog(_)) {
-            let reason = "standalone dialog window active";
+        let defer_reason: Option<&'static str> = if self.gui.pending_update.is_some() {
+            Some("self-update handoff pending")
+        } else if self.gui.movie.is_some() {
+            Some("movie playback pending")
+        } else if matches!(self.gui.kind, Kind::Chargen(_)) {
+            Some("character creation in progress")
+        } else if matches!(self.gui.kind, Kind::Dialog(_)) {
+            Some("standalone dialog window active")
+        } else {
+            None
+        };
+        if let Some(reason) = defer_reason {
             eprintln!("hot-reload: deferred ({reason})");
             tsl_render::hot_reload::remove_request(&req_path);
             let _ = tsl_render::hot_reload::write_ready(
