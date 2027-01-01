@@ -83,6 +83,11 @@ pub const CHOICE_BIT_TELOS_ITHORIAN_PRAGMATIC: u8 = 1 << 4;
 /// Read-only companion global from `7b4daae5` (`231tel`/`232tel` Tank Golem INT epiphanies).
 pub const GLOBAL_TEL_INT_EPIPH: &str = "PR_TEL_INT_EPIPH";
 
+/// Read-only global reserved in COORDINATION.md Sec 3.5 (`80bf724f` `oppose_force.rs`):
+/// tracks the Exile's dedicated "Oppose / Reject the Force" belief path independently of
+/// Light / Dark / Undivided alignment. Strictly read-only in Lane B (NEVER written here).
+pub const GLOBAL_OPPOSE_FORCE: &str = "PR_OPPOSE_FORCE";
+
 /// Locked cross-swarm 12-faction reputation global keys (signed `i8` stored as `u8`, `0 = Neutral`,
 /// `-100..=+100`, NEVER biased-100).
 pub const LOCKED_FACTION_REP_GLOBALS: [&str; 12] = [
@@ -111,6 +116,7 @@ const _: () = {
     assert!(GLOBAL_CYCLE_MASK_B.len() <= 21);
     assert!(GLOBAL_ALIGN_CHOICE_M.len() <= 21);
     assert!(GLOBAL_TEL_INT_EPIPH.len() <= 21);
+    assert!(GLOBAL_OPPOSE_FORCE.len() <= 21);
     let mut i = 0;
     while i < LOCKED_FACTION_REP_GLOBALS.len() {
         assert!(LOCKED_FACTION_REP_GLOBALS[i].len() <= 21);
@@ -149,6 +155,242 @@ const NW_ABILITY_WIS: i32 = 4;
 const EFFECT_ABILITY_INCREASE: u16 = 36;
 const EFFECT_ABILITY_DECREASE: u16 = 37;
 const ITEM_PROP_ABILITY_BONUS: u16 = 0;
+
+// =================================================================================================
+// 1b. Generic Chiasmic Ring & Forged Belief System Core (Entries #89-#91, Entry #107 Portable Core)
+// =================================================================================================
+
+/// Canonical 7-beat chiastic ring (`A - B - C - D - C' - B' - A'`) structuring the Exile's
+/// campaign arc (Entry #89). Pure engine-agnostic core decoupled from KOTOR II ResRefs.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum ChiasmicRingArc {
+    /// `A`: First encounter with the Sith Lords' silence (Peragus / Harbinger).
+    OutwardThresholdA,
+    /// `B`: First living threshold after meeting the Sith Lords (Telos Arrival / Atris trial).
+    OutwardTelosB,
+    /// `C`: Outward search across the four shattered worlds forging a personal System of Beliefs.
+    OutwardWorldsC,
+    /// `D`: The Fulcrum (Rebuilt Dantooine Enclave -- the story turns inside out).
+    FulcrumEnclaveD,
+    /// `C'`: Inward echoes -- alliances, companions, and beliefs answer back in mirror polarity.
+    InwardEchoesCPrime,
+    /// `B'`: Last living threshold before confronting the Sith Lords (Telos Return / Fallen Atris / Ravager).
+    InwardTelosBPrime,
+    /// `A'`: Final reckoning at the wound's origin (Malachor V / Trayus Core -> Unknown Space).
+    InwardCoreAPrime,
+}
+
+impl ChiasmicRingArc {
+    /// Returns the paired mirror beat across the chiastic fulcrum (`A <-> A'`, `B <-> B'`,
+    /// `C <-> C'`, `D <-> D`).
+    pub const fn mirror_pair(self) -> Self {
+        match self {
+            Self::OutwardThresholdA => Self::InwardCoreAPrime,
+            Self::OutwardTelosB => Self::InwardTelosBPrime,
+            Self::OutwardWorldsC => Self::InwardEchoesCPrime,
+            Self::FulcrumEnclaveD => Self::FulcrumEnclaveD,
+            Self::InwardEchoesCPrime => Self::OutwardWorldsC,
+            Self::InwardTelosBPrime => Self::OutwardTelosB,
+            Self::InwardCoreAPrime => Self::OutwardThresholdA,
+        }
+    }
+
+    /// Short structural code (`"A"`, `"B"`, `"C"`, `"D"`, `"C'"`, `"B'"`, `"A'"`).
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::OutwardThresholdA => "A",
+            Self::OutwardTelosB => "B",
+            Self::OutwardWorldsC => "C",
+            Self::FulcrumEnclaveD => "D",
+            Self::InwardEchoesCPrime => "C'",
+            Self::InwardTelosBPrime => "B'",
+            Self::InwardCoreAPrime => "A'",
+        }
+    }
+
+    pub const fn is_inward(self) -> bool {
+        matches!(
+            self,
+            Self::InwardEchoesCPrime | Self::InwardTelosBPrime | Self::InwardCoreAPrime
+        )
+    }
+
+    pub const fn is_outward(self) -> bool {
+        matches!(
+            self,
+            Self::OutwardThresholdA | Self::OutwardTelosB | Self::OutwardWorldsC
+        )
+    }
+}
+
+/// The Exile's forged philosophical creed assembled across the outward ring (`A -> B -> C -> D`)
+/// and wielded against the belief systems of Atris, Nihilus, Sion, Traya, and the Sith Emperor
+/// (Entry #90). `OpposeTheForce` is strictly independent of Light / Dark / Undivided alignment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BeliefCreed {
+    /// Early / unformed stance before enough conviction or fulcrum milestones accumulate.
+    Unforged,
+    /// Living bonds, mercy, and mutual accountability (`good_evil >= 66`).
+    LightConviction,
+    /// Unyielding personal strength and ruthless self-reliance (`good_evil <= 34`).
+    DarkDominion,
+    /// Deliberate choice standing clear of both Jedi dogma and Sith appetite (`35..=65`).
+    UndividedBalance,
+    /// Explicit refusal of the Force's deterministic will (`PR_OPPOSE_FORCE != 0`).
+    OpposeTheForce,
+}
+
+impl BeliefCreed {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Unforged => "Unforged",
+            Self::LightConviction => "Living Bonds",
+            Self::DarkDominion => "Ruthless Will",
+            Self::UndividedBalance => "Unchained Balance",
+            Self::OpposeTheForce => "Refusal of the Force",
+        }
+    }
+
+    pub const fn is_forged(self) -> bool {
+        !matches!(self, Self::Unforged)
+    }
+}
+
+/// Engine-agnostic snapshot of the player's forged Belief System (Entry #90 / Entry #107 core).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ForgedBeliefProfile {
+    pub creed: BeliefCreed,
+    pub fulcrum_reached: bool,
+    pub opposes_force: bool,
+    pub epiphany_count: u8,
+    pub philosophy_tier: u8,
+    pub cycle_clues: u8,
+    /// Earned dialectic strength (`0..=4`) derived from lived experience, epiphanies, and fulcrum.
+    pub conviction_strength: u8,
+}
+
+/// Pure, KOTOR-decoupled belief evaluator for future-game portability (Entry #107).
+pub const fn evaluate_belief_profile_core(
+    good_evil: u16,
+    undivided_pts: u8,
+    oppose_force_mask: u8,
+    epiphany_count: u8,
+    philosophy_tier: u8,
+    cycle_clues: u8,
+    fulcrum_reached: bool,
+) -> ForgedBeliefProfile {
+    let opposes_force = oppose_force_mask != 0;
+    let mut strength: u8 = 0;
+    if epiphany_count >= 2 || cycle_clues >= 2 {
+        strength += 1;
+    }
+    if philosophy_tier >= 2 || cycle_clues >= 4 {
+        strength += 1;
+    }
+    if fulcrum_reached {
+        strength += 1;
+    }
+    if philosophy_tier >= 3 || (opposes_force && cycle_clues >= 4) || undivided_pts >= 4 {
+        strength += 1;
+    }
+
+    let creed = if opposes_force {
+        BeliefCreed::OpposeTheForce
+    } else if strength == 0 && !fulcrum_reached && undivided_pts < 2 && good_evil > 34 && good_evil < 66 {
+        BeliefCreed::Unforged
+    } else if good_evil >= 66 {
+        BeliefCreed::LightConviction
+    } else if good_evil <= 34 {
+        BeliefCreed::DarkDominion
+    } else if undivided_pts >= 2 || philosophy_tier >= 1 || fulcrum_reached {
+        BeliefCreed::UndividedBalance
+    } else {
+        BeliefCreed::Unforged
+    };
+
+    ForgedBeliefProfile {
+        creed,
+        fulcrum_reached,
+        opposes_force,
+        epiphany_count,
+        philosophy_tier,
+        cycle_clues,
+        conviction_strength: strength,
+    }
+}
+
+/// Read-only KOTOR II adapter returning whether `PR_OPPOSE_FORCE` is active on `server`.
+pub fn is_opposing_force(server: &Server) -> bool {
+    get_global(server, GLOBAL_OPPOSE_FORCE) != 0
+}
+
+/// Read-only KOTOR II adapter computing the Exile's current chiastic ring beat (`A..D..A'`).
+pub fn current_chiasmic_arc(server: &Server) -> ChiasmicRingArc {
+    let module = server.module.name.to_ascii_lowercase();
+    let enclave_done = globals::get_value_number(&server.globals, b"650DAN_Jedi_End").1 > 0
+        || globals::get_value_number(&server.globals, b"650DAN_Revelation").1 > 0
+        || globals::get_value_number(&server.globals, b"650DAN_Masters_Dead").1 > 0;
+    let atris_return = globals::get_value_number(&server.globals, b"262TEL_Atris_End").1 > 0
+        || (get_global(server, "PR_TEL_PALINDROME") & 0x0F) != 0;
+    let escaped_telos = globals::get_value_number(&server.globals, b"262TEL_Escape_Telos").1 > 0;
+
+    if module.starts_with("90") && module.ends_with("mal") {
+        ChiasmicRingArc::InwardCoreAPrime
+    } else if matches!(module.as_str(), "220tel" | "221tel" | "222tel" | "851nih" | "852nih" | "853nih")
+        || (module == "262tel" && (enclave_done || atris_return))
+    {
+        ChiasmicRingArc::InwardTelosBPrime
+    } else if module == "650dan" {
+        ChiasmicRingArc::FulcrumEnclaveD
+    } else if enclave_done {
+        ChiasmicRingArc::InwardEchoesCPrime
+    } else if escaped_telos {
+        ChiasmicRingArc::OutwardWorldsC
+    } else if module.ends_with("tel") {
+        ChiasmicRingArc::OutwardTelosB
+    } else {
+        ChiasmicRingArc::OutwardThresholdA
+    }
+}
+
+/// Evaluates the Exile's live Forged Belief Profile from `Runner` state (read-only, zero new globals).
+pub fn evaluate_forged_belief(runner: &Runner) -> ForgedBeliefProfile {
+    let s = &runner.server;
+    let good_evil = exile_pc(runner)
+        .and_then(|id| runner.creature_of(id))
+        .map_or(50, |c| c.data.stats.good_evil);
+    let undivided_pts = get_global(s, GLOBAL_UNDIVIDED_PTS);
+    let oppose_mask = get_global(s, GLOBAL_OPPOSE_FORCE);
+    let epiphany_count = unlocked_epiphany_count(s);
+    let philosophy_tier = get_global(s, GLOBAL_PHIL_TIER);
+    let cycle_clues = get_global(s, GLOBAL_CYCLE_MASK_A).count_ones() as u8;
+    let fulcrum_reached = globals::get_value_number(&s.globals, b"650DAN_Jedi_End").1 > 0
+        || globals::get_value_number(&s.globals, b"650DAN_Revelation").1 > 0
+        || globals::get_value_number(&s.globals, b"650DAN_Masters_Dead").1 > 0
+        || current_chiasmic_arc(s).is_inward();
+    evaluate_belief_profile_core(
+        good_evil,
+        undivided_pts,
+        oppose_mask,
+        epiphany_count,
+        philosophy_tier,
+        cycle_clues,
+        fulcrum_reached,
+    )
+}
+
+/// Rule 10 / Rule 13 Wave 6 VO acting-direction metadata entry consumed by `@vo-director`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChiasmicVoNote {
+    pub resref: &'static str,
+    pub dlg_resref: &'static str,
+    pub node_id: &'static str,
+    pub speaker_name: &'static str,
+    pub canonical_no_clone: bool,
+    pub dramatic_stakes: &'static str,
+    pub acting_direction: &'static str,
+    pub text: &'static str,
+}
 
 // =================================================================================================
 // 2. Planescape: Torment x KOTOR II High-INT Philosophical Epiphany Registry
@@ -250,19 +492,19 @@ pub const PHILOSOPHICAL_EPIPHANIES: &[EpiphanySpec] = &[
         xp_reward: 350,
         undivided_pts: 1,
         kreia_influence: 0,
-        exile_opening: "[Intelligence 16] You keep naming Peragus as my crime because it lets you avoid the older verdict. The Council did not cast me out for fighting the Mandalorians -- they cast me out because I survived losing the Force, and you could not bear proof that the Order was not necessary.",
+        exile_opening: "[Intelligence 16] You blame me for Peragus so you do not have to talk about the trial. The Council cast me out because I lived without the Force.",
         npc_speaker_1: "",
-        npc_counter_1: "Enough! You walked away from Malachor deaf to the very current that gives a Jedi purpose, and you call that survival? You are an absence wearing a Jedi's face -- a reminder of everything that died while you lived.",
-        exile_press: "Look at this chamber, Atris. Ice, locked vaults, and silence. You did not preserve the Jedi -- you embalmed them so no living question could ever test your certainty again.",
+        npc_counter_1: "You walked away from Malachor deaf to the Force and called it survival. You are a hollow thing wearing a Jedi's face.",
+        exile_press: "Look around you, Atris. Locked doors, cold stone, and nobody left to tell you that you were wrong.",
         npc_speaker_2: "",
-        npc_concession_2: "Speak no further of what lies behind these walls. You know nothing of the weight I carry to keep the dark from unmaking what remains. Answer for the ruin at your heels, Exile, and nothing else.",
-        thesis_summary: "Atris feared the Exile's survival without the Force because it exposed her own devotion as a wall built against doubt.",
+        npc_concession_2: "Say nothing more of what sits behind these walls. Answer for what died behind you, Exile, and nothing else.",
+        thesis_summary: "Atris feared the Exile living without the Force because it exposed her own doubt.",
     },
     // Slot 1: 003ebo / kreia.dlg (E086, E087, E088) -- Kreia's Hoarding of Truth
     EpiphanySpec {
         slot: 1,
         id: "kreia_hidden_hand",
-        title: "The Paradox of the Hidden Hand",
+        title: "The Hidden Hand",
         module: "003ebo",
         dlg_resref: "kreia",
         target_entries: &[86, 87, 88],
@@ -275,19 +517,19 @@ pub const PHILOSOPHICAL_EPIPHANIES: &[EpiphanySpec] = &[
         xp_reward: 300,
         undivided_pts: 0,
         kreia_influence: 6,
-        exile_opening: "[Intelligence 15] You lecture me on dependence, Kreia, yet every lesson you offer withholds half the board. Explain how rationing truth to keep a student obedient differs from the Jedi Council you despise.",
+        exile_opening: "[Intelligence 15] You warn me against relying on others, Kreia, while holding back half the facts. How is that different from the Council?",
         npc_speaker_1: "",
-        npc_counter_1: "A sharp blade, turned toward the hand that whets it. Good. A truth handed whole to an unready mind is merely another dogma -- you would recite my conclusions as blindly as you once recited Vrook's.",
-        exile_press: "Convenient. That doctrine disguises every omission as pedagogy, and ensures that whenever I disagree with you, you can call it ignorance instead of judgment.",
+        npc_counter_1: "Better. If I handed you my conclusions whole, you would repeat them as blindly as you once repeated Vrook's.",
+        exile_press: "Convenient rule. Whenever I disagree with you, you can call it ignorance instead of judgment.",
         npc_speaker_2: "",
-        npc_concession_2: "Then stop waiting for me to hand you the missing pieces, Exile. Strip them from my answers yourself. The day you no longer need my silence to grow will be the first day you truly see.",
-        thesis_summary: "Kreia rations knowledge not merely to sharpen her student, but to retain authorship over the moment of revelation.",
+        npc_concession_2: "Then stop waiting for me to hand you the rest. Take it from my answers yourself.",
+        thesis_summary: "Kreia holds back facts to keep control over how and when her student reaches conclusions.",
     },
     // Slot 2: 003ebo / kreia.dlg (E087, E088) -- The Will of the Force vs. Autonomy
     EpiphanySpec {
         slot: 2,
         id: "kreia_will_of_force",
-        title: "The Ledger of the Current",
+        title: "The Will of the Force",
         module: "003ebo",
         dlg_resref: "kreia",
         target_entries: &[87, 88],
@@ -300,19 +542,19 @@ pub const PHILOSOPHICAL_EPIPHANIES: &[EpiphanySpec] = &[
         xp_reward: 400,
         undivided_pts: 1,
         kreia_influence: 8,
-        exile_opening: "[Intelligence 16] If the Force truly has a will that balances every rise of Light with a surge of Dark, then every Sith purge and every Jedi crusade is the same engine grinding the galaxy to dust. You do not hate the Jedi or the Sith -- you hate the current itself.",
+        exile_opening: "[Intelligence 16] If the Force balances every Jedi rise with a Sith purge, both Orders are just tools in the same grind. You do not hate the Jedi -- you hate the Force itself.",
         npc_speaker_1: "",
-        npc_counter_1: "Careful, Exile. Follow that thought too far and you will begin to hear the galaxy as it truly sounds -- billions of lives spent as coin to keep a cosmic ledger even.",
-        exile_press: "Then tell me plainly: if a sentient mind can sever itself from the Force and still choose, as I did at Malachor, does that make me a sickness in the Force -- or the only proof that free will exists at all?",
+        npc_counter_1: "Careful. Follow that thought far enough, and you will see how many lives are spent just to keep that balance even.",
+        exile_press: "Then answer plainly. If I cut myself off at Malachor and kept choosing anyway, does that make me a sickness -- or free?",
         npc_speaker_2: "",
-        npc_concession_2: "At last you ask the only question worth carrying across the stars. Hold it close, and do not speak it lightly before the Masters. To them, an unchained mind is far more terrifying than any Sith Lord.",
-        thesis_summary: "If cosmic balance demands endless pendulum slaughter, then autonomous choice outside the current is the one heresy neither Order can forgive.",
+        npc_concession_2: "Hold onto that question, and keep it away from the Masters. An unchained mind scares them far more than any Sith.",
+        thesis_summary: "If Force balance feeds endless wars, choosing outside it is the one heresy neither Order forgives.",
     },
     // Slot 3: 301nar / kreiatch.dlg (E008, E021) -- Deconstructing Kreia's Echoes Lesson
     EpiphanySpec {
         slot: 3,
         id: "nar_architects_chain",
-        title: "The Architect's Chain",
+        title: "The Link in the Chain",
         module: "301nar",
         dlg_resref: "kreiatch",
         target_entries: &[8, 21],
@@ -325,19 +567,19 @@ pub const PHILOSOPHICAL_EPIPHANIES: &[EpiphanySpec] = &[
         xp_reward: 350,
         undivided_pts: 1,
         kreia_influence: 6,
-        exile_opening: "[Intelligence 16] Follow your own rule to its end, Kreia. If every act of charity weakens its receiver and every act of cruelty breeds vengeance, then striking a critical point from the shadows does not escape the echo -- it turns the manipulator into its loudest instrument.",
+        exile_opening: "[Intelligence 16] Follow your own rule, Kreia. If charity weakens and cruelty breeds revenge, pulling strings from the dark just makes you another link in the chain.",
         npc_speaker_1: "",
-        npc_counter_1: "You listen better than most who ever wore Jedi robes. Yes -- no hand strikes the web without vibrating along the strands. The difference is whether you strike blindly out of appetite, or deliberately with open eyes.",
-        exile_press: "Open eyes do not erase the debt. Calling manipulation 'clarity' is just another shelter from the cost of what you set in motion.",
+        npc_counter_1: "No hand moves without cost. The difference is whether you strike blindly out of appetite, or with your eyes open.",
+        exile_press: "Open eyes do not erase the bill. Calling manipulation clarity is still an excuse.",
         npc_speaker_2: "",
-        npc_concession_2: "Then carry the cost without flinching, and without asking the Force to absolve you for it. That alone separates an architect from a pawn.",
-        thesis_summary: "Manipulating critical points does not place the actor above echoes; it merely forces the actor to own the ripples without moral cover.",
+        npc_concession_2: "Then pay the bill without asking the Force to forgive you. That is all I ever asked.",
+        thesis_summary: "Pulling strings does not put anyone above consequences; it only strips away moral cover.",
     },
     // Slot 4: 605dan / 605kreia.dlg (E003, E004) -- Kreia's Enclave Convergence Strategy
     EpiphanySpec {
         slot: 4,
         id: "dan_convergence_trial",
-        title: "The Convergence Trial",
+        title: "The Enclave Reckoning",
         module: "605dan",
         dlg_resref: "605kreia",
         target_entries: &[3, 4],
@@ -350,13 +592,13 @@ pub const PHILOSOPHICAL_EPIPHANIES: &[EpiphanySpec] = &[
         xp_reward: 350,
         undivided_pts: 0,
         kreia_influence: 4,
-        exile_opening: "[Intelligence 15] Listen to your own phrasing, Kreia. You spoke of the Jedi being slain as calmly as a quartermaster counting rations. You do not want the Council rebuilt -- you want them in one room where their certainty can be put on trial.",
+        exile_opening: "[Intelligence 15] Listen to how calmly you talk about dead Jedi, Kreia. You do not want the Council rebuilt -- you want them in one room.",
         npc_speaker_1: "",
-        npc_counter_1: "You hear more than you pretend to hear. Good. Scattered across dying worlds, the Masters cling to separate excuses for their failure. Only gathered together can they be forced to look at what they made of you.",
-        exile_press: "And whether they finally learn or shatter when that hour arrives, your thesis wins either way.",
+        npc_counter_1: "Scattered on dying worlds, they keep separate excuses. Only together can they be made to look at what they did to you.",
+        exile_press: "And whether they change or break when they get here, you win either way.",
         npc_speaker_2: "",
-        npc_concession_2: "I seek only to see whether anything in their teachings deserves to survive what is coming. Come -- these ruins still have more to answer for.",
-        thesis_summary: "Kreia engineered the Dantooine reunion as an ideological crucible where the Council's old axioms must either bend or break.",
+        npc_concession_2: "I only want to see if anything in their teachings deserves to survive. Come -- this place is not finished with us.",
+        thesis_summary: "Kreia wanted the surviving Masters gathered so their certainty would either bend or shatter.",
     },
     // Slot 5: 650dan / 650jedi.dlg (E041, E042) -- Anatomy of the Wound Before the Masters
     EpiphanySpec {
@@ -375,19 +617,19 @@ pub const PHILOSOPHICAL_EPIPHANIES: &[EpiphanySpec] = &[
         xp_reward: 500,
         undivided_pts: 2,
         kreia_influence: 0,
-        exile_opening: "[Intelligence 17] Stop and hear your own diagnosis. If I severed myself from the Force at Malachor to endure the death of a world, then what terrifies you is not a corruption in me -- it is proof that a living will can refuse the Force and still stand.",
+        exile_opening: "[Intelligence 17] Hear what you are actually saying. If I gave up the Force at Malachor just to live, you are not afraid of a disease -- you are afraid someone can walk away from it.",
         npc_speaker_1: "Zezkaiell",
-        npc_counter_1: "No... you do not hear what we hear when we look at you. Every bond you forge feeds back into that silence. To us, it feels like standing at the lip of an abyss that remembers how to pull.",
-        exile_press: "Then your judgment has nothing to do with shielding the galaxy from the Sith. You want to blind me a second time because my survival exposes how helpless you feel without the current guiding your hands.",
+        npc_counter_1: "No -- you do not feel what we feel when we look at you. Every bond you make pulls back into that silence.",
+        exile_press: "You are not protecting the galaxy from the Sith. You want to blind me again because my survival makes you feel helpless.",
         npc_speaker_2: "Vrook",
-        npc_concession_2: "Careful, Exile. You speak with the cold arrogance that ruined Revan -- mistaking an unnatural void for enlightenment. Yet even now, you refuse to weigh what follows in your wake.",
-        thesis_summary: "What the Masters called a wound was an act of radical self-preservation that exposed the Jedi's terror of existing outside the Force.",
+        npc_concession_2: "You sound like Revan before the fall. You mistake an unnatural void for strength, and ignore the ruin behind you.",
+        thesis_summary: "What the Masters condemned as a wound was survival that exposed their terror of life outside the Force.",
     },
     // Slot 6: 401dxn / mandalore.dlg (E128, E136) -- Mandalorian Ethos & The Forge of War
     EpiphanySpec {
         slot: 6,
         id: "dxun_forge_of_war",
-        title: "The Forge That Eats Its Steel",
+        title: "The Price of the Fight",
         module: "401dxn",
         dlg_resref: "mandalore",
         target_entries: &[128, 136],
@@ -400,13 +642,13 @@ pub const PHILOSOPHICAL_EPIPHANIES: &[EpiphanySpec] = &[
         xp_reward: 350,
         undivided_pts: 1,
         kreia_influence: 0,
-        exile_opening: "[Intelligence 16] Think through the arithmetic of your own creed, Mandalore. A culture that measures worth only by finding a stronger enemy guarantees that sooner or later it will build the exact monster required to break it -- just as you forged Revan at Malachor.",
+        exile_opening: "[Intelligence 16] Do the math on your own code, Mandalore. Pick fights until you find a stronger enemy, and sooner or later you build the monster that breaks you -- just like Revan.",
         npc_speaker_1: "Mand",
-        npc_counter_1: "Spoken like someone who counted casualties from a command deck. Without the test of battle, peoples rot from the inside until the first raider kicks their doors in. Revan beat us because Revan understood that.",
-        exile_press: "And look where that lesson left both of us: the clans scattered into mercenaries, and the Republic hollowed out by the very generals it begged to save it. War does not separate the strong from the weak -- it grinds both into ash for scavengers.",
+        npc_counter_1: "Easy talk from a command deck. Without a real fight, people rot until the first raider kicks their door in.",
+        exile_press: "Look at the result. Your clans are hired guns in cantinas, and the Republic is gutted from the war it begged us to win.",
         npc_speaker_2: "Mand",
-        npc_concession_2: "Maybe you are right about what war leaves behind. Still, when the next shadow crosses the Rim, it will not care how clever your critique was. Somebody has to hold the line when it comes.",
-        thesis_summary: "Martial Darwinism cannot stabilize a galaxy; every crusade invents the ruthless counter-force that eventually consumes both victor and vanquished.",
+        npc_concession_2: "Maybe. Still, when the next enemy crosses the Rim, it will not care how smart you are -- someone has to hold the line.",
+        thesis_summary: "Endless war does not harden a galaxy; it builds the counter-force that ruins both sides.",
     },
     // Slot 7: 506ond / kavar.dlg (E059, E062) -- The Cycle of Conflict & Republic Self-Wounds
     EpiphanySpec {
@@ -425,19 +667,19 @@ pub const PHILOSOPHICAL_EPIPHANIES: &[EpiphanySpec] = &[
         xp_reward: 400,
         undivided_pts: 1,
         kreia_influence: 0,
-        exile_opening: "[Intelligence 16] You call this new Sith threat the legacy of the Jedi Civil War, Master Kavar -- yet the Jedi Civil War was the legacy of Malachor, and Malachor was the price of the Council waiting while the Outer Rim burned. When does the Order admit it is part of the cycle it claims to heal?",
+        exile_opening: "[Intelligence 16] You blame this war on the Jedi Civil War, Master Kavar. That came from Malachor, and Malachor came from the Council waiting while the Rim burned.",
         npc_speaker_1: "",
-        npc_counter_1: "That is a harsh accounting, though not an unfair one. We feared that entering the Mandalorian Wars would turn our own knights into conquerors -- and when Revan defied us, that exact fear came true.",
-        exile_press: "Self-fulfilling prophecy is not wisdom, Kavar. By treating war as a contagion only outsiders catch, the Council left its best students to improvise morality in the trenches alone.",
+        npc_counter_1: "A harsh accounting, though not unfair. We feared war would turn our knights into conquerors -- and when Revan left, it did.",
+        exile_press: "Waiting did not stop the fall, Kavar. It just left your best students to figure out right and wrong alone in the trenches.",
         npc_speaker_2: "",
-        npc_concession_2: "You always saw the fault lines beneath our lessons faster than the others. If we survive what gathers on Dantooine, the Order cannot simply rebuild the same walls and expect a different storm.",
-        thesis_summary: "Detached orthodoxy and reckless intervention are twin halves of one recurring failure; neither breaks the Republic's cycle of self-made Sith wars.",
+        npc_concession_2: "You always saw the cracks faster than we did. If we survive Dantooine, the Order cannot rebuild the same walls.",
+        thesis_summary: "Detached inaction and reckless war are twin halves of the same recurring Republic failure.",
     },
-    // Slot 8: 711kor / malak.dlg (E038) -- The Crucible of Means (ZERO overlap with kreia_vs!)
+    // Slot 8: 711kor / malak.dlg (E038) -- War Without Limits (ZERO overlap with kreia_vs!)
     EpiphanySpec {
         slot: 8,
         id: "kor_crucible_of_means",
-        title: "The Crucible of Means",
+        title: "War Without Limits",
         module: "711kor",
         dlg_resref: "malak",
         target_entries: &[38],
@@ -450,13 +692,13 @@ pub const PHILOSOPHICAL_EPIPHANIES: &[EpiphanySpec] = &[
         xp_reward: 400,
         undivided_pts: 1,
         kreia_influence: 0,
-        exile_opening: "[Intelligence 16] Listen to yourself, Alek. Every tyrant in Republic history began with that exact sentence -- that the suffering is real, so any method used to end it becomes sacred. You did not fall after the war; you fell the moment victory replaced conscience.",
+        exile_opening: "[Intelligence 16] Listen to yourself, Alek. Every tyrant starts with the same line -- the suffering is real, so any weapon is allowed.",
         npc_speaker_1: "",
-        npc_counter_1: "Easy words from a ghost looking backward! While the Council meditated on Coruscant, worlds were turning to glass. Would you have let the Mandalorians march to the Core just to keep your robes clean?",
-        exile_press: "No. I fought beside you because someone had to stop them. The lie was telling ourselves that burning Malachor would leave us intact enough to hand the galaxy back to peace.",
+        npc_counter_1: "Easy words from a ghost. Worlds were burning while the Council sat on Coruscant -- would you have let them march to the Core?",
+        exile_press: "No -- I fought beside you to stop them. The lie was thinking Malachor would leave anything clean enough to call peace.",
         npc_speaker_2: "",
-        npc_concession_2: "Peace is a story told by the side that struck last. Even now, standing in this tomb, you know I am right -- mercy never ended a single war.",
-        thesis_summary: "What changes a soldier into a Sith is rarely sudden malice; it is the quiet substitution of absolute victory for every limit that made the fight worth winning.",
+        npc_concession_2: "Peace is just the story told by whoever hit last. Even here, you know mercy never ended a war.",
+        thesis_summary: "A soldier becomes a Sith the moment winning replaces every limit that made the fight matter.",
     },
     // Slot 9: 711kor / kreia_tm.dlg (E000, E007, E008) -- Stripping Kreia's Tomb Riddles (ZERO overlap with kreia_vs!)
     EpiphanySpec {
@@ -475,21 +717,21 @@ pub const PHILOSOPHICAL_EPIPHANIES: &[EpiphanySpec] = &[
         xp_reward: 450,
         undivided_pts: 2,
         kreia_influence: 8,
-        exile_opening: "[Intelligence 17] Every vision in this cave was built from my memory, yet your voice inside it always arrives just after the blow lands, claiming you prepared me for it. You do not prophesy the future, Kreia -- you harvest my reactions and call them destiny.",
+        exile_opening: "[Intelligence 17] Every vision in this cave came from my own memory, and your voice always shows up after the hit. You do not predict anything, Kreia -- you just claim credit afterward.",
         npc_speaker_1: "",
-        npc_counter_1: "Then you are far less blind than the dark of this tomb hoped to leave you. Yes -- a mentor who speaks plainly gives a student nothing to wrestle against. Only pressure reveals the grain of a blade.",
-        exile_press: "And only secrecy lets the smith hide what she intends to strike with that blade once it is tempered. Whatever war you are really fighting, I will not walk into it wearing your blindfold.",
+        npc_counter_1: "Good -- the cave did not dull you. A teacher who speaks plainly gives a student nothing to push against.",
+        exile_press: "Secrecy also hides what you plan to do once the lesson is over. Whatever fight you are steering me into, I will not walk in blind.",
         npc_speaker_2: "",
-        npc_concession_2: "Good. Keep your eyes open, then, and judge every voice you hear -- mine most of all. When the final echo sounds, you will need every ounce of that cold clarity.",
-        thesis_summary: "Kreia frames hindsight as foresight to test the Exile's independence; seeing through the riddles is the very condition of refusing to be her instrument.",
+        npc_concession_2: "Then keep your eyes open, and question every voice you hear -- mine first.",
+        thesis_summary: "Kreia uses hindsight as foresight; refusing her blindfold is the real test.",
     },
 ];
 
-/// Paired Wave 5 Wisdom (`WIS 14..17`) Cycle & Echo cross-examinations (`PR_PHIL_WIS_M`, bits `0..=7`),
+/// Paired Wave 5/6 Wisdom (`WIS 14..17`) Cycle & Echo cross-examinations (`PR_PHIL_WIS_M`, bits `0..=7`),
 /// reading Force echoes, suppressed dread, and hidden deception across all five planetary hubs and
 /// committing exact `PR_CYCLE_MASK_A` bits (`0x04..=0x40`) strictly via Escape-safe reply scripts.
 ///
-/// Zero overlap with `7b4daae5` (`kreia_vs`, `rodkill`, `233mrcd`, `233mrcc`) or `80bf724f` (`cycles_echoes.rs`).
+/// Zero overlap with `7b4daae5` (`kreia_vs`, `rodkill`, `233mrcd`, `233mrcc`) or `80bf724f`.
 pub const WISDOM_CYCLE_EPIPHANIES: &[EpiphanySpec] = &[
     // WIS Slot 0: 262tel / atris.dlg (E049) -- Repeating Crusades (`0x04`)
     EpiphanySpec {
@@ -508,19 +750,19 @@ pub const WISDOM_CYCLE_EPIPHANIES: &[EpiphanySpec] = &[
         xp_reward: 350,
         undivided_pts: 1,
         kreia_influence: 0,
-        exile_opening: "[Wisdom 14] Stop reciting the Council's charges and listen to the tremor in your own voice, Atris. Behind the ice of this vault, I feel older voices whispering through your records -- the same dread that turned Exar Kun's war into Malachor, and Malachor into this purge.",
+        exile_opening: "[Wisdom 14] Stop reciting the Council's charges and listen to your own voice, Atris. Something behind these walls is whispering to you -- the same fear that broke Exar Kun's era and ours.",
         npc_speaker_1: "",
-        npc_counter_1: "You presume to read my mind inside this sanctum? What I guard here is the memory of every betrayal that nearly broke the Order -- so that it can never be repeated!",
-        exile_press: "Yet every schism in your archive begins the same way: a Jedi convinced that fear kept locked in the dark can stay clean. You are not stopping the Cycle, Atris -- you are rehearsing its next turn.",
+        npc_counter_1: "You dare read me in my own hall? I guard the record of every fall so it can never happen again.",
+        exile_press: "Every schism starts with a Jedi hiding fear in the dark. You are not stopping the fall, Atris -- you are repeating it.",
         npc_speaker_2: "",
-        npc_concession_2: "Enough. You hear shadows where there is only vigilance. Answer my questions, Exile, and leave the vaults beneath this hall to those who did not abandon the Order.",
-        thesis_summary: "Atris's hidden vault echoes the recurring pattern of Jedi schisms: fear sealed in secrecy always reproduces the fall it tries to prevent.",
+        npc_concession_2: "Enough. Answer my questions, Exile, and leave the vaults beneath this floor alone.",
+        thesis_summary: "Fear locked away in secrecy reproduces the exact fall it claims to guard against.",
     },
     // WIS Slot 1: 301nar / kreiatch.dlg (E008, E021) -- Echo of Mass Suffering (`0x08`)
     EpiphanySpec {
         slot: 1,
         id: "wis_nar_choir_of_suffering",
-        title: "The Choir of Suffering",
+        title: "The Weight of the Slums",
         module: "301nar",
         dlg_resref: "kreiatch",
         target_entries: &[8, 21],
@@ -533,19 +775,19 @@ pub const WISDOM_CYCLE_EPIPHANIES: &[EpiphanySpec] = &[
         xp_reward: 350,
         undivided_pts: 1,
         kreia_influence: 6,
-        exile_opening: "[Wisdom 14] Listen past the fracture point you are showing me, Kreia. Across every refugee deck on this moon, millions of small despairs are ringing together like one struck bell -- and the sound is not fading into the slums. It is carrying outward into deep space.",
+        exile_opening: "[Wisdom 14] Look past the street corner you are pointing at, Kreia. Every refugee deck on this moon carries the same quiet despair, and it does not stay inside the slums.",
         npc_speaker_1: "",
-        npc_counter_1: "Ah... so you do hear the larger resonance beneath the street noise. Yes. Great wounds do not belong only to battlefields; a moon starved of hope becomes an amplifier for every predator listening along the current.",
-        exile_press: "Then your lesson about ripples is only half the truth. Suffering on this scale does not merely test the strong -- it feeds a louder echo that draws the next war straight back to the Rim.",
+        npc_counter_1: "So you do feel the wider weight here. Wounds do not belong only to battlefields -- a starving moon draws predators from far away.",
+        exile_press: "Then your lesson about small acts is only half of it. Misery on this scale feeds the next war before the last one cools.",
         npc_speaker_2: "",
-        npc_concession_2: "Hold on to that perception, Exile. Few Jedi ever look past the beggar's bowl to hear the chord vibrating behind the whole sector.",
-        thesis_summary: "Mass despair across worlds like Nar Shaddaa acts as a Force amplifier, projecting repeating trauma outward along the galactic current.",
+        npc_concession_2: "Remember that. Few Jedi ever look past the beggar in front of them.",
+        thesis_summary: "Mass despair across the Outer Rim feeds the next war before the last one ends.",
     },
     // WIS Slot 2: 605dan / 605kreia.dlg (E003, E004) -- Historical Collapse Cadence (`0x20`)
     EpiphanySpec {
         slot: 2,
         id: "wis_dan_cadence_of_ruin",
-        title: "The Cadence Beneath the Ruins",
+        title: "The Rhythm Beneath the Ruins",
         module: "605dan",
         dlg_resref: "605kreia",
         target_entries: &[3, 4],
@@ -558,13 +800,13 @@ pub const WISDOM_CYCLE_EPIPHANIES: &[EpiphanySpec] = &[
         xp_reward: 350,
         undivided_pts: 1,
         kreia_influence: 4,
-        exile_opening: "[Wisdom 15] Your voice stayed level when you spoke of these ruins, Kreia, yet I felt your pulse tighten the moment we crossed the courtyard. You are not only angry at the Council's blindness -- you sense how cleanly this collapse follows the rhythm of the wars before it.",
+        exile_opening: "[Wisdom 15] Your voice stayed flat just now, Kreia, but you tensed the moment we entered the courtyard. You feel how neatly this ruin repeats the wars before it.",
         npc_speaker_1: "",
-        npc_counter_1: "Careful how closely you listen to thoughts I have not offered you. These stones remember Exar Kun's shadow, Malak's bombardment, and now an empty hall. History here does not stumble -- it keeps time.",
-        exile_press: "A pendulum does not swing faster on its own unless a hand outside the clock is pushing it. Tell me what you feel waiting beyond the edges of the Republic's wars.",
+        npc_counter_1: "Do not pry into thoughts I have not offered. Exar Kun, Malak, and now an empty hall -- this ground remembers every collapse.",
+        exile_press: "Things do not break on schedule by accident. Tell me what you feel waiting past the Rim.",
         npc_speaker_2: "",
-        npc_concession_2: "Not here, and not while these stones still hold half-buried ghosts. Walk the Enclave first -- then ask yourself who benefits every time the Republic fractures on schedule.",
-        thesis_summary: "Beneath Dantooine's repeated sackings lies an external cadence -- a rhythmic cycle of collapse pointing beyond known space.",
+        npc_concession_2: "Not here. Walk the ruins first, then ask who gains every time the Republic splits in two.",
+        thesis_summary: "Dantooine's repeated sackings follow an external rhythm pointing beyond known space.",
     },
     // WIS Slot 3: 650dan / 650jedi.dlg (E041, E042) -- Reading the Masters' Dread (`0x20`)
     EpiphanySpec {
@@ -583,13 +825,13 @@ pub const WISDOM_CYCLE_EPIPHANIES: &[EpiphanySpec] = &[
         xp_reward: 450,
         undivided_pts: 2,
         kreia_influence: 0,
-        exile_opening: "[Wisdom 16] I can feel the dread passing between all three of you, and it is older than Malachor. You are not only afraid that my silence will spread -- you feel the same cold tide beyond the Outer Rim that drove Revan to turn on the Republic.",
+        exile_opening: "[Wisdom 16] All three of you are afraid, and it is older than Malachor. You feel the same cold weight beyond the Rim that pushed Revan to turn on the Republic.",
         npc_speaker_1: "Zezkaiell",
-        npc_counter_1: "Quiet... do not name shadows we cannot measure. Whatever Revan saw past the frontier, the wound standing in this room is real, and its echo grows louder with every world you touch.",
-        exile_press: "Silencing me will not quiet that tide beyond the Rim. Every time the Order answers an unknown storm by sealing its ears, the next wave breaks closer to the Core.",
+        npc_counter_1: "Quiet. Do not speak of what we cannot see -- the wound in this room is real, and it grows louder everywhere you go.",
+        exile_press: "Cutting me off will not silence what is out there. Every time the Council closes its ears, the next war hits closer to the Core.",
         npc_speaker_2: "Vrook",
-        npc_concession_2: "You speak as if hearing the storm grants you the wisdom to command it. Even if a darker threat waits beyond the charts, we will not let a living void become its herald.",
-        thesis_summary: "The surviving Masters sensed the older shadow beyond the Rim, yet chose denial and excision rather than confronting the repeating Cycle.",
+        npc_concession_2: "Hearing a storm does not make you fit to command it. Whatever waits past the charts, we will not let you carry its void.",
+        thesis_summary: "The surviving Masters felt the threat past the Rim, yet chose denial over facing it.",
     },
     // WIS Slot 4: 003ebo / mandalore.dlg (E128, E136) -- Canderous's Unspoken Oath (`0x10`)
     EpiphanySpec {
@@ -608,13 +850,13 @@ pub const WISDOM_CYCLE_EPIPHANIES: &[EpiphanySpec] = &[
         xp_reward: 350,
         undivided_pts: 1,
         kreia_influence: 0,
-        exile_opening: "[Wisdom 15] Behind the armor and the war stories, I can feel the weight you carry for the dead of Malachor, Mandalore. Revan did not hand you that mask just to soothe Mandalorian pride -- Revan saw the next war coming from beyond the Rim and needed the clans unbroken when it arrived.",
+        exile_opening: "[Wisdom 15] Behind the armor, you still carry the dead of Malachor, Mandalore. Revan did not give you that mask for pride -- he needed the clans intact for what waits past the Rim.",
         npc_speaker_1: "Mand",
-        npc_counter_1: "You read too much through a sealed helm, Jedi. Revan knew the Republic would grow soft the moment the shooting stopped, and knew the Mandalorians would bleed away into hired thugs if nobody pulled the clans back together.",
-        exile_press: "Then we are both living inside the same unfinished warning. Every war the galaxy thinks it ended only leaves the border weaker for whoever pushed the Mandalorians into the Republic in the first place.",
+        npc_counter_1: "You read too much through a visor, Jedi. Revan knew the Republic would go soft, and the clans would bleed out as thugs if nobody rallied them.",
+        exile_press: "Then we are both living inside the same warning. Whoever pushed the Mandalorians into the Republic is still out there.",
         npc_speaker_2: "Mand",
-        npc_concession_2: "You remember who whispered to Mandalore the Ultimate before the war started... good. Then you understand why I am not letting the clans die in scattered cantinas before the real fight reaches us.",
-        thesis_summary: "Canderous's oath to rebuild Clan Ordo answers an unfinished warning: an unseen hand provoked the Mandalorian Wars as part of a larger Cycle.",
+        npc_concession_2: "You remember who whispered to Mandalore the Ultimate. Good -- then you know why I am not letting the clans die in cantinas.",
+        thesis_summary: "Canderous rebuilds Clan Ordo because an unseen enemy provoked the Mandalorian Wars.",
     },
     // WIS Slot 5: 506ond / kavar.dlg (E059, E062) -- Onderon Border Fracture Echo (`0x10`)
     EpiphanySpec {
@@ -633,13 +875,13 @@ pub const WISDOM_CYCLE_EPIPHANIES: &[EpiphanySpec] = &[
         xp_reward: 400,
         undivided_pts: 1,
         kreia_influence: 0,
-        exile_opening: "[Wisdom 15] I can feel how deeply this civil war weighs on you, Master Kavar -- not merely for Queen Talia, but because Onderon is replaying the Mandalorian border fracture beat for beat. The Sith did not invent Vaklu's grievance; they stepped into an old scar the Republic never healed.",
+        exile_opening: "[Wisdom 15] This war hurts you more than duty explains, Master Kavar. Onderon is replaying the Mandalorian border split -- the Sith just walked into an old scar the Republic never fixed.",
         npc_speaker_1: "",
-        npc_counter_1: "You still see straight to the marrow of a conflict. Yes -- Onderon bled for the Republic during the wars, watched Core worlds recover first, and kept that bitterness buried until Sith whispers found it.",
-        exile_press: "And as long as every victory leaves a resentful Rim world waiting for the next spark, the Cycle will keep handing the Sith fresh armies without them ever firing the first shot.",
+        npc_counter_1: "You still cut straight to the bone. Onderon bled for the Republic, watched the Core recover first, and kept that bitterness buried until Vaklu found it.",
+        exile_press: "And as long as every victory leaves an angry Rim world behind, the Sith will never run short of recruits.",
         npc_speaker_2: "",
-        npc_concession_2: "Then winning in Iziz is only half the burden. If we survive Dantooine, the Republic and the Jedi must learn how to mend what war breaks -- or we will fight this same battle in another uniform ten years from now.",
-        thesis_summary: "Onderon's civil war proves the Cycle feeds on unhealed border grievances left behind by each previous Republic victory.",
+        npc_concession_2: "Then winning in Iziz is only half the work. If we survive Dantooine, we have to mend what war leaves behind.",
+        thesis_summary: "Onderon's civil war feeds on unhealed Rim grievances left behind by prior Republic victories.",
     },
     // WIS Slot 6: 711kor / malak.dlg (E038) -- Piercing Tomb Illusions & Revan's Inoculation (`0x40`)
     EpiphanySpec {
@@ -658,19 +900,19 @@ pub const WISDOM_CYCLE_EPIPHANIES: &[EpiphanySpec] = &[
         xp_reward: 450,
         undivided_pts: 1,
         kreia_influence: 0,
-        exile_opening: "[Wisdom 16] You are only an echo wearing Alek's fury, and even in this dark I can feel what drove Revan past you. Revan did not turn to conquest out of hunger -- Revan crossed the Rim, felt an older empire waiting in the dark, and tried to forge the Republic into iron before it struck.",
+        exile_opening: "[Wisdom 16] You are just an echo wearing Alek's rage, and even here I can feel why Revan left you behind. He saw an older empire past the Rim and tried to beat the Republic into iron before it arrived.",
         npc_speaker_1: "",
-        npc_counter_1: "Careful how you speak of Revan inside this tomb! You never saw what waited at the edge of the Mandalorian lines -- and you never had the stomach to pay what survival demanded!",
-        exile_press: "I paid it at Malachor, and I watched Revan's cure become another turn of the exact disease. Trying to out-bleed a shadow beyond the Rim only taught the galaxy how to kneel to terror.",
+        npc_counter_1: "Watch how you speak of Revan here! You never saw what waited past the Mandalorian lines -- you never had the stomach for what survival costs.",
+        exile_press: "I paid for it at Malachor, and Revan's cure became the same disease. Trying to out-bleed the dark only taught the galaxy to kneel.",
         npc_speaker_2: "",
-        npc_concession_2: "Believe whatever mercy lets you sleep, Exile. When the dark beyond the Outer Rim finally steps into the light, your conscience will weigh less than ash.",
-        thesis_summary: "Revan's Sith War was conceived as a ruthless inoculation against an older darkness beyond the Rim, yet inadvertently amplified the Cycle.",
+        npc_concession_2: "Tell yourself whatever lets you sleep, Exile. When the dark past the Rim arrives, your conscience will not stop it.",
+        thesis_summary: "Revan's Sith War tried to harden the Republic against Unknown Space, yet spread the same ruin.",
     },
-    // WIS Slot 7: 711kor / kreia_tm.dlg (E000, E007, E008) -- Hearing the Clangorous Rapture (`0x40`)
+    // WIS Slot 7: 711kor / kreia_tm.dlg (E000, E007, E008) -- Hearing What Waits Past the Rim (`0x40`)
     EpiphanySpec {
         slot: 7,
         id: "wis_kor_clangorous_rapture",
-        title: "The Clangorous Rapture Beyond",
+        title: "What Waits Beyond the Rim",
         module: "711kor",
         dlg_resref: "kreia_tm",
         target_entries: &[0, 7, 8],
@@ -683,13 +925,13 @@ pub const WISDOM_CYCLE_EPIPHANIES: &[EpiphanySpec] = &[
         xp_reward: 500,
         undivided_pts: 2,
         kreia_influence: 8,
-        exile_opening: "[Wisdom 17] Drop the riddles, Kreia -- this tomb's darkness is only a keyhole. Listening past the visions, I can feel what Revan left to face in Unknown Space: centuries of deliberate Sith intent braiding every galactic war and wound into a clangorous rapture of echoes.",
+        exile_opening: "[Wisdom 17] Drop the riddles, Kreia -- this cave is only a crack in the wall. Past it, I can feel what Revan went to face: an older Sith empire feeding on every war this galaxy repeats.",
         npc_speaker_1: "",
-        npc_counter_1: "So... you did not merely survive the cave; you heard what rings beyond the edge of the map. Few who ever walked Korriban possessed the stillness to separate local ghosts from the choir waiting past the Rim.",
-        exile_press: "Then every crusade from the Great Hyperspace War to Malachor has been feeding that choir. Whether you mean to break the Force or test me for what lies beyond, stop pretending these trials are small.",
+        npc_counter_1: "So you did not just survive the tomb -- you heard what waits past the edge of the map. Few who walked Korriban kept quiet long enough to hear it.",
+        exile_press: "Every war since Exar Kun has fed them. Stop pretending these tests are small when you know what is waiting out there.",
         npc_speaker_2: "",
-        npc_concession_2: "Nothing ahead of you is small, Exile. Guard that sight closely -- for the minds waiting in Unknown Space have spent centuries listening for an echo strong enough to answer them.",
-        thesis_summary: "Beyond the Outer Rim, the True Sith Empire has spent centuries weaving the galaxy's repeating wars into a focused, clangorous rapture of echoes.",
+        npc_concession_2: "Nothing ahead of you is small, Exile. Guard what you hear -- the minds beyond the Rim are listening back.",
+        thesis_summary: "Beyond the Outer Rim, an older Sith empire feeds on every war this galaxy repeats.",
     },
 ];
 
@@ -1548,8 +1790,8 @@ pub fn apply_204habat_ruthless_hooks(dlg: &mut Dlg) {
         inject_204_reply(
             dlg,
             21,
-            "Czerka fell because weak managers mistook credits for strength. Do not confuse my usefulness for charity, Chodo -- you owe me a ship and a clear path to the surface.",
-            "Your coldness unsettles me, Exile, yet you kept your word where others sold us out. I will honor mine -- hear where your trail leads.",
+            "Do not mistake my help for charity, Chodo. Czerka lost because they were weak -- now give me my ship and a shuttle down.",
+            "Your coldness troubles me, Exile, yet you kept your word. I will keep mine.",
             SCRIPT_HABAT_RUTHLESS_DS,
             None,
             e21_next.clone(),
@@ -1557,8 +1799,8 @@ pub fn apply_204habat_ruthless_hooks(dlg: &mut Dlg) {
         inject_204_reply(
             dlg,
             21,
-            "Czerka was rotting this station from within; removing them was necessity, not virtue. Now fulfill your half of our bargain.",
-            "A stark measure of the galaxy, yet an honest one. Come -- let us settle what I owe you.",
+            "Czerka was bleeding this station dry. Clearing them out was practical, not saintly -- hold up your end.",
+            "A blunt view, yet an honest one. Let us settle what I owe you.",
             SCRIPT_HABAT_PRAGMATIC_PURPLE,
             None,
             e21_next,
@@ -1570,8 +1812,8 @@ pub fn apply_204habat_ruthless_hooks(dlg: &mut Dlg) {
         inject_204_reply(
             dlg,
             79,
-            "Blood was spilled because passive weaklings invite predators, Chodo. Keep your pity -- I tear down Czerka and the Exchange because parasites disgust me, not for your blessing. Tell me what remains.",
-            "Your anger cuts deep, Exile... yet I cannot deny that Czerka's ruthlessness answers only to strength. Listen closely, then, to what still threatens Telos.",
+            "Keep your pity, Chodo. Czerka and the Exchange sent killers because you looked soft -- tell me what is left.",
+            "Your anger cuts deep, Exile, yet Czerka answers only to force. Listen to what still threatens Telos.",
             SCRIPT_ITHORIAN_RUTHLESS_DS,
             None,
             vec![rlink(82)],
@@ -1579,8 +1821,8 @@ pub fn apply_204habat_ruthless_hooks(dlg: &mut Dlg) {
         inject_204_reply(
             dlg,
             79,
-            "They drew weapons and paid the price. Sentiment will not restore a dead world, Chodo -- discipline will. Tell me what remains.",
-            "A hard truth, spoken without malice. Perhaps Telos does need a steadier hand than ours to endure what comes next.",
+            "They drew first and paid for it. Sentiment will not hold this station -- tell me what is left.",
+            "Hard words, spoken without malice. Hear what still stands in our way.",
             SCRIPT_ITHORIAN_PRAGMATIC_PURPLE,
             None,
             vec![rlink(82)],
@@ -1590,8 +1832,8 @@ pub fn apply_204habat_ruthless_hooks(dlg: &mut Dlg) {
         inject_204_reply(
             dlg,
             80,
-            "I am not rebuilding Telos for your herd's conscience. Czerka is incompetent rot, and a planet rebuilt under your debt owes its spine to me. Name the final task.",
-            "You speak like a conqueror, yet your blade still shields our work. So be it -- hear what must be done.",
+            "I am not doing this for your conscience, Chodo. Czerka is incompetent, and Telos works better when you owe me -- name the last job.",
+            "You speak like a conqueror, yet your blade still guards our work. Hear what must be done.",
             SCRIPT_ITHORIAN_RUTHLESS_DS,
             None,
             vec![rlink(82)],
@@ -1604,8 +1846,8 @@ pub fn apply_204habat_ruthless_hooks(dlg: &mut Dlg) {
         inject_204_reply(
             dlg,
             85,
-            "I will gut Czerka's hold on this station because I despise corporate parasites hiding behind Republic law. Give me the target and stay out of the blast radius.",
-            "Then take the details and move carefully -- Czerka's mainframe is their strongest shield.",
+            "I will break Czerka's hold because I despise parasites hiding behind Republic law. Give me the target.",
+            "Move carefully. Czerka's mainframe is their strongest shield.",
             SCRIPT_HABAT_RUTHLESS_DS,
             Some(("a_set204habat", habat_10)),
             vec![rlink(92)],
@@ -1613,8 +1855,8 @@ pub fn apply_204habat_ruthless_hooks(dlg: &mut Dlg) {
         inject_204_reply(
             dlg,
             85,
-            "Corrupt institutions collapse only when someone rips open the ledgers they hide behind. I will break Czerka's grip on Telos -- tell me where the records sit.",
-            "Then listen well, Exile. Every day they hold those files is another day Telos suffocates.",
+            "Bad companies only fold when someone opens their books. Tell me where the mainframe sits.",
+            "Then listen well. Every day they keep those records, Telos suffocates.",
             SCRIPT_HABAT_PRAGMATIC_PURPLE,
             Some(("a_set204habat", habat_10)),
             vec![rlink(92)],
@@ -1626,8 +1868,8 @@ pub fn apply_204habat_ruthless_hooks(dlg: &mut Dlg) {
         inject_204_reply(
             dlg,
             231,
-            "Keep your credits, Chodo. Czerka sent assassins into your compound because they believed weakness had no teeth -- now they know otherwise. Remember whose hand kept your herd breathing.",
-            "We will not forget it, Exile... though I pray the anger behind your strength does not consume you before your search ends.",
+            "Keep your credits, Chodo. Czerka thought you were helpless, and now they know better -- remember who kept you breathing.",
+            "We will not forget it, Exile. I only hope your anger does not eat you alive first.",
             SCRIPT_HABAT_RUTHLESS_DS,
             None,
             vec![rlink(236)],
@@ -1635,8 +1877,8 @@ pub fn apply_204habat_ruthless_hooks(dlg: &mut Dlg) {
         inject_204_reply(
             dlg,
             231,
-            "Keep your credits for Telos. Your debt is settled by restoring this world properly -- see that Czerka never gets another foothold here.",
-            "You ask for endurance rather than praise. My herd will honor that charge.",
+            "Put the credits back into Telos. Your debt is paid when Czerka has no way back in.",
+            "You ask for results rather than praise. My herd will honor that.",
             SCRIPT_HABAT_PRAGMATIC_PURPLE,
             None,
             vec![rlink(236)],
@@ -1655,8 +1897,8 @@ pub fn apply_204moza_ruthless_hooks(dlg: &mut Dlg) {
         inject_204_reply(
             dlg,
             0,
-            "Your mercy toward Czerka's hired vermin is what keeps them circling your doors. Stop pleading with parasites and let someone who knows how to finish a war handle them.",
-            "I... I cannot approve of hatred, Exile, yet I fear our patience has nearly cost us everything. Speak with Chodo -- he will not turn away your aid.",
+            "Your patience is why Czerka's thugs keep circling your doors. Stop pleading and let someone finish them.",
+            "I cannot approve of hatred, Exile, yet waiting has nearly ruined us. Speak with Chodo.",
             SCRIPT_ITHORIAN_RUTHLESS_DS,
             None,
             Vec::new(),
@@ -1669,8 +1911,8 @@ pub fn apply_204moza_ruthless_hooks(dlg: &mut Dlg) {
         inject_204_reply(
             dlg,
             19,
-            "Step aside, Moza. Czerka sent hired killers into your hall because they thought you were helpless -- I am going to paint the walls with them until nobody forgets the mistake.",
-            "May the Force steady your hand... hurry, before they reach Chodo!",
+            "Move aside, Moza. Czerka sent killers in here expecting sheep -- I am going to make sure none walk out.",
+            "Hurry, before they reach Chodo!",
             SCRIPT_MOZA_RUTHLESS_DS,
             Some(("a_local_set", local_30)),
             Vec::new(),
@@ -1678,13 +1920,73 @@ pub fn apply_204moza_ruthless_hooks(dlg: &mut Dlg) {
         inject_204_reply(
             dlg,
             19,
-            "Give me the passkey and keep your people behind cover. I will end the assault cleanly.",
-            "Thank you, Exile. Please -- Chodo's chamber lies straight ahead!",
+            "Give me the passkey and get your people behind cover. I will clear the hall.",
+            "Thank you, Exile. Chodo's chamber is straight ahead!",
             SCRIPT_MOZA_PRAGMATIC_PURPLE,
             Some(("a_local_set", local_30)),
             Vec::new(),
         );
     }
+}
+
+/// Wave 6 Rule 10 VO acting-direction notes for all canonical KOTOR II NPC beats rewritten under
+/// Rules 12 & 13 in `torment_philosophy.rs` (`canonical_no_clone: true` on every retail character).
+pub const VO_ACTING_NOTES: &[ChiasmicVoNote] = &[
+    ChiasmicVoNote {
+        resref: "pr_w6_tp_atr01",
+        dlg_resref: "atris",
+        node_id: "atris_mirror_counter1",
+        speaker_name: "Atris",
+        canonical_no_clone: true,
+        dramatic_stakes: "high_stakes",
+        acting_direction: "Brittle icy snap hiding wounded pride, cutting off the Exile's charge with sharp judicial disdain.",
+        text: "You walked away from Malachor deaf to the Force and called it survival. You are a hollow thing wearing a Jedi's face.",
+    },
+    ChiasmicVoNote {
+        resref: "pr_w6_tp_kre01",
+        dlg_resref: "kreia",
+        node_id: "kreia_will_concession2",
+        speaker_name: "Kreia",
+        canonical_no_clone: true,
+        dramatic_stakes: "high_stakes",
+        acting_direction: "Low, dry, quietly pleased mentor tone -- restrained warning with razor precision, zero melodrama.",
+        text: "Hold onto that question, and keep it away from the Masters. An unchained mind scares them far more than any Sith.",
+    },
+    ChiasmicVoNote {
+        resref: "pr_w6_tp_mnd01",
+        dlg_resref: "mandalore",
+        node_id: "dxun_forge_concession2",
+        speaker_name: "Mandalore",
+        canonical_no_clone: true,
+        dramatic_stakes: "tense",
+        acting_direction: "Gruff veteran soldier pragmatism through helmet comlink -- brief concession, then hard frontier realism.",
+        text: "Maybe. Still, when the next enemy crosses the Rim, it will not care how smart you are -- someone has to hold the line.",
+    },
+    ChiasmicVoNote {
+        resref: "pr_w6_tp_kav01",
+        dlg_resref: "kavar",
+        node_id: "ond_cycle_concession2",
+        speaker_name: "Master Kavar",
+        canonical_no_clone: true,
+        dramatic_stakes: "tense",
+        acting_direction: "Measured, weary Jedi general acknowledging an old student's blunt truth without defensiveness.",
+        text: "You always saw the cracks faster than we did. If we survive Dantooine, the Order cannot rebuild the same walls.",
+    },
+    ChiasmicVoNote {
+        resref: "pr_w6_tp_hab01",
+        dlg_resref: "204habat",
+        node_id: "habat_e231_purple",
+        speaker_name: "Chodo Habat",
+        canonical_no_clone: true,
+        dramatic_stakes: "routine",
+        acting_direction: "Quiet, formal Ithorian dignity -- steady gratitude matched to practical expectations, zero flourish.",
+        text: "You ask for results rather than praise. My herd will honor that.",
+    },
+];
+
+/// Public accessor for `@vo-director` and tests inspecting Rule 10 Wave 6 acting notes.
+pub const fn vo_acting_notes() -> &'static [ChiasmicVoNote] {
+    VO_ACTING_NOTES
 }
 
 /// Convenience export confirming the Purple summary wire event (`6` = `SUMMARY_EVENT_UNDIVIDED`).
@@ -2155,7 +2457,131 @@ mod tests {
         let dossier = epiphany_dossier_summary(&runner.server);
         assert!(dossier.is_ascii());
         assert!(dossier.contains("The Echo of Repeating Crusades"));
-        assert!(dossier.contains("The Clangorous Rapture Beyond"));
+        assert!(dossier.contains("What Waits Beyond the Rim"));
+    }
+
+    #[test]
+    fn chiasmic_ring_forged_belief_and_rules_12_13_invariants() {
+        // 1. Chiasmic Ring 7-beat mirror symmetry (Entry #89)
+        use ChiasmicRingArc::*;
+        for (a, b) in [
+            (OutwardThresholdA, InwardCoreAPrime),
+            (OutwardTelosB, InwardTelosBPrime),
+            (OutwardWorldsC, InwardEchoesCPrime),
+            (FulcrumEnclaveD, FulcrumEnclaveD),
+        ] {
+            assert_eq!(a.mirror_pair(), b);
+            assert_eq!(b.mirror_pair(), a);
+        }
+        assert!(OutwardThresholdA.is_outward() && !OutwardThresholdA.is_inward());
+        assert!(InwardTelosBPrime.is_inward() && !InwardTelosBPrime.is_outward());
+        assert!(!FulcrumEnclaveD.is_inward() && !FulcrumEnclaveD.is_outward());
+        assert_eq!(FulcrumEnclaveD.code(), "D");
+
+        // 2. Forged Belief System covers all 5 creeds incl. read-only PR_OPPOSE_FORCE (Entry #90)
+        let (mut r, _) = test_runner_with_exile("101per", 12, 12, 50);
+        assert_eq!(current_chiasmic_arc(&r.server), OutwardThresholdA);
+        assert_eq!(evaluate_forged_belief(&r).creed, BeliefCreed::Unforged);
+        assert!(!is_opposing_force(&r.server));
+
+        // Light, Dark, Undivided, and independent OpposeTheForce paths
+        assert_eq!(
+            evaluate_belief_profile_core(85, 0, 0, 4, 2, 4, true).creed,
+            BeliefCreed::LightConviction
+        );
+        assert_eq!(
+            evaluate_belief_profile_core(15, 0, 0, 4, 2, 4, true).creed,
+            BeliefCreed::DarkDominion
+        );
+        assert_eq!(
+            evaluate_belief_profile_core(50, 3, 0, 4, 2, 4, true).creed,
+            BeliefCreed::UndividedBalance
+        );
+        // PR_OPPOSE_FORCE overrides independently of Light/Dark alignment (Sec 3.5)
+        set_global(&mut r, GLOBAL_OPPOSE_FORCE, 1);
+        assert!(is_opposing_force(&r.server));
+        let opp = evaluate_forged_belief(&r);
+        assert_eq!(opp.creed, BeliefCreed::OpposeTheForce);
+        assert!(opp.opposes_force && opp.creed.is_forged());
+        assert_eq!(
+            evaluate_belief_profile_core(90, 0, 1, 2, 1, 2, true).creed,
+            BeliefCreed::OpposeTheForce
+        );
+
+        // 3. Rule 12 (Anti-AI-Slop) & Rule 13 (1-2 sentence chunking) enforced mechanically!
+        let banned_slop = [
+            "cosmic ledger",
+            "vibrating along the strands",
+            "clangorous rapture",
+            "symphony",
+            "pendulum",
+            "choir",
+            "tapestry",
+            "embalmed",
+            "palindrome",
+            "chiasmus",
+            "ringing together like one struck bell",
+            "lip of an abyss",
+        ];
+        let check_rule_12_13 = |label: &str, text: &str| {
+            let lower = text.to_ascii_lowercase();
+            for bad in banned_slop {
+                assert!(
+                    !lower.contains(bad),
+                    "Rule 12 slop `{bad}` found in {label}: {text}"
+                );
+            }
+            assert!(
+                !text.contains("\n\n"),
+                "Rule 13 multi-paragraph wall found in {label}: {text}"
+            );
+            assert!(
+                text.len() <= 230,
+                "Rule 13 chunk length ({}) > 230 in {label}: {text}",
+                text.len()
+            );
+            let sentences = text
+                .replace("...", ".")
+                .split(['.', '!', '?'])
+                .filter(|s| !s.trim().is_empty())
+                .count();
+            assert!(
+                sentences <= 2,
+                "Rule 13 too many sentences ({sentences}) in {label}: {text}"
+            );
+        };
+
+        for spec in PHILOSOPHICAL_EPIPHANIES
+            .iter()
+            .chain(WISDOM_CYCLE_EPIPHANIES.iter())
+        {
+            check_rule_12_13(&format!("{}.opening", spec.id), spec.exile_opening);
+            check_rule_12_13(&format!("{}.counter1", spec.id), spec.npc_counter_1);
+            check_rule_12_13(&format!("{}.press", spec.id), spec.exile_press);
+            check_rule_12_13(&format!("{}.concession2", spec.id), spec.npc_concession_2);
+        }
+        for (name, ec, rc) in [("204habat", 241, 268), ("204moza", 33, 35)] {
+            let patched = patch_dialogue_if_needed(name, &synthetic_dlg(name, ec, rc)).unwrap();
+            for (i, n) in patched.entries.iter().skip(ec).enumerate() {
+                let s = std::str::from_utf8(&n.text.as_ref().unwrap().strings[0].1).unwrap();
+                check_rule_12_13(&format!("{name}.injE{i}"), s);
+            }
+            for (i, n) in patched.replies.iter().skip(rc).enumerate() {
+                let s = std::str::from_utf8(&n.text.as_ref().unwrap().strings[0].1).unwrap();
+                if !s.is_empty() {
+                    check_rule_12_13(&format!("{name}.injR{i}"), s);
+                }
+            }
+        }
+
+        // 4. Rule 10 Wave 6 VO acting notes verified pure ASCII & canonical_no_clone safe!
+        assert!(!vo_acting_notes().is_empty());
+        for note in vo_acting_notes() {
+            assert!(note.resref.len() <= 16 && note.resref.is_ascii());
+            assert!(note.canonical_no_clone, "retail KOTOR II NPC {} must be canonical_no_clone", note.speaker_name);
+            assert!(note.acting_direction.len() >= 40 && note.acting_direction.is_ascii());
+            assert!(note.text.is_ascii());
+        }
     }
 
     #[test]

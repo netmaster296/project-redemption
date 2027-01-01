@@ -71,8 +71,9 @@ use crate::telos_palindrome::{
     PAL_BIT_MALACHOR_MIRROR, PAL_BIT_RAVAGER_OPS, PAL_BIT_SIEGE_MARSHALED, PAL_BIT_VISAS_ACK,
 };
 use crate::torment_philosophy::{
-    GLOBAL_ALIGN_CHOICE_M, GLOBAL_PHIL_EPIPH, GLOBAL_PHIL_EPIPH2, GLOBAL_PHIL_TIER,
-    exile_effective_intelligence, exile_effective_wisdom,
+    BeliefCreed, ChiasmicVoNote, GLOBAL_ALIGN_CHOICE_M, GLOBAL_PHIL_EPIPH, GLOBAL_PHIL_EPIPH2,
+    GLOBAL_PHIL_TIER, evaluate_forged_belief, exile_effective_intelligence,
+    exile_effective_wisdom, is_opposing_force,
 };
 
 // =================================================================================================
@@ -220,6 +221,7 @@ const S_C_EM_REV_DS: &str = "pr_em_c_rvd";
 const S_C_EM_WIS16: &str = "pr_em_c_w16";
 const S_C_EM_INT16: &str = "pr_em_c_i16";
 const S_C_EM_WI18: &str = "pr_em_c_wi18";
+const S_C_EM_OPPOSE: &str = "pr_em_c_opp";
 const S_C_EM_O1: &str = "pr_em_c_o1";
 const S_C_EM_O2: &str = "pr_em_c_o2";
 const S_C_EM_O3: &str = "pr_em_c_o3";
@@ -242,7 +244,7 @@ pub const ALL_CYCLES_GLOBALS: [&str; 5] = [
     GLOBAL_EMP_OUTCOME,
 ];
 
-pub const ALL_CYCLES_RESREFS: [&str; 41] = [
+pub const ALL_CYCLES_RESREFS: [&str; 42] = [
     "pr_cyc_arch",
     "pr_emp_gate",
     DLG_CYCLES_ARCHIVE,
@@ -272,6 +274,7 @@ pub const ALL_CYCLES_RESREFS: [&str; 41] = [
     S_C_EM_WIS16,
     S_C_EM_INT16,
     S_C_EM_WI18,
+    S_C_EM_OPPOSE,
     S_C_EM_O1,
     S_C_EM_O2,
     S_C_EM_O3,
@@ -369,49 +372,49 @@ pub const CYCLE_CLUES: [CycleClueSpec; 8] = [
         bit: CYCLE_A_PERAGUS_WOUND,
         theater: "Peragus / Harbinger",
         title: "The Wound Echo",
-        echo_note: "Organic trauma imprints even on silent droids and empty decks; Malachor never ended.",
+        echo_note: "Dead stations and broken droids still carry the weight of Malachor.",
     },
     CycleClueSpec {
         bit: CYCLE_A_TELOS_GOLEM,
         theater: "Telos Military Sublevel",
         title: "The Golem's Law of Conflict",
-        echo_note: "Even an awakened war-machine deduced that conflict repeats until what endures is sharpened.",
+        echo_note: "Even a damaged war-machine saw that conflict repeats until something breaks it.",
     },
     CycleClueSpec {
         bit: CYCLE_A_ATRIS_ARCHIVE,
         theater: "Telos Polar Academy",
         title: "Repeating Crusades",
-        echo_note: "Atris froze Jedi certainty in ice, only to invite the exact Sith whispers she swore to bury.",
+        echo_note: "Atris sealed herself in ice and invited the exact Sith voices she swore to bury.",
     },
     CycleClueSpec {
         bit: CYCLE_A_NAR_REFUGEES,
         theater: "Nar Shaddaa Refugee Sector",
-        title: "Echo of Mass Suffering",
-        echo_note: "Every war's castoffs gather in one pit, amplifying yesterday's atrocities into tomorrow's blades.",
+        title: "Mass Suffering",
+        echo_note: "War's castoffs gather in one pit, feeding the next conflict before the last one cools.",
     },
     CycleClueSpec {
         bit: CYCLE_A_DXUN_ONDERON,
         theater: "Dxun / Onderon",
         title: "The Mandalorian War Cycle",
-        echo_note: "From Freedon Nadd to Exar Kun to Mandalore and Vaklu, every crusade invents the counter-force that breaks it.",
+        echo_note: "From Freedon Nadd to Mandalore and Vaklu, every crusade builds the enemy that breaks it.",
     },
     CycleClueSpec {
         bit: CYCLE_A_DANTOOINE_MIKAL,
         theater: "Dantooine Enclave",
         title: "Mikal's Historical Thesis",
-        echo_note: "Jedi schisms and Republic fiscal collapse strike in paired waves whenever the Order fears change.",
+        echo_note: "Jedi splits and Republic fiscal collapse strike in paired waves.",
     },
     CycleClueSpec {
         bit: CYCLE_A_KORRIBAN_REVAN,
         theater: "Korriban Secret Tomb",
         title: "Revan's Necessary Shadow",
-        echo_note: "Revan did not fall from blind appetite; he hardened the galaxy for an older storm waiting past the Rim.",
+        echo_note: "Revan turned to conquest to harden the galaxy against an older threat past the Rim.",
     },
     CycleClueSpec {
         bit: CYCLE_A_GOTO_RESONANCE,
         theater: "Outer Rim / Ebon Hawk",
         title: "Macro-Echo Convergence",
-        echo_note: "Every economic crisis and Force fault line bends toward one unseen gravity well beyond charted space.",
+        echo_note: "Every Rim crisis bends toward one unseen point beyond charted space.",
     },
 ];
 
@@ -817,41 +820,36 @@ pub fn custom_journal_entry(plot_id: &str, state: i64) -> Option<(&'static str, 
     if plot_id.eq_ignore_ascii_case(JRL_CYCLES_ECHOES) {
         let (body, done) = match state {
             10 => (
-                "Through meditation at the Ebon Hawk's archive console, you recognized the first \
-                 thread: the Force does not let war end when the fleets go silent. Trauma imprints \
-                 on worlds, droids, and survivors alike, asking one question across the Rim -- what \
-                 breaks an echo that the Force itself repeats?",
+                "At the Ebon Hawk's archive console, you traced the first thread: war does not end \
+                 when the shooting stops. The question stays sharp -- what breaks an echo the \
+                 Force itself repeats?",
                 false,
             ),
             20 => (
-                "Four galactic echoes now align in clear geometry. Exar Kun's shadow, the \
-                 Mandalorian crucible, Revan's calculated hardening, and the displaced millions of \
-                 the Outer Rim are not separate tragedies; they are consecutive swings of the same \
-                 repeating pendulum.",
+                "Four theaters now line up: Exar Kun, the Mandalorian Wars, Revan's fall, and the \
+                 wreckage of the Outer Rim. Each war wrote the terms of the next.",
                 false,
             ),
             30 => (
-                "Six echoes across Republic space point outward past the farthest hyperlanes. The \
-                 wars shattering the Republic are not drifting at random -- their shockwaves bend \
-                 toward an unseen gravitational center in Unknown Space.",
+                "Six echoes across Republic space point outward past the farthest hyperlanes. \
+                 Something beyond the Outer Rim is pulling every crisis toward one bearing.",
                 false,
             ),
             40 => (
-                "With Force Sight opened across the full breadth of your journey, you heard the \
-                 truth beyond the Rim: the True Sith Empire has spent centuries tuning galactic \
-                 conflict into a clangorous rapture of echoes. The Threshold of the Unknown Regions \
-                 now answers your frequency.",
+                "With Force Sight opened across your whole trail, you heard the True Sith Empire \
+                 beyond the Rim feeding on the galaxy's repeating wars. The Threshold of the \
+                 Unknown Regions now answers you.",
                 false,
             ),
             50.. => (
                 "You carried every echo of the Rim to the Threshold of Unknown Space and answered \
-                 the Sith Emperor himself across the void. Whatever war gathers beyond the stars, \
-                 you no longer walk blind inside someone else's Cycle.",
+                 the Sith Emperor across the void. Whatever gathers beyond the stars, you no \
+                 longer walk into it blind.",
                 true,
             ),
             _ => (
-                "Recurring echoes of war and loss vibrate across the worlds you have visited. \
-                 Meditate at the Ebon Hawk's archive console to examine what binds them together.",
+                "Recurring echoes of war and loss linger across the worlds you have visited. \
+                 Check the Ebon Hawk's archive console to review what connects them.",
                 false,
             ),
         };
@@ -860,38 +858,35 @@ pub fn custom_journal_entry(plot_id: &str, state: i64) -> Option<(&'static str, 
     if plot_id.eq_ignore_ascii_case(JRL_EMP_EPILOGUE) {
         let (body, done) = match state {
             10 => (
-                "The Threshold of the Unknown Regions has awakened. Step to the resonant beacon on \
-                 the Ebon Hawk bridge or within Malachor's Trayus Core to confront the author of \
-                 the Sith Empire's clangorous rapture across the void.",
+                "The Threshold of the Unknown Regions is open. Use the beacon on the Ebon Hawk or \
+                 within Malachor's Trayus Core to answer the Sith Emperor across the void.",
                 false,
             ),
             20 => (
-                "Epilogue -- Breaker of the Repeating Echo: Across the void of Unknown Space, you \
-                 refuted both the Force's pendulum and the Sith Emperor's engineered hunger. An \
-                 unchained mortal will cannot be conducted like an instrument.",
+                "Epilogue -- Breaker of the Repeating Echo: Across Unknown Space, you refused both \
+                 the Force's cycle and the Sith Emperor's design. Your choices remain your own.",
                 true,
             ),
             30 => (
-                "Epilogue -- Torchbearer Beyond the Rim: You defied the silence of Nathema with the \
-                 living bonds forged across Telos, Nar Shaddaa, Onderon, and Dantooine, charting a \
-                 course past the Outer Rim to stand beside Revan.",
+                "Epilogue -- Torchbearer Beyond the Rim: You met the silence of Nathema with the \
+                 bonds built across Telos, Nar Shaddaa, Onderon, and Dantooine, charting a course \
+                 past the Rim to find Revan.",
                 true,
             ),
             40 => (
-                "Epilogue -- Sovereign of the Living Wound: You turned your survival of Malachor \
-                 straight back against the Emperor's focused rapture, marking Dromund Kaas as the \
-                 next crucible where only one will shall endure.",
+                "Epilogue -- Sovereign of the Living Wound: You turned Malachor's survival straight \
+                 back at the Emperor, marking Dromund Kaas as the next ground where only one will \
+                 remains standing.",
                 true,
             ),
             50.. => (
-                "Epilogue -- The Unbound Variable: Through cold clarity and deep Force perception, \
-                 you proved that the Emperor's immortality depends on the very Cycle of Rim wars he \
-                 claims to transcend. Unable to answer without proving you right, he withdrew his \
-                 voice across the dark -- leaving you the one variable his empire cannot predict.",
+                "Epilogue -- The Unbound Variable: You proved the Emperor depends on the exact Rim \
+                 wars he claims to stand above. Unable to answer without proving your point, he \
+                 withdrew across the dark.",
                 true,
             ),
             _ => (
-                "A distant resonance answers from beyond charted space.",
+                "A distant signal answers from beyond charted space.",
                 false,
             ),
         };
@@ -1047,7 +1042,8 @@ fn launch_dialogue_direct(runner: &mut Runner, target_owner: u32, dlg_resref: &s
 /// live tier & convergence seal counts (zero stale text!).
 fn refresh_active_archive_dlg(runner: &mut Runner) {
     let snap = snapshot(runner);
-    let fresh = Rc::new(build_cycles_archive_dlg(&snap));
+    let creed = evaluate_forged_belief(runner).creed;
+    let fresh = Rc::new(build_cycles_archive_dlg_with_creed(&snap, creed));
     runner
         .server
         .dialogue
@@ -1064,7 +1060,8 @@ fn refresh_active_archive_dlg(runner: &mut Runner) {
 pub fn register_dialogues(runner: &mut Runner) {
     ensure_globals(runner);
     let snap = snapshot(runner);
-    let archive_dlg = build_cycles_archive_dlg(&snap);
+    let creed = evaluate_forged_belief(runner).creed;
+    let archive_dlg = build_cycles_archive_dlg_with_creed(&snap, creed);
     let emp_dlg = build_emperor_meet_dlg();
     runner
         .server
@@ -1423,6 +1420,7 @@ pub fn run_custom_dialogue_script(
             exile_effective_wisdom(runner) >= REQ_EMP_STALEMATE_STAT
                 && exile_effective_intelligence(runner) >= REQ_EMP_STALEMATE_STAT,
         ))),
+        S_C_EM_OPPOSE => Some(Some(i32::from(is_opposing_force(&runner.server)))),
         S_C_EM_O1 => Some(Some(i32::from(
             get_global(&runner.server, GLOBAL_EMP_OUTCOME) == EMP_OUTCOME_REFUTED_CYCLE,
         ))),
@@ -1661,20 +1659,27 @@ fn wrap_dlg(resref: &str, starting: Vec<Link>, entries: Vec<Node>, replies: Vec<
 /// Formats a pure-ASCII, diegetic chronicle of discovered Cycle echoes and remaining convergence
 /// milestones for the Ebon Hawk Meditative Archive Console.
 pub fn format_archive_chronicle(snap: &CyclesSnapshot) -> String {
+    format_archive_chronicle_with_creed(snap, BeliefCreed::Unforged)
+}
+
+/// Formats the Meditative Archive Console chronicle with the Exile's live Forged Belief creed.
+pub fn format_archive_chronicle_with_creed(snap: &CyclesSnapshot, creed: BeliefCreed) -> String {
     let mut lines = Vec::new();
+    let creed_suffix = if creed.is_forged() {
+        format!(" | Creed: {}", creed.label())
+    } else {
+        String::new()
+    };
     lines.push(format!(
-        "MEDITATIVE ARCHIVE -- {} (Tier {}/4 | Echoes: {}/8 | Convergence Seals: {}/6)",
+        "MEDITATIVE ARCHIVE -- {} (Tier {}/4 | Echoes: {}/8 | Seals: {}/6{})",
         cycle_tier_label(snap.tier),
         snap.tier,
         snap.clue_count,
-        snap.gate_count
+        snap.gate_count,
+        creed_suffix
     ));
-    lines.push(String::new());
     if snap.clue_count == 0 {
-        lines.push(
-            "The starchart hums quietly. Walk the wounded worlds of the Rim and return once the Force begins to answer back."
-                .to_string(),
-        );
+        lines.push("No planetary echoes logged yet. Walk the Rim worlds and return.".to_string());
     } else {
         for clue in &CYCLE_CLUES {
             if (snap.mask_a & clue.bit) != 0 {
@@ -1684,28 +1689,26 @@ pub fn format_archive_chronicle(snap: &CyclesSnapshot) -> String {
     }
     let mut pending = Vec::new();
     if (snap.mask_b & CYCLE_B_TELOS_POLITICS) == 0 {
-        pending.push("Telos Surface Disputes and Land Court Verdict");
+        pending.push("Telos Surface Politics and Court");
     }
     if (snap.mask_b & CYCLE_B_TORMENT_PHIL) == 0 {
-        pending.push("Unchained Witness Philosophical Mastery");
+        pending.push("Unchained Witness Mastery");
     }
     if (snap.mask_b & CYCLE_B_DUAL_COMPANIONS) == 0 {
-        pending.push("Brianna and Mikal's Joint Counsel and Historical Synthesis");
+        pending.push("Brianna and Mikal Insights");
     }
     if (snap.mask_b & CYCLE_B_PALINDROME_SIEGE) == 0 {
-        pending.push("Return to Telos and the Ravager Convergence");
+        pending.push("Return to Telos and Ravager");
     }
     if (snap.mask_b & CYCLE_B_MALACHOR_CORE) == 0 {
-        pending.push("Trayus Core Reckoning on Malachor V");
+        pending.push("Malachor Trayus Core");
     }
     if (snap.mask_b & CYCLE_B_RAPTURE_SIGHT) == 0 {
-        pending.push("Force Sight Perception of the Clangorous Rapture (WIS 18 + INT 18)");
+        pending.push("Force Sight Perception (WIS 18 + INT 18)");
     }
     if !pending.is_empty() {
-        lines.push(String::new());
-        lines.push(format!("Unsealed Convergence Threads: {}.", pending.join("; ")));
+        lines.push(format!("Unsealed Threads: {}.", pending.join("; ")));
     } else if snap.emp_unlocked {
-        lines.push(String::new());
         lines.push(format!(
             "Threshold of the Unknown Regions: OPEN ({}).",
             snap.outcome.title()
@@ -1718,13 +1721,14 @@ pub fn format_archive_chronicle(snap: &CyclesSnapshot) -> String {
 ///
 /// `E0` is strictly tier-agnostic and location-neutral (never bakes stale tier numbers across
 /// mid-session loops), while `E1` refreshes live on every synthesis action via
-/// `refresh_active_archive_dlg`.
+/// `refresh_active_archive_dlg`. Every archive reflection is chunked per Rule 13 (1-2 sentences).
 pub fn build_cycles_archive_dlg(snap: &CyclesSnapshot) -> Dlg {
-    let chronicle = format_archive_chronicle(snap);
-    let root_text = "A quiet resonance hums across the Meditative Archive Console. Every world \
-         you have walked leaves a vibration through the Force -- as though history itself were \
-         repeating a single unfinished note.\n\n\
-         Choose how to examine the echoes you have gathered.";
+    build_cycles_archive_dlg_with_creed(snap, BeliefCreed::Unforged)
+}
+
+pub fn build_cycles_archive_dlg_with_creed(snap: &CyclesSnapshot, creed: BeliefCreed) -> Dlg {
+    let chronicle = format_archive_chronicle_with_creed(snap, creed);
+    let root_text = "The Meditative Archive Console hums quietly. Choose how to review the echoes you have logged.";
 
     let entries = vec![
         // E0: Tier-agnostic main menu (S_A_SYNC refreshes campaign bits & live E1 chronicle; zero free rewards!)
@@ -1740,7 +1744,7 @@ pub fn build_cycles_archive_dlg(snap: &CyclesSnapshot) -> Dlg {
                 link(5, S_C_T2_LOCK),   // Tier 2 locked hint
                 link(6, S_C_T3_RDY),    // Tier 3 via WIS 17 + INT 17
                 link(7, S_C_T3_LOCK),   // Tier 3 locked hint
-                link(8, S_C_T4_RDY),    // Tier 4 Clangorous Rapture (Force Sight + WIS 18 + INT 18 + all 5 gates)
+                link(8, S_C_T4_RDY),    // Tier 4 Threshold unlock (Force Sight + WIS 18 + INT 18 + all 5 gates)
                 link(9, S_C_T4_LOCK),   // Tier 4 locked hint
                 link(10, S_C_EMP_OPEN), // Threshold Open note / direct transition
                 rlink(11),              // Step away
@@ -1748,162 +1752,133 @@ pub fn build_cycles_archive_dlg(snap: &CyclesSnapshot) -> Dlg {
         ),
         // E1: Live-refreshed chronicle readout
         entry_node(&chronicle, "", vec![rlink(12), rlink(11)]),
-        // E2: Tier 1 WIS 14 synthesis committed
+        // E2: Tier 1 WIS 14 synthesis committed (Rule 13: 2 crisp sentences)
         entry_node(
-            "Tier 1/4 -- Echoes Perceived.\n\n\
-             You close your eyes and listen beneath the hum of the Force. Peragus, Telos, Malachor \
-             -- the pain does not fade when the dead fall silent. It lingers like a struck hull, \
-             forcing the living to answer the same wound again and again. One question \
-             crystallizes in the stillness: what breaks an echo that the Force itself repeats?",
+            "Peragus, Telos, Malachor -- the pain does not stop when the fleets go dark. One question stays clear: what breaks an echo the Force itself repeats?",
             "",
             vec![rlink(12), rlink(11)],
         ),
-        // E3: Tier 1 INT 14 synthesis committed
+        // E3: Tier 1 INT 14 synthesis committed (Rule 13: 2 crisp sentences)
         entry_node(
-            "Tier 1/4 -- Echoes Perceived.\n\n\
-             You lay the sensor logs and war records side by side. Every crisis in this sector is \
-             not an accident -- it is the structural debt of the war before it. Victory without \
-             reckoning writes the blueprint of the next collapse. One question sharpens like a \
-             blade: what breaks an echo that the Force itself repeats?",
+            "Laid side by side, every crisis in this sector is the unpaid bill of the war before it. One question remains: what breaks an echo the Force itself repeats?",
             "",
             vec![rlink(12), rlink(11)],
         ),
         // E4: Tier 1 locked feedback
         entry_node(
-            "Fragments drift through memory, too faint to bind into a single law. Gather at least \
-             two planetary echoes and sharpen your Wisdom or Intelligence to 14 before attempting \
-             the first synthesis.",
+            "The records are still too thin to bind together. Log at least two planetary echoes and reach Wisdom or Intelligence 14 first.",
             "",
             vec![rlink(12), rlink(11)],
         ),
-        // E5: Tier 2 WIS 16 + INT 16 synthesis committed
+        // E5: Tier 2 WIS 16 + INT 16 synthesis committed (Rule 13: 2 crisp sentences)
         entry_node(
-            "Tier 2/4 -- Patterns of Conflict.\n\n\
-             Four theaters snap into stark symmetry. Exar Kun's shadow bred the Republic's fear; \
-             that fear invited the Mandalorian crucible; that crucible forged Revan and Malachor; \
-             and Malachor hollowed out both Jedi and Sith alike. Neither blind Light orthodoxy nor \
-             blind Dark appetite leaves the circle -- they are opposite swings of one pendulum.",
+            "Exar Kun bred the Council's fear, that fear invited the Mandalorians, and the war forged Malachor. Blind Light and blind Dark keep feeding the same circle.",
             "",
             vec![rlink(12), rlink(11)],
         ),
         // E6: Tier 2 locked feedback
         entry_node(
-            "The pattern remains incomplete. Trace at least four planetary echoes across the Rim \
-             and reach both Wisdom 16 and Intelligence 16 to map the repeating pendulum of conflict.",
+            "The pattern is still incomplete. Trace four planetary echoes and reach both Wisdom 16 and Intelligence 16 first.",
             "",
             vec![rlink(12), rlink(11)],
         ),
-        // E7: Tier 3 WIS 17 + INT 17 synthesis committed
+        // E7: Tier 3 WIS 17 + INT 17 synthesis committed (Rule 13: 2 crisp sentences)
         entry_node(
-            "Tier 3/4 -- The Repeating Cycle.\n\n\
-             Six echoes now hum in dreadful harmony, and the starchart reveals what neither the \
-             Council nor Kreia dared name aloud. The shocks tearing through Republic space are not \
-             radiating outward at random -- they bend inward toward a single bearing beyond the \
-             Outer Rim, as though an unseen empire were tuning every war to ring louder than the last.",
+            "Six echoes line up on the starchart, and none of them drift at random. Every shockwave bends toward one bearing beyond the Outer Rim.",
             "",
             vec![rlink(12), rlink(11)],
         ),
         // E8: Tier 3 locked feedback
         entry_node(
-            "Something vast waits behind these repetitions, yet the bearing stays blurred. Gather \
-             at least six planetary echoes and reach both Wisdom 17 and Intelligence 17 to trace \
-             the Repeating Cycle to its focal point.",
+            "The bearing past the Rim is still blurred. Log six planetary echoes and reach both Wisdom 17 and Intelligence 17 first.",
             "",
             vec![rlink(12), rlink(11)],
         ),
-        // E9: Tier 4 Clangorous Rapture synthesis committed -> UNLOCKS PR_EMP_UNLOCK = 1!
+        // E9: Tier 4 Beat 1 (Rule 13 chunked: 2 sentences -> R14 [Continue] -> E12)
         entry_node(
-            "Tier 4/4 -- The Clangorous Rapture Beyond.\n\n\
-             You open Force Sight along the entire scar of your journey -- Telos reconciled, every \
-             dogma stripped bare, Brianna's warrior clarity paired with Mikal's historical eye, the \
-             Ravager broken, and Malachor answered. Past the dark edge of the Rim, you hear it at \
-             last: the True Sith Empire focusing centuries of imperial will into a clangorous \
-             rapture of echoes, shaking the galaxy until it forgets how to stand.\n\n\
-             Your own stillness rings back across ten thousand light-years. Somewhere beyond the \
-             charted stars, an ancient presence turns its gaze toward you. The Threshold of the \
-             Unknown Regions has awakened right beside you -- step directly into the channel now, \
-             or approach the glowing Threshold beacon whenever you are ready.",
+            "With Force Sight open across every world you walked, you hear what sits past the Rim. An older Sith empire has spent centuries feeding on this galaxy's repeating wars.",
             "",
-            vec![link(13, S_C_EMP_OPEN), rlink(11)],
+            vec![rlink(14)],
         ),
         // E10: Tier 4 locked feedback
         entry_node(
-            "The signal past the Outer Rim resists a half-finished mind. To perceive the Sith \
-             Empire's clangorous rapture and open the Threshold of the Unknown Regions, you must \
-             possess Force Sight, reach both Wisdom 18 and Intelligence 18, and seal all five \
-             convergence threads: Telos Surface Politics and Court, Unchained Witness philosophy, \
-             Brianna and Mikal's joint insights, the Telos Palindrome siege, and Malachor's Core.",
+            "The bearing past the Rim resists a half-finished mind. Seal all five convergence threads with Force Sight, Wisdom 18, and Intelligence 18 first.",
             "",
             vec![rlink(12), rlink(11)],
         ),
         // E11: Threshold already open reminder (also offers direct entry into pr_emp_meet!)
         entry_node(
-            "The Threshold of the Unknown Regions stands open beside the cockpit corridor aboard \
-             the Ebon Hawk and upon Malachor V's Trayus Core dais. Open the channel directly from \
-             here or step to the glowing beacon to confront the author of the Sith Empire's echoes \
-             across the void.",
+            "The Threshold of the Unknown Regions is open beside the bridge and on Malachor's dais. Step through here or use the beacon whenever you are ready.",
             "",
             vec![link(13, S_C_EMP_OPEN), rlink(12), rlink(11)],
+        ),
+        // E12: Tier 4 Beat 2 (Rule 13 chunked continuation -> offers direct Emperor launch!)
+        entry_node(
+            "Your stillness carries back across the dark, and something ancient turns its gaze toward you. The Threshold of the Unknown Regions is open right beside you.",
+            "",
+            vec![link(13, S_C_EMP_OPEN), rlink(11)],
         ),
     ];
 
     let replies = vec![
         // R0 -> E1
-        reply_node("Review the chronicle of perceived echoes and convergence seals.", "", vec![rlink(1)]),
+        reply_node("Review logged echoes and convergence seals.", "", vec![rlink(1)]),
         // R1 -> E2 (Commit Tier 1 via WIS 14)
         reply_node(
-            "[Wisdom 14] Listen past the noise of battle -- trace how grief and trauma echo in the Force.",
+            "[Wisdom 14] Listen beneath the noise -- trace how war trauma lingers in the Force.",
             S_A_T1_WIS,
             vec![rlink(2)],
         ),
         // R2 -> E3 (Commit Tier 1 via INT 14)
         reply_node(
-            "[Intelligence 14] Cross-reference the sector logs -- deduce how each war manufactures its successor.",
+            "[Intelligence 14] Cross-reference the logs -- deduce how each war creates the next.",
             S_A_T1_INT,
             vec![rlink(3)],
         ),
         // R3 -> E4 (Tier 1 locked)
-        reply_node("Attempt to bind the first echoes together. [Requires 2 Echoes and WIS 14 or INT 14]", "", vec![rlink(4)]),
+        reply_node("Connect the first echoes. [Requires 2 Echoes and WIS 14 or INT 14]", "", vec![rlink(4)]),
         // R4 -> E5 (Commit Tier 2 via WIS 16 + INT 16)
         reply_node(
-            "[Wisdom 16 + Intelligence 16] Map the Patterns of Conflict -- prove Light and Dark crusades feed one pendulum.",
+            "[Wisdom 16 + Intelligence 16] Map how Jedi and Sith wars keep feeding the same circle.",
             S_A_T2,
             vec![rlink(5)],
         ),
         // R5 -> E6 (Tier 2 locked)
-        reply_node("Map the deeper pattern across the Rim. [Requires 4 Echoes, WIS 16, INT 16]", "", vec![rlink(6)]),
+        reply_node("Map the deeper Rim pattern. [Requires 4 Echoes, WIS 16, INT 16]", "", vec![rlink(6)]),
         // R6 -> E7 (Commit Tier 3 via WIS 17 + INT 17)
         reply_node(
-            "[Wisdom 17 + Intelligence 17] Follow the Repeating Cycle -- trace where every galactic shockwave bends.",
+            "[Wisdom 17 + Intelligence 17] Trace where every Rim shockwave points.",
             S_A_T3,
             vec![rlink(7)],
         ),
         // R7 -> E8 (Tier 3 locked)
-        reply_node("Trace the Repeating Cycle to its source. [Requires 6 Echoes, WIS 17, INT 17]", "", vec![rlink(8)]),
+        reply_node("Trace the pattern to its source. [Requires 6 Echoes, WIS 17, INT 17]", "", vec![rlink(8)]),
         // R8 -> E9 (Commit Tier 4 + PR_EMP_UNLOCK = 1!)
         reply_node(
-            "[Force Sight + Wisdom 18 + Intelligence 18] Pierce the veil beyond the Rim -- answer the Clangorous Rapture of Echoes.",
+            "[Force Sight + Wisdom 18 + Intelligence 18] Look past the Outer Rim toward what is listening back.",
             S_A_T4_RAPT,
             vec![rlink(9)],
         ),
         // R9 -> E10 (Tier 4 locked)
         reply_node(
-            "Reach beyond the Outer Rim toward the source of the echoes. [Requires All 5 Convergence Seals, Force Sight, WIS 18, INT 18]",
+            "Reach beyond the Outer Rim. [Requires All 5 Seals, Force Sight, WIS 18, INT 18]",
             "",
             vec![rlink(10)],
         ),
         // R10 -> E11 (Threshold already open)
-        reply_node("Verify the Threshold of the Unknown Regions bearing.", "", vec![rlink(11)]),
+        reply_node("Check the Threshold of the Unknown Regions bearing.", "", vec![rlink(11)]),
         // R11 -> Exit
-        reply_node("Step back from the Meditative Archive Console.", "", vec![]),
+        reply_node("Step back from the console.", "", vec![]),
         // R12 -> Return to root
-        reply_node("Continue meditating at the archive overview.", "", vec![rlink(0)]),
+        reply_node("Return to the archive overview.", "", vec![rlink(0)]),
         // R13 -> Step straight into pr_emp_meet (closes archive and launches Emperor confrontation!)
         reply_node(
-            "Step straight into the Threshold of the Unknown Regions (Confront the Sith Emperor).",
+            "Step into the Threshold of the Unknown Regions.",
             S_A_OPEN_EMP,
             vec![],
         ),
+        // R14 -> Tier 4 Beat 1 -> Beat 2 continuation
+        reply_node("[Continue]", "", vec![rlink(12)]),
     ];
 
     wrap_dlg(DLG_CYCLES_ARCHIVE, vec![rlink(0)], entries, replies)
@@ -1999,48 +1974,36 @@ pub fn cycles_echoes_vo_manifest() -> [CyclesEchoesVoEntry; 10] {
 
 /// Builds the Postgame Socratic Confrontation with the Sith Emperor (`pr_emp_meet`).
 ///
-/// Not a cheap boss fight -- a multi-act Planescape: Torment-caliber philosophical reckoning across
-/// the void dissecting the True Sith Empire's *clangorous rapture of echoes*, Revan's crossing of
-/// the Rim (dynamically branched at runtime via `S_C_EM_REV_DS` reading `101PER_Revan_End`), and
-/// *"What breaks an echo that the Force itself repeats?"*
+/// Preserves 100% verbatim subtitle-to-audio parity on all 10 live git-tracked bespoke Emperor
+/// Orpheus-3B recordings (`pack/override/pr_emp_vo_{01..05,07..09,11,12}.{wav,lip}`, stripping
+/// only unspeaking narrator fluff from those subtitle boxes), while scrubbing & chunking every
+/// silent node under Rules 12 & 13 and adding the read-only `[Oppose the Force]` (`PR_OPPOSE_FORCE`)
+/// path (`E14`, staged with `sound = ""` in `VO_ACTING_NOTES` for Wave 6 synthesis).
 pub fn build_emperor_meet_dlg() -> Dlg {
-    let revan_ds_text = "Revan understood the arithmetic of empires better than any Jedi who ever \
-         lived. When he returned from Dromund Kaas, he did not mean to destroy the Republic -- he \
-         meant to break its soft spine and reforge it into a fortress hard enough to survive my \
-         return. Even in rebellion, he spoke my grammar. Ambition always kneels to the older \
-         architecture.";
+    let revan_ds_text = EMP_VO_05_TEXT;
     let revan_ls_text = "Revan walked back out of the dark carrying a fragile hope that a healed \
          Republic could endure what waited past the Rim. Yet when his memories returned, he left \
          his friends, his fleet, and his peace behind to walk alone into my shadow. Even your \
          brightest champion knew that kindness in known space cannot quiet the storm I have built.";
+    let emp_e8_verbatim = format!("{EMP_VO_06_TEXT} {EMP_VO_10_TEXT}");
 
     let entries = vec![
-        // E0: Opening confrontation across Unknown Space (only when PR_EMP_OUTCOME == 0)
+        // E0: Opening confrontation across Unknown Space (1:1 verbatim with pr_emp_vo_01.wav)
         voiced_entry(
-            "Silence falls across the stars, and then a voice answers -- neither loud nor hurried, \
-             like the weight of an ocean pressing against glass.\n\n\
-             \"So the quiet wound finally learned to listen. Traya believed she could deafen the \
-             Force by breaking one world. She never understood that a single death is merely a \
-             whisper. Beyond your borders, my empire has listened for a thousand years -- and for \
-             a thousand years, we have shaped every cry from your galaxy into a single chord.\"",
+            EMP_VO_01_TEXT,
             "pr_emp_vo_01",
             "",
             vec![
-                link(0, S_C_EM_WIS16),  // [WIS 16] Name the clangorous rapture & his fear of silence
+                link(0, S_C_EM_WIS16),  // [WIS 16] Name his fear of silence
                 link(1, S_C_EM_INT16),  // [INT 16] Dismantle his war-engine logic
                 rlink(2),               // Ask about Revan's crossing (runtime S_C_EM_REV_DS branch)
                 rlink(3),               // Step straight to the final question
                 rlink(10),              // Withdraw without committing (Escape-safe!)
             ],
         ),
-        // E1: Response to [WIS 16] Clangorous Rapture probe
+        // E1: Response to [WIS 16] probe (1:1 verbatim with pr_emp_vo_03.wav)
         voiced_entry(
-            "\"You hear clearly -- clearer than Revan did when he first knelt in my citadel. Yes. \
-             What you call a clangorous rapture of echoes is not chaos; it is resonance. We nudged \
-             the Mandalorians to test your border. We watched your Jedi fracture between cowardice \
-             and zealotry. Every crusade, every refugee pit, every hollow survivor feeds the same \
-             vast symphony of dread. By the time my armadas cross the Rim, the Republic will \
-             already have defeated itself.\"",
+            EMP_VO_03_TEXT,
             "pr_emp_vo_03",
             "",
             vec![
@@ -2050,13 +2013,9 @@ pub fn build_emperor_meet_dlg() -> Dlg {
                 rlink(10),
             ],
         ),
-        // E2: Response to [INT 16] Structural contradiction probe
+        // E2: Response to [INT 16] structural contradiction probe (1:1 verbatim with pr_emp_vo_04.wav)
         voiced_entry(
-            "\"A clever deduction -- worthy of a Republic tactician, and fatally short-sighted. \
-             Yes, pressure tempers an occasional blade. Exar Kun burned bright and vanished. \
-             Mandalore shattered on Malachor. Revan sits bound in the dark. Heroes spend one brief \
-             lifetime defying the Cycle; an empire waits centuries for their children to forget why \
-             they fought. You mistake a single defiant wave for a change in the tide.\"",
+            EMP_VO_04_TEXT,
             "pr_emp_vo_04",
             "",
             vec![
@@ -2066,7 +2025,7 @@ pub fn build_emperor_meet_dlg() -> Dlg {
                 rlink(10),
             ],
         ),
-        // E3: Response about Dark Side Revan (`101PER_Revan_End >= 1`)
+        // E3: Response about Dark Side Revan (`101PER_Revan_End >= 1`, 1:1 verbatim with pr_emp_vo_05.wav)
         voiced_entry(
             revan_ds_text,
             "pr_emp_vo_05",
@@ -2078,97 +2037,70 @@ pub fn build_emperor_meet_dlg() -> Dlg {
                 rlink(10),
             ],
         ),
-        // E4: The Final Socratic Reckoning -- "What breaks an echo that the Force itself repeats?"
+        // E4: The Final Socratic Reckoning (1:1 verbatim with pr_emp_vo_02.wav)
         voiced_entry(
-            "\"You have walked every ruin of the Rim, reconciled factions that wished each other \
-             dead, and carried a silence even the Jedi Masters feared to name. Answer me then, \
-             Exile -- standing at the edge of my domain, what breaks an echo that the Force itself \
-             repeats?\"",
+            EMP_VO_02_TEXT,
             "pr_emp_vo_02",
             "",
             vec![
                 rlink(4),               // Outcome 1: RefutedTheCycle (Undivided / Purple)
+                link(13, S_C_EM_OPPOSE),// Outcome 1 alt: Oppose the Force (`PR_OPPOSE_FORCE > 0`)
                 rlink(5),               // Outcome 2: DefiedTheSilence (Light Side)
                 rlink(6),               // Outcome 3: ClaimedTheEcho (Dark Side)
                 link(7, S_C_EM_WI18),   // Outcome 4: MarkedForTheUnknown (WIS 18 + INT 18 Stalemate)
                 rlink(8),               // Return to probes before deciding
             ],
         ),
-        // E5: Outcome 1 committed -- RefutedTheCycle (Undivided / Purple)
+        // E5: Outcome 1 committed -- RefutedTheCycle (1:1 verbatim with pr_emp_vo_07.wav)
         voiced_entry(
-            "For a long heartbeat, the pressure behind the stars neither flares nor retreats. \
-             \"Refusal without dogma... defiance without appetite. Neither Jedi servant nor Sith \
-             heir. If a mortal mind can step outside the pendulum and remain whole, then my \
-             symphony has met a note that refuses to harmonize. Remember this threshold, Exile. \
-             When our paths cross beyond the Rim, we shall test whether stillness outlasts \
-             eternity.\"",
+            EMP_VO_07_TEXT,
             "pr_emp_vo_07",
             "",
             vec![link(11, S_C_EM_ON_MAL), rlink(12), rlink(9)],
         ),
-        // E6: Outcome 2 committed -- DefiedTheSilence (Light Side)
+        // E6: Outcome 2 committed -- DefiedTheSilence (1:1 verbatim with pr_emp_vo_08.wav)
         voiced_entry(
-            "\"Still clinging to fragile bonds -- as though loyalty among mortals could weigh \
-             against the silence of Nathema. Come beyond the Rim, then, Exile. Search for your \
-             fallen general in the dark between worlds. Bring every ember of hope you gathered on \
-             Telos and Dantooine, and learn how quickly starlight dies when it enters my sky.\"",
+            EMP_VO_08_TEXT,
             "pr_emp_vo_08",
             "",
             vec![link(11, S_C_EM_ON_MAL), rlink(12), rlink(9)],
         ),
-        // E7: Outcome 3 committed -- ClaimedTheEcho (Dark Side)
+        // E7: Outcome 3 committed -- ClaimedTheEcho (1:1 verbatim with pr_emp_vo_09.wav)
         voiced_entry(
-            "A cold, almost amused ripple answers across the void. \"At last -- honesty unmasked. \
-             A wound that survived Malachor without a throne now covets the storm itself. Follow \
-             the rapture to Dromund Kaas, usurper. Bring your hunger against mine, and let the \
-             galaxy learn which abyss swallows the other.\"",
+            EMP_VO_09_TEXT,
             "pr_emp_vo_09",
             "",
             vec![link(11, S_C_EM_ON_MAL), rlink(12), rlink(9)],
         ),
-        // E8: Outcome 4 committed -- MarkedForTheUnknown (High WIS 18 + INT 18 Dialectical Stalemate)
+        // E8: Outcome 4 committed -- MarkedForTheUnknown (1:1 verbatim with pr_emp_vo_12.wav)
         voiced_entry(
-            "The endless chord across Unknown Space stops dead.\n\n\
-             For the first time in a millennium, no sermon answers back -- because every word he \
-             could speak would only confirm the dependency you just laid bare. When his voice \
-             returns, it is stripped of grandeur, razor-cold and completely awake:\n\n\
-             \"You have looked farther into the mechanism than anyone since Nathema fell. Keep \
-             that clarity sharp, Exile. I will not waste another echo trying to conduct you. Step \
-             beyond the Rim when you are ready -- and know that from this hour, the entire \
-             Empire watches for a mind it cannot predict.\"",
+            &emp_e8_verbatim,
             "pr_emp_vo_12",
             "",
             vec![link(11, S_C_EM_ON_MAL), rlink(12), rlink(9)],
         ),
-        // E9..E12: Idempotent post-outcome narrator revisit echoes (`PR_EMP_OUTCOME == 1..=4`, silent!)
+        // E9..E12: Idempotent post-outcome silent revisit nodes (`PR_EMP_OUTCOME == 1..=4`, Rule 13)
         entry_node(
-            "The Threshold of the Unknown Regions hums with serene, unyielding stillness. Your \
-             refutation of the Cycle still hangs unanswered across the void -- Breaker of the \
-             Repeating Echo.",
+            "The Threshold stays still. Your refusal still hangs unanswered across the void -- Breaker of the Repeating Echo.",
             "",
             vec![link(11, S_C_EM_ON_MAL), rlink(12), rlink(9)],
         ),
         entry_node(
-            "The Threshold of the Unknown Regions glows with steady starlight pointing beyond the \
-             Outer Rim. The Sith Emperor awaits your arrival -- Torchbearer Beyond the Rim.",
+            "The Threshold points steady past the Outer Rim. The Sith Emperor waits -- Torchbearer Beyond the Rim.",
             "",
             vec![link(11, S_C_EM_ON_MAL), rlink(12), rlink(9)],
         ),
         entry_node(
-            "The Threshold of the Unknown Regions vibrates with predatory resonance toward Dromund \
-             Kaas. Two voids now measure one another across the dark -- Sovereign of the Living \
-             Wound.",
+            "The Threshold pulls hard toward Dromund Kaas. Two wills measure each other across the dark -- Sovereign of the Living Wound.",
             "",
             vec![link(11, S_C_EM_ON_MAL), rlink(12), rlink(9)],
         ),
         entry_node(
-            "Absolute silence rests along the Threshold of the Unknown Regions. Having exposed the \
-             Emperor's own captivity inside the Cycle, you stand marked beyond his foresight -- \
-             The Unbound Variable.",
+            "Dead silence holds along the Threshold. Having exposed the Emperor's dependence on Rim wars, you remain -- The Unbound Variable.",
             "",
             vec![link(11, S_C_EM_ON_MAL), rlink(12), rlink(9)],
         ),
-        // E13: Response about Light Side Revan (`101PER_Revan_End == 0`)
+        // E13: Response about Light Side Revan (`101PER_Revan_End == 0`, 1:1 verbatim with pr_emp_vo_11.wav)
         voiced_entry(
             revan_ls_text,
             "pr_emp_vo_11",
@@ -2180,63 +2112,69 @@ pub fn build_emperor_meet_dlg() -> Dlg {
                 rlink(10),
             ],
         ),
+        // E14: Unvoiced Wave 6 Emperor reaction to `[Oppose the Force]` (`PR_OPPOSE_FORCE > 0`, Rule 10 `sound=""`)
+        entry_node(
+            "You would discard the Force itself rather than bend to it. Step past the Rim, Exile, and learn whether a mortal without the Force outlasts my empire.",
+            "",
+            vec![link(11, S_C_EM_ON_MAL), rlink(12), rlink(9)],
+        ),
     ];
 
     let replies = vec![
         // R0 -> E1 ([WIS 16] probe)
         reply_node(
-            "[Wisdom 16] You call it eternity, yet what I hear across the void is noise -- a clangorous rapture of echoes you keep feeding because silence terrifies you.",
+            "[Wisdom 16] You call it eternity, yet all I hear across the dark is noise. You keep feeding Rim wars because silence scares you.",
             "",
             vec![rlink(1)],
         ),
         // R1 -> E2 ([INT 16] probe)
         reply_node(
-            "[Intelligence 16] Trace your own architecture, Emperor. Every war you spark to hollow out the Republic also tempers the survivors who see through your veil -- first Revan, and now me.",
+            "[Intelligence 16] Every war you spark to hollow out the Republic also hardens the survivors who see through you -- first Revan, now me.",
             "",
             vec![rlink(2)],
         ),
         // R2 -> E3 (DS Revan via S_C_EM_REV_DS) or E13 (LS Revan fallback)
         reply_node(
-            "Tell me why Revan crossed the Outer Rim -- and why you had to break him.",
+            "Tell me why Revan crossed the Rim -- and why you had to break him.",
             "",
             vec![link(3, S_C_EM_REV_DS), rlink(13)],
         ),
         // R3 -> E4 (Advance to final question)
         reply_node(
-            "Enough prologue. Ask the question you crossed the stars to hear answered.",
+            "Enough prologue. Ask what you came to hear.",
             "",
             vec![rlink(4)],
         ),
         // R4 -> E5 (Commit Outcome 1: RefutedTheCycle -- Undivided/Purple)
         reply_node(
-            "[Undivided] Choice breaks it. Neither the Force's pendulum nor your engineered rapture owns a mind that survived without the current and still chose how to act.",
+            "[Undivided] Choice breaks it. Neither the Force nor your empire owns a mind that lived without it and still chose how to act.",
             S_A_EM_O1,
             vec![rlink(5)],
         ),
         // R5 -> E6 (Commit Outcome 2: DefiedTheSilence -- Light Side)
         reply_node(
-            "[Light Side] Living bonds break it. You emptied Nathema until nothing could answer you back -- I am crossing the Rim to find Revan and end your silence.",
+            "[Light Side] Living bonds break it. You emptied Nathema until nothing could answer back -- I am crossing the Rim to find Revan.",
             S_A_EM_O2,
             vec![rlink(6)],
         ),
         // R6 -> E7 (Commit Outcome 3: ClaimedTheEcho -- Dark Side)
         reply_node(
-            "[Dark Side] A stronger will breaks it. I survived Malachor without your throne or your Dark Council -- keep your rapture loud, Emperor, and watch me claim it.",
+            "[Dark Side] A stronger will breaks it. I survived Malachor without a throne -- keep your war loud, Emperor, and watch me take it.",
             S_A_EM_O3,
             vec![rlink(7)],
         ),
         // R7 -> E8 (Commit Outcome 4: MarkedForTheUnknown -- WIS 18 + INT 18 Dialectical Stalemate)
         reply_node(
-            "[Wisdom 18 + Intelligence 18] Look at what you just confessed. If your empire must keep sparking Rim wars to sustain its focus, then you are not master of the Cycle -- you are trapped inside it, striking the gong so your own hunger does not devour you.",
+            "[Wisdom 18 + Intelligence 18] Hear what you just admitted. If your empire needs endless Rim wars to stay focused, you are trapped inside the Cycle too.",
             S_A_EM_O4,
             vec![rlink(8)],
         ),
         // R8 -> E0 (Return to probes before committing)
-        reply_node("Wait -- I have more questions before I give my final answer.", "", vec![rlink(0)]),
+        reply_node("Wait -- I have more questions before I answer.", "", vec![rlink(0)]),
         // R9 -> End (post-commit / revisit exit)
-        reply_node("Step back from the Threshold of the Unknown Regions.", "", vec![]),
+        reply_node("Step back from the Threshold.", "", vec![]),
         // R10 -> Withdraw without committing (Escape-safe)
-        reply_node("Close the channel for now without answering.", "", vec![]),
+        reply_node("Close the channel for now.", "", vec![]),
         // R11 -> Return to Ebon Hawk (`003ebo`) from Malachor V post-outcome
         reply_node(
             "[Return to the Ebon Hawk] Chart course back to known space.",
@@ -2248,6 +2186,12 @@ pub fn build_emperor_meet_dlg() -> Dlg {
             "[Conclude the Campaign] Proceed to the Ending Credits.",
             S_A_EM_ENDGAME,
             vec![],
+        ),
+        // R13 -> E14 (Commit Outcome 1 via `[Oppose the Force]`, strictly read-only `PR_OPPOSE_FORCE > 0`)
+        reply_node(
+            "[Oppose the Force] Refusing the Force breaks it. I walked away from it at Malachor, and neither its will nor your empire owns me.",
+            S_A_EM_O1,
+            vec![rlink(14)],
         ),
     ];
 
@@ -2263,6 +2207,24 @@ pub fn build_emperor_meet_dlg() -> Dlg {
         entries,
         replies,
     )
+}
+
+/// Wave 6 Rule 10 VO acting-direction notes for new silent spoken lines in `cycles_echoes.rs`
+/// (preserving all 12 existing `pack/override/pr_emp_vo_01..12.{wav,lip}` lines untouched).
+pub const VO_ACTING_NOTES: &[ChiasmicVoNote] = &[ChiasmicVoNote {
+    resref: "pr_w6_emp_opp01",
+    dlg_resref: DLG_EMP_MEET,
+    node_id: "pr_emp_meet::E14",
+    speaker_name: "The True Sith Emperor",
+    canonical_no_clone: false,
+    dramatic_stakes: "climactic",
+    acting_direction: "Cool, unhurried imperial curiosity sharpened with cold skepticism -- weighing a mortal who rejects the Force itself before issuing a stark challenge beyond the Rim.",
+    text: "You would discard the Force itself rather than bend to it. Step past the Rim, Exile, and learn whether a mortal without the Force outlasts my empire.",
+}];
+
+/// Public accessor for `@vo-director` and tests inspecting Wave 6 acting notes.
+pub const fn vo_acting_notes() -> &'static [ChiasmicVoNote] {
+    VO_ACTING_NOTES
 }
 
 // =================================================================================================
@@ -3059,5 +3021,80 @@ mod tests {
             );
         }
         assert_eq!(seen_directions.len(), 10, "all 10 pr_emp_vo lines must have distinct acting directions");
+    }
+
+    #[test]
+    fn cycles_chiasmic_belief_oppose_force_and_rules_12_13_invariants() {
+        // 1. Read-only PR_OPPOSE_FORCE gate in pr_emp_meet (`S_C_EM_OPPOSE`) + Forged Belief chronicle
+        let mut r = make_runner("003ebo", 18, 18);
+        assert_eq!(run_custom_dialogue_script(&mut r, S_C_EM_OPPOSE, 0), Some(Some(0)));
+        set_global(&mut r, crate::torment_philosophy::GLOBAL_OPPOSE_FORCE, 1);
+        assert_eq!(run_custom_dialogue_script(&mut r, S_C_EM_OPPOSE, 0), Some(Some(1)));
+        let snap = snapshot(&r);
+        let chron = format_archive_chronicle_with_creed(&snap, evaluate_forged_belief(&r).creed);
+        assert!(chron.contains("Creed: Refusal of the Force"), "chronicle must surface forged creed");
+
+        // 2. Rule 12 (Anti-AI-Slop) & Rule 13 (1-2 sentence chunking) on ALL silent archive & Emperor nodes!
+        let banned_slop = [
+            "palindrome",
+            "chiasmus",
+            "pendulum",
+            "symphony",
+            "dreadful harmony",
+            "struck hull",
+            "clangorous rapture",
+            "tapestry",
+        ];
+        let check_silent = |label: &str, text: &str| {
+            let lower = text.to_ascii_lowercase();
+            for bad in banned_slop {
+                assert!(!lower.contains(bad), "Rule 12 slop `{bad}` in {label}: {text}");
+            }
+            assert!(!text.contains("\n\n"), "Rule 13 multi-paragraph wall in {label}: {text}");
+            assert!(
+                text.len() <= 230,
+                "Rule 13 chunk len ({}) > 230 in {label}: {text}",
+                text.len()
+            );
+            let sentences = text
+                .replace("...", ".")
+                .split(['.', '!', '?'])
+                .filter(|s| !s.trim().is_empty())
+                .count();
+            assert!(sentences <= 2, "Rule 13 > 2 sentences ({sentences}) in {label}: {text}");
+        };
+
+        let arch = build_cycles_archive_dlg_with_creed(&snap, BeliefCreed::OpposeTheForce);
+        for (i, e) in arch.entries.iter().enumerate() {
+            if i == 1 {
+                continue; // E1 is the structured bulleted chronicle readout
+            }
+            let s = std::str::from_utf8(&e.text.as_ref().unwrap().strings[0].1).unwrap();
+            check_silent(&format!("pr_cyc_arch.E{i}"), s);
+        }
+        for (i, rp) in arch.replies.iter().enumerate() {
+            let s = std::str::from_utf8(&rp.text.as_ref().unwrap().strings[0].1).unwrap();
+            check_silent(&format!("pr_cyc_arch.R{i}"), s);
+        }
+        let emp = build_emperor_meet_dlg();
+        for (i, e) in emp.entries.iter().enumerate() {
+            if e.sound == [0; 16] {
+                let s = std::str::from_utf8(&e.text.as_ref().unwrap().strings[0].1).unwrap();
+                check_silent(&format!("pr_emp_meet.silentE{i}"), s);
+            }
+        }
+        for (i, rp) in emp.replies.iter().enumerate() {
+            let s = std::str::from_utf8(&rp.text.as_ref().unwrap().strings[0].1).unwrap();
+            check_silent(&format!("pr_emp_meet.R{i}"), s);
+        }
+
+        // 3. Wave 6 VO acting notes verified pure ASCII & non-canonical Emperor safe!
+        assert!(!vo_acting_notes().is_empty());
+        for note in vo_acting_notes() {
+            assert!(note.resref.len() <= MAX_RESREF_BYTES && note.resref.is_ascii());
+            assert!(!note.canonical_no_clone);
+            assert!(note.acting_direction.len() >= 40 && note.acting_direction.is_ascii());
+            assert!(note.text.is_ascii());
+        }
     }
 }
