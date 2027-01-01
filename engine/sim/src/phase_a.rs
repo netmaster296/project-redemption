@@ -2671,11 +2671,13 @@ fn migrate_legacy_207tel_ring_objects(runner: &mut Runner) {
         if let Some(Thing::Placeable(p)) = area.objects.get_mut(&ObjectId(pid)) {
             let cur = p.object.position();
             let dist_sq = (cur[0] - TEL_RING_CENTER[0]).powi(2) + (cur[1] - TEL_RING_CENTER[1]).powi(2);
+            // Always repair `template` to `pr_tel_ring_room` even when already positioned at
+            // `TEL_RING_CENTER`, so saves with carrier `plc_crate` templates mount the ring GLB.
+            p.template = resref16(TPL_TEL_RING_ROOM);
             if dist_sq > 0.25 {
                 p.object.set_orientation([0.0f32, 1.0, 0.0].map(f32::to_bits));
                 p.bearing = 0.0f32.to_bits();
                 p.set_orientation([1.0, 0.0, 0.0, 0.0]);
-                p.template = resref16(TPL_TEL_RING_ROOM);
                 area.set_position(ObjectId(pid), TEL_RING_CENTER.map(f32::to_bits), true);
                 old_ring_migrated = true;
             }
@@ -5192,5 +5194,62 @@ mod tests {
             .expect("walkmesh LOS check");
             assert!(los.clear, "live 207tel walkmesh LOS between TEL_RING_PC and TEL_RING_OPP must be clear!");
         }
+    }
+
+    #[test]
+    fn migrate_207tel_ring_repairs_room_template_even_when_already_at_ring_center() {
+        let mut r = minimal_runner("207tel");
+        // Spawn `pr_tel_ring_rm` ALREADY positioned at `TEL_RING_CENTER` (`dist_sq == 0.0 <= 0.25`)
+        // with a broken carrier template (`plc_crate`) and stale `StaticBox` + `.pwk` walkmesh!
+        let rm_id = spawn_placeable(
+            &mut r,
+            "pr_tel_ring_rm",
+            "plc_crate",
+            "Octagon Cage",
+            PLC_APP_CRATE,
+            TEL_RING_CENTER,
+            0.0,
+            false,
+            "",
+            "",
+        );
+        {
+            let area = r.server.area.as_mut().unwrap();
+            area.statics.push(tsl_walkmesh::StaticBox {
+                id: rm_id,
+                min: [TEL_RING_CENTER[0] - 0.5, TEL_RING_CENTER[1] - 0.5, TEL_RING_CENTER[2]],
+                max: [TEL_RING_CENTER[0] + 0.5, TEL_RING_CENTER[1] + 0.5, TEL_RING_CENTER[2] + 1.0],
+            });
+            area.walkmeshes
+                .insert(ObjectId(rm_id), crate::area::ObjectWalkmesh::Placeable(None));
+            if let Some(Thing::Placeable(p)) = area.objects.get_mut(&ObjectId(rm_id)) {
+                assert_eq!(p.template, resref16("plc_crate"));
+            }
+        }
+
+        migrate_legacy_207tel_ring_objects(&mut r);
+
+        let area = r.server.area.as_ref().unwrap();
+        let Some(Thing::Placeable(p)) = area.get(ObjectId(rm_id)) else {
+            panic!("pr_tel_ring_rm must still exist");
+        };
+        assert_eq!(
+            p.template,
+            resref16(TPL_TEL_RING_ROOM),
+            "migrate_legacy_207tel_ring_objects must repair p.template even when dist_sq <= 0.25"
+        );
+        let pos = p.object.position();
+        assert!(
+            (pos[0] - TEL_RING_CENTER[0]).abs() < 1e-3 && (pos[1] - TEL_RING_CENTER[1]).abs() < 1e-3,
+            "pr_tel_ring_rm must remain at TEL_RING_CENTER, got {pos:?}"
+        );
+        assert!(
+            !area.statics.iter().any(|s| s.id == rm_id),
+            "StaticBox must be stripped from pr_tel_ring_rm"
+        );
+        assert!(
+            !area.walkmeshes.contains_key(&ObjectId(rm_id)),
+            "carrier walkmesh must be stripped from pr_tel_ring_rm"
+        );
     }
 }

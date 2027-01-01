@@ -364,6 +364,9 @@ impl crate::scene::Scene {
             }
             return r.rooms.iter().position(|&i| i == top).is_some_and(|room| !on[room]);
         }
+        if inst.force_visible {
+            return false;
+        }
         let (_, rotation, translation) = inst.base.to_scale_rotation_translation();
         let class = crate::gobhits::class_word(&inst.model);
         if class & CLASS_FLYER != 0 {
@@ -375,11 +378,12 @@ impl crate::scene::Scene {
         if in_filed {
             return false;
         }
-        // Wall-mounted placeables (e.g. `201tel` Hangar 2 `plc_lockerlg` lockers flush against
-        // the airlock north wall) can have `DEFAULT_BOX`'s (+0.5,+0.5,+0.5) center pushed behind
+        // Wall-mounted placeables & flush doors (e.g. `201tel` Hangar 2 `plc_lockerlg` lockers
+        // flush against the airlock north wall, or `207tel` `pr_tel_ring_dr` `DOR_TEL14` flush in
+        // the north Cantina wall) can have `DEFAULT_BOX`'s (+0.5,+0.5,+0.5) center pushed behind
         // the wall into an adjacent unlisted room; also test their real world position & actual
-        // mesh bounding sphere center so room-edge lockers/consoles never vanish!
-        if inst.placed.kind == ObjectKind::Placeable {
+        // mesh bounding sphere center so room-edge lockers/consoles/doors never vanish!
+        if matches!(inst.placed.kind, ObjectKind::Placeable | ObjectKind::Door) {
             let at_pos = gob_rooms(class, translation.to_array(), &r.boxes)
                 .into_iter()
                 .any(|room| on[room]);
@@ -622,7 +626,7 @@ mod tests {
                 let class = crate::gobhits::class_word(&scene.instances[i].model);
                 let point = gob_filing_point(class, t, q, DEFAULT_BOX);
                 let mut kept = gob_rooms(class, point, &scene.light_rooms.boxes).into_iter().any(|r| on[r]);
-                if !kept && scene.instances[i].placed.kind == crate::area::ObjectKind::Placeable {
+                if !kept && matches!(scene.instances[i].placed.kind, crate::area::ObjectKind::Placeable | crate::area::ObjectKind::Door) {
                     kept = gob_rooms(class, t.to_array(), &scene.light_rooms.boxes).into_iter().any(|r| on[r]);
                     if !kept {
                         let real_center = (t + q * (scene.instances[i].gob.sphere.0 * scene.instances[i].scale)).to_array();
@@ -738,5 +742,75 @@ mod tests {
             }
         }
         assert!(culls > 0, "some room's .vis list leaves rooms out");
+    }
+
+    #[test]
+    fn door_force_visible_and_wall_flush_door_exempt_from_vis_culling() {
+        // 1. Over real `101per`, find a genuine `.vis`-culled `ObjectKind::Door` (force_visible == false)
+        //    and prove flipping `force_visible = true` exempts it from BOTH `part_culled` and `node_culled`!
+        let Some((_res_per, mut per)) = real("101per") else {
+            eprintln!("skipped: no install");
+            return;
+        };
+        assert!(per.light_rooms.has_vis);
+        per.shadow_focus = Some(0);
+        let key = per.instances[0].base.w_axis.truncate().to_array().map(f32::to_bits);
+        per.light_rooms.looked_up.set(Some((key, None)));
+        let mut tested_culled_door = false;
+        let room_count = per.light_rooms.rooms.len();
+        'outer: for cur in 0..room_count {
+            per.light_rooms.current = Some(cur);
+            for i in 0..per.instances.len() {
+                if per.instances[i].placed.kind != crate::area::ObjectKind::Door
+                    || per.instances[i].attach.is_some()
+                {
+                    continue;
+                }
+                per.instances[i].force_visible = false;
+                if per.part_culled(i, false) {
+                    per.instances[i].force_visible = true;
+                    assert!(
+                        !per.part_culled(i, false),
+                        "ObjectKind::Door with force_visible == true must be exempt from .vis culling"
+                    );
+                    assert!(
+                        !per.node_culled(i, None),
+                        "node_culled must honor force_visible on ObjectKind::Door"
+                    );
+                    tested_culled_door = true;
+                    break 'outer;
+                }
+            }
+        }
+        assert!(
+            tested_culled_door,
+            "expected at least one .vis-culled ObjectKind::Door in 101per"
+        );
+
+        // 2. Over real `207tel`, standing in the Swoop Lounge facing the north wall ring doorway,
+        //    `pr_tel_ring_dr` (`DOR_TEL14`) at `TEL_RING_DOOR_POS` must stay unculled!
+        let Some((_res_tel, mut tel)) = real("207tel") else {
+            return;
+        };
+        tel.shadow_focus = Some(0);
+        tel.instances[0].base = glam::Mat4::from_translation(glam::Vec3::new(28.80, -21.30, 10.20));
+        tel.locate_light_room();
+        let ring_door_idx = tel
+            .instances
+            .iter()
+            .position(|inst| {
+                inst.placed.kind == crate::area::ObjectKind::Door
+                    && inst.placed.template.eq_ignore_ascii_case("pr_tel_ring_dr")
+            })
+            .expect("expected pr_tel_ring_dr Door instance in 207tel");
+        tel.instances[ring_door_idx].force_visible = true;
+        assert!(
+            !tel.part_culled(ring_door_idx, false),
+            "pr_tel_ring_dr at TEL_RING_DOOR_POS must NOT be .vis-culled"
+        );
+        assert!(
+            !tel.node_culled(ring_door_idx, None),
+            "pr_tel_ring_dr node_culled must stay false"
+        );
     }
 }

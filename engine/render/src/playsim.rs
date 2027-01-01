@@ -2865,6 +2865,7 @@ impl PlaySim {
         let vanilla_only = tsl_render::planetary_lighting::vanilla_lighting_override_disabled();
         let mut bachaani_anims: Vec<(usize, &'static str)> = Vec::new();
         let mut moved_placeables: Vec<(usize, Vec3, f32)> = Vec::new();
+        let mut template_changed = false;
         for (&id, &instance) in &self.placeables {
             let Some(Thing::Placeable(p)) = area.get(ObjectId(id)) else { continue };
             let Some(inst) = scene.instances.get_mut(instance) else { continue };
@@ -2886,6 +2887,7 @@ impl PlaySim {
                 && !inst.placed.template.eq_ignore_ascii_case(tpl)
             {
                 inst.placed.template = tpl.to_string();
+                template_changed = true;
             }
             if p.object.tag.eq_ignore_ascii_case(b"smug_plant")
                 || inst.placed.template.eq_ignore_ascii_case("plant_tel002")
@@ -2967,6 +2969,20 @@ impl PlaySim {
             {
                 moved_placeables.push((instance, server_pos, effective_facing));
             }
+        }
+        // Keep the flush `207tel` Dueling Ring `DOR_TEL14` blast door (`pr_tel_ring_dr`) exempt
+        // from room-wall `.vis` culling so it never disappears into a void at `TEL_RING_DOOR_POS`.
+        for (&id, &(instance, _)) in &self.doors {
+            let Some(Thing::Door(d)) = area.get(ObjectId(id)) else { continue };
+            if d.object.tag.eq_ignore_ascii_case(b"pr_tel_ring_dr")
+                && let Some(inst) = scene.instances.get_mut(instance)
+            {
+                inst.force_visible = true;
+                inst.sight.visible = true;
+            }
+        }
+        if template_changed {
+            scene.redeemed_override_gen = scene.redeemed_override_gen.wrapping_add(1);
         }
         for (instance, server_pos, server_facing) in moved_placeables {
             scene.set_transform(instance, server_pos, server_facing);
@@ -4099,7 +4115,7 @@ impl PlaySim {
             .unwrap_or_default();
         for (id, instance, stealth_mode, stealth_run, cloaked, hide, keep_visible_in_dialog, size, pos) in stealth_entries {
             scene.client_stealth(instance, stealth_mode, stealth_run);
-            let in_custom_room = (is_207tel && pos[0] > 52.0)
+            let in_custom_room = (is_207tel && is_207tel_custom_ring_vis_exempt(pos))
                 || (is_202tel && pos[0] < -70.0 && pos[1] > 40.0)
                 || ((is_201tel || is_202tel) && pos[0] > 160.0 && pos[1] < -80.0)
                 || ((is_201tel || is_202tel) && tsl_sim::citadel_offgrid_rooms::is_pos_in_offgrid_room(pos))
@@ -4612,6 +4628,15 @@ impl Drop for PlaySim {
 /// player-equipped armor, Jedi robes, dark-side robes (`669`), and Brianna's sparring outfit
 /// (`453`) always yield cleanly back to retail dressing (`RedeemedPbrGpu` ignores `"handmaiden"`
 /// and `"disciple"` on `ObjectKind::Creature` while honoring `"pr_npc_*"`).
+/// True when a `207tel` world coordinate lies inside the adjoining north Octagon Dueling Ring
+/// chamber (`TEL_RING_CENTER = [28.80, -12.40, 10.20]` + vestibule north of `Y = -20.5`) or
+/// legacy off-grid east ring (`X > 52.0`), exempting fighters and party from `207tel_1` wall-ray
+/// `.vis` occlusion.
+#[inline]
+pub(crate) fn is_207tel_custom_ring_vis_exempt(pos: [f32; 3]) -> bool {
+    pos[0] > 52.0 || (pos[0] >= 18.0 && pos[1] > -20.5)
+}
+
 pub(crate) fn companion_pbr_template_for_creature(
     tag: &[u8],
     appearance_type: u16,
@@ -7798,6 +7823,91 @@ mod tests {
         assert_eq!(
             companion_pbr_template_for_creature(b"handmaiden01", 454, None),
             None
+        );
+    }
+
+    #[test]
+    fn telos_207tel_vis_exemption_covers_octagon_ring_and_fighters_not_cantina_lounge() {
+        assert!(is_207tel_custom_ring_vis_exempt(tsl_sim::phase_a::TEL_RING_CENTER));
+        assert!(is_207tel_custom_ring_vis_exempt(tsl_sim::phase_a::TEL_RING_PC));
+        assert!(is_207tel_custom_ring_vis_exempt(tsl_sim::phase_a::TEL_RING_OPP));
+        assert!(is_207tel_custom_ring_vis_exempt(tsl_sim::phase_a::TEL_RING_ANN));
+        assert!(is_207tel_custom_ring_vis_exempt(tsl_sim::phase_a::TEL_RING_DOOR_POS));
+        assert!(is_207tel_custom_ring_vis_exempt(tsl_sim::phase_a::TEL_RING_ENTRY_LAND));
+        // Legacy off-grid east coordinates stay exempt too.
+        assert!(is_207tel_custom_ring_vis_exempt([62.0, -24.0, 10.20]));
+        // Regular Swoop Lounge / Cantina floor south of doorway stays governed by vanilla .vis!
+        assert!(!is_207tel_custom_ring_vis_exempt(tsl_sim::phase_a::TEL_CANTINA_RETURN));
+        assert!(!is_207tel_custom_ring_vis_exempt([10.0, -12.40, 10.20]));
+    }
+
+    #[test]
+    fn sync_custom_placeable_overrides_bumps_redeemed_override_gen_only_on_change_and_marks_ring_door_visible() {
+        let Some(game) = install() else { return };
+        let Ok(mut res) = Resources::new(&game, Some("207tel"), tsl_render::resources::DEFAULT_TEXTURE_PACK) else { return };
+        let Ok(area) = Area::load(&mut res, "207tel", true) else { return };
+        let mut scene = Scene::build(&mut res, &area, 0.0);
+        let mut sim = PlaySim::new(&game, None, "207tel", &scene, None).expect("load 207tel sim");
+        sim.pack_mounted = true;
+        sim.runner.server.classic_vanilla_only = false;
+        sim.ensure_phase_a();
+        sim.sync_area_placeables(&mut scene);
+
+        let rm_id = sim
+            .runner
+            .server
+            .area
+            .as_ref()
+            .unwrap()
+            .list
+            .iter()
+            .find_map(|&oid| match sim.runner.server.area.as_ref()?.get(oid) {
+                Some(Thing::Placeable(p)) if p.object.tag.eq_ignore_ascii_case(b"pr_tel_ring_rm") => Some(oid.0),
+                _ => None,
+            })
+            .expect("expected 207tel pr_tel_ring_rm placeable");
+        let rm_inst = *sim.placeables.get(&rm_id).expect("rm scene inst");
+
+        // Simulate stale carrier template before sync: template repair MUST bump redeemed_override_gen!
+        scene.instances[rm_inst].placed.template = "pr_tel_ring_rm".to_string();
+        let gen_before = scene.redeemed_override_gen;
+        sim.sync_custom_placeable_overrides(&mut scene);
+        assert_eq!(
+            scene.instances[rm_inst].placed.template, "pr_tel_ring_room",
+            "sync_custom_placeable_overrides must sync authoritative pr_tel_ring_room template"
+        );
+        assert_eq!(
+            scene.redeemed_override_gen,
+            gen_before.wrapping_add(1),
+            "changing inst.placed.template must bump scene.redeemed_override_gen so GPU mounts GLB"
+        );
+
+        // Calling again with no template changes must NOT spam-bump redeemed_override_gen!
+        let gen_stable = scene.redeemed_override_gen;
+        sim.sync_custom_placeable_overrides(&mut scene);
+        assert_eq!(
+            scene.redeemed_override_gen, gen_stable,
+            "unchanged templates must not spam-bump scene.redeemed_override_gen"
+        );
+
+        // Verify real `pr_tel_ring_dr` DOR_TEL14 door is marked force_visible + sight.visible!
+        let door_inst = sim
+            .doors
+            .iter()
+            .find_map(|(&did, &(inst, _))| {
+                match sim.runner.server.area.as_ref()?.get(ObjectId(did)) {
+                    Some(Thing::Door(d)) if d.object.tag.eq_ignore_ascii_case(b"pr_tel_ring_dr") => Some(inst),
+                    _ => None,
+                }
+            })
+            .expect("expected pr_tel_ring_dr in sim.doors");
+        assert!(
+            scene.instances[door_inst].force_visible,
+            "pr_tel_ring_dr must have force_visible = true"
+        );
+        assert!(
+            scene.instances[door_inst].sight.visible,
+            "pr_tel_ring_dr must have sight.visible = true"
         );
     }
 }

@@ -528,6 +528,7 @@ impl Area {
         let declined = sim.place(&mut loaded, &rules, &files);
         if self.name.eq_ignore_ascii_case("207tel") && !tsl_sim::server::is_classic_vanilla_only() {
             tsl_sim::phase_a::normalize_telos_ring_door_walkmeshes(&mut sim);
+            strip_telos_ring_room_collision(&mut sim);
         }
         for d in declined {
             self.warnings.push(format!("{:#x}: not placed ({}), left where the .git says", d.id.0, d.what));
@@ -778,6 +779,34 @@ fn name(template: &[u8; 16], tag: &[u8]) -> String {
     String::from_utf8_lossy(if template.is_empty() { tag } else { template }).into_owned()
 }
 
+/// Strips the carrier `PLC_Crate.pwk` walkmesh and `StaticBox` collision off `pr_tel_ring_rm`
+/// (and any placeable carrying template `pr_tel_ring_room`) in the client `World::Sim` area,
+/// mirroring server `tsl_sim::phase_a::migrate_legacy_207tel_ring_objects` so saved `207tel`
+/// ring rooms never trap the party inside an invisible crate collision box.
+pub(crate) fn strip_telos_ring_room_collision<W>(sim: &mut tsl_sim::Area<W>) {
+    let ring_ids: Vec<ObjectId> = sim
+        .list
+        .iter()
+        .copied()
+        .filter(|&oid| {
+            matches!(
+                sim.objects.get(&oid),
+                Some(Thing::Placeable(p))
+                    if p.object.tag.eq_ignore_ascii_case(b"pr_tel_ring_rm")
+                        || p.template
+                            .split(|&b| b == 0)
+                            .next()
+                            .unwrap_or(&[])
+                            .eq_ignore_ascii_case(b"pr_tel_ring_room")
+            )
+        })
+        .collect();
+    for oid in ring_ids {
+        sim.remove_static_box(oid);
+        sim.walkmeshes.remove(&oid);
+    }
+}
+
 /// A simulation placeable (such as a dynamically spawned corpse / body bag) as a `Placed`
 /// ready for `Scene::add_object`.
 pub(crate) fn placeable_placed(res: &mut Resources, p: &Placeable) -> std::result::Result<Placed, String> {
@@ -903,5 +932,84 @@ mod custom_room_walkmesh_tests {
         );
         let (wz, _) = sim_201.walkmesh.compute_height(yprobe, true, None).unwrap();
         assert!((wz - tsl_sim::citadel_hangar_shop::YARD_Z).abs() < 0.05);
+    }
+
+    #[test]
+    fn client_207tel_strips_carrier_crate_collision_from_pr_tel_ring_rm() {
+        // 1. Unit check: strips StaticBox + .pwk off pr_tel_ring_rm and pr_tel_ring_room while
+        //    leaving unrelated placeables' collision untouched.
+        let mut sim = SimArea::new(WorldArea::new(INVALID), tsl_walkmesh::test_mesh::two_rooms());
+        let rm_id = ObjectId(0x8000_0010);
+        let tpl_id = ObjectId(0x8000_0011);
+        let crate_id = ObjectId(0x8000_0012);
+
+        let mut rm = Placeable::new(rm_id);
+        rm.object.tag = b"pr_tel_ring_rm".to_vec();
+        let mut tpl_rm = Placeable::new(tpl_id);
+        tpl_rm.object.tag = b"custom_ring".to_vec();
+        tpl_rm.template[..16].copy_from_slice(b"pr_tel_ring_room");
+        let mut other = Placeable::new(crate_id);
+        other.object.tag = b"plc_crate_keep".to_vec();
+
+        for (oid, p) in [(rm_id, rm), (tpl_id, tpl_rm), (crate_id, other)] {
+            sim.list.push(oid);
+            sim.objects.insert(oid, Thing::Placeable(Box::new(p)));
+            sim.statics.push(tsl_walkmesh::StaticBox {
+                id: oid.0,
+                min: [-0.5, -0.5, 0.0],
+                max: [0.5, 0.5, 1.0],
+            });
+            sim.walkmeshes
+                .insert(oid, tsl_sim::area::ObjectWalkmesh::Placeable(None));
+        }
+
+        strip_telos_ring_room_collision(&mut sim);
+
+        assert!(!sim.statics.iter().any(|b| b.id == rm_id.0), "pr_tel_ring_rm StaticBox must be stripped");
+        assert!(!sim.walkmeshes.contains_key(&rm_id), "pr_tel_ring_rm .pwk must be stripped");
+        assert!(!sim.statics.iter().any(|b| b.id == tpl_id.0), "pr_tel_ring_room StaticBox must be stripped");
+        assert!(!sim.walkmeshes.contains_key(&tpl_id), "pr_tel_ring_room .pwk must be stripped");
+        assert!(sim.statics.iter().any(|b| b.id == crate_id.0), "unrelated placeable StaticBox must remain");
+        assert!(sim.walkmeshes.contains_key(&crate_id), "unrelated placeable .pwk must remain");
+
+        // 2. Retail 207tel check: placing a saved pr_tel_ring_rm carrier crate (PLC_Crate.pwk) at
+        //    TEL_RING_CENTER registers StaticBox + .pwk, and strip_telos_ring_room_collision clears both.
+        let Some(game) = retail_game_dir() else {
+            return;
+        };
+        let mut res = Resources::new(&game, Some("207tel"), "swpc_tex_tpa.erf").expect("open 207tel");
+        let area = Area::load(&mut res, "207tel", false).expect("load 207tel layout");
+        let mut walkmesh = crate::walk::load(&mut res, &area.layout).expect("load 207tel walkmesh");
+        tsl_sim::phase_a::append_telos_ring_walkmesh(&mut walkmesh);
+        let rules = world_rules(&mut res);
+        let mut ids = ObjectIds::default();
+        let pid = ids.allocate(false);
+        let mut saved_rm = Placeable::new(pid);
+        saved_rm.object.tag = b"pr_tel_ring_rm".to_vec();
+        saved_rm.template[..16].copy_from_slice(b"pr_tel_ring_room");
+        saved_rm.appearance = 25; // PLC_APP_CRATE carrier appearance with real PLC_Crate.pwk
+        saved_rm
+            .object
+            .set_position(tsl_sim::phase_a::TEL_RING_CENTER.map(f32::to_bits), true);
+        let mut git = Git {
+            placeables: vec![saved_rm],
+            ..Default::default()
+        };
+        let mut sim_207 = SimArea::new(WorldArea::new(INVALID), walkmesh);
+        let files = |name: &str, restype| res.resman.read(name, restype).ok().flatten();
+        let _ = sim_207.place(&mut git, &rules, &files);
+        assert!(
+            sim_207.statics.iter().any(|b| b.id == pid.0) || sim_207.walkmeshes.contains_key(&pid),
+            "sim.place must attach carrier crate collision before strip_telos_ring_room_collision runs"
+        );
+        strip_telos_ring_room_collision(&mut sim_207);
+        assert!(
+            !sim_207.statics.iter().any(|b| b.id == pid.0),
+            "207tel client SimArea must strip carrier StaticBox from pr_tel_ring_rm"
+        );
+        assert!(
+            !sim_207.walkmeshes.contains_key(&pid),
+            "207tel client SimArea must strip carrier .pwk from pr_tel_ring_rm"
+        );
     }
 }
