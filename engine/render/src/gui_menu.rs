@@ -931,12 +931,6 @@ impl Entries {
         set_items(w, self.list, &list)
     }
 
-    /// The item an entry control shows.
-    #[allow(dead_code)]
-    pub fn item_of(&self, c: u32) -> Option<&EntryItem> {
-        self.entries.iter().position(|&e| e == c).and_then(|i| self.shown.get(i))
-    }
-
     pub fn index_of(&self, c: u32) -> Option<usize> {
         self.entries.iter().position(|&e| e == c).filter(|&i| i < self.shown.len())
     }
@@ -953,10 +947,8 @@ pub enum Act {
     Done,
     /// Close the menu.
     Close,
-    /// The next or previous party member (ChangeCharacterToNextLivingPartyMember; BTN_NEXTNPC).
+    /// The next party member (ChangeCharacterToNextLivingPartyMember; BTN_NEXTNPC).
     NextMember,
-    #[allow(dead_code)]
-    PrevMember,
     /// PlayGuiSound(1), then ChangeCharacterToNextLivingPartyMember(0, 0, 1) (the messages screen's 0x2a, menu_bar.rs `next_living`).
     NextLiving,
     /// The member with this creature id (the equipment screen's own cycling, and
@@ -1722,7 +1714,6 @@ impl InGameMenu {
             Act::SaveLoad(save) => self.open_saveload(w, runner, player, save),
             Act::NextMember => self.change_member(w, runner, player, true),
             Act::NextLiving => self.change_living(w, runner, player),
-            Act::PrevMember => self.change_member(w, runner, player, false),
             Act::Member(id) => match menu_data::party(runner).iter().position(|&p| p == id) {
                 Some(i) if i != self.member => {
                     let n = menu_data::party(runner).len().max(1);

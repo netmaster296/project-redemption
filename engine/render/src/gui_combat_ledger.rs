@@ -21,12 +21,13 @@ use std::sync::{Mutex, OnceLock};
 
 use tsl_gui::mem::Draw;
 use tsl_rules::combat::{
-    FEAT_CANTINA_BRAWLER, FEAT_TACTICAL_INSIGHT, int_critical_threat_bonus,
-    tactical_insight_attack_bonus,
+    FEAT_CANTINA_BRAWLER, FEAT_TACTICAL_INSIGHT, cantina_brawler_extra_str_damage,
+    int_critical_threat_bonus, tactical_insight_attack_bonus,
 };
 use tsl_sim::area::Thing;
 use tsl_sim::script::Runner;
-use tsl_world::ObjectId;
+use tsl_world::rules_view::{RulesServer, RulesView};
+use tsl_world::{Creature, ObjectId};
 
 use crate::gui_colours;
 
@@ -674,36 +675,207 @@ fn has_weapon_finesse(runner: &Runner, feats: &[u16], base_item: Option<u32>, is
     is_light_wield && feats.contains(&FEAT_FINESSE_MELEE)
 }
 
+/// Resolved combat stance metadata for Lightsaber Forms (`0x102..=0x108`) and Force Forms (`0x109..=0x10c`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct FormInfo {
+    label: &'static str,
+    value_text: &'static str,
+    detail: &'static str,
+    crit_mult: f32,
+    ab_bonus: i32,
+    threat_bonus: u8,
+}
+
+/// Computes canonical class Base Attack Bonus using `tsl_rules::stats::base_attack_bonus` over
+/// retail `classes.2da` tables whenever available (matching the Character/Equip sheets 1:1),
+/// falling back to standard KOTOR II full-BAB vs 3/4-BAB class progressions only when `rule_tables`
+/// are absent in standalone unit tests.
+fn compute_creature_bab(runner: &Runner, creature: &Creature, member_id: u32) -> i32 {
+    if let Some(tables) = runner.server.rules.rule_tables.as_ref() {
+        let mut view = RulesView::new(tables, vec![creature], RulesServer::default());
+        view.answer_unmodelled = true;
+        if let Ok(bab) = tsl_rules::stats::base_attack_bonus(&view, ObjectId(member_id)) {
+            return bab as i32;
+        }
+    }
+    let rules = &creature.stats.rules;
+    if rules.fixed_attack_bonus != 0 {
+        return i32::from(rules.fixed_attack_bonus);
+    }
+    let mut sum = 0i32;
+    for i in 0..rules.class_count as usize {
+        if let Some(cl) = rules.classes.get(i) {
+            let lvl = i32::from(cl.level);
+            // Full-BAB 1/1 classes in retail classes.2da:
+            // 0=Soldier, 3=Jedi Guardian, 6=Combat Droid, 11=Jedi Weapon Master, 14=Sith Marauder.
+            let class_bab = if matches!(cl.class, 0 | 3 | 6 | 11 | 14) {
+                lvl
+            } else {
+                (lvl * 3) / 4
+            };
+            sum += class_bab;
+        }
+    }
+    sum
+}
+
 /// Resolves active `spells.2da` Lightsaber Forms (`0x102..=0x108`) and Force Forms (`0x109..=0x10c`)
-/// from `creature.current_form`. Form V Shien's `3.0x` critical multiplier applies strictly when
-/// `form_id == 0x106` with an equipped lightsaber.
-fn form_info(form_id: u32, is_saber: bool) -> (&'static str, &'static str, &'static str, f32, i32) {
+/// from `creature.current_form`. ALL lightsaber forms `0x102..=0x108` are strictly gated on
+/// `is_saber` (zero AB/threat/multiplier bonus when unarmed or holding non-saber weapons).
+fn form_info(form_id: u32, is_saber: bool) -> FormInfo {
     match form_id {
-        0x102 => ("Form I Shii-Cho", "+1 AB / +1 Def", "Balanced introductory lightsaber form (+1 Attack, +1 Defense).", 2.0, 1),
-        0x103 => ("Form II Makashi", "+2 AB / Duelist", "Precision saber-to-saber dueling form (+2 Attack vs melee).", 2.0, 2),
-        0x104 => ("Form III Soresu", "+3 Deflect", "Tight defensive blade posture (+3 Blaster Bolt Deflection).", 2.0, 0),
-        0x105 => ("Form IV Ataru", "+1 Threat", "Acrobatic assault form (+1 Critical Threat range).", 2.0, 0),
-        0x106 if is_saber => (
-            "Form V Shien",
-            "3.0x Crit",
-            "Shien / Djem So lightsaber form elevates Critical Multiplier from 2.0x to 3.0x and adds +2 bolt deflection.",
-            3.0,
-            0,
-        ),
-        0x106 => (
-            "Form V Shien",
-            "Saber Only",
-            "Form V Shien active -- equip a lightsaber to unlock its 3.0x Critical Multiplier.",
-            2.0,
-            0,
-        ),
-        0x107 => ("Form VI Niman", "+1 All", "Balanced diplomatic discipline (+1 Attack, +1 Defense, +1 Saves).", 2.0, 1),
-        0x108 => ("Form VII Juyo", "+1 Atk / Crit", "Ferocious Vaapad/Juyo stance adding extra attacks and heightened crit pressure.", 2.0, 1),
-        0x109 => ("Force Channel", "+30% Force Dmg", "Force Form I: heightens Force power damage output at the cost of melee defense.", 2.0, 0),
-        0x10a => ("Force Potency", "+Force DC / Dmg", "Force Form II: intensifies Force power damage and offensive potency.", 2.0, 0),
-        0x10b => ("Force Affinity", "+Force Regen", "Force Form III: accelerates Force Point regeneration during sustained combat.", 2.0, 0),
-        0x10c => ("Force Mastery", "+2 DC / Dur", "Force Form IV: increases Force power Save DCs (+2) and effect durations.", 2.0, 0),
-        _ => ("Standard Stance", "2.0x Crit", "Default 2.0x critical strike multiplier.", 2.0, 0),
+        0x102 if is_saber => FormInfo {
+            label: "Form I Shii-Cho",
+            value_text: "+1 AB / +1 Def",
+            detail: "Balanced introductory lightsaber form (+1 Attack, +1 Defense).",
+            crit_mult: 2.0,
+            ab_bonus: 1,
+            threat_bonus: 0,
+        },
+        0x102 => FormInfo {
+            label: "Form I Shii-Cho",
+            value_text: "Saber Only",
+            detail: "Form I Shii-Cho active -- equip a lightsaber to apply its stance bonuses.",
+            crit_mult: 2.0,
+            ab_bonus: 0,
+            threat_bonus: 0,
+        },
+        0x103 if is_saber => FormInfo {
+            label: "Form II Makashi",
+            value_text: "+2 AB / Duelist",
+            detail: "Precision saber-to-saber dueling form (+2 Attack vs melee).",
+            crit_mult: 2.0,
+            ab_bonus: 2,
+            threat_bonus: 0,
+        },
+        0x103 => FormInfo {
+            label: "Form II Makashi",
+            value_text: "Saber Only",
+            detail: "Form II Makashi active -- equip a lightsaber to apply its stance bonuses.",
+            crit_mult: 2.0,
+            ab_bonus: 0,
+            threat_bonus: 0,
+        },
+        0x104 if is_saber => FormInfo {
+            label: "Form III Soresu",
+            value_text: "+3 Deflect",
+            detail: "Tight defensive blade posture (+3 Blaster Bolt Deflection).",
+            crit_mult: 2.0,
+            ab_bonus: 0,
+            threat_bonus: 0,
+        },
+        0x104 => FormInfo {
+            label: "Form III Soresu",
+            value_text: "Saber Only",
+            detail: "Form III Soresu active -- equip a lightsaber to apply its stance bonuses.",
+            crit_mult: 2.0,
+            ab_bonus: 0,
+            threat_bonus: 0,
+        },
+        0x105 if is_saber => FormInfo {
+            label: "Form IV Ataru",
+            value_text: "+1 Threat",
+            detail: "Acrobatic assault lightsaber form (+1 Critical Threat range).",
+            crit_mult: 2.0,
+            ab_bonus: 0,
+            threat_bonus: 1,
+        },
+        0x105 => FormInfo {
+            label: "Form IV Ataru",
+            value_text: "Saber Only",
+            detail: "Form IV Ataru active -- equip a lightsaber to widen Critical Threat range.",
+            crit_mult: 2.0,
+            ab_bonus: 0,
+            threat_bonus: 0,
+        },
+        0x106 if is_saber => FormInfo {
+            label: "Form V Shien",
+            value_text: "3.0x Crit",
+            detail: "Shien / Djem So lightsaber form elevates Critical Multiplier from 2.0x to 3.0x and adds +2 bolt deflection.",
+            crit_mult: 3.0,
+            ab_bonus: 0,
+            threat_bonus: 0,
+        },
+        0x106 => FormInfo {
+            label: "Form V Shien",
+            value_text: "Saber Only",
+            detail: "Form V Shien active -- equip a lightsaber to unlock its 3.0x Critical Multiplier.",
+            crit_mult: 2.0,
+            ab_bonus: 0,
+            threat_bonus: 0,
+        },
+        0x107 if is_saber => FormInfo {
+            label: "Form VI Niman",
+            value_text: "+1 All",
+            detail: "Balanced diplomatic lightsaber discipline (+1 Attack, +1 Defense, +1 Saves).",
+            crit_mult: 2.0,
+            ab_bonus: 1,
+            threat_bonus: 0,
+        },
+        0x107 => FormInfo {
+            label: "Form VI Niman",
+            value_text: "Saber Only",
+            detail: "Form VI Niman active -- equip a lightsaber to apply its stance bonuses.",
+            crit_mult: 2.0,
+            ab_bonus: 0,
+            threat_bonus: 0,
+        },
+        0x108 if is_saber => FormInfo {
+            label: "Form VII Juyo",
+            value_text: "+1 Atk / Crit",
+            detail: "Ferocious Vaapad/Juyo lightsaber stance adding extra attacks and heightened crit pressure.",
+            crit_mult: 2.0,
+            ab_bonus: 1,
+            threat_bonus: 0,
+        },
+        0x108 => FormInfo {
+            label: "Form VII Juyo",
+            value_text: "Saber Only",
+            detail: "Form VII Juyo active -- equip a lightsaber to apply its stance bonuses.",
+            crit_mult: 2.0,
+            ab_bonus: 0,
+            threat_bonus: 0,
+        },
+        0x109 => FormInfo {
+            label: "Force Channel",
+            value_text: "+30% Force Dmg",
+            detail: "Force Form I: heightens Force power damage output at the cost of melee defense.",
+            crit_mult: 2.0,
+            ab_bonus: 0,
+            threat_bonus: 0,
+        },
+        0x10a => FormInfo {
+            label: "Force Potency",
+            value_text: "+Force DC / Dmg",
+            detail: "Force Form II: intensifies Force power damage and offensive potency.",
+            crit_mult: 2.0,
+            ab_bonus: 0,
+            threat_bonus: 0,
+        },
+        0x10b => FormInfo {
+            label: "Force Affinity",
+            value_text: "+Force Regen",
+            detail: "Force Form III: accelerates Force Point regeneration during sustained combat.",
+            crit_mult: 2.0,
+            ab_bonus: 0,
+            threat_bonus: 0,
+        },
+        0x10c => FormInfo {
+            label: "Force Mastery",
+            value_text: "+2 DC / Dur",
+            detail: "Force Form IV: increases Force power Save DCs (+2) and effect durations.",
+            crit_mult: 2.0,
+            ab_bonus: 0,
+            threat_bonus: 0,
+        },
+        _ => FormInfo {
+            label: "Standard Stance",
+            value_text: "2.0x Crit",
+            detail: "Default 2.0x critical strike multiplier.",
+            crit_mult: 2.0,
+            ab_bonus: 0,
+            threat_bonus: 0,
+        },
     }
 }
 
@@ -738,13 +910,13 @@ pub fn build_character_preview_entry(runner: &Runner, member_id: u32, member_nam
             .filter_map(|i| rules.classes.get(i))
             .map(|cl| i32::from(cl.level))
             .sum();
-        let bab = ((total_level * 3) / 4).max(1);
+        let bab = compute_creature_bab(runner, &c.data, member_id);
         total_ab += bab;
         modifiers.push(ModifierBreakdown::new(
             format!("BAB +{bab}"),
             "Class Level",
             format!("Base Attack Bonus (Level {total_level})"),
-            format!("Derived from {total_level} combined character class levels (+{bab} Attack Bonus)."),
+            format!("Class Base Attack Bonus from classes.2da across {total_level} combined levels (+{bab} Attack Bonus)."),
             ModifierCategory::BaseAttack,
             ModifierTarget::AttackRoll,
             bab,
@@ -844,48 +1016,68 @@ pub fn build_character_preview_entry(runner: &Runner, member_id: u32, member_nam
             ));
         }
 
-        // Active Lightsaber Form (`0x102..=0x108`) or Force Form (`0x109..=0x10c`) from `spells.2da`.
-        let (f_label, f_val, f_detail, f_mult, f_ab) = form_info(c.data.current_form, is_saber);
-        crit_mult = f_mult;
-        total_ab += f_ab;
+        // Active Lightsaber Form (`0x102..=0x108`, gated on `is_saber`) or Force Form (`0x109..=0x10c`).
+        let form = form_info(c.data.current_form, is_saber);
+        crit_mult = form.crit_mult;
+        total_ab += form.ab_bonus;
+        if form.threat_bonus > 0 {
+            crit_threat_min = crit_threat_min.saturating_sub(form.threat_bonus).max(2);
+        }
         if c.data.current_form != 0 || is_saber {
+            let (target, delta) = if form.crit_mult > 2.0 {
+                (ModifierTarget::CritMultiplier, 0)
+            } else if form.threat_bonus > 0 {
+                (ModifierTarget::CritThreat, i32::from(form.threat_bonus))
+            } else {
+                (ModifierTarget::AttackRoll, form.ab_bonus)
+            };
             modifiers.push(ModifierBreakdown::new(
-                f_label,
-                f_val,
-                format!("Combat Stance: {f_label}"),
-                f_detail,
+                form.label,
+                form.value_text,
+                format!("Combat Stance: {}", form.label),
+                form.detail,
                 ModifierCategory::Form,
-                if f_mult > 2.0 {
-                    ModifierTarget::CritMultiplier
-                } else {
-                    ModifierTarget::AttackRoll
-                },
-                f_ab,
+                target,
+                delta,
             ));
         }
 
-        // Cantina Brawler feat (0x10e) if owned.
-        if rules.feats.contains(&FEAT_CANTINA_BRAWLER) {
+        // Cantina Brawler feat (0x10e): strictly +STR_mod bonus damage on UNARMED strikes only (combat.rs:23-26).
+        let is_unarmed = right_weapon.is_none();
+        let brawler_dmg = cantina_brawler_extra_str_damage(
+            rules.feats.contains(&FEAT_CANTINA_BRAWLER),
+            is_unarmed,
+            str_mod,
+        );
+        if rules.feats.contains(&FEAT_CANTINA_BRAWLER) && is_unarmed {
+            est_dmg += brawler_dmg;
+            let val_txt = if brawler_dmg > 0 {
+                format!("+{brawler_dmg} Unarmed Dmg")
+            } else {
+                "+0 (STR <= 0)".to_string()
+            };
             modifiers.push(ModifierBreakdown::new(
                 "Cantina Brawler",
-                "+Unarmed",
+                val_txt,
                 "Feat: Cantina Brawler (0x10e)",
-                "Improves unarmed damage dice, clinch follow-ups, and close-quarters poise pressure.",
+                format!(
+                    "Adds your positive Strength modifier (+{brawler_dmg}) to unarmed attack damage a second time (2x STR modifier total on unarmed strikes). No other effects."
+                ),
                 ModifierCategory::Feat,
                 ModifierTarget::Damage,
-                2,
+                brawler_dmg,
             ));
         }
 
-        // Positional Flank Tactical Reference Chip (always inspectable as a BG3 rules link).
+        // Positional Flank Tactical Reference Chip (reference only; signed_delta = 0 since not active in baseline preview).
         modifiers.push(ModifierBreakdown::new(
             "Flank",
             "+2 AB / +20% Dmg",
-            "Positional Flanking Advantage",
-            "Attacking behind a target's guard grants +2 Attack Bonus, +20% Damage, and enables Sneak Attack / Vault Crit windows.",
+            "Positional Flanking Advantage (Reference)",
+            "When striking behind a target's guard, grants +2 Attack Bonus, +20% Damage, and enables Sneak Attack / Vault Crit windows (not applied in baseline preview).",
             ModifierCategory::Flank,
             ModifierTarget::Damage,
-            2,
+            0,
         ));
     } else {
         modifiers.push(ModifierBreakdown::new(
@@ -1517,22 +1709,41 @@ mod tests {
         assert!(!has_weapon_finesse(&runner, &[FEAT_FINESSE_LIGHTSABERS], Some(1), false, false));
         assert!(has_weapon_finesse(&runner, &[FEAT_FINESSE_MELEE], Some(1), false, false));
 
-        // Form V Shien (0x106) grants 3.0x Crit ONLY with a lightsaber; Force Forms 0x109..=0x10c resolve cleanly.
-        let (lbl, val, _, mult, _) = form_info(0x106, true);
-        assert_eq!((lbl, val, mult), ("Form V Shien", "3.0x Crit", 3.0));
-        let (_, val_no_saber, _, mult_no_saber, _) = form_info(0x106, false);
-        assert_eq!((val_no_saber, mult_no_saber), ("Saber Only", 2.0));
+        // ALL Lightsaber Forms 0x102..=0x108 are strictly gated on `is_saber`!
+        let shien = form_info(0x106, true);
+        assert_eq!((shien.label, shien.value_text, shien.crit_mult, shien.ab_bonus, shien.threat_bonus), ("Form V Shien", "3.0x Crit", 3.0, 0, 0));
+        let ataru = form_info(0x105, true);
+        assert_eq!((ataru.label, ataru.value_text, ataru.threat_bonus, ataru.ab_bonus), ("Form IV Ataru", "+1 Threat", 1, 0));
+        for saber_form in 0x102..=0x108u32 {
+            let no_saber = form_info(saber_form, false);
+            assert_eq!(no_saber.value_text, "Saber Only", "form {saber_form:#x} without saber");
+            assert_eq!(no_saber.ab_bonus, 0, "form {saber_form:#x} must not add AB without saber");
+            assert_eq!(no_saber.threat_bonus, 0, "form {saber_form:#x} must not add threat without saber");
+            assert_eq!(no_saber.crit_mult, 2.0, "form {saber_form:#x} must stay 2.0x without saber");
+        }
         for (id, expected) in [
             (0x109, "Force Channel"),
             (0x10a, "Force Potency"),
             (0x10b, "Force Affinity"),
             (0x10c, "Force Mastery"),
         ] {
-            assert_eq!(form_info(id, false).0, expected);
+            assert_eq!(form_info(id, false).label, expected);
         }
 
         // base_item 25 (Fragmentation_Grenades) must NOT be misclassified as a ranged blaster.
         assert!(is_ranged_base_item(&runner, 12));
         assert!(!is_ranged_base_item(&runner, 25));
+
+        // Full-BAB class (Lv 10 Jedi Guardian, class=3) reports +10 BAB, NOT hardcoded 3/4 (+7)!
+        let mut guardian = Creature::new(ObjectId(0x7f00_0001));
+        guardian.stats.rules.class_count = 1;
+        guardian.stats.rules.classes[0].class = 3;
+        guardian.stats.rules.classes[0].level = 10;
+        assert_eq!(compute_creature_bab(&runner, &guardian, 0x7f00_0001), 10);
+
+        // Cantina Brawler (0x10e): strictly +STR_mod on unarmed strikes only (0 when armed).
+        assert_eq!(cantina_brawler_extra_str_damage(true, true, 3), 3);
+        assert_eq!(cantina_brawler_extra_str_damage(true, false, 3), 0);
+        assert_eq!(cantina_brawler_extra_str_damage(true, true, -1), 0);
     }
 }

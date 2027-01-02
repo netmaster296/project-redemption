@@ -1808,5 +1808,54 @@ mod tests {
         assert!(menu.click_control(&mut w, &mut r, &player, "BTN_LEVELUP").expect("open levelup"));
         assert!(menu.levelup.is_some());
         assert!(menu.overlay_draws(&mut w).is_empty(), "Level-Up wizard must suppress Combat Ledger icon overlay");
+
+        // 7. Verify live retail classes.2da BAB, Cantina Brawler unarmed-only +STR_mod,
+        // lightsaber-gated forms (0x102..=0x108 + Ataru 0x105 threat), and Flank signed_delta=0!
+        if let Some(tsl_sim::area::Thing::Creature(c)) =
+            r.server.area.as_mut().and_then(|a| a.objects.get_mut(&tsl_world::ObjectId(pc_id)))
+        {
+            c.data.stats.abilities[0] = 16; // STR +3
+            c.data.stats.abilities[1] = 10; // DEX +0
+            c.data.stats.abilities[2] = 10; // INT +0 (isolate Ataru threat check)
+            c.data.stats.rules.class_count = 1;
+            c.data.stats.rules.classes[0].class = 3; // Jedi Guardian (1/1 full BAB in retail classes.2da)
+            c.data.stats.rules.classes[0].level = 10;
+            c.data.stats.rules.feats.push(tsl_rules::combat::FEAT_CANTINA_BRAWLER);
+            c.data.current_form = 0x103; // Form II Makashi (+2 AB ONLY with lightsaber)
+            c.data.equipment.retain(|(slot, _)| *slot != 0x10); // Unarmed
+        }
+        let unarmed_prev = gui_combat_ledger::build_character_preview_entry(&r, pc_id, "Exile");
+        assert!(
+            unarmed_prev.modifiers.iter().any(|m| m.label == "BAB +10" && m.signed_delta == 10),
+            "Lv 10 Jedi Guardian must compute real classes.2da BAB +10: {:?}",
+            unarmed_prev.modifiers
+        );
+        // Makashi without saber must add 0 AB (total_ab = BAB 10 + STR 3 = 13, NOT 15!).
+        assert_eq!(unarmed_prev.attack_bonus, 13, "saber form must not add AB while unarmed");
+        // Cantina Brawler while unarmed adds +STR_mod (+3) -> est_dmg = 6 base + 3 STR + 3 Brawler = 12.
+        assert_eq!(unarmed_prev.damage_total, 12, "unarmed Cantina Brawler adds +STR_mod (2x STR)");
+        let brawler_chip = unarmed_prev.modifiers.iter().find(|m| m.label == "Cantina Brawler").expect("brawler chip");
+        assert_eq!(brawler_chip.signed_delta, 3);
+        assert!(brawler_chip.source_detail.contains("2x STR modifier"));
+        // Flank reference chip must have signed_delta == 0 and no false "Numeric Delta: +2".
+        let flank_chip = unarmed_prev.modifiers.iter().find(|m| m.label == "Flank").expect("flank chip");
+        assert_eq!(flank_chip.signed_delta, 0);
+        assert!(!flank_chip.format_source_trace().contains("Numeric Delta:"));
+
+        // Equip a lightsaber + switch to Ataru (0x105): Brawler must NOT apply, Ataru lowers threat 19 -> 18!
+        if let Some(tsl_sim::area::Thing::Creature(c)) =
+            r.server.area.as_mut().and_then(|a| a.objects.get_mut(&tsl_world::ObjectId(pc_id)))
+        {
+            let mut saber = tsl_world::Item::new(tsl_world::ObjectId(0x7f00_9999));
+            saber.base_item = 8; // Lightsaber
+            c.data.equipment.push((0x10, saber));
+            c.data.current_form = 0x105; // Form IV Ataru (+1 Threat)
+        }
+        let saber_prev = gui_combat_ledger::build_character_preview_entry(&r, pc_id, "Exile");
+        assert!(
+            !saber_prev.modifiers.iter().any(|m| m.label == "Cantina Brawler"),
+            "Cantina Brawler must NOT appear when wielding a lightsaber"
+        );
+        assert_eq!(saber_prev.crit_threat_min, 18, "Ataru (0x105) with lightsaber widens 19-20 -> 18-20");
     }
 }
