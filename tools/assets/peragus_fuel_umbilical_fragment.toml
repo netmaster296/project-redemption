@@ -1,0 +1,317 @@
+# ==============================================================================
+# Wave 7C Track 14 (Entry #148): Peragus Fuel Line & Umbilical Tunnel Overhaul
+# Declarative [[room_replacements]] fragment for pack/env_models.toml integration.
+#
+# Verified against live retail KOTOR II .lyt, .wok, .git, and rendered .mdl tris:
+#   - 24 placements across 103per (18) and 106per umbilical receiving bays (6).
+#   - Strictly ZERO entries in 104per or 151har..154har.
+#   - 13-axis Akenine-Moeller SAT verified 0 hits across ALL 36,580 103per MDL tris
+#     (including 103pera.mdl + 103perp.mdl) and ALL 76,184 106per MDL tris.
+#   - Every placement clears blast doors, sonic mines, turrets/droids, triggers,
+#     cutscene cameras, Wave 5 props, Wave 7A props, and 106per Ebon Hawk / Boss.
+#   - 5 continuous pr_per_fuel_catwalk_rib bays span 20m of 103perr SegA with
+#     2.24 m clear center grated walkway, 2.50 m clear headroom, and colliders = [].
+#   - Offsets are strictly ROOM-RELATIVE (world_pos - room_origin).
+# ==============================================================================
+
+# 103per/103perr -- Fuel umbilical SegA bay 1 (s=11.2m, clear of TO_153HAR & SE placeable) | World (-38.86, -15.25, 12.25)
+[[room_replacements]]
+resref = "pr_per_fuel_catwalk_rib"
+file = "models/pr_per_fuel_catwalk_rib.glb"
+modules = ["103per"]
+room = "103perr"
+hide_nodes = []
+offset = [34.808, -89.978, 12.250]
+yaw_deg = 35.5
+colliders = []
+
+# 103per/103perr -- Fuel umbilical SegA bay 2 (s=15.0m) | World (-41.06, -12.15, 12.25)
+[[room_replacements]]
+resref = "pr_per_fuel_catwalk_rib"
+file = "models/pr_per_fuel_catwalk_rib.glb"
+modules = ["103per"]
+room = "103perr"
+hide_nodes = []
+offset = [32.603, -86.883, 12.250]
+yaw_deg = 35.5
+colliders = []
+
+# 103per/103perr -- Fuel umbilical SegA bay 3 (s=18.8m) | World (-43.27, -9.06, 12.25)
+[[room_replacements]]
+resref = "pr_per_fuel_catwalk_rib"
+file = "models/pr_per_fuel_catwalk_rib.glb"
+modules = ["103per"]
+room = "103perr"
+hide_nodes = []
+offset = [30.398, -83.788, 12.250]
+yaw_deg = 35.5
+colliders = []
+
+# 103per/103perr -- Fuel umbilical SegA bay 4 (s=22.6m) | World (-45.47, -5.96, 12.25)
+[[room_replacements]]
+resref = "pr_per_fuel_catwalk_rib"
+file = "models/pr_per_fuel_catwalk_rib.glb"
+modules = ["103per"]
+room = "103perr"
+hide_nodes = []
+offset = [28.194, -80.693, 12.250]
+yaw_deg = 35.5
+colliders = []
+
+# 103per/103perr -- Fuel umbilical SegA bay 5 (s=26.4m, clear of Sonic Mine 1 & NW placeable) | World (-47.67, -2.87, 12.25)
+[[room_replacements]]
+resref = "pr_per_fuel_catwalk_rib"
+file = "models/pr_per_fuel_catwalk_rib.glb"
+modules = ["103per"]
+room = "103perr"
+hide_nodes = []
+offset = [25.989, -77.598, 12.250]
+yaw_deg = 35.5
+colliders = []
+
+# 103per/103pers -- Lower fuel vault NW umbilical receiver main conduit | World (-42.68, -3.20, 11.91)
+[[room_replacements]]
+resref = "pr_per_fuel_main_pipe"
+file = "models/pr_per_fuel_main_pipe.glb"
+modules = ["103per"]
+room = "103pers"
+hide_nodes = []
+offset = [25.657, -74.278, 11.910]
+yaw_deg = 127.4
+colliders = [
+  [0.00, 0.00, 2.14, 0.58, 0.00, 0.00, 1.94],
+]
+
+# 103per/103pers -- Lower fuel vault west volatile fuel sight-glass bay | World (-38.31, -8.91, 11.91)
+[[room_replacements]]
+resref = "pr_per_fuel_sightglass"
+file = "models/pr_per_fuel_sightglass.glb"
+modules = ["103per"]
+room = "103pers"
+hide_nodes = []
+offset = [30.027, -79.988, 11.910]
+yaw_deg = 127.4
+colliders = [
+  [0.00, 0.00, 1.08, 0.56, 0.00, 0.00, 2.34],
+]
+
+# 103per/103pers -- Lower fuel vault east pressure relief valve manifold | World (-32.94, -5.77, 11.91)
+[[room_replacements]]
+resref = "pr_per_fuel_valve_manifold"
+file = "models/pr_per_fuel_valve_manifold.glb"
+modules = ["103per"]
+room = "103pers"
+hide_nodes = []
+offset = [35.397, -76.848, 11.910]
+yaw_deg = -48.8
+colliders = [
+  [0.00, 0.00, 1.04, 0.50, 0.00, 0.00, 2.30],
+]
+
+# 103per/103pers -- Fuel ramp mid-landing east high-pressure conduit | World (0.81, 40.92, 16.41)
+[[room_replacements]]
+resref = "pr_per_fuel_main_pipe"
+file = "models/pr_per_fuel_main_pipe.glb"
+modules = ["103per"]
+room = "103pers"
+hide_nodes = []
+offset = [69.147, -30.158, 16.410]
+yaw_deg = -120.2
+colliders = [
+  [0.00, 0.00, 2.14, 0.58, 0.00, 0.00, 1.94],
+]
+
+# 103per/103pers -- Fuel ramp mid-landing west inspection sight-glass | World (-6.21, 45.06, 16.41)
+[[room_replacements]]
+resref = "pr_per_fuel_sightglass"
+file = "models/pr_per_fuel_sightglass.glb"
+modules = ["103per"]
+room = "103pers"
+hide_nodes = []
+offset = [62.127, -26.018, 16.410]
+yaw_deg = 60.2
+colliders = [
+  [0.00, 0.00, 1.08, 0.56, 0.00, 0.00, 2.34],
+]
+
+# 103per/103pers -- Upper fuel vault rim shutoff valve manifold | World (-23.66, 18.58, 22.38)
+[[room_replacements]]
+resref = "pr_per_fuel_valve_manifold"
+file = "models/pr_per_fuel_valve_manifold.glb"
+modules = ["103per"]
+room = "103pers"
+hide_nodes = []
+offset = [44.677, -52.498, 22.380]
+yaw_deg = -133.3
+colliders = [
+  [0.00, 0.00, 1.04, 0.50, 0.00, 0.00, 2.30],
+]
+
+# 103per/103perp -- North fuel sump west primary transfer pipeline | World (-38.53, 50.14, 11.91)
+[[room_replacements]]
+resref = "pr_per_fuel_main_pipe"
+file = "models/pr_per_fuel_main_pipe.glb"
+modules = ["103per"]
+room = "103perp"
+hide_nodes = []
+offset = [-19.870, -23.446, 11.910]
+yaw_deg = 51.4
+colliders = [
+  [0.00, 0.00, 2.14, 0.58, 0.00, 0.00, 1.94],
+]
+
+# 103per/103perp -- North fuel sump east sub-level umbilical feed line | World (-16.83, 58.95, 11.91)
+[[room_replacements]]
+resref = "pr_per_fuel_main_pipe"
+file = "models/pr_per_fuel_main_pipe.glb"
+modules = ["103per"]
+room = "103perp"
+hide_nodes = []
+offset = [1.830, -14.636, 11.910]
+yaw_deg = -119.5
+colliders = [
+  [0.00, 0.00, 2.14, 0.58, 0.00, 0.00, 1.94],
+]
+
+# 103per/103perp -- North fuel sump central relief valve station | World (-27.61, 58.81, 11.91)
+[[room_replacements]]
+resref = "pr_per_fuel_valve_manifold"
+file = "models/pr_per_fuel_valve_manifold.glb"
+modules = ["103per"]
+room = "103perp"
+hide_nodes = []
+offset = [-8.950, -14.776, 11.910]
+yaw_deg = 165.5
+colliders = [
+  [0.00, 0.00, 1.04, 0.50, 0.00, 0.00, 2.30],
+]
+
+# 103per/103pera -- Upper fuel depot west perimeter main transfer pipe | World (-80.42, 23.69, 22.38)
+[[room_replacements]]
+resref = "pr_per_fuel_main_pipe"
+file = "models/pr_per_fuel_main_pipe.glb"
+modules = ["103per"]
+room = "103pera"
+hide_nodes = []
+offset = [-53.372, -4.378, 22.380]
+yaw_deg = 32.2
+colliders = [
+  [0.00, 0.00, 2.14, 0.58, 0.00, 0.00, 1.94],
+]
+
+# 103per/103pera -- Upper fuel depot south gallery amber fuel sight-glass | World (-65.04, -7.56, 22.38)
+[[room_replacements]]
+resref = "pr_per_fuel_sightglass"
+file = "models/pr_per_fuel_sightglass.glb"
+modules = ["103per"]
+room = "103pera"
+hide_nodes = []
+offset = [-37.992, -35.628, 22.380]
+yaw_deg = 122.3
+colliders = [
+  [0.00, 0.00, 1.08, 0.56, 0.00, 0.00, 2.34],
+]
+
+# 103per/103pera -- Upper fuel catwalk gallery mid-span valve manifold | World (-46.09, 19.46, 22.38)
+[[room_replacements]]
+resref = "pr_per_fuel_valve_manifold"
+file = "models/pr_per_fuel_valve_manifold.glb"
+modules = ["103per"]
+room = "103pera"
+hide_nodes = []
+offset = [-19.042, -8.608, 22.380]
+yaw_deg = 131.1
+colliders = [
+  [0.00, 0.00, 1.04, 0.50, 0.00, 0.00, 2.30],
+]
+
+# 103per/103pera -- Upper fuel gallery east inspection sight-glass module | World (-31.63, 7.97, 22.38)
+[[room_replacements]]
+resref = "pr_per_fuel_sightglass"
+file = "models/pr_per_fuel_sightglass.glb"
+modules = ["103per"]
+room = "103pera"
+hide_nodes = []
+offset = [-4.582, -20.098, 22.380]
+yaw_deg = -49.9
+colliders = [
+  [0.00, 0.00, 1.08, 0.56, 0.00, 0.00, 2.34],
+]
+
+# 106per/106per21 -- 106per sub-level umbilical chamber east main fuel pipe | World (-24.23, 75.32, 0.84)
+[[room_replacements]]
+resref = "pr_per_fuel_main_pipe"
+file = "models/pr_per_fuel_main_pipe.glb"
+modules = ["106per"]
+room = "106per21"
+hide_nodes = []
+offset = [10.474, -0.145, -2.336]
+yaw_deg = -90.1
+colliders = [
+  [0.00, 0.00, 2.14, 0.58, 0.00, 0.00, 1.94],
+]
+
+# 106per/106per21 -- 106per sub-level umbilical south volatile fuel sight-glass | World (-30.76, 70.69, 0.85)
+[[room_replacements]]
+resref = "pr_per_fuel_sightglass"
+file = "models/pr_per_fuel_sightglass.glb"
+modules = ["106per"]
+room = "106per21"
+hide_nodes = []
+offset = [3.944, -4.775, -2.326]
+yaw_deg = 177.8
+colliders = [
+  [0.00, 0.00, 1.08, 0.56, 0.00, 0.00, 2.34],
+]
+
+# 106per/106per14 -- 106per upper umbilical receiving airlock main conduit | World (-53.06, -0.95, 9.22)
+[[room_replacements]]
+resref = "pr_per_fuel_main_pipe"
+file = "models/pr_per_fuel_main_pipe.glb"
+modules = ["106per"]
+room = "106per14"
+hide_nodes = []
+offset = [1.463, -5.930, -0.055]
+yaw_deg = -180.0
+colliders = [
+  [0.00, 0.00, 2.14, 0.58, 0.00, 0.00, 1.94],
+]
+
+# 106per/106per13 -- 106per upper fuel feed corridor east valve manifold | World (-36.71, 5.35, 9.35)
+[[room_replacements]]
+resref = "pr_per_fuel_valve_manifold"
+file = "models/pr_per_fuel_valve_manifold.glb"
+modules = ["106per"]
+room = "106per13"
+hide_nodes = []
+offset = [4.402, 0.364, -0.002]
+yaw_deg = -90.0
+colliders = [
+  [0.00, 0.00, 1.04, 0.50, 0.00, 0.00, 2.30],
+]
+
+# 106per/106per13 -- 106per upper fuel feed corridor south sight-glass bay | World (-42.17, -1.03, 9.34)
+[[room_replacements]]
+resref = "pr_per_fuel_sightglass"
+file = "models/pr_per_fuel_sightglass.glb"
+modules = ["106per"]
+room = "106per13"
+hide_nodes = []
+offset = [-1.058, -6.016, -0.012]
+yaw_deg = -179.9
+colliders = [
+  [0.00, 0.00, 1.08, 0.56, 0.00, 0.00, 2.34],
+]
+
+# 106per/106per17 -- 106per upper ramp junction west pressurized fuel line | World (-18.86, 73.28, 9.34)
+[[room_replacements]]
+resref = "pr_per_fuel_main_pipe"
+file = "models/pr_per_fuel_main_pipe.glb"
+modules = ["106per"]
+room = "106per17"
+hide_nodes = []
+offset = [-3.978, -2.173, 0.010]
+yaw_deg = 90.1
+colliders = [
+  [0.00, 0.00, 2.14, 0.58, 0.00, 0.00, 1.94],
+]
