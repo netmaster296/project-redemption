@@ -584,9 +584,25 @@ pub fn purchase_vehicle_at_yard(
     Ok(cost)
 }
 
+/// Computes the exact credit cost of the next upgrade tier for `slot` at off-grid Citadel
+/// specialist bays (strictly prosperity-only, matching `citadel_orbital::purchase_upgrade` 1:1).
+pub fn next_upgrade_cost(runner: &Runner, slot: VehicleUpgradeSlot) -> Option<(u8, u32)> {
+    let st = read_orbital_state(runner);
+    let cur = match slot {
+        VehicleUpgradeSlot::Engine => st.upgrades.engine_tier,
+        VehicleUpgradeSlot::Weapon => st.upgrades.weapon_tier,
+        VehicleUpgradeSlot::Shield => st.upgrades.shield_tier,
+        VehicleUpgradeSlot::Ecm => st.upgrades.ecm_tier,
+    };
+    let base = VehicleUpgrades::next_tier_cost(cur)?;
+    let disc = st.prosperity_tier().yard_discount_pct();
+    let cost = base - (base * disc) / 100;
+    Some((cur + 1, cost))
+}
+
 /// Computes the exact credit cost of the next upgrade tier for `slot` at Module 074 Yard,
 /// including Citadel Trade Hub prosperity discount AND Daro Talin Persuade haggle discount.
-pub fn next_upgrade_cost(runner: &Runner, slot: VehicleUpgradeSlot) -> Option<(u8, u32)> {
+pub fn next_yard_upgrade_cost(runner: &Runner, slot: VehicleUpgradeSlot) -> Option<(u8, u32)> {
     let st = read_orbital_state(runner);
     let cur = match slot {
         VehicleUpgradeSlot::Engine => st.upgrades.engine_tier,
@@ -612,7 +628,7 @@ pub fn purchase_upgrade_at_yard(
     if !st.owns_any_personal_vehicle() {
         return Err(CitadelPurchaseError::NoPersonalVehicleOwned);
     }
-    let Some((next_tier, cost)) = next_upgrade_cost(runner, slot) else {
+    let Some((next_tier, cost)) = next_yard_upgrade_cost(runner, slot) else {
         return Err(CitadelPurchaseError::AlreadyMaxTier);
     };
     let gold = pc_credits(runner);
@@ -652,7 +668,7 @@ fn can_buy_upgrade_now(runner: &Runner, slot: VehicleUpgradeSlot) -> bool {
     if !st.owns_any_personal_vehicle() {
         return false;
     }
-    let Some((_, cost)) = next_upgrade_cost(runner, slot) else {
+    let Some((_, cost)) = next_yard_upgrade_cost(runner, slot) else {
         return false;
     };
     pc_credits(runner) >= cost
@@ -2594,7 +2610,7 @@ pub fn build_yard_terminal_dlg(runner: &Runner, st: &CitadelOrbitalState, gold: 
     ];
 
     let up_label = |slot: VehicleUpgradeSlot| -> String {
-        match next_upgrade_cost(runner, slot) {
+        match next_yard_upgrade_cost(runner, slot) {
             Some((tier, cost)) => format!("[Upgrade {} -> Tier {tier}] ({cost} cr)", slot.label()),
             None => format!("[{} -- MAX TIER]", slot.label()),
         }
@@ -3245,17 +3261,38 @@ mod tests {
         assert!(p3 < p2 && daro_haggle_discount_pct(&r) == 15);
         assert_eq!(run_custom_dialogue_script(&mut r, S_CHK_HAG_3, 0), Some(Some(0)));
 
-        // 3b. Verify haggled upgrade price matches displayed == checked == charged 1:1 even when
-        //     `pc_credits == haggled_cost < unhaggled_cost` (no silent failure & no overcharge!).
+        // 3b. Verify BOTH upgrade price paths stay 1:1 honest at `PR_DARO_HAGGLE == 3`:
+        //     (i) Shared `next_upgrade_cost` stays strictly prosperity-only (matching
+        //         `citadel_orbital::purchase_upgrade` used by all 4 off-grid bays 099/118/132/063!).
+        //     (ii) Module 074 Yard `next_yard_upgrade_cost` applies the 15% haggle discount and
+        //          matches terminal display == `S_CHK_UP_*` == `purchase_upgrade_at_yard` 1:1!
         assert!(purchase_vehicle_at_yard(&mut r, OrbitalVehicleId::CzerkaTs40).is_ok());
         let unhaggled_eng = VehicleUpgrades::next_tier_cost(0).unwrap();
-        let (next_t, haggled_eng) = next_upgrade_cost(&r, VehicleUpgradeSlot::Engine).unwrap();
+        let prosp_disc = read_orbital_state(&r).prosperity_tier().yard_discount_pct();
+        let expected_offgrid = unhaggled_eng - (unhaggled_eng * prosp_disc) / 100;
+        assert_eq!(
+            next_upgrade_cost(&r, VehicleUpgradeSlot::Engine),
+            Some((1, expected_offgrid)),
+            "shared next_upgrade_cost MUST remain strictly prosperity-only for off-grid bays"
+        );
+        let (next_t, haggled_eng) = next_yard_upgrade_cost(&r, VehicleUpgradeSlot::Engine).unwrap();
         assert_eq!(next_t, 1);
         assert!(
-            haggled_eng < unhaggled_eng,
-            "15% haggle must discount Engine tier 1 ({haggled_eng} < {unhaggled_eng})"
+            haggled_eng < expected_offgrid,
+            "15% haggle must discount Module 074 Engine tier 1 ({haggled_eng} < {expected_offgrid})"
         );
-        // Set exact credit balance equal to haggled_eng (< unhaggled_eng)!
+        let term = build_yard_terminal_dlg(&r, &read_orbital_state(&r), haggled_eng);
+        assert!(
+            term.replies.iter().any(|rep| {
+                rep.text.as_ref().is_some_and(|lt| {
+                    String::from_utf8_lossy(&lt.strings[0].1)
+                        .contains(&format!("({haggled_eng} cr)"))
+                })
+            }),
+            "Module 074 terminal label must advertise exact haggled cost ({haggled_eng} cr)"
+        );
+
+        // Set exact credit balance equal to haggled_eng (< expected_offgrid)!
         let cur_gold = pc_credits(&r);
         let _ = adjust_pc_credits(&mut r, (haggled_eng as i32) - (cur_gold as i32));
         assert_eq!(pc_credits(&r), haggled_eng);
@@ -3264,13 +3301,23 @@ mod tests {
         assert_eq!(
             read_orbital_state(&r).upgrades.engine_tier,
             1,
-            "S_ACT_UP_ENG must install upgrade when pc_credits == haggled_eng < unhaggled_eng"
+            "S_ACT_UP_ENG must install upgrade when pc_credits == haggled_eng < expected_offgrid"
         );
         assert_eq!(
             pc_credits(&r),
             0,
             "S_ACT_UP_ENG must charge exact haggled_eng (zero overcharge)"
         );
+
+        // Verify off-grid `citadel_orbital::purchase_upgrade` still matches `next_upgrade_cost` 1:1
+        // at `PR_DARO_HAGGLE == 3`!
+        let (wpn_t, offgrid_wpn_cost) = next_upgrade_cost(&r, VehicleUpgradeSlot::Weapon).unwrap();
+        assert_eq!(wpn_t, 1);
+        let _ = adjust_pc_credits(&mut r, offgrid_wpn_cost as i32);
+        let paid = citadel_orbital::purchase_upgrade(&mut r, VehicleUpgradeSlot::Weapon)
+            .expect("off-grid bay purchase_upgrade must succeed at exact next_upgrade_cost");
+        assert_eq!(paid, (1, offgrid_wpn_cost));
+        assert_eq!(pc_credits(&r), 0);
 
         // 4. Rule 13: Verify 5 separate vehicle chunks (E1..E5) + Kreia commentary (E6) + Bao-Dur (E9)!
         let mech = build_mechanic_dlg(&r, &read_orbital_state(&r));

@@ -93,8 +93,9 @@ pub const S_CHK_VP_ATTON: &str = "pr_vp_c_at";
 pub const S_ACT_VP_ATTON: &str = "pr_vp_a_at";
 pub const S_CHK_VP_PLAY_AT: &str = "pr_vp_c_ap";
 pub const S_ACT_VP_PLAY_AT: &str = "pr_vp_a_ap";
+pub const S_CHK_VP_R54_HK50: &str = "pr_vp_c_hk";
 
-const ALL_EXTRA_SCRIPTS: [&str; 9] = [
+const ALL_EXTRA_SCRIPTS: [&str; 10] = [
     S_CHK_HK50_PAYOFF,
     S_ACT_HK50_PAYOFF,
     S_CHK_VP_PC_OK,
@@ -104,6 +105,7 @@ const ALL_EXTRA_SCRIPTS: [&str; 9] = [
     S_ACT_VP_ATTON,
     S_CHK_VP_PLAY_AT,
     S_ACT_VP_PLAY_AT,
+    S_CHK_VP_R54_HK50,
 ];
 
 /// Minimum effective Computer Use skill (`skills.2da` row `0`) to splice R-1-B-5 directly at `drocon`.
@@ -394,18 +396,28 @@ const HK50_PAYOFF_EXILE_2: &str = "You wanted me alive for a bounty, not dead. W
 const HK50_PAYOFF_REPLY_2: &str = "Evasive Reply: Client confidentiality is sacred, Master. Though I admit you are far less compliant than the dossier promised.";
 
 // Entry #100: Peragus Maintenance Officer Voiceprint Audio-Log Splice (`drocon` + `101atton`).
-const VP_PC_OPEN: &str = "[Computer Use 4] Splice the Security and Maintenance logs into the voiceprint code ('Maintenance Control -- Voiceprint ID R-1-B-5').";
+// Retail `103per`/`101per` voice fragments verified directly against retail `.dlg`/`.ncs`:
+//   - `103PER_Voice_Frag_1` (`hk50.dlg` R14/R15 `a_set103voice(1, 1)`): Maintenance Officer's dying
+//     screams (`103mainoff026`: "...five droids... burning through the outer door...") -> "five" (5).
+//   - `103PER_Voice_Frag_2` (`101per/secter.dlg` R15 `a_set103voice(2, 1)`): Security Log ->
+//     "Maintenance Control", "are" (R), "one" (1), "be" (B).
+//   - `103PER_Voice_Frag_3` (`103per/drocon.dlg` R58 `a_set103voice(3, 1)`): Maintenance Log 253-15
+//     -> "Voiceprint ID".
+//   - `Drocon` local boolean `31 == 1` (`hk50.dlg` R44..50 `a_set103voice(4, 1)`): HK-50 smooth
+//     Persuade mimic (`103voice001`); `local boolean 31 == 0` routes retail `voice.dlg` to spliced
+//     `103voice002`!
+const VP_PC_OPEN: &str = "[Computer Use 4] Splice the Security Log, Log 253-15, and his dying scream into Voiceprint ID R-1-B-5.";
 const VP_PC_STEP_1: &str = "AUDIO SPLICER: Pulling 'Maintenance Control' from the Security Log, then 'Voiceprint' and 'ID' from Maintenance Log 253-15.";
-const VP_PC_CONT: &str = "[Splice the phonetic code clips]";
-const VP_PC_STEP_2: &str = "PHONETIC MATCH: Splicing 'are' (R), 'one' (1), and 'be' (B) from the Security Log, plus 'five' (5) from Maintenance Log 253-15.";
+const VP_PC_CONT: &str = "[Splice the phonetic clips and pull 'five' from his dying scream]";
+const VP_PC_STEP_2: &str = "PHONETIC MATCH: Splicing 'are' (R), 'one' (1), and 'be' (B) from the Security Log, plus 'five' (5) cut from his dying scream ('five droids!').";
 const VP_PC_PLAY: &str = "[Play back spliced voiceprint: 'Maintenance Control -- Voiceprint ID R-1-B-5']";
 const VP_PC_FALLBACK_DONE: &str = "VOICE RECOGNITION CONFIRMED: 'Maintenance Control -- Voiceprint ID R-1-B-5' accepted. Maintenance authorization active.";
 
-const VP_LO_OPEN: &str = "[Computer Use 4] Try to splice the Security and Maintenance logs into the voiceprint code.";
-const VP_LO_FAIL: &str = "AUDIO SPLICER ERROR: Waveform seams exceed voiceprint tolerance. You need higher Computer Use -- or take both logs back to Atton to splice.";
+const VP_LO_OPEN: &str = "[Computer Use 4] Try to splice the Maintenance Officer's recordings into Voiceprint ID R-1-B-5.";
+const VP_LO_FAIL: &str = "AUDIO SPLICER ERROR: Clipping 'five' out of his 'five droids!' death scream leaves too much noise. Raise Computer Use -- or take the recordings to Atton.";
 
-const VP_ATTON_OPEN: &str = "I recorded the Maintenance Officer on both the Security and Maintenance logs. Can you splice his voiceprint code?";
-const VP_ATTON_REPLY_1: &str = "Pass it over. 'Maintenance Control' from security chewing him out, 'Voiceprint ID' and 'five' from his log, plus 'are,' 'one,' and 'be'...";
+const VP_ATTON_OPEN: &str = "I recorded the Maintenance Officer's logs and his dying scream. Can you splice his voiceprint code?";
+const VP_ATTON_REPLY_1: &str = "Pass it over. 'Maintenance Control' from security chewing him out, 'Voiceprint ID' from his log, 'are,' 'one,' 'be,' and... grim, pulling 'five' off him yelling 'five droids!'.";
 const VP_ATTON_EXILE_2: &str = "Can you clean up the seams enough to fool the console?";
 const VP_ATTON_REPLY_2: &str = "Piece of cake -- 'Maintenance Control -- Voiceprint ID R-1-B-5.' Sounds like a bad comm line, which is half the Outer Rim. Feed it to the Fuel Depot console.";
 
@@ -540,7 +552,7 @@ pub const VO_ACTING_NOTES: &[VoActingNote] = &[
         speaker_name: "Atton Rand",
         canonical_no_clone: true,
         dramatic_stakes: "routine",
-        acting_direction: "Brisk, hands-on scoundrel focus; muttering through the clipped audio words while tinkering with the sonic sensor.",
+        acting_direction: "Brisk, hands-on scoundrel focus tinkering with the sonic sensor; brief grim wince cutting 'five' out of the dying 'five droids!' scream.",
     },
     VoActingNote {
         module: "101per",
@@ -857,8 +869,90 @@ fn can_trigger_spec(runner: &Runner, spec: &EarlyCheckSpec) -> bool {
     true
 }
 
-fn has_both_voiceprint_logs(runner: &Runner) -> bool {
-    read_global_any(runner, "103PER_Voice_Frag_2") >= 1
+fn drocon_object_id(runner: &Runner, owner: u32) -> u32 {
+    if let Some(area) = runner.server.area.as_ref() {
+        for &oid in &area.list {
+            match area.get(oid) {
+                Some(Thing::Placeable(p)) if p.object.tag.eq_ignore_ascii_case(b"drocon") => {
+                    return oid.0;
+                }
+                Some(Thing::Creature(c)) if c.data.object.tag.eq_ignore_ascii_case(b"drocon") => {
+                    return oid.0;
+                }
+                _ => {}
+            }
+        }
+    }
+    owner
+}
+
+fn get_local_bool(runner: &mut Runner, obj: u32, index: i32) -> bool {
+    if obj == 0 {
+        return false;
+    }
+    matches!(
+        runner.engine_call(
+            "GetLocalBoolean",
+            &[Value::Object(obj), Value::Int(index)],
+            obj,
+        ),
+        crate::script::Answer::Push(vals)
+            if matches!(vals.first(), Some(Value::Int(v)) if *v != 0)
+    )
+}
+
+fn set_local_bool(runner: &mut Runner, obj: u32, index: i32, val: bool) {
+    if obj == 0 {
+        return;
+    }
+    let _ = runner.engine_call(
+        "SetLocalBoolean",
+        &[
+            Value::Object(obj),
+            Value::Int(index),
+            Value::Int(i32::from(val)),
+        ],
+        obj,
+    );
+}
+
+fn is_drocon_hk50_smooth(runner: &mut Runner, owner: u32) -> bool {
+    let drocon = drocon_object_id(runner, owner);
+    get_local_bool(runner, drocon, 31) || (owner != drocon && get_local_bool(runner, owner, 31))
+}
+
+fn is_drocon_voiceprint_spent(runner: &mut Runner, owner: u32) -> bool {
+    let drocon = drocon_object_id(runner, owner);
+    get_local_bool(runner, drocon, 51) || (owner != drocon && get_local_bool(runner, owner, 51))
+}
+
+/// Clears `103PER_Voice_Frag_1/2/3 = 0`, keeps `DroCon` local bool `31 = 0` so retail `voice.dlg`
+/// plays spliced `103voice002` (never smooth HK-50 `103voice001`), sets `DroCon` local bool `51 = 1`
+/// so vanilla `R54` can never resurface, and advances `103PER_Airlock_Code` strictly `0 -> 1`
+/// (never rolling back `2 -> 1`).
+fn finalize_spliced_voiceprint_playback(runner: &mut Runner, owner: u32) {
+    write_raw_u8(runner, "103PER_Voice_Frag_1", 0);
+    write_raw_u8(runner, "103PER_Voice_Frag_2", 0);
+    write_raw_u8(runner, "103PER_Voice_Frag_3", 0);
+    let drocon = drocon_object_id(runner, owner);
+    set_local_bool(runner, drocon, 31, false);
+    set_local_bool(runner, drocon, 51, true);
+    if owner != 0 && owner != drocon {
+        set_local_bool(runner, owner, 31, false);
+        set_local_bool(runner, owner, 51, true);
+    }
+    if read_global_any(runner, "103PER_Airlock_Code") == 0 {
+        write_raw_u8(runner, "103PER_Airlock_Code", 1);
+    }
+}
+
+/// All three retail Maintenance Officer voice recordings are collected:
+/// - `103PER_Voice_Frag_1`: dying screams ("...five droids...") from HK-50 (`"five"`)
+/// - `103PER_Voice_Frag_2`: 101per Security Console (`"Maintenance Control"`, `"are"`, `"one"`, `"be"`)
+/// - `103PER_Voice_Frag_3`: 103per Maintenance Log 253-15 (`"Voiceprint ID"`)
+fn has_all_voiceprint_logs(runner: &Runner) -> bool {
+    read_global_any(runner, "103PER_Voice_Frag_1") >= 1
+        && read_global_any(runner, "103PER_Voice_Frag_2") >= 1
         && read_global_any(runner, "103PER_Voice_Frag_3") >= 1
 }
 
@@ -866,10 +960,11 @@ fn voiceprint_airlock_unlocked(runner: &Runner) -> bool {
     read_global_any(runner, "103PER_Airlock_Code") >= 1
 }
 
-fn voiceprint_splice_pending(runner: &Runner) -> bool {
-    has_both_voiceprint_logs(runner)
+fn voiceprint_splice_pending(runner: &mut Runner, owner: u32) -> bool {
+    has_all_voiceprint_logs(runner)
         && !voiceprint_airlock_unlocked(runner)
-        && read_global_any(runner, "103PER_Voice_Frag_1") == 0
+        && !is_drocon_hk50_smooth(runner, owner)
+        && !is_drocon_voiceprint_spent(runner, owner)
         && (get_global(&runner.server, GLOBAL_PERAGUS_EX)
             & (BIT_PER_VP_PC_SPLICE | BIT_PER_VP_ATTON_SPLICE))
             == 0
@@ -931,32 +1026,39 @@ pub fn run_custom_dialogue_script(
             return Some(None);
         }
 
+        // --- Entry #100 Voiceprint Splice: Vanilla R54 Guard (HK-50 Smooth Persuade ONLY) ---
+        S_CHK_VP_R54_HK50 => {
+            let ok = !voiceprint_airlock_unlocked(runner)
+                && !is_drocon_voiceprint_spent(runner, owner)
+                && is_drocon_hk50_smooth(runner, owner);
+            return Some(Some(i32::from(ok)));
+        }
+
         // --- Entry #100 Voiceprint Splice: Path 1 (PC Computer Use on `103per/drocon`) ---
         S_CHK_VP_PC_OK => {
             let ok = is_exile_controlled(runner)
                 && module_matches(runner, "103per")
-                && voiceprint_splice_pending(runner)
+                && voiceprint_splice_pending(runner, owner)
                 && exile_effective_computer_use(runner) >= VOICEPRINT_SPLICE_COMP_DC;
             return Some(Some(i32::from(ok)));
         }
         S_CHK_VP_PC_LO => {
             let ok = is_exile_controlled(runner)
                 && module_matches(runner, "103per")
-                && voiceprint_splice_pending(runner)
+                && voiceprint_splice_pending(runner, owner)
                 && exile_effective_computer_use(runner) < VOICEPRINT_SPLICE_COMP_DC;
             return Some(Some(i32::from(ok)));
         }
         S_ACT_VP_PC_OK => {
             if is_exile_controlled(runner)
                 && module_matches(runner, "103per")
-                && has_both_voiceprint_logs(runner)
+                && has_all_voiceprint_logs(runner)
+                && !voiceprint_airlock_unlocked(runner)
+                && !is_drocon_hk50_smooth(runner, owner)
                 && exile_effective_computer_use(runner) >= VOICEPRINT_SPLICE_COMP_DC
                 && mark_peragus_ex_once(runner, BIT_PER_VP_PC_SPLICE)
             {
-                write_raw_u8(runner, "103PER_Voice_Frag_1", 1);
-                write_raw_u8(runner, "103PER_Voice_Frag_2", 1);
-                write_raw_u8(runner, "103PER_Voice_Frag_3", 1);
-                write_raw_u8(runner, "103PER_Airlock_Code", 1);
+                finalize_spliced_voiceprint_playback(runner, owner);
                 award_xp_to_exile(runner, owner, 150);
             }
             return Some(None);
@@ -966,18 +1068,18 @@ pub fn run_custom_dialogue_script(
         S_CHK_VP_ATTON => {
             let ok = is_exile_controlled(runner)
                 && module_matches(runner, "101per")
-                && voiceprint_splice_pending(runner);
+                && voiceprint_splice_pending(runner, owner);
             return Some(Some(i32::from(ok)));
         }
         S_ACT_VP_ATTON => {
+            // Strictly does NOT write `103PER_Voice_Frag_1 = 1` (vanilla `R54` stays hidden and
+            // playback on `drocon` is gated exclusively via `BIT_PER_VP_ATTON_SPLICE`).
             if is_exile_controlled(runner)
                 && module_matches(runner, "101per")
-                && has_both_voiceprint_logs(runner)
+                && has_all_voiceprint_logs(runner)
+                && !voiceprint_airlock_unlocked(runner)
                 && mark_peragus_ex_once(runner, BIT_PER_VP_ATTON_SPLICE)
             {
-                write_raw_u8(runner, "103PER_Voice_Frag_1", 1);
-                write_raw_u8(runner, "103PER_Voice_Frag_2", 1);
-                write_raw_u8(runner, "103PER_Voice_Frag_3", 1);
                 award_xp_to_exile(runner, owner, 100);
             }
             return Some(None);
@@ -986,15 +1088,19 @@ pub fn run_custom_dialogue_script(
             let ok = is_exile_controlled(runner)
                 && module_matches(runner, "103per")
                 && !voiceprint_airlock_unlocked(runner)
+                && !is_drocon_voiceprint_spent(runner, owner)
+                && !is_drocon_hk50_smooth(runner, owner)
                 && (get_global(&runner.server, GLOBAL_PERAGUS_EX) & BIT_PER_VP_ATTON_SPLICE) != 0;
             return Some(Some(i32::from(ok)));
         }
         S_ACT_VP_PLAY_AT => {
             if is_exile_controlled(runner)
                 && module_matches(runner, "103per")
+                && !voiceprint_airlock_unlocked(runner)
+                && !is_drocon_voiceprint_spent(runner, owner)
                 && (get_global(&runner.server, GLOBAL_PERAGUS_EX) & BIT_PER_VP_ATTON_SPLICE) != 0
             {
-                write_raw_u8(runner, "103PER_Airlock_Code", 1);
+                finalize_spliced_voiceprint_playback(runner, owner);
             }
             return Some(None);
         }
@@ -1217,7 +1323,26 @@ fn patch_drocon_voiceprint_splice(dlg: &mut Dlg) -> bool {
         return false;
     }
     let voice_handoff = find_drocon_voice_handoff_entry(dlg);
+    let chk_sensor = res("c_chksensor");
+    let chk_hk50_r54 = res(S_CHK_VP_R54_HK50);
     for (hub_idx, orig_links) in hubs {
+        // Gate vanilla R54 (`c_chksensor(1,1,1)`) strictly to the HK-50 smooth Persuade path
+        // (`DroCon` local bool 31 == 1, local bool 51 == 0, `103PER_Airlock_Code == 0`) so it
+        // never duplicates the 3-recording splice or Atton playback, never triggers Obsidian's
+        // `a_set103voice(4,0)` smooth-voice overwrite on spliced clips, and never rolls back `2->1`.
+        if let Some(hub_entry) = dlg.entries.get_mut(hub_idx) {
+            for lk in &mut hub_entry.links {
+                if lk.active == chk_sensor
+                    && lk.params[0] == 1
+                    && lk.params[1] == 1
+                    && lk.params[2] == 1
+                {
+                    lk.active2 = chk_hk50_r54;
+                    lk.not2 = 0;
+                    lk.logic = 0;
+                }
+            }
+        }
         let final_entry = match voice_handoff {
             Some(e_idx) => e_idx,
             None => push_entry(dlg, entry_node(VP_PC_FALLBACK_DONE, orig_links.clone())),
@@ -1797,6 +1922,20 @@ mod tests {
                 r_play.links[0].index, handoff_e,
                 "[{label}] spliced voiceprint playback must route directly to retail voice.dlg handoff"
             );
+            // Verify vanilla R54 link (`c_chksensor(1,1,1)`) is gated cleanly via `S_CHK_VP_R54_HK50`.
+            let dc_hub = dc_patched
+                .entries
+                .iter()
+                .find(|e| e.text.as_ref().is_some_and(|lt| lt.strref == STRREF_103DROCON_MAIN))
+                .expect("103per/drocon main hub");
+            let r54_link = dc_hub
+                .links
+                .iter()
+                .find(|l| l.active == res("c_chksensor") && l.params[0] == 1 && l.params[1] == 1 && l.params[2] == 1)
+                .expect("vanilla R54 link preserved");
+            assert_eq!(r54_link.active2, res(S_CHK_VP_R54_HK50));
+            assert_eq!(r54_link.not2, 0);
+            assert_eq!(r54_link.logic, 0);
         }
 
         // Verify `101per/hk50.dlg` (lacks sr=76577) and `203tel/203lorso.dlg` stay untouched!
@@ -1856,48 +1995,107 @@ mod tests {
 
     #[test]
     fn entry100_voiceprint_splice_computer_use_and_atton_fallback_paths() {
-        // Path 1: High Computer Use (rank 4) splices directly on `103per/drocon` once both logs are recorded!
-        let (mut r_pc, pc_id, _, npc_id) = build_test_runner("103per", 12, 10, 50);
+        // Verify Entry #100 / Jack #249 prose explicitly calls out splicing "five" from the
+        // Maintenance Officer's dying scream ("five droids!") on BOTH drocon and Atton paths!
+        assert!(VP_PC_STEP_2.contains("'five'") && VP_PC_STEP_2.contains("five droids!"));
+        assert!(VP_LO_FAIL.contains("five droids!"));
+        assert!(VP_ATTON_REPLY_1.contains("'five'") && VP_ATTON_REPLY_1.contains("five droids!"));
+
+        // Path 1: High Computer Use (rank 4) splices directly on `103per/drocon` once ALL THREE
+        // retail logs (`Frag_1` dying scream "five droids!" + `Frag_2` Security Log + `Frag_3`
+        // Log 253-15) are recorded and HK-50 smooth mimic (`local_bool[31]`) is NOT set!
+        let (mut r_pc, pc_id, _, drocon_id) = build_test_runner("103per", 12, 10, 50);
+        if let Some(Thing::Creature(c)) = r_pc.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(drocon_id)) {
+            c.data.object.tag = b"Drocon".to_vec();
+        }
         if let Some(Thing::Creature(c)) = r_pc.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(pc_id)) {
             c.data.stats.rules.skill_ranks[usize::from(SKILL_COMPUTER_USE)] = 4;
         }
-        // Locked until BOTH Security Log (`Frag_2`) AND Maintenance Log (`Frag_3`) are recorded!
-        assert_eq!(run_custom_dialogue_script(&mut r_pc, S_CHK_VP_PC_OK, npc_id), Some(Some(0)));
+        // Locked until ALL THREE recordings (`Frag_1` + `Frag_2` + `Frag_3`) are recorded!
+        assert_eq!(run_custom_dialogue_script(&mut r_pc, S_CHK_VP_PC_OK, drocon_id), Some(Some(0)));
         write_raw_u8(&mut r_pc, "103PER_Voice_Frag_2", 1);
-        assert_eq!(run_custom_dialogue_script(&mut r_pc, S_CHK_VP_PC_OK, npc_id), Some(Some(0)));
         write_raw_u8(&mut r_pc, "103PER_Voice_Frag_3", 1);
-        assert_eq!(run_custom_dialogue_script(&mut r_pc, S_CHK_VP_PC_OK, npc_id), Some(Some(1)));
-        assert_eq!(run_custom_dialogue_script(&mut r_pc, S_CHK_VP_PC_LO, npc_id), Some(Some(0)));
+        assert_eq!(
+            run_custom_dialogue_script(&mut r_pc, S_CHK_VP_PC_OK, drocon_id),
+            Some(Some(0)),
+            "must require Frag_1 ('five droids!' dying scream) before splicing"
+        );
+        write_raw_u8(&mut r_pc, "103PER_Voice_Frag_1", 1);
+        assert_eq!(run_custom_dialogue_script(&mut r_pc, S_CHK_VP_PC_OK, drocon_id), Some(Some(1)));
+        assert_eq!(run_custom_dialogue_script(&mut r_pc, S_CHK_VP_PC_LO, drocon_id), Some(Some(0)));
+        assert_eq!(
+            run_custom_dialogue_script(&mut r_pc, S_CHK_VP_R54_HK50, drocon_id),
+            Some(Some(0)),
+            "vanilla R54 MUST stay hidden on spliced path (zero duplicate replies!)"
+        );
 
-        // Commit PC splice -> sets Frag_1/2/3 + 103PER_Airlock_Code=1 + +150 XP one-shot!
-        assert_eq!(run_custom_dialogue_script(&mut r_pc, S_ACT_VP_PC_OK, npc_id), Some(None));
-        assert_eq!(read_global_any(&r_pc, "103PER_Voice_Frag_1"), 1);
+        // If player tricked HK-50 (`Drocon` local bool 31 = 1), R54 opens and custom splice hides!
+        set_local_bool(&mut r_pc, drocon_id, 31, true);
+        assert_eq!(run_custom_dialogue_script(&mut r_pc, S_CHK_VP_R54_HK50, drocon_id), Some(Some(1)));
+        assert_eq!(run_custom_dialogue_script(&mut r_pc, S_CHK_VP_PC_OK, drocon_id), Some(Some(0)));
+        set_local_bool(&mut r_pc, drocon_id, 31, false);
+
+        // Commit PC splice -> clears Frag_1/2/3 = 0, keeps local bool 31 = 0 (voice.dlg plays
+        // spliced `103voice002`!), sets local bool 51 = 1, sets Airlock_Code = 1, +150 XP one-shot!
+        assert_eq!(run_custom_dialogue_script(&mut r_pc, S_ACT_VP_PC_OK, drocon_id), Some(None));
+        assert_eq!(read_global_any(&r_pc, "103PER_Voice_Frag_1"), 0);
+        assert_eq!(read_global_any(&r_pc, "103PER_Voice_Frag_2"), 0);
+        assert_eq!(read_global_any(&r_pc, "103PER_Voice_Frag_3"), 0);
+        assert!(!get_local_bool(&mut r_pc, drocon_id, 31), "local bool 31 MUST stay 0 -> 103voice002");
+        assert!(get_local_bool(&mut r_pc, drocon_id, 51), "local bool 51 MUST be 1 -> R54 retired");
         assert_eq!(read_global_any(&r_pc, "103PER_Airlock_Code"), 1);
         assert_eq!(r_pc.creature_of(pc_id).unwrap().data.stats.experience, 150);
-        assert_eq!(run_custom_dialogue_script(&mut r_pc, S_CHK_VP_PC_OK, npc_id), Some(Some(0)));
+        assert_eq!(run_custom_dialogue_script(&mut r_pc, S_CHK_VP_PC_OK, drocon_id), Some(Some(0)));
+        assert_eq!(run_custom_dialogue_script(&mut r_pc, S_CHK_VP_R54_HK50, drocon_id), Some(Some(0)));
+
+        // Post-unlock airlock open (`a_setaircode2` -> `103PER_Airlock_Code = 2`):
+        // Re-evaluating or even force-calling splice scripts MUST NEVER roll `2 -> 1`!
+        write_raw_u8(&mut r_pc, "103PER_Airlock_Code", 2);
+        assert_eq!(run_custom_dialogue_script(&mut r_pc, S_CHK_VP_R54_HK50, drocon_id), Some(Some(0)));
+        assert_eq!(run_custom_dialogue_script(&mut r_pc, S_CHK_VP_PC_OK, drocon_id), Some(Some(0)));
+        assert_eq!(run_custom_dialogue_script(&mut r_pc, S_ACT_VP_PC_OK, drocon_id), Some(None));
+        assert_eq!(read_global_any(&r_pc, "103PER_Airlock_Code"), 2);
 
         // Path 2: Low Computer Use (rank 0, INT 10) fails Computer Use check on `103per/drocon`
-        // -> takes logs to Atton on `101per/101atton` -> Atton splices (`Frag_1=1`, +100 XP)
-        // -> returns to `103per/drocon` and plays back Atton's spliced voiceprint (`Airlock_Code=1`)!
-        let (mut r_lo, pc_lo, _, npc_lo) = build_test_runner("103per", 10, 10, 50);
+        // -> takes all 3 recordings to Atton on `101per/101atton` -> Atton splices (+100 XP,
+        //    sets BIT_PER_VP_ATTON_SPLICE without forging Frag_1!) -> returns to `103per/drocon`
+        //    (vanilla R54 STILL hidden!) -> plays Atton's splice -> clears Frag_1/2/3 = 0,
+        //    keeps local bool 31 = 0 (`103voice002`!), sets local bool 51 = 1, Airlock_Code = 1!
+        let (mut r_lo, pc_lo, _, drocon_lo) = build_test_runner("103per", 10, 10, 50);
+        if let Some(Thing::Creature(c)) = r_lo.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(drocon_lo)) {
+            c.data.object.tag = b"Drocon".to_vec();
+        }
+        write_raw_u8(&mut r_lo, "103PER_Voice_Frag_1", 1);
         write_raw_u8(&mut r_lo, "103PER_Voice_Frag_2", 1);
         write_raw_u8(&mut r_lo, "103PER_Voice_Frag_3", 1);
-        assert_eq!(run_custom_dialogue_script(&mut r_lo, S_CHK_VP_PC_OK, npc_lo), Some(Some(0)));
-        assert_eq!(run_custom_dialogue_script(&mut r_lo, S_CHK_VP_PC_LO, npc_lo), Some(Some(1)));
+        assert_eq!(run_custom_dialogue_script(&mut r_lo, S_CHK_VP_PC_OK, drocon_lo), Some(Some(0)));
+        assert_eq!(run_custom_dialogue_script(&mut r_lo, S_CHK_VP_PC_LO, drocon_lo), Some(Some(1)));
+        assert_eq!(run_custom_dialogue_script(&mut r_lo, S_CHK_VP_R54_HK50, drocon_lo), Some(Some(0)));
 
         r_lo.server.module.name = "101per".into();
-        assert_eq!(run_custom_dialogue_script(&mut r_lo, S_CHK_VP_ATTON, npc_lo), Some(Some(1)));
-        assert_eq!(run_custom_dialogue_script(&mut r_lo, S_ACT_VP_ATTON, npc_lo), Some(None));
-        assert_eq!(read_global_any(&r_lo, "103PER_Voice_Frag_1"), 1);
+        assert_eq!(run_custom_dialogue_script(&mut r_lo, S_CHK_VP_ATTON, drocon_lo), Some(Some(1)));
+        assert_eq!(run_custom_dialogue_script(&mut r_lo, S_ACT_VP_ATTON, drocon_lo), Some(None));
         assert_eq!(read_global_any(&r_lo, "103PER_Airlock_Code"), 0);
         assert_eq!(r_lo.creature_of(pc_lo).unwrap().data.stats.experience, 100);
-        assert_eq!(run_custom_dialogue_script(&mut r_lo, S_CHK_VP_ATTON, npc_lo), Some(Some(0)));
+        assert_eq!(run_custom_dialogue_script(&mut r_lo, S_CHK_VP_ATTON, drocon_lo), Some(Some(0)));
 
         r_lo.server.module.name = "103per".into();
-        assert_eq!(run_custom_dialogue_script(&mut r_lo, S_CHK_VP_PLAY_AT, npc_lo), Some(Some(1)));
-        assert_eq!(run_custom_dialogue_script(&mut r_lo, S_ACT_VP_PLAY_AT, npc_lo), Some(None));
+        assert_eq!(run_custom_dialogue_script(&mut r_lo, S_CHK_VP_R54_HK50, drocon_lo), Some(Some(0)));
+        assert_eq!(run_custom_dialogue_script(&mut r_lo, S_CHK_VP_PLAY_AT, drocon_lo), Some(Some(1)));
+        assert_eq!(run_custom_dialogue_script(&mut r_lo, S_ACT_VP_PLAY_AT, drocon_lo), Some(None));
+        assert_eq!(read_global_any(&r_lo, "103PER_Voice_Frag_1"), 0);
+        assert_eq!(read_global_any(&r_lo, "103PER_Voice_Frag_2"), 0);
+        assert_eq!(read_global_any(&r_lo, "103PER_Voice_Frag_3"), 0);
+        assert!(!get_local_bool(&mut r_lo, drocon_lo, 31), "Atton path MUST play spliced 103voice002");
+        assert!(get_local_bool(&mut r_lo, drocon_lo, 51), "Atton path MUST set local bool 51 = 1");
         assert_eq!(read_global_any(&r_lo, "103PER_Airlock_Code"), 1);
-        assert_eq!(run_custom_dialogue_script(&mut r_lo, S_CHK_VP_PLAY_AT, npc_lo), Some(Some(0)));
+        assert_eq!(run_custom_dialogue_script(&mut r_lo, S_CHK_VP_PLAY_AT, drocon_lo), Some(Some(0)));
+
+        // Post-unlock airlock open (`103PER_Airlock_Code = 2`) MUST NEVER roll back `2 -> 1`!
+        write_raw_u8(&mut r_lo, "103PER_Airlock_Code", 2);
+        assert_eq!(run_custom_dialogue_script(&mut r_lo, S_CHK_VP_PLAY_AT, drocon_lo), Some(Some(0)));
+        assert_eq!(run_custom_dialogue_script(&mut r_lo, S_ACT_VP_PLAY_AT, drocon_lo), Some(None));
+        assert_eq!(read_global_any(&r_lo, "103PER_Airlock_Code"), 2);
     }
 
     #[test]

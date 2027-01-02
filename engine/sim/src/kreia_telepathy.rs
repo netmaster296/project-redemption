@@ -1386,6 +1386,10 @@ fn apply_reply_outcome(
     award_xp(runner, owner, rep.xp_reward);
 }
 
+fn is_exile_controlled(runner: &Runner) -> bool {
+    exile_pc(runner).is_some_and(|pc| runner.server.party.controlled_creature() == pc)
+}
+
 /// Custom dialogue conditional & action script dispatcher wired in `dialogue::run_vm`.
 pub fn run_custom_dialogue_script(
     runner: &mut Runner,
@@ -1393,17 +1397,36 @@ pub fn run_custom_dialogue_script(
     owner: u32,
 ) -> Option<Option<i32>> {
     match name {
-        S_CHK_WIS14 => return Some(Some(i32::from(exile_effective_wisdom(runner) >= 14))),
-        S_CHK_WIS15 => return Some(Some(i32::from(exile_effective_wisdom(runner) >= 15))),
-        S_CHK_INT14 => return Some(Some(i32::from(exile_effective_intelligence(runner) >= 14))),
-        S_CHK_INT15 => return Some(Some(i32::from(exile_effective_intelligence(runner) >= 15))),
+        S_CHK_WIS14 => {
+            return Some(Some(i32::from(
+                is_exile_controlled(runner) && exile_effective_wisdom(runner) >= 14,
+            )));
+        }
+        S_CHK_WIS15 => {
+            return Some(Some(i32::from(
+                is_exile_controlled(runner) && exile_effective_wisdom(runner) >= 15,
+            )));
+        }
+        S_CHK_INT14 => {
+            return Some(Some(i32::from(
+                is_exile_controlled(runner) && exile_effective_intelligence(runner) >= 14,
+            )));
+        }
+        S_CHK_INT15 => {
+            return Some(Some(i32::from(
+                is_exile_controlled(runner) && exile_effective_intelligence(runner) >= 15,
+            )));
+        }
         S_CHK_HABAT_INT14 => {
-            let ok = exile_effective_intelligence(runner) >= 14
+            let ok = is_exile_controlled(runner)
+                && exile_effective_intelligence(runner) >= 14
                 && !is_tele_a_fired(&runner.server, BIT_A0_HABAT);
             return Some(Some(i32::from(ok)));
         }
         S_ACT_HABAT_INT14 => {
-            if exile_effective_intelligence(runner) >= 14 && mark_tele_a_once(runner, BIT_A0_HABAT)
+            if is_exile_controlled(runner)
+                && exile_effective_intelligence(runner) >= 14
+                && mark_tele_a_once(runner, BIT_A0_HABAT)
             {
                 adjust_kreia_influence(runner, 8);
                 award_xp(runner, owner, 350);
@@ -1602,10 +1625,20 @@ mod tests {
             }
         }
 
-        // 3. Verify `pr_kt_c0_i14` & `pr_kt_a0_int` gate at INT 14, stay alignment-neutral & idempotent!
+        // 3. Verify `pr_kt_c0_i14` & `pr_kt_a0_int` enforce Exile-only leader guard + INT 14,
+        //    stay alignment-neutral, and are strictly idempotent!
         let (mut r_lo, pc_lo) = make_runner("203tel", 16, 13, true, true, false, false);
         assert_eq!(run_custom_dialogue_script(&mut r_lo, S_CHK_HABAT_INT14, pc_lo), Some(Some(0)));
         let (mut r_hi, pc_hi) = make_runner("203tel", 10, 14, true, true, false, false);
+        // Companion leader MUST be blocked from seeing or committing Habat INT 14!
+        let kreia_id = find_active_kreia(&r_hi).expect("Kreia present");
+        r_hi.server.party.controlled = Some(kreia_id);
+        assert_eq!(run_custom_dialogue_script(&mut r_hi, S_CHK_HABAT_INT14, pc_hi), Some(Some(0)));
+        assert_eq!(run_custom_dialogue_script(&mut r_hi, S_ACT_HABAT_INT14, pc_hi), Some(None));
+        assert!(!is_tele_a_fired(&r_hi.server, BIT_A0_HABAT));
+        assert_eq!(r_hi.server.party.table.as_ref().unwrap().influence[NPC_KREIA as usize], 50);
+
+        r_hi.server.party.controlled = Some(pc_hi);
         assert_eq!(run_custom_dialogue_script(&mut r_hi, S_CHK_HABAT_INT14, pc_hi), Some(Some(1)));
         assert_eq!(run_custom_dialogue_script(&mut r_hi, S_ACT_HABAT_INT14, pc_hi), Some(None));
         assert!(is_tele_a_fired(&r_hi.server, BIT_A0_HABAT));

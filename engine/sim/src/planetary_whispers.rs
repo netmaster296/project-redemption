@@ -193,7 +193,7 @@ pub const PLANETARY_WHISPERS: [PlanetaryWhisperSpec; 8] = [
         wis_xp: 200,
         int_xp: 220,
         sets_cycle_a_korriban: false,
-        kreia_opening: "Listen to the dockmasters along these berths, not the engines. The Exchange thinks it owns Nar Shaddaa, and the Hutts think credits settle everything. Yet half the clerks here are sweating over whoever keeps auditing their Telos cargo manifests.",
+        kreia_opening: "Listen to the dockmasters along these berths, not the engines. The Exchange thinks it owns Nar Shaddaa, yet half the clerks are sweating over who audits their Telos manifests.",
         reply_wis: "[Wisdom 14] You are not pointing them out to help me, Kreia. You want to see how fast I take the bait and chase whoever runs those books.",
         reply_int: "[Intelligence 14] Fuel contracts, transit stamps, and bounties all bottleneck on this dock. Whoever runs the brokerage is not here to loot the Republic -- they are propping up its Rim trade by force.",
         reply_light: "The Exchange only owns these docks because the Republic stopped showing up. I will break their hold in the open.",
@@ -222,7 +222,7 @@ pub const PLANETARY_WHISPERS: [PlanetaryWhisperSpec; 8] = [
         wis_xp: 210,
         int_xp: 230,
         sets_cycle_a_korriban: false,
-        kreia_opening: "Look at the alleys in this quad. Families who ran from the Mandalorian Wars sit penned behind Exchange thugs, while Serocco veterans who survived the same bombardments shake down their neighbors for ration packs. The war never left them.",
+        kreia_opening: "Look at this quad. Families who ran from the Mandalorian Wars sit penned behind Exchange thugs, while Serocco veterans shake down their own neighbors for rations.",
         reply_wis: "[Wisdom 14] The Serocco are just as terrified as the people they rob. You want me to look at them like an object lesson, not survivors who broke.",
         reply_int: "[Intelligence 15] War strips their worlds, the Exchange traps them in transit debt, and the survivors either turn to gangs or sign up for the next warlord who pays. Nothing in this quad is an accident.",
         reply_light: "They are not a lecture topic, Kreia. If I get even one family off this sector alive, that matters.",
@@ -251,7 +251,7 @@ pub const PLANETARY_WHISPERS: [PlanetaryWhisperSpec; 8] = [
         wis_xp: 220,
         int_xp: 240,
         sets_cycle_a_korriban: false,
-        kreia_opening: "Watch the camp through the rain, Exile. Mandalore still remembers Malachor behind that visor, and he has dragged the scattered clans back into formation. They are not like the Sith; they want an enemy worth killing, not an empty galaxy.",
+        kreia_opening: "Watch the camp through the rain, Exile. Mandalore remembers Malachor behind that visor, and unlike the Sith, his clans want an enemy worth killing -- not an empty galaxy.",
         reply_wis: "[Wisdom 15] Mandalore is holding these clans together because he thinks another war is coming. You respect his nerve, Kreia, even if you think his kind will die out the moment they run out of enemies.",
         reply_int: "[Intelligence 15] Revan broke their fleets at Malachor, yet left enough clans alive to rebuild under one helmet. He wanted shock troops ready for whatever sits beyond the Outer Rim.",
         reply_light: "Discipline does not excuse the worlds they burned. If Mandalore's clans march with me, it is to protect people, not relive their glory days.",
@@ -280,7 +280,7 @@ pub const PLANETARY_WHISPERS: [PlanetaryWhisperSpec; 8] = [
         wis_xp: 220,
         int_xp: 240,
         sets_cycle_a_korriban: false,
-        kreia_opening: "Vaklu's officers shout about sovereignty while Sith agents arm their patrols. Inside the palace, Queen Talia clings to the Republic out of fear of standing alone. Look past the banners in Iziz, Exile -- neither side asks who profits if Onderon splits.",
+        kreia_opening: "Vaklu shouts about sovereignty while Sith arm his patrols, and Talia clings to Coruscant out of fear. Look past Iziz's banners -- neither asks who profits if Onderon splits.",
         reply_wis: "[Wisdom 15] Vaklu is frightened of watching Onderon become a Republic province, and Talia is frightened of facing the Rim alone. You can hear panic behind every speech in this city.",
         reply_int: "[Intelligence 15] The Republic taxes Onderon to pay for Telos, Vaklu points at the tax rolls to recruit riots, and the Sith hand his men rifles. Cut one supply line here and Citadel Station starves.",
         reply_light: "Talia kept her word to the Republic while Vaklu cut a deal with Sith assassins. Backing lawful rule is not naivety.",
@@ -309,7 +309,7 @@ pub const PLANETARY_WHISPERS: [PlanetaryWhisperSpec; 8] = [
         wis_xp: 230,
         int_xp: 260,
         sets_cycle_a_korriban: false,
-        kreia_opening: "The settlers around Khoonda still blame the Jedi for drawing Malak's warships onto Dantooine. Even that Republic historian sorting the Enclave records noticed what the Masters will not admit: the gaps between these wars keep getting shorter.",
+        kreia_opening: "Khoonda's settlers still blame the Jedi for drawing Malak's fleet here. Even that Republic historian noticed what the Masters hide: the gaps between these wars keep shrinking.",
         reply_wis: "[Wisdom 15] The Masters are not hiding because they lack troops -- they are terrified of what I became at Malachor. They call anything they cannot read a sickness.",
         reply_int: "[Intelligence 16] Check the dates: Exar Kun, the Mandalorians, Revan and Malak -- each war hits before the Republic finishes rebuilding from the last. Somebody outside our charts is timing the blows.",
         reply_light: "The Council made mistakes, but the Jedi kept the Republic standing for generations. Rebuilding Dantooine proves the Order can still do better.",
@@ -338,7 +338,7 @@ pub const PLANETARY_WHISPERS: [PlanetaryWhisperSpec; 8] = [
         wis_xp: 260,
         int_xp: 280,
         sets_cycle_a_korriban: true,
-        kreia_opening: "Even where I do not walk beside you, Exile, the bond still holds. Look at these empty Sith tombs and ask why Revan never bothered claiming them. Out past the Outer Rim he found an older empire waiting for a soft Republic to break.",
+        kreia_opening: "Even where I cannot walk beside you, the bond holds. Ask why Revan left these Sith tombs empty: past the Outer Rim, an older empire is waiting for a soft Republic to break.",
         reply_wis: "[Wisdom 16] There is nothing left in these graves -- whatever built this place moved on. Revan felt that older hunger watching from past the Rim and tried to harden the galaxy before it struck.",
         reply_int: "[Intelligence 16] Look at Revan's targets during the civil war: he left the shipyards and foundries intact and struck only political bottlenecks. He was taking over the Republic to fight the True Sith beyond the Rim.",
         reply_light: "A threat past the Rim does not excuse burning half the Republic to prepare for it. I will face what is out there without becoming Revan.",
@@ -367,7 +367,7 @@ pub const PLANETARY_WHISPERS: [PlanetaryWhisperSpec; 8] = [
         wis_xp: 260,
         int_xp: 280,
         sets_cycle_a_korriban: false,
-        kreia_opening: "Back on Telos, Exile -- the same ice below, the same orbital docks above. Every faction you backed or broke across the Rim is turning up here now. Did you think you could leave this world behind without settling the bill?",
+        kreia_opening: "Back on Telos -- the same ice below, the same docks above. Every faction you backed or broke across the Rim is turning up here now to collect on the bill.",
         reply_wis: "[Wisdom 16] You led me back here to look at Atris and Nihilus side by side. One hoards the Force behind walls of ice; the other eats whole worlds because he cannot let go of it.",
         reply_int: "[Intelligence 16] Every fuel contract and alliance from Peragus to Onderon fed straight back into Citadel Station. You sent me across the Rim to see whether my choices could actually hold Telos together.",
         reply_light: "I am not letting Telos burn for Nihilus or for one of your tests. The people holding this station are worth fighting for.",
@@ -396,7 +396,7 @@ pub const PLANETARY_WHISPERS: [PlanetaryWhisperSpec; 8] = [
         wis_xp: 280,
         int_xp: 300,
         sets_cycle_a_korriban: false,
-        kreia_opening: "You feel the bond pulling tighter now, do you not? Nihilus is not the end of it, and neither is Malachor. Past the Outer Rim, the older Sith are still waiting for the Republic to fold. When you reach Trayus, Exile, leave the Force's leash outside.",
+        kreia_opening: "Nihilus is not the end of it, Exile -- past the Outer Rim, the older Sith still wait for the Republic to fold. When you reach Trayus, leave the Force's leash outside.",
         reply_wis: "[Wisdom 16] You hate the Force because it broke you, Kreia. Killing it will not free anyone -- people have to choose for themselves with the Force still in the room.",
         reply_int: "[Intelligence 16] You are offering a rigged choice: obey the Force or deafen the galaxy. Everything from Peragus to Korriban points to a real enemy past the Rim -- and I intend to face them with my own mind intact.",
         reply_light: "I will finish what started on Malachor and face whatever waits past the Rim without giving up the Light.",
@@ -1340,6 +1340,11 @@ mod tests {
             assert_eq!(spec.id as usize, idx);
             assert!(spec.title.is_ascii());
             assert!(spec.kreia_opening.is_ascii());
+            assert!(
+                spec.kreia_opening.len() <= 190,
+                "whisper {idx} kreia_opening exceeds Rule 13 190-char cap ({} chars)",
+                spec.kreia_opening.len()
+            );
             assert!(!spec.kreia_opening.contains("PR_") && !spec.kreia_opening.contains("G0-T0"));
             for txt in [
                 spec.kreia_opening,
