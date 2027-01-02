@@ -49,6 +49,7 @@ pub struct AudioDecoder {
     root: f32,
     quant_table: [f32; 96],
     previous: Vec<Vec<f32>>,
+    planar: Vec<Vec<f32>>,
     first: bool,
     dct: Dct3,
     pub stats: AudioStats,
@@ -101,6 +102,7 @@ impl AudioDecoder {
             root,
             quant_table,
             previous: vec![vec![0.0; overlap_len]; channels],
+            planar: vec![vec![0.0; frame_len]; channels],
             first: true,
             dct: Dct3::new(frame_len),
             stats: AudioStats::default(),
@@ -149,28 +151,42 @@ impl AudioDecoder {
         let mut b = Bits::new(packet);
         b.skip(32);
         let n = self.block_samples();
-        let mut planar: Vec<Vec<f32>> = vec![vec![0.0; self.frame_len]; self.channels];
-        while b.left() > 0 {
-            let mut offset = 0;
-            while offset < self.channels {
-                let count = MAX_BLOCK_CHANNELS.min(self.channels - offset);
-                if let Err(e) = self.decode_block(&mut b, &mut planar, offset, count) {
-                    self.stats.errors += 1;
-                    return Err(e);
+        // Take reusable planar buffers out of `self` to satisfy the borrow checker with zero allocs.
+        let mut planar = std::mem::take(&mut self.planar);
+        let res = (|| {
+            while b.left() > 0 {
+                let mut offset = 0;
+                while offset < self.channels {
+                    let count = MAX_BLOCK_CHANNELS.min(self.channels - offset);
+                    if let Err(e) = self.decode_block(&mut b, &mut planar, offset, count) {
+                        self.stats.errors += 1;
+                        return Err(e);
+                    }
+                    offset += MAX_BLOCK_CHANNELS;
+                    b.align32();
                 }
-                offset += MAX_BLOCK_CHANNELS;
-                b.align32();
-            }
-            self.stats.blocks += 1;
-            let start = out.len();
-            out.resize(start + n * self.channels, 0.0);
-            for (c, ch) in planar.iter().enumerate() {
-                for i in 0..n {
-                    out[start + i * self.channels + c] = ch[i];
+                self.stats.blocks += 1;
+                let start = out.len();
+                out.resize(start + n * self.channels, 0.0);
+                if self.channels == 2 {
+                    let (ch0, ch1) = (&planar[0][..n], &planar[1][..n]);
+                    let dst = &mut out[start..start + n * 2];
+                    for (pair, (&s0, &s1)) in dst.chunks_exact_mut(2).zip(ch0.iter().zip(ch1.iter())) {
+                        pair[0] = s0;
+                        pair[1] = s1;
+                    }
+                } else {
+                    for (c, ch) in planar.iter().enumerate() {
+                        for i in 0..n {
+                            out[start + i * self.channels + c] = ch[i];
+                        }
+                    }
                 }
             }
-        }
-        Ok(())
+            Ok(())
+        })();
+        self.planar = planar;
+        res
     }
 
     fn decode_block(&mut self, b: &mut Bits, out: &mut [Vec<f32>], offset: usize, channels: usize) -> Result<(), Error> {
@@ -312,9 +328,18 @@ impl Dct3 {
     }
 }
 
+/// -1..1 to 16-bit, rounded and clamped, writing into a caller-provided buffer.
+pub fn to_i16_into(samples: &[f32], out: &mut Vec<i16>) {
+    out.clear();
+    out.reserve(samples.len());
+    out.extend(samples.iter().map(|&s| (s * 32768.0).round().clamp(-32768.0, 32767.0) as i16));
+}
+
 /// -1..1 to 16-bit, rounded and clamped.
 pub fn to_i16(samples: &[f32]) -> Vec<i16> {
-    samples.iter().map(|&s| (s * 32768.0).round().clamp(-32768.0, 32767.0) as i16).collect()
+    let mut out = Vec::with_capacity(samples.len());
+    to_i16_into(samples, &mut out);
+    out
 }
 
 #[cfg(test)]

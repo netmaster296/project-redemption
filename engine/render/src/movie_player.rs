@@ -6,21 +6,23 @@
 //! `play_window` and `play_headless` drive a `Player` for the viewer's start-up sequence and
 //! tests.
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use tsl_audio::mixer::Mixer;
 use tsl_audio::system::VoiceId;
-use tsl_movies::Stream;
+use tsl_movies::{Frame, Header, Stream};
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseButton, WindowEvent};
 use winit::event_loop::ActiveEventLoop;
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{Window, WindowId};
 
-use crate::movie::{FORMAT_OFFSCREEN, Gfx};
+use crate::movie::{FORMAT_OFFSCREEN, Gfx, YuvGfx};
 
 pub use tsl_render::overlay::{CANCEL_EVENTS, cancel_event_of};
 use tsl_render::movie_play::{self as mp, RawEvent};
@@ -75,6 +77,11 @@ impl Report {
 
     pub fn print(&self) {
         println!("movies: {} played to the end, {} skipped, {} missing or failed", self.finished(), self.skipped(), self.movies.len() - self.finished() - self.skipped());
+        for m in &self.movies {
+            if m.late > 0 {
+                println!("movies:   {} ({:.2} s, {} drawn, {} late)", m.name, m.at, m.drawn, m.late);
+            }
+        }
     }
 }
 
@@ -136,6 +143,374 @@ pub enum Step {
     Done,
 }
 
+/// Maximum pre-decoded YUV frames queued ahead on the background decode worker (~266 ms at 30 fps).
+const VIDEO_QUEUE_CAP: usize = 8;
+/// Target audio lead kept buffered inside the mixer by the background decode worker.
+const AUDIO_AHEAD_SECS: f64 = 2.0;
+/// Low-water threshold below which the background worker tops up the mixer in a single batch.
+const AUDIO_LOW_WATER_SECS: f64 = 1.25;
+/// Maximum initial wait for frame 0 from the background worker before returning from open.
+const INITIAL_FRAME_WAIT: Duration = Duration::from_millis(150);
+/// Seconds of stagnant audio clock before seamlessly falling back to the monotonic wall clock.
+const AUDIO_STALL_FALLBACK_SECS: f64 = 0.5;
+/// Maximum sub-callback interpolation lead between audio mixer callbacks (eliminates 10-20 ms jitter).
+const AUDIO_INTERP_CAP_SECS: f64 = 0.040;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum AudioClockState {
+    /// No audio track, muted, or audio device unavailable.
+    None,
+    /// Streamed voice is active at `pos_secs`.
+    Playing(f64),
+    /// Streamed voice finished playing all audio samples at `pos_secs`.
+    Finished(f64),
+}
+
+/// Monotonic A/V master clock: locks to the audio mixer position while audio is actively
+/// advancing, smoothly interpolates between 10-20 ms audio callbacks, and seamlessly hands off
+/// to an anchored wall clock when audio finishes slightly before video or stalls.
+struct PlaybackClock {
+    wall_start: Option<Instant>,
+    wall_base: f64,
+    use_wall: bool,
+    last_audio_pos: f64,
+    last_audio_advance: Instant,
+    last_t: f64,
+}
+
+impl PlaybackClock {
+    fn new(now: Instant) -> PlaybackClock {
+        PlaybackClock {
+            wall_start: None,
+            wall_base: 0.0,
+            use_wall: false,
+            last_audio_pos: 0.0,
+            last_audio_advance: now,
+            last_t: 0.0,
+        }
+    }
+
+    fn reset(&mut self, now: Instant) {
+        *self = PlaybackClock::new(now);
+    }
+
+    fn sample(&mut self, now: Instant, audio: AudioClockState) -> f64 {
+        let raw_t = match audio {
+            AudioClockState::Playing(p) if !self.use_wall => {
+                if p > self.last_audio_pos + 1e-6 {
+                    self.last_audio_pos = p;
+                    self.last_audio_advance = now;
+                    self.wall_base = p.max(self.last_t);
+                    self.wall_start = Some(now);
+                    p
+                } else if now.saturating_duration_since(self.last_audio_advance).as_secs_f64() > AUDIO_STALL_FALLBACK_SECS {
+                    // Audio device never started or stalled mid-playback: anchor wall clock cleanly.
+                    self.use_wall = true;
+                    self.wall_base = self.last_t.max(p);
+                    self.wall_start = Some(now);
+                    self.wall_base
+                } else if p > 0.0 {
+                    // Smoothly advance between WASAPI audio callbacks (capped at 40 ms so video
+                    // never runs away if audio is about to stall).
+                    let dt = now.saturating_duration_since(self.last_audio_advance).as_secs_f64().min(AUDIO_INTERP_CAP_SECS);
+                    p + dt
+                } else {
+                    0.0
+                }
+            }
+            AudioClockState::Finished(p) => {
+                // Audio drained (e.g. movies where audio ends 1-30 ms before the last video frame):
+                // transition cleanly to wall clock so the final frame(s) never hang.
+                if !self.use_wall {
+                    self.use_wall = true;
+                    self.wall_base = self.last_t.max(p);
+                    self.wall_start = Some(now);
+                }
+                let start = *self.wall_start.get_or_insert(now);
+                self.wall_base + now.saturating_duration_since(start).as_secs_f64()
+            }
+            AudioClockState::None | AudioClockState::Playing(_) => {
+                let start = *self.wall_start.get_or_insert(now);
+                self.wall_base + now.saturating_duration_since(start).as_secs_f64()
+            }
+        };
+        let t = raw_t.max(self.last_t);
+        self.last_t = t;
+        t
+    }
+}
+
+struct DecodedFrame {
+    index: usize,
+    frame: Frame,
+}
+
+struct DecoderQueue {
+    ready: VecDeque<DecodedFrame>,
+    pool: Vec<Frame>,
+    eof: bool,
+    decode_errors: u32,
+    stop: bool,
+}
+
+struct DecoderShared {
+    state: Mutex<DecoderQueue>,
+    cv_worker: Condvar,
+    cv_ready: Condvar,
+}
+
+struct AsyncAudioTarget {
+    mixer: Arc<Mutex<Mixer>>,
+    voice: VoiceId,
+    sample_rate: u32,
+}
+
+/// Dedicated background Bink 1 demux + video + audio decoder thread with pooled YUV frame slots.
+struct AsyncDecoder {
+    shared: Arc<DecoderShared>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl AsyncDecoder {
+    fn spawn(name: String, stream: Stream, audio: Option<AsyncAudioTarget>) -> AsyncDecoder {
+        let shared = Arc::new(DecoderShared {
+            state: Mutex::new(DecoderQueue {
+                ready: VecDeque::with_capacity(VIDEO_QUEUE_CAP),
+                pool: Vec::with_capacity(VIDEO_QUEUE_CAP + 2),
+                eof: false,
+                decode_errors: 0,
+                stop: false,
+            }),
+            cv_worker: Condvar::new(),
+            cv_ready: Condvar::new(),
+        });
+        let worker_shared = shared.clone();
+        let thread = std::thread::Builder::new()
+            .name("bink-decode".into())
+            .spawn(move || run_decode_worker(name, stream, worker_shared, audio))
+            .ok();
+        AsyncDecoder { shared, thread }
+    }
+
+    fn wait_first_frame(&self, timeout: Duration) {
+        let deadline = Instant::now() + timeout;
+        let mut guard = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        while guard.ready.is_empty() && !guard.eof && !guard.stop {
+            let Some(rem) = deadline.checked_duration_since(Instant::now()) else { break };
+            let (g, res) = self.shared.cv_ready.wait_timeout(guard, rem).unwrap_or_else(|e| e.into_inner());
+            guard = g;
+            if res.timed_out() {
+                break;
+            }
+        }
+    }
+
+    /// Advances `*current` to the newest decoded frame with `index <= target`, recycling
+    /// any superseded frames back into the worker's allocation pool.
+    /// Returns `(updated, skipped_count)`.
+    fn drain_up_to(&self, target: usize, current: &mut Option<Frame>) -> (bool, u64) {
+        let mut guard = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        let mut newest: Option<Frame> = None;
+        let mut popped = 0u64;
+        while guard.ready.front().is_some_and(|f| f.index <= target) {
+            let Some(df) = guard.ready.pop_front() else { break };
+            if let Some(old) = newest.replace(df.frame)
+                && guard.pool.len() < VIDEO_QUEUE_CAP + 2
+            {
+                guard.pool.push(old);
+            }
+            popped += 1;
+        }
+        if let Some(frame) = newest {
+            if let Some(prev) = current.replace(frame)
+                && guard.pool.len() < VIDEO_QUEUE_CAP + 2
+            {
+                guard.pool.push(prev);
+            }
+            self.shared.cv_worker.notify_one();
+            (true, popped.saturating_sub(1))
+        } else {
+            (false, 0)
+        }
+    }
+
+    fn decode_errors(&self) -> u32 {
+        self.shared.state.lock().unwrap_or_else(|e| e.into_inner()).decode_errors
+    }
+
+    fn signal_stop(&self) {
+        let mut guard = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+        guard.stop = true;
+        self.shared.cv_worker.notify_all();
+        self.shared.cv_ready.notify_all();
+    }
+}
+
+impl Drop for AsyncDecoder {
+    fn drop(&mut self) {
+        self.signal_stop();
+        if let Some(handle) = self.thread.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+fn run_decode_worker(name: String, mut stream: Stream, shared: Arc<DecoderShared>, audio: Option<AsyncAudioTarget>) {
+    let fps = stream.header.fps();
+    let total_frames = stream.header.frames as usize;
+    let mut pcm_f32: Vec<f32> = Vec::new();
+    let mut pcm_i16: Vec<i16> = Vec::new();
+    let mut audio_ended = audio.is_none();
+    let mut video_eof = false;
+
+    let refill_audio = |stream: &mut Stream, pcm_f32: &mut Vec<f32>, pcm_i16: &mut Vec<i16>, audio_ended: &mut bool, force: bool| {
+        if *audio_ended {
+            return;
+        }
+        let Some(target) = audio.as_ref() else {
+            *audio_ended = true;
+            return;
+        };
+        let buffered_secs = {
+            let m = target.mixer.lock().unwrap_or_else(|e| e.into_inner());
+            match m.buffered(target.voice) {
+                Some(frames) => (frames / target.sample_rate.max(1) as f64).max(0.0),
+                None => {
+                    *audio_ended = true;
+                    return;
+                }
+            }
+        };
+        if !force && buffered_secs >= AUDIO_LOW_WATER_SECS {
+            return;
+        }
+        let want_secs = (AUDIO_AHEAD_SECS - buffered_secs).max(0.5);
+        let want_frames = (want_secs * fps).ceil().max(1.0) as usize;
+        let until = (stream.audio_position() + want_frames).min(total_frames);
+        pcm_f32.clear();
+        let _ = stream.decode_audio_until(until, pcm_f32);
+        // Convert f32 -> i16 BEFORE locking the mixer so the WASAPI audio thread never hits WouldBlock.
+        tsl_movies::audio::to_i16_into(pcm_f32, pcm_i16);
+        let reached_end = stream.audio_position() >= total_frames;
+        if !pcm_i16.is_empty() || reached_end {
+            let mut m = target.mixer.lock().unwrap_or_else(|e| e.into_inner());
+            if !pcm_i16.is_empty() {
+                m.feed(target.voice, pcm_i16);
+            }
+            if reached_end {
+                m.end_stream(target.voice);
+                *audio_ended = true;
+            }
+        }
+    };
+
+    // Decode frame 0 BEFORE feeding audio so frame 0 is ready at t = 0.000 s with zero startup lag.
+    if total_frames > 0 {
+        let mut frame0 = Frame::empty_for(&stream.header);
+        match stream.next_frame() {
+            Ok(true) => {
+                stream.frame().copy_into(&mut frame0);
+                let mut guard = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+                guard.decode_errors = stream.video.stats.errors;
+                if guard.stop {
+                    return;
+                }
+                guard.ready.push_back(DecodedFrame { index: 0, frame: frame0 });
+                shared.cv_ready.notify_all();
+            }
+            Ok(false) => {
+                video_eof = true;
+            }
+            Err(e) => {
+                eprintln!("movies: {name} frame 0: {e}");
+                stream.frame().copy_into(&mut frame0);
+                let mut guard = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+                guard.decode_errors = stream.video.stats.errors;
+                if guard.stop {
+                    return;
+                }
+                guard.ready.push_back(DecodedFrame { index: 0, frame: frame0 });
+                shared.cv_ready.notify_all();
+            }
+        }
+    } else {
+        video_eof = true;
+    }
+
+    refill_audio(&mut stream, &mut pcm_f32, &mut pcm_i16, &mut audio_ended, true);
+
+    loop {
+        let slot = {
+            let mut guard = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+            loop {
+                if guard.stop {
+                    return;
+                }
+                if !video_eof && guard.ready.len() < VIDEO_QUEUE_CAP {
+                    let frame = guard.pool.pop().unwrap_or_else(|| Frame::empty_for(&stream.header));
+                    break Some(frame);
+                }
+                if video_eof && !guard.eof {
+                    guard.eof = true;
+                    shared.cv_ready.notify_all();
+                }
+                if video_eof && audio_ended {
+                    guard = shared.cv_worker.wait(guard).unwrap_or_else(|e| e.into_inner());
+                } else {
+                    // Periodically wake to check if audio low-water needs refilling while video is full.
+                    let (g, _) = shared.cv_worker.wait_timeout(guard, Duration::from_millis(50)).unwrap_or_else(|e| e.into_inner());
+                    guard = g;
+                    if guard.stop {
+                        return;
+                    }
+                    break None;
+                }
+            }
+        };
+
+        refill_audio(&mut stream, &mut pcm_f32, &mut pcm_i16, &mut audio_ended, false);
+
+        let Some(mut frame) = slot else { continue };
+        let index = stream.position();
+        match stream.next_frame() {
+            Ok(true) => {
+                stream.frame().copy_into(&mut frame);
+                let mut guard = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+                guard.decode_errors = stream.video.stats.errors;
+                if guard.stop {
+                    return;
+                }
+                guard.ready.push_back(DecodedFrame { index, frame });
+                shared.cv_ready.notify_all();
+            }
+            Ok(false) => {
+                video_eof = true;
+                let mut guard = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+                guard.eof = true;
+                shared.cv_ready.notify_all();
+            }
+            Err(e) => {
+                eprintln!("movies: {name} frame {index}: {e}");
+                stream.frame().copy_into(&mut frame);
+                let mut guard = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+                guard.decode_errors = stream.video.stats.errors;
+                if guard.stop {
+                    return;
+                }
+                guard.ready.push_back(DecodedFrame { index, frame });
+                shared.cv_ready.notify_all();
+            }
+        }
+    }
+}
+
+enum DecodeSource {
+    /// Synchronous deterministic stream for `Clock::Virtual` (headless runs and unit tests).
+    Sync { stream: Stream, pcm_f32: Vec<f32>, pcm_i16: Vec<i16> },
+    /// Background worker thread with pooled YUV frame ring buffer for live `Clock::Wall` playback.
+    Async(AsyncDecoder),
+}
+
 struct AudioOut {
     mixer: Arc<Mutex<Mixer>>,
     _output: tsl_audio::output::Output,
@@ -144,16 +519,19 @@ struct AudioOut {
 
 struct Current {
     name: String,
-    stream: Stream,
+    path: PathBuf,
+    header: Header,
+    async_mode: bool,
+    source: DecodeSource,
+    /// Latest decoded YUV frame in `Async` mode (in `Sync` mode, borrowed directly from `stream.frame()`).
+    current_frame: Option<Frame>,
+    /// Lazy RGBA cache populated only when `Player::rgba()` is requested (headless screenshots/tests).
+    rgba_cache: OnceLock<Vec<u8>>,
     skippable: bool,
-    rgba: Vec<u8>,
     voice: Option<VoiceId>,
+    audio_sample_rate: Option<u32>,
     audio_ended: bool,
-    opened: Instant,
-    wall_start: Option<Instant>,
-    /// Anchored seconds when transitioning from audio clock to wall clock so end-of-audio never jumps.
-    wall_base: f64,
-    use_wall: bool,
+    clock: PlaybackClock,
     /// The virtual clock's seconds.
     vt: f64,
     /// The seconds last shown.
@@ -162,6 +540,25 @@ struct Current {
     late: u64,
     paused: bool,
     serial: u64,
+}
+
+impl Current {
+    fn frame(&self) -> Option<&Frame> {
+        if self.drawn == 0 {
+            return None;
+        }
+        match &self.source {
+            DecodeSource::Sync { stream, .. } => Some(stream.frame()),
+            DecodeSource::Async(_) => self.current_frame.as_ref(),
+        }
+    }
+
+    fn decode_errors(&self) -> u32 {
+        match &self.source {
+            DecodeSource::Sync { stream, .. } => stream.video.stats.errors,
+            DecodeSource::Async(worker) => worker.decode_errors(),
+        }
+    }
 }
 
 pub struct Player {
@@ -187,7 +584,7 @@ impl Player {
 
     /// The movie showing: its name and size.
     pub fn current(&self) -> Option<(&str, (u32, u32))> {
-        self.cur.as_ref().map(|c| (c.name.as_str(), (c.stream.header.width, c.stream.header.height)))
+        self.cur.as_ref().map(|c| (c.name.as_str(), (c.header.width, c.header.height)))
     }
 
     /// Seconds of the movie shown last.
@@ -195,8 +592,20 @@ impl Player {
         self.cur.as_ref().map_or(0.0, |c| c.at)
     }
 
+    /// Latest decoded YUV 4:2:0 frame (used directly by `Screen::draw` for GPU conversion).
+    pub fn frame(&self) -> Option<&Frame> {
+        self.cur.as_ref().and_then(Current::frame)
+    }
+
+    /// Latest frame as RGBA rows (computed lazily so live GPU playback pays zero CPU YUV->RGBA cost).
     pub fn rgba(&self) -> &[u8] {
-        self.cur.as_ref().map_or(&[], |c| &c.rgba)
+        let Some(c) = self.cur.as_ref() else { return &[] };
+        let Some(frame) = c.frame() else { return &[] };
+        c.rgba_cache.get_or_init(|| {
+            let mut out = Vec::new();
+            tsl_movies::yuv::to_rgba(frame, &mut out);
+            out
+        })
     }
 
     /// Changes whenever the frame does (for the presenter's upload).
@@ -230,47 +639,69 @@ impl Player {
         self.out.as_ref()
     }
 
-    /// The audio voice for `c` from its first frame: a second decoded ahead.
-    fn start_audio(&mut self, c: &mut Current) {
-        c.audio_ended = false;
-        c.voice = None;
-        if c.stream.header.audio.is_empty() || self.audio_out().is_none() {
-            return;
+    /// Opens audio track 0 on `stream` and allocates a silent streamed voice on the mixer.
+    fn open_voice(&mut self, stream: &mut Stream) -> Option<(VoiceId, u32)> {
+        if stream.header.audio.is_empty() || self.audio_out().is_none() {
+            return None;
         }
-        let Ok(dec) = c.stream.open_audio(0) else { return };
+        let Ok(dec) = stream.open_audio(0) else { return None };
         let (rate, channels) = (dec.sample_rate, dec.channels as u16);
-        let Some(out) = self.out.as_ref() else { return };
+        let out = self.out.as_ref()?;
         let id = out.mixer.lock().unwrap_or_else(|e| e.into_inner()).start_stream(rate, channels, (out.gain, out.gain));
-        c.voice = Some(id);
-        let ahead = c.stream.header.fps().ceil() as usize;
-        Player::feed(out, c, ahead);
+        Some((id, rate))
     }
 
-    /// Decodes the audio of the frames up to `until` and feeds the voice.
-    fn feed(out: &AudioOut, c: &mut Current, until: usize) {
+    /// Decodes the audio of frames up to `until` in synchronous mode, converting to `i16` before locking the mixer.
+    fn feed_sync(out: &AudioOut, c: &mut Current, until: usize) {
         let Some(id) = c.voice else { return };
         if c.audio_ended {
             return;
         }
-        let mut pcm = Vec::new();
-        let _ = c.stream.decode_audio_until(until, &mut pcm);
-        let mut m = out.mixer.lock().unwrap_or_else(|e| e.into_inner());
-        if !pcm.is_empty() {
-            m.feed(id, &tsl_movies::audio::to_i16(&pcm));
+        let DecodeSource::Sync { stream, pcm_f32, pcm_i16 } = &mut c.source else { return };
+        let target = until.min(stream.header.frames as usize);
+        if stream.audio_position() >= target && stream.audio_position() < stream.header.frames as usize {
+            return;
         }
-        if c.stream.audio_position() >= c.stream.header.frames as usize {
-            m.end_stream(id);
-            c.audio_ended = true;
+        pcm_f32.clear();
+        let _ = stream.decode_audio_until(target, pcm_f32);
+        tsl_movies::audio::to_i16_into(pcm_f32, pcm_i16);
+        let reached_end = stream.audio_position() >= stream.header.frames as usize;
+        if !pcm_i16.is_empty() || reached_end {
+            let mut m = out.mixer.lock().unwrap_or_else(|e| e.into_inner());
+            if !pcm_i16.is_empty() {
+                m.feed(id, pcm_i16);
+            }
+            if reached_end {
+                m.end_stream(id);
+                c.audio_ended = true;
+            }
         }
     }
 
-    fn open_next(&mut self) -> bool {
+    fn build_source(&mut self, name: &str, mut stream: Stream, async_mode: bool) -> (DecodeSource, Option<VoiceId>, Option<u32>) {
+        let voice_info = self.open_voice(&mut stream);
+        let (voice, audio_sample_rate) = match voice_info {
+            Some((id, rate)) => (Some(id), Some(rate)),
+            None => (None, None),
+        };
+        if async_mode {
+            let target = voice_info.and_then(|(id, rate)| {
+                self.out.as_ref().map(|out| AsyncAudioTarget { mixer: out.mixer.clone(), voice: id, sample_rate: rate })
+            });
+            let worker = AsyncDecoder::spawn(name.to_string(), stream, target);
+            worker.wait_first_frame(INITIAL_FRAME_WAIT);
+            (DecodeSource::Async(worker), voice, audio_sample_rate)
+        } else {
+            (DecodeSource::Sync { stream, pcm_f32: Vec::new(), pcm_i16: Vec::new() }, voice, audio_sample_rate)
+        }
+    }
+
+    fn open_next(&mut self, async_mode: bool) -> bool {
         // One pass over the list at most opens nothing when every movie is missing.
-        let mut opened_any = false;
         let mut wrapped = false;
         loop {
             if self.next >= self.items.len() {
-                if !self.looping || self.items.is_empty() || (wrapped && !opened_any) {
+                if !self.looping || self.items.is_empty() || wrapped {
                     return false;
                 }
                 self.next = 0;
@@ -293,17 +724,21 @@ impl Player {
                 }
             };
             let h = stream.header.clone();
+            let (source, voice, audio_sample_rate) = self.build_source(&item.name, stream, async_mode);
+            let now = Instant::now();
             let mut c = Current {
                 name: item.name.clone(),
-                stream,
+                path,
+                header: h.clone(),
+                async_mode,
+                source,
+                current_frame: None,
+                rgba_cache: OnceLock::new(),
                 skippable: item.skippable,
-                rgba: Vec::new(),
-                voice: None,
-                audio_ended: false,
-                opened: Instant::now(),
-                wall_start: None,
-                wall_base: 0.0,
-                use_wall: false,
+                voice,
+                audio_sample_rate,
+                audio_ended: voice.is_none(),
+                clock: PlaybackClock::new(now),
                 vt: 0.0,
                 at: 0.0,
                 drawn: 0,
@@ -311,7 +746,12 @@ impl Player {
                 paused: false,
                 serial: 0,
             };
-            self.start_audio(&mut c);
+            if !async_mode
+                && let Some(out) = self.out.as_ref()
+            {
+                let ahead = h.fps().ceil() as usize;
+                Player::feed_sync(out, &mut c, ahead);
+            }
             println!(
                 "movies: start {} ({}x{}, {} frames, {:.1} s{}, {}; ready in {:.1} ms)",
                 item.name,
@@ -323,7 +763,6 @@ impl Player {
                 if item.skippable { "skippable" } else { "not skippable" },
                 t0.elapsed().as_secs_f64() * 1000.0
             );
-            opened_any = true;
             self.cur = Some(c);
             return true;
         }
@@ -332,16 +771,25 @@ impl Player {
     fn finish(&mut self, end: End) {
         let Some(c) = self.cur.take() else { return };
         self.events.clear();
+        if let DecodeSource::Async(ref worker) = c.source {
+            worker.signal_stop();
+        }
         if let (Some(id), Some(out)) = (c.voice, self.out.as_ref()) {
             out.mixer.lock().unwrap_or_else(|e| e.into_inner()).stop(id);
         }
-        let errors = c.stream.video.stats.errors;
+        let errors = c.decode_errors();
         match &end {
             End::Finished => println!("movies: end {} after {:.2} s ({} frames drawn, {} decoded late, {errors} decode errors)", c.name, c.at, c.drawn, c.late),
-            End::Skipped(why) => println!("movies: skip {} at {:.2} s of {:.1} s ({why}; {} frames drawn)", c.name, c.at, c.stream.header.duration(), c.drawn),
+            End::Skipped(why) => println!("movies: skip {} at {:.2} s of {:.1} s ({why}; {} frames drawn)", c.name, c.at, c.header.duration(), c.drawn),
             _ => {}
         }
-        self.report.movies.push(Played { name: c.name, end, at: c.at, drawn: c.drawn, late: c.late });
+        let name = c.name.clone();
+        let at = c.at;
+        let drawn = c.drawn;
+        let late = c.late;
+        // Explicitly drop `c` here so the background worker joins cleanly before moving on.
+        drop(c);
+        self.report.movies.push(Played { name, end, at, drawn, late });
     }
 
     /// The skip keys (Esc, the left button's release): the movie showing ends if it may be
@@ -425,6 +873,9 @@ impl Player {
             return;
         }
         c.paused = true;
+        if let DecodeSource::Async(ref worker) = c.source {
+            worker.signal_stop();
+        }
         if let (Some(id), Some(out)) = (c.voice.take(), self.out.as_ref()) {
             out.mixer.lock().unwrap_or_else(|e| e.into_inner()).stop(id);
         }
@@ -439,24 +890,50 @@ impl Player {
             self.cur = Some(c);
             return;
         }
-        c.stream.rewind();
         c.paused = false;
-        c.wall_start = None;
-        c.wall_base = 0.0;
-        c.use_wall = false;
+        c.current_frame = None;
+        c.rgba_cache = OnceLock::new();
+        c.clock.reset(Instant::now());
         c.vt = 0.0;
         c.at = 0.0;
-        c.opened = Instant::now();
-        self.start_audio(&mut c);
+        if c.async_mode {
+            match Stream::open(&c.path) {
+                Ok(stream) => {
+                    let (source, voice, audio_sample_rate) = self.build_source(&c.name, stream, true);
+                    c.source = source;
+                    c.voice = voice;
+                    c.audio_sample_rate = audio_sample_rate;
+                    c.audio_ended = voice.is_none();
+                }
+                Err(e) => {
+                    eprintln!("movies: {} failed to restart: {e}", c.name);
+                    self.report.movies.push(Played { name: c.name, end: End::Failed(e), at: 0.0, drawn: c.drawn, late: c.late });
+                    return;
+                }
+            }
+        } else {
+            if let DecodeSource::Sync { stream, .. } = &mut c.source {
+                stream.rewind();
+                let voice_info = self.open_voice(stream);
+                c.voice = voice_info.map(|(id, _)| id);
+                c.audio_sample_rate = voice_info.map(|(_, r)| r);
+                c.audio_ended = c.voice.is_none();
+            }
+            if let Some(out) = self.out.as_ref() {
+                let ahead = c.header.fps().ceil() as usize;
+                Player::feed_sync(out, &mut c, ahead);
+            }
+        }
         println!("movies: {} restarted from the start (focus back)", c.name);
         self.cur = Some(c);
     }
 
     pub fn step(&mut self, clock: Clock) -> Step {
         let mut changed = false;
+        let async_mode = matches!(clock, Clock::Wall(_));
         loop {
             if self.cur.is_none() {
-                if !self.open_next() {
+                if !self.open_next(async_mode) {
                     return Step::Done;
                 }
                 changed = true;
@@ -466,8 +943,8 @@ impl Player {
                 self.cur = Some(c);
                 return Step::Playing { fresh: false, changed };
             }
-            let fps = c.stream.header.fps();
-            let frames = c.stream.header.frames as usize;
+            let fps = c.header.fps();
+            let frames = c.header.frames as usize;
             let t = match clock {
                 Clock::Virtual(dt) => {
                     let t = c.vt;
@@ -475,31 +952,24 @@ impl Player {
                     t
                 }
                 Clock::Wall(now) => {
-                    let audio = c.voice.and_then(|id| {
-                        let out = self.out.as_ref()?;
-                        let pos = out.mixer.lock().unwrap_or_else(|e| e.into_inner()).position(id)?;
-                        Some(pos / c.stream.audio()?.sample_rate as f64)
-                    });
-                    match audio {
-                        // The device never took the sound: anchor wall clock at `c.at` after a second.
-                        Some(p) if !c.use_wall && p == 0.0 && now.duration_since(c.opened).as_secs_f64() > 1.0 => {
-                            c.use_wall = true;
-                            c.wall_base = c.at;
-                            c.wall_start = Some(now);
-                            c.wall_base
+                    let audio_state = match (c.voice, self.out.as_ref(), c.audio_sample_rate) {
+                        (Some(id), Some(out), Some(rate)) => {
+                            let m = out.mixer.lock().unwrap_or_else(|e| e.into_inner());
+                            match m.position(id) {
+                                Some(pos) => {
+                                    let secs = pos / rate as f64;
+                                    if m.finished(id) {
+                                        AudioClockState::Finished(secs)
+                                    } else {
+                                        AudioClockState::Playing(secs)
+                                    }
+                                }
+                                None => AudioClockState::None,
+                            }
                         }
-                        Some(p) if !c.use_wall => {
-                            // Keep wall fallback anchored to the latest audio position so if audio
-                            // drains slightly before the final video frames, video glides seamlessly.
-                            c.wall_base = p;
-                            c.wall_start = Some(now);
-                            p
-                        }
-                        _ => {
-                            let elapsed = now.duration_since(*c.wall_start.get_or_insert(now)).as_secs_f64();
-                            c.wall_base + elapsed
-                        }
-                    }
+                        _ => AudioClockState::None,
+                    };
+                    c.clock.sample(now, audio_state)
                 }
             };
             let target = (t * fps) as usize;
@@ -508,48 +978,67 @@ impl Player {
                 self.finish(End::Finished);
                 continue;
             }
-            // Refill the audio ring buffer before video catch-up decoding so heavy 1080p frames
-            // cannot starve audio playback.
-            if let Some(out) = self.out.as_ref() {
-                Player::feed(out, &mut c, target + fps.ceil() as usize + 1);
-            }
-            // The frames due run through the game's frame loop: the input events
-            // BinkDoFrame, the copy to the buffer and the blit, BinkNextFrame, then the cancel check and the
-            // message pump. BinkWait and its Sleep are the window loop's own wait here: a frame is run when
-            // the clock says it is due.
-            let mut m = Internal { state: 1, bink: 1, buffer: 1, skippable: c.skippable as u32, paused: c.paused as u32, ..Internal::default() };
-            let mut cancelled = None;
             let mut fresh = false;
-            {
-                let mut host = FrameHost { c: &mut c, events: &mut self.events, decoded: 0, pressed: None };
-                // (A pressed event does not wait for its frame: the pass that reads it ends the movie.)
-                while host.c.stream.position() <= target || !host.events.is_empty() {
-                    mp::frame_pass(&mut m, &mut host);
-                    fresh |= host.decoded > 0;
-                    if !mp::end_pass(&mut m, &mut host) {
-                        cancelled = Some(host.pressed);
-                        break;
+            match &mut c.source {
+                DecodeSource::Async(worker) => {
+                    if !self.events.is_empty() {
+                        let pressed = self.events.drain(..).rev().find(|e| CANCEL_EVENTS.contains(e));
+                        if let Some(event) = pressed {
+                            self.cur = Some(c);
+                            self.finish(End::Skipped("input event"));
+                            println!("movies: input event {event:#x} cancels the movie (even one that can't be skipped)");
+                            continue;
+                        }
+                    }
+                    let (updated, skipped) = worker.drain_up_to(target, &mut c.current_frame);
+                    if updated {
+                        c.rgba_cache = OnceLock::new();
+                        c.late += skipped;
+                        c.drawn += 1;
+                        self.serial += 1;
+                        c.serial = self.serial;
+                        c.at = t;
+                        fresh = true;
                     }
                 }
-            }
-            if cancelled.is_some() {
-                let event = cancelled.flatten();
-                self.cur = Some(c);
-                self.finish(End::Skipped("input event"));
-                if let Some(e) = event {
-                    println!("movies: input event {e:#x} cancels the movie (even one that can't be skipped)");
+                DecodeSource::Sync { .. } => {
+                    // Refill audio before video decoding in sync mode.
+                    if let Some(out) = self.out.as_ref() {
+                        Player::feed_sync(out, &mut c, target + fps.ceil() as usize + 1);
+                    }
+                    let mut m = Internal { state: 1, bink: 1, buffer: 1, skippable: c.skippable as u32, paused: c.paused as u32, ..Internal::default() };
+                    let mut cancelled = None;
+                    {
+                        let mut host = FrameHost { c: &mut c, events: &mut self.events, decoded: 0, pressed: None };
+                        while host.position() <= target || !host.events.is_empty() {
+                            mp::frame_pass(&mut m, &mut host);
+                            fresh |= host.decoded > 0;
+                            if !mp::end_pass(&mut m, &mut host) {
+                                cancelled = Some(host.pressed);
+                                break;
+                            }
+                        }
+                    }
+                    if cancelled.is_some() {
+                        let event = cancelled.flatten();
+                        self.cur = Some(c);
+                        self.finish(End::Skipped("input event"));
+                        if let Some(e) = event {
+                            println!("movies: input event {e:#x} cancels the movie (even one that can't be skipped)");
+                        }
+                        continue;
+                    }
+                    if fresh {
+                        c.rgba_cache = OnceLock::new();
+                        c.drawn += 1;
+                        self.serial += 1;
+                        c.serial = self.serial;
+                        c.at = t;
+                    }
+                    if let Some(out) = self.out.as_ref() {
+                        Player::feed_sync(out, &mut c, target + fps.ceil() as usize + 1);
+                    }
                 }
-                continue;
-            }
-            if fresh {
-                c.stream.rgba(&mut c.rgba);
-                c.drawn += 1;
-                self.serial += 1;
-                c.serial = self.serial;
-                c.at = t;
-            }
-            if let Some(out) = self.out.as_ref() {
-                Player::feed(out, &mut c, target + fps.ceil() as usize + 1);
             }
             self.cur = Some(c);
             return Step::Playing { fresh, changed };
@@ -568,6 +1057,15 @@ struct FrameHost<'a> {
     decoded: u32,
     /// The cancel event that ended the movie.
     pressed: Option<u32>,
+}
+
+impl FrameHost<'_> {
+    fn position(&self) -> usize {
+        match &self.c.source {
+            DecodeSource::Sync { stream, .. } => stream.position(),
+            DecodeSource::Async(_) => 0,
+        }
+    }
 }
 
 impl movie_window::Host for FrameHost<'_> {
@@ -609,14 +1107,16 @@ impl mp::LoopHost for FrameHost<'_> {
     }
     fn clear_events(&mut self) {}
     fn bink_frames(&mut self, _bink: u32) -> (u32, u32) {
-        (self.c.stream.header.frames, self.c.stream.position() as u32)
+        (self.c.header.frames, self.position() as u32)
     }
     fn bink_do_frame(&mut self, _bink: u32) {
         if self.decoded > 0 {
             self.c.late += 1;
         }
-        if let Err(e) = self.c.stream.next_frame() {
-            eprintln!("movies: {} frame {}: {e}", self.c.name, self.c.stream.position() - 1);
+        if let DecodeSource::Sync { stream, .. } = &mut self.c.source
+            && let Err(e) = stream.next_frame()
+        {
+            eprintln!("movies: {} frame {}: {e}", self.c.name, stream.position() - 1);
         }
         self.decoded += 1;
     }
@@ -651,7 +1151,7 @@ impl mp::LoopHost for FrameHost<'_> {
 /// The current frame on a device: rebuilt when the movie's size or the target's format changes.
 #[derive(Default)]
 pub struct Screen {
-    gfx: Option<(Gfx, wgpu::TextureFormat, (u32, u32))>,
+    gfx: Option<(YuvGfx, wgpu::TextureFormat, (u32, u32))>,
     uploaded: u64,
 }
 
@@ -663,13 +1163,20 @@ impl Screen {
             return;
         };
         if !matches!(&self.gfx, Some((_, f, s)) if *f == format && *s == size) {
-            self.gfx = Some((Gfx::new(device.clone(), queue.clone(), format, size), format, size));
+            self.gfx = Some((YuvGfx::new(device.clone(), queue.clone(), format, size), format, size));
             self.uploaded = 0;
         }
         let Some((gfx, _, _)) = &self.gfx else { return };
-        if player.serial() != self.uploaded && !player.rgba().is_empty() {
-            gfx.upload(player.rgba());
+        if player.serial() != self.uploaded
+            && let Some(frame) = player.frame()
+        {
+            gfx.upload_frame(frame);
             self.uploaded = player.serial();
+        }
+        if self.uploaded == 0 {
+            // Never sample zero-initialized YUV planes (Y=0, U=0, V=0 decodes as green).
+            clear(device, queue, target);
+            return;
         }
         gfx.draw(target, window);
     }
@@ -1051,5 +1558,130 @@ mod tests {
         assert!(p.window_message(movie_window::WM_SYSKEYDOWN, movie_window::VK_F4, movie_window::ALT_DOWN, "window closed"));
         assert_eq!(p.step(Clock::Virtual(1.0 / 30.0)), Step::Done);
         assert_eq!(p.into_report().skipped(), 2);
+    }
+
+    #[test]
+    fn playback_clock_paces_24_25_30_60_fps_without_slow_motion_drift() {
+        let t0 = Instant::now();
+        for fps in [23.976f64, 24.0, 25.0, 29.97, 30.0, 60.0] {
+            let mut clk = PlaybackClock::new(t0);
+            let total_frames = (fps * 2.0).round() as usize;
+            let mut last_target = 0usize;
+            for step_idx in 0..=200 {
+                let elapsed = Duration::from_secs_f64(step_idx as f64 * 0.010);
+                let t = clk.sample(t0 + elapsed, AudioClockState::None);
+                assert!((t - elapsed.as_secs_f64()).abs() < 1e-6, "fps={fps}: drift at step {step_idx}");
+                let target = (t * fps) as usize;
+                assert!(target >= last_target, "fps={fps}: target went backwards");
+                last_target = target;
+            }
+            assert!(
+                last_target >= total_frames - 1 && last_target <= total_frames + 1,
+                "fps={fps}: expected ~{total_frames} frames in 2.0s, got {last_target}"
+            );
+        }
+    }
+
+    #[test]
+    fn playback_clock_hands_off_cleanly_when_audio_finishes_before_last_frame() {
+        // Reproduces PerMov05/06/07 and TelMov03/06/07/11/14 (16 retail KOTOR II movies) where
+        // audio ends 1-30 ms before `frames / fps` so `end_target == frames - 1 < frames`.
+        let fps = 10_000_000.0 / 333_333.0;
+        let frames = 615usize;
+        let t0 = Instant::now();
+        let mut clk = PlaybackClock::new(t0);
+        // Audio plays normally up to 20.495 s (frame 614 < 615), then finishes.
+        let t_near_end = clk.sample(t0 + Duration::from_millis(20_495), AudioClockState::Playing(20.495));
+        assert_eq!((t_near_end * fps) as usize, 614);
+        // Once Mixer::finished(id) is true, position freezes at 20.495 s forever; PlaybackClock must
+        // transition to wall clock so frame 614 finishes on schedule instead of hanging forever.
+        let t_finish_0 = clk.sample(t0 + Duration::from_millis(20_500), AudioClockState::Finished(20.495));
+        assert!(t_finish_0 >= 20.495);
+        let t_finish_1 = clk.sample(t0 + Duration::from_millis(20_540), AudioClockState::Finished(20.495));
+        assert!(
+            (t_finish_1 * fps) as usize >= frames,
+            "movie hung on final frame: t={t_finish_1:.4}s, target={}",
+            (t_finish_1 * fps) as usize
+        );
+    }
+
+    #[test]
+    fn playback_clock_recovers_from_startup_and_mid_movie_audio_stall() {
+        let t0 = Instant::now();
+        // Startup stall: audio stays at 0.0 s for > 0.5 s -> seamlessly falls back to wall clock.
+        let mut clk = PlaybackClock::new(t0);
+        assert_eq!(clk.sample(t0 + Duration::from_millis(200), AudioClockState::Playing(0.0)), 0.0);
+        let t_fb = clk.sample(t0 + Duration::from_millis(600), AudioClockState::Playing(0.0));
+        assert_eq!(t_fb, 0.0);
+        let t_after = clk.sample(t0 + Duration::from_millis(1600), AudioClockState::Playing(0.0));
+        assert!((t_after - 1.0).abs() < 1e-3, "wall fallback did not advance: {t_after}");
+
+        // Mid-movie stall: audio advances to 3.0 s, then stalls for > 0.5 s -> falls back cleanly.
+        let mut clk2 = PlaybackClock::new(t0);
+        assert!((clk2.sample(t0 + Duration::from_millis(3000), AudioClockState::Playing(3.0)) - 3.0).abs() < 1e-6);
+        let t_interp = clk2.sample(t0 + Duration::from_millis(3015), AudioClockState::Playing(3.0));
+        assert!((t_interp - 3.015).abs() < 1e-6, "sub-callback interpolation: {t_interp}");
+        let t_stall = clk2.sample(t0 + Duration::from_millis(3600), AudioClockState::Playing(3.0));
+        assert!((t_stall - t_interp).abs() < 1e-6, "stall handoff should anchor cleanly at last_t: {t_stall} vs {t_interp}");
+        let t_glide = clk2.sample(t0 + Duration::from_millis(4600), AudioClockState::Playing(3.0));
+        assert!((t_glide - (t_stall + 1.0)).abs() < 1e-3, "mid-movie fallback drifted: {t_glide}");
+    }
+
+    #[test]
+    fn playback_clock_sub_callback_interpolation_is_strictly_monotonic() {
+        let t0 = Instant::now();
+        let mut clk = PlaybackClock::new(t0);
+        // Simulate 20 ms audio callback cadence sampled at 60 Hz (16.67 ms), with slight jitter.
+        let mut prev = 0.0;
+        for tick in 1..=120 {
+            let ms = (tick as f64 * (1000.0 / 60.0)).round() as u64;
+            // Audio callback updates in 20 ms steps.
+            let audio_pos = ((ms / 20) * 20) as f64 / 1000.0;
+            let t = clk.sample(t0 + Duration::from_millis(ms), AudioClockState::Playing(audio_pos));
+            assert!(t >= prev, "clock went backwards: {t} < {prev} at tick {tick}");
+            assert!((t - ms as f64 / 1000.0).abs() <= 0.045, "clock drifted from real time at tick {tick}: t={t}");
+            prev = t;
+        }
+    }
+
+    #[test]
+    fn async_player_catches_up_to_wall_clock_without_blocking_render_thread() {
+        let Some(dir) = std::env::var_os("TSL_DIR")
+            .or_else(|| std::env::var_os("TSL_GAME_DIR"))
+            .map(PathBuf::from)
+            .or_else(tsl_render::steam_install)
+        else {
+            return;
+        };
+        let movie_name = ["TelMov05", "HypMov01", "leclogo"]
+            .into_iter()
+            .find(|n| tsl_sim::movies::movie_file_exists(&dir, n));
+        let Some(name) = movie_name else { return };
+        let items = vec![Item { name: name.into(), skippable: true }];
+        let mut p = Player::new(&dir, items, Audio::None, false);
+        let t0 = Instant::now();
+        // Frame 0 arrives immediately on open.
+        assert!(matches!(p.step(Clock::Wall(t0)), Step::Playing { fresh: true, changed: true }));
+        assert!(p.frame().is_some(), "async player must expose YUV frame directly");
+        // Let background worker pre-decode ahead into its 8-frame ring buffer.
+        std::thread::sleep(Duration::from_millis(80));
+        // Jump wall clock ahead by 200 ms (6 frames at 30 fps) to simulate a render hitch:
+        // Player::step must catch up immediately from the pre-decoded buffer without blocking!
+        let step_t0 = Instant::now();
+        let step = p.step(Clock::Wall(t0 + Duration::from_millis(200)));
+        let step_ms = step_t0.elapsed().as_secs_f64() * 1000.0;
+        assert!(matches!(step, Step::Playing { fresh: true, changed: false }), "expected catch-up frame, got {step:?}");
+        assert!(p.at() >= 0.19, "PTS did not catch up: {}", p.at());
+        assert!(step_ms < 25.0, "async step blocked render thread for {step_ms:.2} ms");
+        // Pause & resume cleanly restarts worker from frame 0.
+        p.pause();
+        p.resume();
+        let t_res = Instant::now();
+        assert!(matches!(p.step(Clock::Wall(t_res)), Step::Playing { fresh: true, .. }));
+        assert!(p.at() < 0.05);
+        // Jump past end of movie -> finishes cleanly with zero hang.
+        assert_eq!(p.step(Clock::Wall(t_res + Duration::from_secs(60))), Step::Done);
+        let rep = p.into_report();
+        assert_eq!(rep.finished(), 1);
     }
 }

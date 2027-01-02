@@ -192,6 +192,30 @@ impl Frame {
     pub fn alpha(&self) -> Option<&Plane> {
         self.planes.get(3)
     }
+
+    /// Allocates an empty frame buffer matching `header` dimensions and alpha layout.
+    pub fn empty_for(header: &Header) -> Frame {
+        Frame::new(header.width as usize, header.height as usize, header.has_alpha())
+    }
+
+    /// Copies all visible plane rows from `self` into `dst`, reusing `dst`'s plane
+    /// allocations when dimensions and plane count already match.
+    pub fn copy_into(&self, dst: &mut Frame) {
+        if dst.planes.len() != self.planes.len()
+            || dst
+                .planes
+                .iter()
+                .zip(&self.planes)
+                .any(|(d, s)| d.width != s.width || d.height != s.height || d.stride != s.stride || d.data.len() != s.data.len())
+        {
+            dst.planes = self.planes.clone();
+            return;
+        }
+        for (d, s) in dst.planes.iter_mut().zip(&self.planes) {
+            let bytes = s.stride * s.height;
+            d.data[..bytes].copy_from_slice(&s.data[..bytes]);
+        }
+    }
 }
 
 /// What a decoder has seen, for the commands and the tests.
@@ -1035,41 +1059,97 @@ fn transform(s: [i32; 8]) -> [i32; 8] {
     ]
 }
 
-/// The columns, then the rows rounded down 8 bits.
-fn idct(block: &[i32; 64]) -> [i32; 64] {
+/// Column pass of Bink's 8x8 IDCT into `temp`.
+#[inline]
+fn idct_cols(block: &[i32; 64]) -> [i32; 64] {
     let mut temp = [0i32; 64];
     for i in 0..8 {
-        let col = std::array::from_fn(|k| block[i + k * 8]);
-        let out = if col[1..].iter().all(|&v| v == 0) { [col[0]; 8] } else { transform(col) };
-        for k in 0..8 {
-            temp[i + k * 8] = out[k];
+        let c0 = block[i];
+        let c1 = block[i + 8];
+        let c2 = block[i + 16];
+        let c3 = block[i + 24];
+        let c4 = block[i + 32];
+        let c5 = block[i + 40];
+        let c6 = block[i + 48];
+        let c7 = block[i + 56];
+        if (c1 | c2 | c3 | c4 | c5 | c6 | c7) == 0 {
+            temp[i] = c0;
+            temp[i + 8] = c0;
+            temp[i + 16] = c0;
+            temp[i + 24] = c0;
+            temp[i + 32] = c0;
+            temp[i + 40] = c0;
+            temp[i + 48] = c0;
+            temp[i + 56] = c0;
+        } else {
+            let out = transform([c0, c1, c2, c3, c4, c5, c6, c7]);
+            temp[i] = out[0];
+            temp[i + 8] = out[1];
+            temp[i + 16] = out[2];
+            temp[i + 24] = out[3];
+            temp[i + 32] = out[4];
+            temp[i + 40] = out[5];
+            temp[i + 48] = out[6];
+            temp[i + 56] = out[7];
         }
     }
+    temp
+}
+
+#[cfg(test)]
+/// The columns, then the rows rounded down 8 bits.
+fn idct(block: &[i32; 64]) -> [i32; 64] {
+    let temp = idct_cols(block);
     let mut out = [0i32; 64];
     for r in 0..8 {
-        let row = transform(std::array::from_fn(|k| temp[r * 8 + k]));
-        for k in 0..8 {
-            out[r * 8 + k] = row[k].wrapping_add(0x7f) >> 8;
-        }
+        let b = r * 8;
+        let row = [temp[b], temp[b + 1], temp[b + 2], temp[b + 3], temp[b + 4], temp[b + 5], temp[b + 6], temp[b + 7]];
+        let vals = if (row[1] | row[2] | row[3] | row[4] | row[5] | row[6] | row[7]) == 0 {
+            [row[0].wrapping_add(0x7f) >> 8; 8]
+        } else {
+            let t = transform(row);
+            std::array::from_fn(|k| t[k].wrapping_add(0x7f) >> 8)
+        };
+        out[b..b + 8].copy_from_slice(&vals);
     }
     out
 }
 
 fn idct_put(dst: &mut [u8], at: usize, stride: usize, block: &mut [i32; 64]) {
-    let out = idct(block);
-    for y in 0..8 {
-        for x in 0..8 {
-            dst[at + y * stride + x] = out[y * 8 + x] as u8;
+    let temp = idct_cols(block);
+    for r in 0..8 {
+        let b = r * 8;
+        let row = [temp[b], temp[b + 1], temp[b + 2], temp[b + 3], temp[b + 4], temp[b + 5], temp[b + 6], temp[b + 7]];
+        let dst_row = &mut dst[at + r * stride..at + r * stride + 8];
+        if (row[1] | row[2] | row[3] | row[4] | row[5] | row[6] | row[7]) == 0 {
+            dst_row.fill((row[0].wrapping_add(0x7f) >> 8) as u8);
+        } else {
+            let t = transform(row);
+            for k in 0..8 {
+                dst_row[k] = (t[k].wrapping_add(0x7f) >> 8) as u8;
+            }
         }
     }
 }
 
 fn idct_add(dst: &mut [u8], at: usize, stride: usize, block: &mut [i32; 64]) {
-    let out = idct(block);
-    for y in 0..8 {
-        for x in 0..8 {
-            let o = at + y * stride + x;
-            dst[o] = dst[o].wrapping_add(out[y * 8 + x] as u8);
+    let temp = idct_cols(block);
+    for r in 0..8 {
+        let b = r * 8;
+        let row = [temp[b], temp[b + 1], temp[b + 2], temp[b + 3], temp[b + 4], temp[b + 5], temp[b + 6], temp[b + 7]];
+        let dst_row = &mut dst[at + r * stride..at + r * stride + 8];
+        if (row[1] | row[2] | row[3] | row[4] | row[5] | row[6] | row[7]) == 0 {
+            let delta = (row[0].wrapping_add(0x7f) >> 8) as u8;
+            if delta != 0 {
+                for px in dst_row.iter_mut() {
+                    *px = px.wrapping_add(delta);
+                }
+            }
+        } else {
+            let t = transform(row);
+            for k in 0..8 {
+                dst_row[k] = dst_row[k].wrapping_add((t[k].wrapping_add(0x7f) >> 8) as u8);
+            }
         }
     }
 }

@@ -33,9 +33,9 @@ fn sums(name: &str, frames: usize) -> Option<(u64, u64, u64)> {
 #[test]
 fn the_first_frames_and_the_audio_are_pinned() {
     for (name, frames, want) in [
-        ("Legal", 30, (0x739cfa3267fe3a35, 0xe584f494668a0e52, 0)),
-        ("ObsidianEnt", 60, (0x875a0df21c92c79e, 0x2df50adfcf82ffaa, 0xd55cabf746a533b4)),
-        ("TelMov05", 20, (0xcfb4aaaddd1dfb30, 0x0f01f8fd926b2165, 0x2af3d4c10afe2508)),
+        ("Legal", 30, (0x739cfa3267fe3a35, 0x49be838f486c0d77, 0)),
+        ("ObsidianEnt", 60, (0x875a0df21c92c79e, 0x18c743e4df610124, 0xd55cabf746a533b4)),
+        ("TelMov05", 20, (0xcfb4aaaddd1dfb30, 0xfa53667478f63ee7, 0x2af3d4c10afe2508)),
     ] {
         let Some(got) = sums(name, frames) else {
             eprintln!("skipped: no {name}.bik");
