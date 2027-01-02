@@ -24,6 +24,8 @@ pub mod swoop_driveby;
 pub mod player_speeder;
 pub mod force_wheel;
 pub mod faction_reputation;
+pub mod gui_factions;
+pub mod gui_combat_ledger;
 pub mod telos_base_deathtrap;
 pub mod telos_tank_boss;
 pub use crate::creature_ai::telos_merc_ai;

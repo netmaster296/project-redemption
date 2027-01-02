@@ -125,17 +125,28 @@ pub enum ScreenId {
     Journal,
     Map,
     Options,
+    Factions,
 }
 
 impl ScreenId {
-    pub const ALL: [ScreenId; 8] = [ScreenId::Equip, ScreenId::Inventory, ScreenId::Character, ScreenId::Abilities, ScreenId::Party, ScreenId::Journal, ScreenId::Map, ScreenId::Options];
+    pub const ALL: [ScreenId; 9] = [
+        ScreenId::Equip,
+        ScreenId::Inventory,
+        ScreenId::Character,
+        ScreenId::Abilities,
+        ScreenId::Party,
+        ScreenId::Journal,
+        ScreenId::Map,
+        ScreenId::Options,
+        ScreenId::Factions,
+    ];
 
     pub fn index(self) -> usize {
         self as usize
     }
 
     pub fn name(self) -> &'static str {
-        ["equip", "inventory", "character", "abilities", "party", "journal", "map", "options"][self.index()]
+        ["equip", "inventory", "character", "abilities", "party", "journal", "map", "options", "factions"][self.index()]
     }
 
     /// By name (`--gui NAME`, the drive's steps). "messages" is the journal's (`named_view`).
@@ -149,6 +160,7 @@ impl ScreenId {
             "partyselect" | "partyselection" | "pty" => "party",
             "jou" | "quests" => "journal",
             "opt" | "optionsingame" => "options",
+            "fac" | "faction" | "rep" | "reputation" => "factions",
             other => other,
         };
         ScreenId::ALL.into_iter().find(|s| s.name() == alias)
@@ -169,7 +181,7 @@ impl ScreenId {
 
     /// The HUD's and the menu's button for it.
     pub fn button(self) -> &'static str {
-        ["BTN_EQU", "BTN_INV", "BTN_CHAR", "BTN_ABI", "BTN_MSG", "BTN_JOU", "BTN_MAP", "BTN_OPT"][self.index()]
+        ["BTN_EQU", "BTN_INV", "BTN_CHAR", "BTN_ABI", "BTN_MSG", "BTN_JOU", "BTN_MAP", "BTN_OPT", tsl_render::gui_factions::TAG_BTN_FACTIONS][self.index()]
     }
 }
 
@@ -920,6 +932,7 @@ impl Entries {
     }
 
     /// The item an entry control shows.
+    #[allow(dead_code)]
     pub fn item_of(&self, c: u32) -> Option<&EntryItem> {
         self.entries.iter().position(|&e| e == c).and_then(|i| self.shown.get(i))
     }
@@ -942,6 +955,7 @@ pub enum Act {
     Close,
     /// The next or previous party member (ChangeCharacterToNextLivingPartyMember; BTN_NEXTNPC).
     NextMember,
+    #[allow(dead_code)]
     PrevMember,
     /// PlayGuiSound(1), then ChangeCharacterToNextLivingPartyMember(0, 0, 1) (the messages screen's 0x2a, menu_bar.rs `next_living`).
     NextLiving,
@@ -1151,14 +1165,83 @@ fn build_top(w: &mut MemWorld<ResHost>) -> Res<(Panel, [u32; 2])> {
     let p = w.ccall(tsl_gui::addr::OPERATOR_NEW, &[port::SIZE])?;
     let built = port::construct(w, p, m)?;
     let types = control_types(&mut w.host, "top_p");
-    let controls: Controls = built
+    let mut controls: Controls = built
         .loads
         .iter()
         .filter(|l| types.iter().any(|t| t.0.eq_ignore_ascii_case(&l.tag)))
         .filter_map(|l| l.offset.map(|o| (l.tag.clone(), l.class, p + o)))
         .collect();
+    inject_factions_top_tab(w, p, &mut controls)?;
     w.reset_scratch();
     Ok((Panel { panel: p, controls }, port::PROMPTS.map(|o| p + o)))
+}
+
+/// Shifts the 7 left vanilla top-bar tabs (`Equip..Map`) left by one tab pitch to trim the right
+/// tail of `LBL_SECTITLE`, and inserts the Factions Flag tab (`LBLH_FAC` + `BTN_FAC`) cleanly
+/// between `Map` and `Options`.
+fn inject_factions_top_tab(w: &mut MemWorld<ResHost>, panel: u32, controls: &mut Controls) -> Res<()> {
+    use tsl_render::gui_factions::{
+        FLAG_ICON_POS, SHIFTED_TAB_BUTTONS, SHIFTED_TAB_LABELS, TAG_BTN_FACTIONS,
+        TAG_LBLH_FACTIONS, compute_top_bar_layout,
+    };
+    let find = |controls: &Controls, tag: &str| {
+        controls.iter().find(|c| c.0.eq_ignore_ascii_case(tag)).map(|c| c.2)
+    };
+    let (Some(sec), Some(btn_equ), Some(btn_inv), Some(btn_map), Some(lblh_map)) = (
+        find(controls, "LBL_SECTITLE"),
+        find(controls, "BTN_EQU"),
+        find(controls, "BTN_INV"),
+        find(controls, "BTN_MAP"),
+        find(controls, "LBLH_MAP"),
+    ) else {
+        return Ok(());
+    };
+    let sec_ext = extent_of(w, sec + control::EXTENT)?;
+    let equ_ext = extent_of(w, btn_equ + control::EXTENT)?;
+    let inv_ext = extent_of(w, btn_inv + control::EXTENT)?;
+    let map_ext = extent_of(w, btn_map + control::EXTENT)?;
+    let lblh_map_ext = extent_of(w, lblh_map + control::EXTENT)?;
+    let layout = compute_top_bar_layout(sec_ext, equ_ext, inv_ext, map_ext, lblh_map_ext);
+
+    // 1. Shorten LBL_SECTITLE to make room for shifted BTN_EQU.
+    let at_sec = put_extent(w, layout.sectitle_ext)?;
+    w.vcall(sec, V_SET_EXTENT, &[at_sec])?;
+    w.reset_scratch();
+
+    // 2. Shift Equip..Map buttons and icon highlight labels left by one tab pitch.
+    for tag in SHIFTED_TAB_BUTTONS.iter().chain(SHIFTED_TAB_LABELS.iter()) {
+        if let Some(c) = find(controls, tag) {
+            let mut e = extent_of(w, c + control::EXTENT)?;
+            e[0] += layout.shift_x;
+            let at = put_extent(w, e)?;
+            w.vcall(c, V_SET_EXTENT, &[at])?;
+            w.reset_scratch();
+        }
+    }
+
+    // 3. Create LBLH_FAC (Flag icon label) cloned from LBLH_MAP at Map's former slot.
+    let lblh_fac = w.new_control(Class::LabelHilight)?;
+    let at_lh = put_extent(w, layout.lblh_fac_ext)?;
+    w.vcall(lblh_fac, V_INITIALIZE_LIKE, &[at_lh, lblh_map, 1f32.to_bits()])?;
+    // Stretch 256x256 pr_rep_flag_pos.tga cleanly into the 36x36 (scaled) icon slot.
+    w.wbits(lblh_fac + label::BORDER + BORDER_PARAMS + 0x20, 3, 2)?;
+    w.wbits(lblh_fac + label::HILIGHT + BORDER_PARAMS + 0x20, 3, 2)?;
+    set_fill_at(w, lblh_fac + label::BORDER + BORDER_PARAMS, FLAG_ICON_POS)?;
+    set_fill_at(w, lblh_fac + label::HILIGHT + BORDER_PARAMS, FLAG_ICON_POS)?;
+    w.tcall(F_PANEL_ADD_CONTROL, panel, &[lblh_fac])?;
+    w.reset_scratch();
+
+    // 4. Create BTN_FAC (clickable tab frame) cloned from BTN_MAP on top of LBLH_FAC.
+    let btn_fac = w.new_control(Class::Button)?;
+    let at_bf = put_extent(w, layout.btn_fac_ext)?;
+    w.vcall(btn_fac, V_INITIALIZE_LIKE, &[at_bf, btn_map, 1f32.to_bits()])?;
+    w.wbits(btn_fac + control::FLAGS, control::HIGHLIGHTS, 0)?;
+    w.tcall(F_PANEL_ADD_CONTROL, panel, &[btn_fac])?;
+    w.reset_scratch();
+
+    controls.push((TAG_LBLH_FACTIONS.to_string(), Class::LabelHilight, lblh_fac));
+    controls.push((TAG_BTN_FACTIONS.to_string(), Class::Button, btn_fac));
+    Ok(())
 }
 
 /// AspyrFloatingButtonIcon::virtual method.
@@ -1234,7 +1317,7 @@ impl InGameMenu {
         }
         let entry_vtable = entry_vtable(w)?;
         w.reset_scratch();
-        Ok(InGameMenu { top, screens: (0..8).map(|_| None).collect(), current: None, last: ScreenId::Equip, member: 0, tables: Tables::default(), entry_vtable, log: Vec::new(), hover: 0, levelup: None, modal: None, subs: Vec::new(), options: Default::default(), ini: None, saves: std::path::PathBuf::new(), requests: Vec::new(), msgbox: None, bar_message: None, prompts, bar_frame: None, last_closed_member: None })
+        Ok(InGameMenu { top, screens: (0..ScreenId::ALL.len()).map(|_| None).collect(), current: None, last: ScreenId::Equip, member: 0, tables: Tables::default(), entry_vtable, log: Vec::new(), hover: 0, levelup: None, modal: None, subs: Vec::new(), options: Default::default(), ini: None, saves: std::path::PathBuf::new(), requests: Vec::new(), msgbox: None, bar_message: None, prompts, bar_frame: None, last_closed_member: None })
     }
 
     /// Consumes the party member ObjectId that was selected in the menu immediately before closing.
@@ -1394,7 +1477,21 @@ impl InGameMenu {
             ScreenId::Journal => Box::new(crate::gui_journal::Journal::new(w)?),
             ScreenId::Map => Box::new(crate::gui_screens::Map::new(w)?),
             ScreenId::Options => Box::new(crate::gui_screens::Options::new(w)?),
+            ScreenId::Factions => Box::new(FactionsScreen::new(w)?),
         };
+        // Keep every screen's top-left title label centered inside the shortened LBL_SECTITLE pill.
+        if let Some(sec) = self.top.get("LBL_SECTITLE") {
+            let sec_ext = extent_of(w, sec + control::EXTENT)?;
+            for tag in tsl_render::gui_factions::SCREEN_TITLE_TAGS {
+                if let Some(title) = s.panel().get(tag) {
+                    let cur = extent_of(w, title + control::EXTENT)?;
+                    let clamped = tsl_render::gui_factions::clamp_title_extent(sec_ext, cur);
+                    let at = put_extent(w, clamped)?;
+                    w.vcall(title, V_SET_EXTENT, &[at])?;
+                    w.reset_scratch();
+                }
+            }
+        }
         self.screens[id.index()] = Some(s);
         Ok(())
     }
@@ -1470,7 +1567,13 @@ impl InGameMenu {
     /// index made its active control. LoadControl put each control at its.gui ID, and the tabs' labels have the IDs
     /// 0 to 7 in the screens' order (LBLH_EQU, INV, CHA, ABI, MSG, JOU, MAP, OPT), so the screen's own tab label lights.
     fn activate_tab(&mut self, w: &mut MemWorld<ResHost>, id: ScreenId) -> Res<()> {
-        tsl_render::menu_ctor::set_active_control_id(w, self.top.panel, id.index() as i32, 0)?;
+        if id == ScreenId::Factions {
+            if let Some(lblh) = self.top.get(tsl_render::gui_factions::TAG_LBLH_FACTIONS) {
+                w.tcall(F_PANEL_SET_ACTIVE_CONTROL, self.top.panel, &[lblh, 0])?;
+            }
+        } else {
+            tsl_render::menu_ctor::set_active_control_id(w, self.top.panel, id.index() as i32, 0)?;
+        }
         let active = w.r32(self.top.panel + tsl_gui::obj::panel::ACTIVE)?;
         let tag = self.top.tag(active).unwrap_or("none").to_string();
         self.log.push(format!("menu: SetActiveControlID({}): {tag} active", id.index()));
@@ -1886,12 +1989,11 @@ impl InGameMenu {
         match event {
             _ if modal => {}
             EV_PREV_MENU | EV_NEXT_MENU => {
-                // CSWGuiInGameMenu::virtual method hands 0xf3 and 0xf4 on as 0x35 and 0x36, whose handlers (
-                // ) go back or forward one screen in the game's numbering with the wrap (menu_bar.rs).
-                if let Some(forward) = tsl_render::menu_bar::key_step_event(event, 1).and_then(|e| tsl_render::menu_bar::step_handler(e, 1))
-                    && let Some(next) = tsl_render::menu_bar::step_screen(current.index() as i32, forward, true)
-                {
-                    return self.switch(w, runner, player, ScreenId::ALL[next as usize]);
+                // Step across all 9 pause menu tabs in visual order:
+                // Equip | Inventory | Character | Abilities | Party | Journal | Map | Factions | Options.
+                if let Some(forward) = tsl_render::menu_bar::key_step_event(event, 1).and_then(|e| tsl_render::menu_bar::step_handler(e, 1)) {
+                    let next = tsl_render::gui_factions::step_pause_screen(current.index(), forward);
+                    return self.switch(w, runner, player, ScreenId::ALL[next]);
                 }
             }
             EV_CHANGE_CHAR => return self.change_member(w, runner, player, true),
@@ -2311,11 +2413,16 @@ impl InGameMenu {
             }
             return Ok(Some(tag));
         }
-        // The menu's tabs, and the change buttons.
-        if !self.overlay()
-            && let Some(&(_, _, _, id)) = TAB_TOOLTIPS.iter().find(|t| self.top.get(t.0) == Some(c)) {
-            self.switch(w, runner, player, id)?;
-            return Ok(Some(tag));
+        // The menu's tabs (8 vanilla + Factions Flag tab), and the change buttons.
+        if !self.overlay() {
+            if self.top.get(tsl_render::gui_factions::TAG_BTN_FACTIONS) == Some(c) {
+                self.switch(w, runner, player, ScreenId::Factions)?;
+                return Ok(Some(tag));
+            }
+            if let Some(&(_, _, _, id)) = TAB_TOOLTIPS.iter().find(|t| self.top.get(t.0) == Some(c)) {
+                self.switch(w, runner, player, id)?;
+                return Ok(Some(tag));
+            }
         }
         if !self.overlay() && (self.top.get("BTN_CHANGE2") == Some(c) || self.top.get("BTN_CHANGE3") == Some(c)) {
             // (menu_bar.rs `portrait_click`): while the party selection is up (its virtual method set the menu bar's
@@ -2427,6 +2534,356 @@ pub fn by_difference(d: i32) -> [f32; 3] {
         RED
     } else {
         NORMAL
+    }
+}
+
+// --- Factions pause menu screen (gui_factions.rs adapter over journal_p.gui) ------------------------
+
+const FACTIONS_LOADS: [&str; 15] = [
+    "LBL_TITLE",
+    "LB_ITEMS",
+    "LBL_ITEM_DESCRIPTION",
+    "BTN_SWAPTEXT",
+    "BTN_EXIT",
+    "BTN_FILTER_TIME",
+    "BTN_FILTER_NAME",
+    "BTN_FILTER_PRIORITY",
+    "BTN_FILTER_PLANET",
+    "BTN_MESSAGES",
+    "LBL_BAR1",
+    "LBL_BAR2",
+    "LBL_BAR3",
+    "LBL_BAR4",
+    "LBL_BAR5",
+];
+
+/// In-game 2004 KOTOR II Faction Reputation Screen displaying all 12 canonical factions,
+/// signed standing (`-100..=+100`), tier badge, visual progress meter, perks, Citadel docking,
+/// and alliance/Palindrome readiness.
+struct FactionsScreen {
+    p: Panel,
+    rows: Rows,
+    desc: TextBox,
+    header_ext: [i32; 4],
+    ui: tsl_render::gui_factions::FactionUiState,
+    snapshot: Option<tsl_render::gui_factions::FactionsSnapshot>,
+}
+
+impl FactionsScreen {
+    fn new(w: &mut MemWorld<ResHost>) -> Res<FactionsScreen> {
+        use tsl_gui::obj::border;
+        let loads: Vec<(&str, u32)> = FACTIONS_LOADS.iter().map(|t| (*t, 1)).collect();
+        let mut p = build(w, "journal_p", &loads)?;
+        set_text(w, &p, "LBL_TITLE", b"FACTIONS")?;
+        crate::gui_options::hint(w, &p, "BTN_EXIT", 0x62)?;
+        crate::gui_options::clear_highlight(
+            w,
+            &p,
+            &[
+                "BTN_SWAPTEXT",
+                "BTN_EXIT",
+                "BTN_FILTER_TIME",
+                "BTN_FILTER_NAME",
+                "BTN_FILTER_PRIORITY",
+                "BTN_FILTER_PLANET",
+                "BTN_MESSAGES",
+            ],
+        )?;
+
+        let list = p.get("LB_ITEMS").unwrap_or(0);
+        if list != 0 {
+            let proto = w.r32(list + listbox::PROTO)?;
+            if proto != 0 {
+                for (at, colour) in [
+                    (button::BORDER, DARK),
+                    (button::HILIGHT, HIGHLIGHT),
+                ] {
+                    for (i, v) in colour.into_iter().enumerate() {
+                        w.wf32(proto + at + border::COLOR + 4 * i as u32, v)?;
+                    }
+                }
+                w.tcall(
+                    F_BORDER_SET_PULSING,
+                    proto + button::HILIGHT + border::PARAMS,
+                    &[1, 1, 0],
+                )?;
+                w.reset_scratch();
+            }
+            w.wbits(
+                list + listbox::FLAGS,
+                listbox::DRAW_SCROLLBAR,
+                listbox::DRAW_SCROLLBAR,
+            )?;
+        }
+
+        // Partition the right description box into a top Standing Meter Header card (~27% height)
+        // and the scrollable dossier TextBox directly underneath.
+        let desc_list = p.get("LBL_ITEM_DESCRIPTION").unwrap_or(0);
+        let mut header_ext = [410, 134, 313, 84];
+        if desc_list != 0 {
+            let orig = extent_of(w, desc_list + control::EXTENT)?;
+            let header_h = ((orig[3] * 28) / 100).clamp(68, 128);
+            let gap = 6;
+            header_ext = [orig[0], orig[1], orig[2], header_h];
+            let body_ext = [
+                orig[0],
+                orig[1] + header_h + gap,
+                orig[2],
+                (orig[3] - header_h - gap).max(96),
+            ];
+            let at_body = put_extent(w, body_ext)?;
+            w.vcall(desc_list, V_SET_EXTENT, &[at_body])?;
+            w.reset_scratch();
+
+            // Create crisp header labels (Faction Name + Standing Badge) right beside the Flag icon.
+            if let Some(title_proto) = p.get("LBL_TITLE") {
+                let icon_reserve = (header_h - 26).clamp(24, 42) + 16;
+                let text_x = header_ext[0] + icon_reserve;
+                let text_w = (header_ext[2] - icon_reserve - 10).max(80);
+                let line_h = ((header_h - 26) / 2).clamp(16, 26);
+
+                let lbl_name = w.new_control(Class::Label)?;
+                let at_n = put_extent(w, [text_x, header_ext[1] + 7, text_w, line_h])?;
+                w.vcall(lbl_name, V_INITIALIZE_LIKE, &[at_n, title_proto, 1f32.to_bits()])?;
+                w.tcall(F_SET_ALIGNMENT, text_params(Class::Label, lbl_name), &[0x11])?;
+                w.wbits(lbl_name + control::FLAGS, control::MOUSE_TRANSPARENT, control::MOUSE_TRANSPARENT)?;
+                w.tcall(F_PANEL_ADD_CONTROL, p.panel, &[lbl_name])?;
+
+                let lbl_badge = w.new_control(Class::Label)?;
+                let at_b = put_extent(w, [text_x, header_ext[1] + 8 + line_h, text_w, line_h])?;
+                w.vcall(lbl_badge, V_INITIALIZE_LIKE, &[at_b, title_proto, 1f32.to_bits()])?;
+                w.tcall(F_SET_ALIGNMENT, text_params(Class::Label, lbl_badge), &[0x11])?;
+                w.wbits(lbl_badge + control::FLAGS, control::MOUSE_TRANSPARENT, control::MOUSE_TRANSPARENT)?;
+                w.tcall(F_PANEL_ADD_CONTROL, p.panel, &[lbl_badge])?;
+                w.reset_scratch();
+
+                p.controls.push(("LBL_FAC_NAME".to_string(), Class::Label, lbl_name));
+                p.controls.push(("LBL_FAC_STANDING".to_string(), Class::Label, lbl_badge));
+            }
+        }
+
+        let rows = Rows::new(w, list, Class::Button, 0);
+        let desc = TextBox::new(w, desc_list)?;
+        Ok(FactionsScreen {
+            p,
+            rows,
+            desc,
+            header_ext,
+            ui: tsl_render::gui_factions::FactionUiState::default(),
+            snapshot: None,
+        })
+    }
+
+    fn refresh_buttons(&self, w: &mut MemWorld<ResHost>) -> Res<()> {
+        use tsl_render::gui_factions::FactionFilter;
+        let filters = [
+            ("BTN_SWAPTEXT", FactionFilter::All),
+            ("BTN_FILTER_TIME", FactionFilter::Telos),
+            ("BTN_FILTER_NAME", FactionFilter::Midgame),
+            ("BTN_FILTER_PRIORITY", FactionFilter::Galaxy),
+        ];
+        for (tag, mode) in filters {
+            set_text(w, &self.p, tag, mode.label().as_bytes())?;
+            let col = if self.ui.filter == mode { HIGHLIGHT } else { NORMAL };
+            set_default_color(w, &self.p, tag, col)?;
+            set_color(w, &self.p, tag, col)?;
+        }
+        set_text(w, &self.p, "BTN_FILTER_PLANET", self.ui.sort.button_label().as_bytes())?;
+        set_color(w, &self.p, "BTN_FILTER_PLANET", NORMAL)?;
+
+        let overview_label = if self.ui.overview_mode {
+            "View: Selected Faction [X]"
+        } else {
+            "Galaxy & Docking Overview [X]"
+        };
+        set_text(w, &self.p, "BTN_MESSAGES", overview_label.as_bytes())?;
+        let ov_col = if self.ui.overview_mode { HIGHLIGHT } else { NORMAL };
+        set_color(w, &self.p, "BTN_MESSAGES", ov_col)?;
+        Ok(())
+    }
+
+    fn refresh_detail(&mut self, w: &mut MemWorld<ResHost>) -> Res<()> {
+        use tsl_render::gui_factions::{
+            format_faction_detail, format_galaxy_overview, format_standing_badge, standing_color,
+        };
+        let Some(snap) = self.snapshot.as_ref() else {
+            return Ok(());
+        };
+        let visible = self.ui.visible_rows(snap);
+        let sel_idx = self.ui.selected_visible_index(snap);
+        let selected = visible.get(sel_idx).copied();
+        if let Some(row) = selected {
+            set_text(w, &self.p, "LBL_FAC_NAME", row.display_name.as_bytes())?;
+            set_color(w, &self.p, "LBL_FAC_NAME", HIGHLIGHT)?;
+            let badge = format_standing_badge(row);
+            set_text(w, &self.p, "LBL_FAC_STANDING", badge.as_bytes())?;
+            set_color(w, &self.p, "LBL_FAC_STANDING", standing_color(row.standing))?;
+            let body = if self.ui.overview_mode {
+                format_galaxy_overview(snap)
+            } else {
+                format_faction_detail(snap, row)
+            };
+            self.desc.set(w, body.as_bytes())?;
+        } else {
+            set_text(w, &self.p, "LBL_FAC_NAME", b"FACTIONS")?;
+            set_text(w, &self.p, "LBL_FAC_STANDING", b"")?;
+            self.desc.set(w, format_galaxy_overview(snap).as_bytes())?;
+        }
+        Ok(())
+    }
+
+    fn fill(&mut self, w: &mut MemWorld<ResHost>, cx: &mut Ctx) -> Res<()> {
+        use tsl_render::gui_factions::{format_list_row, snapshot_from_runner, standing_color};
+        let snap = snapshot_from_runner(cx.runner);
+        let visible = self.ui.visible_rows(&snap);
+        let sel_idx = self.ui.selected_visible_index(&snap);
+        if self.ui.selected_faction.is_none()
+            && let Some(first) = visible.first()
+        {
+            self.ui.selected_faction = Some(first.id);
+        }
+        let labels: Vec<Vec<u8>> = visible.iter().map(|r| format_list_row(r).into_bytes()).collect();
+        let colours: Vec<[f32; 3]> = visible.iter().map(|r| standing_color(r.standing)).collect();
+        self.rows.set(w, &labels)?;
+        for (i, &col) in colours.iter().enumerate() {
+            if let Some(&ctrl) = self.rows.rows.get(i) {
+                set_default_color_at(w, text_params(Class::Button, ctrl), col)?;
+                set_color_at(w, text_params(Class::Button, ctrl), col)?;
+            }
+        }
+        if !visible.is_empty() {
+            select(w, self.rows.list, sel_idx as i32)?;
+        }
+        cx.log.push(format!(
+            "factions: {} factions shown (goto_unlocked={}, docking={}, allies={}, hostile={})",
+            visible.len(),
+            snap.goto_unlocked,
+            snap.docking.summary_badge,
+            snap.allied_count,
+            snap.hostile_count
+        ));
+        self.snapshot = Some(snap);
+        self.refresh_buttons(w)?;
+        self.refresh_detail(w)
+    }
+}
+
+impl Screen for FactionsScreen {
+    fn panel(&self) -> &Panel {
+        &self.p
+    }
+
+    fn opened(&mut self, w: &mut MemWorld<ResHost>, cx: &mut Ctx) -> Res<()> {
+        self.fill(w, cx)
+    }
+
+    fn member_changed(&mut self, _w: &mut MemWorld<ResHost>, _cx: &mut Ctx) -> Res<()> {
+        Ok(())
+    }
+
+    fn clicked(&mut self, w: &mut MemWorld<ResHost>, cx: &mut Ctx, c: u32) -> Res<Act> {
+        use tsl_render::gui_factions::FactionFilter;
+        match self.p.tag(c).unwrap_or("") {
+            "BTN_EXIT" => return Ok(Act::Close),
+            "BTN_SWAPTEXT" => {
+                self.ui.filter = FactionFilter::All;
+                self.fill(w, cx)?;
+                return Ok(Act::Done);
+            }
+            "BTN_FILTER_TIME" => {
+                self.ui.filter = FactionFilter::Telos;
+                self.fill(w, cx)?;
+                return Ok(Act::Done);
+            }
+            "BTN_FILTER_NAME" => {
+                self.ui.filter = FactionFilter::Midgame;
+                self.fill(w, cx)?;
+                return Ok(Act::Done);
+            }
+            "BTN_FILTER_PRIORITY" => {
+                self.ui.filter = FactionFilter::Galaxy;
+                self.fill(w, cx)?;
+                return Ok(Act::Done);
+            }
+            "BTN_FILTER_PLANET" => {
+                self.ui.sort = self.ui.sort.toggle();
+                self.fill(w, cx)?;
+                return Ok(Act::Done);
+            }
+            "BTN_MESSAGES" => {
+                self.ui.overview_mode = !self.ui.overview_mode;
+                self.refresh_buttons(w)?;
+                self.refresh_detail(w)?;
+                return Ok(Act::Done);
+            }
+            _ => {}
+        }
+        if let Some(i) = self.rows.index_of(c)
+            && let Some(snap) = self.snapshot.clone()
+        {
+            self.ui.select_visible_index(&snap, i);
+            select(w, self.rows.list, i as i32)?;
+            self.refresh_buttons(w)?;
+            self.refresh_detail(w)?;
+        }
+        Ok(Act::Done)
+    }
+
+    fn hovered(&mut self, w: &mut MemWorld<ResHost>, _cx: &mut Ctx, c: u32) -> Res<()> {
+        if let Some(i) = self.rows.index_of(c)
+            && let Some(snap) = self.snapshot.clone()
+        {
+            self.ui.select_visible_index(&snap, i);
+            self.refresh_buttons(w)?;
+            self.refresh_detail(w)?;
+        }
+        Ok(())
+    }
+
+    fn input(&mut self, w: &mut MemWorld<ResHost>, cx: &mut Ctx, event: u32) -> Res<Act> {
+        match event {
+            EV_UP | EV_DOWN | EV_WHEEL_UP | EV_WHEEL_DOWN => {
+                let down = matches!(event, EV_DOWN | EV_WHEEL_DOWN);
+                if let Some(snap) = self.snapshot.clone() {
+                    let next = self.ui.step_selection(&snap, down);
+                    select(w, self.rows.list, next as i32)?;
+                    self.refresh_buttons(w)?;
+                    self.refresh_detail(w)?;
+                }
+                Ok(Act::Done)
+            }
+            EV_LEFT | EV_RIGHT | 0x2f | 0x30 => {
+                let forward = matches!(event, EV_RIGHT | 0x30);
+                self.ui.filter = self.ui.filter.step(forward);
+                self.fill(w, cx)?;
+                Ok(Act::Done)
+            }
+            0x29 => {
+                self.ui.overview_mode = !self.ui.overview_mode;
+                self.refresh_buttons(w)?;
+                self.refresh_detail(w)?;
+                Ok(Act::Done)
+            }
+            EV_ACCEPT => {
+                self.ui.sort = self.ui.sort.toggle();
+                self.fill(w, cx)?;
+                Ok(Act::Done)
+            }
+            _ => Ok(Act::Pass),
+        }
+    }
+
+    fn overlay(&self, w: &mut MemWorld<ResHost>) -> Vec<tsl_gui::mem::Draw> {
+        let Some(snap) = self.snapshot.as_ref() else {
+            return Vec::new();
+        };
+        let visible = self.ui.visible_rows(snap);
+        let sel_idx = self.ui.selected_visible_index(snap);
+        let selected = visible.get(sel_idx).copied();
+        let origin = w
+            .rext(self.p.panel + tsl_gui::obj::panel::EXTENT)
+            .map_or((0, 0), |e| (e.left, e.top));
+        tsl_render::gui_factions::build_meter_overlay_draws(origin, self.header_ext, selected)
     }
 }
 
@@ -4128,5 +4585,113 @@ pub(crate) mod tests {
         menu.open(&mut w, &mut r, &player, Some(ScreenId::Options)).expect("open options");
         menu.act(&mut w, &mut r, &player, Act::SaveLoad(false)).expect("open load modal");
         assert!(!menu.switch_member(&mut w, &mut r, &player, true).expect("blocked by modal"));
+    }
+
+    /// Verifies the Factions Flag tab on the vanilla pause menu top bar:
+    /// - `BTN_FAC` & `LBLH_FAC` exist between shifted `BTN_MAP` and stationary `BTN_OPT` with zero overlap,
+    /// - `LBL_SECTITLE` does not overlap shifted `BTN_EQU`,
+    /// - Mouse click on `BTN_FAC` opens `ScreenId::Factions` and activates `LBLH_FAC`,
+    /// - Gamepad `RB` (`EV_NEXT_MENU`) and `LB` (`EV_PREV_MENU`) cycle `Map <-> Factions <-> Options`,
+    /// - All 12 factions populate from `tsl_sim::faction_bridge`, G0-T0 stays locked until recruited,
+    ///   and overlay draws emit the flag emblem and visual standing meter.
+    #[test]
+    fn factions_flag_tab_mouse_and_gamepad_navigation_work_live() {
+        use tsl_sim::faction_bridge::{self, FactionId};
+        let Some(game) = tsl_render::steam_install() else { return };
+        let Ok(mut w) = crate::gui::Gui::world(&game, Some("102per"), 1280, 720) else { return };
+        let bic = {
+            let res = tsl_render::resources::Resources::new(&game, None, "").expect("res");
+            let tables = tsl_world::chargen::Tables::load(|name| res.read(name, "2da").ok().flatten()).expect("tables");
+            let mut rand = tsl_world::chargen::Rand(1);
+            let mut ch = tsl_world::chargen::Character::class_selection(&tables, &mut rand).remove(0);
+            ch.quick(&tables);
+            ch.set_name(b"Exile");
+            ch.bic(&tables)
+        };
+        let server = tsl_sim::server::Server::new_game(&game, "102per", &bic, 0).expect("new_game");
+        let defs = tsl_sim::script::definitions(&game).expect("defs");
+        let mut r = tsl_sim::script::Runner::new(server, defs);
+        let mut lenient = tsl_sim::script::Lenient::new(&r.scripts.defs);
+        tsl_sim::load::run_load(&mut r, 0, &mut lenient);
+
+        // Seed realistic Telos & midgame standings while leaving G0-T0 unrecruited first.
+        faction_bridge::ensure_globals(&mut r);
+        faction_bridge::write_raw_u8(&mut r, faction_bridge::GLOBAL_REP_UNLOCKED, 1);
+        faction_bridge::set_rep(&mut r, FactionId::Tsf, 34);
+        faction_bridge::set_rep(&mut r, FactionId::Ithorians, 55);
+        faction_bridge::set_rep(&mut r, FactionId::Czerka, -30);
+        faction_bridge::set_rep(&mut r, FactionId::GotoShadowNetwork, 40);
+
+        let player = menu_data::player_of(&mut r);
+        let mut menu = InGameMenu::new(&mut w).expect("menu");
+
+        // 1. Verify top bar geometry: LBL_SECTITLE < BTN_EQU < ... < BTN_MAP < BTN_FAC < BTN_OPT.
+        let ext = |w: &mut MemWorld<ResHost>, tag: &str| {
+            let c = menu.top.get(tag).unwrap_or_else(|| panic!("missing {tag}"));
+            extent_of(w, c + control::EXTENT).expect(tag)
+        };
+        let sec = ext(&mut w, "LBL_SECTITLE");
+        let equ = ext(&mut w, "BTN_EQU");
+        let map = ext(&mut w, "BTN_MAP");
+        let fac = ext(&mut w, tsl_render::gui_factions::TAG_BTN_FACTIONS);
+        let opt = ext(&mut w, "BTN_OPT");
+        assert!(sec[0] + sec[2] < equ[0], "LBL_SECTITLE must not overlap shifted BTN_EQU");
+        assert!(map[0] + map[2] < fac[0], "shifted BTN_MAP must sit left of BTN_FAC");
+        assert!(fac[0] + fac[2] < opt[0], "BTN_FAC must sit left of BTN_OPT");
+
+        // 2. Open Map -> Gamepad RB (EV_NEXT_MENU) -> Factions -> RB -> Options -> LB -> Factions -> LB -> Map.
+        menu.open(&mut w, &mut r, &player, Some(ScreenId::Map)).expect("open map");
+        menu.input(&mut w, &mut r, &player, EV_NEXT_MENU).expect("RB -> Factions");
+        assert_eq!(menu.current, Some(ScreenId::Factions));
+        let active = w.r32(menu.top.panel + tsl_gui::obj::panel::ACTIVE).unwrap();
+        assert_eq!(menu.top.tag(active), Some(tsl_render::gui_factions::TAG_LBLH_FACTIONS));
+
+        menu.input(&mut w, &mut r, &player, EV_NEXT_MENU).expect("RB -> Options");
+        assert_eq!(menu.current, Some(ScreenId::Options));
+        menu.input(&mut w, &mut r, &player, EV_PREV_MENU).expect("LB -> Factions");
+        assert_eq!(menu.current, Some(ScreenId::Factions));
+        menu.input(&mut w, &mut r, &player, EV_PREV_MENU).expect("LB -> Map");
+        assert_eq!(menu.current, Some(ScreenId::Map));
+
+        // 3. Mouse click directly on BTN_FAC opens Factions cleanly.
+        assert_eq!(
+            press(&mut w, &mut r, &player, &mut menu, tsl_render::gui_factions::TAG_BTN_FACTIONS).as_deref(),
+            Some(tsl_render::gui_factions::TAG_BTN_FACTIONS)
+        );
+        assert_eq!(menu.current, Some(ScreenId::Factions));
+        let drawn_texts = texts(&mut w, &menu);
+        assert!(drawn_texts.iter().any(|s| s == "FACTIONS"), "{drawn_texts:?}");
+        assert!(drawn_texts.iter().any(|s| s.contains("TSF") && s.contains("+34")), "{drawn_texts:?}");
+        assert!(drawn_texts.iter().any(|s| s.contains("ITHORIANS") && s.contains("+55")), "{drawn_texts:?}");
+        assert!(drawn_texts.iter().any(|s| s.contains("CZERKA") && s.contains("-30")), "{drawn_texts:?}");
+
+        // Filter to Galaxy theater so row 12 (G0-T0 Network) is directly visible in the list viewport:
+        // must remain strictly [LOCKED] until recruited, then unlock to +40 [Ascendant] once recruited!
+        assert!(menu.click_control(&mut w, &mut r, &player, "BTN_FILTER_PRIORITY").expect("galaxy filter"));
+        let gal_locked = texts(&mut w, &menu);
+        assert!(
+            gal_locked.iter().any(|s| s.contains("G0-T0 NETWORK") && s.contains("[LOCKED]")),
+            "{gal_locked:?}"
+        );
+        faction_bridge::write_raw_u8(&mut r, faction_bridge::GLOBAL_GOTO_UNLOCKED, 1);
+        assert!(menu.click_control(&mut w, &mut r, &player, "BTN_FILTER_PRIORITY").expect("refresh galaxy"));
+        let gal_unlocked = texts(&mut w, &menu);
+        assert!(
+            gal_unlocked.iter().any(|s| s.contains("G0-T0 NETWORK") && s.contains("+40") && s.contains("Ascendant")),
+            "{gal_unlocked:?}"
+        );
+        assert!(menu.click_control(&mut w, &mut r, &player, "BTN_SWAPTEXT").expect("all filter"));
+
+        // 4. Gamepad D-Pad Down + Left/Right filter + X Galaxy Overview all work cleanly.
+        menu.input(&mut w, &mut r, &player, EV_DOWN).expect("down");
+        menu.input(&mut w, &mut r, &player, 0x29).expect("X galaxy overview");
+        let ov_texts = texts(&mut w, &menu);
+        assert!(ov_texts.iter().any(|s| s.contains("GALACTIC ALLIANCE")), "{ov_texts:?}");
+        let overlay = menu.overlay_draws(&mut w);
+        assert!(
+            overlay.iter().any(|d| matches!(d, tsl_gui::mem::Draw::Image { name, .. } if name == b"pr_rep_flag_pos" || name == b"pr_rep_flag_neg")),
+            "Factions screen overlay must draw the flag emblem"
+        );
+        assert_eq!(ScreenId::named("factions"), Some(ScreenId::Factions));
     }
 }
