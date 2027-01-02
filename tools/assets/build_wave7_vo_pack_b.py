@@ -217,13 +217,13 @@ LINE_DIRECTION: dict[str, dict[str, Any]] = {
         ],
     },
     "pr_w5_mid13": {
-        "temperature": 0.59,
-        "seed": 9513,
+        "temperature": 0.56,
+        "seed": 10013,
         "chunks": [
             (
-                "Every time Onderon tore up its Core treaties mid-crisis, a darker banner "
+                "Every time Onderon tore up its core treeties, mid-crisis, a darker banner "
                 "moved into the vacuum before our own ships could refuel. If we break free "
-                "this time, we had better keep our own guns pointed outward... not at each "
+                "this time, we had better keep our own guns pointed outward, not at each "
                 "other."
             ),
         ],
@@ -264,11 +264,11 @@ LINE_DIRECTION: dict[str, dict[str, Any]] = {
     },
     "pr_w5_mid17": {
         "temperature": 0.60,
-        "seed": 9517,
+        "seed": 9917,
         "chunks": [
             (
                 "Great Hyperspace, Exar Koon, the Mandalorians, Malak's orbital strike, and "
-                "now Kunda... the gap between crises is shrinking on a clean curve. One of "
+                "now Koon'dda... the gap between crises is shrinking on a clean curve. One of "
                 "the Republic historians inside the ruins hinted at the exact same cadence. "
                 "Someone beyond known space is pushing the pendulum."
             ),
@@ -302,24 +302,24 @@ LINE_DIRECTION: dict[str, dict[str, Any]] = {
         ],
     },
     "pr_w5_tsp03": {
-        "temperature": 0.60,
-        "seed": 9503,
+        "temperature": 0.57,
+        "seed": 10003,
         "chunks": [
             (
-                "Off the record? Half our board on Corusant already wrote off the Outer Rim "
-                "for the next war. They strip Telos on ninety-day quarters because nobody in "
-                "a Core tower believes peace lasts fifty years anymore."
+                "Off the record? Half our board on Corisont already wrote off the Outer "
+                "Rim for the next war. They strip Telos on ninety-day quarters because "
+                "nobody in a Core tower believes peace lasts fifty years anymore."
             ),
         ],
     },
     "pr_w5_tsp04": {
-        "temperature": 0.60,
-        "seed": 9504,
+        "temperature": 0.59,
+        "seed": 9904,
         "chunks": [
             (
-                "Saul Karath made the scrap, Zerka sells the recovery, and if the "
-                "crust buckles we bill the Senate for emergency evacuations. You have an "
-                "auditor's eye, Exile... wreck and salvage really are two halves of the "
+                "Saul Karath made the scrap, Zurka sells the recovery, and if the "
+                "crust buckles, we bill the Senate for emergency evacuations. You have an "
+                "auditor's eye, Exile. Wreck and salvage really are two halves of the "
                 "same Cycle."
             ),
         ],
@@ -364,13 +364,13 @@ LINE_DIRECTION: dict[str, dict[str, Any]] = {
     # ONDERON / DXUN POLITICS (28 lines: pr_op_sad01..14 + pr_op_vsh01..14)
     # =========================================================================
     "pr_op_sad01": {
-        "temperature": 0.60,
-        "seed": 9601,
+        "temperature": 0.58,
+        "seed": 10001,
         "chunks": [
             (
                 "Keep your cloak clear of the customs drones, traveler. Orin Sadek, Izziz "
                 "Merchant Guild factor. Queen Talia's blockade tariffs have thirty grain and "
-                "med-barges rotting above the Sky Ramp to pay Corusant's levies."
+                "med-barges rotting above the Sky Ramp to pay Corisont's levies."
             ),
             (
                 "And now General Vakloo's covert arms runners are forging my shipping seals "
@@ -493,8 +493,8 @@ LINE_DIRECTION: dict[str, dict[str, Any]] = {
         ],
     },
     "pr_op_sad11": {
-        "temperature": 0.62,
-        "seed": 9611,
+        "temperature": 0.60,
+        "seed": 9911,
         "chunks": [
             (
                 "Tariffs? You think I do not hear it every time a patrol shuttle drops too "
@@ -519,10 +519,10 @@ LINE_DIRECTION: dict[str, dict[str, Any]] = {
     },
     "pr_op_sad13": {
         "temperature": 0.56,
-        "seed": 9813,
+        "seed": 9913,
         "chunks": [
             (
-                "Wait, hold still and let me pull the quarter-end tariff dates. Corusant's "
+                "Wait, hold still and let me pull the quarter-end tariff dates. Corrusahnt's "
                 "Telos restoration levy hit six months ago, Vakloo's covert arms buys, "
                 "spiked forty days later, and the Palace clamped the Sky Ramp shut three "
                 "weeks after that. That is the exact sequence that bled the border sectors "
@@ -568,8 +568,8 @@ LINE_DIRECTION: dict[str, dict[str, Any]] = {
         ],
     },
     "pr_op_vsh03": {
-        "temperature": 0.64,
-        "seed": 9403,
+        "temperature": 0.59,
+        "seed": 9903,
         "chunks": [
             (
                 "You buried our transponder codes and left Clan Ordo's breaching steel in "
@@ -677,8 +677,8 @@ LINE_DIRECTION: dict[str, dict[str, Any]] = {
         ],
     },
     "pr_op_vsh12": {
-        "temperature": 0.63,
-        "seed": 9412,
+        "temperature": 0.59,
+        "seed": 9912,
         "chunks": [
             (
                 "A Cycle... warriors and merchants answering old scars with fresh blood "
