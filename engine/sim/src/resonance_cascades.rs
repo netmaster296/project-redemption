@@ -355,21 +355,17 @@ pub mod core {
             input.has_force_sight || input.network_open || embargo || has_wound;
         let oppose_status = if !input.opposes_force {
             ResonanceStatus::Dormant
-        } else if oppose_reflected || oppose_context {
+        } else if oppose_reflected {
             ResonanceStatus::Active
-        } else {
+        } else if oppose_context {
             ResonanceStatus::Sensed
+        } else {
+            ResonanceStatus::Dormant
         };
         let oppose_sev: u8 = match oppose_status {
             ResonanceStatus::Dormant => 0,
             ResonanceStatus::Sensed => 1,
-            ResonanceStatus::Active => {
-                if oppose_reflected {
-                    3
-                } else {
-                    2
-                }
-            }
+            ResonanceStatus::Active => 3,
         };
 
         // Read `good_evil` strictly as non-mutating telemetry (verified 0-drift across 0..=100).
@@ -1030,7 +1026,7 @@ impl CausalFaultLine {
         match self {
             Self::SyndicateFaultLine => "Syndicate Fault Line",
             Self::EcologicalPrecedent => "Ecological Precedent",
-            Self::MachineEcho => "Machine Echo",
+            Self::MachineEcho => "Droid & Relay Grid",
             Self::DisplacedTide => "Displaced Tide",
             Self::IzizResonance => "Iziz Resonance",
         }
@@ -1136,7 +1132,7 @@ pub const RESONANCE_CASCADES: [ResonanceCascadeDef; 12] = [
     ResonanceCascadeDef {
         id: ResonanceId::ExchangeBloodFeud,
         code: "RES_EXCH_FEUD",
-        title: "Exchange Blood Feud Echo",
+        title: "Exchange Retaliation Contract",
         fault_line: CausalFaultLine::SyndicateFaultLine,
         origin_planet: PLANET_CITADEL,
         target_planet: PLANET_NAR_SHADDAA,
@@ -1248,7 +1244,7 @@ pub const RESONANCE_CASCADES: [ResonanceCascadeDef; 12] = [
     ResonanceCascadeDef {
         id: ResonanceId::OnderonFleetAlignment,
         code: "RES_OND_FLEET",
-        title: "Iziz Sector Naval Echo",
+        title: "Iziz Fleet Realignment",
         fault_line: CausalFaultLine::IzizResonance,
         origin_planet: PLANET_ONDERON,
         target_planet: PLANET_CITADEL,
@@ -1348,6 +1344,10 @@ pub struct ResonanceMapFlashpoint {
     pub requires_goto: bool,
     pub label: &'static str,
     pub detail: &'static str,
+    /// Present strictly on Wave 7 ripples so `echo_map.rs` renders exact fallout cards rather
+    /// than reusing Wave 5 canonical `ResonanceId` headers/ripple labels (`None` on canonical &
+    /// Peragus flashpoints; `Some((id, Some(stance)))` on `TsfEmbargoNarShaddaa`).
+    pub wave7_ripple: Option<(Wave7RippleId, Option<EmbargoBrokerStance>)>,
 }
 
 /// Ensures all Resonance Cascade and G0-T0 Directive globals exist in `GLOBALVARS.res`.
@@ -1591,10 +1591,10 @@ pub fn evaluate_and_execute_cascades(runner: &mut Runner) -> Vec<ResonanceId> {
                 if set_exec_b_flag(runner, rip.exec_bit) {
                     let line = match rip.broker_stance {
                         EmbargoBrokerStance::SmugglerCover => {
-                            "Embargo ripple (Nar Shaddaa): Exchange and Hutt brokers opened off-transponder cover."
+                            "Embargo fallout (Nar Shaddaa): Exchange and Hutt brokers opened off-transponder cover."
                         }
                         EmbargoBrokerStance::SurchargeAndHunters => {
-                            "Embargo ripple (Nar Shaddaa): Citadel docking ban raised broker surcharges and bounty alerts."
+                            "Embargo fallout (Nar Shaddaa): Citadel docking ban raised broker surcharges and bounty alerts."
                         }
                     };
                     runner.server.barks.said.push(Said::Log {
@@ -1605,7 +1605,7 @@ pub fn evaluate_and_execute_cascades(runner: &mut Runner) -> Vec<ResonanceId> {
             Wave7RippleId::TsfEmbargoOnderon => {
                 if set_exec_b_flag(runner, rip.exec_bit) {
                     runner.server.barks.said.push(Said::Log {
-                        line: b"Embargo ripple (Onderon): Iziz starport customs logged your Citadel docking ban."
+                        line: b"Embargo fallout (Onderon): Iziz starport customs logged your Citadel docking ban."
                             .to_vec(),
                     });
                 }
@@ -1614,7 +1614,7 @@ pub fn evaluate_and_execute_cascades(runner: &mut Runner) -> Vec<ResonanceId> {
                 if set_exec_b_flag(runner, rip.exec_bit) {
                     runner.server.barks.said.push(Said::Log {
                         line: format!(
-                            "Wound ripple (Dantooine/Korriban): {} severed thread(s) left a cold fracture in the Force.",
+                            "Contact fallout (Dantooine/Korriban): {} slain keyholder(s) broke relay routing and triggered Sith telemetry alerts.",
                             cut_n
                         )
                         .into_bytes(),
@@ -1644,12 +1644,12 @@ fn apply_cascade_mutation_bonus(runner: &mut Runner, id: ResonanceId) {
     }
 }
 
-/// Returns all currently active midgame encounter mutations targeting a given module ResRef
-/// (e.g. `"301nar"`, `"302nar"`, `"303nar"`, `"502ond"`, `"401dxn"`, `"601dan"`, `"701kor"`,
-/// `"201tel"`, `"003ebo"`, `"851nih"`), combining canonical cascades and Wave 6/7 ripples.
+/// Returns all currently active canonical midgame encounter mutations targeting a given module
+/// ResRef (e.g. `"301nar"`, `"302nar"`, `"303nar"`, `"502ond"`, `"401dxn"`, `"601dan"`, `"201tel"`,
+/// `"851nih"`).
 pub fn active_mutations_for_module(runner: &Runner, module_resref: &str) -> Vec<EncounterMutation> {
     let target = module_resref.trim().to_ascii_lowercase();
-    let mut out: Vec<EncounterMutation> = evaluate_cascades(runner)
+    evaluate_cascades(runner)
         .into_iter()
         .filter(|e| e.status == ResonanceStatus::Active && e.def.target_module_hint == target)
         .map(|e| EncounterMutation {
@@ -1659,71 +1659,7 @@ pub fn active_mutations_for_module(runner: &Runner, module_resref: &str) -> Vec<
             title: e.def.title,
             effect: e.def.mutation_effect,
         })
-        .collect();
-
-    for rip in evaluate_wave7_ripples(runner) {
-        if rip.status != ResonanceStatus::Active {
-            continue;
-        }
-        match rip.id {
-            Wave7RippleId::TsfEmbargoNarShaddaa if target == "301nar" => {
-                let effect = match rip.broker_stance {
-                    EmbargoBrokerStance::SmugglerCover => {
-                        "Exchange and Hutt brokers waive dock scrutiny and offer off-transponder salvage cover."
-                    }
-                    EmbargoBrokerStance::SurchargeAndHunters => {
-                        "Nar Shaddaa brokers leverage your Citadel docking ban with surcharges and bounty scouts."
-                    }
-                };
-                out.push(EncounterMutation {
-                    resonance: ResonanceId::ExchangeBloodFeud,
-                    fault_line: CausalFaultLine::SyndicateFaultLine,
-                    module_hint: "301nar",
-                    title: "TSF Embargo: Hutt Space Ripple",
-                    effect,
-                });
-            }
-            Wave7RippleId::TsfEmbargoOnderon if target == "502ond" => {
-                out.push(EncounterMutation {
-                    resonance: ResonanceId::TsfIntelCorridor,
-                    fault_line: CausalFaultLine::IzizResonance,
-                    module_hint: "502ond",
-                    title: "TSF Embargo: Iziz Customs Alert",
-                    effect: "Iziz port officers flag your Citadel ban while black-market brokers bid for off-ledger cargo.",
-                });
-            }
-            Wave7RippleId::SeveredThreadsDantooine if target == "601dan" => {
-                out.push(EncounterMutation {
-                    resonance: ResonanceId::RepublicKhoondaBastion,
-                    fault_line: CausalFaultLine::EcologicalPrecedent,
-                    module_hint: "601dan",
-                    title: "Severed Threads: Dantooine Fracture",
-                    effect: "Dead intermediaries leave a cold fracture around the Enclave ruins and Khoonda relays.",
-                });
-            }
-            Wave7RippleId::SeveredThreadsKorriban if target == "701kor" => {
-                out.push(EncounterMutation {
-                    resonance: ResonanceId::ExchangeBloodFeud,
-                    fault_line: CausalFaultLine::DisplacedTide,
-                    module_hint: "701kor",
-                    title: "Severed Threads: Korriban Echo",
-                    effect: "Severed bloodlines amplify tomb resonance across the Valley of the Dark Lords.",
-                });
-            }
-            Wave7RippleId::OpposeForceCascadeReflection if target == "003ebo" => {
-                out.push(EncounterMutation {
-                    resonance: ResonanceId::LandCourtShockwave,
-                    fault_line: CausalFaultLine::MachineEcho,
-                    module_hint: "003ebo",
-                    title: "Refusal of the Force: Cold Trace",
-                    effect: "Exile treats planetary fallout strictly as leverage and consequence, independent of Force alignment.",
-                });
-            }
-            _ => {}
-        }
-    }
-
-    out
+        .collect()
 }
 
 /// Returns active or sensed Force Sight flashpoints across all tracked Galaxy Map planets
@@ -1763,6 +1699,7 @@ pub fn resonance_map_flashpoints(runner: &Runner) -> Vec<ResonanceMapFlashpoint>
                 requires_goto: true,
                 label: ev.def.fault_line.label(),
                 detail: "Covert supply traffic clusters along this hyperlane, waiting on a broker who can move assets unseen.",
+                wave7_ripple: None,
             });
             continue;
         }
@@ -1794,11 +1731,15 @@ pub fn resonance_map_flashpoints(runner: &Runner) -> Vec<ResonanceMapFlashpoint>
             requires_goto: ev.def.requires_goto_network,
             label: ev.def.title,
             detail,
+            wave7_ripple: None,
         });
     }
 
-    // Surface active Wave 6/7 Planetary Ripples cleanly on the Echo Galaxy Map (never using
-    // apex `ShadowHandOverTelos` so `echo_map::palindrome_active()` stays strictly accurate).
+    // Surface active Wave 6/7 Planetary Ripples with explicit `wave7_ripple` metadata so
+    // `echo_map.rs` renders accurate per-planet cards (never reusing Wave 5 labels or apex
+    // `ShadowHandOverTelos`). `OpposeForceCascadeReflection` is strictly gated on committed
+    // `WAVE7_BIT_OPPOSE_REFLECT` (`rip.executed`) so un-committed `PR_OPPOSE_FORCE` never hijacks
+    // `PLANET_TELOS`.
     for rip in evaluate_wave7_ripples(runner) {
         if rip.status != ResonanceStatus::Active {
             continue;
@@ -1826,8 +1767,12 @@ pub fn resonance_map_flashpoints(runner: &Runner) -> Vec<ResonanceMapFlashpoint>
                     polarity,
                     intensity,
                     requires_goto: false,
-                    label: "TSF Embargo: Hutt Space Ripple",
+                    label: "TSF Embargo: Hutt Space Fallout",
                     detail,
+                    wave7_ripple: Some((
+                        Wave7RippleId::TsfEmbargoNarShaddaa,
+                        Some(rip.broker_stance),
+                    )),
                 });
             }
             Wave7RippleId::TsfEmbargoOnderon => {
@@ -1842,6 +1787,7 @@ pub fn resonance_map_flashpoints(runner: &Runner) -> Vec<ResonanceMapFlashpoint>
                     requires_goto: false,
                     label: "TSF Embargo: Iziz Customs Alert",
                     detail: "Iziz port authorities logged your Citadel docking ban while black-market brokers price the fallout.",
+                    wave7_ripple: Some((Wave7RippleId::TsfEmbargoOnderon, None)),
                 });
             }
             Wave7RippleId::SeveredThreadsDantooine => {
@@ -1854,8 +1800,9 @@ pub fn resonance_map_flashpoints(runner: &Runner) -> Vec<ResonanceMapFlashpoint>
                     polarity: EchoPolarity::DissonantVoid,
                     intensity,
                     requires_goto: false,
-                    label: "Severed Threads: Dantooine Fracture",
-                    detail: "Slain keyholders left a cold shear across the Dantooine Enclave ruins and Khoonda relays.",
+                    label: "Severed Contacts: Khoonda Fallout",
+                    detail: "Dead keyholders broke Republic contact chains, leaving Khoonda garrison relays isolated and short on intel.",
+                    wave7_ripple: Some((Wave7RippleId::SeveredThreadsDantooine, None)),
                 });
             }
             Wave7RippleId::SeveredThreadsKorriban => {
@@ -1868,11 +1815,12 @@ pub fn resonance_map_flashpoints(runner: &Runner) -> Vec<ResonanceMapFlashpoint>
                     polarity: EchoPolarity::DarkNexus,
                     intensity,
                     requires_goto: false,
-                    label: "Severed Threads: Korriban Echo",
-                    detail: "Severed bloodlines resonate across Korriban's Valley tombs, sharpening every dark echo inside.",
+                    label: "Severed Contacts: Korriban Traffic",
+                    detail: "Dead intermediaries left unmonitored Rim routes and Sith Academy beacons logging your hull on Korriban approaches.",
+                    wave7_ripple: Some((Wave7RippleId::SeveredThreadsKorriban, None)),
                 });
             }
-            Wave7RippleId::OpposeForceCascadeReflection => {
+            Wave7RippleId::OpposeForceCascadeReflection if rip.executed => {
                 out.push(ResonanceMapFlashpoint {
                     planet: PLANET_TELOS,
                     origin_planet: PLANET_PERAGUS,
@@ -1882,10 +1830,12 @@ pub fn resonance_map_flashpoints(runner: &Runner) -> Vec<ResonanceMapFlashpoint>
                     polarity: EchoPolarity::DissonantVoid,
                     intensity: (0.62 + early_bonus).clamp(0.0, 0.92),
                     requires_goto: false,
-                    label: "Refusal of the Force: Cold Trace",
-                    detail: "You read these planetary links as fuel, debt, and dead weight -- never the Force's design.",
+                    label: "Oppose the Force: Material Ledger",
+                    detail: "Logged every planetary link as fuel contracts, debt, and dead intermediaries -- zero credit given to the Force.",
+                    wave7_ripple: Some((Wave7RippleId::OpposeForceCascadeReflection, None)),
                 });
             }
+            Wave7RippleId::OpposeForceCascadeReflection => {}
         }
     }
 
@@ -1902,8 +1852,9 @@ pub fn resonance_map_flashpoints(runner: &Runner) -> Vec<ResonanceMapFlashpoint>
             polarity: EchoPolarity::DissonantVoid,
             intensity: 0.38,
             requires_goto: false,
-            label: "Peragus-Telos Fracture",
+            label: "Peragus-Telos Fuel Disruption",
             detail: "Peragus's destruction still disrupts Telos fuel lines. Decisions made here carry across the Rim.",
+            wave7_ripple: None,
         });
     }
 
@@ -1968,14 +1919,14 @@ pub fn format_resonance_ledger(runner: &Runner) -> String {
             .broker_stance
             .label();
         s.push_str(&format!(
-            "Embargo Ripples: Nar Shaddaa ({}) | Onderon (Iziz Customs Alert)\n",
+            "Embargo Fallout: Nar Shaddaa ({}) | Onderon (Iziz Customs Alert)\n",
             stance
         ));
     }
     let cut_n = core::severed_thread_count(faction_bridge::read_raw_u8(runner, GLOBAL_THREADS_CUT));
     if cut_n > 0 {
         s.push_str(&format!(
-            "Wound Ripples: {} severed thread(s) echoing on Dantooine & Korriban\n",
+            "Contact Fallout: {} slain keyholder(s) disrupting Dantooine & Korriban relays\n",
             cut_n
         ));
     }
@@ -2238,7 +2189,7 @@ pub fn build_goto_console_dlg(runner: &Runner) -> Dlg {
 
     let replies = vec![
         reply_node("Open Covert Shadow Directives.", "", vec![rlink(1)]),
-        reply_node("[Force Sight] Check the Rim resonance ledger.", "", vec![rlink(2)]),
+        reply_node("[Force Sight] Open the Rim telemetry and cascade ledger.", "", vec![rlink(2)]),
         reply_node("Query cross-planet logistics anomalies.", "", vec![rlink(3)]),
         reply_node("[Ascendant Network] Review Telos contingency transponders.", "", vec![rlink(4)]),
         reply_node("Log out.", "", vec![]),
@@ -2250,17 +2201,17 @@ pub fn build_goto_console_dlg(runner: &Runner) -> Dlg {
         reply_node(&cost_label(ShadowDirective::OrbitalTradeHubSurge), S_DIR_EXEC_5, vec![rlink(10)]),
         reply_node("Return to main terminal menu.", "", vec![rlink(0)]),
         reply_node(
-            "[Wisdom 16 / Force Sight] Look past the Rim -- these shocks are not fading, they pull outward.",
+            "[Wisdom 16 / Force Sight] Check the outer-buoy HoloNet lag against your fuel-diversion timestamps -- the signal drift moves outbound past Republic space, not back toward Telos.",
             S_ACT_MAC_WIS,
             vec![rlink(11)],
         ),
         reply_node(
-            "[Intelligence 16 / Force Sight] Plot the fault lines -- every crisis points past known space.",
+            "[Intelligence 16 / Force Sight] Plot forty years of Republic trade-collapse intervals against your fuel and shipping diversions -- every vector converges past the Unknown Regions border.",
             S_ACT_MAC_INT,
             vec![rlink(12)],
         ),
         reply_node(
-            "[Oppose the Force] Drop the Force talk. These chains are fuel, debt, and dead men -- not destiny.",
+            "[Oppose the Force] Drop the Force talk. These links are fuel contracts, debt, and dead intermediaries -- not destiny.",
             S_ACT_OPP_REF,
             vec![rlink(13)],
         ),
@@ -2477,7 +2428,8 @@ fn commit_macro_echo_synthesis(runner: &mut Runner, owner: u32, use_int: bool) {
         );
     }
     runner.server.barks.said.push(Said::Log {
-        line: b"Macro-Echo logged: Rim anomalies converge past known space.".to_vec(),
+        line: b"Rim Vector logged: Trade-collapse intervals and HoloNet relay lag converge past Republic border buoys."
+            .to_vec(),
     });
 }
 
@@ -3085,11 +3037,33 @@ mod tests {
             good_evil: 95,
         });
         for e in storm {
-            assert_eq!(e.status, ResonanceStatus::Active);
+            if e.id == Wave7RippleId::OpposeForceCascadeReflection {
+                // Before WAVE7_BIT_OPPOSE_REFLECT is committed, Oppose stays Sensed (never Active!).
+                assert_eq!(e.status, ResonanceStatus::Sensed);
+            } else {
+                assert_eq!(e.status, ResonanceStatus::Active);
+            }
             assert_eq!(e.alignment_delta, 0);
             assert_eq!(e.undivided_delta, 0);
             assert_eq!(e.broker_stance, EmbargoBrokerStance::SmugglerCover);
         }
+        let storm_committed = core::evaluate_wave7_ripples(Wave7RippleInput {
+            has_force_sight: true,
+            network_open: true,
+            tsf_rep: -30,
+            exchange_rep: 14,
+            hutt_rep: 0,
+            threads_cut_mask: core::THREAD_BIT_DANTOOINE_KHOONDA | core::THREAD_BIT_CITADEL_MASSACRE,
+            tsf_heat: 4,
+            telos_dock_port: 3,
+            opposes_force: true,
+            exec_b_mask: WAVE7_BIT_OPPOSE_REFLECT,
+            good_evil: 95,
+        });
+        assert_eq!(
+            storm_committed[Wave7RippleId::OpposeForceCascadeReflection as usize].status,
+            ResonanceStatus::Active
+        );
         assert_eq!(storm[Wave7RippleId::SeveredThreadsDantooine as usize].severity, 3);
         assert_eq!(storm[Wave7RippleId::SeveredThreadsKorriban as usize].severity, 3);
         assert_eq!(Wave7RippleId::TsfEmbargoNarShaddaa.exec_bit(), WAVE7_BIT_EMBARGO_NAR);
@@ -3122,7 +3096,6 @@ mod tests {
         // Before embargo or severed threads: dialogue conditionals closed & zero Wave 7 ripples.
         assert_eq!(run_custom_dialogue_script(&mut r, S_CHK_W7_EMB, 0), Some(Some(0)));
         assert_eq!(run_custom_dialogue_script(&mut r, S_CHK_W7_THR, 0), Some(Some(0)));
-        assert!(active_mutations_for_module(&r, "701kor").is_empty());
 
         // Trigger TSF Docking Embargo (`PR_REP_TSF = -30`, `PR_TEL_DOCK_PORT = 3`, unfriendly brokers)
         // + Severed Threads (`PR_THREADS_CUT = 0x81`, Citadel Ithorian + Civilian Massacre) + Force Sight.
@@ -3134,7 +3107,7 @@ mod tests {
         let before_logs = r.server.barks.said.len();
         let _ = evaluate_and_execute_cascades(&mut r);
         let after_first = r.server.barks.said.len();
-        assert!(after_first >= before_logs + 3, "Embargo Nar/Ond + Wound logs must fire once");
+        assert!(after_first >= before_logs + 3, "Embargo Nar/Ond + Contact fallout logs must fire once");
 
         // Verify PR_RES_EXEC_B bits 4..=6 set, bit 7 NOT auto-set, PR_RESONANCE_B untouched!
         let exec_b = faction_bridge::read_raw_u8(&r, GLOBAL_RES_EXEC_B);
@@ -3157,36 +3130,56 @@ mod tests {
         assert_eq!(run_custom_dialogue_script(&mut r, S_CHK_W7_EMB, 0), Some(Some(1)));
         assert_eq!(run_custom_dialogue_script(&mut r, S_CHK_W7_THR, 0), Some(Some(1)));
 
-        // Module mutations surface across Nar Shaddaa (surcharge stance), Onderon, Dantooine, Korriban!
-        let nar = active_mutations_for_module(&r, "301nar");
-        assert!(nar.iter().any(|m| m.title == "TSF Embargo: Hutt Space Ripple" && m.effect.contains("surcharges")));
-        let ond = active_mutations_for_module(&r, "502ond");
-        assert!(ond.iter().any(|m| m.title == "TSF Embargo: Iziz Customs Alert"));
-        let dan = active_mutations_for_module(&r, "601dan");
-        assert!(dan.iter().any(|m| m.title == "Severed Threads: Dantooine Fracture"));
-        let kor = active_mutations_for_module(&r, "701kor");
-        assert!(kor.iter().any(|m| m.title == "Severed Threads: Korriban Echo"));
+        // Unfriendly Exchange/Hutts: Nar Shaddaa flashpoint carries SurchargeAndHunters stance!
+        let fps_unfriendly = resonance_map_flashpoints(&r);
+        assert!(fps_unfriendly.iter().any(|fp| {
+            fp.planet == PLANET_NAR_SHADDAA
+                && fp.wave7_ripple
+                    == Some((
+                        Wave7RippleId::TsfEmbargoNarShaddaa,
+                        Some(EmbargoBrokerStance::SurchargeAndHunters),
+                    ))
+        }));
 
-        // Friendly Exchange standing flips Nar Shaddaa broker stance to SmugglerCover!
+        // Friendly Exchange standing flips Nar Shaddaa flashpoint to SmugglerCover!
         let _ = faction_bridge::set_rep(&mut r, FactionId::Exchange, 15);
-        let nar_cover = active_mutations_for_module(&r, "301nar");
-        assert!(nar_cover.iter().any(|m| m.effect.contains("off-transponder salvage cover")));
-
-        // Echo Galaxy Map flashpoints include Nar Shaddaa, Onderon, Dantooine, AND Korriban
-        // without falsely lighting apex ShadowHandOverTelos!
         let fps = resonance_map_flashpoints(&r);
-        assert!(fps.iter().any(|fp| fp.planet == PLANET_NAR_SHADDAA && fp.label == "TSF Embargo: Hutt Space Ripple"));
-        assert!(fps.iter().any(|fp| fp.planet == PLANET_ONDERON && fp.label == "TSF Embargo: Iziz Customs Alert"));
-        assert!(fps.iter().any(|fp| fp.planet == PLANET_DANTOOINE && fp.label == "Severed Threads: Dantooine Fracture"));
-        assert!(fps.iter().any(|fp| fp.planet == PLANET_KORRIBAN && fp.label == "Severed Threads: Korriban Echo"));
+        assert!(fps.iter().any(|fp| {
+            fp.planet == PLANET_NAR_SHADDAA
+                && fp.label == "TSF Embargo: Hutt Space Fallout"
+                && fp.wave7_ripple
+                    == Some((
+                        Wave7RippleId::TsfEmbargoNarShaddaa,
+                        Some(EmbargoBrokerStance::SmugglerCover),
+                    ))
+        }));
+        assert!(fps.iter().any(|fp| {
+            fp.planet == PLANET_ONDERON
+                && fp.label == "TSF Embargo: Iziz Customs Alert"
+                && fp.wave7_ripple == Some((Wave7RippleId::TsfEmbargoOnderon, None))
+        }));
+        assert!(fps.iter().any(|fp| {
+            fp.planet == PLANET_DANTOOINE
+                && fp.label == "Severed Contacts: Khoonda Fallout"
+                && fp.wave7_ripple == Some((Wave7RippleId::SeveredThreadsDantooine, None))
+        }));
+        assert!(fps.iter().any(|fp| {
+            fp.planet == PLANET_KORRIBAN
+                && fp.label == "Severed Contacts: Korriban Traffic"
+                && fp.wave7_ripple == Some((Wave7RippleId::SeveredThreadsKorriban, None))
+        }));
+        // Canonical TelosExchangeConduit flashpoint has wave7_ripple == None!
+        assert!(fps.iter().any(|fp| {
+            fp.resonance == ResonanceId::TelosExchangeConduit && fp.wave7_ripple.is_none()
+        }));
         assert!(
             !fps.iter().any(|fp| fp.resonance == ResonanceId::ShadowHandOverTelos),
             "Wave 7 ripples must never falsely trigger apex ShadowHandOverTelos"
         );
 
         let ledger = format_resonance_ledger(&r);
-        assert!(ledger.contains("Embargo Ripples: Nar Shaddaa (Smuggler Cover) | Onderon (Iziz Customs Alert)"));
-        assert!(ledger.contains("Wound Ripples: 2 severed thread(s) echoing on Dantooine & Korriban"));
+        assert!(ledger.contains("Embargo Fallout: Nar Shaddaa (Smuggler Cover) | Onderon (Iziz Customs Alert)"));
+        assert!(ledger.contains("Contact Fallout: 2 slain keyholder(s) disrupting Dantooine & Korriban relays"));
     }
 
     #[test]
@@ -3213,14 +3206,23 @@ mod tests {
             assert_eq!(run_custom_dialogue_script(&mut r, S_ACT_OPP_REF, 0), Some(None));
             assert_eq!(faction_bridge::read_raw_u8(&r, GLOBAL_RES_EXEC_B) & WAVE7_BIT_OPPOSE_REFLECT, 0);
 
-            // 2. Activate PR_OPPOSE_FORCE + Force Sight -> passive sync MUST NOT commit bit 7 (Escape-safe!).
+            // 2. Activate PR_OPPOSE_FORCE + Early Force Sight -> passive sync MUST NOT commit bit 7
+            //    (Escape-safe!), AND must NOT emit an Oppose flashpoint hijacking PLANET_TELOS!
             faction_bridge::write_raw_u8(&mut r, GLOBAL_OPPOSE_FORCE, 1);
-            faction_bridge::write_raw_u8(&mut r, GLOBAL_FORCE_SIGHT, 1);
+            faction_bridge::write_raw_u8(&mut r, GLOBAL_TEL_GOLEM_FSIGHT, 1);
             let _ = evaluate_and_execute_cascades(&mut r);
             assert_eq!(
                 faction_bridge::read_raw_u8(&r, GLOBAL_RES_EXEC_B) & WAVE7_BIT_OPPOSE_REFLECT,
                 0,
                 "Passive sync / Escape must never commit Oppose-the-Force reflection"
+            );
+            let pre_fps = resonance_map_flashpoints(&r);
+            assert!(
+                !pre_fps.iter().any(|fp| matches!(
+                    fp.wave7_ripple,
+                    Some((Wave7RippleId::OpposeForceCascadeReflection, _))
+                )),
+                "Un-committed PR_OPPOSE_FORCE must NEVER emit a Telos flashpoint (Entry #141 Blocker #1)"
             );
 
             // 3. Non-Exile companion leader cannot trigger or commit the Exile's reflection!
@@ -3261,10 +3263,12 @@ mod tests {
 
             let ledger = format_resonance_ledger(&r);
             assert!(ledger.contains("Refusal Vector: Active (Alignment-Neutral; Logged)"));
-            let ebo_muts = active_mutations_for_module(&r, "003ebo");
-            assert!(ebo_muts.iter().any(|m| m.title == "Refusal of the Force: Cold Trace"));
             let fps = resonance_map_flashpoints(&r);
-            assert!(fps.iter().any(|fp| fp.label == "Refusal of the Force: Cold Trace"));
+            assert!(fps.iter().any(|fp| {
+                fp.planet == PLANET_TELOS
+                    && fp.label == "Oppose the Force: Material Ledger"
+                    && fp.wave7_ripple == Some((Wave7RippleId::OpposeForceCascadeReflection, None))
+            }));
         }
     }
 
@@ -3301,7 +3305,13 @@ mod tests {
             assert_eq!(entry_txt, note.text, "E{} must stay verbatim with WAVE7_RESONANCE_VO_NOTES[{idx}]", 13 + idx);
         }
 
-        // 3. Rule 12 anti-AI-slop & Rule 13 brevity check on all scrubbed non-frozen prose!
+        // 3. Entry #138 concrete terminal-evidence grounding on R12 (WIS 16) & R13 (INT 16)!
+        let r12 = String::from_utf8_lossy(&dlg.replies[12].text.as_ref().unwrap().strings[0].1);
+        let r13 = String::from_utf8_lossy(&dlg.replies[13].text.as_ref().unwrap().strings[0].1);
+        assert!(r12.contains("HoloNet lag") && r12.contains("fuel-diversion timestamps"));
+        assert!(r13.contains("trade-collapse intervals") && r13.contains("shipping diversions"));
+
+        // 4. Hardened Rule 12 (Entry #138) & Rule 13 checks across ALL non-frozen strings!
         let banned = [
             "pale amber thread",
             "jagged crimson echo",
@@ -3311,6 +3321,17 @@ mod tests {
             "palindrome",
             "clangorous rapture",
             "symphony",
+            "wound ripple",
+            "cold fracture",
+            "cold shear",
+            "severed bloodlines",
+            "blood feud echo",
+            "naval echo",
+            "echoing",
+            "hollow pull",
+            "unbroken chain",
+            "plot the fault lines",
+            "pull outward",
         ];
         for (i, e) in dlg.entries.iter().enumerate() {
             if i == 2 || i == 11 || i == 12 {
@@ -3320,14 +3341,27 @@ mod tests {
             let lower = txt.to_ascii_lowercase();
             assert!(txt.len() <= 210, "E{i} exceeds Rule 13 chunk ceiling ({} chars)", txt.len());
             for b in banned {
-                assert!(!lower.contains(b), "E{i} contains banned Rule 12 slop `{b}`");
+                assert!(!lower.contains(b), "E{i} contains banned Hardened Rule 12 phrase `{b}`");
+            }
+        }
+        for (i, rep) in dlg.replies.iter().enumerate() {
+            let txt = String::from_utf8_lossy(&rep.text.as_ref().unwrap().strings[0].1);
+            let lower = txt.to_ascii_lowercase();
+            for b in banned {
+                assert!(!lower.contains(b), "R{i} contains banned Hardened Rule 12 phrase `{b}`");
             }
         }
         for c in &RESONANCE_CASCADES {
             let combined = format!("{} {} {}", c.title, c.sense_vision, c.mutation_effect)
                 .to_ascii_lowercase();
             for b in banned {
-                assert!(!combined.contains(b), "cascade `{}` contains banned Rule 12 slop `{b}`", c.code);
+                assert!(!combined.contains(b), "cascade `{}` contains banned Hardened Rule 12 phrase `{b}`", c.code);
+            }
+        }
+        for fl in CausalFaultLine::ALL {
+            let combined = format!("{} {}", fl.label(), fl.summary()).to_ascii_lowercase();
+            for b in banned {
+                assert!(!combined.contains(b), "fault line `{fl:?}` contains banned Hardened Rule 12 phrase `{b}`");
             }
         }
     }
