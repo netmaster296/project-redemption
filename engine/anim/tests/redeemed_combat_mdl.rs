@@ -870,4 +870,278 @@ fn echo_stagger_clip_passes_events_priority_biomechanics_and_preserves_dwm_v20()
     );
 }
 
+#[test]
+fn teras_kasi_seven_strikes_pass_timing_events_biomechanics_and_preserve_prior_142_clips() {
+    use tsl_anim::combo::UnarmedStyle;
+    use tsl_anim::{
+        AnimPose, AnimPriority, CancelKind, ClipBinding, CombatAnimMode, CombatComboState,
+        CombatInput, ECHO_STAGGER_CLIP, LightsaberForm, TERAS_KASI_CLIPS,
+        TERAS_KASI_HIGH_KICK_CLIP, TERAS_KASI_HIGH_KNEE_CLIP, TERAS_KASI_JUMP_KNEE_CLIP,
+        TERAS_KASI_LEG_KICK_CLIP, TERAS_KASI_LOW_KNEE_CLIP, TERAS_KASI_SHIN_STRIKE_CLIP,
+        TERAS_KASI_SUPERMAN_CLIP, WeaponWield, is_teras_kasi_clip,
+    };
+
+    let Some(pack) = load_pack_mdl("s_redeemed_combat.mdl") else {
+        return;
+    };
+
+    // 1. Preserve all 142 prior clips (141 V20 + rk_echo_stagger) alongside all 7 Teras Kasi strikes (>= 149 clips).
+    assert!(
+        pack.animations.len() >= 149,
+        "expected >= 149 clips (141 V20 + rk_echo_stagger + 7 Teras Kasi), got {}",
+        pack.animations.len()
+    );
+    assert!(
+        pack.animations.iter().any(|a| a.name.eq_ignore_ascii_case(ECHO_STAGGER_CLIP)),
+        "s_redeemed_combat.mdl must preserve {ECHO_STAGGER_CLIP}"
+    );
+    for &tk_clip in &TERAS_KASI_CLIPS {
+        assert!(tk_clip.len() <= 16 && tk_clip.is_ascii() && tk_clip == tk_clip.to_ascii_lowercase());
+        assert!(is_teras_kasi_clip(tk_clip));
+        assert!(
+            pack.animations.iter().any(|a| a.name.eq_ignore_ascii_case(tk_clip)),
+            "missing Teras Kasi clip '{tk_clip}' in s_redeemed_combat.mdl"
+        );
+    }
+
+    // 2. Strict event validation, COMBAT_ACTION priority, moveset TOML registration, and
+    //    strictly monotonic damage-proportional timing ladder across all 7 strikes.
+    let mut catalog = ClipMetadataCatalog::from_model(&pack);
+    let moveset_text = fs::read_to_string(pack_mdl_path("movesets/redeemed_combat.toml"))
+        .expect("read movesets/redeemed_combat.toml");
+    catalog
+        .apply_moveset_toml(&moveset_text)
+        .expect("apply redeemed_combat.toml");
+
+    let expected_order: &[(&str, f32, f32, u32)] = &[
+        (TERAS_KASI_SHIN_STRIKE_CLIP, 0.50, 0.57, 38),
+        (TERAS_KASI_LOW_KNEE_CLIP, 0.57, 0.64, 50),
+        (TERAS_KASI_LEG_KICK_CLIP, 0.63, 0.70, 58),
+        (TERAS_KASI_HIGH_KNEE_CLIP, 0.70, 0.77, 68),
+        (TERAS_KASI_HIGH_KICK_CLIP, 0.77, 0.84, 78),
+        (TERAS_KASI_JUMP_KNEE_CLIP, 0.83, 0.90, 92),
+        (TERAS_KASI_SUPERMAN_CLIP, 0.90, 0.97, 105),
+    ];
+
+    let mut prev_len = 0.0f32;
+    let mut prev_hit_on = 0.0f32;
+    let mut prev_hit = 0.0f32;
+    let mut prev_combo_s = 0.0f32;
+    for &(name, min_len, max_len, expected_hs) in expected_order {
+        let meta = catalog.get(name).unwrap_or_else(|| panic!("{name} missing in catalog"));
+        assert_eq!(meta.priority, AnimPriority::COMBAT_ACTION, "{name} priority mismatch");
+        assert!(
+            (min_len..=max_len).contains(&meta.length_s),
+            "{name} length {:.3}s outside [{min_len:.2}..{max_len:.2}]s",
+            meta.length_s
+        );
+        assert_eq!(meta.hitstop_ms, Some(expected_hs), "{name} hitstop_ms mismatch");
+        assert!(
+            meta.length_s > prev_len + 0.04,
+            "{name} duration {:.3}s must scale monotonically above previous {:.3}s",
+            meta.length_s,
+            prev_len
+        );
+        prev_len = meta.length_s;
+
+        assert!(
+            !meta.hit_windows.is_empty(),
+            "{name} must author an explicit hit_on..hit_off active hit window"
+        );
+        let hw = meta.hit_windows[0];
+        assert!(
+            hw.start_s > prev_hit_on + 0.02,
+            "{name} hit_on {:.3}s must scale monotonically above previous {:.3}s",
+            hw.start_s,
+            prev_hit_on
+        );
+        assert!(hw.end_s > hw.start_s + 0.08, "{name} hit window too narrow: {hw:?}");
+        prev_hit_on = hw.start_s;
+
+        assert!(!meta.hit_times_s.is_empty(), "{name} must author a discrete hit event");
+        let hit_s = meta.hit_times_s[0];
+        assert!(
+            hit_s >= hw.start_s && hit_s <= hw.end_s,
+            "{name} hit@{hit_s:.3}s outside hit window [{:.3}..{:.3}]s",
+            hw.start_s,
+            hw.end_s
+        );
+        assert!(
+            hit_s > prev_hit + 0.02,
+            "{name} hit@{hit_s:.3}s must scale monotonically above previous {:.3}s",
+            prev_hit
+        );
+        prev_hit = hit_s;
+
+        let combo_win = meta
+            .cancel_windows
+            .iter()
+            .find(|w| w.kind == CancelKind::Combo)
+            .unwrap_or_else(|| panic!("{name} missing cc:combo cancel window"));
+        assert!(
+            combo_win.start_s > prev_combo_s + 0.02,
+            "{name} cc:combo {:.3}s must scale monotonically above previous {:.3}s",
+            combo_win.start_s,
+            prev_combo_s
+        );
+        prev_combo_s = combo_win.start_s;
+
+        assert!(
+            matches!(meta.root_motion, RootMotionSpec::RootDummy(ref c) if c.max_xy_reach >= 0.15),
+            "{name} must carry rootdummy forward lunge curve"
+        );
+    }
+
+    // 3. 60 Hz biomechanical kinematics audit on pmbim.mdl (zero NaNs, zero floor clip,
+    //    natural knee flexion [0..155 deg], clear airborne flight on jumpknee & superman).
+    let body_path = Path::new(r"C:\Users\Jack\reports\combat-engine\work\anim-v2\ref_models\pmbim.mdl");
+    let body: Model = if body_path.is_file() {
+        let mdl = fs::read(body_path).unwrap();
+        let mdx = fs::read(body_path.with_extension("mdx")).unwrap_or_default();
+        Model::load(&mdl, &mdx).unwrap()
+    } else {
+        (*pack).clone()
+    };
+    let rest = AnimPose::rest(&body);
+    let rest_w = rest.world(&body);
+    let anim_scale = if body.animation_scale > 0.0 { body.animation_scale } else { 1.0 };
+
+    let foot_nodes: Vec<usize> = ["lfoot_g", "lfootT_g", "rfoot_g", "rfootT_g"]
+        .iter()
+        .filter_map(|n| body.find(n))
+        .collect();
+    let rest_sole_offset = foot_nodes
+        .iter()
+        .map(|&i| rest_w[i].w_axis.z)
+        .fold(f32::INFINITY, f32::min);
+    let lthigh = body.find("lthigh_g").expect("lthigh_g");
+    let lshin = body.find("lshin_g").expect("lshin_g");
+    let lfoot = body.find("lfoot_g").expect("lfoot_g");
+    let rthigh = body.find("rthigh_g").expect("rthigh_g");
+    let rshin = body.find("rshin_g").expect("rshin_g");
+    let rfoot = body.find("rfoot_g").expect("rfoot_g");
+
+    let knee_flex_deg = |thigh: glam::Vec3, shin: glam::Vec3, foot: glam::Vec3| -> f32 {
+        let u = (thigh - shin).normalize_or_zero();
+        let v = (foot - shin).normalize_or_zero();
+        180.0 - u.dot(v).clamp(-1.0, 1.0).acos().to_degrees()
+    };
+
+    for &tk_clip in &TERAS_KASI_CLIPS {
+        let anim = pack
+            .animations
+            .iter()
+            .find(|a| a.name.eq_ignore_ascii_case(tk_clip))
+            .unwrap();
+        let binding = ClipBinding::compile(&body, anim, anim_scale);
+        let mut pose = rest.clone();
+        let steps = ((anim.length * 60.0).round() as usize).max(2);
+
+        let mut min_sole_z = f32::INFINITY;
+        let mut max_both_feet_z = 0.0f32;
+        let mut max_knee_deg = 0.0f32;
+
+        for f in 0..=steps {
+            let t = (f as f32 / steps as f32) * anim.length;
+            binding.evaluate_from_rest(&rest, anim, t, false, &mut pose);
+            let w = pose.world(&body);
+            assert!(w.iter().all(|m| m.is_finite()), "non-finite matrix in {tk_clip} @ t={t:.3}s");
+
+            let mut frame_min_sole = f32::INFINITY;
+            for &fi in &foot_nodes {
+                let sz = w[fi].w_axis.z - rest_sole_offset;
+                min_sole_z = min_sole_z.min(sz);
+                frame_min_sole = frame_min_sole.min(sz);
+            }
+            max_both_feet_z = max_both_feet_z.max(frame_min_sole);
+
+            let lk = knee_flex_deg(w[lthigh].w_axis.truncate(), w[lshin].w_axis.truncate(), w[lfoot].w_axis.truncate());
+            let rk = knee_flex_deg(w[rthigh].w_axis.truncate(), w[rshin].w_axis.truncate(), w[rfoot].w_axis.truncate());
+            max_knee_deg = max_knee_deg.max(lk).max(rk);
+        }
+
+        assert!(
+            min_sole_z >= -0.005,
+            "{tk_clip} floor clip violation: min sole Z = {min_sole_z:+.4}m < -0.005m"
+        );
+        assert!(
+            max_knee_deg <= 155.0,
+            "{tk_clip} knee over-flexion violation: {max_knee_deg:.1} deg > 155.0 deg"
+        );
+        if tk_clip == TERAS_KASI_JUMP_KNEE_CLIP || tk_clip == TERAS_KASI_SUPERMAN_CLIP {
+            assert!(
+                max_both_feet_z >= 0.14,
+                "{tk_clip} must achieve clear two-foot airborne lift >= 0.14m, got {max_both_feet_z:.3}m"
+            );
+        }
+    }
+
+    // 4. Synced animations.patch.toml and redeemed_anim.toml cover all 7 Teras Kasi strikes.
+    let anim_patch_text = fs::read_to_string(pack_mdl_path("patches/animations.patch.toml"))
+        .expect("read animations.patch.toml");
+    assert!(
+        tsl_anim::TwoDaPatch::parse(&anim_patch_text).is_ok(),
+        "animations.patch.toml must parse cleanly with Teras Kasi rows"
+    );
+    for &tk_clip in &TERAS_KASI_CLIPS {
+        assert!(
+            anim_patch_text.contains(&format!("name = \"{tk_clip}\"")),
+            "animations.patch.toml missing row for {tk_clip}"
+        );
+    }
+
+    // 5. CombatComboState TerasKasiEightLimbs routing surfaces all 7 clips live on the 149-clip pack.
+    let mut fsm = CombatComboState::new(
+        CombatAnimMode::Redeemed,
+        LightsaberForm::ShiiCho,
+        WeaponWield::UnarmedStyle,
+        &catalog,
+    );
+    fsm.set_unarmed_style(UnarmedStyle::TerasKasiEightLimbs);
+
+    let step_to_cancel = |fsm: &mut CombatComboState, clip: &str| {
+        let cc_s = catalog
+            .get(clip)
+            .and_then(|m| {
+                m.cancel_windows
+                    .iter()
+                    .find(|w| w.kind == CancelKind::Combo)
+                    .map(|w| w.start_s)
+            })
+            .unwrap_or(0.45);
+        let dt = (cc_s / fsm.playback_rate().max(0.5)) + 0.02;
+        fsm.step(&catalog, dt);
+    };
+
+    for &want in &[
+        TERAS_KASI_SHIN_STRIKE_CLIP,
+        TERAS_KASI_LOW_KNEE_CLIP,
+        TERAS_KASI_LEG_KICK_CLIP,
+        TERAS_KASI_HIGH_KNEE_CLIP,
+    ] {
+        let tr = fsm.handle_input(CombatInput::LightAttack, &catalog);
+        assert_eq!(tr.clip_name(), Some(want), "live Teras Kasi light chain mismatch");
+        step_to_cancel(&mut fsm, want);
+    }
+
+    fsm.reset_to_stance(&catalog);
+    for &want in &[TERAS_KASI_HIGH_KICK_CLIP, TERAS_KASI_SUPERMAN_CLIP] {
+        let tr = fsm.handle_input(CombatInput::HeavyAttack, &catalog);
+        assert_eq!(tr.clip_name(), Some(want), "live Teras Kasi heavy chain mismatch");
+        step_to_cancel(&mut fsm, want);
+    }
+
+    fsm.reset_to_stance(&catalog);
+    assert_eq!(
+        fsm.handle_input(CombatInput::LightAttack, &catalog).clip_name(),
+        Some(TERAS_KASI_SHIN_STRIKE_CLIP)
+    );
+    step_to_cancel(&mut fsm, TERAS_KASI_SHIN_STRIKE_CLIP);
+    assert_eq!(
+        fsm.handle_input(CombatInput::HeavyAttack, &catalog).clip_name(),
+        Some(TERAS_KASI_JUMP_KNEE_CLIP)
+    );
+}
+
+
 

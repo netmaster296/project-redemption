@@ -1021,7 +1021,16 @@ impl CombatComboState {
                             vec!["rk_low_sweep".into(), "rk_ua_sidekick".into(), "rk_roundhouse".into(), "rk_spin_heel".into()]
                         }
                         UnarmedStyle::TerasKasiEightLimbs => {
-                            vec!["rk_elbow".into(), "rk_knee".into(), "rk_ua_upper".into(), "rk_knee".into()]
+                            if catalog.get("rk_tk_shinkick").is_some() {
+                                vec![
+                                    "rk_tk_shinkick".into(),
+                                    "rk_tk_lowknee".into(),
+                                    "rk_tk_legkick".into(),
+                                    "rk_tk_highknee".into(),
+                                ]
+                            } else {
+                                vec!["rk_elbow".into(), "rk_knee".into(), "rk_ua_upper".into(), "rk_knee".into()]
+                            }
                         }
                     }
                 } else {
@@ -1094,7 +1103,13 @@ impl CombatComboState {
                         UnarmedStyle::EchaniBoxing => vec!["rk_roundhouse".into(), "rk_spin_heel".into()],
                         UnarmedStyle::WingChunCenterline => vec!["rk_ua_teep".into(), "rk_backfist".into()],
                         UnarmedStyle::TempestCapoeira => vec!["rk_spin_heel".into(), "rk_ua_low_punish".into()],
-                        UnarmedStyle::TerasKasiEightLimbs => vec!["rk_ua_low_punish".into(), "rk_spin_heel".into()],
+                        UnarmedStyle::TerasKasiEightLimbs => {
+                            if catalog.get("rk_tk_highkick").is_some() {
+                                vec!["rk_tk_highkick".into(), "rk_tk_superman".into()]
+                            } else {
+                                vec!["rk_ua_low_punish".into(), "rk_spin_heel".into()]
+                            }
+                        }
                     }
                 } else {
                     DEFAULT_UNARMED_HEAVY_CHAIN.iter().map(|&s| s.to_string()).collect()
@@ -1654,7 +1669,7 @@ impl CombatComboState {
                             pick(&["rk_low_sweep", "rk_ua_sidekick"], Some("rk_low_sweep".into()), "Dodge Rasteira Sweep")
                         }
                         (true, UnarmedStyle::TerasKasiEightLimbs) => {
-                            pick(&["rk_elbow", "rk_knee"], Some("rk_elbow".into()), "Dodge Counter Elbow")
+                            pick(&["rk_tk_shinkick", "rk_elbow", "rk_knee"], Some("rk_elbow".into()), "Dodge Shin Check")
                         }
                         _ => pick(&["rk_cross", "rk_jab"], Some("rk_cross".into()), "Dodge Counter Cross"),
                     },
@@ -1673,7 +1688,7 @@ impl CombatComboState {
                                     pick(&["rk_spin_heel", "rk_low_sweep"], Some("rk_low_sweep".into()), "Dodge Spinning Heel")
                                 }
                                 (true, UnarmedStyle::TerasKasiEightLimbs) => {
-                                    pick(&["rk_knee", "rk_ua_low_punish"], Some("rk_knee".into()), "Dodge Flying Knee")
+                                    pick(&["rk_tk_jumpknee", "rk_knee", "rk_ua_low_punish"], Some("rk_knee".into()), "Dodge Flying Knee")
                                 }
                                 _ => pick(&["rk_low_sweep", "rk_roundhouse"], Some("rk_low_sweep".into()), "Dodge Sweep Counter"),
                             }
@@ -2781,28 +2796,29 @@ impl CombatComboState {
                 [_, _, _, H] => pick(&["rk_spin_heel", UNARMED_LOW_PUNISH_CLIP, "rk_roundhouse"], "rk_roundhouse", "Tempest Crescent"),
                 _ => None,
             },
-            // 4. Teräs Käsi Eight Limbs: L: elbow -> knee -> upper -> knee | H: low_punish -> spin_heel | L-H: knee
+            // 4. Teras Kasi Eight Limbs: prefers the 7 bespoke Teras Kasi strikes (`rk_tk_*`) when loaded,
+            //    with seamless fallback to V4 (`elbow -> knee -> upper -> knee | H: low_punish -> spin_heel`).
             UnarmedStyle::TerasKasiEightLimbs => match path {
-                [L] => pick(&["rk_elbow", "rk_jab"], "rk_elbow", "Slashing Sok Elbow"),
-                [L, L] => pick(&["rk_knee", "rk_cross"], "rk_knee", "Clinch Spear Knee"),
-                [L, L, L] => pick(&["rk_ua_upper", "rk_elbow"], "rk_elbow", "Rending Uppercut"),
-                [L, L, L, L] => pick(&["rk_knee", "rk_roundhouse"], "rk_knee", "Flying Eight-Limbs Knee"),
-                [H] => pick(&[UNARMED_LOW_PUNISH_CLIP, "rk_knee", "rk_low_sweep"], "rk_knee", "Teras Kasi Crush"),
-                [H, H] => pick(&["rk_spin_heel", "rk_roundhouse"], "rk_roundhouse", "Steel-Hand Heel"),
-                [L, H] => pick(&["rk_knee", "rk_roundhouse"], "rk_knee", "Clinch Break Knee"),
-                [H, L] => pick(&["rk_elbow", "rk_jab"], "rk_elbow", "Short-Range Counter Elbow"),
-                [L, L, H] => pick(&[UNARMED_LOW_PUNISH_CLIP, "rk_roundhouse", "rk_low_sweep"], "rk_roundhouse", "Spine-Breaker Slam"),
-                [L, H, L] => pick(&["rk_elbow", "rk_cross"], "rk_elbow", "Spinning Elbow Cut"),
-                [L, H, H] => pick(&[UNARMED_LOW_PUNISH_CLIP, "rk_spin_heel", "rk_roundhouse"], "rk_roundhouse", "Eight-Limbs Guard-Shatter"),
-                [H, H, L] => pick(&["rk_elbow", "rk_jab"], "rk_elbow", "Recovery Cut Elbow"),
-                [L, L, L, H] => pick(&["rk_spin_heel", "rk_roundhouse"], "rk_roundhouse", "Teras Kasi Heel Finisher"),
-                [L, L, H, L] => pick(&["rk_backfist", "rk_elbow"], "rk_elbow", "Spinning Backfist Reset"),
-                [L, H, L, L] => pick(&["rk_ua_upper", "rk_elbow"], "rk_elbow", "Rising Jawbreaker"),
-                [L, H, L, L, H] | [L, L, H, L, H] => pick(&[UNARMED_LOW_PUNISH_CLIP, "rk_spin_heel", "rk_roundhouse"], "rk_roundhouse", "STEEL-HAND EXECUTION"),
-                [_, _, L] => pick(&["rk_knee", "rk_elbow"], "rk_knee", "Driving Clinch Knee"),
-                [_, _, H] => pick(&["rk_ua_upper", "rk_knee"], "rk_knee", "Skull-Crack Uppercut"),
-                [_, _, _, L] => pick(&["rk_backfist", "rk_elbow"], "rk_elbow", "Pivot Recovery Backfist"),
-                [_, _, _, H] => pick(&[UNARMED_LOW_PUNISH_CLIP, "rk_spin_heel", "rk_roundhouse"], "rk_roundhouse", "Eight-Limbs Execution"),
+                [L] => pick(&["rk_tk_shinkick", "rk_elbow", "rk_jab"], "rk_elbow", "Teras Kasi Shin Strike"),
+                [L, L] => pick(&["rk_tk_lowknee", "rk_knee", "rk_cross"], "rk_knee", "Clinch Low Knee"),
+                [L, L, L] => pick(&["rk_tk_legkick", "rk_ua_upper", "rk_elbow"], "rk_elbow", "Thai Leg Kick"),
+                [L, L, L, L] => pick(&["rk_tk_highknee", "rk_knee", "rk_roundhouse"], "rk_knee", "Rising High Knee"),
+                [H] => pick(&["rk_tk_highkick", UNARMED_LOW_PUNISH_CLIP, "rk_knee", "rk_low_sweep"], "rk_knee", "Teras Kasi High Kick"),
+                [H, H] => pick(&["rk_tk_superman", "rk_spin_heel", "rk_roundhouse"], "rk_roundhouse", "Jumping Superman Punch"),
+                [L, H] => pick(&["rk_tk_jumpknee", "rk_knee", "rk_roundhouse"], "rk_knee", "Flying Jumping Knee"),
+                [H, L] => pick(&["rk_tk_shinkick", "rk_elbow", "rk_jab"], "rk_elbow", "Counter Shin Strike"),
+                [L, L, H] => pick(&["rk_tk_highkick", UNARMED_LOW_PUNISH_CLIP, "rk_roundhouse", "rk_low_sweep"], "rk_roundhouse", "Head-Snap High Kick"),
+                [L, H, L] => pick(&["rk_tk_legkick", "rk_elbow", "rk_cross"], "rk_elbow", "Low Leg Chop"),
+                [L, H, H] => pick(&["rk_tk_superman", UNARMED_LOW_PUNISH_CLIP, "rk_spin_heel", "rk_roundhouse"], "rk_roundhouse", "Superman Guard-Shatter"),
+                [H, H, L] => pick(&["rk_tk_lowknee", "rk_elbow", "rk_jab"], "rk_elbow", "Recovery Clinch Knee"),
+                [L, L, L, H] => pick(&["rk_tk_superman", "rk_spin_heel", "rk_roundhouse"], "rk_roundhouse", "Teras Kasi Superman Finisher"),
+                [L, L, H, L] => pick(&["rk_tk_shinkick", "rk_backfist", "rk_elbow"], "rk_elbow", "Shin-Snap Combo Reset"),
+                [L, H, L, L] => pick(&["rk_tk_highknee", "rk_ua_upper", "rk_elbow"], "rk_elbow", "Rising Solar-Plexus Knee"),
+                [L, H, L, L, H] | [L, L, H, L, H] => pick(&["rk_tk_superman", UNARMED_LOW_PUNISH_CLIP, "rk_spin_heel", "rk_roundhouse"], "rk_roundhouse", "STEEL-HAND SUPERMAN"),
+                [_, _, L] => pick(&["rk_tk_lowknee", "rk_knee", "rk_elbow"], "rk_knee", "Driving Low Knee"),
+                [_, _, H] => pick(&["rk_tk_jumpknee", "rk_ua_upper", "rk_knee"], "rk_knee", "Flying Knee Smash"),
+                [_, _, _, L] => pick(&["rk_tk_legkick", "rk_backfist", "rk_elbow"], "rk_elbow", "Whip Leg Kick"),
+                [_, _, _, H] => pick(&["rk_tk_superman", UNARMED_LOW_PUNISH_CLIP, "rk_spin_heel", "rk_roundhouse"], "rk_roundhouse", "Superman Execution"),
                 _ => None,
             },
         }
@@ -5518,5 +5534,124 @@ mod tests {
         assert_eq!(resolve_echo_stagger_clip(CombatAnimMode::Redeemed, WeaponWield::TwoHand, &empty), "g3d1");
         assert_eq!(resolve_echo_stagger_clip(CombatAnimMode::Redeemed, WeaponWield::DualWield, &empty), "g4d1");
         assert_eq!(resolve_echo_stagger_clip(CombatAnimMode::Redeemed, WeaponWield::Unarmed, &empty), "g8d1");
+    }
+
+    #[test]
+    fn teras_kasi_seven_strike_expansion_routes_all_seven_clips_with_zero_dead_branches() {
+        let mut cat = build_v4_full_61_clip_catalog();
+        let tk_specs: &[(&str, f32, f32, f32, f32, f32)] = &[
+            ("rk_tk_shinkick", 0.533, 0.133, 0.167, 0.233, 0.333),
+            ("rk_tk_lowknee", 0.600, 0.167, 0.233, 0.300, 0.400),
+            ("rk_tk_legkick", 0.667, 0.200, 0.267, 0.333, 0.467),
+            ("rk_tk_highknee", 0.733, 0.233, 0.300, 0.367, 0.500),
+            ("rk_tk_highkick", 0.800, 0.267, 0.333, 0.433, 0.567),
+            ("rk_tk_jumpknee", 0.867, 0.300, 0.400, 0.500, 0.633),
+            ("rk_tk_superman", 0.933, 0.367, 0.467, 0.567, 0.700),
+        ];
+        let mut anims = Vec::new();
+        for &(name, len, on_s, hit_s, off_s, cc_s) in tk_specs {
+            anims.push(make_clip(
+                name,
+                len,
+                0.08,
+                &[
+                    ("hit_on", on_s),
+                    ("hit", hit_s),
+                    ("hit_off", off_s),
+                    ("cc:dodge", cc_s),
+                    ("cc:combo", cc_s),
+                ],
+                Some((0.0, 0.24)),
+            ));
+        }
+        let tk_model = tsl_formats::mdl::Model {
+            game: tsl_formats::mdl::Game::Kotor2,
+            function_pointers: tsl_formats::mdl::Game::KOTOR2_MODEL,
+            name: "s_redeemed_combat".into(),
+            classification: 4,
+            subclassification: 0,
+            unknown: 0,
+            affected_by_fog: true,
+            node_count: 1,
+            child_model_count: 0,
+            bounding_box: [[0.0; 3]; 2],
+            radius: 1.0,
+            animation_scale: 1.0,
+            supermodel: Some("s_female02".into()),
+            head_root: Some(0),
+            mdx_offset: 0,
+            mdx_size: 0,
+            names: vec!["s_redeemed_combat".into()],
+            nodes: vec![],
+            animations: anims,
+        };
+        cat.ingest_model(&tk_model);
+
+        let mut fsm = CombatComboState::new(
+            CombatAnimMode::Redeemed,
+            LightsaberForm::ShiiCho,
+            WeaponWield::UnarmedStyle,
+            &cat,
+        );
+        fsm.set_unarmed_style(UnarmedStyle::TerasKasiEightLimbs);
+
+        let mut seen = std::collections::HashSet::new();
+        // Verify light chain: shinkick -> lowknee -> legkick -> highknee
+        let want_l = ["rk_tk_shinkick", "rk_tk_lowknee", "rk_tk_legkick", "rk_tk_highknee"];
+        for (i, &want) in want_l.iter().enumerate() {
+            let tr = fsm.handle_input(CombatInput::LightAttack, &cat);
+            assert_eq!(tr.clip_name(), Some(want), "Teras Kasi L step {}", i + 1);
+            seen.insert(want.to_string());
+            fsm.step(&cat, 0.55);
+        }
+        // Verify heavy chain: highkick -> superman
+        fsm.reset_to_stance(&cat);
+        for &want in ["rk_tk_highkick", "rk_tk_superman"].iter() {
+            let tr = fsm.handle_input(CombatInput::HeavyAttack, &cat);
+            assert_eq!(tr.clip_name(), Some(want));
+            seen.insert(want.to_string());
+            fsm.step(&cat, 0.72);
+        }
+        // Verify L-H branch -> jumpknee
+        fsm.reset_to_stance(&cat);
+        assert_eq!(fsm.handle_input(CombatInput::LightAttack, &cat).clip_name(), Some("rk_tk_shinkick"));
+        fsm.step(&cat, 0.40);
+        let lh = fsm.handle_input(CombatInput::HeavyAttack, &cat);
+        assert_eq!(lh.clip_name(), Some("rk_tk_jumpknee"));
+        seen.insert("rk_tk_jumpknee".into());
+
+        // All 7 Teras Kasi strikes must be reachable!
+        for clip in crate::catalog::TERAS_KASI_CLIPS {
+            assert!(seen.contains(clip), "Teras Kasi clip {clip} not reached in combo tree");
+        }
+
+        // Exhaustive zero-dead-branch check across all 30 L/H paths of length 1..=4
+        for len in 1..=4usize {
+            for mask in 0..(1usize << len) {
+                fsm.reset_to_stance(&cat);
+                for bit in 0..len {
+                    let inp = if (mask >> bit) & 1 == 1 {
+                        CombatInput::HeavyAttack
+                    } else {
+                        CombatInput::LightAttack
+                    };
+                    let tr = fsm.handle_input(inp, &cat);
+                    let clip = tr
+                        .clip_name()
+                        .unwrap_or_else(|| panic!("dead Teras Kasi branch len={len} mask={mask:#b} bit={bit}"));
+                    let cc_s = cat
+                        .get(clip)
+                        .and_then(|m| {
+                            m.cancel_windows
+                                .iter()
+                                .find(|w| w.kind == crate::CancelKind::Combo)
+                                .map(|w| w.start_s)
+                        })
+                        .unwrap_or(0.45);
+                    let dt = (cc_s / fsm.playback_rate().max(0.5)) + 0.02;
+                    fsm.step(&cat, dt);
+                }
+            }
+        }
     }
 }

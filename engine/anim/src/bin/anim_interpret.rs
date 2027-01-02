@@ -76,6 +76,18 @@ const DEFAULT_CHAINS: &[(&str, &[&str])] = &[
     ("Form VI Niman", &["rk_nim_l1", "rk_ls_l2", "rk_ls_l3", "rk_ls_l4"]),
     ("Form VII Juyo", &["rk_juyo_l1", "rk_juyo_flurry", "rk_juyo_hvy", "rk_juyo_spin"]),
     ("Unarmed Martial", &["rk_jab", "rk_cross", "rk_elbow", "rk_knee"]),
+    (
+        "Teras Kasi Eight Limbs",
+        &[
+            "rk_tk_shinkick",
+            "rk_tk_lowknee",
+            "rk_tk_legkick",
+            "rk_tk_highknee",
+            "rk_tk_highkick",
+            "rk_tk_jumpknee",
+            "rk_tk_superman",
+        ],
+    ),
     ("Dual-Wield Jar'Kai", &["rk_dw_l1", "rk_dw_l2", "rk_dw_l3", "rk_dw_l4"]),
     ("Double-Bladed Saberstaff", &["rk_st_l1", "rk_st_l2", "rk_st_l3", "rk_st_l4"]),
 ];
@@ -703,6 +715,7 @@ fn classify_clip(name: &str, meta: &ClipMeta) -> ClipKind {
         return ClipKind::ForceCast;
     }
     if lower.starts_with("rk_ua_")
+        || lower.starts_with("rk_tk_")
         || matches!(
             lower.as_str(),
             "rk_jab"

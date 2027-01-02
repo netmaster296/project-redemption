@@ -40,7 +40,9 @@ use std::fmt;
 
 pub use catalog::{
     AnimPriority, ClipMeta, ClipMetadataCatalog, ClipTransition, FormMoveset, RootMotionCurve, RootMotionSpec,
-    SplitClipChain, is_stagger_clip,
+    SplitClipChain, TERAS_KASI_CLIPS, TERAS_KASI_HIGH_KICK_CLIP, TERAS_KASI_HIGH_KNEE_CLIP, TERAS_KASI_JUMP_KNEE_CLIP,
+    TERAS_KASI_LEG_KICK_CLIP, TERAS_KASI_LOW_KNEE_CLIP, TERAS_KASI_SHIN_STRIKE_CLIP, TERAS_KASI_SUPERMAN_CLIP,
+    is_stagger_clip, is_teras_kasi_clip,
 };
 pub use cloth::{ClothChainKind, RobeClothSim};
 pub use combo::{
