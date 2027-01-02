@@ -4278,3 +4278,131 @@ pub(crate) fn sculpt_ebon_hawk_cockpit(tex_cache: &mut HashMap<String, RawTex>) 
 
     b.finish()
 }
+
+// =================================================================================================
+// 9. MODULE 074 CITADEL ORBITAL VEHICLE GLB MODEL REGISTRY BRIDGE
+// =================================================================================================
+
+/// Canonical Module 074 Vehicle Yard 3D asset descriptor linking `OrbitalVehicleId`
+/// to its verified `pack/models/pr_cit_*.glb` file, template resref, and apron display pad.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OrbitalShipModelRef {
+    pub vehicle: tsl_sim::citadel_orbital::OrbitalVehicleId,
+    /// Apron display pad index (`1..=5`) matching `tsl_sim::citadel_hangar_shop::YARD_DISPLAY_PADS`.
+    pub display_pad: u8,
+    /// Module 074 display template resref (e.g. `pr_cit_cx9`).
+    pub template_resref: &'static str,
+    /// Orbital flight mesh resref from `VehicleMeshDescriptor` (e.g. `pr_orb_cx9`).
+    pub mesh_resref: &'static str,
+    /// Pack-relative binary glTF 2.0 model path (e.g. `models/pr_cit_cx9.glb`).
+    pub glb_rel_path: &'static str,
+}
+
+/// Complete 5-ship Module 074 Vehicle Yard model registry in canonical `PURCHASABLE` order.
+pub const ORBITAL_SHIP_MODEL_REFS: [OrbitalShipModelRef; 5] = [
+    OrbitalShipModelRef {
+        vehicle: tsl_sim::citadel_orbital::OrbitalVehicleId::CzerkaTs40,
+        display_pad: 1,
+        template_resref: tsl_sim::citadel_hangar_shop::TPL_VEH_TS40,
+        mesh_resref: tsl_sim::citadel_orbital::RESREF_VEH_TS40,
+        glb_rel_path: "models/pr_cit_ts40.glb",
+    },
+    OrbitalShipModelRef {
+        vehicle: tsl_sim::citadel_orbital::OrbitalVehicleId::CorellianCx9,
+        display_pad: 3,
+        template_resref: tsl_sim::citadel_hangar_shop::TPL_VEH_CX9,
+        mesh_resref: tsl_sim::citadel_orbital::RESREF_VEH_CX9,
+        glb_rel_path: "models/pr_cit_cx9.glb",
+    },
+    OrbitalShipModelRef {
+        vehicle: tsl_sim::citadel_orbital::OrbitalVehicleId::TsfAegisIv,
+        display_pad: 4,
+        template_resref: tsl_sim::citadel_hangar_shop::TPL_VEH_AEGIS4,
+        mesh_resref: tsl_sim::citadel_orbital::RESREF_VEH_AEGIS4,
+        glb_rel_path: "models/pr_cit_aegis4.glb",
+    },
+    OrbitalShipModelRef {
+        vehicle: tsl_sim::citadel_orbital::OrbitalVehicleId::ExchangeViperK,
+        display_pad: 2,
+        template_resref: tsl_sim::citadel_hangar_shop::TPL_VEH_VIPERK,
+        mesh_resref: tsl_sim::citadel_orbital::RESREF_VEH_VIPERK,
+        glb_rel_path: "models/pr_cit_viperk.glb",
+    },
+    OrbitalShipModelRef {
+        vehicle: tsl_sim::citadel_orbital::OrbitalVehicleId::IthorianVerdant7,
+        display_pad: 5,
+        template_resref: tsl_sim::citadel_hangar_shop::TPL_VEH_VERDANT7,
+        mesh_resref: tsl_sim::citadel_orbital::RESREF_VEH_VERDANT7,
+        glb_rel_path: "models/pr_cit_verdant7.glb",
+    },
+];
+
+/// Looks up the canonical Module 074 GLB model descriptor for a purchasable orbital craft.
+pub fn orbital_ship_model_ref(
+    vehicle: tsl_sim::citadel_orbital::OrbitalVehicleId,
+) -> Option<OrbitalShipModelRef> {
+    ORBITAL_SHIP_MODEL_REFS
+        .iter()
+        .copied()
+        .find(|entry| entry.vehicle == vehicle)
+}
+
+/// Resolves the on-disk `.glb` path for a Module 074 orbital craft inside an explicit
+/// `pack_dir` or via `crate::discover_pack_dir()`.
+pub fn resolve_orbital_ship_glb_path(
+    vehicle: tsl_sim::citadel_orbital::OrbitalVehicleId,
+    pack_dir: Option<&std::path::Path>,
+) -> Option<std::path::PathBuf> {
+    let entry = orbital_ship_model_ref(vehicle)?;
+    if let Some(dir) = pack_dir {
+        let p = dir.join(entry.glb_rel_path);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    if let Some(dir) = crate::discover_pack_dir() {
+        let p = dir.join(entry.glb_rel_path);
+        if p.is_file() {
+            return Some(p);
+        }
+    }
+    let manifest_p = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("pack")
+        .join(entry.glb_rel_path);
+    if manifest_p.is_file() {
+        Some(manifest_p)
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod orbital_bridge_tests {
+    use super::*;
+    use tsl_sim::citadel_hangar_shop::YARD_DISPLAY_PADS;
+    use tsl_sim::citadel_orbital::OrbitalVehicleId;
+
+    #[test]
+    fn every_module074_purchasable_ship_has_valid_pad_and_glb_on_disk() {
+        assert_eq!(ORBITAL_SHIP_MODEL_REFS.len(), OrbitalVehicleId::PURCHASABLE.len());
+        for &vehicle in &OrbitalVehicleId::PURCHASABLE {
+            let mref = orbital_ship_model_ref(vehicle)
+                .expect("every purchasable orbital ship must have a model ref");
+            assert_eq!(mref.mesh_resref, vehicle.spec().mesh.resref);
+
+            // Cross-check exact template & 1-based pad index against `citadel_hangar_shop`.
+            let pad_idx = YARD_DISPLAY_PADS
+                .iter()
+                .position(|&(v, _, tpl, _, _)| v == vehicle && tpl == mref.template_resref)
+                .expect("model ref must match YARD_DISPLAY_PADS vehicle and template");
+            assert_eq!(mref.display_pad as usize, pad_idx + 1);
+
+            let glb_path = resolve_orbital_ship_glb_path(vehicle, None)
+                .expect("pack/models/pr_cit_*.glb must exist on disk");
+            assert!(glb_path.is_file(), "missing GLB at {}", glb_path.display());
+        }
+        assert!(orbital_ship_model_ref(OrbitalVehicleId::PublicRapidTransit).is_none());
+    }
+}

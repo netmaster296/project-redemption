@@ -33,6 +33,7 @@ pub use crate::gpu::telos_surface;
 pub use crate::weather::polar_snow;
 pub mod phase_d_arcade;
 pub mod citadel_flight;
+pub mod gui_ship_selector;
 pub mod space_boarding;
 pub mod space_combat;
 pub mod space_models;
