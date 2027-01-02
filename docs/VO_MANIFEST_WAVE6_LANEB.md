@@ -44,7 +44,7 @@ Every custom spoken line authored in Wave 6 Lane B (`03cec081`) obeys five non-n
 | Wave | Branch | Commit | QA Status | Source Files | Scope Summary |
 |---|---|---|---|---|---|
 | 6 | `feat/w6-swoop-leaderboards-sim` | `ab4f63c` | PASS | `phase_d.rs` | 5 original Entry #69 Living Swoop Leaderboard & Rival Record-Reclaim upset lines (Rixx Vorn pr_w6_swp01..02 & Track Marshals Reevo/Borr-K/Dax-Lo pr_w6_swp03..05; canonical_no_clone=false). |
-| 6 | `feat/w6-fight-dojo-relay` | `f2806e9` | PASS | `phase_a.rs` | 17 original Entries #70-#71 207tel Fight Dojo & Party Relay lines (9 campy Taris-style Jax Vorn PA announcer cues pr_w6_ufc_01..09 + 8 grounded off-duty fighter banter cues pr_ufc_bn_* for Torv/Vexx/Tala/Korr; 100% disjoint from Lane C Entry #112 pr_ufc_ann_01..12 & pr_ufc_ftr_01..08; canonical_no_clone=false). |
+| 6 | `feat/w6-fight-dojo-relay` | `419247e` | PASS | `phase_a.rs` | 17 original Entries #70-#71 207tel Fight Dojo & Party Relay lines (9 campy Taris-style Jax Vorn PA announcer cues pr_w6_ufc_01..09 + 8 grounded off-duty fighter banter cues pr_ufc_bn_* for Torv/Vexx/Tala/Korr; 100% disjoint from Lane C Entry #112 pr_ufc_ann_01..12 & pr_ufc_ftr_01..08; canonical_no_clone=false). |
 | 6 | `feat/w6-cut-the-threads` | `e8c56d6` | PASS | `cut_the_threads.rs` | 12 original Entry #77 TSF Docking Embargo, alternate port arrivals (063/118/099), & escalating hub security response lines (pr_ctt_emb01..06, pr_ctt_sec01..06; canonical_no_clone=false). |
 | 6 | `feat/w6-chiasmic-alignment` | `a0fc5c3` | PASS | `torment_philosophy.rs`, `telos_palindrome.rs`, `cycles_echoes.rs` | 11 Entry #89-#91/#106 Chiasmic Alignment & Rule 12/13 spoken lines (3 Clan Ordo Assault Vanguard pr_w6_pal_mnd01..03 + 1 Sith Emperor E14 pr_w6_emp_opp01 cleared for Orpheus-3B; 7 canonical KOTOR II NPC beats flagged canonical_no_clone=true; preserves existing pr_emp_vo_01..12). |
 
@@ -62,7 +62,7 @@ Every custom spoken line authored in Wave 6 Lane B (`03cec081`) obeys five non-n
 | `pr_w6_swp04` | `371nar` | `pr_mars_nar` / `E5` | Borr-K (Nar Shaddaa Circuit Marshal) | `false` | `queued_orpheus_synthesis` | `tense` | `leo` / `bazaar_merchant` | **Direction:** Gravelly, amused Nar Shaddaa track-boss delivery savoring fresh betting action; tough street cadence without shouting. **Text:** "Timing board just flipped on the neon strip, spacer. Your crown got taken, and the desk hung a reclaim purse on #1." |
 | `pr_w6_swp05` | `510ond` | `pr_mars_ond` / `E5` | Dax-Lo (Onderon Skyway Marshal) | `false` | `queued_orpheus_synthesis` | `tense` | `zac` / `bazaar_merchant` | **Direction:** Crisp, steady Iziz skyway official announcing a fresh track record with understated professional respect and taut pacing. **Phonetics:** Iziz -> Ee-ziz. **Text:** "Iziz wire just posted a new #1 lap, offworlder. Beat the new mark on this skyway and you collect the reclaim purse." |
 
-### `feat/w6-fight-dojo-relay` (17 entries -- Wave 6 @ `f2806e9`)
+### `feat/w6-fight-dojo-relay` (17 entries -- Wave 6 @ `419247e`)
 
 | ResRef | Module | DLG / Node | Speaker | No-Clone | Status | Stakes | Voice / DSP | Acting Direction & Exact Verbatim Line |
 |---|---|---|---|---|---|---|---|---|
