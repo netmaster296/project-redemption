@@ -71,6 +71,7 @@ pub mod onderon_politics;
 pub mod dantooine_politics;
 pub mod early_wisint_checks;
 pub mod oppose_force;
+pub mod peragus_cafeteria;
 pub mod create;
 pub mod creature_events;
 pub mod creature_ops;
