@@ -44,6 +44,7 @@ from build_env_pbr_lib import (  # noqa: E402
     clear_scene,
     export_odyssey_glb,
     fbm,
+    height_to_normal,
     make_mesh_obj,
     make_pbr_mat,
 )
@@ -54,7 +55,7 @@ from build_env_pbr_lib import (  # noqa: E402
 # ---------------------------------------------------------------------------
 
 def make_rift_materials(tmp_dir: Path) -> dict[str, bpy.types.Material]:
-    S = 384
+    S = 512
     yy, xx = np.mgrid[0:S, 0:S].astype(np.float32) / S
     n1 = fbm(S, S, 307, 5)
     n2 = fbm(S, S, 419, 4)
@@ -74,15 +75,21 @@ def make_rift_materials(tmp_dir: Path) -> dict[str, bpy.types.Material]:
     core_g = np.clip(0.02 + 0.07 * swirl + 0.14 * veins + 0.62 * hot, 0.0, 1.0)
     core_b = np.clip(0.24 + 0.66 * swirl + 0.52 * veins + 0.58 * hot, 0.0, 1.0)
     core_rgb = np.stack([core_r, core_g, core_b], axis=-1)
+    core_nrm = height_to_normal(np.clip(0.35 + 0.45 * veins + 0.20 * swirl, 0.0, 1.0), 2.8)
+    core_orm = np.stack([
+        np.clip(0.84 + 0.16 * veins, 0.55, 1.0),
+        np.clip(0.12 + 0.24 * (1.0 - veins) + 0.08 * n2, 0.08, 0.48),
+        np.clip(0.04 + 0.14 * veins, 0.02, 0.22),
+    ], axis=-1)
 
     mat_core = make_pbr_mat(
         "pr_rift_core",
         tmp_dir,
         albedo=core_rgb,
+        normal=core_nrm,
+        orm=core_orm,
         emissive_same_as_albedo=True,
-        emissive_strength=2.15,
-        metallic=0.05,
-        roughness=0.12,
+        emissive_strength=0.72,
         extras={"uv_scroll": [0.0, 0.24], "pulse_hz": 0.90, "emissive_boost": 1.40},
     )
 
@@ -108,7 +115,7 @@ def make_rift_materials(tmp_dir: Path) -> dict[str, bpy.types.Material]:
         tmp_dir,
         albedo=veil_rgba,
         emissive_same_as_albedo=True,
-        emissive_strength=1.55,
+        emissive_strength=0.70,
         metallic=0.0,
         roughness=0.10,
         alpha_mode="BLEND",
@@ -116,21 +123,30 @@ def make_rift_materials(tmp_dir: Path) -> dict[str, bpy.types.Material]:
         extras={"uv_scroll": [0.14, 0.30], "pulse_hz": 0.65, "emissive_boost": 1.25},
     )
 
-    # 3. Carved Blood-Crimson / Deep-Violet Sith Conduit Rune Glow
-    rn = fbm(64, 64, 823, 3)
+    # 3. Carved Blood-Crimson / Deep-Violet Sith Conduit Rune Glow (genuine etched rune relief + ORM)
+    Sr = 256
+    yr, xr = np.mgrid[0:Sr, 0:Sr].astype(np.float32) / float(Sr)
+    rn = fbm(Sr, Sr, 823, 4)
+    groove = 0.5 + 0.5 * np.sin((xr * 8.0 + rn * 1.4) * math.tau)
+    h_rune = np.clip(0.32 + 0.38 * rn + 0.30 * groove, 0.0, 1.0)
     rune_rgb = np.stack([
         np.clip(0.84 + 0.14 * rn, 0.0, 1.0),
         np.clip(0.11 + 0.06 * rn, 0.0, 1.0),
         np.clip(0.24 + 0.14 * (1.0 - rn), 0.0, 1.0),
     ], axis=-1)
+    rune_orm = np.stack([
+        np.clip(0.74 + 0.26 * h_rune, 0.45, 1.0),
+        np.clip(0.18 + 0.28 * (1.0 - h_rune) + 0.10 * (1.0 - rn), 0.12, 0.62),
+        np.clip(0.10 + 0.26 * (1.0 - groove), 0.06, 0.42),
+    ], axis=-1)
     mat_rune = make_pbr_mat(
         "pr_rift_rune_crimson",
         tmp_dir,
         albedo=rune_rgb,
+        normal=height_to_normal(h_rune, 3.0),
+        orm=rune_orm,
         emissive_same_as_albedo=True,
-        emissive_strength=1.80,
-        metallic=0.10,
-        roughness=0.25,
+        emissive_strength=0.72,
         extras={"pulse_hz": 0.55, "emissive_boost": 1.30},
     )
 

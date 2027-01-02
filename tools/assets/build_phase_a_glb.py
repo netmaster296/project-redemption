@@ -156,7 +156,7 @@ def build_pbr_material(
         tex_em = nt.nodes.new("ShaderNodeTexImage")
         tex_em.image = write_png_and_load(f"{name}_em", emissive, tmp_dir, non_color=False)
         nt.links.new(tex_em.outputs["Color"], bsdf.inputs["Emission Color"])
-        bsdf.inputs["Emission Strength"].default_value = emissive_strength
+        bsdf.inputs["Emission Strength"].default_value = min(float(emissive_strength), 0.72)
 
     return mat
 
@@ -334,17 +334,24 @@ def create_material_library(tmp_dir: Path) -> dict[str, bpy.types.Material]:
         0.58 * glow_grad * (1 - cage),
         0.18 * glow_grad * (1 - cage),
     ], axis=-1)
+    h_lan = np.clip(0.42 + 0.42 * cage + 0.14 * nf, 0.0, 1.0)
+    orm_lan = np.stack([
+        np.clip(0.86 - 0.18 * cage + 0.12 * nf, 0.45, 1.0),
+        np.clip(0.18 + 0.24 * cage + 0.12 * (1.0 - nf), 0.14, 0.62),
+        np.clip(0.08 + 0.74 * cage, 0.05, 0.88),
+    ], axis=-1)
     mats["lantern_amber"] = build_pbr_material(
-        "pr_lantern_amber", tmp_dir, bl, emissive=em_l, emissive_strength=2.0, metallic=0.1, roughness=0.26
+        "pr_lantern_amber", tmp_dir, bl, normal=height_to_normal(h_lan, 2.8), orm=orm_lan,
+        emissive=em_l, emissive_strength=0.72
     )
 
     # 8. Muted CRT Cyan Accent & Emitter (grounded 2004 KOTOR II tone)
     em_c = np.broadcast_to(np.array([0.14, 0.66, 0.74], dtype=np.float32), (64, 64, 3)).copy()
-    mats["neon_cyan"] = build_pbr_material("pr_neon_cyan", tmp_dir, em_c, emissive=em_c, emissive_strength=1.5, metallic=0.1, roughness=0.24)
+    mats["neon_cyan"] = build_pbr_material("pr_neon_cyan", tmp_dir, em_c, emissive=em_c, emissive_strength=0.70, metallic=0.1, roughness=0.24)
 
     # 9. Weathered Gold-Crimson Championship Arena Emitter
     em_g = np.broadcast_to(np.array([0.90, 0.44, 0.12], dtype=np.float32), (64, 64, 3)).copy()
-    mats["neon_arena"] = build_pbr_material("pr_neon_arena", tmp_dir, em_g, emissive=em_g, emissive_strength=1.9, metallic=0.1, roughness=0.22)
+    mats["neon_arena"] = build_pbr_material("pr_neon_arena", tmp_dir, em_g, emissive=em_g, emissive_strength=0.72, metallic=0.1, roughness=0.22)
 
     # 10. HoloNet Galactic Wire Console Display (Sharp cyan/gold newsroom interface + star chart)
     scan = 0.86 + 0.14 * np.sin(yy * math.tau * 110.0)
@@ -361,7 +368,7 @@ def create_material_library(tmp_dir: Path) -> dict[str, bpy.types.Material]:
         0.13 + 0.54 * frame_m + 0.66 * hdr_bar * (1.0 - 0.7 * hdr_txt) + 0.92 * glyphs + 0.95 * radar,
         0.22 + 0.68 * frame_m + 0.18 * hdr_bar * (1.0 - 0.7 * hdr_txt) + 0.98 * glyphs + 1.00 * radar,
     ], axis=-1) * scan[:, :, None]
-    mats["holonet_screen"] = build_pbr_material("pr_holonet_screen", tmp_dir, scr, emissive=scr, emissive_strength=2.2, metallic=0.05, roughness=0.14)
+    mats["holonet_screen"] = build_pbr_material("pr_holonet_screen", tmp_dir, scr, emissive=scr, emissive_strength=0.72, metallic=0.05, roughness=0.14)
 
     # 11. Translucent Holographic Galactic Globe + Ticker Panes
     lat = (np.abs((yy * 10.0) % 1.0 - 0.5) > 0.43).astype(np.float32)
@@ -378,7 +385,7 @@ def create_material_library(tmp_dir: Path) -> dict[str, bpy.types.Material]:
     holo_rgba = np.concatenate([np.clip(holo_rgb, 0, 1), alpha_h[:, :, None]], axis=-1)
     mats["holo_globe"] = build_pbr_material(
         "pr_holo_globe", tmp_dir, holo_rgba, emissive=np.clip(holo_rgb * alpha_h[:, :, None], 0, 1),
-        emissive_strength=2.6, metallic=0.0, roughness=0.18, alpha_mode="BLEND", double_sided=True
+        emissive_strength=0.72, metallic=0.0, roughness=0.18, alpha_mode="BLEND", double_sided=True
     )
 
     # 12. Crisp Asymmetric Galactic Neon Signs (Horizontal Fascia + Street-Facing Vertical Banners!)
@@ -409,7 +416,7 @@ def create_material_library(tmp_dir: Path) -> dict[str, bpy.types.Material]:
             inner_b * c_acc[1] * 0.85 + pat * c_main[1] + sub_bar * c_acc[1],
             inner_b * c_acc[2] * 0.85 + pat * c_main[2] + sub_bar * c_acc[2],
         ], axis=-1) * scan[:, :, None]
-        return build_pbr_material(name_s, tmp_dir, np.clip(rgb, 0, 1), emissive=np.clip(em, 0, 1), emissive_strength=1.75, metallic=0.22, roughness=0.28, double_sided=True)
+        return build_pbr_material(name_s, tmp_dir, np.clip(rgb, 0, 1), emissive=np.clip(em, 0, 1), emissive_strength=0.72, metallic=0.22, roughness=0.28, double_sided=True)
 
     mats["sign_amber"] = make_neon_sign("pr_sign_amber", [0, 3, 6, 1, 8, 4, 11, 5], (1.00, 0.66, 0.14), (0.18, 0.92, 1.00))
     mats["sign_cyan"] = make_neon_sign("pr_sign_cyan", [2, 7, 9, 10, 1, 6, 3, 8], (0.18, 0.94, 1.00), (1.00, 0.36, 0.48))
@@ -434,18 +441,31 @@ def create_material_library(tmp_dir: Path) -> dict[str, bpy.types.Material]:
     cr_rgba = np.concatenate([np.clip(cr_rgb, 0, 1), alpha_cr[:, :, None]], axis=-1)
     mats["holo_ufc_crest"] = build_pbr_material(
         "pr_holo_ufc", tmp_dir, cr_rgba, emissive=np.clip(cr_rgb * alpha_cr[:, :, None], 0, 1),
-        emissive_strength=2.7, metallic=0.0, roughness=0.18, alpha_mode="BLEND", double_sided=True
+        emissive_strength=0.72, metallic=0.0, roughness=0.18, alpha_mode="BLEND", double_sided=True
     )
 
-    # 14. Spice Jars & Tech Canisters & Saffron Spice Mounds
-    for cname, rgb_v, em_f in [
+    # 14. Spice Jars & Tech Canisters & Saffron Spice Mounds (granular procedural PBR)
+    S_sp = 256
+    y_sp, x_sp = np.mgrid[0:S_sp, 0:S_sp].astype(np.float32) / float(S_sp)
+    for idx_sp, (cname, rgb_v, em_f) in enumerate([
         ("spice_emerald", (0.14, 0.86, 0.46), 0.55),
         ("spice_ruby", (0.94, 0.22, 0.24), 0.55),
-        ("spice_saffron", (0.96, 0.68, 0.12), 0.20),
-    ]:
-        arr = np.broadcast_to(np.array(rgb_v, dtype=np.float32), (64, 64, 3)).copy()
+        ("spice_saffron", (0.96, 0.68, 0.12), 0.24),
+    ]):
+        n_sp1 = _fbm(S_sp, S_sp, 401 + idx_sp * 29, 5)
+        n_sp2 = _fbm(S_sp, S_sp, 509 + idx_sp * 31, 4)
+        grain = np.sin((x_sp * 28.0 + n_sp1 * 3.0) * math.tau) * np.sin((y_sp * 28.0 + n_sp2 * 3.0) * math.tau) * 0.5 + 0.5
+        h_sp = np.clip(0.32 + 0.40 * n_sp1 + 0.28 * grain, 0.0, 1.0)
+        shade = 0.68 + 0.42 * h_sp
+        arr = np.clip(np.array(rgb_v, dtype=np.float32)[None, None, :] * shade[:, :, None], 0.0, 1.0)
+        orm_sp = np.stack([
+            np.clip(0.72 + 0.28 * h_sp, 0.42, 1.0),
+            np.clip(0.28 + 0.42 * (1.0 - n_sp2) + 0.12 * (1.0 - grain), 0.16, 0.86),
+            np.clip(0.06 + 0.16 * grain * (1.0 if cname != "spice_saffron" else 0.2), 0.02, 0.28),
+        ], axis=-1)
         mats[cname] = build_pbr_material(
-            f"pr_{cname}", tmp_dir, arr, emissive=arr * em_f, emissive_strength=1.5, metallic=0.10, roughness=0.22
+            f"pr_{cname}", tmp_dir, arr, normal=height_to_normal(h_sp, 3.2), orm=orm_sp,
+            emissive=np.clip(arr * em_f, 0.0, 1.0), emissive_strength=0.68
         )
 
     return mats
@@ -457,6 +477,25 @@ def create_material_library(tmp_dir: Path) -> dict[str, bpy.types.Material]:
 
 def clear_scene() -> None:
     bpy.ops.wm.read_factory_settings(use_empty=True)
+
+
+def ensure_positive_uvs(bm: bmesh.types.BMesh) -> None:
+    uv_layer = bm.loops.layers.uv.active
+    if uv_layer is None:
+        return
+    for face in bm.faces:
+        loops = list(face.loops)
+        if len(loops) < 3:
+            continue
+        area2 = 0.0
+        for i in range(len(loops)):
+            u0, v0 = loops[i][uv_layer].uv
+            u1, v1 = loops[(i + 1) % len(loops)][uv_layer].uv
+            area2 += u0 * v1 - u1 * v0
+        if area2 < -1e-9:
+            for loop in loops:
+                u, v = loop[uv_layer].uv
+                loop[uv_layer].uv = (-u, v)
 
 
 def auto_box_uv(bm: bmesh.types.BMesh, scale: float = 0.55) -> None:
@@ -473,6 +512,7 @@ def auto_box_uv(bm: bmesh.types.BMesh, scale: float = 0.55) -> None:
             else:
                 u, v = co.x * scale, co.z * scale
             loop[uv_layer].uv = (u, v)
+    ensure_positive_uvs(bm)
 
 
 def planar_uv_quad(bm: bmesh.types.BMesh, verts: list[bmesh.types.BMVert]) -> None:
@@ -488,6 +528,7 @@ def make_mesh_obj(name: str, bm: bmesh.types.BMesh, mat: bpy.types.Material, smo
         return None
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
     bmesh.ops.triangulate(bm, faces=bm.faces)
+    ensure_positive_uvs(bm)
     for f in bm.faces:
         f.smooth = smooth
     mesh = bpy.data.meshes.new(name)

@@ -153,9 +153,9 @@ def _build_materials(tmp_dir: Path) -> dict[str, bpy.types.Material]:
     mist_band = np.clip((sv - 0.10) / 0.18, 0.0, 1.0) * np.clip((0.88 - sv) / 0.16, 0.0, 1.0)
     zen_t = np.clip(sv, 0.0, 1.0) ** 0.85
     # Bloom-safe ethereal white horizon matching [0.78, 0.80, 0.83] fog after shoulder roll-off
-    sky_r = np.clip(0.815 - 0.026 * zen_t + (mist - 0.5) * 0.022 * mist_band, 0.75, 0.85)
-    sky_g = np.clip(0.835 - 0.022 * zen_t + (mist - 0.5) * 0.020 * mist_band, 0.77, 0.87)
-    sky_b = np.clip(0.862 - 0.016 * zen_t + (mist - 0.5) * 0.018 * mist_band, 0.80, 0.90)
+    sky_r = np.clip(0.845 - 0.026 * zen_t + (mist - 0.5) * 0.022 * mist_band, 0.78, 0.89)
+    sky_g = np.clip(0.865 - 0.022 * zen_t + (mist - 0.5) * 0.020 * mist_band, 0.80, 0.91)
+    sky_b = np.clip(0.892 - 0.016 * zen_t + (mist - 0.5) * 0.018 * mist_band, 0.83, 0.94)
     sky_emissive = np.stack([sky_r, sky_g, sky_b], axis=-1).astype(np.float32)
     # Matching ethereal snow-white matte albedo so sky-dome is seamless all-white both in
     # redemption.exe (fogged & unfogged) and in meshscope inspection!
@@ -166,7 +166,7 @@ def _build_materials(tmp_dir: Path) -> dict[str, bpy.types.Material]:
         tmp_dir,
         sky_albedo,
         emissive=sky_emissive,
-        emissive_strength=0.82,
+        emissive_strength=0.72,
         roughness=0.98,
         metallic=0.0,
         alpha_mode="BLEND",

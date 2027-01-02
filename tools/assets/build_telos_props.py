@@ -882,10 +882,18 @@ class TelosMaterialCache:
             alpha = np.clip(0.13 + 0.18 * turb + 0.18 * fine + 0.22 * edge_glow, 0.11, 0.48)
             albedo = np.stack([r, g, b, alpha], axis=-1).astype(np.float32)
             emissive = np.stack([r * 0.46, g * 0.52, b * 0.58], axis=-1).astype(np.float32)
+            f_nrm = height_to_normal(np.clip(0.5 + 0.25 * wave1 * wave2 + 0.25 * turb + 0.20 * fine, 0.0, 1.0), strength=2.4)
+            f_orm = np.stack([
+                np.clip(0.92 + 0.08 * energy, 0.78, 1.0),
+                np.clip(0.08 + 0.14 * (1.0 - fine) + 0.06 * turb, 0.06, 0.30),
+                np.clip(0.04 + 0.10 * fine, 0.02, 0.18),
+            ], axis=-1).astype(np.float32)
             return make_pbr_mat(
                 "tel_cage_field_outer",
                 self.tmp_dir,
                 albedo,
+                normal=f_nrm,
+                orm=f_orm,
                 emissive=emissive,
                 emissive_strength=0.58,
                 roughness=0.12,
@@ -908,10 +916,18 @@ class TelosMaterialCache:
             alpha = np.clip(0.06 + 0.10 * turb + 0.15 * filaments, 0.05, 0.26)
             albedo = np.stack([r, g, b, alpha], axis=-1).astype(np.float32)
             emissive = np.stack([r * 0.40, g * 0.45, b * 0.50], axis=-1).astype(np.float32)
+            fi_nrm = height_to_normal(np.clip(0.5 + 0.32 * filaments + 0.22 * turb, 0.0, 1.0), strength=2.2)
+            fi_orm = np.stack([
+                np.clip(0.90 + 0.10 * turb, 0.78, 1.0),
+                np.clip(0.10 + 0.14 * (1.0 - filaments) + 0.06 * turb, 0.08, 0.32),
+                np.clip(0.04 + 0.08 * filaments, 0.02, 0.16),
+            ], axis=-1).astype(np.float32)
             return make_pbr_mat(
                 "tel_cage_field_inner",
                 self.tmp_dir,
                 albedo,
+                normal=fi_nrm,
+                orm=fi_orm,
                 emissive=emissive,
                 emissive_strength=0.48,
                 roughness=0.14,
@@ -1039,7 +1055,7 @@ class TelosMaterialCache:
                 self.tmp_dir,
                 albedo,
                 emissive=emissive,
-                emissive_strength=0.78,
+                emissive_strength=0.72,
                 roughness=0.14,
                 metallic=0.08,
                 extras={"pulse_hz": 0.45, "emissive_boost": 1.0},
@@ -1066,7 +1082,7 @@ class TelosMaterialCache:
                 self.tmp_dir,
                 albedo,
                 emissive=emissive,
-                emissive_strength=0.80,
+                emissive_strength=0.72,
                 roughness=0.12,
                 extras={"pulse_hz": 1.1, "emissive_boost": 1.0},
             )
@@ -1106,10 +1122,20 @@ class TelosMaterialCache:
                     for ci in range(3):
                         base[..., ci] = np.where(m, col_rgb[ci], base[..., ci])
                         em[..., ci] = np.where(m, col_rgb[ci] * 0.80, em[..., ci])
+            sw_key_m = (np.max(em, axis=-1) > 0.05).astype(np.float32)
+            sw_slat_m = (base[..., 0] < 0.06).astype(np.float32)
+            sw_h = np.clip(0.50 + 0.14 * noise + 0.28 * sw_key_m - 0.34 * sw_slat_m, 0.0, 1.0)
+            sw_orm = np.stack([
+                np.clip(0.92 - 0.40 * sw_slat_m + 0.06 * sw_key_m, 0.40, 1.0),
+                np.clip(0.42 + 0.14 * (1.0 - noise) - 0.22 * sw_key_m + 0.20 * sw_slat_m, 0.16, 0.78),
+                np.clip(0.52 * (1.0 - sw_key_m) * (1.0 - sw_slat_m) + 0.08 * sw_key_m, 0.04, 0.72),
+            ], axis=-1).astype(np.float32)
             return make_pbr_mat(
                 "tel_comm_switchboard",
                 self.tmp_dir,
                 base,
+                normal=height_to_normal(sw_h, strength=2.6),
+                orm=sw_orm,
                 emissive=em,
                 emissive_strength=0.72,
                 roughness=0.35,
@@ -1169,7 +1195,7 @@ class TelosMaterialCache:
                 self.tmp_dir,
                 albedo,
                 emissive=emissive,
-                emissive_strength=0.76,
+                emissive_strength=0.72,
                 roughness=0.14,
             )
         if key == "fountain_silver":
@@ -1247,7 +1273,7 @@ class TelosMaterialCache:
             normal = height_to_normal(n1 * 0.65 + n2 * 0.35, strength=3.2)
             orm = np.stack([
                 np.clip(0.70 + 0.30 * n1, 0.45, 1.0),
-                np.full((h, w), 0.90, dtype=np.float32),
+                np.clip(0.82 + 0.14 * n2, 0.72, 0.96),
                 np.zeros((h, w), dtype=np.float32),
             ], axis=-1).astype(np.float32)
             return make_pbr_mat("tel_soil_loam", self.tmp_dir, albedo, normal=normal, orm=orm)
@@ -1343,13 +1369,25 @@ class TelosMaterialCache:
             b = np.where(crest, np.clip(0.08 * gold_mod, 0.0, 0.16), b)
 
             albedo = np.clip(np.stack([r, g, b], axis=-1), 0.0, 0.84).astype(np.float32)
-            emissive = np.where(inner[..., None], albedo * 0.62, albedo * 0.08).astype(np.float32)
+            emissive = np.where(inner[..., None], albedo * 0.78, albedo * 0.10).astype(np.float32)
+            cz_n = fbm(h, w, 4561, octaves=4)
+            cz_h = np.clip(
+                0.48 + 0.08 * cz_n + 0.28 * crest.astype(np.float32) - 0.16 * outline.astype(np.float32) - 0.24 * (~inner).astype(np.float32),
+                0.0, 1.0,
+            )
+            cz_orm = np.stack([
+                np.clip(0.95 - 0.22 * outline.astype(np.float32) - 0.18 * (~inner).astype(np.float32), 0.50, 1.0),
+                np.clip(0.20 + 0.10 * cz_n + 0.08 * crest.astype(np.float32) + 0.26 * (~inner).astype(np.float32), 0.14, 0.68),
+                np.clip(0.08 + 0.74 * crest.astype(np.float32) + 0.48 * (~inner).astype(np.float32), 0.05, 0.90),
+            ], axis=-1).astype(np.float32)
             return make_pbr_mat(
                 "tel_czerka_panel_1k",
                 self.tmp_dir,
                 albedo,
+                normal=height_to_normal(cz_h, strength=2.6),
+                orm=cz_orm,
                 emissive=emissive,
-                emissive_strength=1.0,
+                emissive_strength=0.72,
                 roughness=0.22,
                 metallic=0.12,
                 extras={"pulse_hz": 0.35, "emissive_boost": 1.0},
@@ -1427,7 +1465,7 @@ class TelosMaterialCache:
                 self.tmp_dir,
                 albedo,
                 emissive=emissive,
-                emissive_strength=1.05,
+                emissive_strength=0.72,
                 roughness=0.22,
             )
         if key == "bark_bafforr":
@@ -1511,8 +1549,15 @@ class TelosMaterialCache:
                 np.clip(0.10 + 0.14 * v, 0.04, 0.34),
             ], axis=-1).astype(np.float32)
             emissive = np.clip(albedo * 0.18, 0.0, 0.30).astype(np.float32)
+            bn_g = fbm(h, w, 4651, octaves=4)
+            bn_nrm = height_to_normal(np.clip(0.5 + 0.34 * vein + 0.16 * bn_g, 0.0, 1.0), strength=2.4)
+            bn_orm = np.stack([
+                np.clip(0.86 + 0.14 * vein, 0.68, 1.0),
+                np.clip(0.36 + 0.18 * (1.0 - vein) + 0.12 * bn_g, 0.24, 0.72),
+                np.zeros((h, w), dtype=np.float32),
+            ], axis=-1).astype(np.float32)
             return make_pbr_mat(
-                "tel_blossom_dantooine_gold", self.tmp_dir, albedo, emissive=emissive,
+                "tel_blossom_dantooine_gold", self.tmp_dir, albedo, normal=bn_nrm, orm=bn_orm, emissive=emissive,
                 emissive_strength=0.55, roughness=0.42, double_sided=True,
             )
         if key == "blossom_dxun_violet":
@@ -1528,8 +1573,15 @@ class TelosMaterialCache:
                 np.clip(0.14 * (1.0 - v) + 0.56 * v + 0.08 * rib, 0.08, 0.72),
             ], axis=-1).astype(np.float32)
             emissive = np.clip(albedo * 0.16, 0.0, 0.28).astype(np.float32)
+            bv_g = fbm(h, w, 4653, octaves=4)
+            bv_nrm = height_to_normal(np.clip(0.5 + 0.30 * rib + 0.16 * bv_g, 0.0, 1.0), strength=2.4)
+            bv_orm = np.stack([
+                np.clip(0.84 + 0.16 * rib, 0.66, 1.0),
+                np.clip(0.32 + 0.16 * (1.0 - rib) + 0.14 * bv_g, 0.22, 0.68),
+                np.zeros((h, w), dtype=np.float32),
+            ], axis=-1).astype(np.float32)
             return make_pbr_mat(
-                "tel_blossom_dxun_violet", self.tmp_dir, albedo, emissive=emissive,
+                "tel_blossom_dxun_violet", self.tmp_dir, albedo, normal=bv_nrm, orm=bv_orm, emissive=emissive,
                 emissive_strength=0.50, roughness=0.38, double_sided=True,
             )
         if key == "blossom_bachaani_lume":
@@ -1549,8 +1601,15 @@ class TelosMaterialCache:
                 np.clip(g * (0.42 + 0.42 * vein), 0.0, 0.80),
                 np.clip(b * (0.50 + 0.35 * vein), 0.0, 0.88),
             ], axis=-1).astype(np.float32)
+            bl_g = fbm(h, w, 4657, octaves=4)
+            bl_nrm = height_to_normal(np.clip(0.45 + 0.40 * vein + 0.14 * bl_g, 0.0, 1.0), strength=2.6)
+            bl_orm = np.stack([
+                np.clip(0.86 + 0.14 * vein, 0.68, 1.0),
+                np.clip(0.22 + 0.18 * (1.0 - vein) + 0.12 * bl_g, 0.16, 0.58),
+                np.clip(0.04 + 0.12 * vein, 0.02, 0.20),
+            ], axis=-1).astype(np.float32)
             return make_pbr_mat(
-                "tel_blossom_bachaani_lume", self.tmp_dir, albedo, emissive=emissive,
+                "tel_blossom_bachaani_lume", self.tmp_dir, albedo, normal=bl_nrm, orm=bl_orm, emissive=emissive,
                 emissive_strength=0.70, roughness=0.26, double_sided=True,
                 extras={"pulse_hz": 0.55, "emissive_boost": 1.0},
             )
@@ -1653,20 +1712,42 @@ class TelosMaterialCache:
         if key == "archive_vial_amber":
             # Translucent amber botanical seed/pollen specimen jar glass
             h = w = 128
-            albedo = np.broadcast_to(np.array([0.78, 0.52, 0.16, 0.80], dtype=np.float32), (h, w, 4)).copy()
-            emissive = np.broadcast_to(np.array([0.46, 0.28, 0.06], dtype=np.float32), (h, w, 3)).copy()
+            va_n = fbm(h, w, 4685, octaves=3)
+            albedo = np.stack([
+                np.clip(0.74 + 0.08 * va_n, 0.4, 0.9),
+                np.clip(0.48 + 0.08 * va_n, 0.2, 0.7),
+                np.clip(0.14 + 0.04 * va_n, 0.05, 0.3),
+                np.full((h, w), 0.80, dtype=np.float32),
+            ], axis=-1).astype(np.float32)
+            emissive = np.clip(albedo[:, :, :3] * 0.58, 0.0, 0.65).astype(np.float32)
+            va_orm = np.stack([
+                np.clip(0.88 + 0.12 * va_n, 0.65, 1.0),
+                np.clip(0.10 + 0.14 * (1.0 - va_n), 0.06, 0.30),
+                np.full((h, w), 0.04, dtype=np.float32),
+            ], axis=-1).astype(np.float32)
             return make_pbr_mat(
-                "tel_archive_vial_amber", self.tmp_dir, albedo, emissive=emissive,
-                emissive_strength=0.65, roughness=0.14, alpha_mode="BLEND",
+                "tel_archive_vial_amber", self.tmp_dir, albedo, normal=height_to_normal(va_n, strength=1.8),
+                orm=va_orm, emissive=emissive, emissive_strength=0.65, alpha_mode="BLEND",
             )
         if key == "archive_vial_jade":
             # Translucent jade botanical spore/culture specimen jar glass
             h = w = 128
-            albedo = np.broadcast_to(np.array([0.20, 0.68, 0.44, 0.78], dtype=np.float32), (h, w, 4)).copy()
-            emissive = np.broadcast_to(np.array([0.10, 0.38, 0.24], dtype=np.float32), (h, w, 3)).copy()
+            vj_n = fbm(h, w, 4687, octaves=3)
+            albedo = np.stack([
+                np.clip(0.18 + 0.06 * vj_n, 0.05, 0.36),
+                np.clip(0.64 + 0.08 * vj_n, 0.35, 0.82),
+                np.clip(0.40 + 0.08 * vj_n, 0.20, 0.60),
+                np.full((h, w), 0.78, dtype=np.float32),
+            ], axis=-1).astype(np.float32)
+            emissive = np.clip(albedo[:, :, :3] * 0.56, 0.0, 0.62).astype(np.float32)
+            vj_orm = np.stack([
+                np.clip(0.88 + 0.12 * vj_n, 0.65, 1.0),
+                np.clip(0.10 + 0.14 * (1.0 - vj_n), 0.06, 0.30),
+                np.full((h, w), 0.04, dtype=np.float32),
+            ], axis=-1).astype(np.float32)
             return make_pbr_mat(
-                "tel_archive_vial_jade", self.tmp_dir, albedo, emissive=emissive,
-                emissive_strength=0.68, roughness=0.14, alpha_mode="BLEND",
+                "tel_archive_vial_jade", self.tmp_dir, albedo, normal=height_to_normal(vj_n, strength=1.8),
+                orm=vj_orm, emissive=emissive, emissive_strength=0.68, alpha_mode="BLEND",
             )
         if key == "archive_datapad":
             # Crisp Republic archive datapad slate + glowing cyan index spine
@@ -1684,9 +1765,16 @@ class TelosMaterialCache:
                 np.where(band, 0.46, 0.0),
                 np.where(band, 0.66, 0.0),
             ], axis=-1).astype(np.float32)
+            dp_n = brushed_noise(h, w, 4691, horiz=True)
+            dp_h = np.clip(0.52 + 0.12 * dp_n - 0.24 * band.astype(np.float32), 0.0, 1.0)
+            dp_orm = np.stack([
+                np.clip(0.92 - 0.16 * band.astype(np.float32), 0.65, 1.0),
+                np.clip(0.36 + 0.14 * (1.0 - dp_n) - 0.18 * band.astype(np.float32), 0.14, 0.60),
+                np.clip(0.68 * (~band).astype(np.float32) + 0.08 * band.astype(np.float32), 0.05, 0.80),
+            ], axis=-1).astype(np.float32)
             return make_pbr_mat(
-                "tel_archive_datapad", self.tmp_dir, albedo, emissive=emissive,
-                emissive_strength=0.95, roughness=0.28, metallic=0.45,
+                "tel_archive_datapad", self.tmp_dir, albedo, normal=height_to_normal(dp_h, strength=2.4), orm=dp_orm,
+                emissive=emissive, emissive_strength=0.72, roughness=0.28, metallic=0.45,
             )
         raise KeyError(f"Unknown Telos material: {key}")
 

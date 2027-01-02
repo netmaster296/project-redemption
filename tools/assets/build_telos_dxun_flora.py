@@ -1270,7 +1270,7 @@ def _point_to_obb_dist_2d(
     return math.hypot(ox, oy)
 
 
-def build_all_models(pack_dir: Path) -> None:
+def build_all_models(pack_dir: Path, only_stems: set[str] | None = None) -> None:
     import bmesh
     import bpy
     from mathutils import Euler, Matrix, Vector
@@ -1757,40 +1757,46 @@ def build_all_models(pack_dir: Path) -> None:
         def _make_ith_plinth(self, seed: int) -> dict:
             """256x256 Clean matte dark anodized architectural charcoal-bronze toe-kick plinth & recessed housing."""
             S = 256
+            yy, xx = np.mgrid[0:S, 0:S].astype(np.float32) / S
             br = brushed_noise(S, S, seed, horiz=True)
             n = fbm(S, S, seed + 7, 4)
-            h = np.clip(0.50 + 0.10 * br + 0.06 * n, 0.05, 0.96)
+            seam = ((np.abs((xx * 2.0) % 1.0 - 0.5) > 0.475) | (np.abs(yy - 0.20) < 0.018) | (np.abs(yy - 0.80) < 0.018)).astype(np.float32)
+            flute = (0.5 + 0.5 * np.sin(yy * math.tau * 8.0)) * 0.14
+            h = np.clip(0.54 + 0.14 * br + 0.12 * n + flute - 0.36 * seam, 0.05, 0.96)
             alb = np.zeros((S, S, 3), dtype=np.float32)
-            alb[:, :, 0] = np.clip(0.14 + 0.04 * br, 0.06, 0.24)
-            alb[:, :, 1] = np.clip(0.15 + 0.04 * br, 0.06, 0.25)
-            alb[:, :, 2] = np.clip(0.165 + 0.04 * br, 0.07, 0.27)
+            alb[:, :, 0] = np.clip(0.14 + 0.04 * br - 0.04 * seam, 0.05, 0.24)
+            alb[:, :, 1] = np.clip(0.15 + 0.04 * br - 0.04 * seam, 0.05, 0.25)
+            alb[:, :, 2] = np.clip(0.165 + 0.04 * br - 0.04 * seam, 0.06, 0.27)
             orm = np.zeros((S, S, 3), dtype=np.float32)
-            orm[:, :, 0] = np.clip(0.86 + 0.10 * n, 0.60, 1.0)
-            orm[:, :, 1] = np.clip(0.44 + 0.12 * (1.0 - br), 0.34, 0.60)
-            orm[:, :, 2] = np.full((S, S), 0.72, dtype=np.float32)
+            orm[:, :, 0] = np.clip(0.90 - 0.32 * seam + 0.08 * n, 0.48, 1.0)
+            orm[:, :, 1] = np.clip(0.42 + 0.14 * (1.0 - br) + 0.12 * seam, 0.32, 0.68)
+            orm[:, :, 2] = np.clip(0.74 - 0.20 * seam, 0.45, 0.84)
             return dict(
                 albedo=np.clip(alb * 255.0, 0, 255).astype(np.uint8),
-                normal=height_to_normal(h, strength=1.6),
+                normal=height_to_normal(h, strength=3.4),
                 orm=np.clip(orm * 255.0, 0, 255).astype(np.uint8),
             )
 
         def _make_ith_pipe(self, seed: int) -> dict:
             """256x256 Clean freshly brushed satin copper-titanium irrigation lines, manifold collars & power conduits."""
             S = 256
+            yy, xx = np.mgrid[0:S, 0:S].astype(np.float32) / S
             br = brushed_noise(S, S, seed, horiz=False)
             n = fbm(S, S, seed + 17, 4)
-            h = np.clip(0.52 + 0.10 * br + 0.04 * n, 0.05, 0.96)
+            collar = (np.abs((yy * 4.0) % 1.0 - 0.5) > 0.43).astype(np.float32)
+            rib = (0.5 + 0.5 * np.sin(xx * math.tau * 6.0)) * 0.12
+            h = np.clip(0.50 + 0.14 * br + 0.10 * n + rib + 0.28 * collar, 0.05, 0.96)
             alb = np.zeros((S, S, 3), dtype=np.float32)
-            alb[:, :, 0] = np.clip(0.56 + 0.08 * br, 0.25, 0.66)
-            alb[:, :, 1] = np.clip(0.45 + 0.07 * br, 0.20, 0.56)
-            alb[:, :, 2] = np.clip(0.36 + 0.06 * br, 0.16, 0.46)
+            alb[:, :, 0] = np.clip(0.56 + 0.08 * br - 0.06 * collar, 0.25, 0.66)
+            alb[:, :, 1] = np.clip(0.45 + 0.07 * br - 0.05 * collar, 0.20, 0.56)
+            alb[:, :, 2] = np.clip(0.36 + 0.06 * br - 0.04 * collar, 0.16, 0.46)
             orm = np.zeros((S, S, 3), dtype=np.float32)
-            orm[:, :, 0] = np.clip(0.92 + 0.08 * n, 0.70, 1.0)
-            orm[:, :, 1] = np.clip(0.24 + 0.10 * (1.0 - br), 0.18, 0.38)
-            orm[:, :, 2] = np.full((S, S), 0.88, dtype=np.float32)
+            orm[:, :, 0] = np.clip(0.92 - 0.18 * collar + 0.06 * n, 0.64, 1.0)
+            orm[:, :, 1] = np.clip(0.24 + 0.12 * (1.0 - br) + 0.10 * collar, 0.18, 0.46)
+            orm[:, :, 2] = np.clip(0.88 - 0.10 * collar, 0.72, 0.94)
             return dict(
                 albedo=np.clip(alb * 255.0, 0, 255).astype(np.uint8),
-                normal=height_to_normal(h, strength=1.6),
+                normal=height_to_normal(h, strength=3.4),
                 orm=np.clip(orm * 255.0, 0, 255).astype(np.uint8),
             )
 
@@ -1798,24 +1804,28 @@ def build_all_models(pack_dir: Path) -> None:
             """256x256 Precision architectural bronze louvers over warm-daylight botanical grow-lamp diffuser."""
             S = 256
             yy, xx = np.mgrid[0:S, 0:S].astype(np.float32) / S
+            n_lv = fbm(S, S, 863, 4)
             louver = (np.sin(xx * math.tau * 12.0) > 0.34) | (yy < 0.18) | (yy > 0.82)
+            lv_f = louver.astype(np.float32)
+            h_lv = np.clip(0.32 + 0.46 * lv_f + 0.12 * n_lv, 0.05, 0.96)
             alb = np.zeros((S, S, 3), dtype=np.float32)
             em = np.zeros((S, S, 3), dtype=np.float32)
-            alb[:, :, 0] = np.where(louver, 0.24, 0.58)
-            alb[:, :, 1] = np.where(louver, 0.20, 0.64)
-            alb[:, :, 2] = np.where(louver, 0.16, 0.50)
-            em[:, :, 0] = np.where(louver, 0.0, 0.50)
-            em[:, :, 1] = np.where(louver, 0.0, 0.58)
-            em[:, :, 2] = np.where(louver, 0.0, 0.42)
+            alb[:, :, 0] = np.where(louver, 0.24, 0.66)
+            alb[:, :, 1] = np.where(louver, 0.20, 0.72)
+            alb[:, :, 2] = np.where(louver, 0.16, 0.58)
+            em[:, :, 0] = np.where(louver, 0.0, 0.64)
+            em[:, :, 1] = np.where(louver, 0.0, 0.72)
+            em[:, :, 2] = np.where(louver, 0.0, 0.54)
             orm = np.zeros((S, S, 3), dtype=np.float32)
-            orm[:, :, 0] = 0.92
-            orm[:, :, 1] = np.where(louver, 0.34, 0.32)
+            orm[:, :, 0] = np.clip(0.92 - 0.18 * (1.0 - lv_f), 0.64, 1.0)
+            orm[:, :, 1] = np.clip(np.where(louver, 0.34 + 0.10 * n_lv, 0.26 + 0.08 * n_lv), 0.18, 0.52)
             orm[:, :, 2] = np.where(louver, 0.82, 0.0)
             return dict(
                 albedo=np.clip(alb * 255.0, 0, 255).astype(np.uint8),
+                normal=height_to_normal(h_lv, strength=3.0),
                 orm=np.clip(orm * 255.0, 0, 255).astype(np.uint8),
                 emissive=np.clip(em * 255.0, 0, 255).astype(np.uint8),
-                emissive_strength=1.15,
+                emissive_strength=0.72,
             )
 
         def _build_specs(self) -> None:
@@ -2875,6 +2885,9 @@ def build_all_models(pack_dir: Path) -> None:
     with tempfile.TemporaryDirectory(prefix="pr_tel_dxun_") as tmp:
         cache = DxunFloraMaterialCache(Path(tmp))
         for fname, fn, min_z in builders:
+            stem = Path(fname).stem
+            if only_stems and stem not in only_stems:
+                continue
             clear_scene()
             cache.reset_for_scene()
             objs = fn(cache)
@@ -2931,17 +2944,19 @@ def main() -> None:
     ap.add_argument("--textures-only", action="store_true")
     ap.add_argument("--models-only", action="store_true")
     ap.add_argument("--pack-dir", type=str, default=None)
+    ap.add_argument("--only", type=str, default="", help="Optional comma-separated GLB stems to build")
     args = ap.parse_args(argv)
 
     pack_dir = resolve_pack_dir(args.pack_dir)
+    only_stems = {s.strip() for s in args.only.split(",") if s.strip()} if args.only else None
     print(f"Target pack dir: {pack_dir}")
 
     if not args.models_only:
         print("=== Building 16 room-scoped 1024x1024 Dxun/Onderon botanical textures ===")
         build_all_textures(pack_dir)
     if not args.textures_only:
-        print("=== Building 9 lean closed-manifold 3D PBR flora & Ithorian terraforming GLBs ===")
-        build_all_models(pack_dir)
+        print("=== Building lean closed-manifold 3D PBR flora & Ithorian terraforming GLBs ===")
+        build_all_models(pack_dir, only_stems=only_stems)
 
 
 if __name__ == "__main__":

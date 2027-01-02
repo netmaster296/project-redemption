@@ -1359,7 +1359,7 @@ def _build_all_blender_models(models_dir: Path) -> None:
             tex_e = nt.nodes.new("ShaderNodeTexImage")
             tex_e.image = write_and_pack(f"{name}_em", emissive, tmp_dir, non_color=False)
             nt.links.new(tex_e.outputs["Color"], bsdf.inputs["Emission Color"])
-            bsdf.inputs["Emission Strength"].default_value = emissive_strength
+            bsdf.inputs["Emission Strength"].default_value = min(float(emissive_strength), 0.72)
         return mat
 
     # Lean 512px PBR textures cached on disk in tmp_dir across all 9 model builds for speed
@@ -1483,18 +1483,19 @@ def _build_all_blender_models(models_dir: Path) -> None:
         ], axis=-1)
         tex_cache["speeder_hull"] = (np.clip(al_spd, 0, 1), height_to_normal(h_steel, 2.2), orm_spd, None)
 
-        # 8. Dark Tinted Transparisteel Cockpit Canopy
+        # 8. Dark Tinted Transparisteel Cockpit Canopy (subtle micro-wear & polish variation)
         al_glass = np.stack([
-            np.full((S, S), 0.05, dtype=np.float32),
-            np.full((S, S), 0.08, dtype=np.float32),
-            np.full((S, S), 0.11, dtype=np.float32),
+            np.clip(0.045 + 0.025 * brush + 0.015 * n1, 0.0, 1.0),
+            np.clip(0.075 + 0.030 * brush + 0.018 * n1, 0.0, 1.0),
+            np.clip(0.105 + 0.035 * brush + 0.022 * n1, 0.0, 1.0),
         ], axis=-1)
         orm_glass = np.stack([
-            np.ones((S, S), dtype=np.float32),
-            np.full((S, S), 0.12, dtype=np.float32),
-            np.full((S, S), 0.20, dtype=np.float32),
+            np.clip(0.94 + 0.06 * n1, 0.85, 1.0),
+            np.clip(0.08 + 0.12 * (1.0 - brush) + 0.06 * grime, 0.06, 0.28),
+            np.clip(0.16 + 0.10 * brush, 0.10, 0.30),
         ], axis=-1)
-        tex_cache["canopy_glass"] = (al_glass, None, orm_glass, None)
+        nrm_glass = height_to_normal(0.5 + 0.12 * brush + 0.10 * n1, 1.6)
+        tex_cache["canopy_glass"] = (al_glass, nrm_glass, orm_glass, None)
 
         # 9. Copper / Insulated Fuel & Power Conduit
         al_copper = np.stack([
@@ -1520,7 +1521,14 @@ def _build_all_blender_models(models_dir: Path) -> None:
             np.clip(dial_bg * 0.94 * (1.0 - ticks * 0.75) * (1.0 - needle * 0.85) * (1.0 - red_zone * 0.7), 0, 1),
             np.clip(dial_bg * 0.80 * (1.0 - ticks * 0.75) * (1.0 - needle * 0.85) * (1.0 - red_zone * 0.8), 0, 1),
         ], axis=-1)
-        tex_cache["gauge_dial"] = (al_gauge, None, None, al_gauge * 0.35)
+        bezel_rim = (rc >= 0.42).astype(np.float32)
+        nrm_gauge = height_to_normal(0.45 + 0.40 * bezel_rim + 0.10 * n1, 2.4)
+        orm_gauge = np.stack([
+            np.clip(0.86 + 0.14 * (1.0 - bezel_rim), 0.55, 1.0),
+            np.clip(0.14 + 0.34 * bezel_rim + 0.12 * n1, 0.10, 0.65),
+            np.clip(0.08 + 0.72 * bezel_rim, 0.05, 0.85),
+        ], axis=-1)
+        tex_cache["gauge_dial"] = (al_gauge, nrm_gauge, orm_gauge, al_gauge * 0.35)
 
         # 11. Emissive Prop Faces (Crisp Canon Aurebesh + Star Wars Iconography!)
         # Marquee face (Cantina / Juma Juice Chalice, Hutt Gold + Crimson-Amber, 3.16x0.94m face -> aspect_x=2.6)
@@ -1592,9 +1600,9 @@ def _build_all_blender_models(models_dir: Path) -> None:
             is_blend = al.shape[-1] == 4
             is_em = em is not None
             double_s = is_blend or k in ("canvas_tarp", "corrugated", "marquee_face", "reclaimed_sign", "bounty_screen")
-            em_str = 1.65 if is_em else 0.0
+            em_str = 0.70 if is_em else 0.0
             if k in ("em_headlight", "em_crimson"):
-                em_str = 2.10
+                em_str = 0.72
             elif k == "gauge_dial":
                 em_str = 0.55
             out[k] = make_pbr_mat(
@@ -1614,6 +1622,24 @@ def _build_all_blender_models(models_dir: Path) -> None:
 
     # --- BMesh Sculpting Primitives (Clean Triangulated Outward-Normal Meshes) ---
 
+    def ensure_positive_uvs(bm: bmesh.types.BMesh) -> None:
+        uv_l = bm.loops.layers.uv.active
+        if uv_l is None:
+            return
+        for face in bm.faces:
+            loops = list(face.loops)
+            if len(loops) < 3:
+                continue
+            area2 = 0.0
+            for i in range(len(loops)):
+                u0, v0 = loops[i][uv_l].uv
+                u1, v1 = loops[(i + 1) % len(loops)][uv_l].uv
+                area2 += u0 * v1 - u1 * v0
+            if area2 < -1e-9:
+                for loop in loops:
+                    u, v = loop[uv_l].uv
+                    loop[uv_l].uv = (-u, v)
+
     def auto_box_uv(bm: bmesh.types.BMesh, scale: float = 0.65) -> None:
         uv_l = bm.loops.layers.uv.verify()
         for face in bm.faces:
@@ -1628,6 +1654,7 @@ def _build_all_blender_models(models_dir: Path) -> None:
                 else:
                     u, v = co.x * scale, co.z * scale
                 loop[uv_l].uv = (u, v)
+        ensure_positive_uvs(bm)
 
     def merge_sub(parent: bmesh.types.BMesh, sub: bmesh.types.BMesh, recalc: bool = True) -> None:
         if recalc and len(sub.faces) > 2:
@@ -1645,6 +1672,7 @@ def _build_all_blender_models(models_dir: Path) -> None:
         if recalc and len(bm.faces) > 2:
             bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
         bmesh.ops.triangulate(bm, faces=bm.faces)
+        ensure_positive_uvs(bm)
         for f in bm.faces:
             f.smooth = smooth
         mesh = bpy.data.meshes.new(name)
@@ -2494,10 +2522,29 @@ def _build_all_blender_models(models_dir: Path) -> None:
             g["scenes"][0].setdefault("extras", {})["odyssey_z_up"] = True
 
         # Attach explicit per-material `uv_scroll`, `pulse_hz`, `emissive_boost` extras
+        # and enforce Entry #153 bloom-safe emissive clamp (`emissiveFactor <= 0.72`, `emissiveStrength <= 1.0`).
         for m in g.get("materials", []):
             mname = m.get("name", "")
             if mname in mat_extras:
                 m.setdefault("extras", {}).update(mat_extras[mname])
+            ef = m.get("emissiveFactor")
+            if isinstance(ef, list):
+                m["emissiveFactor"] = [min(float(v), 0.72) for v in ef]
+            exts = m.get("extensions")
+            if isinstance(exts, dict) and "KHR_materials_emissive_strength" in exts:
+                es = exts["KHR_materials_emissive_strength"]
+                if isinstance(es, dict) and float(es.get("emissiveStrength", 1.0)) > 1.0:
+                    del exts["KHR_materials_emissive_strength"]
+                if not exts:
+                    del m["extensions"]
+        if isinstance(g.get("extensionsUsed"), list):
+            if not any(
+                isinstance(m.get("extensions"), dict) and "KHR_materials_emissive_strength" in m["extensions"]
+                for m in g.get("materials", [])
+            ):
+                g["extensionsUsed"] = [e for e in g["extensionsUsed"] if e != "KHR_materials_emissive_strength"]
+                if not g["extensionsUsed"]:
+                    del g["extensionsUsed"]
 
         json_bytes = json.dumps(g, separators=(",", ":")).encode("utf-8")
         while len(json_bytes) % 4 != 0:

@@ -422,20 +422,20 @@ class CantinaMaterialCache:
         for c in range(3):
             base = rgb[c] * (0.25 + 0.75 * filled) * grad + bubbles * 0.18 + meniscus * 0.20
             albedo[:, :, c] = np.clip(base, 0.04, 0.72)
-            # Gentle smoky-cantina internal backlight (strictly <= 0.58 linear -> zero bloom halo!)
-            emissive[:, :, c] = np.clip(rgb[c] * (0.52 * filled + 0.28 * bubbles + 0.22 * meniscus), 0.0, 0.62)
+            # Gentle smoky-cantina internal backlight (strictly bloom-safe at emissive_strength=0.70!)
+            emissive[:, :, c] = np.clip(rgb[c] * (0.64 * filled + 0.34 * bubbles + 0.28 * meniscus), 0.0, 0.78)
 
-        hmap = np.clip(0.5 + bubbles * 0.25 + (n1 - 0.5) * 0.10, 0.0, 1.0)
+        hmap = np.clip(0.5 + bubbles * 0.25 + (n1 - 0.5) * 0.14, 0.0, 1.0)
         orm = np.zeros((S, S, 3), dtype=np.float32)
-        orm[:, :, 0] = 0.92
-        orm[:, :, 1] = 0.14  # Smooth cylindrical borosilicate glass tube
-        orm[:, :, 2] = 0.05
+        orm[:, :, 0] = np.clip(0.88 + 0.10 * n1, 0.74, 1.0)
+        orm[:, :, 1] = np.clip(0.11 + 0.11 * n1 + 0.06 * bubbles, 0.08, 0.28)
+        orm[:, :, 2] = np.clip(0.04 + 0.04 * (1.0 - filled), 0.02, 0.10)
         return {
             "albedo": albedo,
-            "normal": height_to_normal(hmap, strength=1.0),
+            "normal": height_to_normal(hmap, strength=1.4),
             "orm": orm,
             "emissive": emissive,
-            "emissive_strength": 1.0,
+            "emissive_strength": 0.70,
             "metallic": 1.0,
             "roughness": 1.0,
         }
@@ -480,17 +480,17 @@ class CantinaMaterialCache:
         for c in range(3):
             sig = cyan_mask * cyan_rgb[c] + amber_mask * amber_rgb[c]
             albedo[:, :, c] = np.clip(albedo[:, :, c] + sig * 0.75, 0.02, 0.72)
-            emissive[:, :, c] = np.clip(sig * 0.68, 0.0, 0.66)
+            emissive[:, :, c] = np.clip(sig * 0.84, 0.0, 0.82)
 
         orm = np.zeros((S, S, 3), dtype=np.float32)
         orm[:, :, 0] = 0.96
-        orm[:, :, 1] = 0.16
+        orm[:, :, 1] = np.clip(0.14 + 0.08 * (1.0 - scan), 0.10, 0.24)
         orm[:, :, 2] = 0.02
         return {
             "albedo": albedo,
             "orm": orm,
             "emissive": emissive,
-            "emissive_strength": 1.0,
+            "emissive_strength": 0.70,
             "metallic": 1.0,
             "roughness": 1.0,
         }
@@ -1588,7 +1588,16 @@ def build_pr_env_pazaak_deck(cache: CantinaMaterialCache) -> list[bpy.types.Obje
 # ==============================================================================
 
 def main() -> None:
-    models_dir = REPO_ROOT / "pack" / "models"
+    import argparse
+
+    argv = sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else []
+    ap = argparse.ArgumentParser(description="Build Telos Cantina Barware, Hardware & Pazaak Deck GLBs")
+    ap.add_argument("--pack-dir", type=Path, default=REPO_ROOT / "pack")
+    ap.add_argument("--only", type=str, default="", help="Optional comma-separated GLB stems to build")
+    args = ap.parse_args(argv)
+    only_stems = {s.strip() for s in args.only.split(",") if s.strip()} if args.only else None
+
+    models_dir = args.pack_dir.resolve() / "models"
     builders = [
         # Room-space models keep exact unshifted coordinates (`target_min_z=None`)!
         ("pr_tel_cantina_barware.glb", build_pr_tel_cantina_barware, None),
@@ -1600,6 +1609,8 @@ def main() -> None:
     with tempfile.TemporaryDirectory(prefix="pr_cantina_bar_") as tmp:
         cache = CantinaMaterialCache(Path(tmp))
         for fname, fn, min_z in builders:
+            if only_stems and Path(fname).stem not in only_stems:
+                continue
             clear_scene()
             cache.reset_for_scene()
             objs = fn(cache)

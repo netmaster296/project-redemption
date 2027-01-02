@@ -126,8 +126,27 @@ def build_pbr_material(
         tex_em = nt.nodes.new("ShaderNodeTexImage")
         tex_em.image = write_png_and_load(f"{name}_em", emissive, tmp_dir, non_color=False)
         nt.links.new(tex_em.outputs["Color"], bsdf.inputs["Emission Color"])
-        bsdf.inputs["Emission Strength"].default_value = emissive_strength
+        bsdf.inputs["Emission Strength"].default_value = min(float(emissive_strength), 0.72)
     return mat
+
+
+def ensure_positive_uvs(bm: bmesh.types.BMesh) -> None:
+    uv_layer = bm.loops.layers.uv.active
+    if uv_layer is None:
+        return
+    for face in bm.faces:
+        loops = list(face.loops)
+        if len(loops) < 3:
+            continue
+        area2 = 0.0
+        for i in range(len(loops)):
+            u0, v0 = loops[i][uv_layer].uv
+            u1, v1 = loops[(i + 1) % len(loops)][uv_layer].uv
+            area2 += u0 * v1 - u1 * v0
+        if area2 < -1e-9:
+            for loop in loops:
+                u, v = loop[uv_layer].uv
+                loop[uv_layer].uv = (-u, v)
 
 
 def auto_box_uv(bm: bmesh.types.BMesh, scale: float = 0.6) -> None:
@@ -140,11 +159,13 @@ def auto_box_uv(bm: bmesh.types.BMesh, scale: float = 0.6) -> None:
             lp[uv_layer].uv = (co.x * scale, co.y * scale) if (az >= ax and az >= ay) else (
                 (co.y * scale, co.z * scale) if ax >= ay else (co.x * scale, co.z * scale)
             )
+    ensure_positive_uvs(bm)
 
 
 def make_mesh_obj(name: str, bm: bmesh.types.BMesh, mat: bpy.types.Material, smooth: bool = False) -> bpy.types.Object:
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
     bmesh.ops.triangulate(bm, faces=bm.faces)
+    ensure_positive_uvs(bm)
     for f in bm.faces:
         f.smooth = smooth
     mesh = bpy.data.meshes.new(name)
@@ -232,17 +253,41 @@ def build_tactical_holo(tmp_dir: Path) -> list[bpy.types.Object]:
     orm_obs = np.stack([np.clip(0.92 - 0.4 * seams, 0.35, 1.0), np.clip(0.26 + 0.22 * (1 - n1) + 0.24 * seams, 0.15, 0.82), np.clip(0.86 - 0.3 * seams, 0.4, 0.96)], axis=-1)
     m_obs = build_pbr_material("pr_th_obs", tmp_dir, b_obs, height_to_normal(0.5 + 0.15 * n1 - 0.4 * seams, 2.8), orm_obs)
 
-    # 2. Jedi General Burnished Gold Trim
+    # 2. Jedi General Burnished Gold Trim (crisp Republic filigree grooves + beveled inlays)
     nb = _fbm(S, S, 331, 5)
-    b_gold = np.stack([0.88 + 0.10 * nb, 0.68 + 0.12 * nb, 0.24 + 0.08 * nb], axis=-1)
-    orm_g = np.stack([np.clip(0.90 + 0.10 * nb, 0.5, 1.0), np.clip(0.16 + 0.16 * (1 - nb), 0.10, 0.42), np.full((S, S), 0.96, dtype=np.float32)], axis=-1)
-    m_gold = build_pbr_material("pr_th_gold", tmp_dir, b_gold, height_to_normal(0.5 + 0.16 * nb, 2.2), orm_g)
+    filigree = np.maximum(
+        (np.abs((xx * 4.0) % 1.0 - 0.5) > 0.455).astype(np.float32),
+        (np.abs((yy * 4.0) % 1.0 - 0.5) > 0.455).astype(np.float32),
+    )
+    h_gold = np.clip(0.50 + 0.24 * nb - 0.34 * filigree + 0.14 * np.sin(xx * math.tau * 8.0), 0.0, 1.0)
+    b_gold = np.stack([
+        0.84 + 0.12 * nb - 0.16 * filigree,
+        0.64 + 0.12 * nb - 0.14 * filigree,
+        0.22 + 0.08 * nb - 0.06 * filigree,
+    ], axis=-1)
+    orm_g = np.stack([
+        np.clip(0.90 - 0.32 * filigree + 0.10 * nb, 0.45, 1.0),
+        np.clip(0.16 + 0.20 * (1 - nb) + 0.22 * filigree, 0.10, 0.58),
+        np.clip(0.94 - 0.20 * filigree, 0.65, 0.96),
+    ], axis=-1)
+    m_gold = build_pbr_material("pr_th_gold", tmp_dir, np.clip(b_gold, 0, 1), height_to_normal(h_gold, 3.4), orm_g)
 
-    # 3. Glowing Sapphire-Cyan & Gold Tactical Emissives
-    c_sap = np.broadcast_to(np.array([0.18, 0.88, 1.00], dtype=np.float32), (64, 64, 3)).copy()
-    m_cyan = build_pbr_material("pr_th_cyan", tmp_dir, c_sap, emissive=c_sap, emissive_strength=2.9, metallic=0.1, roughness=0.16)
-    c_gld = np.broadcast_to(np.array([1.00, 0.78, 0.22], dtype=np.float32), (64, 64, 3)).copy()
-    m_g_em = build_pbr_material("pr_th_g_em", tmp_dir, c_gld, emissive=c_gld, emissive_strength=2.8, metallic=0.1, roughness=0.16)
+    # 3. Glowing Sapphire-Cyan & Gold Tactical Emissives (faceted emitter lenses + varied ORM)
+    Se = 256
+    ye, xe = np.mgrid[0:Se, 0:Se].astype(np.float32) / float(Se)
+    ne = _fbm(Se, Se, 347, 4)
+    lens_r = 0.5 + 0.5 * np.sin(np.sqrt((xe - 0.5) ** 2 + (ye - 0.5) ** 2) * math.tau * 10.0)
+    h_em = np.clip(0.32 + 0.40 * lens_r + 0.28 * ne, 0.0, 1.0)
+    nrm_em = height_to_normal(h_em, 3.0)
+    orm_em = np.stack([
+        np.clip(0.84 + 0.16 * h_em, 0.55, 1.0),
+        np.clip(0.12 + 0.22 * (1.0 - lens_r) + 0.10 * ne, 0.08, 0.48),
+        np.clip(0.08 + 0.14 * lens_r, 0.05, 0.28),
+    ], axis=-1)
+    c_sap = np.clip(np.array([0.18, 0.88, 1.00], dtype=np.float32)[None, None, :] * (0.76 + 0.28 * h_em[:, :, None]), 0.0, 1.0)
+    m_cyan = build_pbr_material("pr_th_cyan", tmp_dir, c_sap, normal=nrm_em, orm=orm_em, emissive=c_sap, emissive_strength=0.72)
+    c_gld = np.clip(np.array([1.00, 0.78, 0.22], dtype=np.float32)[None, None, :] * (0.76 + 0.28 * h_em[:, :, None]), 0.0, 1.0)
+    m_g_em = build_pbr_material("pr_th_g_em", tmp_dir, c_gld, normal=nrm_em, orm=orm_em, emissive=c_gld, emissive_strength=0.72)
 
     # 4. Translucent Tactical Battle-Grid Hologram (Concentric Fleet Rings + Crosshair + Tactical Vectors!)
     r = np.sqrt((xx - 0.5) ** 2 + (yy_up - 0.5) ** 2)
@@ -260,7 +305,7 @@ def build_tactical_holo(tmp_dir: Path) -> list[bpy.types.Object]:
     ], axis=-1)
     m_holo = build_pbr_material(
         "pr_th_holo", tmp_dir, np.concatenate([np.clip(h_rgb, 0, 1), al[:, :, None]], axis=-1),
-        emissive=np.clip(h_rgb * al[:, :, None], 0, 1), emissive_strength=2.8,
+        emissive=np.clip(h_rgb * al[:, :, None], 0, 1), emissive_strength=0.72,
         metallic=0.0, roughness=0.14, alpha_mode="BLEND", double_sided=True
     )
 
