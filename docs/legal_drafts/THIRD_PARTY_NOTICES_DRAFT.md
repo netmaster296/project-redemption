@@ -14,7 +14,7 @@
 ## Deterministic Generation Provenance
 
 - **Source Lockfile:** `engine/Cargo.lock`
-- **Lockfile SHA-256:** `5c128db0331801243d41d28617e1f3161b1cf91578b0ecbf9bee655e91c91024`
+- **Lockfile SHA-256:** `b0d1ee0584474c274114ff1e2d55cdb3368156169505000cc1fef58a1ab93b22`
 - **Workspace Crates Parsed:** `32`
 - **Direct External Crates:** `11`
 - **Total Resolved External Packages:** `322`

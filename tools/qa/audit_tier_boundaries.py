@@ -128,7 +128,7 @@ FORBIDDEN_TIER2_SUBSTRING_LITERALS: tuple[str, ...] = (
     "savegame.sav",
     "savenfo.res",
     "chitin.key",
-    "swkotor2.ini",
+    "swkotor2",
     "dialog.tlk",
     "globalvars.res",
 )
@@ -175,12 +175,16 @@ FORBIDDEN_TIER2_WORD_RE = re.compile(
     re.IGNORECASE,
 )
 
+TIER2_NAMED_CRATES: frozenset[str] = frozenset({"redemption-lobby"})
 TSL_IDENT_RE = re.compile(r"\btsl_[a-z0-9_]+\b")
 TIER3_IDENT_RE = re.compile(r"\b(?:pr_redemption_[a-z0-9_]+|redemption_official)\b")
 TIER2_IDENT_RE = re.compile(
     r"\b(?:"
-    + "|".join(re.escape(c.replace("-", "_")) for c in sorted(CANONICAL_TIER2_CRATES))
+    + "|".join(re.escape(c.replace("-", "_")) for c in sorted(CANONICAL_TIER2_CRATES | TIER2_NAMED_CRATES))
     + r")\b"
+)
+TIER3_FORBIDDEN_PR_IMPORT_RE = re.compile(
+    r"(?:\b(?:use|extern\s+crate)\s+(?:::\s*)?(pr_[a-z0-9_]+)\b|(?<![A-Za-z0-9_])(pr_[a-z0-9_]+)::)"
 )
 PR_GLOBAL_KEY_RE = re.compile(r"(?<![A-Za-z0-9_])PR_[A-Z0-9_]+(?![A-Za-z0-9_])")
 PROPRIETARY_LICENSE_TOKEN_RE = re.compile(r"LICENSE[-_]PROPRIETARY", re.IGNORECASE)
@@ -590,14 +594,37 @@ def scan_rust_file_for_tier2_leaks(
     }
 
 
-def classify_crate_tier(pkg_name: str, cargo_toml_path: Path, public_engine_dir: Path | None) -> str:
+def is_tier2_crate_name(name: str) -> bool:
+    """Returns True if name is a private Tier 2 reusable foundation crate (pr-* non-redemption, or redemption-lobby)."""
+    return (bool(PR_CRATE_NAME_RE.match(name)) and not bool(TIER3_CRATE_NAME_RE.match(name))) or (
+        name in TIER2_NAMED_CRATES
+    )
+
+
+def is_public_forbidden_crate_ref(name: str) -> bool:
+    """Returns True if name is forbidden inside public Tier 1 engine/ manifests."""
+    return (
+        bool(PR_CRATE_NAME_RE.match(name))
+        or (name in TIER2_NAMED_CRATES)
+        or (name == COMPOSITION_ROOT_CRATE_NAME)
+    )
+
+
+def classify_crate_tier(
+    pkg_name: str,
+    cargo_toml_path: Path,
+    public_engine_dir: Path | None,
+    origin_hint: str | None = None,
+) -> str:
     """Classifies a crate as tier1, tier2, tier3, composition_root, or unknown."""
     if pkg_name == COMPOSITION_ROOT_CRATE_NAME:
         return "composition_root"
     if TIER3_CRATE_NAME_RE.match(pkg_name):
         return "tier3"
-    if PR_CRATE_NAME_RE.match(pkg_name):
+    if is_tier2_crate_name(pkg_name):
         return "tier2"
+    if origin_hint in ("tier2", "tier3"):
+        return origin_hint
     if public_engine_dir is not None:
         try:
             cargo_toml_path.resolve().relative_to(public_engine_dir.resolve())
@@ -609,16 +636,14 @@ def classify_crate_tier(pkg_name: str, cargo_toml_path: Path, public_engine_dir:
     return "unknown"
 
 
-def is_tier2_crate_name(name: str) -> bool:
-    """Returns True if name is a private Tier 2 reusable foundation crate (pr-*, NOT pr-redemption-*)."""
-    return bool(PR_CRATE_NAME_RE.match(name)) and not bool(TIER3_CRATE_NAME_RE.match(name))
-
-
-def discover_extra_crates(search_roots: list[Path], already_seen: set[Path]) -> list[Path]:
-    """Finds Cargo.toml manifests under Tier 2/3/composition roots (skipping target/ and .git/)."""
-    found: list[Path] = []
+def discover_extra_crates(
+    search_roots: list[tuple[Path, str | None]],
+    already_seen: set[Path],
+) -> list[tuple[Path, str | None]]:
+    """Finds (Cargo.toml, origin_hint) under Tier 2/3/composition roots (skipping target/ and .git/)."""
+    found: list[tuple[Path, str | None]] = []
     skip_dirs = {"target", ".git", "node_modules", "__pycache__", ".venv", "venv"}
-    for root in search_roots:
+    for root, hint in search_roots:
         if not root.is_dir():
             continue
         for cur, dirs, files in os.walk(root):
@@ -627,7 +652,7 @@ def discover_extra_crates(search_roots: list[Path], already_seen: set[Path]) -> 
                 ct = (Path(cur) / "Cargo.toml").resolve()
                 if ct not in already_seen:
                     already_seen.add(ct)
-                    found.append(ct)
+                    found.append((ct, hint))
     return found
 
 
@@ -699,12 +724,16 @@ def check_git_sole_author(repo: Path) -> dict[str, Any]:
 
 def parse_cargo_lock(lock_path: Path) -> tuple[list[dict[str, Any]], list[dict[str, Any]], str]:
     """
-    Parses engine/Cargo.lock.
+    Parses engine/Cargo.lock using canonical LF bytes (stripping any UTF-8 BOM and
+    normalizing CRLF -> LF) so lockfile SHA-256 is 100% deterministic across OS checkouts.
     Returns (workspace_packages, external_packages, sha256_hex).
     """
     raw = lock_path.read_bytes()
-    sha256_hex = hashlib.sha256(raw).hexdigest()
-    text = raw[3:].decode("utf-8", errors="replace") if raw.startswith(b"\xef\xbb\xbf") else raw.decode("utf-8", errors="replace")
+    if raw.startswith(b"\xef\xbb\xbf"):
+        raw = raw[3:]
+    canonical = raw.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+    sha256_hex = hashlib.sha256(canonical).hexdigest()
+    text = canonical.decode("utf-8", errors="replace")
     data = tomllib.loads(text)
     pkgs = data.get("package", [])
     ws: list[dict[str, Any]] = []
@@ -1230,9 +1259,9 @@ def audit_repo(
                             }
                         )
 
-            # Public workspace must NEVER reference any pr-* crate or redemption-official
+            # Public workspace must NEVER reference any pr-* crate, redemption-lobby, or redemption-official
             for sec_label, dep_name in extract_manifest_dep_names(ws_data):
-                if PR_CRATE_NAME_RE.match(dep_name) or dep_name == COMPOSITION_ROOT_CRATE_NAME:
+                if is_public_forbidden_crate_ref(dep_name):
                     blockers["public_pr_crate_refs"].append(
                         {
                             "file": rel_posix(ws_ct, repo),
@@ -1250,11 +1279,7 @@ def audit_repo(
                 for member in members:
                     member_str = str(member)
                     m_base = Path(member_str).name
-                    if (
-                        PR_CRATE_NAME_RE.match(m_base)
-                        or PR_CRATE_NAME_RE.match(member_str)
-                        or m_base == COMPOSITION_ROOT_CRATE_NAME
-                    ):
+                    if is_public_forbidden_crate_ref(m_base) or is_public_forbidden_crate_ref(member_str):
                         blockers["public_pr_crate_refs"].append(
                             {
                                 "file": rel_posix(ws_ct, repo),
@@ -1280,7 +1305,7 @@ def audit_repo(
                         )
                         continue
                     pkg_name = str(m_data.get("package", {}).get("name", m_base))
-                    if PR_CRATE_NAME_RE.match(pkg_name) or pkg_name == COMPOSITION_ROOT_CRATE_NAME:
+                    if is_public_forbidden_crate_ref(pkg_name):
                         blockers["public_pr_crate_refs"].append(
                             {
                                 "file": rel_posix(m_ct, repo),
@@ -1305,7 +1330,7 @@ def audit_repo(
                             }
                         )
                     for sec_label, dep_name in extract_manifest_dep_names(m_data):
-                        if PR_CRATE_NAME_RE.match(dep_name) or dep_name == COMPOSITION_ROOT_CRATE_NAME:
+                        if is_public_forbidden_crate_ref(dep_name):
                             blockers["public_pr_crate_refs"].append(
                                 {
                                     "file": rel_posix(m_ct, repo),
@@ -1327,20 +1352,26 @@ def audit_repo(
                     tier1_manifests.append((pkg_name, m_ct, m_data))
 
     # Discover Tier 2 (private foundation), Tier 3 (open modded experience), & composition root
-    extra_roots: list[Path] = []
+    extra_roots: list[tuple[Path, str | None]] = []
     if tier2_root is not None:
-        extra_roots.append(tier2_root.resolve())
+        extra_roots.append((tier2_root.resolve(), "tier2"))
     if tier3_root is not None:
-        extra_roots.append(tier3_root.resolve())
-    for default_sub in ("crates", "foundation", "enhancements", "modded", "app"):
+        extra_roots.append((tier3_root.resolve(), "tier3"))
+    for default_sub, hint in (
+        ("foundation", "tier2"),
+        ("enhancements", "tier3"),
+        ("modded", "tier3"),
+        ("crates", None),
+        ("app", None),
+    ):
         cand = repo / default_sub
         if cand.is_dir():
-            extra_roots.append(cand.resolve())
+            extra_roots.append((cand.resolve(), hint))
     for child in sorted(repo.iterdir()):
-        if child.is_dir() and (PR_CRATE_NAME_RE.match(child.name) or child.name == COMPOSITION_ROOT_CRATE_NAME):
-            extra_roots.append(child.resolve())
+        if child.is_dir() and is_public_forbidden_crate_ref(child.name):
+            extra_roots.append((child.resolve(), None))
 
-    for ct in discover_extra_crates(extra_roots, seen_manifests):
+    for ct, origin_hint in discover_extra_crates(extra_roots, seen_manifests):
         cdata, cerr, _ = read_toml_file(ct)
         if cerr or cdata is None:
             blockers["structural_errors"].append({"file": rel_posix(ct, repo), "error": cerr or "empty"})
@@ -1349,13 +1380,45 @@ def audit_repo(
         if not isinstance(pkg, dict) or not isinstance(pkg.get("name"), str):
             continue  # virtual workspace Cargo.toml
         pkg_name = pkg["name"]
-        tier = classify_crate_tier(pkg_name, ct, public_engine_dir)
+        tier = classify_crate_tier(pkg_name, ct, public_engine_dir, origin_hint=origin_hint)
+        if origin_hint == "tier2" and tier == "tier3":
+            blockers["tier2_tier3_coupling"].append(
+                {
+                    "crate": pkg_name,
+                    "file": rel_posix(ct, repo),
+                    "detail": "Tier 3 crate placed inside private Tier 2 foundation root",
+                }
+            )
+        if origin_hint == "tier3" and tier == "tier2":
+            blockers["tier3_tier2_source_leaks"].append(
+                {
+                    "crate": pkg_name,
+                    "file": rel_posix(ct, repo),
+                    "issue": "Private Tier 2 crate placed inside open Tier 3 root",
+                }
+            )
         if tier == "tier2":
             tier2_manifests.append((pkg_name, ct, cdata))
         elif tier == "tier3":
             tier3_manifests.append((pkg_name, ct, cdata))
         elif tier == "composition_root":
             comp_root_manifests.append((pkg_name, ct, cdata))
+        elif tier == "tier1":
+            blockers["structural_errors"].append(
+                {
+                    "crate": pkg_name,
+                    "file": rel_posix(ct, repo),
+                    "error": f"Tier 1 crate '{pkg_name}' discovered outside public engine/ workspace",
+                }
+            )
+        else:
+            blockers["structural_errors"].append(
+                {
+                    "crate": pkg_name,
+                    "file": rel_posix(ct, repo),
+                    "error": f"Unclassified crate '{pkg_name}' outside public engine/ cannot be silently skipped",
+                }
+            )
 
     if not tier1_manifests and not tier2_manifests and not tier3_manifests and not comp_root_manifests:
         blockers["structural_errors"].append(
@@ -1518,16 +1581,33 @@ def audit_repo(
                 no_c = strip_rust_comments_preserve_lines(rs_txt)
                 code_only, _ = split_rust_code_and_strings(no_c)
                 for line_no, line in enumerate(code_only.splitlines(), start=1):
+                    reported_on_line: set[str] = set()
                     for m in TIER2_IDENT_RE.finditer(line):
-                        blockers["tier3_tier2_source_leaks"].append(
-                            {
-                                "crate": pkg_name,
-                                "file": rel_posix(p, repo),
-                                "line": line_no,
-                                "ident": m.group(0),
-                                "issue": "Direct private Tier 2 crate import inside open Tier 3 crate",
-                            }
-                        )
+                        ident = m.group(0)
+                        if ident not in reported_on_line:
+                            reported_on_line.add(ident)
+                            blockers["tier3_tier2_source_leaks"].append(
+                                {
+                                    "crate": pkg_name,
+                                    "file": rel_posix(p, repo),
+                                    "line": line_no,
+                                    "ident": ident,
+                                    "issue": "Direct private Tier 2 crate import inside open Tier 3 crate",
+                                }
+                            )
+                    for m in TIER3_FORBIDDEN_PR_IMPORT_RE.finditer(line):
+                        ident = m.group(1) or m.group(2)
+                        if ident and not ident.startswith("pr_redemption_") and ident not in reported_on_line:
+                            reported_on_line.add(ident)
+                            blockers["tier3_tier2_source_leaks"].append(
+                                {
+                                    "crate": pkg_name,
+                                    "file": rel_posix(p, repo),
+                                    "line": line_no,
+                                    "ident": ident,
+                                    "issue": "Direct private pr_* crate import/path inside open Tier 3 crate",
+                                }
+                            )
 
     # ------------------------------------------------------------------
     # 4. Per-Crate Tier-Matching license-file & SPDX Header Hygiene
@@ -1566,6 +1646,7 @@ def audit_repo(
                     }
                 )
         else:
+            low_lic = lic_txt.lower()
             if not PROPRIETARY_LICENSE_TOKEN_RE.search(lic_path.name):
                 blockers["license_file_violations"].append(
                     {
@@ -1575,13 +1656,25 @@ def audit_repo(
                         "issue": f"Private {tier_label} crate must point to LICENSE-PROPRIETARY, got {lic_path.name}",
                     }
                 )
-            if "all rights reserved" not in lic_txt.lower():
+            if "all rights reserved" not in low_lic:
                 blockers["license_file_violations"].append(
                     {
                         "crate": crate_name,
                         "tier": tier_label,
                         "file": manifest_rel,
                         "issue": f"Private {tier_label} license file missing 'All Rights Reserved'",
+                    }
+                )
+            if "excluded entity" not in low_lic or "regulatory capture" not in low_lic:
+                blockers["license_file_violations"].append(
+                    {
+                        "crate": crate_name,
+                        "tier": tier_label,
+                        "file": manifest_rel,
+                        "issue": (
+                            f"Private {tier_label} license file missing mandatory Section 3 "
+                            "Anti-Regulatory-Capture / Excluded Entity reservation"
+                        ),
                     }
                 )
             if "PR-SCL v1.0" in lic_txt and "PROJECT REDEMPTION STRONG-COPYLEFT LICENSE" in lic_txt:
@@ -1883,7 +1976,8 @@ def _build_synthetic_post_split_repo(root: Path) -> None:
     prop_text = (
         "PROJECT REDEMPTION PROPRIETARY FOUNDATION LICENSE\n"
         "Copyright (c) 2026-2027 Jack Thomas Mann, Jr. All Rights Reserved.\n"
-        "No Excluded Entity or Excluded System receives any right or access.\n"
+        "3. ABSOLUTE ANTI-REGULATORY-CAPTURE EXCLUSION:\n"
+        "No Excluded Entity or Excluded System engaging in Regulatory Capture receives any right or access.\n"
     )
     _write_text(root / "LICENSE", pr_scl_text)
     _write_text(root / "foundation" / "LICENSE-PROPRIETARY", prop_text)
@@ -2193,13 +2287,14 @@ def run_self_test() -> int:
             + 'pub const E: &str = "Ebon Hawk";\n'
             + 'pub const F: &str = "lightsaber";\n'
             + 'pub const G: &str = "Peragus";\n'
-            + 'pub const H: &str = "Darth Nihilus";\n',
+            + 'pub const H: &str = "Darth Nihilus";\n'
+            + 'pub const I: &str = "swkotor2.exe";\n',
         )
         rep5 = audit_repo(r5, mode="post-split")
         check(
             "05_post_split_fail_tier2_pr_keys_kotor_and_star_wars_literals",
             rep5["blocker_counts"]["tier2_pr_global_keys"] == 1
-            and rep5["blocker_counts"]["tier2_kotor_literals"] == 8,
+            and rep5["blocker_counts"]["tier2_kotor_literals"] == 9,
             f"pr_keys={rep5['blocker_counts']['tier2_pr_global_keys']} kotor_sw_lits={rep5['blocker_counts']['tier2_kotor_literals']}",
         )
 
@@ -2233,13 +2328,18 @@ def run_self_test() -> int:
         )
         _write_text(
             r7 / "enhancements" / "pr-redemption-campaign" / "src" / "leaked.rs",
-            f"// {SPDX_PROPRIETARY}\nuse pr_hot_reload::tick;\n",
+            (
+                f"// {SPDX_PROPRIETARY}\n"
+                "use pr_hot_reload::tick;\n"
+                "use redemption_lobby::Lobby;\n"
+                "use pr_future_engine::Widget;\n"
+            ),
         )
         (r7 / "enhancements" / "pr-redemption-campaign" / "pr-damage-numbers").mkdir(parents=True)
         rep7 = audit_repo(r7, mode="post-split")
         check(
             "07_post_split_fail_tier3_tier2_source_leak",
-            rep7["blocker_counts"]["tier3_tier2_source_leaks"] >= 4
+            rep7["blocker_counts"]["tier3_tier2_source_leaks"] >= 6
             and rep7["blocker_counts"]["spdx_header_violations"] >= 1,
             f"tier3_leaks={rep7['blocker_counts']['tier3_tier2_source_leaks']} spdx={rep7['blocker_counts']['spdx_header_violations']}",
         )
@@ -2321,7 +2421,10 @@ def run_self_test() -> int:
         r12 = tmp / "t12_standalone_tier2"
         _write_text(
             r12 / "LICENSE-PROPRIETARY",
-            "Copyright (c) 2026-2027 Jack Thomas Mann, Jr. All Rights Reserved.\n",
+            (
+                "Copyright (c) 2026-2027 Jack Thomas Mann, Jr. All Rights Reserved.\n"
+                "No Excluded Entity engaging in Regulatory Capture receives any right or access.\n"
+            ),
         )
         _write_text(
             r12 / "crates" / "pr-hot-reload" / "Cargo.toml",
@@ -2382,26 +2485,105 @@ def run_self_test() -> int:
             f"counts={rep14['blocker_counts']}",
         )
 
-        # 15. Positive PASS: --gen-notices determinism, pure ASCII, 0 BOM, passes post-split validator
+        # 15. Positive PASS: --gen-notices LF == CRLF determinism, pure ASCII, 0 BOM, passes post-split
         r15 = tmp / "t15_gen_notices"
         _build_synthetic_post_split_repo(r15)
-        gen_a = generate_third_party_notices(r15, cargo_home=r15 / "no_cache")
-        gen_b = generate_third_party_notices(r15, cargo_home=r15 / "no_cache")
-        gen_bytes = gen_a.encode("utf-8")
+        gen_lf = generate_third_party_notices(r15, cargo_home=r15 / "no_cache")
+        lock_p = r15 / "engine" / "Cargo.lock"
+        lock_p.write_bytes(lock_p.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
+        gen_crlf = generate_third_party_notices(r15, cargo_home=r15 / "no_cache")
+        gen_bytes = gen_lf.encode("utf-8")
         (r15 / "THIRD_PARTY_NOTICES.txt").unlink()
-        _write_text(r15 / "THIRD_PARTY_NOTICES.md", gen_a)
+        _write_text(r15 / "THIRD_PARTY_NOTICES.md", gen_lf)
         rep15 = audit_repo(r15, mode="post-split")
         check(
-            "15_gen_notices_deterministic_ascii_and_passes_post_split",
-            gen_a == gen_b
+            "15_gen_notices_lf_crlf_deterministic_ascii_and_passes_post_split",
+            gen_lf == gen_crlf
             and not gen_bytes.startswith(b"\xef\xbb\xbf")
             and all(b < 128 for b in gen_bytes)
-            and "DRAFT FOR IP ATTORNEY REVIEW -- NOT YET ACTIVE" in gen_a
-            and "MPL-2.0" in gen_a
-            and "symphonia-bundle-mp3" in gen_a
-            and "Openly Releasable KOTOR II Modded Experience" in gen_a
+            and "DRAFT FOR IP ATTORNEY REVIEW -- NOT YET ACTIVE" in gen_lf
+            and "MPL-2.0" in gen_lf
+            and "symphonia-bundle-mp3" in gen_lf
+            and "Openly Releasable KOTOR II Modded Experience" in gen_lf
             and rep15["total_blockers"] == 0,
-            f"deterministic={gen_a == gen_b} post_split_blockers={rep15['total_blockers']}",
+            f"lf_eq_crlf={gen_lf == gen_crlf} post_split_blockers={rep15['total_blockers']}",
+        )
+
+        # 16. Negative FAIL: redemption-lobby Tier 2 leaks (foundation/, --tier2-root, public ref) + unclassified crate
+        r16 = tmp / "t16_redemption_lobby_and_unclassified"
+        _build_synthetic_post_split_repo(r16)
+        _write_text(
+            r16 / "foundation" / "redemption-lobby" / "Cargo.toml",
+            (
+                '[package]\nname = "redemption-lobby"\nversion = "0.1.0"\nedition = "2024"\n'
+                'license-file = "../LICENSE-PROPRIETARY"\npublish = false\n\n'
+                "[dependencies]\n"
+                'tsl-formats = { path = "../../engine/formats" }\n'
+            ),
+        )
+        _write_text(
+            r16 / "foundation" / "redemption-lobby" / "src" / "lib.rs",
+            (
+                f"// {SPDX_PROPRIETARY}\n"
+                "use tsl_formats::gff;\n"
+                'pub const BAD: &str = "SAVEGAME.sav";\n'
+            ),
+        )
+        _write_text(
+            r16 / "engine" / "render" / "Cargo.toml",
+            (r16 / "engine" / "render" / "Cargo.toml").read_text(encoding="utf-8")
+            + 'redemption-lobby = { path = "../../foundation/redemption-lobby" }\n',
+        )
+        _write_text(
+            r16 / "crates" / "unclassified-mystery" / "Cargo.toml",
+            '[package]\nname = "unclassified-mystery"\nversion = "0.1.0"\nedition = "2024"\n',
+        )
+        rep16 = audit_repo(r16, mode="post-split")
+
+        r16_ext = tmp / "t16_tier2_root_only"
+        _write_text(
+            r16_ext / "LICENSE-PROPRIETARY",
+            "All Rights Reserved. No Excluded Entity engaging in Regulatory Capture.\n",
+        )
+        _write_text(
+            r16_ext / "custom-engine-lib" / "Cargo.toml",
+            (
+                '[package]\nname = "custom-engine-lib"\nversion = "0.1.0"\nedition = "2024"\n'
+                'license-file = "../LICENSE-PROPRIETARY"\npublish = false\n'
+            ),
+        )
+        _write_text(
+            r16_ext / "custom-engine-lib" / "src" / "lib.rs",
+            f'// {SPDX_PROPRIETARY}\npub const X: &str = "SAVEGAME.sav";\n',
+        )
+        rep16_ext = audit_repo(r16_ext, mode="post-split", tier2_root=r16_ext)
+        check(
+            "16_post_split_fail_redemption_lobby_tier2_root_and_unclassified",
+            rep16["tier2_crates_audited"] == 4
+            and rep16["blocker_counts"]["tier2_tsl_deps"] == 1
+            and rep16["blocker_counts"]["tier2_tsl_imports"] == 1
+            and rep16["blocker_counts"]["tier2_kotor_literals"] == 1
+            and rep16["blocker_counts"]["public_pr_crate_refs"] == 1
+            and rep16["blocker_counts"]["structural_errors"] == 1
+            and rep16_ext["tier2_crates_audited"] == 1
+            and rep16_ext["blocker_counts"]["tier2_kotor_literals"] == 1,
+            f"t2={rep16['tier2_crates_audited']} tsl_deps={rep16['blocker_counts']['tier2_tsl_deps']} "
+            f"pub_refs={rep16['blocker_counts']['public_pr_crate_refs']} struct={rep16['blocker_counts']['structural_errors']} "
+            f"ext_lits={rep16_ext['blocker_counts']['tier2_kotor_literals']}",
+        )
+
+        # 17. Negative FAIL: stripped LICENSE-PROPRIETARY missing Section 3 Anti-Regulatory-Capture
+        r17 = tmp / "t17_stripped_prop_license"
+        _build_synthetic_post_split_repo(r17)
+        _write_text(
+            r17 / "foundation" / "LICENSE-PROPRIETARY",
+            "Copyright (c) 2026-2027 Jack Thomas Mann, Jr. All Rights Reserved.\n",
+        )
+        rep17 = audit_repo(r17, mode="post-split")
+        check(
+            "17_post_split_fail_stripped_proprietary_license",
+            rep17["blocker_counts"]["license_file_violations"] >= 3,
+            f"license_file_violations={rep17['blocker_counts']['license_file_violations']}",
         )
 
     passed = sum(1 for _, ok, _ in results if ok)
