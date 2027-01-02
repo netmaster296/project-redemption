@@ -28,7 +28,10 @@ use std::sync::OnceLock;
 
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Quat, Vec3, Vec4};
-use tsl_sim::phase_d::{ArcadeLaunch, StarfighterMission, SwoopBuild, SwoopLeague, SwoopTrack};
+use tsl_sim::phase_d::{
+    ArcadeLaunch, StarfighterMission, SwoopBoardRow, SwoopBuild, SwoopLeaderboardSnapshot,
+    SwoopLeague, SwoopRunOutcome, SwoopTrack,
+};
 use wgpu::util::DeviceExt;
 use winit::keyboard::KeyCode;
 
@@ -2816,6 +2819,24 @@ impl Hud2D {
         let total_w = self.measure_text_px(scale, s);
         self.text(cx - total_w * 0.5, y, scale, col, s);
     }
+
+    pub(crate) fn text_centered_fit(
+        &mut self,
+        cx: f32,
+        y: f32,
+        max_w: f32,
+        base_scale: f32,
+        col: [f32; 4],
+        s: &str,
+    ) {
+        let raw_w = self.measure_text_px(base_scale, s);
+        let scale = if raw_w > max_w && raw_w > 1.0 {
+            (base_scale * (max_w / raw_w)).max(0.85)
+        } else {
+            base_scale
+        };
+        self.text_centered(cx, y, scale, col, s);
+    }
 }
 
 /// Chamfered geometric Star Wars / KOTOR II (`Eurostile` / Old Republic Datapad) normalized vector glyphs.
@@ -2983,8 +3004,54 @@ struct SwoopRacer {
 }
 
 /// 1-lap physical distance (meters): calibrated so stock clean shifting completes in ~40..45 s
-/// and upgraded shifted + boosted + drifted runs smash Syla'na's 38.00 s record (~32..37 s)!
+/// and upgraded shifted + boosted + drifted runs smash the 38.00 s Telos record (~32..37 s)!
 const CIRCUIT_LENGTH_M: f32 = 5000.0;
+
+/// Pure-ASCII comma-grouped credits formatter for Swoop HUD & Reclaim Bounty strips.
+fn format_credits_ascii(credits: u32) -> String {
+    let digits = credits.to_string();
+    let len = digits.len();
+    let mut out = String::with_capacity(len + len / 3);
+    for (i, ch) in digits.chars().enumerate() {
+        if i > 0 && (len - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// Truncates an ASCII HUD label cleanly without ever splitting or overflowing its box.
+fn truncate_ascii(s: &str, max_chars: usize) -> String {
+    let clean: String = s
+        .chars()
+        .map(|c| if c.is_ascii() { c } else { '?' })
+        .collect();
+    if clean.len() <= max_chars {
+        clean
+    } else if max_chars <= 2 {
+        clean[..max_chars].to_string()
+    } else {
+        format!("{}..", &clean[..max_chars - 2])
+    }
+}
+
+/// Portable HUD view-model for Entry #69 Living Leaderboards, Rival Reclaim Bounties, and
+/// HoloNet Upset banners (shared between `build_scene` rendering and headless unit tests).
+#[derive(Clone, Debug)]
+pub(crate) struct SwoopHudLivingSummary {
+    pub(crate) bounty_active_live: bool,
+    pub(crate) show_upset_banner: bool,
+    pub(crate) upset_banner_text: Option<String>,
+    pub(crate) top_right_title: String,
+    pub(crate) top_right_badge: String,
+    pub(crate) top_right_footer: String,
+    pub(crate) finish_header: String,
+    pub(crate) finish_wire_strip: String,
+    pub(crate) reclaimed_bounty: bool,
+    pub(crate) rows: Vec<SwoopBoardRow>,
+    pub(crate) highlighted_lap_cs: Option<u32>,
+}
 
 #[derive(Clone, Debug)]
 pub struct SwoopRaceState {
@@ -2994,6 +3061,16 @@ pub struct SwoopRaceState {
     pub prev_best_s: Option<f32>,
     pub master_unlocked: bool,
     pub apex_unlocked: bool,
+    pub leaderboard: SwoopLeaderboardSnapshot,
+    pub last_run_outcome: Option<SwoopRunOutcome>,
+    last_finished_lap_s: Option<f32>,
+    pre_race_target_s: f32,
+    pre_race_bounty_active: bool,
+    pre_race_rival_name: &'static str,
+    pre_race_comeback_tier: u8,
+    pre_race_bounty_credits: u32,
+    /// Seconds remaining for the opening HoloNet Upset Banner once racing begins.
+    holonet_banner_timer: f32,
     pub elapsed: f32,
     pub finished: bool,
     pub finish_place: u8,
@@ -3052,11 +3129,22 @@ impl SwoopRaceState {
     }
 
     pub fn new_with_best(track: SwoopTrack, build: SwoopBuild, prev_best_s: Option<f32>) -> Self {
-        Self::new_internal(track, SwoopLeague::Standard, build, prev_best_s, 0.0, false, false)
+        let board = SwoopLeaderboardSnapshot::default_for_track(track, prev_best_s);
+        Self::new_internal(
+            track,
+            SwoopLeague::Standard,
+            build,
+            prev_best_s,
+            0.0,
+            false,
+            false,
+            board,
+        )
     }
 
     pub fn new_league(track: SwoopTrack, league: SwoopLeague, build: SwoopBuild) -> Self {
-        Self::new_internal(track, league, build, None, 0.0, true, true)
+        let board = SwoopLeaderboardSnapshot::default_for_track(track, None);
+        Self::new_internal(track, league, build, None, 0.0, true, true, board)
     }
 
     /// Launches a full standalone-arcade race with the 3-2-1-GO starting grid & Turbo Launch window!
@@ -3068,7 +3156,40 @@ impl SwoopRaceState {
         master_unlocked: bool,
         apex_unlocked: bool,
     ) -> Self {
-        Self::new_internal(track, league, build, prev_best_s, 2.55, master_unlocked, apex_unlocked)
+        let board = SwoopLeaderboardSnapshot::default_for_track(track, prev_best_s);
+        Self::new_live_with_board(
+            track,
+            league,
+            build,
+            prev_best_s,
+            master_unlocked,
+            apex_unlocked,
+            board,
+        )
+    }
+
+    /// Launches a full 3-2-1-GO race wired to the live Entry #69 `SwoopLeaderboardSnapshot`
+    /// (Top-4 player runs, canon KOTOR II pros, active Rival Comeback target & HoloNet upset).
+    pub fn new_live_with_board(
+        track: SwoopTrack,
+        league: SwoopLeague,
+        build: SwoopBuild,
+        prev_best_s: Option<f32>,
+        master_unlocked: bool,
+        apex_unlocked: bool,
+        leaderboard: SwoopLeaderboardSnapshot,
+    ) -> Self {
+        let effective_best = leaderboard.player_runs_s.first().copied().or(prev_best_s);
+        Self::new_internal(
+            track,
+            league,
+            build,
+            effective_best,
+            2.55,
+            master_unlocked,
+            apex_unlocked,
+            leaderboard,
+        )
     }
 
     pub fn skip_countdown(&mut self) {
@@ -3078,7 +3199,186 @@ impl SwoopRaceState {
     }
 
     fn target_record_s(&self) -> f32 {
-        self.track.league_record_s(self.league)
+        self.pre_race_target_s
+    }
+
+    pub(crate) fn living_hud_summary(&self) -> SwoopHudLivingSummary {
+        let (board_view, outcome_view) = if self.finished {
+            if let Some(out) = self.last_run_outcome {
+                (self.leaderboard.clone(), Some(out))
+            } else if self.best_lap_s > 1.0 && self.best_lap_s < 250.0 {
+                let mut cloned = self.leaderboard.clone();
+                let out = cloned.apply_local_run(self.best_lap_s, self.league);
+                (cloned, Some(out))
+            } else {
+                (self.leaderboard.clone(), None)
+            }
+        } else {
+            (self.leaderboard.clone(), None)
+        };
+
+        let rows = board_view.rows(&board_view.player_name);
+        let bounty_active_live =
+            self.league == SwoopLeague::Standard && board_view.rival_reclaim_active;
+        let show_upset_banner = !self.finished
+            && bounty_active_live
+            && (self.countdown_s > 0.0 || self.holonet_banner_timer > 0.0);
+
+        let upset_banner_text = if bounty_active_live {
+            let raw = board_view.upset_headline.clone().unwrap_or_else(|| {
+                let mark = board_view
+                    .rival_reclaim_time_s
+                    .unwrap_or(self.pre_race_target_s);
+                format!(
+                    "[TRACK RECORD BROKEN] {} reclaimed #1 on {} -- beat {} for {} cr!",
+                    board_view.rival_reclaim_name,
+                    self.track.short_name(),
+                    SwoopTrack::format_time(mark),
+                    format_credits_ascii(board_view.reclaim_bounty_credits),
+                )
+            });
+            Some(raw.to_ascii_uppercase())
+        } else {
+            None
+        };
+
+        let top_right_title = if bounty_active_live {
+            format!("RIVAL BOUNTY T{}/3", board_view.comeback_tier.clamp(1, 3))
+        } else {
+            match self.league {
+                SwoopLeague::Standard => "LIVING STANDINGS".to_string(),
+                SwoopLeague::Master => "MASTER BOARD".to_string(),
+                SwoopLeague::Apex => "APEX BOARD".to_string(),
+            }
+        };
+
+        let top_right_badge = if bounty_active_live {
+            format!("{} CR", format_credits_ascii(board_view.reclaim_bounty_credits))
+        } else {
+            format!("{}/4 RUNS", board_view.player_runs_s.len().min(4))
+        };
+
+        let top_right_footer = if bounty_active_live {
+            format!(
+                "BEAT {} -> +{} CR",
+                truncate_ascii(&board_view.rival_reclaim_name.to_ascii_uppercase(), 11),
+                format_credits_ascii(board_view.reclaim_bounty_credits),
+            )
+        } else if let Some(pb) = board_view.player_runs_s.first() {
+            format!("YOUR PB: {}", SwoopTrack::format_time(*pb))
+        } else {
+            format!("TARGET: {}", SwoopTrack::format_time(self.pre_race_target_s))
+        };
+
+        let beat = self.best_lap_s <= self.pre_race_target_s;
+        let reclaimed_bounty = outcome_view.is_some_and(|o| o.reclaimed_comeback_bounty);
+        let reclaimed_cr = outcome_view.map_or(0, |o| o.reclaim_credits_awarded);
+        let already_champ = self
+            .prev_best_s
+            .is_some_and(|pb| pb <= self.track.target_record_s());
+        let new_pb = outcome_view.is_some_and(|o| o.new_personal_best);
+        let entered_top4 = outcome_view.is_some_and(|o| o.entered_top4);
+
+        let finish_header = match self.league {
+            SwoopLeague::Apex => {
+                if beat {
+                    "APEX OVERDRIVE LEGEND CLEARED!!".to_string()
+                } else {
+                    "APEX OVERDRIVE COMPLETE".to_string()
+                }
+            }
+            SwoopLeague::Master => {
+                if beat {
+                    "MASTER CLASS GAUNTLET CONQUERED!".to_string()
+                } else {
+                    "MASTER CLASS RUN COMPLETE".to_string()
+                }
+            }
+            SwoopLeague::Standard => {
+                if reclaimed_bounty {
+                    format!(
+                        "#1 RECLAIMED FROM {}! +{} CR PURSE!",
+                        self.pre_race_rival_name.to_ascii_uppercase(),
+                        format_credits_ascii(reclaimed_cr),
+                    )
+                } else if self.pre_race_bounty_active {
+                    format!(
+                        "RIVAL {} STILL HOLDS #1 ({})",
+                        self.pre_race_rival_name.to_ascii_uppercase(),
+                        SwoopTrack::format_time(self.pre_race_target_s),
+                    )
+                } else if beat && !already_champ {
+                    "NEW #1 TRACK CHAMPION! MASTER UNLOCKED!".to_string()
+                } else if beat && new_pb {
+                    "NEW PERSONAL BEST! (#1 RECORD UPDATED)".to_string()
+                } else if beat {
+                    "RUN COMPLETE (#1 RECORD HELD)".to_string()
+                } else if new_pb {
+                    "NEW PERSONAL BEST! TOP-4 BOARD UPDATED".to_string()
+                } else if entered_top4 {
+                    "RUN COMPLETE - TOP-4 BOARD UPDATED".to_string()
+                } else {
+                    "RUN COMPLETE!".to_string()
+                }
+            }
+        };
+
+        let finish_wire_strip = match self.league {
+            SwoopLeague::Standard => {
+                if reclaimed_bounty {
+                    format!(
+                        "HOLONET WIRE: {} RECLAIMS #1 OVER {} ON {} (+{} CR)",
+                        board_view.player_name.to_ascii_uppercase(),
+                        self.pre_race_rival_name.to_ascii_uppercase(),
+                        self.track.short_name().to_ascii_uppercase(),
+                        format_credits_ascii(reclaimed_cr),
+                    )
+                } else if bounty_active_live {
+                    format!(
+                        "RIVAL BOUNTY ACTIVE [TIER {}/3]: BEAT {} ({}) FOR {} CR",
+                        self.pre_race_comeback_tier.clamp(1, 3),
+                        self.pre_race_rival_name.to_ascii_uppercase(),
+                        SwoopTrack::format_time(self.pre_race_target_s),
+                        format_credits_ascii(self.pre_race_bounty_credits),
+                    )
+                } else {
+                    format!(
+                        "LIVING BOARD: {} CANON PROS + {}/4 PERSONAL RUNS LOGGED",
+                        self.track.canon_racer_names().len(),
+                        board_view.player_runs_s.len().min(4),
+                    )
+                }
+            }
+            SwoopLeague::Master => {
+                "MASTER CLASS RUN - STANDARD LIVING BOARD & RECLAIM BOUNTIES UNCHANGED".to_string()
+            }
+            SwoopLeague::Apex => {
+                "APEX OVERDRIVE RUN - STANDARD LIVING BOARD & RECLAIM BOUNTIES UNCHANGED"
+                    .to_string()
+            }
+        };
+
+        let highlighted_lap_cs = if self.finished && entered_top4 {
+            self.last_finished_lap_s
+                .or((self.best_lap_s > 1.0 && self.best_lap_s < 250.0).then_some(self.best_lap_s))
+                .map(|t| (t.clamp(0.0, 255.99) * 100.0).round() as u32)
+        } else {
+            None
+        };
+
+        SwoopHudLivingSummary {
+            bounty_active_live,
+            show_upset_banner,
+            upset_banner_text,
+            top_right_title,
+            top_right_badge,
+            top_right_footer,
+            finish_header,
+            finish_wire_strip,
+            reclaimed_bounty,
+            rows,
+            highlighted_lap_cs,
+        }
     }
 
     pub fn skill_grade(&self) -> (&'static str, [f32; 4]) {
@@ -3099,6 +3399,7 @@ impl SwoopRaceState {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn new_internal(
         track: SwoopTrack,
         league: SwoopLeague,
@@ -3107,10 +3408,34 @@ impl SwoopRaceState {
         countdown_s: f32,
         master_unlocked: bool,
         apex_unlocked: bool,
+        leaderboard: SwoopLeaderboardSnapshot,
     ) -> Self {
-        let names = track.racer_names();
+        let pre_race_bounty_active =
+            league == SwoopLeague::Standard && leaderboard.rival_reclaim_active;
+        let pre_race_target_s = leaderboard.active_record_s(league);
+        let pre_race_rival_name = leaderboard.rival_reclaim_name;
+        let pre_race_comeback_tier = leaderboard.comeback_tier;
+        let pre_race_bounty_credits = if pre_race_bounty_active {
+            leaderboard.reclaim_bounty_credits
+        } else {
+            0
+        };
+
+        let canon = track.canon_racer_names();
         let (r1_name, r2_name) = match league {
-            SwoopLeague::Standard => (names[1], names[2]),
+            SwoopLeague::Standard => {
+                if pre_race_bounty_active {
+                    let challenger = leaderboard.rival_reclaim_name;
+                    let wing = if canon[2].eq_ignore_ascii_case(challenger) {
+                        canon[1]
+                    } else {
+                        canon[2]
+                    };
+                    (wing, challenger)
+                } else {
+                    (canon[1], canon[2])
+                }
+            }
             SwoopLeague::Master => ("[ACE] KHOR-VEX", "[MASTER] ZHAR-KESS"),
             SwoopLeague::Apex => ("[APEX] PHANTOM-01", "[APEX] GHOST-ZERO"),
         };
@@ -3145,7 +3470,7 @@ impl SwoopRaceState {
             prev_boosting: false,
             ai_base_speed: 112.0,
         }];
-        let rec_speed = CIRCUIT_LENGTH_M / track.league_record_s(league);
+        let rec_speed = CIRCUIT_LENGTH_M / pre_race_target_s;
         let (r1_mul, r2_mul) = match league {
             SwoopLeague::Standard => (0.94f32, 1.00f32),
             SwoopLeague::Master => (0.96, 1.00),
@@ -3287,6 +3612,15 @@ impl SwoopRaceState {
             prev_best_s,
             master_unlocked,
             apex_unlocked,
+            leaderboard,
+            last_run_outcome: None,
+            last_finished_lap_s: None,
+            pre_race_target_s,
+            pre_race_bounty_active,
+            pre_race_rival_name,
+            pre_race_comeback_tier,
+            pre_race_bounty_credits,
+            holonet_banner_timer: if pre_race_bounty_active { 5.5 } else { 0.0 },
             elapsed: 0.0,
             finished: false,
             finish_place: 1,
@@ -3305,15 +3639,27 @@ impl SwoopRaceState {
             draft_target_idx: None,
             prev_place: 3,
             overtake_cd: 0.0,
-            callout_text: match league {
-                SwoopLeague::Standard => "TURBINES ARMED! SHIFT IN GREEN ZONE & FIRE BOOST!",
-                SwoopLeague::Master => "MASTER CLASS! GEAR 6 UNLOCKED - DODGE MOVING PLASMA GATES!",
-                SwoopLeague::Apex => "APEX OVERDRIVE! NO LIMITERS - 900+ KM/H LEGEND GAUNTLET!",
+            callout_text: if pre_race_bounty_active {
+                "RIVAL UPSET! BEAT #1 TO RECLAIM CROWN & BOUNTY!"
+            } else {
+                match league {
+                    SwoopLeague::Standard => "TURBINES ARMED! SHIFT IN GREEN ZONE & FIRE BOOST!",
+                    SwoopLeague::Master => {
+                        "MASTER CLASS! GEAR 6 UNLOCKED - DODGE MOVING PLASMA GATES!"
+                    }
+                    SwoopLeague::Apex => {
+                        "APEX OVERDRIVE! NO LIMITERS - 900+ KM/H LEGEND GAUNTLET!"
+                    }
+                }
             },
-            callout_col: match league {
-                SwoopLeague::Standard => [0.22, 0.96, 1.0, 1.0],
-                SwoopLeague::Master => [1.0, 0.84, 0.24, 1.0],
-                SwoopLeague::Apex => [0.92, 0.36, 1.0, 1.0],
+            callout_col: if pre_race_bounty_active {
+                [1.0, 0.72, 0.20, 1.0]
+            } else {
+                match league {
+                    SwoopLeague::Standard => [0.22, 0.96, 1.0, 1.0],
+                    SwoopLeague::Master => [1.0, 0.84, 0.24, 1.0],
+                    SwoopLeague::Apex => [0.92, 0.36, 1.0, 1.0],
+                }
             },
             callout_timer: if countdown_s > 0.0 { 0.0 } else { 2.2 },
             cam_shake: 0.25,
@@ -3332,15 +3678,33 @@ impl SwoopRaceState {
     }
 
     pub fn reset_with_league(&mut self, next_league: SwoopLeague) {
-        let best = match (self.prev_best_s, self.finished) {
-            (Some(p), true) if self.best_lap_s > 1.0 => Some(p.min(self.best_lap_s)),
-            (None, true) if self.best_lap_s > 1.0 => Some(self.best_lap_s),
-            (p, _) => p,
-        };
+        if self.finished
+            && self.last_run_outcome.is_none()
+            && self.best_lap_s > 1.0
+            && self.best_lap_s < 250.0
+        {
+            let outcome = self.leaderboard.apply_local_run(self.best_lap_s, self.league);
+            self.last_run_outcome = Some(outcome);
+        }
+        let best = self
+            .leaderboard
+            .player_runs_s
+            .first()
+            .copied()
+            .or(self.prev_best_s);
         let beat_now = self.finished && self.best_lap_s <= self.target_record_s();
         let master_ok = self.master_unlocked || (self.league == SwoopLeague::Standard && beat_now);
         let apex_ok = self.apex_unlocked || (self.league == SwoopLeague::Master && beat_now);
-        *self = Self::new_live(self.track, next_league, self.build, best, master_ok, apex_ok);
+        let next_board = self.leaderboard.clone();
+        *self = Self::new_live_with_board(
+            self.track,
+            next_league,
+            self.build,
+            best,
+            master_ok,
+            apex_ok,
+            next_board,
+        );
     }
 
     fn sector_name(&self, u: f32) -> &'static str {
@@ -3579,6 +3943,7 @@ impl SwoopRaceState {
         }
         self.elapsed += dt;
         self.go_flash_t = (self.go_flash_t - dt).max(0.0);
+        self.holonet_banner_timer = (self.holonet_banner_timer - dt).max(0.0);
         self.overtake_cd = (self.overtake_cd - dt).max(0.0);
         if self.callout_timer > 0.0 {
             self.callout_timer = (self.callout_timer - dt).max(0.0);
@@ -3681,7 +4046,6 @@ impl SwoopRaceState {
             SwoopLeague::Master => 1.26,
             SwoopLeague::Apex => 1.42,
         };
-        let target_par_s = self.target_record_s();
 
         // --- Player Swoop Repulsor Bike Physics + Authentic KOTOR II Audio Events ---
         {
@@ -4048,8 +4412,10 @@ impl SwoopRaceState {
                 p.u = 1.0;
                 self.finished = true;
                 self.best_lap_s = self.elapsed;
-                let beat = self.elapsed <= target_par_s;
-                finish_won = beat;
+                self.last_finished_lap_s = Some(self.elapsed);
+                let outcome = self.leaderboard.apply_local_run(self.elapsed, self.league);
+                finish_won = outcome.beat_active_record;
+                self.last_run_outcome = Some(outcome);
             }
         }
         if self.finished {
@@ -4107,6 +4473,12 @@ impl SwoopRaceState {
             if finish_won {
                 play_swoop_oneshot("cs_swoopcheer", 124);
                 play_swoop_oneshot("mgs_winmatch", 118);
+                if self
+                    .last_run_outcome
+                    .is_some_and(|o| o.reclaimed_comeback_bounty)
+                {
+                    play_swoop_oneshot("mgs_pwruplong", 122);
+                }
             } else {
                 play_swoop_oneshot("cs_swoopboo", 104);
                 play_swoop_oneshot("mgs_loseset", 108);
@@ -4548,8 +4920,9 @@ impl SwoopRaceState {
             sun_color: [1.0, 0.96, 0.90, 0.0],
         };
 
-        // --- Sleek Standalone-Game Racing HUD + 3D Rival Tags + Holographic Minimap (1280x720) ---
+        // --- Sleek Standalone-Game Racing HUD + 3D Rival Tags + Living Leaderboard (1280x720) ---
         let mut hud = Hud2D::new(1280, 720);
+        let living = self.living_hud_summary();
 
         // 1. 3D Projected Overhead Rival Name & Distance Tags!
         if !self.finished {
@@ -4568,16 +4941,23 @@ impl SwoopRaceState {
                         let sx = (nx * 0.5 + 0.5) * 1280.0;
                         let sy = (0.5 - ny * 0.5) * 720.0;
                         let is_draft = self.draft_target_idx == Some(idx);
-                        let label = if is_draft {
+                        let is_bounty_target = idx == 2 && self.pre_race_bounty_active;
+                        let label = if is_draft && is_bounty_target {
+                            format!("DRAFT! [BOUNTY] {} {:02.0}M", r.name.to_ascii_uppercase(), dm)
+                        } else if is_bounty_target {
+                            format!("[BOUNTY] {} {:02.0}M", r.name.to_ascii_uppercase(), dm)
+                        } else if is_draft {
                             format!("DRAFT! {} {:02.0}M", r.name.to_ascii_uppercase(), dm)
                         } else {
                             format!("{} {:02.0}M", r.name.to_ascii_uppercase(), dm)
                         };
-                        let bw = (label.len() as f32 * 6.0 * 1.3 + 16.0).max(96.0);
+                        let bw = (hud.measure_text_px(1.3, &label) + 18.0).max(96.0);
                         let bx = sx - bw * 0.5;
-                        let by = (sy - 26.0).max(104.0);
+                        let by = (sy - 26.0).max(134.0);
                         let border = if is_draft {
                             [0.24, 1.0, 1.0, 0.98]
+                        } else if is_bounty_target {
+                            [1.0, 0.40, 0.16, 0.98]
                         } else if idx == 2 {
                             [1.0, 0.84, 0.24, 0.90]
                         } else {
@@ -4629,17 +5009,23 @@ impl SwoopRaceState {
             }
         }
 
-        // 3. Top-Left Live Position Badge (`P1/3`) + Record Split Pace Delta (`-1.24S` / `+0.62S`)!
+        // 3. Top-Left Live Position Badge (`P1/3`) + Record / Bounty Split Pace Delta!
         let place = self.player_place();
         let par_s = self.target_record_s();
         let rec = if self.league == SwoopLeague::Standard {
-            self.prev_best_s.map_or(par_s, |b| b.min(par_s))
+            if self.pre_race_bounty_active {
+                par_s
+            } else {
+                self.prev_best_s.map_or(par_s, |b| b.min(par_s))
+            }
         } else {
             par_s
         };
         hud.rect(18.0, 10.0, 240.0, 88.0, [0.02, 0.04, 0.08, 0.82]);
         let pos_border = if self.drafting {
             [0.24, 1.0, 1.0, 0.98]
+        } else if self.pre_race_bounty_active {
+            [1.0, 0.48, 0.18, 0.96]
         } else if place == 1 {
             [1.0, 0.84, 0.24, 0.92]
         } else {
@@ -4661,10 +5047,38 @@ impl SwoopRaceState {
                 (format!("+{:.2}S", delta), [1.0, 0.42, 0.24, 1.0])
             };
             hud.text(134.0, 22.0, 2.1, dcol, &dtxt);
-            hud.text(134.0, 44.0, 1.3, [0.74, 0.86, 0.94, 0.92], "VS RECORD");
+            hud.text(
+                134.0,
+                44.0,
+                1.3,
+                if self.pre_race_bounty_active {
+                    [1.0, 0.74, 0.26, 0.96]
+                } else {
+                    [0.74, 0.86, 0.94, 0.92]
+                },
+                if self.pre_race_bounty_active {
+                    "VS BOUNTY"
+                } else {
+                    "VS RECORD"
+                },
+            );
         } else {
             hud.text(134.0, 26.0, 1.5, [0.78, 0.90, 0.98, 0.95], "1-LAP TIMED");
-            hud.text(134.0, 44.0, 1.3, [1.0, 0.84, 0.28, 0.95], "GRID LAUNCH");
+            hud.text(
+                134.0,
+                44.0,
+                1.3,
+                if self.pre_race_bounty_active {
+                    [1.0, 0.56, 0.20, 0.98]
+                } else {
+                    [1.0, 0.84, 0.28, 0.95]
+                },
+                if self.pre_race_bounty_active {
+                    "RECLAIM RUN"
+                } else {
+                    "GRID LAUNCH"
+                },
+            );
         }
         let sub_status = if self.drafting {
             ("SLIPSTREAM DRAFT!!", [0.24, 1.0, 1.0, 1.0])
@@ -4695,6 +5109,8 @@ impl SwoopRaceState {
                 [0.90, 0.36, 1.0, 0.96]
             } else if self.league == SwoopLeague::Master {
                 [1.0, 0.80, 0.20, 0.96]
+            } else if self.pre_race_bounty_active {
+                [1.0, 0.56, 0.16, 0.96]
             } else if turbo_on {
                 [0.24, 1.0, 1.0, 0.96]
             } else {
@@ -4713,7 +5129,9 @@ impl SwoopRaceState {
             SwoopLeague::Master => "MASTER PAR",
             SwoopLeague::Apex => "APEX PAR",
             SwoopLeague::Standard => {
-                if self.prev_best_s.is_some_and(|b| b <= self.track.target_record_s()) {
+                if self.pre_race_bounty_active {
+                    "RECLAIM #1"
+                } else if self.prev_best_s.is_some_and(|b| b <= self.track.target_record_s()) {
                     "YOUR #1"
                 } else {
                     "RECORD"
@@ -4734,6 +5152,89 @@ impl SwoopRaceState {
         hud.rect(320.0 + 640.0 * 0.74, 56.0, 3.0, 13.0, [1.0, 0.72, 0.18, 1.0]);
         hud.rect(410.0, 79.0, 460.0, 20.0, [0.02, 0.04, 0.09, 0.76]);
         hud.text_centered(640.0, 83.0, 1.5, [0.80, 0.94, 1.0, 1.0], self.sector_name(p.u));
+
+        // 4b. Top-Right Compact Living Standings & Rival Reclaim Bounty Card (`1018..1262, y: 10..138`)
+        if !self.finished {
+            let (rx, ry, rw, rh) = (1018.0f32, 10.0f32, 244.0f32, 128.0f32);
+            let card_border = if living.bounty_active_live {
+                [1.0, 0.44, 0.18, 0.96]
+            } else {
+                [0.20, 0.78, 0.96, 0.84]
+            };
+            hud.rect(rx, ry, rw, rh, [0.02, 0.04, 0.08, 0.82]);
+            hud.rect_outline(rx, ry, rw, rh, 2.0, card_border);
+            hud.text(
+                rx + 9.0,
+                ry + 7.0,
+                1.22,
+                if living.bounty_active_live {
+                    [1.0, 0.62, 0.22, 1.0]
+                } else {
+                    [0.44, 0.92, 1.0, 1.0]
+                },
+                &living.top_right_title,
+            );
+            let badge_w = hud.measure_text_px(1.18, &living.top_right_badge);
+            hud.text(
+                rx + rw - badge_w - 9.0,
+                ry + 7.0,
+                1.18,
+                if living.bounty_active_live {
+                    [1.0, 0.90, 0.28, 1.0]
+                } else {
+                    [0.68, 0.84, 0.94, 0.95]
+                },
+                &living.top_right_badge,
+            );
+            hud.rect(rx + 8.0, ry + 24.0, rw - 16.0, 1.0, [0.24, 0.56, 0.72, 0.60]);
+
+            for (idx, row) in living.rows.iter().take(4).enumerate() {
+                let row_y = ry + 31.0 + (idx as f32) * 20.0;
+                if row.is_comeback_rival {
+                    hud.rect(rx + 6.0, row_y - 3.0, rw - 12.0, 17.0, [0.28, 0.08, 0.05, 0.85]);
+                } else if row.is_player {
+                    hud.rect(rx + 6.0, row_y - 3.0, rw - 12.0, 17.0, [0.08, 0.20, 0.28, 0.82]);
+                }
+                let row_col = if row.is_comeback_rival {
+                    [1.0, 0.52, 0.22, 1.0]
+                } else if row.is_player && row.run_slot == Some(1) {
+                    [1.0, 0.90, 0.30, 1.0]
+                } else if row.is_player {
+                    [0.36, 0.94, 1.0, 1.0]
+                } else {
+                    [0.82, 0.88, 0.94, 0.94]
+                };
+                let short_name = truncate_ascii(&row.name.to_ascii_uppercase(), 12);
+                let left_txt = format!("#{} {}", row.rank, short_name);
+                let time_txt = SwoopTrack::format_time(row.time_s);
+                let time_w = hud.measure_text_px(1.16, &time_txt);
+                hud.text(rx + 9.0, row_y, 1.16, row_col, &left_txt);
+                hud.text(rx + rw - time_w - 9.0, row_y, 1.16, row_col, &time_txt);
+            }
+
+            hud.rect(rx + 8.0, ry + 109.0, rw - 16.0, 1.0, [0.24, 0.56, 0.72, 0.45]);
+            hud.text_centered_fit(
+                rx + rw * 0.5,
+                ry + 114.0,
+                rw - 16.0,
+                1.14,
+                if living.bounty_active_live {
+                    [1.0, 0.86, 0.26, 1.0]
+                } else {
+                    [0.64, 0.86, 0.96, 0.95]
+                },
+                &living.top_right_footer,
+            );
+        }
+
+        // 4c. HoloNet Upset Alert Banner (cleanly centered between Top-Left & Top-Right cards!)
+        if living.show_upset_banner
+            && let Some(headline) = living.upset_banner_text.as_deref()
+        {
+            hud.rect(274.0, 103.0, 732.0, 26.0, [0.18, 0.04, 0.03, 0.90]);
+            hud.rect_outline(274.0, 103.0, 732.0, 26.0, 2.0, [1.0, 0.48, 0.16, 0.98]);
+            hud.text_centered_fit(640.0, 110.0, 710.0, 1.24, [1.0, 0.86, 0.34, 1.0], headline);
+        }
 
         // 5. Center 3-2-1-GO Starting Tree & Turbo Launch Rev Meter (during countdown or GO flash!)
         if self.countdown_s > 0.0 || self.go_flash_t > 0.0 {
@@ -4800,10 +5301,11 @@ impl SwoopRaceState {
                 hud.text_centered(640.0, 240.0, 1.25, [0.76, 0.92, 1.0, 0.96], "HOLD [W / RT] IN GREEN ZONE FOR TURBO LAUNCH!");
             }
         } else if self.callout_timer > 0.0 {
-            // Action Callout Banner
-            hud.rect(400.0, 106.0, 480.0, 28.0, [0.04, 0.07, 0.13, 0.86]);
-            hud.rect_outline(400.0, 106.0, 480.0, 28.0, 2.0, self.callout_col);
-            hud.text_centered(640.0, 113.0, 1.9, self.callout_col, self.callout_text);
+            // Action Callout Banner (shifts cleanly below the HoloNet Upset Banner while both show!)
+            let cy = if living.show_upset_banner { 134.0 } else { 106.0 };
+            hud.rect(360.0, cy, 560.0, 28.0, [0.04, 0.07, 0.13, 0.86]);
+            hud.rect_outline(360.0, cy, 560.0, 28.0, 2.0, self.callout_col);
+            hud.text_centered_fit(640.0, cy + 7.0, 540.0, 1.85, self.callout_col, self.callout_text);
         }
 
         // 6. Bottom-Left Holographic 2D Circuit Minimap (Drag Strip -> 180-deg Hairpin -> S-Chicane!)
@@ -4971,75 +5473,154 @@ impl SwoopRaceState {
 
         if self.finished {
             let par = self.target_record_s();
-            let already_champ = self.prev_best_s.is_some_and(|pb| pb <= self.track.target_record_s());
-            let new_pb = self.prev_best_s.is_none_or(|pb| self.best_lap_s < pb);
-            let best_overall = self.prev_best_s.map_or(self.best_lap_s, |pb| pb.min(self.best_lap_s));
             let beat = self.best_lap_s <= par;
-            let standings = self.track.standings(Some(best_overall), "YOU - THE EXILE");
             let (grade_txt, grade_col) = self.skill_grade();
-            hud.rect(240.0, 146.0, 800.0, 412.0, [0.03, 0.05, 0.11, 0.94]);
-            hud.rect_outline(
-                240.0,
-                146.0,
-                800.0,
-                412.0,
-                3.0,
-                if self.league == SwoopLeague::Apex && beat {
-                    [0.92, 0.40, 1.0, 1.0]
-                } else if beat {
-                    [1.0, 0.84, 0.22, 1.0]
-                } else {
-                    [0.22, 0.86, 1.0, 1.0]
-                },
-            );
-            let hdr = match self.league {
-                SwoopLeague::Apex => {
-                    if beat { "APEX OVERDRIVE LEGEND CLEARED!!" } else { "APEX OVERDRIVE COMPLETE" }
-                }
-                SwoopLeague::Master => {
-                    if beat { "MASTER CLASS GAUNTLET CONQUERED!" } else { "MASTER CLASS RUN COMPLETE" }
-                }
-                SwoopLeague::Standard => {
-                    if beat && !already_champ {
-                        "NEW #1 TRACK CHAMPION! MASTER UNLOCKED!"
-                    } else if beat && new_pb {
-                        "NEW PERSONAL BEST! (#1 RECORD)"
-                    } else if beat {
-                        "RUN COMPLETE (#1 RECORD HELD)"
-                    } else {
-                        "RUN COMPLETE!"
-                    }
-                }
+            let modal_border = if living.reclaimed_bounty {
+                [0.26, 1.0, 0.56, 1.0]
+            } else if self.league == SwoopLeague::Apex && beat {
+                [0.92, 0.40, 1.0, 1.0]
+            } else if beat {
+                [1.0, 0.84, 0.22, 1.0]
+            } else if living.bounty_active_live {
+                [1.0, 0.46, 0.18, 0.98]
+            } else {
+                [0.22, 0.86, 1.0, 1.0]
             };
-            hud.text_centered(640.0, 166.0, 2.35, if beat { [1.0, 0.88, 0.26, 1.0] } else { [0.26, 0.94, 1.0, 1.0] }, hdr);
+            hud.rect(184.0, 102.0, 912.0, 514.0, [0.025, 0.045, 0.10, 0.95]);
+            hud.rect_outline(184.0, 102.0, 912.0, 514.0, 3.0, modal_border);
+
+            let hdr_col = if living.reclaimed_bounty || beat {
+                [1.0, 0.88, 0.26, 1.0]
+            } else if living.bounty_active_live {
+                [1.0, 0.54, 0.22, 1.0]
+            } else {
+                [0.26, 0.94, 1.0, 1.0]
+            };
+            hud.text_centered_fit(640.0, 112.0, 876.0, 2.15, hdr_col, &living.finish_header);
             let tline = format!(
-                "YOUR TIME  {}   ({}  {})",
+                "YOUR TIME  {}   ({}  TARGET {})",
                 SwoopTrack::format_time(self.best_lap_s),
                 self.league.badge(),
                 SwoopTrack::format_time(par),
             );
-            hud.text_centered(640.0, 202.0, 1.75, [0.92, 0.96, 1.0, 1.0], &tline);
+            hud.text_centered_fit(640.0, 141.0, 860.0, 1.60, [0.92, 0.96, 1.0, 1.0], &tline);
+
             // Skill Grade & Run Telemetry Strip
-            hud.rect(280.0, 232.0, 720.0, 50.0, [0.06, 0.09, 0.16, 0.92]);
-            hud.rect_outline(280.0, 232.0, 720.0, 50.0, 1.5, grade_col);
-            hud.text_centered(640.0, 240.0, 2.0, grade_col, &format!("RANK: {grade_txt}"));
+            hud.rect(214.0, 165.0, 852.0, 44.0, [0.06, 0.09, 0.16, 0.92]);
+            hud.rect_outline(214.0, 165.0, 852.0, 44.0, 1.5, grade_col);
+            hud.text_centered(640.0, 171.0, 1.85, grade_col, &format!("RANK: {grade_txt}"));
             let skill_line = format!(
                 "TOP {:03.0} KM/H | PERF SHIFTS {} | HYPER DRIFTS {} | JUMPS {} | HITS {}",
                 self.top_speed_kmh, self.perfect_shifts, self.hyper_drifts, self.clean_jumps, self.hits_taken
             );
-            hud.text_centered(640.0, 264.0, 1.35, [0.80, 0.92, 1.0, 1.0], &skill_line);
+            hud.text_centered_fit(640.0, 193.0, 828.0, 1.28, [0.80, 0.92, 1.0, 1.0], &skill_line);
 
-            hud.text_centered(640.0, 294.0, 1.7, [0.55, 0.88, 1.0, 1.0], "PLANETARY LEADERBOARD");
-            for (idx, (rank, name, t_s, is_p)) in standings.iter().take(4).enumerate() {
-                let ry = 322.0 + (idx as f32) * 32.0;
-                if *is_p {
-                    hud.rect(290.0, ry - 4.0, 700.0, 26.0, [0.12, 0.26, 0.36, 0.90]);
-                    hud.rect_outline(290.0, ry - 4.0, 700.0, 26.0, 1.5, [1.0, 0.84, 0.22, 0.95]);
+            // HoloNet Wire / Rival Reclaim Bounty Status Strip
+            let (wire_bg, wire_border, wire_col) = if living.reclaimed_bounty {
+                ([0.05, 0.22, 0.12, 0.92], [0.28, 1.0, 0.56, 0.98], [0.50, 1.0, 0.68, 1.0])
+            } else if living.bounty_active_live {
+                ([0.22, 0.07, 0.05, 0.92], [1.0, 0.44, 0.18, 0.96], [1.0, 0.80, 0.34, 1.0])
+            } else {
+                ([0.04, 0.10, 0.17, 0.90], [0.22, 0.72, 0.92, 0.80], [0.74, 0.92, 1.0, 1.0])
+            };
+            hud.rect(214.0, 215.0, 852.0, 27.0, wire_bg);
+            hud.rect_outline(214.0, 215.0, 852.0, 27.0, 1.5, wire_border);
+            hud.text_centered_fit(640.0, 222.0, 830.0, 1.26, wire_col, &living.finish_wire_strip);
+
+            // Living Planetary Leaderboard (Canon KOTOR II Pros + Up to 4 Player Runs = up to 7 rows!)
+            hud.text_centered(
+                640.0,
+                250.0,
+                1.52,
+                [0.55, 0.88, 1.0, 1.0],
+                "LIVING PLANETARY LEADERBOARD (CANON PROS + TOP 4 RUNS)",
+            );
+            hud.text(226.0, 270.0, 1.12, [0.56, 0.72, 0.84, 0.92], "POS");
+            hud.text(286.0, 270.0, 1.12, [0.56, 0.72, 0.84, 0.92], "RACER");
+            hud.text(666.0, 270.0, 1.12, [0.56, 0.72, 0.84, 0.92], "CLASS");
+            hud.text(856.0, 270.0, 1.12, [0.56, 0.72, 0.84, 0.92], "TIME");
+            hud.text(968.0, 270.0, 1.12, [0.56, 0.72, 0.84, 0.92], "GAP");
+
+            let lead_time_s = living.rows.first().map_or(self.best_lap_s, |r| r.time_s);
+            let mut latest_marked = false;
+            for (idx, row) in living.rows.iter().take(7).enumerate() {
+                let ry = 288.0 + (idx as f32) * 34.0;
+                let row_cs = (row.time_s.clamp(0.0, 255.99) * 100.0).round() as u32;
+                let is_latest_run = !latest_marked
+                    && row.is_player
+                    && living.highlighted_lap_cs.is_some_and(|cs| cs == row_cs);
+                if is_latest_run {
+                    latest_marked = true;
                 }
-                let col = if *is_p { [1.0, 0.92, 0.36, 1.0] } else { [0.82, 0.88, 0.94, 1.0] };
-                let row_txt = format!("#{rank}  {:<24}  {}", name.to_uppercase(), SwoopTrack::format_time(*t_s));
-                hud.text(312.0, ry + 2.0, 1.8, col, &row_txt);
+
+                if is_latest_run {
+                    hud.rect(214.0, ry - 3.0, 852.0, 28.0, [0.14, 0.28, 0.36, 0.92]);
+                    hud.rect_outline(214.0, ry - 3.0, 852.0, 28.0, 1.8, [1.0, 0.88, 0.26, 0.98]);
+                } else if row.is_comeback_rival {
+                    hud.rect(214.0, ry - 3.0, 852.0, 28.0, [0.24, 0.07, 0.05, 0.88]);
+                    hud.rect_outline(214.0, ry - 3.0, 852.0, 28.0, 1.5, [1.0, 0.44, 0.18, 0.95]);
+                } else if row.is_player {
+                    hud.rect(214.0, ry - 3.0, 852.0, 28.0, [0.07, 0.18, 0.26, 0.84]);
+                    hud.rect_outline(214.0, ry - 3.0, 852.0, 28.0, 1.2, [0.28, 0.84, 0.98, 0.85]);
+                } else {
+                    hud.rect(214.0, ry - 3.0, 852.0, 28.0, [0.05, 0.08, 0.13, 0.72]);
+                }
+
+                let row_col = if is_latest_run {
+                    [1.0, 0.94, 0.36, 1.0]
+                } else if row.is_comeback_rival {
+                    [1.0, 0.54, 0.24, 1.0]
+                } else if row.is_player {
+                    [0.42, 0.96, 1.0, 1.0]
+                } else {
+                    [0.84, 0.90, 0.95, 0.96]
+                };
+
+                let (tag_txt, tag_col) = if is_latest_run {
+                    ("[NEW RUN]".to_string(), [1.0, 0.92, 0.28, 1.0])
+                } else if row.is_player && row.run_slot == Some(1) {
+                    ("[YOUR PB]".to_string(), [0.40, 1.0, 0.84, 1.0])
+                } else if row.is_player {
+                    (
+                        format!("[YOUR #{}]", row.run_slot.unwrap_or(2)),
+                        [0.34, 0.90, 1.0, 1.0],
+                    )
+                } else if row.is_comeback_rival {
+                    ("[RIVAL #1]".to_string(), [1.0, 0.44, 0.18, 1.0])
+                } else {
+                    ("[CANON PRO]".to_string(), [0.66, 0.78, 0.88, 0.92])
+                };
+
+                let gap_txt = if idx == 0 {
+                    "LEAD".to_string()
+                } else {
+                    format!("+{:.2}S", (row.time_s - lead_time_s).max(0.0))
+                };
+                let gap_col = if idx == 0 {
+                    [1.0, 0.88, 0.28, 1.0]
+                } else {
+                    [0.72, 0.82, 0.90, 0.92]
+                };
+
+                hud.text(226.0, ry + 3.0, 1.50, row_col, &format!("#{}", row.rank));
+                hud.text(
+                    286.0,
+                    ry + 3.0,
+                    1.48,
+                    row_col,
+                    &truncate_ascii(&row.name.to_ascii_uppercase(), 24),
+                );
+                hud.text(666.0, ry + 4.0, 1.32, tag_col, &tag_txt);
+                hud.text(
+                    856.0,
+                    ry + 3.0,
+                    1.50,
+                    row_col,
+                    &SwoopTrack::format_time(row.time_s),
+                );
+                hud.text(968.0, ry + 4.0, 1.35, gap_col, &gap_txt);
             }
+
             let can_master = self.master_unlocked || (self.league == SwoopLeague::Standard && beat);
             let can_apex = self.apex_unlocked || (self.league == SwoopLeague::Master && beat);
             if can_master || can_apex {
@@ -5050,10 +5631,22 @@ impl SwoopRaceState {
                 if can_apex {
                     hot.push_str("  |  [X] APEX OVERDRIVE");
                 }
-                hud.text_centered(640.0, 476.0, 1.7, [1.0, 0.86, 0.28, 1.0], &hot);
-                hud.text_centered(640.0, 506.0, 1.7, [0.24, 1.0, 0.56, 1.0], "[ENTER / ESC] RETURN TO PADDOCK");
+                hud.text_centered(640.0, 540.0, 1.62, [1.0, 0.86, 0.28, 1.0], &hot);
+                hud.text_centered(
+                    640.0,
+                    572.0,
+                    1.62,
+                    [0.24, 1.0, 0.56, 1.0],
+                    "[ENTER / ESC] RETURN TO PADDOCK",
+                );
             } else {
-                hud.text_centered(640.0, 492.0, 1.9, [0.24, 1.0, 0.56, 1.0], "[R] RACE AGAIN   |   [ENTER / ESC] RETURN TO PADDOCK");
+                hud.text_centered(
+                    640.0,
+                    556.0,
+                    1.78,
+                    [0.24, 1.0, 0.56, 1.0],
+                    "[R] RACE AGAIN   |   [ENTER / ESC] RETURN TO PADDOCK",
+                );
             }
         } else if self.paused {
             hud.rect(360.0, 240.0, 560.0, 210.0, [0.03, 0.05, 0.11, 0.92]);
@@ -6580,13 +7173,20 @@ impl PhaseDArcadeHost {
         self.active = Some(match req {
             ArcadeLaunch::Swoop { track, league, build, best_cs, master_unlocked, apex_unlocked } => {
                 start_swoop_music(track);
-                ActiveArcade::Swoop(SwoopRaceState::new_live(
+                let prev_best = (best_cs > 0).then(|| best_cs as f32 / 100.0);
+                let board = tsl_sim::phase_d::take_pending_swoop_board()
+                    .filter(|b| b.track == track)
+                    .unwrap_or_else(|| {
+                        SwoopLeaderboardSnapshot::default_for_track(track, prev_best)
+                    });
+                ActiveArcade::Swoop(SwoopRaceState::new_live_with_board(
                     track,
                     league,
                     build,
-                    (best_cs > 0).then(|| best_cs as f32 / 100.0),
+                    prev_best,
                     master_unlocked,
                     apex_unlocked,
+                    board,
                 ))
             }
             ArcadeLaunch::Starfighter { mission, loadout, campaign_segment } => {
@@ -9567,5 +10167,182 @@ mod tests {
             }
             other => panic!("expected successful Docking126 Citadel completion, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn swoop_living_leaderboard_bounty_upset_banner_reclaim_and_rematch_sync() {
+        let track = SwoopTrack::NarShaddaaGrandPrix;
+        let snapshot = SwoopLeaderboardSnapshot {
+            track,
+            player_name: "Exile".to_string(),
+            player_runs_s: vec![33.80, 34.45, 35.10, 36.20],
+            comeback_tier: 2,
+            rival_reclaim_active: true,
+            rival_reclaim_name: "Nodobo",
+            rival_reclaim_time_s: Some(33.25),
+            reclaim_bounty_credits: 1750,
+            upset_headline: Some(
+                "[TRACK RECORD BROKEN] Nodobo reclaimed #1 on Nar Shaddaa Grand Prix -- beat 0:33.25 for 1,750 cr!"
+                    .to_string(),
+            ),
+        };
+        tsl_sim::phase_d::set_pending_swoop_board(snapshot);
+
+        let mut host = PhaseDArcadeHost::new();
+        host.launch(ArcadeLaunch::Swoop {
+            track,
+            league: SwoopLeague::Standard,
+            build: SwoopBuild { chassis: 2, engine: 3, thruster: 3, gyro: 3, vanes: 3, paint: 1 },
+            best_cs: 3380,
+            master_unlocked: true,
+            apex_unlocked: false,
+        });
+
+        let Some(ActiveArcade::Swoop(race)) = host.active.as_mut() else {
+            panic!("expected ActiveArcade::Swoop");
+        };
+        assert_eq!(race.target_record_s(), 33.25);
+        assert_eq!(race.racers[2].name, "Nodobo", "active comeback rival must pace #1 on track");
+        assert_eq!(race.racers[1].name, "Redros", "wingman rival must remain distinct canon pro");
+
+        // 1. Countdown state shows HoloNet Upset Banner, Top-Right Rival Bounty card, and 7 sorted rows.
+        let s_grid = race.living_hud_summary();
+        assert!(s_grid.bounty_active_live);
+        assert!(s_grid.show_upset_banner);
+        let banner = s_grid.upset_banner_text.as_deref().expect("upset banner text");
+        assert!(banner.is_ascii());
+        assert!(banner.contains("NODOBO"));
+        assert!(banner.contains("1,750 CR"));
+        assert_eq!(s_grid.top_right_title, "RIVAL BOUNTY T2/3");
+        assert_eq!(s_grid.top_right_badge, "1,750 CR");
+        assert_eq!(s_grid.rows.len(), 7, "3 canon pros + 4 player runs = 7 living board rows");
+        assert_eq!(s_grid.rows[0].name, "Nodobo");
+        assert!(s_grid.rows[0].is_comeback_rival);
+        let (_, _, _, _, hud_grid, _) = race.build_scene(16.0 / 9.0);
+        assert!(hud_grid.len() > 200);
+        assert!(hud_grid.iter().all(|v| v.pos[0].is_finite() && v.pos[1].is_finite()));
+
+        // 2. After countdown + >5.5s of racing, opening HoloNet banner fades cleanly while Top-Right Bounty card stays live.
+        race.skip_countdown();
+        let mut keys = HashSet::new();
+        keys.insert(KeyCode::KeyW);
+        for _ in 0..180 {
+            race.step(1.0 / 30.0, &keys, false, false);
+        }
+        let s_mid = race.living_hud_summary();
+        assert!(s_mid.bounty_active_live);
+        assert!(!s_mid.show_upset_banner, "upset banner must fade cleanly after opening 5.5 s");
+
+        // 3. Cross finish line faster than 33.25 s -> reclaims #1, awards 1,750 cr locally, updates Top-4!
+        race.elapsed = 32.90;
+        race.racers[0].u = 0.9995;
+        race.racers[0].speed_mps = 140.0;
+        race.step(1.0 / 30.0, &keys, false, false);
+        assert!(race.finished);
+        assert_eq!(race.finish_place, 1);
+        let outcome = race.last_run_outcome.expect("finish must record SwoopRunOutcome");
+        assert!(outcome.reclaimed_comeback_bounty);
+        assert_eq!(outcome.reclaim_credits_awarded, 1750);
+        assert!(outcome.new_personal_best);
+        assert!(outcome.entered_top4);
+
+        let s_fin = race.living_hud_summary();
+        assert!(s_fin.reclaimed_bounty);
+        assert!(!s_fin.bounty_active_live, "claimed bounty must clear immediately");
+        assert!(s_fin.finish_header.is_ascii());
+        assert!(s_fin.finish_header.contains("RECLAIMED"));
+        assert!(s_fin.finish_header.contains("1,750 CR"));
+        assert!(s_fin.finish_wire_strip.is_ascii());
+        assert!(s_fin.finish_wire_strip.contains("HOLONET WIRE"));
+        assert_eq!(s_fin.rows.len(), 7);
+        assert!(s_fin.rows[0].is_player, "player must now lead #1 on living board");
+        assert_eq!(race.leaderboard.player_runs_s.len(), 4, "Top-4 cap must hold");
+        assert!((race.leaderboard.player_runs_s[0] - race.best_lap_s).abs() < 0.02);
+        let (_, _, _, _, hud_fin, _) = race.build_scene(16.0 / 9.0);
+        assert!(hud_fin.len() > 300);
+
+        // 4. [R] Rematch carries updated Top-4 forward and NEVER double-offers the claimed bounty!
+        assert!(host.on_key(KeyCode::KeyR, true));
+        let Some(ActiveArcade::Swoop(rematch)) = host.active.as_ref() else {
+            panic!("rematch must keep Swoop active");
+        };
+        let s_rematch = rematch.living_hud_summary();
+        assert!(!s_rematch.bounty_active_live, "rematch must not re-offer claimed bounty");
+        assert!(!s_rematch.show_upset_banner);
+        assert_eq!(rematch.leaderboard.player_runs_s.len(), 4);
+        assert!(rematch.leaderboard.player_runs_s[0] < 33.05);
+    }
+
+    #[test]
+    fn swoop_master_league_and_mismatched_board_preserve_standard_bounty_isolation() {
+        // 1. Mismatched pending board (Telos board when launching Onderon) falls back cleanly to Onderon canon pros.
+        tsl_sim::phase_d::set_pending_swoop_board(SwoopLeaderboardSnapshot::default_for_track(
+            SwoopTrack::TelosOrbital,
+            Some(36.0),
+        ));
+        let mut host = PhaseDArcadeHost::new();
+        host.launch(ArcadeLaunch::Swoop {
+            track: SwoopTrack::OnderonColiseum,
+            league: SwoopLeague::Standard,
+            build: SwoopBuild::default(),
+            best_cs: 0,
+            master_unlocked: false,
+            apex_unlocked: false,
+        });
+        if let Some(ActiveArcade::Swoop(r)) = host.active.as_ref() {
+            assert_eq!(r.leaderboard.track, SwoopTrack::OnderonColiseum);
+            assert_eq!(r.racers[2].name, "Jonra Far");
+            assert_eq!(r.racers[1].name, "M'sadaar");
+        } else {
+            panic!("expected Onderon Swoop");
+        }
+
+        // 2. Master-league run during an active Standard upset NEVER claims or pollutes Standard Top-4/bounty.
+        let upset = SwoopLeaderboardSnapshot {
+            track: SwoopTrack::TelosOrbital,
+            player_name: "Exile".to_string(),
+            player_runs_s: vec![37.40],
+            comeback_tier: 1,
+            rival_reclaim_active: true,
+            rival_reclaim_name: "Nikylitis",
+            rival_reclaim_time_s: Some(36.85),
+            reclaim_bounty_credits: 1000,
+            upset_headline: Some(
+                "[TRACK RECORD BROKEN] Nikylitis reclaimed #1 on Telos Citadel Skyway -- beat 0:36.85 for 1,000 cr!"
+                    .to_string(),
+            ),
+        };
+        let mut master = SwoopRaceState::new_live_with_board(
+            SwoopTrack::TelosOrbital,
+            SwoopLeague::Master,
+            SwoopBuild { chassis: 2, engine: 3, thruster: 3, gyro: 3, vanes: 3, paint: 4 },
+            Some(37.40),
+            true,
+            false,
+            upset,
+        );
+        master.skip_countdown();
+        assert_eq!(
+            master.target_record_s(),
+            SwoopTrack::TelosOrbital.league_record_s(SwoopLeague::Master)
+        );
+        master.elapsed = 30.80;
+        master.racers[0].u = 0.9995;
+        master.racers[0].speed_mps = 160.0;
+        let mut keys = HashSet::new();
+        keys.insert(KeyCode::KeyW);
+        master.step(1.0 / 30.0, &keys, false, false);
+        assert!(master.finished);
+        let m_out = master.last_run_outcome.expect("master outcome");
+        assert!(!m_out.reclaimed_comeback_bounty);
+        assert_eq!(m_out.reclaim_credits_awarded, 0);
+        assert!(master.leaderboard.rival_reclaim_active, "Standard bounty must remain untouched");
+        assert_eq!(master.leaderboard.player_runs_s, vec![37.40]);
+        let m_sum = master.living_hud_summary();
+        assert!(!m_sum.bounty_active_live);
+        assert!(!m_sum.show_upset_banner);
+        assert!(m_sum.finish_wire_strip.contains("UNCHANGED"));
+        let (_, _, _, _, hud_m, _) = master.build_scene(16.0 / 9.0);
+        assert!(hud_m.len() > 200);
     }
 }
