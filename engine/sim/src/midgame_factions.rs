@@ -1169,6 +1169,16 @@ fn node(text: &str, script: &str, links: Vec<Link>) -> Node {
     }
 }
 
+/// Rule 10 bespoke Orpheus-3B voiced entry node (`no_vo: 0`, `sound_exists: 1`, `wait_flags: 2`).
+fn entry_node_vo(text: &str, script: &str, vo: &str, links: Vec<Link>) -> Node {
+    let mut n = node(text, script, links);
+    n.wait_flags = 2;
+    n.no_vo = 0;
+    n.sound = res(vo);
+    n.sound_exists = 1;
+    n
+}
+
 fn wrap_dlg(starting: Vec<Link>, entries: Vec<Node>, replies: Vec<Node>) -> Dlg {
     let cycle = angle_cycle(&[0; 16]);
     Dlg {
@@ -1287,21 +1297,23 @@ pub fn build_exchange_summit_dlg() -> Dlg {
             vec![rlink(6)],
         ),
         // E7: Wave 5 WIS 14 Socratic concession (Suffering-Echo beneath syndicate ledgers)
-        node(
+        entry_node_vo(
             "Dal's stylus freezes above the glass slate. For one unguarded second, the polished \
              bookkeeper looks tired to the bone. 'You hear it too, then. Every freighter docking \
              from the Rim brings more terrified faces, and our Overseers double the squeeze because \
              they feel something cold closing in behind the refugees.'",
             "",
+            "pr_w5_mid01",
             vec![rlink(9), rlink(6)],
         ),
         // E8: Wave 5 INT 15 Socratic concession (Economic despair feedback Cycle)
-        node(
+        entry_node_vo(
             "Dal lets out a low, mirthless breath. 'Every war fills this moon with desperate labor, \
              our tariffs strip them bare, and the collapse they leave behind buys us another war ten \
              years later. Keep an eye that sharp, Exile -- you just read the Exchange's real balance \
              sheet.'",
             "",
+            "pr_w5_mid02",
             vec![rlink(9), rlink(6)],
         ),
     ];
@@ -1412,12 +1424,13 @@ pub fn build_exchange_revenge_dlg() -> Dlg {
             vec![rlink(4)],
         ),
         // E4: Wave 5 WIS 14 outcome (Perceiving the moon's bleeding echo of violence)
-        node(
+        entry_node_vo(
             "Varro's grip twitches on his carbine as the landing-pad wind dies around both of you. \
              'You talk like a ghost from Malachor,' he hisses softly, letting the barrel drop. \
              'Dead men pay no bounties, and this whole moon already smells like a grave. Walk past \
              me before I remember why I took the writ.'",
             "",
+            "pr_w5_mid03",
             vec![rlink(4)],
         ),
     ];
@@ -1527,21 +1540,23 @@ pub fn build_refugee_broker_dlg() -> Dlg {
             vec![rlink(6)],
         ),
         // E6: Wave 5 WIS 14 concession (Suffering-Echo radiating from the Refugee Quad)
-        node(
+        entry_node_vo(
             "Sera-Lin lowers her gaze toward the crowded grates. 'Sometimes at night the quad goes \
              dead quiet, and you can feel the weight of fifty dead worlds pressing against the \
              bulkheads. I thought it was only exhaustion. If someone out in the dark is listening \
              to that misery, we need a way out before it answers back.'",
             "",
+            "pr_w5_mid04",
             vec![rlink(9), rlink(6)],
         ),
         // E7: Wave 5 INT 15 concession (40-year refugee manifest Cycle)
-        node(
+        entry_node_vo(
             "Sera-Lin taps her datapad slowly, her lekku twitching in grim recognition. 'My mother \
              kept transit tallies from Exar Kun's war, and the dock stamps match mine almost to the \
              month -- bombardment, flight, debt, collapse, repeat. We are not living through an \
              aftermath, Exile. We are standing inside the gears.'",
             "",
+            "pr_w5_mid05",
             vec![rlink(9), rlink(6)],
         ),
     ];
@@ -1678,21 +1693,23 @@ pub fn build_serocco_muster_dlg() -> Dlg {
             vec![rlink(6)],
         ),
         // E6: Wave 5 WIS 14 concession (Unclosed wound of Serocco repeating inside veterans)
-        node(
+        entry_node_vo(
             "Tor's hand tightens around his carbine stock before he forces his fingers open. 'Half \
              my squad still sleeps in boots waiting for the sky to light up. I knew you were a \
              veteran the moment you walked up -- only someone carrying Malachor could read that \
              echo off us so cleanly.'",
             "",
+            "pr_w5_mid06",
             vec![rlink(9), rlink(6)],
         ),
         // E7: Wave 5 INT 15 concession (Wars manufacturing the garrison of the next Cycle)
-        node(
+        entry_node_vo(
             "Tor lets out a bitter grunt. 'Mandalorians glassed Serocco, the Senate forgot our \
              serial numbers, and Nar Shaddaa handed us blasters to guard a slum. Every war leaves \
              just enough broken soldiers behind to ignite the next one. At least someone still sees \
              the blueprint.'",
             "",
+            "pr_w5_mid07",
             vec![rlink(9), rlink(6)],
         ),
     ];
@@ -1823,21 +1840,23 @@ pub fn build_hutt_factor_dlg() -> Dlg {
             vec![rlink(5)],
         ),
         // E5: Wave 5 WIS 14 concession (Cold dread beneath Cartel swagger)
-        node(
+        entry_node_vo(
             "Voss's facial tendrils draw flat against his jaw. 'Keep your voice down near the \
              slips. Yes -- our scouts beyond the Rim have stopped reporting, and the old Hutt \
              houses feel a chill no pirate fleet ever caused. Vogga hoards fuel because he senses \
              a winter coming that credits alone will not buy off.'",
             "",
+            "pr_w5_mid08",
             vec![rlink(8), rlink(5)],
         ),
         // E6: Wave 5 INT 15 concession (Scarcity-arbitrage Cycle hollowing out the Rim)
-        node(
+        entry_node_vo(
             "Voss blinks slowly, recalculating you on the spot. 'Peragus burns, Telos starves, \
              and the Cartel buys the shortage -- the exact spiral that gutted the Rim after Exar \
              Kun and the Mandalorian Wars. You are right about one thing, Exile: a cartel cannot \
              collect tariffs from dead trade lanes.'",
             "",
+            "pr_w5_mid09",
             vec![rlink(8), rlink(5)],
         ),
     ];
@@ -1963,21 +1982,23 @@ pub fn build_onderon_royalist_dlg() -> Dlg {
             vec![rlink(5)],
         ),
         // E5: Wave 5 WIS 15 concession (Old Beast War / Mandalorian trauma haunting Iziz)
-        node(
+        entry_node_vo(
             "Hal's rigid posture softens by a fraction. 'Every family inside these walls still \
              remembers Mandalorian drop-pods tearing through the sky, or dark lords whispering from \
              the palace crypts. You read the city better than our own intelligence officers -- fear \
              of being abandoned again is the sharpest blade Vaklu swings.'",
             "",
+            "pr_w5_mid10",
             vec![rlink(8), rlink(5)],
         ),
         // E6: Wave 5 INT 15 concession (Onderon's century-long repeating border-fracture Cycle)
-        node(
+        entry_node_vo(
             "Hal stares past the market banners toward the palace spire. 'Freedon Nadd, Exar Kun, \
              the Neo-Crusaders, and now civil war -- each time the Republic weakens on the Rim, the \
              exact same fracture splits Iziz open. If an unseen shadow is leaning on that fault line \
              again, Queen Talia needs to hear it.'",
             "",
+            "pr_w5_mid11",
             vec![rlink(8), rlink(5)],
         ),
     ];
@@ -2100,21 +2121,23 @@ pub fn build_onderon_separatist_dlg() -> Dlg {
             vec![rlink(5)],
         ),
         // E5: Wave 5 WIS 15 concession (Cold borrowed Sith hunger steering Vaklu's grievance)
-        node(
+        entry_node_vo(
             "Vex's jaw tightens as he glances toward the darkened upper ramparts. 'Careful with \
              that tongue, Jedi. Even officers who bleed for Vaklu have noticed the masked advisors \
              who never give names and leave rooms colder than they found them. Pride opens the gate, \
              does it not?'",
             "",
+            "pr_w5_mid12",
             vec![rlink(8), rlink(5)],
         ),
         // E6: Wave 5 INT 15 concession (Secession repeating Exar Kun / Mandalorian border Cycle)
-        node(
+        entry_node_vo(
             "Vex scowls, unable to brush away the history. 'Every time Onderon tore up its Core \
              treaties mid-crisis, a darker banner moved into the vacuum before our own ships could \
              refuel. If we break free this time, we had better keep our own guns pointed outward -- \
              not at each other.'",
             "",
+            "pr_w5_mid13",
             vec![rlink(8), rlink(5)],
         ),
     ];
@@ -2252,21 +2275,23 @@ pub fn build_mando_muster_dlg() -> Dlg {
             vec![rlink(5)],
         ),
         // E6: Wave 5 WIS 15 concession (Canderous's quiet dread of the colder war beyond the Rim)
-        node(
+        entry_node_vo(
             "Keldar's visor tilts slowly toward the rain-choked canopy. 'You heard what Mandalore \
              never says aloud around the campfires. Our crusade was not the storm -- it was only \
              the warning tremor. He rebuilds the clans because something far colder than the \
              Republic is waiting past the Outer Rim.'",
             "",
+            "pr_w5_mid14",
             vec![rlink(8), rlink(5)],
         ),
         // E7: Wave 5 INT 15 concession (Mandalorian War Cycle harvested by an unseen third power)
-        node(
+        entry_node_vo(
             "Keldar slams an iron gauntlet against a crate lid, the sound cracking through the mist. \
              'Pointed at the Republic, shattered at Malachor, while the victors bled themselves dry \
              fighting us -- and neither banner won the war. Only an enemy standing outside the \
              board profits when both warriors break their blades on each other.'",
             "",
+            "pr_w5_mid15",
             vec![rlink(8), rlink(5)],
         ),
     ];
@@ -2405,22 +2430,24 @@ pub fn build_dantooine_logistics_dlg() -> Dlg {
             vec![rlink(6)],
         ),
         // E6: Wave 5 WIS 15 concession (Hollow frontier dread rolling inward from the Rim)
-        node(
+        entry_node_vo(
             "Lt. Tane lowers her datapad, the crisp officer's mask slipping into quiet candor. \
              'You felt it too. Half the colonists here talk like the Republic is already a ghost -- \
              as if the Jedi Enclave's ruin left a hollow echo across the plains that drains the \
              fight out of people before a shot is fired.'",
             "",
+            "pr_w5_mid16",
             vec![rlink(9), rlink(6)],
         ),
         // E7: Wave 5 INT 16 concession (Shortening external-cadence Republic collapse Cycle)
-        node(
+        entry_node_vo(
             "Tane scrolls back through her sector supply charts, her eyes widening. 'Great \
              Hyperspace, Exar Kun, the Mandalorians, Malak's orbital strike, and now Khoonda -- the \
              gap between crises is shrinking on a clean curve. One of the Republic historians inside \
              the ruins hinted at the exact same cadence. Someone beyond known space is pushing the \
              pendulum.'",
             "",
+            "pr_w5_mid17",
             vec![rlink(9), rlink(6)],
         ),
     ];
@@ -4407,9 +4434,53 @@ mod tests {
                     scripts.push(a);
                 }
             }
+            let override_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("..")
+                .join("..")
+                .join("pack")
+                .join("override");
             for (i, e) in dlg.entries.iter().enumerate() {
-                assert_eq!(e.sound, [0; 16], "{name} E{i} violates Rule 10 (non-empty sound)");
-                assert_eq!(e.sound_exists, 0, "{name} E{i} violates Rule 10 (sound_exists != 0)");
+                let expected_vo: Option<&str> = match (*name, i) {
+                    ("pr_mf_exchs", 7) => Some("pr_w5_mid01"),
+                    ("pr_mf_exchs", 8) => Some("pr_w5_mid02"),
+                    ("pr_mf_exchr", 4) => Some("pr_w5_mid03"),
+                    ("pr_mf_refbr", 6) => Some("pr_w5_mid04"),
+                    ("pr_mf_refbr", 7) => Some("pr_w5_mid05"),
+                    ("pr_mf_serqm", 6) => Some("pr_w5_mid06"),
+                    ("pr_mf_serqm", 7) => Some("pr_w5_mid07"),
+                    ("pr_mf_huttp", 5) => Some("pr_w5_mid08"),
+                    ("pr_mf_huttp", 6) => Some("pr_w5_mid09"),
+                    ("pr_mf_ondry", 5) => Some("pr_w5_mid10"),
+                    ("pr_mf_ondry", 6) => Some("pr_w5_mid11"),
+                    ("pr_mf_ondsp", 5) => Some("pr_w5_mid12"),
+                    ("pr_mf_ondsp", 6) => Some("pr_w5_mid13"),
+                    ("pr_mf_mndms", 6) => Some("pr_w5_mid14"),
+                    ("pr_mf_mndms", 7) => Some("pr_w5_mid15"),
+                    ("pr_mf_danlg", 6) => Some("pr_w5_mid16"),
+                    ("pr_mf_danlg", 7) => Some("pr_w5_mid17"),
+                    _ => None,
+                };
+                if let Some(vo) = expected_vo {
+                    assert_eq!(res_text(&e.sound), vo, "{name} E{i} expected bespoke VO {vo}");
+                    assert_eq!(e.no_vo, 0, "{name} E{i} no_vo must be 0");
+                    assert_eq!(e.sound_exists, 1, "{name} E{i} sound_exists must be 1");
+                    assert_eq!(e.wait_flags, 2, "{name} E{i} wait_flags must be 2");
+                    let wav = std::fs::read(override_dir.join(format!("{vo}.wav")))
+                        .unwrap_or_else(|err| panic!("{name} E{i}: missing {vo}.wav: {err}"));
+                    assert!(wav.len() > 44 && &wav[0..4] == b"RIFF" && &wav[8..12] == b"WAVE");
+                    assert_eq!(u16::from_le_bytes([wav[20], wav[21]]), 1, "{vo}: PCM");
+                    assert_eq!(u16::from_le_bytes([wav[22], wav[23]]), 1, "{vo}: mono");
+                    assert_eq!(u32::from_le_bytes([wav[24], wav[25], wav[26], wav[27]]), 48_000, "{vo}: 48 kHz");
+                    assert_eq!(u16::from_le_bytes([wav[34], wav[35]]), 16, "{vo}: 16-bit");
+                    let lip_bytes = std::fs::read(override_dir.join(format!("{vo}.lip")))
+                        .unwrap_or_else(|err| panic!("{name} E{i}: missing {vo}.lip: {err}"));
+                    let lip = tsl_formats::lip::Lip::parse(&lip_bytes)
+                        .unwrap_or_else(|err| panic!("{name} E{i}: bad {vo}.lip: {err}"));
+                    assert!(lip.length > 0.5 && lip.keys.len() >= 4 && lip.curve(0.0).is_some());
+                } else {
+                    assert_eq!(e.sound, [0; 16], "{name} E{i} violates Rule 10 (non-empty sound)");
+                    assert_eq!(e.sound_exists, 0, "{name} E{i} violates Rule 10 (sound_exists != 0)");
+                }
                 let txt = String::from_utf8_lossy(&e.text.as_ref().unwrap().strings[0].1);
                 assert!(txt.is_ascii(), "{name} E{i} non-ASCII");
                 assert!(

@@ -936,7 +936,7 @@ fn rlink(index: u32) -> Link {
     link(index, "")
 }
 
-/// Strictly Rule 10 compliant node (`sound: [0; 16]`, `no_vo: 1`, `sound_exists: 0`).
+/// Strictly Rule 10 compliant silent node (`sound: [0; 16]`, `no_vo: 1`, `sound_exists: 0`).
 /// Entries ALWAYS pass `script = ""` so Escape abort NEVER awards rewards or sets flags!
 fn node(text: &str, script: &str, links: Vec<Link>) -> Node {
     let link_count = links.len() as u32;
@@ -973,6 +973,16 @@ fn node(text: &str, script: &str, links: Vec<Link>) -> Node {
         link_count,
         source: 0,
     }
+}
+
+/// Rule 10 bespoke Orpheus-3B voiced entry node (`no_vo: 0`, `sound_exists: 1`, `wait_flags: 2`).
+fn entry_node_vo(text: &str, script: &str, vo: &str, links: Vec<Link>) -> Node {
+    let mut n = node(text, script, links);
+    n.wait_flags = 2;
+    n.no_vo = 0;
+    n.sound = res(vo);
+    n.sound_exists = 1;
+    n
 }
 
 fn wrap_dlg(starting: Vec<Link>, entries: Vec<Node>, replies: Vec<Node>) -> Dlg {
@@ -1017,13 +1027,14 @@ fn wrap_dlg(starting: Vec<Link>, entries: Vec<Node>, replies: Vec<Node>) -> Dlg 
 pub fn build_sadek_dlg() -> Dlg {
     let entries = vec![
         // E0: First meeting
-        node(
+        entry_node_vo(
             "Keep your cloak clear of the customs drones, traveler. Orin Sadek, Iziz Merchant \
              Guild factor. Queen Talia's blockade tariffs have thirty grain and med-barges rotting \
              above the Sky Ramp to pay Coruscant's levies -- and now General Vaklu's covert arms \
              runners are forging my shipping seals to smuggle heavy off-manifest ordnance right \
              through our docks. One wrong inspection and Iziz burns.",
             "",
+            "pr_op_sad01",
             vec![
                 link(0, S_CAN_LNK_VSH),
                 rlink(1),
@@ -1034,47 +1045,52 @@ pub fn build_sadek_dlg() -> Dlg {
             ],
         ),
         // E1: Post-resolution (Light Side -- Humanitarian Corridor & Clan Restitution)
-        node(
+        entry_node_vo(
             "The first six grain and medical barges cleared the Sky Ramp this morning under clean \
              Royalist inspection seals, and Clan Ordo's ordnance is off our docks. For the first \
              time in months, the quarter is eating instead of sharpening vibroblades.",
             "",
+            "pr_op_sad02",
             vec![link(8, S_C_WIS15), link(10, S_C_INT16), rlink(12)],
         ),
         // E2: Post-resolution (Separatist Break -- Vaklu Runners Armed)
-        node(
+        entry_node_vo(
             "Vaklu's runners hauled every crate out before dawn and stuck my consortium with \
              insurgent escort fees just to keep the lifts moving. Queen Talia locked down two \
              outer gates in retaliation. You broke the blockade, all right -- right across the \
              merchant quarter's back.",
             "",
+            "pr_op_sad03",
             vec![link(8, S_C_WIS15), link(10, S_C_INT16), rlink(12)],
         ),
         // E3: Post-resolution (Brutal / Judgmental Dark Side -- Sovereign Forfeit & Iron Tribute)
-        node(
+        entry_node_vo(
             "The war-indemnity transfers cleared into the shadow accounts on the hour, just as \
              you ordered. Vaklu's smuggling crew vanished the moment Clan Ordo's hunters hit the \
              docks, and Queen Talia's tariff officers stopped asking questions. Nobody in Iziz \
              dares breathe out of turn now.",
             "",
+            "pr_op_sad04",
             vec![link(8, S_C_WIS15), link(10, S_C_INT16), rlink(12)],
         ),
         // E4: Post-resolution (Fierce Undivided / Purple -- Mutual Deterrence Charter)
-        node(
+        entry_node_vo(
             "I never thought I would see Royalist inspectors and Mandalorian auditors sign the \
              same berth manifest, yet here we are. Talia's punitive surcharges are off the food \
              barges, Vaklu's gun-runners lost their cover, and nobody wants to test what happens \
              if they break your deterrence charter.",
             "",
+            "pr_op_sad05",
             vec![link(8, S_C_WIS15), link(10, S_C_INT16), rlink(12)],
         ),
         // E5: Warheads traced -- ready for arbitration!
-        node(
+        entry_node_vo(
             "You have the matched seals and the Beskar warhead logs in hand. Both the Palace \
              customs office and Vaklu's quartermasters know the freight window closes tonight. \
              Tell me what settlement you are forcing on this blockade before someone lights a \
              breaching charge inside a food bay.",
             "",
+            "pr_op_sad06",
             vec![
                 rlink(4),
                 rlink(5),
@@ -1086,12 +1102,13 @@ pub fn build_sadek_dlg() -> Dlg {
             ],
         ),
         // E6: Already briefed Sadek, awaiting Dxun serials or audit
-        node(
+        entry_node_vo(
             "Any luck tracing where those off-manifest munitions came from? My manifests only \
              carry forged Royalist clearance tags. Whatever military vault lost twenty tons of \
              heavy alloy, it was not a local militia armory -- Dxun's perimeter clans or a deep \
              cipher audit might give us the match.",
             "",
+            "pr_op_sad07",
             vec![
                 link(0, S_CAN_LNK_VSH),
                 link(2, S_CAN_AUDIT),
@@ -1101,12 +1118,13 @@ pub fn build_sadek_dlg() -> Dlg {
             ],
         ),
         // E7: Briefing accepted
-        node(
+        entry_node_vo(
             "Take the encrypted customs ledger -- every flagged barge tonnage and seal timestamp \
              from the last three cycles. Match those serials against whoever lost heavy ordnance \
              out on Dxun, or break the seal forgery right here if you have the eye for it. Just \
              keep my name off the Republic wire.",
             "",
+            "pr_op_sad08",
             vec![
                 link(2, S_CAN_AUDIT),
                 link(8, S_C_WIS15),
@@ -1115,12 +1133,13 @@ pub fn build_sadek_dlg() -> Dlg {
             ],
         ),
         // E8: Warheads traced confirmation -> arbitration menu!
-        node(
+        entry_node_vo(
             "By the stars... Beskar-alloy breaching warheads packed straight beneath civilian \
              grain sacks, stamped with duplicated Royalist seals! Vaklu's runners were never \
              just dodging tariffs -- they wanted a Palace inspection squad to crack one open \
              and trigger open street war. You hold every lever now. How do we end this?",
             "",
+            "pr_op_sad09",
             vec![
                 rlink(4),
                 rlink(5),
@@ -1132,47 +1151,52 @@ pub fn build_sadek_dlg() -> Dlg {
             ],
         ),
         // E9: Resolution confirmation
-        node(
+        entry_node_vo(
             "It is done. My runners are transmitting the new berth orders across the Merchant \
              Quarter right now. Half of Iziz will curse your name before sunrise, and the other \
              half will pretend they always knew which way the wind blew.",
             "",
+            "pr_op_sad10",
             vec![link(8, S_C_WIS15), link(10, S_C_INT16), rlink(12)],
         ),
         // E10: WIS 15 Beat 1 pushback (Escape-safe: zero commit yet!)
-        node(
+        entry_node_vo(
             "Tariffs? You think I do not hear it every time a patrol shuttle drops too low over \
              the walls? Half the older factors here watched Mandalorian basilisks crack the sky \
              above Iziz ten years ago. Every blockade, every ration slip brings that dread right \
              back into the street -- and Vaklu and the Palace both feed on it.",
             "",
+            "pr_op_sad11",
             vec![rlink(9), rlink(12)],
         ),
         // E11: WIS 15 Beat 2 concession
-        node(
+        entry_node_vo(
             "An echo... yes. That is what it feels like in this square when night falls -- like \
              the Mandalorian Wars never left the stone, just waited for Onderon to split itself \
              open again. If something out past the Rim is listening for that sound, then we are \
              handing it a chorus.",
             "",
+            "pr_op_sad12",
             vec![link(3, S_OPEN_MAIN), rlink(12)],
         ),
         // E12: INT 16 Beat 1 pushback (Escape-safe: zero commit yet!)
-        node(
+        entry_node_vo(
             "Wait -- hold still and let me pull the quarter-end tariff dates. Coruscant's Telos \
              restoration levy hit six months ago, Vaklu's covert arms buys spiked forty days \
              later, and the Palace clamped the Sky Ramp shut three weeks after that. That is the \
              exact sequence that bled the border sectors dry before the Mandalorian invasion.",
             "",
+            "pr_op_sad13",
             vec![rlink(11), rlink(12)],
         ),
         // E13: INT 16 Beat 2 concession
-        node(
+        entry_node_vo(
             "A repeating Cycle... stripped of autonomy, squeezed by distant bureaucrats, armed by \
              opportunists until the frontier tears itself in half on schedule. I thought I was \
              fighting local politics, traveler. I was only balancing the books for the same old \
              war.",
             "",
+            "pr_op_sad14",
             vec![link(3, S_OPEN_MAIN), rlink(12)],
         ),
     ];
@@ -1276,13 +1300,14 @@ pub fn build_sadek_dlg() -> Dlg {
 pub fn build_vesh_dlg() -> Dlg {
     let entries = vec![
         // E0: First meeting
-        node(
+        entry_node_vo(
             "Step clear of the munitions rack, outsider. Vesh Kal, Clan Ordo armorer. Twelve \
              crate-lots of Beskar-alloy breaching warheads vanished off our perimeter drop three \
              rotations ago, and their salvage transponders pinged once along Iziz's orbital freight \
              lanes before cutting dead. Mandalorian siege steel does not belong in Onderon's street \
              brawl.",
             "",
+            "pr_op_vsh01",
             vec![
                 link(0, S_CAN_LNK_SAD),
                 rlink(1),
@@ -1293,44 +1318,49 @@ pub fn build_vesh_dlg() -> Dlg {
             ],
         ),
         // E1: Post-resolution (Light Side -- Humanitarian Corridor & Clan Restitution)
-        node(
+        entry_node_vo(
             "All twelve lots are back under Clan Ordo's lock, seals unbroken, and Iziz's food \
              barges are running clean without Mandalorian charges strapped under the deckplates. \
              You fought that mess with honor, Jedi. The clan remembers.",
             "",
+            "pr_op_vsh02",
             vec![link(8, S_C_WIS15), link(10, S_C_INT16), rlink(12)],
         ),
         // E2: Post-resolution (Separatist Break -- Vaklu Runners Armed)
-        node(
+        entry_node_vo(
             "You buried our transponder codes and left Clan Ordo's breaching steel in the hands \
              of Vaklu's street agitators. When Onderon's politics bleed back onto Dxun, do not \
              expect my forge to spare a single bolt for your banner.",
             "",
+            "pr_op_vsh03",
             vec![link(8, S_C_WIS15), link(10, S_C_INT16), rlink(12)],
         ),
         // E3: Post-resolution (Brutal / Judgmental Dark Side -- Sovereign Forfeit & Iron Tribute)
-        node(
+        entry_node_vo(
             "Our retrieval hunters ran down Vaklu's smuggling crew before midnight and dragged \
              the warheads home under martial forfeit. Cold work -- you broke both Iziz factions \
              without firing a shot of your own. Clan Ordo respects iron, even when it cuts deep.",
             "",
+            "pr_op_vsh04",
             vec![link(8, S_C_WIS15), link(10, S_C_INT16), rlink(12)],
         ),
         // E4: Post-resolution (Fierce Undivided / Purple -- Mutual Deterrence Charter)
-        node(
+        entry_node_vo(
             "Every Beskar warhead is logged back under Mandalore's audit seal, and the mutual \
              deterrence charter keeps both Talia's customs hawks and Vaklu's smugglers off the \
              civilian freight lanes. Clean steel, clean lines -- that is how borders stay quiet.",
             "",
+            "pr_op_vsh05",
             vec![link(8, S_C_WIS15), link(10, S_C_INT16), rlink(12)],
         ),
         // E5: Warheads traced -- ready for arbitration!
-        node(
+        entry_node_vo(
             "The trace is airtight: Vaklu's runners packed our Beskar warheads inside Iziz \
              Merchant Guild grain barges using forged Royalist customs tags. My retrieval team \
              is geared and waiting on the ridge. Give the verdict before we drop on the Sky Ramp \
              ourselves.",
             "",
+            "pr_op_vsh06",
             vec![
                 rlink(4),
                 rlink(5),
@@ -1342,11 +1372,12 @@ pub fn build_vesh_dlg() -> Dlg {
             ],
         ),
         // E6: Already briefed Vesh Kal, awaiting Iziz customs match or audit
-        node(
+        entry_node_vo(
             "Have you matched our missing warhead lot serials against Iziz's dock manifests yet? \
              The Merchant Quarter factors see every ton passing the Sky Ramp -- or if you can \
              read encrypted burst drift, pull the bounce vector straight off my transponder slate.",
             "",
+            "pr_op_vsh07",
             vec![
                 link(0, S_CAN_LNK_SAD),
                 link(2, S_CAN_AUDIT),
@@ -1356,12 +1387,13 @@ pub fn build_vesh_dlg() -> Dlg {
             ],
         ),
         // E7: Briefing accepted
-        node(
+        entry_node_vo(
             "Here are the Beskar lot serials and the final transponder ping window over Iziz. \
              Cross-reference them with a Merchant Quarter dock factor -- or crack the doppler \
              signature here if you have the skill. Bring me the name behind the theft before \
              those warheads level a city block.",
             "",
+            "pr_op_vsh08",
             vec![
                 link(2, S_CAN_AUDIT),
                 link(8, S_C_WIS15),
@@ -1370,12 +1402,13 @@ pub fn build_vesh_dlg() -> Dlg {
             ],
         ),
         // E8: Warheads traced confirmation -> arbitration menu!
-        node(
+        entry_node_vo(
             "Hiding Mandalorian breaching warheads under civilian grain sacks... that is coward's \
              work, meant to drag Clan Ordo and the Republic into Iziz's civil war in one blast. \
              You have both halves of the chain in your hand, Jedi. Speak your terms and I will \
              hold or loose the retrieval squad on your word.",
             "",
+            "pr_op_vsh09",
             vec![
                 rlink(4),
                 rlink(5),
@@ -1387,46 +1420,51 @@ pub fn build_vesh_dlg() -> Dlg {
             ],
         ),
         // E9: Resolution confirmation
-        node(
+        entry_node_vo(
             "The order is on the burst channel. Whether Iziz learns anything from this embargo \
              or bleeds itself dry anyway, Clan Ordo knows exactly where you stand.",
             "",
+            "pr_op_vsh10",
             vec![link(8, S_C_WIS15), link(10, S_C_INT16), rlink(12)],
         ),
         // E10: WIS 15 Beat 1 pushback (Escape-safe: zero commit yet!)
-        node(
+        entry_node_vo(
             "Watch your tongue, Jedi -- do not lecture an armorer about old wars. I pulled \
              shattered plates off brothers in the Onderon mud and watched what was left of our \
              clans burn above Malachor. When I hear Iziz rattling weapons across the canopy, it \
              feels like the dead never finished dying.",
             "",
+            "pr_op_vsh11",
             vec![rlink(9), rlink(12)],
         ),
         // E11: WIS 15 Beat 2 concession
-        node(
+        entry_node_vo(
             "A Cycle... warriors and merchants answering old scars with fresh blood until the \
              echo rolls right past the Outer Rim. Mandalore himself talks in quiet hours about \
              a shadow out beyond the dark. If our warheads feed that echo again, we are digging \
              our own graves twice.",
             "",
+            "pr_op_vsh12",
             vec![link(3, S_OPEN_MAIN), rlink(12)],
         ),
         // E12: INT 16 Beat 1 pushback (Escape-safe: zero commit yet!)
-        node(
+        entry_node_vo(
             "Wait -- check the ballistic yield table on my slate. Beskar breaching warheads crack \
              cruiser bulkheads and planetary shield pylons, not street barricades. Nobody inside \
              Iziz needs twelve lots of anti-capital ordnance unless they want a Republic sector \
              fleet pinned right here over Onderon.",
             "",
+            "pr_op_vsh13",
             vec![rlink(11), rlink(12)],
         ),
         // E13: INT 16 Beat 2 concession
-        node(
+        entry_node_vo(
             "The exact same diversion we marched into ten years ago -- bleed the Republic on a \
              border flashpoint while an older enemy watches from beyond the Rim. Different banners \
              in Iziz, same wheel turning underneath. I will pass that analysis straight to \
              Mandalore's war-table.",
             "",
+            "pr_op_vsh14",
             vec![link(3, S_OPEN_MAIN), rlink(12)],
         ),
     ];
@@ -2236,10 +2274,16 @@ mod tests {
                 }
             }
             for (i, e) in dlg.entries.iter().enumerate() {
-                // Rule 10 strict check: ZERO mismatched retail VO!
-                assert_eq!(e.sound, [0; 16], "{name} E{i} MUST have empty sound");
-                assert_eq!(e.no_vo, 1, "{name} E{i} MUST have no_vo == 1");
-                assert_eq!(e.sound_exists, 0, "{name} E{i} MUST have sound_exists == 0");
+                // Rule 10 strict check: bespoke Orpheus-3B VO (`pr_op_{sad,vsh}01..14`) wired 1:1!
+                let expected_vo = format!(
+                    "{}{:02}",
+                    if *name == "pr_ond_sadek" { "pr_op_sad" } else { "pr_op_vsh" },
+                    i + 1
+                );
+                assert_eq!(res_text(&e.sound), expected_vo, "{name} E{i} expected bespoke VO {expected_vo}");
+                assert_eq!(e.no_vo, 0, "{name} E{i} MUST have no_vo == 0");
+                assert_eq!(e.sound_exists, 1, "{name} E{i} MUST have sound_exists == 1");
+                assert_eq!(e.wait_flags, 2, "{name} E{i} MUST have wait_flags == 2");
                 // Rule 8 Escape-safety: entry nodes NEVER carry commit scripts!
                 assert_eq!(e.script, [0; 16], "{name} E{i} MUST NOT run action scripts on entry");
 
@@ -2303,8 +2347,13 @@ mod tests {
             }
         }
 
-        // Verify 1:1 parity between all spoken entries and Entry #42 VO_ACTING_NOTES.
+        // Verify 1:1 parity between all spoken entries, Entry #42 VO_ACTING_NOTES, and pack/override WAV+LIP assets.
         assert_eq!(VO_ACTING_NOTES.len(), expected_vo_keys.len());
+        let override_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("pack")
+            .join("override");
         let valid_stakes = ["routine", "tense", "high_stakes", "climactic"];
         let mut seen_vo = HashSet::new();
         for (note, (exp_mod, exp_dlg, exp_node)) in VO_ACTING_NOTES.iter().zip(&expected_vo_keys) {
@@ -2338,6 +2387,21 @@ mod tests {
                 note.proposed_vo_resref
             );
             assert!(note.speaker_name.is_ascii() && !note.speaker_name.is_empty());
+
+            let wav_path = override_dir.join(format!("{}.wav", note.proposed_vo_resref));
+            let lip_path = override_dir.join(format!("{}.lip", note.proposed_vo_resref));
+            let wav = std::fs::read(&wav_path)
+                .unwrap_or_else(|e| panic!("missing {}: {e}", wav_path.display()));
+            assert!(wav.len() > 44 && &wav[0..4] == b"RIFF" && &wav[8..12] == b"WAVE");
+            assert_eq!(u16::from_le_bytes([wav[20], wav[21]]), 1, "PCM");
+            assert_eq!(u16::from_le_bytes([wav[22], wav[23]]), 1, "mono");
+            assert_eq!(u32::from_le_bytes([wav[24], wav[25], wav[26], wav[27]]), 48_000, "48 kHz");
+            assert_eq!(u16::from_le_bytes([wav[34], wav[35]]), 16, "16-bit");
+            let lip_bytes = std::fs::read(&lip_path)
+                .unwrap_or_else(|e| panic!("missing {}: {e}", lip_path.display()));
+            let lip = tsl_formats::lip::Lip::parse(&lip_bytes)
+                .unwrap_or_else(|e| panic!("invalid LIP {}: {e}", note.proposed_vo_resref));
+            assert!(lip.length > 0.5 && lip.keys.len() >= 4 && lip.curve(0.0).is_some());
         }
 
         // Verify all custom journal states are pure ASCII, use exact planetary.2da rows, and leak no raw IDs.
