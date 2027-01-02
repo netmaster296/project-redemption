@@ -2,11 +2,13 @@
 # Wave 7 Track 2: Peragus II (104per) Upscaled Exterior Harbinger Cruiser &
 # Connecting Peragus-to-Harbinger Docking Arms / Pressurized Fuel Umbilicals.
 #
-# Verified 1:1 against retail 104per.lyt & 104PERg.mdl (scriptloop03 docked pose):
+# Verified 1:1 against retail 104per.lyt, 104PERa.mdl & 104PERg.mdl (scriptloop03):
 #   - Harbinger world center: (27.90, -201.65, 267.80), length 256m, prow -X, stern +X.
-#   - Docking arms span Peragus bulkheads flush into Harbinger airlock/fuel sockets.
+#   - Docking arms anchored on 104pera at world (0.00, -155.00, 265.00), hiding ALL
+#     12 overlapping 104PERa exterior DockingBay1/2 arm & gantry meshes (zero Z-fight).
 #   - Zero intersection (>= 18m drifts, >= 184m retail 104PERb animated asteroids).
-#   - Keeps 104PERg ShipSmoke_01..03 and FuelSmoke_01 particle emitters intact.
+#   - Keeps 104PERg walkmesh_g + ShipSmoke_01..03 + FuelSmoke_01 and 104PERa station
+#     bulkheads / fuel elbow intact.
 # ==============================================================================
 
 # 104per/104perg -- Upscaled Exterior Republic Hammerhead-Class Cruiser Harbinger
@@ -15,18 +17,18 @@ resref = "pr_per_harbinger_ext"
 file = "models/pr_per_harbinger_ext.glb"
 modules = ["104per"]
 room = "104perg"
-hide_nodes = ["Harbinger", "Harbinger_wn", "FuelHatchA", "FuelHatchB", "PER_pp01"]
+hide_nodes = ["Harbinger", "Harbinger_wn", "FuelHatchA", "FuelHatchB", "PER_pp01", "PERPp01_FuelPipe1", "PERZ01_FuelPipe1", "PERPp01_DockingBay1", "PERLt06_DockingBay1", "PERTr02_DockingBay1c", "PERPp01_Dock", "PERWn01_DockingBay1"]
 offset = [-172.246, 98.541, 267.800]
 yaw_deg = 0.0
 colliders = []
 
-# 104per/104perg -- Upscaled Docking Arms, Structural Gantry Clamps & Fuel Umbilicals
+# 104per/104pera -- Upscaled Docking Arms, Structural Gantry Clamps & Fuel Umbilicals
 [[room_replacements]]
 resref = "pr_per_docking_arms"
 file = "models/pr_per_docking_arms.glb"
 modules = ["104per"]
-room = "104perg"
-hide_nodes = ["PERPp01_FuelPipe1", "PERZ01_FuelPipe1", "PERPp01_DockingBay1", "PERLt06_DockingBay1", "PERTr02_DockingBay1c", "PERPp01_Dock", "PERWn01_DockingBay1"]
-offset = [-200.146, 145.191, 265.000]
+room = "104pera"
+hide_nodes = ["PERCl01_DockingBay1", "PERLt02_Dockingbay01", "PERTr02_DockingBay1", "PERPp01_DockB", "PERLt06_DockingBay2", "PERTr02_DockingBay2", "PERCl01_DockingBay2", "PERWn01_DockingBay2", "PERPp01DockingBay2", "PERLt02_DockingBay02", "PERZ01_DockingBay2", "PERWl01_DockingBay2"]
+offset = [-6.196, -169.082, 265.000]
 yaw_deg = 0.0
 colliders = []

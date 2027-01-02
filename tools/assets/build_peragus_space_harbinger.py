@@ -60,7 +60,7 @@ BURNING_CORE_DIR = (0.854, -0.458, 0.242)
 
 # Exact docked Harbinger world center in 104PERg scriptloop03
 HARBINGER_WORLD_POS = (27.900, -201.650, 267.800)
-# Unified docking-arms assembly world anchor (all 3 arms in one rigid assembly on 104PERg)
+# Unified docking-arms assembly world anchor (all 3 arms in one rigid assembly, anchored on 104PERa)
 DOCKING_ARMS_WORLD_POS = (0.000, -155.000, 265.000)
 
 # Exact world-space exclusion envelopes (min_xyz, max_xyz) for Hard Rule 8 clearance verification
@@ -72,16 +72,13 @@ EXCLUSION_BOXES: list[tuple[str, tuple[float, float, float], tuple[float, float,
     ("Catwalk_104PERa", (-53.0, -170.0, 255.0), (76.0, -115.5, 272.0)),
 ]
 
-# Replaced low-poly retail 104PERg mesh nodes (keeps ShipSmoke_01..03 & FuelSmoke_01 emitters intact!)
+# Replaced low-poly retail 104PERg mesh nodes (keeps walkmesh_g, ShipSmoke_01..03 & FuelSmoke_01 intact!)
 HARBINGER_HIDE_NODES = [
     "Harbinger",
     "Harbinger_wn",
     "FuelHatchA",
     "FuelHatchB",
     "PER_pp01",
-]
-
-DOCKING_ARMS_HIDE_NODES = [
     "PERPp01_FuelPipe1",
     "PERZ01_FuelPipe1",
     "PERPp01_DockingBay1",
@@ -89,6 +86,23 @@ DOCKING_ARMS_HIDE_NODES = [
     "PERTr02_DockingBay1c",
     "PERPp01_Dock",
     "PERWn01_DockingBay1",
+]
+
+# Replaced overlapping retail 104PERa exterior DockingBay1 & DockingBay2 arm/gantry meshes
+# (keeps PERZ01_DockingBay1/PERWl01_DockingBay1 station bulkheads & PER*_FuelPipes station elbow intact!)
+DOCKING_ARMS_HIDE_NODES = [
+    "PERCl01_DockingBay1",
+    "PERLt02_Dockingbay01",
+    "PERTr02_DockingBay1",
+    "PERPp01_DockB",
+    "PERLt06_DockingBay2",
+    "PERTr02_DockingBay2",
+    "PERCl01_DockingBay2",
+    "PERWn01_DockingBay2",
+    "PERPp01DockingBay2",
+    "PERLt02_DockingBay02",
+    "PERZ01_DockingBay2",
+    "PERWl01_DockingBay2",
 ]
 
 
@@ -434,20 +448,22 @@ def emit_fragment_toml(out_path: Path) -> None:
     hx = HARBINGER_WORLD_POS[0] - LYT_104PERG[0]
     hy = HARBINGER_WORLD_POS[1] - LYT_104PERG[1]
     hz = HARBINGER_WORLD_POS[2] - LYT_104PERG[2]
-    dx = DOCKING_ARMS_WORLD_POS[0] - LYT_104PERG[0]
-    dy = DOCKING_ARMS_WORLD_POS[1] - LYT_104PERG[1]
-    dz = DOCKING_ARMS_WORLD_POS[2] - LYT_104PERG[2]
+    dx = DOCKING_ARMS_WORLD_POS[0] - LYT_104PERA[0]
+    dy = DOCKING_ARMS_WORLD_POS[1] - LYT_104PERA[1]
+    dz = DOCKING_ARMS_WORLD_POS[2] - LYT_104PERA[2]
 
     lines = [
         "# ==============================================================================",
         "# Wave 7 Track 2: Peragus II (104per) Upscaled Exterior Harbinger Cruiser &",
         "# Connecting Peragus-to-Harbinger Docking Arms / Pressurized Fuel Umbilicals.",
         "#",
-        "# Verified 1:1 against retail 104per.lyt & 104PERg.mdl (scriptloop03 docked pose):",
+        "# Verified 1:1 against retail 104per.lyt, 104PERa.mdl & 104PERg.mdl (scriptloop03):",
         "#   - Harbinger world center: (27.90, -201.65, 267.80), length 256m, prow -X, stern +X.",
-        "#   - Docking arms span Peragus bulkheads flush into Harbinger airlock/fuel sockets.",
+        "#   - Docking arms anchored on 104pera at world (0.00, -155.00, 265.00), hiding ALL",
+        "#     12 overlapping 104PERa exterior DockingBay1/2 arm & gantry meshes (zero Z-fight).",
         "#   - Zero intersection (>= 18m drifts, >= 184m retail 104PERb animated asteroids).",
-        "#   - Keeps 104PERg ShipSmoke_01..03 and FuelSmoke_01 particle emitters intact.",
+        "#   - Keeps 104PERg walkmesh_g + ShipSmoke_01..03 + FuelSmoke_01 and 104PERa station",
+        "#     bulkheads / fuel elbow intact.",
         "# ==============================================================================",
         "",
         "# 104per/104perg -- Upscaled Exterior Republic Hammerhead-Class Cruiser Harbinger",
@@ -461,12 +477,12 @@ def emit_fragment_toml(out_path: Path) -> None:
         "yaw_deg = 0.0",
         "colliders = []",
         "",
-        "# 104per/104perg -- Upscaled Docking Arms, Structural Gantry Clamps & Fuel Umbilicals",
+        "# 104per/104pera -- Upscaled Docking Arms, Structural Gantry Clamps & Fuel Umbilicals",
         "[[room_replacements]]",
         'resref = "pr_per_docking_arms"',
         'file = "models/pr_per_docking_arms.glb"',
         'modules = ["104per"]',
-        'room = "104perg"',
+        'room = "104pera"',
         "hide_nodes = [" + ", ".join(f'"{n}"' for n in DOCKING_ARMS_HIDE_NODES) + "]",
         f"offset = [{dx:.3f}, {dy:.3f}, {dz:.3f}]",
         "yaw_deg = 0.0",
