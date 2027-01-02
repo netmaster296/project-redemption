@@ -1246,7 +1246,7 @@ impl Screen for OptionsWithCombos {
         if self.btn_combos == Some(c) {
             return self.desc.set(
                 w,
-                b"Open the 2004-grid Custom Combo Builder to inspect live 3D swept hitboxes and assemble custom unarmed, single, dual, and double-blade combat chains (also F6 in-game).",
+                b"Open the 2004-grid Custom Combo Builder to inspect live 3D swept hitboxes and assemble custom unarmed, single, dual, and double-blade combat chains (also F11 in-game).",
             );
         }
         self.inner.hovered(w, cx, c)

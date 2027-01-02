@@ -3723,10 +3723,17 @@ pub fn main(raw: &[String]) -> Result<(), String> {
                 return Ok(());
             }
         }
-        // The screens' window goes before a game is started in a window of its own (a process of its own, below).
-        tsl_render::winit_loop::close_window();
-        // Silence Process 1's menu/load audio before waiting on the game subprocess so main menu music
-        // can never bleed over the launched game (returning to the menu below restarts it cleanly).
+        let will_launch_coop_guest = args.screenshot.is_none()
+            && (gui.coop_join.is_some()
+                || (gui.chargen().and_then(|c| c.bic.as_ref()).is_some()
+                    && gui.coop_join_chargen.is_some()));
+        // Keep the single OS window open seamlessly across in-process Menu <-> Chargen <-> Game
+        // launches (Entry #84). Close the menu window only when handing off to a subprocess guest.
+        if will_launch_coop_guest {
+            tsl_render::winit_loop::close_window();
+        }
+        // Silence menu/load audio before starting gameplay so main menu music never bleeds over
+        // the launched game (returning to the menu below reinstalls `ui_audio` and restarts it).
         if args.screenshot.is_none()
             && (gui.chargen().and_then(|c| c.bic.as_ref()).is_some()
                 || gui.module_start.is_some()
@@ -3811,7 +3818,15 @@ pub fn main(raw: &[String]) -> Result<(), String> {
             }
         }
         if !to_menu {
+            tsl_render::winit_loop::close_window();
             return Ok(());
+        }
+        // Reinstall menu audio after returning from an in-process game session so Main Menu music
+        // (`Gui::new` -> `MenuEvent::DisplayMainMenu`) and UI click SFX play cleanly on return.
+        if args.sound
+            && let Err(e) = crate::ui_audio::install(&args.game, None)
+        {
+            eprintln!("warning: --sound: {e}; staying silent");
         }
         args.screen = Some("mainmenu".to_string());
         gui = run_window_gui(Gui::new(&args)?)?;

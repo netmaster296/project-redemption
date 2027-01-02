@@ -167,6 +167,9 @@ fn run(args: Vec<std::ffi::OsString>) -> Result<bool, String> {
     println!("menu: single-window session: redemption {}", describe(&args));
     let cli = in_process_args(&args);
     let parsed = crate::parse_args_from(cli)?;
+    // Reset per-session PlaySim overrides (`MODE`, `SEED`, Redeemed/Classic mode flags) so
+    // back-to-back in-process sessions start cleanly with their own CLI/Options state.
+    crate::playsim::reset_session_overrides();
     // Release the menu's UI-only audio device so gameplay can install its shared area mixer
     // cleanly on the same process; `ui_audio::uninstall()` is idempotent.
     crate::ui_audio::uninstall();
@@ -303,8 +306,11 @@ pub fn coop_guest_args(
     out
 }
 
-/// From the Co-op screen's Join: starts the guest's session inside the single main window.
-/// Returns `Ok(true)` to return cleanly to the main menu on exit or failed join.
+/// From the Co-op screen's Join: starts the guest's game, rejoining when it exits with
+/// `coop::REJOIN_EXIT` (the host changed areas). Subprocess isolation is intentionally kept
+/// strictly for co-op guests because `coop.rs` still terminates guest sessions via
+/// `std::process::exit(code)` on host area travel / disconnect; isolating it prevents hard-exiting
+/// the main menu app while solo New Game, Load Game, Module Warp, and Co-op Host run in-process.
 #[allow(clippy::too_many_arguments)]
 pub fn start_coop_guest(
     game: &std::path::Path,
@@ -317,14 +323,32 @@ pub fn start_coop_guest(
     height: u32,
     passed: &Passed,
 ) -> Result<bool, String> {
-    let args = coop_guest_args(game, address, name, password, save, bic, width, height, passed);
-    println!("co-op: joining {address} in single-window session");
-    match run(args) {
-        Ok(to_menu) => Ok(to_menu),
-        Err(e) => {
-            // A failed join (the host gone, refused): back to the menu rather than an error box.
-            println!("co-op: the guest's session ended with {e}");
-            Ok(true)
+    let mut save = save.map(std::path::Path::to_path_buf);
+    let mut attempt: usize = 0;
+    loop {
+        attempt += 1;
+        let args = coop_guest_args(game, address, name, password, save.as_deref(), bic, width, height, passed);
+        println!("co-op: joining {address} (attempt {attempt})");
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        println!("menu: the guest's process: redemption {}", describe(&args));
+        let mut cmd = std::process::Command::new(exe);
+        cmd.args(&args);
+        if !args.iter().any(|a| a == "--redeemed-pack") {
+            cmd.env_remove("REDEMPTION_REDEEMED_PACK");
+        }
+        let status = cmd.status().map_err(|e| e.to_string())?;
+        match status.code() {
+            Some(c) if c == crate::coop::REJOIN_EXIT => {
+                println!("co-op: the host changed areas; rejoining");
+                std::thread::sleep(std::time::Duration::from_secs(4));
+                save = None;
+            }
+            Some(0) => return Ok(false),
+            Some(MAIN_MENU_EXIT) => return Ok(true),
+            _ => {
+                println!("co-op: the guest's game ended with {status}");
+                return Ok(true);
+            }
         }
     }
 }

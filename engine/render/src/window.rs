@@ -2563,6 +2563,10 @@ pub trait PlaytestHook {
     /// Tells the hook whether a KOTOR II conversation or modal GUI screen is currently capturing input.
     fn set_overlay_state(&mut self, _in_dialog: bool, _ui_capturing: bool) {}
 
+    /// Synchronizes the Options -> Mods "Floating Damage Numbers" toggle (`true` = show, `false` = hide)
+    /// so disabling floating damage numbers gates BOTH Classic and Redeemed combat readouts.
+    fn set_floating_damage_numbers_enabled(&mut self, _enabled: bool) {}
+
     /// Syncs the latest authoritative PC, party, weapon, and area hostile snapshot from `tsl-sim`.
     fn sync_sim_snapshot(&mut self, _snap: &SimPartySnapshot) {}
 
@@ -3800,6 +3804,10 @@ impl Viewer {
     /// Synchronizes both full-HUD suppression (`wants_combat_hud`), bottom-left action-bar-only
     /// replacement (`wants_hide_vanilla_action_bar`), and active combat chrome suppression into `Overlay`.
     fn sync_overlay_hud_flags(&mut self) {
+        let floating_dmg = self.overlay.as_ref().is_none_or(|o| o.floating_damage_numbers_enabled());
+        if let Some(pt) = self.playtest.as_mut() {
+            pt.set_floating_damage_numbers_enabled(floating_dmg);
+        }
         let hide_vanilla_hud = self.playtest.as_ref().is_some_and(|p| p.is_live_enabled() && p.wants_combat_hud());
         let hide_vanilla_action_bar = self.playtest.as_ref().is_some_and(|p| p.is_live_enabled() && p.wants_hide_vanilla_action_bar());
         let engaged = self.playtest.as_ref().is_some_and(|p| p.is_live_enabled() && p.in_active_combat());
@@ -4194,7 +4202,7 @@ impl Viewer {
         }
         self.sync_overlay_hud_flags();
         let shift = self.keys.contains(&KeyCode::ShiftLeft) || self.keys.contains(&KeyCode::ShiftRight);
-        let pad = self.poll_pad();
+        let pad = self.poll_pad_dt(dt);
         // Drain any bark / consumable / mine / implant requests triggered by input (keyboard or pad)
         // BEFORE `o.frame` runs so `tsl-sim` processes their spell impact / action on this exact frame!
         self.drain_playtest_requests();
@@ -4705,6 +4713,10 @@ impl Viewer {
     }
 
     fn poll_pad(&mut self) -> PadStep {
+        self.poll_pad_dt(1.0 / 60.0)
+    }
+
+    fn poll_pad_dt(&mut self, dt: f32) -> PadStep {
         use crate::gamepad::{self, Class};
         let (class, in_dialog, ui_capturing) = self.overlay_input_state();
         let loading_wait = self.loading_waiting();
@@ -4819,6 +4831,14 @@ impl Viewer {
                 }
             }
             return pad_drive_step(&frame);
+        }
+        // Native gamepad modals (Ship-Selector Terminal, Custom Combo Builder) consume raw
+        // `(prev_pad, eff_frame, dt)` directly BEFORE `Class::Gui` keyboard synthesis so START,
+        // RS orbit, LT/RT zoom/speed, and Y/R3 work natively without turning START into Escape.
+        if let Some(o) = self.overlay.as_mut()
+            && o.pad_frame(&prev_pad, &eff_frame, dt)
+        {
+            return PadStep::default();
         }
         let mut pad_events = gamepad::menu_events(class, &records, false);
         // Let Left Stick edges also navigate menus, Level Up, Workbench, Lab Station, and dialogs
@@ -9371,5 +9391,113 @@ mod redeemed_platform_tests {
         let snap_out = SimPartySnapshot::from_server(&server, &scene, None).expect("snap_out");
         assert_eq!(snap_out.abilities[5], 14);
         assert!(!snap_out.pc_balance_cha_preapplied);
+    }
+
+    #[test]
+    fn viewer_routes_overlay_pad_frame_before_gui_keys_and_syncs_floating_damage_numbers() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        struct NativePadOverlay {
+            consume_pad: Rc<RefCell<bool>>,
+            floating_enabled: Rc<RefCell<bool>>,
+            pad_calls: Rc<RefCell<Vec<(u32, f32)>>>,
+            keys: Rc<RefCell<Vec<KeyCode>>>,
+        }
+        impl crate::overlay::Overlay for NativePadOverlay {
+            fn frame(&mut self, _dt: f32, _scene: &mut Scene, _play: Option<&mut Play>, _paused: bool) -> crate::overlay::Framed {
+                crate::overlay::Framed::default()
+            }
+            fn mouse_move(&mut self, _x: f32, _y: f32, _window: (u32, u32)) {}
+            fn mouse_button(&mut self, _down: bool, _scene: &Scene, _camera: &Camera, _play: Option<&mut Play>) -> bool {
+                false
+            }
+            fn wheel(&mut self, _up: bool) {}
+            fn travelled(&mut self, _module: &str, _scene: &Scene, _play: &Play) {}
+            fn input_class(&self) -> crate::gamepad::Class {
+                crate::gamepad::Class::Gui
+            }
+            fn pad_frame(&mut self, _prev: &crate::gamepad::PadFrame, cur: &crate::gamepad::PadFrame, dt: f32) -> bool {
+                if *self.consume_pad.borrow() {
+                    self.pad_calls.borrow_mut().push((cur.buttons, dt));
+                    true
+                } else {
+                    false
+                }
+            }
+            fn floating_damage_numbers_enabled(&self) -> bool {
+                *self.floating_enabled.borrow()
+            }
+            fn key(&mut self, key: KeyCode, pressed: bool, _scene: &Scene, _play: Option<&mut Play>) -> bool {
+                if pressed {
+                    self.keys.borrow_mut().push(key);
+                }
+                true
+            }
+            fn draw(&mut self, _device: &wgpu::Device, _queue: &wgpu::Queue, _target: &wgpu::TextureView, _format: wgpu::TextureFormat, _size: (u32, u32), _gamma: f32) {}
+        }
+
+        struct DmgGatePlaytest {
+            synced: Rc<RefCell<Vec<bool>>>,
+        }
+        impl PlaytestHook for DmgGatePlaytest {
+            fn set_floating_damage_numbers_enabled(&mut self, enabled: bool) {
+                self.synced.borrow_mut().push(enabled);
+            }
+            fn draw(&mut self, _device: &wgpu::Device, _queue: &wgpu::Queue, _target: &wgpu::TextureView, _format: wgpu::TextureFormat, _size: (u32, u32), _gamma: f32, _camera: &Camera) {}
+        }
+
+        let consume_pad = Rc::new(RefCell::new(true));
+        let floating_enabled = Rc::new(RefCell::new(true));
+        let pad_calls = Rc::new(RefCell::new(Vec::new()));
+        let keys = Rc::new(RefCell::new(Vec::new()));
+        let synced = Rc::new(RefCell::new(Vec::new()));
+
+        let mut viewer = Viewer::new(
+            Scene::blank(),
+            Camera::new(Vec3::ZERO, 0.0, 0.0),
+            Options {
+                width: 1280,
+                height: 720,
+                samples: 1,
+                fog: crate::gpu::FogMode::Off,
+                gamma: 1.0,
+                clear: [0.0; 3],
+                glow: false,
+                soft_shadows: false,
+            },
+            "pad-frame-and-dmg-gate-test".into(),
+        );
+        viewer.overlay = Some(Box::new(NativePadOverlay {
+            consume_pad: consume_pad.clone(),
+            floating_enabled: floating_enabled.clone(),
+            pad_calls: pad_calls.clone(),
+            keys: keys.clone(),
+        }));
+        viewer.playtest = Some(Box::new(DmgGatePlaytest { synced: synced.clone() }));
+
+        // 1. Floating Damage Numbers toggle syncs live from Overlay into PlaytestHook.
+        viewer.sync_overlay_hud_flags();
+        *floating_enabled.borrow_mut() = false;
+        viewer.sync_overlay_hud_flags();
+        *floating_enabled.borrow_mut() = true;
+        viewer.sync_overlay_hud_flags();
+        assert_eq!(*synced.borrow(), vec![true, false, true]);
+
+        // 2. When Overlay::pad_frame consumes START in Class::Gui, NO Escape key is synthesized!
+        viewer.pad = Some(Box::new(crate::gamepad::FakePad::holding(crate::gamepad::PadFrame {
+            buttons: 1 << crate::gamepad::button::START,
+            right: (0.75, -0.25),
+            ..Default::default()
+        })));
+        let _ = viewer.poll_pad_dt(0.02);
+        assert_eq!(pad_calls.borrow().len(), 1);
+        assert_eq!(pad_calls.borrow()[0].0, 1 << crate::gamepad::button::START);
+        assert!((pad_calls.borrow()[0].1 - 0.02).abs() < 1e-6);
+        assert!(
+            keys.borrow().is_empty(),
+            "native pad_frame modal must skip Class::Gui START->Escape synthesis: {:?}",
+            *keys.borrow()
+        );
     }
 }

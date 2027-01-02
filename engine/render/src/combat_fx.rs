@@ -1035,22 +1035,8 @@ impl Scene {
             for visual in [0xfa3u16, 0xfab] {
                 self.fire_and_forget(visual, at);
             }
-            // `creature_sound.rs` currently leaves non-creature `Call::Hit` targets silent because
-            // door/placeable SoundAppType tables are not yet carried on `Scene`; emit a verified
-            // retail metal/saber impact clang here so door & container bashes always give crisp
-            // audiovisual feedback alongside impact sparks.
-            let saber = self
-                .instances
-                .get(s.attacker)
-                .and_then(|i| i.client.as_ref())
-                .is_some_and(|c| c.anim.set.saber);
-            let sound = if saber { "cb_ls_hithard1" } else { "cb_ht_blastmetal" };
-            crate::sound_calls::push(crate::sound_calls::Call::OneShot {
-                sound: sound.to_string(),
-                at,
-                group: 13,
-                pitch: 0.0,
-            });
+            // Bash impact audio is now resolved once cleanly by `creature_sound.rs` (`Call::Hit`)
+            // so we keep only the spark VFX here without emitting a duplicate impact clang.
         }
     }
 
@@ -3277,13 +3263,30 @@ mod tests {
         };
         scene.hit_event(&swing);
         let calls = crate::sound_calls::take();
-        assert!(
-            calls.iter().any(|c| matches!(
+        // Sparks (0xfa3 / 0xfab) fire cleanly while audio routes ONCE through Call::Hit -> creature_sound.rs
+        // (zero duplicate group-13 Call::OneShot clang!).
+        let hit_calls: Vec<_> = calls
+            .iter()
+            .filter(|c| matches!(
                 c,
-                crate::sound_calls::Call::OneShot { sound, at, .. }
-                    if sound == "cb_ht_blastmetal" && (at[0] - 4.0).abs() < 1e-3 && (at[2] - 1.1).abs() < 1e-3
-            )),
-            "door without lookathook must still emit metallic bash clang at fallback door center, got {calls:?}"
+                crate::sound_calls::Call::Hit(h)
+                    if h.attacker == 10 && h.target == 20 && h.target_kind == ObjectKind::Door
+            ))
+            .collect();
+        assert_eq!(hit_calls.len(), 1, "door bash must emit exactly one Call::Hit, got {calls:?}");
+        assert!(
+            !calls.iter().any(|c| matches!(c, crate::sound_calls::Call::OneShot { .. })),
+            "door bash must not emit a duplicate Call::OneShot alongside Call::Hit: {calls:?}"
+        );
+        // Resolving that Call::Hit via creature_sound::Tables yields verified retail bash impact audio.
+        let mut audio = std::collections::HashMap::new();
+        audio.insert(10u32, crate::sound_calls::CreatureAudio::default());
+        let pos = |id: u32| if id == 20 { Some([4.0, 5.0, 0.0]) } else { Some([0.0, 0.0, 0.0]) };
+        let world = crate::creature_sound::World { audio: &audio, position: &pos, player: 10 };
+        let resolved = crate::creature_sound::Tables::default().resolve(hit_calls[0], &world);
+        assert!(
+            matches!(resolved, Some(crate::creature_sound::Action::OneShot { ref sound, .. }) if sound.starts_with("cb_")),
+            "creature_sound.rs must resolve Door Call::Hit to bash SFX, got {resolved:?}"
         );
     }
 }

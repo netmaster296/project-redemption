@@ -17,7 +17,6 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -62,33 +61,37 @@ impl ClientMode {
     }
 }
 
-/// The process's client, set once by main.rs from `--client` / `TSL_CLIENT` where there is a server to take
-/// messages from (`--play` with `--scripts` or `--talk`); unset reads as `Match`.
-static MODE: OnceLock<ClientMode> = OnceLock::new();
+/// The process's client, set by main.rs from `--client` / `TSL_CLIENT` where there is a server to take
+/// messages from (`--play` with `--scripts` or `--talk`); `0` = `Match` (default), `1` = `Messages`.
+/// Resettable via [`reset_session_overrides`] between in-process single-window sessions (Entry #84).
+static MODE: AtomicU8 = AtomicU8::new(0);
 
-/// Sets the process's client (the first call wins).
+/// Sets the active session's client mode (`Match` or `Messages`).
 pub fn set_client_mode(mode: ClientMode) {
-    let _ = MODE.set(mode);
+    MODE.store(match mode { ClientMode::Match => 0, ClientMode::Messages => 1 }, Ordering::Relaxed);
 }
 
 /// The render client draws the game (`--client messages` with a server).
 pub fn messages() -> bool {
-    MODE.get() == Some(&ClientMode::Messages)
+    MODE.load(Ordering::Relaxed) == 1
 }
 
-/// The process's dice seed (`--seed N`, main.rs), set once where there is a server to seed; unset is today's run
-/// (the load's 0). It is the value the first server of a `--play` run starts rand from: later modules keep the
-/// seed their predecessor ended on (server.rs `change_module`).
-static SEED: OnceLock<u32> = OnceLock::new();
+/// Sentinel encoding "no explicit `--seed` override" in [`SEED`].
+const NO_SEED: u64 = u64::MAX;
 
-/// Sets the process's dice seed (the first call wins).
+/// The active session's dice seed (`--seed N`, main.rs); `NO_SEED` uses entropy per session.
+/// Resettable via [`reset_session_overrides`] between in-process single-window sessions (Entry #84).
+static SEED: AtomicU64 = AtomicU64::new(NO_SEED);
+
+/// Sets the active session's dice seed.
 pub fn set_play_seed(seed: u32) {
-    let _ = SEED.set(seed);
+    SEED.store(u64::from(seed), Ordering::Relaxed);
 }
 
 /// The dice seed `--seed` gave, if it did.
 pub fn play_seed() -> Option<u32> {
-    SEED.get().copied()
+    let raw = SEED.load(Ordering::Relaxed);
+    (raw != NO_SEED).then_some(raw as u32)
 }
 
 /// Optional explicit initial Redeemed Combat active state set by `main.rs` before `PlaySim::new`
@@ -105,6 +108,15 @@ pub fn set_initial_redeemed_live(active: bool) {
 
 pub fn set_classic_vanilla_only(strict_vanilla: bool) {
     CLASSIC_VANILLA_ONLY.store(strict_vanilla, Ordering::Relaxed);
+}
+
+/// Clears all per-session static overrides (`MODE`, `SEED`, `INITIAL_REDEEMED_LIVE`,
+/// `CLASSIC_VANILLA_ONLY`) before launching a new single-window in-process gameplay session.
+pub fn reset_session_overrides() {
+    MODE.store(0, Ordering::Relaxed);
+    SEED.store(NO_SEED, Ordering::Relaxed);
+    INITIAL_REDEEMED_LIVE.store(0, Ordering::Relaxed);
+    CLASSIC_VANILLA_ONLY.store(false, Ordering::Relaxed);
 }
 
 /// 5 s of game time in frames of 1/30 s: the longest load hold ( section 3, "a load hold", and
@@ -642,6 +654,11 @@ impl PlaySim {
             Some(Thing::Door(_) | Thing::Placeable(_))
         );
         if target_is_object {
+            // Only actual landed hits (1=hit, 2=crit, 3=auto, 5=special hit) trigger breakable
+            // bash damage / hardness-resist callouts; misses (4/6) and 0-result entries stay silent.
+            if !matches!(attack.b5c, 1 | 2 | 3 | 5) {
+                return None;
+            }
             let hardness = self.breakable_snapshot(tid).map_or(0, |b| i32::from(b.hardness));
             let dmg = i32::from(attack.damage);
             // `tsl-combat` already applied object hardness before writing `attack.damage`:
@@ -8646,7 +8663,12 @@ mod tests {
         assert_eq!(sim.damage_numbers.entries()[4].kind, DamageNumberKind::PlayerDamageTaken);
         assert_eq!(sim.damage_numbers.entries()[4].text, "-9");
 
-        // 2. Door bash via Classic NetAttack (penetrating + hardness-absorbed RESIST).
+        // 2. Door bash via Classic NetAttack (penetrating + hardness-absorbed RESIST, while misses/non-hits emit nothing).
+        let before_miss = sim.damage_numbers.len();
+        assert!(sim.record_classic_attack(pc_id.0, &mk_attack(door_id, 4, 0), true).is_none());
+        assert!(sim.record_classic_attack(pc_id.0, &mk_attack(door_id, 0, 0), true).is_none());
+        assert_eq!(sim.damage_numbers.len(), before_miss, "missed/zero-result bash must not emit RESIST");
+
         assert!(sim.record_classic_attack(pc_id.0, &mk_attack(door_id, 1, 12), true).is_some());
         assert_eq!(sim.damage_numbers.entries().last().unwrap().text, "12");
         assert!(sim.record_classic_attack(pc_id.0, &mk_attack(door_id, 1, 0), true).is_some());

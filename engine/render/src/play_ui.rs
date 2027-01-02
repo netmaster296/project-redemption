@@ -516,12 +516,15 @@ pub struct PlayUi {
     last_draw_camera: Option<Camera>,
     /// Live Module 074 Outer Trade Concourse Ship-Selector terminal UI (`pr_m074_term`).
     ship_selector: Option<tsl_render::gui_ship_selector::ShipSelectorUi>,
-    /// Cached GPU pipelines & GLB ship meshes for [`Self::ship_selector`].
-    ship_selector_gpu: Option<tsl_render::gui_ship_selector::ShipSelectorGpu>,
+    /// Cached GPU pipelines & GLB ship meshes for [`Self::ship_selector`] keyed to their `wgpu::Device`.
+    ship_selector_gpu: Option<(wgpu::Device, tsl_render::gui_ship_selector::ShipSelectorGpu)>,
     /// Live 2004-grid Custom Combo Builder UI with swept-hitbox preview & `PR_CMB_*` persistence.
     combo_builder: Option<tsl_render::gui_combo_builder::ComboBuilderState>,
     /// Tracks left-mouse press while [`Self::combo_builder`] is open for viewport orbit / timeline scrub.
     combo_builder_mouse_down: bool,
+    /// True when [`Self::pad_frame`] already stepped [`Self::combo_builder`] this tick so [`Self::frame`]
+    /// does not double-advance the clock or reset held-button edge latches with an empty `PadFrame`.
+    combo_builder_pad_stepped: bool,
     /// Lightweight self-contained 2D wgpu overlay renderer shared by floating damage numbers and
     /// the Custom Combo Builder UI.
     overlay_2d_gpu: Option<Overlay2dGpu>,
@@ -747,6 +750,7 @@ impl PlayUi {
             ship_selector_gpu: None,
             combo_builder: None,
             combo_builder_mouse_down: false,
+            combo_builder_pad_stepped: false,
             overlay_2d_gpu: None,
         };
         ui.sim.damage_numbers.set_enabled(ui.options.floating_damage_numbers_enabled());
@@ -8188,12 +8192,14 @@ impl Overlay for PlayUi {
             return Framed { captured: true, ..Framed::default() };
         }
         if self.combo_builder_open() {
-            let layout = self.combo_builder_layout();
-            let out = self.combo_builder.as_mut().map(|cb| {
-                cb.step_pad(&tsl_render::gamepad::PadFrame::default(), dt, &layout)
-            });
-            if let Some(out) = out {
-                self.apply_combo_builder_output(out);
+            if !std::mem::take(&mut self.combo_builder_pad_stepped) {
+                let layout = self.combo_builder_layout();
+                let out = self.combo_builder.as_mut().map(|cb| {
+                    cb.step_pad(&tsl_render::gamepad::PadFrame::default(), dt, &layout)
+                });
+                if let Some(out) = out {
+                    self.apply_combo_builder_output(out);
+                }
             }
             return Framed { captured: true, ..Framed::default() };
         }
@@ -9116,12 +9122,15 @@ impl Overlay for PlayUi {
             return true;
         }
         if self.talk.is_none()
-            && key == KeyCode::F6
+            && key == KeyCode::F11
             && self.in_scene()
             && !self.shown.captures()
             && !self.summary_captures()
             && !self.death_captures()
             && !self.minigame_on()
+            && !self.loading_up()
+            && !self.loading_waiting()
+            && !self.movies_pending()
         {
             self.open_combo_builder();
             return true;
@@ -10292,6 +10301,29 @@ impl Overlay for PlayUi {
         self.set_minigame_pad_stick(stick);
     }
 
+    fn pad_frame(&mut self, prev: &tsl_render::gamepad::PadFrame, cur: &tsl_render::gamepad::PadFrame, dt: f32) -> bool {
+        if self.ship_selector_open() {
+            if let Some(action) = self.ship_selector.as_mut().map(|ss| ss.handle_pad(prev, cur, dt)) {
+                self.finish_ship_selector_action(action);
+            }
+            return true;
+        }
+        if self.combo_builder_open() {
+            let layout = self.combo_builder_layout();
+            let out = self.combo_builder.as_mut().map(|cb| cb.step_pad(cur, dt, &layout));
+            self.combo_builder_pad_stepped = true;
+            if let Some(out) = out {
+                self.apply_combo_builder_output(out);
+            }
+            return true;
+        }
+        false
+    }
+
+    fn floating_damage_numbers_enabled(&self) -> bool {
+        self.options.floating_damage_numbers_enabled()
+    }
+
     fn pad_hud_event(&mut self, event: u32) -> bool {
         if !self.in_scene() || self.shown.captures() || self.summary_captures() || self.death_captures() || self.minigame_on() {
             return false;
@@ -10671,20 +10703,23 @@ impl Overlay for PlayUi {
         }
         // Module 074 Ship-Selector Terminal (full-screen 2D + live 3D GLB turntable).
         if let Some(ss) = self.ship_selector.as_ref().filter(|s| s.open) {
-            if self.ship_selector_gpu.as_ref().is_none_or(|g| g.format() != format) {
+            if self.ship_selector_gpu.as_ref().is_none_or(|(d, g)| d != device || g.format() != format) {
                 let atlas = tsl_render::gui_ship_selector::TerminalFontAtlas::from_kotor_resources(
                     &mut self.world.host.res,
                 );
                 let pack_dir = tsl_render::discover_pack_dir();
-                self.ship_selector_gpu = Some(tsl_render::gui_ship_selector::ShipSelectorGpu::new(
-                    device,
-                    queue,
-                    format,
-                    atlas,
-                    pack_dir.as_deref(),
+                self.ship_selector_gpu = Some((
+                    device.clone(),
+                    tsl_render::gui_ship_selector::ShipSelectorGpu::new(
+                        device,
+                        queue,
+                        format,
+                        atlas,
+                        pack_dir.as_deref(),
+                    ),
                 ));
             }
-            if let Some(gpu) = self.ship_selector_gpu.as_mut() {
+            if let Some((_, gpu)) = self.ship_selector_gpu.as_mut() {
                 gpu.draw(device, queue, target, size, ss);
             }
             return;
@@ -10697,7 +10732,7 @@ impl Overlay for PlayUi {
                 );
                 Overlay2dGpu::new(device, queue, format, atlas)
             });
-            if gpu.format != format {
+            if gpu.device != *device || gpu.format != format {
                 let atlas = tsl_render::gui_ship_selector::TerminalFontAtlas::from_kotor_resources(
                     &mut self.world.host.res,
                 );
@@ -10737,7 +10772,7 @@ impl Overlay for PlayUi {
                     );
                     Overlay2dGpu::new(device, queue, format, atlas)
                 });
-                if gpu.format != format {
+                if gpu.device != *device || gpu.format != format {
                     let atlas = tsl_render::gui_ship_selector::TerminalFontAtlas::from_kotor_resources(
                         &mut self.world.host.res,
                     );
@@ -10755,6 +10790,7 @@ impl Overlay for PlayUi {
 /// Compact 2D wgpu overlay pipeline shared by [`tsl_render::gui_combo_builder`] and
 /// [`tsl_render::damage_numbers`] (`pos: [f32; 2], uv: [f32; 2], color: [f32; 4]`).
 struct Overlay2dGpu {
+    device: wgpu::Device,
     format: wgpu::TextureFormat,
     pipe: wgpu::RenderPipeline,
     uniform_buf: wgpu::Buffer,
@@ -10800,8 +10836,7 @@ fn vs_main(v: Vin) -> Vout {
 fn fs_main(f: Vout) -> @location(0) vec4<f32> {
     if (u.use_tex > 0.5) {
         let s = textureSample(font_tex, font_samp, f.uv);
-        let a = max(s.a, max(s.r, max(s.g, s.b)));
-        return vec4<f32>(f.color.rgb, f.color.a * a);
+        return vec4<f32>(f.color.rgb * s.rgb, f.color.a * s.a);
     }
     return f.color;
 }
@@ -10939,7 +10974,7 @@ impl Overlay2dGpu {
             multiview: None,
             cache: None,
         });
-        Self { format, pipe, uniform_buf, bg, atlas }
+        Self { device: device.clone(), format, pipe, uniform_buf, bg, atlas }
     }
 
     fn wheel_font_ref(&self) -> Option<tsl_render::force_wheel::WheelFontRef<'_>> {
@@ -15822,8 +15857,25 @@ mod drop2_live_wiring_tests {
         let Some(mut s) = session("101per_drop2_combo") else { return };
         assert!(s.ui.in_scene() && !s.ui.combo_builder_open());
 
-        // 1. Open via F6 direct hotkey.
-        assert!(s.ui.key(KeyCode::F6, true, &s.scene, Some(&mut s.play)));
+        // 0. F6 is reserved for Redeemed Force slot 4 / boarding and must NOT open Combo Builder.
+        assert!(!s.ui.key(KeyCode::F6, true, &s.scene, Some(&mut s.play)));
+        assert!(!s.ui.combo_builder_open());
+
+        // 0b. Movies pending must block F11 opening cleanly.
+        s.ui.sim.runner.server.movies.requests.push(tsl_sim::movies::Request {
+            source: tsl_sim::movies::Source::PlayMovie,
+            movies: vec!["test".into()],
+            skippable: vec![true],
+            allow_skips: true,
+            streaming_music: false,
+            pauses_music: false,
+        });
+        assert!(!s.ui.key(KeyCode::F11, true, &s.scene, Some(&mut s.play)));
+        assert!(!s.ui.combo_builder_open());
+        s.ui.sim.runner.server.movies.requests.clear();
+
+        // 1. Open via conflict-free F11 direct hotkey.
+        assert!(s.ui.key(KeyCode::F11, true, &s.scene, Some(&mut s.play)));
         assert!(s.ui.combo_builder_open());
         assert!(!s.ui.in_scene());
         assert!(s.ui.holds_pause());
@@ -15862,6 +15914,90 @@ mod drop2_live_wiring_tests {
         );
         assert!(s.ui.key(KeyCode::Escape, true, &s.scene, Some(&mut s.play)));
         assert!(!s.ui.combo_builder_open());
+    }
+
+    #[test]
+    fn gamepad_pad_frame_drives_combo_builder_start_save_and_ship_selector_orbit() {
+        use tsl_render::gamepad::{PadFrame, button as pad_btn};
+
+        let Some(mut s) = session("101per_drop2_pad") else { return };
+        let idle = PadFrame::default();
+        assert!(!s.ui.pad_frame(&idle, &idle, 0.016), "in-scene pad_frame must not consume");
+
+        // 1. Combo Builder native gamepad: D-Pad Right -> A assign -> START saves PR_CMB_* (never Escape!) -> B closes.
+        s.ui.open_combo_builder();
+        assert!(s.ui.combo_builder_open());
+        let dpad_r = PadFrame { hat: Some(90), ..idle };
+        assert!(s.ui.pad_frame(&idle, &dpad_r, 0.016));
+        assert!(s.ui.pad_frame(&dpad_r, &idle, 0.016));
+        let btn_a = PadFrame { buttons: 1 << pad_btn::A, ..idle };
+        assert!(s.ui.pad_frame(&idle, &btn_a, 0.016));
+        assert!(s.ui.pad_frame(&btn_a, &idle, 0.016));
+        let btn_start = PadFrame { buttons: 1 << pad_btn::START, ..idle };
+        assert!(s.ui.pad_frame(&idle, &btn_start, 0.016));
+        assert!(s.ui.combo_builder_open(), "START must save loadout, NOT close as Escape");
+        let saved = tsl_render::gui_combo_builder::load_combo_loadout_from_globals(
+            &s.ui.sim.runner.server.globals,
+            s.ui.combo_builder.as_ref().unwrap().catalog(),
+        );
+        assert!(saved.is_some(), "Gamepad START must persist PR_CMB_* into GLOBALVARS.res");
+        assert!(s.ui.pad_frame(&btn_start, &idle, 0.016));
+        let btn_b = PadFrame { buttons: 1 << pad_btn::B, ..idle };
+        assert!(s.ui.pad_frame(&idle, &btn_b, 0.016));
+        assert!(!s.ui.combo_builder_open(), "Gamepad B must close Combo Builder cleanly");
+
+        // 2. Ship-Selector native gamepad: RS right-stick orbits turntable, RB cycles ship, B closes.
+        s.ui.open_ship_selector();
+        assert!(s.ui.ship_selector_open());
+        let yaw_before = s.ui.ship_selector.as_ref().unwrap().rig.preview_yaw_rad;
+        let idx_before = s.ui.ship_selector.as_ref().unwrap().selected_idx;
+        let rs_orbit = PadFrame { right: (0.85, 0.0), ..idle };
+        assert!(s.ui.pad_frame(&idle, &rs_orbit, 0.10));
+        let yaw_after = s.ui.ship_selector.as_ref().unwrap().rig.preview_yaw_rad;
+        assert!((yaw_after - yaw_before).abs() > 1e-3, "Right Stick must orbit 3D ship preview");
+        let btn_rb = PadFrame { buttons: 1 << pad_btn::RIGHT_SHOULDER, ..idle };
+        assert!(s.ui.pad_frame(&idle, &btn_rb, 0.016));
+        assert_ne!(s.ui.ship_selector.as_ref().unwrap().selected_idx, idx_before, "RB must cycle ship");
+        assert!(s.ui.pad_frame(&btn_rb, &idle, 0.016));
+        assert!(s.ui.pad_frame(&idle, &btn_b, 0.016));
+        assert!(!s.ui.ship_selector_open(), "Gamepad B must close Ship-Selector cleanly");
+    }
+
+    #[test]
+    fn overlay_2d_shader_preserves_zero_alpha_on_white_rgb_fnt_d16x16b_texels() {
+        // Verify WGSL uses direct alpha multiplication (`f.color.a * s.a`), never `max(s.a, s.r, ...)`,
+        // because retail `fnt_d16x16b.tpc` stores white RGB (`> 200`) behind transparent `a == 0` pixels!
+        assert!(OVERLAY_2D_WGSL.contains("vec4<f32>(f.color.rgb * s.rgb, f.color.a * s.a)"));
+        assert!(!OVERLAY_2D_WGSL.contains("max(s.a"));
+
+        let blend = |vc: [f32; 4], s: [f32; 4]| [vc[0] * s[0], vc[1] * s[1], vc[2] * s[2], vc[3] * s[3]];
+        let gold = [1.0, 0.82, 0.18, 1.0];
+        let transparent_white = blend(gold, [1.0, 1.0, 1.0, 0.0]);
+        assert_eq!(transparent_white[3], 0.0, "white-RGB transparent texel must output exact 0.0 alpha");
+        let opaque_glyph = blend(gold, [1.0, 1.0, 1.0, 1.0]);
+        assert_eq!(opaque_glyph, gold);
+
+        // When retail KOTOR II is installed, verify real `fnt_d16x16b` transparent white-RGB pixels stay 0 alpha.
+        if let Some(game) = tsl_render::steam_install()
+            && let Ok(mut res) = tsl_render::resources::Resources::new(&game, None, tsl_render::resources::DEFAULT_TEXTURE_PACK)
+            && let Some(atlas) = tsl_render::gui_ship_selector::TerminalFontAtlas::from_kotor_resources(&mut res)
+        {
+            let mut saw_white_transparent = 0usize;
+            let mut saw_opaque_glyph = 0usize;
+            for px in atlas.rgba.chunks_exact(4) {
+                let s = [px[0] as f32 / 255.0, px[1] as f32 / 255.0, px[2] as f32 / 255.0, px[3] as f32 / 255.0];
+                let out = blend(gold, s);
+                if px[3] == 0 && px[0] > 200 && px[1] > 200 && px[2] > 200 {
+                    assert_eq!(out[3], 0.0);
+                    saw_white_transparent += 1;
+                } else if px[3] > 200 {
+                    assert!(out[3] > 0.75);
+                    saw_opaque_glyph += 1;
+                }
+            }
+            assert!(saw_white_transparent > 100, "expected retail fnt_d16x16b transparent white pixels");
+            assert!(saw_opaque_glyph > 100, "expected retail fnt_d16x16b opaque glyph pixels");
+        }
     }
 
     #[test]
