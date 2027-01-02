@@ -9664,7 +9664,7 @@ mod redeemed_platform_tests {
         kreia.stats.rules.class_count = 1;
         kreia.stats.rules.classes[0].class = 4; // Jedi Consular
         kreia.stats.rules.classes[0].level = 8;
-        kreia.stats.rules.classes[0].known[0] = vec![28, 17, 43]; // Heal, Valor, Lightning
+        kreia.stats.rules.classes[0].known[0] = vec![28, 36, 37, 43]; // Heal, Master Valor, Master Speed, Lightning
 
         area.objects.insert(
             ObjectId(pc_id),
@@ -9718,7 +9718,7 @@ mod redeemed_platform_tests {
         );
         assert_eq!(snap1.companions.len(), 1);
         assert_eq!(snap1.companions[0].ai_state, 13);
-        assert_eq!(snap1.companions[0].known_powers, vec![28, 17, 43]);
+        assert_eq!(snap1.companions[0].known_powers, vec![28, 36, 37, 43]);
         assert_eq!(snap1.companions[0].max_fp, 120);
         assert!(!snap1.companions[0].armor_restricts_force);
 

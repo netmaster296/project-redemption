@@ -14936,6 +14936,10 @@ impl RedeemedPlaytest {
 
     /// Ticks Entry #120 Peragus Mining Droid 26m Networked Hivemind, Enemy Parry Poise/Cooldowns,
     /// and Walkmesh-Clamped Peragus Floating Mines each frame.
+    ///
+    /// Returns the set of scene instances that were translated via `MiningDroidHivemind`
+    /// `order.charge_step` (`act_len > 0.004`) so `step_sparring_enemies` seeds `moving_duel = true`
+    /// and never overwrites a hivemind-rushing droid's run clip back to idle on the same frame!
     fn step_peragus_hivemind_and_hazards(
         &mut self,
         dt: f32,
@@ -14943,9 +14947,10 @@ impl RedeemedPlaytest {
         player_facing: f32,
         scene: &mut Scene,
         play: &mut Play,
-    ) {
+    ) -> HashSet<usize> {
+        let mut hivemind_moved_insts: HashSet<usize> = HashSet::new();
         if !dt.is_finite() || dt <= 0.0 {
-            return;
+            return hivemind_moved_insts;
         }
         // Reset per-frame Peragus cryo turret speed/freeze accumulators (repopulated inside `if e.is_turret`).
         self.player_cryo_speed_mult = 1.0;
@@ -15031,6 +15036,7 @@ impl RedeemedPlaytest {
                             let act_len = (clamped - prev_pos).truncate().length();
                             if act_len > 0.004 {
                                 let e_inst = self.enemies[ei].instance;
+                                hivemind_moved_insts.insert(e_inst);
                                 let mdl_name = scene
                                     .instances
                                     .get(e_inst)
@@ -15287,6 +15293,7 @@ impl RedeemedPlaytest {
                 self.apply_floating_mine_blast(blast, scene, player_pos, player_facing, Some(play));
             }
         }
+        hivemind_moved_insts
     }
 
     /// Unified `Hold LB` 3-Page Style Wheel + Quick-Tap `Prev Target` controller handler (Entry #130),
@@ -19557,25 +19564,81 @@ impl RedeemedPlaytest {
             }
             match decision {
                 ConsularTacticalDecision::CastPartyBuff { spell_id, .. } => {
-                    let dur = 24.0f32;
+                    // Exact retail KOTOR II `spells.2da` IDs (verified against `FORCE_SPELL_CATALOG`
+                    // and `jedi_support_ai::kotor2_spell_to_support_spec`). Only `VALOR`, `FORCE_SPEED`,
+                    // `ENERGY_RESISTANCE`, and `FORCE_RESISTANCE` are mirrored back via `sync_buff_remaining`;
+                    // `FORCE_BARRIER`, `FORCE_AURA`, `BATTLE_MEDITATION`, and `INSPIRE_FOLLOWERS` count down
+                    // cleanly on `JediSupportAiController`'s own internal timers without zeroing/spam!
                     match spell_id {
-                        17 | 18 | 19 | 167 | 168 | 169 => {
+                        22 | 33 | 36 => {
+                            // Force Valor (22) / Knight Valor (33) / Master Valor (36) -> 20s
+                            let tier = match spell_id {
+                                36 => 3,
+                                33 => 2,
+                                _ => 1,
+                            };
+                            let dur = 20.0f32;
                             self.stats.force_valor_s = self.stats.force_valor_s.max(dur);
                             self.stats.force_valor_max_s = self.stats.force_valor_max_s.max(dur);
-                            self.stats.active_valor_tier = self.stats.active_valor_tier.max(1);
+                            self.stats.active_valor_tier = self.stats.active_valor_tier.max(tier);
                             self.stats.recompute_pools();
                         }
-                        20 | 21 | 22 => {
+                        8 | 34 | 37 => {
+                            // Burst of Speed (8) / Knight Speed (34) / Master Speed (37) -> 36s
+                            let tier = match spell_id {
+                                37 => 3,
+                                34 => 2,
+                                _ => 1,
+                            };
+                            let dur = 36.0f32;
                             self.stats.force_speed_s = self.stats.force_speed_s.max(dur);
                             self.stats.force_speed_max_s = self.stats.force_speed_max_s.max(dur);
-                            self.stats.active_speed_tier = self.stats.active_speed_tier.max(1);
+                            self.stats.active_speed_tier = self.stats.active_speed_tier.max(tier);
                         }
-                        42 | 40 | 133 | 135..=137 => {
+                        180 => {
+                            // Force Enlightenment (180): activates Valor + Speed + Aura/Armor together (24s)
+                            let dur = 24.0f32;
+                            self.stats.force_valor_s = self.stats.force_valor_s.max(dur);
+                            self.stats.force_valor_max_s = self.stats.force_valor_max_s.max(dur);
+                            self.stats.active_valor_tier = self.stats.active_valor_tier.max(3);
+                            self.stats.force_speed_s = self.stats.force_speed_s.max(dur);
+                            self.stats.force_speed_max_s = self.stats.force_speed_max_s.max(dur);
+                            self.stats.active_speed_tier = self.stats.active_speed_tier.max(3);
                             self.stats.energy_res_s = self.stats.energy_res_s.max(dur);
-                            self.stats.energy_res_tier = self.stats.energy_res_tier.max(1);
+                            self.stats.energy_res_tier = self.stats.energy_res_tier.max(2);
+                            self.stats.recompute_pools();
+                        }
+                        42 | 40 | 133 | 135 | 136 | 137 | 18 | 24 | 17 => {
+                            // Energy Resistance I-III (42/40/133), Force Barrier I-III (135/136/137),
+                            // Force Aura / Shield / Armor (18/24/17).
+                            let (dur, tier) = match spell_id {
+                                133 | 137 | 17 => (60.0f32, 3u8),
+                                40 | 136 | 24 => (60.0f32, 2u8),
+                                _ => (60.0f32, 1u8),
+                            };
+                            self.stats.energy_res_s = self.stats.energy_res_s.max(dur);
+                            self.stats.energy_res_tier = self.stats.energy_res_tier.max(tier);
+                        }
+                        41 | 20 => {
+                            // Force Resistance (41) / Force Immunity (20) -> 60s
+                            let tier = if spell_id == 20 { 2 } else { 1 };
+                            self.stats.force_res_s = self.stats.force_res_s.max(60.0);
+                            self.stats.force_res_tier = self.stats.force_res_tier.max(tier);
+                        }
+                        138 | 139 | 140 | 167..=172 => {
+                            // Battle Meditation I-III (138/139/140) & Inspire Followers I-VI (167..=172):
+                            // apply supportive Force resistance aura while letting `JediSupportAiController`'s
+                            // own `BATTLE_MEDITATION` / `INSPIRE_FOLLOWERS` buff slots track exact cooldowns.
+                            let (dur, tier) = match spell_id {
+                                140 | 171 | 172 => (30.0f32, 2u8),
+                                139 | 169 | 170 => (24.0f32, 2u8),
+                                _ => (24.0f32, 1u8),
+                            };
+                            self.stats.force_res_s = self.stats.force_res_s.max(dur);
+                            self.stats.force_res_tier = self.stats.force_res_tier.max(tier);
                         }
                         _ => {
-                            self.stats.force_res_s = self.stats.force_res_s.max(dur);
+                            self.stats.force_res_s = self.stats.force_res_s.max(24.0);
                             self.stats.force_res_tier = self.stats.force_res_tier.max(1);
                         }
                     }
@@ -39656,7 +39719,8 @@ impl RedeemedPlaytest {
         }
         // Entry #120: Step Peragus Mining Droid 26m Hivemind, Enemy Parry Poise/Cooldowns,
         // and Walkmesh-Clamped Floating Mines BEFORE individual enemy AI ticks.
-        self.step_peragus_hivemind_and_hazards(dt, play.player.pos, play.player.facing, scene, play);
+        let hivemind_moved_insts =
+            self.step_peragus_hivemind_and_hazards(dt, play.player.pos, play.player.facing, scene, play);
         let player_pos = play.player.pos;
         let player_inst = play.instance;
         let mode = self.sparring_mode;
@@ -40312,7 +40376,9 @@ impl RedeemedPlaytest {
             let is_floating_saber = e.is_floating_saber;
 
             // Walk Returning enemies cleanly back to their home `spawn_pos` (stationary turrets settle immediately)!
-            let mut moving_duel = false;
+            // Preserve `moving_duel = true` for any droid already moved this frame via `MiningDroidHivemind`
+            // `order.charge_step` so the idle fallback never overwrites its run clip on the same frame!
+            let mut moving_duel = hivemind_moved_insts.contains(&e.instance);
             let mut furnace_vfx_queued = false;
             if e.aggro == EnemyAggroState::Returning && e.is_turret {
                 e.aggro = EnemyAggroState::Idle;
@@ -65527,6 +65593,49 @@ difficulty = 1.00
             scene.instances[charger_inst].animations
         );
 
+        // 2b. Blocker #2 regression: a `MiningDroidHivemind` rusher moved via `order.charge_step`
+        //     inside `step_sparring_enemies` MUST keep its run clip (NEVER overwritten back to idle
+        //     by the same-frame `!moving_duel` fallback)!
+        pt.enemies.clear();
+        pt.mining_droid_insts.clear();
+        pt.mining_hivemind.clear();
+        pt.enemy_charge_ctrls.clear();
+        let hm_pos = Vec3::new(7.5, 0.0, 0.0);
+        let hm_inst = extra[0];
+        let mut hm_droid = make_test_droid_enemy(hm_inst, Some(155), hm_pos, 90);
+        hm_droid.name = "Mining Droid Rusher".to_string();
+        hm_droid.archetype = EnemyArchetype::Hk50AssassinDroid; // ranged normally holds lane -> isolates hivemind rush!
+        hm_droid.is_droid = true;
+        hm_droid.idle_clip = "creadyr";
+        hm_droid.aggro = EnemyAggroState::Aggro;
+        hm_droid.has_los = true;
+        hm_droid.world_los_clear = true;
+        pt.mining_droid_insts.insert(hm_inst);
+        pt.enemies.push(hm_droid);
+        let mut saw_hm_rush_run = false;
+        for _ in 0..35 {
+            let x_before = pt.enemies[0].pos.x;
+            pt.step_sparring_enemies(0.05, &mut scene, &mut play);
+            let moved_x = (pt.enemies[0].pos.x - x_before).abs();
+            if moved_x > 0.02 {
+                let anim = scene.instances[hm_inst]
+                    .animations
+                    .first()
+                    .map(String::as_str)
+                    .unwrap_or("");
+                assert!(
+                    anim.starts_with("run") || anim.starts_with("crun"),
+                    "Hivemind-rushing mining droid must stay in run clip after step_sparring_enemies (got {anim:?}, dx={moved_x:.3})"
+                );
+                saw_hm_rush_run = true;
+                break;
+            }
+        }
+        assert!(
+            saw_hm_rush_run,
+            "MiningDroidHivemind rusher must execute a live charge step without same-frame idle overwrite!"
+        );
+
         // 3. Peragus Fire Suppression Turret (`105per`): Cryo Beam ONLY, ZERO blaster bolts!
         pt.enemies.clear();
         pt.active_bolts.clear();
@@ -65933,7 +66042,7 @@ difficulty = 1.00
                 ai_state: 13, // NPC_AISTYLE_PARTY_SUPPORT
                 alignment: 50,
                 armor_restricts_force: false,
-                known_powers: vec![28, 17, 43], // Heal, Force Valor, Force Lightning
+                known_powers: vec![28, 36, 37, 43], // Heal (28), Master Valor (36), Master Speed (37), Force Lightning (43)
                 ..Default::default()
             }],
             ..SimPartySnapshot::default()
@@ -65952,6 +66061,7 @@ difficulty = 1.00
         pt.stats.hp = 30.0;
         pt.stats.max_hp = 100.0;
         pt.stats.force_valor_s = 0.0;
+        pt.stats.force_speed_s = 0.0;
         pt.damage_numbers.clear();
         pt.step_party_companions(0.05, &mut scene, &play);
         assert!(
@@ -65963,13 +66073,56 @@ difficulty = 1.00
             pt.companion_support_states[&201].current_fp < 100,
             "Companion support cast must spend companion FP"
         );
-        // Heal Exile to full, advance past GCD (2.3s), and confirm proactive Valor party buff!
+        // Heal Exile to full, advance past GCD (2.35s), and confirm proactive Master Valor (36) buff!
         pt.stats.hp = 100.0;
         pt.companion_brains[0].action_anim_s = 0.0;
         pt.step_party_companions(2.35, &mut scene, &play);
         assert!(
-            pt.stats.force_valor_s > 0.0,
-            "JediSupportAiController (ai_state=13) must proactively cast party Valor after GCD!"
+            pt.stats.force_valor_s >= 19.5 && pt.stats.active_valor_tier == 3,
+            "JediSupportAiController must cast retail Master Valor (36 -> tier 3, 20s; got s={}, tier={})!",
+            pt.stats.force_valor_s,
+            pt.stats.active_valor_tier
+        );
+        // Tick Valor timer down slightly (2.35s elapsed -> 17.65s left > 4.0s refresh lead) and step
+        // past next GCD: Consular MUST NOT spam-recast Valor and MUST advance to Master Speed (37)!
+        pt.stats.force_valor_s -= 2.35;
+        let valor_before_next_gcd = pt.stats.force_valor_s;
+        pt.companion_brains[0].action_anim_s = 0.0;
+        pt.step_party_companions(2.35, &mut scene, &play);
+        assert!(
+            (pt.stats.force_valor_s - valor_before_next_gcd).abs() < 1e-4,
+            "Consular must NOT spam-recast active Master Valor (36) on the very next GCD!"
+        );
+        assert!(
+            pt.stats.force_speed_s >= 35.0 && pt.stats.active_speed_tier == 3,
+            "After Valor is active, Consular must advance cleanly to retail Master Speed (37 -> tier 3, 36s; got s={}, tier={})!",
+            pt.stats.force_speed_s,
+            pt.stats.active_speed_tier
+        );
+        // Also verify Force Enlightenment (180) activates Valor + Speed + Aura/EnergyRes simultaneously!
+        let mut enlight_snap = support_snap.clone();
+        enlight_snap.companions[0].known_powers = vec![180, 43];
+        enlight_snap.companions[0].current_fp = 120;
+        pt.sync_sim_snapshot(&enlight_snap);
+        pt.reconcile_sim_hostiles_and_companions(&mut scene, &play);
+        pt.combat_mode = true;
+        pt.sim_in_combat = true;
+        if let Some(e) = pt.enemies.first_mut() {
+            e.aggro = EnemyAggroState::Aggro;
+            e.has_los = true;
+            e.world_los_clear = true;
+        }
+        pt.stats.force_valor_s = 0.0;
+        pt.stats.force_speed_s = 0.0;
+        pt.stats.energy_res_s = 0.0;
+        pt.companion_brains[0].action_anim_s = 0.0;
+        pt.step_party_companions(2.35, &mut scene, &play);
+        assert!(
+            pt.stats.force_valor_s >= 23.0 && pt.stats.force_speed_s >= 23.0 && pt.stats.energy_res_s >= 23.0,
+            "Force Enlightenment (180) must activate Valor + Speed + EnergyRes together (v={}, s={}, e={})!",
+            pt.stats.force_valor_s,
+            pt.stats.force_speed_s,
+            pt.stats.energy_res_s
         );
     }
 }
