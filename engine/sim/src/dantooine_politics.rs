@@ -1120,13 +1120,13 @@ pub fn build_trust_dlg() -> Dlg {
         ),
         // R5: [Wisdom 15] Cycles perception commit
         node(
-            "[Wisdom 15] Look at how these families hold their ground after Ossus, the Mandalorian raids, and Malak's orbital strike. You are bracing for another siege because the Republic keeps abandoning this plain.",
+            "[Wisdom 15] These families outlasted Ossus, the Mandalorians, and Malak's strike. You brace for another siege because the Republic keeps abandoning this plain.",
             S_ACT_CYCLES_WIS15,
             vec![rlink(8)],
         ),
         // R6: [Intelligence 16] Cycles analytical audit commit
         node(
-            "[Intelligence 16] Match your foreclosure notices against Republic garrison drawdowns: credit freezes, supply cuts, and mercenary charters hit Dantooine on the same interval after every war. That pattern is engineered, not bad luck.",
+            "[Intelligence 16] Match these foreclosures to Republic garrison cuts: credit freezes and mercenary raids hit on the same schedule after every war.",
             S_ACT_CYCLES_INT16,
             vec![rlink(9)],
         ),
@@ -1268,9 +1268,9 @@ pub fn build_enclave_term_dlg() -> Dlg {
     let entries = vec![
         // E0: Terminal overview when Enclave Charter is already settled
         node(
-            "[DANTOOINE ENCLAVE REGISTRY TERMINAL -- CUSTODY SEAL COMMITTED]\n\
-             The Enclave sublevel custody charter is already logged on the planetary ledger. \
-             Archived land-tax rolls and war-damage timestamps remain readable.",
+            "[ENCLAVE REGISTRY -- CHARTER SEALED]\n\
+             The sublevel custody charter is logged on the planetary ledger. Archived tax rolls \
+             and war-damage timestamps remain readable.",
             "",
             vec![
                 link(3, S_CHK_WIS15),
@@ -1279,12 +1279,11 @@ pub fn build_enclave_term_dlg() -> Dlg {
                 rlink(6),
             ],
         ),
-        // E1: Active Enclave Ruin & Sublevel Salvage Arbitration terminal (Escape-safe, <= 280c Rule 9)
+        // E1: Active Enclave Ruin & Sublevel Salvage Arbitration terminal (Escape-safe, <= 190c Rule 13)
         node(
             "[ENCLAVE REGISTRY -- CHARTER PENDING]\n\
-             Two writs await signature for the sublevel vaults: a Khoonda Protection Seal and \
-             a Czerka-Exchange Strip-Salvage Permit. Forty years of land-tax rolls, Ossus \
-             filings, and Malak strike logs are queued.",
+             Two writs await signature: a Khoonda Protection Seal and a Czerka Strip-Salvage \
+             Permit. Forty years of tax and strike logs are queued.",
             "",
             vec![
                 link(0, S_RUIN_OPEN),
@@ -1309,12 +1308,11 @@ pub fn build_enclave_term_dlg() -> Dlg {
                 rlink(6),
             ],
         ),
-        // E3: [Wisdom 15] Concrete frontier-collapse archive readout (Entry #138, <= 280c Rule 9)
+        // E3: [Wisdom 15] Concrete frontier-collapse archive readout (Entry #138, <= 190c Rule 13)
         node(
             "[ENCLAVE AUDIT -- COLLAPSE PATTERN]\n\
-             Four survey layers sit in one vault: 3996 BBY Ossus refugee grants, 3963 BBY \
-             Mandalorian levies, 3956 BBY strike logs, and current water foreclosures. Every \
-             rebuild stalled once Senate relief pulled back.",
+             Four layers sit in one vault: 3996 BBY Ossus grants, 3963 BBY war levies, 3956 BBY \
+             strike logs, and new foreclosures. Each rebuild stalled.",
             "",
             vec![
                 link(0, S_RUIN_OPEN),
@@ -1325,12 +1323,11 @@ pub fn build_enclave_term_dlg() -> Dlg {
                 rlink(6),
             ],
         ),
-        // E4: [Intelligence 16] Concrete ledger correlation audit readout (Entry #138, <= 280c Rule 9)
+        // E4: [Intelligence 16] Concrete ledger correlation audit readout (Entry #138, <= 190c Rule 13)
         node(
-            "[LEDGER AUDIT -- SUPPLY COLLAPSE VERIFIED]\n\
-             Cross-indexing forty years of Dantooine tax rolls, freight surcharges, and \
-             garrison drawdowns shows an 18-to-30-month lag: border funding dries up right \
-             before each Rim incursion. The exposure is structural.",
+            "[LEDGER AUDIT -- SUPPLY COLLAPSE]\n\
+             Forty years of tax rolls, freight surcharges, and garrison cuts show an 18-to-30-month \
+             lag: border funding dies right before each Rim attack.",
             "",
             vec![
                 link(0, S_RUIN_OPEN),
@@ -2722,8 +2719,8 @@ mod tests {
                     .unwrap_or("");
                 assert!(text.is_ascii(), "{name} R{idx} must be pure ASCII");
                 assert!(
-                    text.len() <= 240,
-                    "{name} R{idx} exceeds Rule 13 reply ceiling ({} > 240): {text}",
+                    text.len() <= 190,
+                    "{name} R{idx} exceeds Rule 13 reply ceiling ({} > 190): {text}",
                     text.len()
                 );
                 let low = text.to_ascii_lowercase();

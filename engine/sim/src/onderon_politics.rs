@@ -1283,7 +1283,7 @@ pub fn build_sadek_dlg() -> Dlg {
         ),
         // R2: Direct INT 14 / Awareness 12 / Computer Use 12 audit
         node(
-            "[Intelligence 14 / Awareness 12 / Computer Use 12] These Royalist tariff stamps duplicate to the microsecond, and the hull tonnage runs twenty tons over grain weight. Vaklu's runners hid Mandalorian breaching warheads in your relief barges.",
+            "[INT 14 / Awareness 12 / Computer Use 12] These Royalist tariff stamps duplicate to the microsecond, twenty tons over grain weight. Vaklu hid Beskar warheads in your barges.",
             S_ACT_AUDIT,
             vec![rlink(8)],
         ),
@@ -1305,39 +1305,39 @@ pub fn build_sadek_dlg() -> Dlg {
             S_ACT_RES_SEP,
             vec![rlink(9)],
         ),
-        // R6: Brutal / Judgmental Dark Side arbitration (Rule 13 crisp chunk)
+        // R6: Brutal / Judgmental Dark Side arbitration (Rule 13 <= 190c)
         node(
-            "[Dark Side] Talia starves her docks, Vaklu hides stolen warheads behind grain, and your Guild skims both sides. Seize the shipment under martial forfeit, loose Clan Ordo on the smugglers, and pay war-indemnity levies into my shadow accounts.",
+            "[Dark Side] Talia starves her docks, Vaklu hides warheads in grain, and you skim both. Seize the cargo under martial forfeit, loose Clan Ordo, and pay my war-indemnity levy.",
             S_ACT_RES_DS,
             vec![rlink(9)],
         ),
         // R7: Fierce Undivided / Purple arbitration
         node(
-            "[Undivided Conviction] Lock every warhead under Mandalore's audit and strip both Talia's punitive tariffs and Vaklu's gun-runners off civilian barges. Bind every dock seal to an enforceable mutual-deterrence charter.",
+            "[Undivided] Return the warheads to Mandalore's audit and clear both Talia's tariffs and Vaklu's smugglers off civilian barges. Bind every dock seal to mutual deterrence.",
             S_ACT_RES_UND,
             vec![rlink(9)],
         ),
         // R8: WIS 15 Cycle cross-examination Beat 1 (NO script -- Escape-safe!)
         node(
-            "[Wisdom 15] Watch the dockhands and palace guards across this square, Factor. This blockade is not about grain tariffs -- Iziz still carries the panic of the Mandalorian siege, and both sides are fighting that old war again.",
+            "[Wisdom 15] Watch the dockhands and palace guards across this square, Factor. This is not grain tariffs -- Iziz is still fighting the Mandalorian siege panic.",
             "",
             vec![rlink(10)],
         ),
         // R9: WIS 15 Beat 2 commit reply (re-verifies WIS >= 15, sets PR_CYCLE_MASK_A bit 4!)
         node(
-            "[Press the Cycle] The war did not end when the guns cooled, Sadek. Every border world that turns siege panic into a fresh blockade bleeds the Republic weak for whatever waits past the Outer Rim.",
+            "[Press the Cycle] The war did not end when the guns cooled, Sadek. Every border world turning siege panic into a blockade bleeds the Republic for what waits past the Rim.",
             S_ACT_WIS_SAD,
             vec![rlink(11)],
         ),
         // R10: INT 16 Cycle cross-examination Beat 1 (NO script -- Escape-safe!)
         node(
-            "[Intelligence 16] Check your ledger dates, Factor: Republic restoration levies starve the port, Vaklu smuggles Beskar ordnance into the pinch, and Talia seals the gates. That is the exact three-stage border collapse from ten years ago.",
+            "[Intelligence 16] Check your ledger dates: Republic levies starve the port, Vaklu smuggles Beskar into the pinch, and Talia seals the gates -- the same collapse from ten years ago.",
             "",
             vec![rlink(12)],
         ),
         // R11: INT 16 Beat 2 commit reply (re-verifies INT >= 16, sets PR_CYCLE_MASK_A bit 4!)
         node(
-            "[Press the Cycle] That is not local incompetence -- it is a repeating pattern. Strip a border port of credit and convoys, let local factions smuggle siege arms into the gap, and the same war erupts on schedule.",
+            "[Press the Cycle] That is not incompetence -- it is a repeating pattern. Starve a border port, let factions smuggle siege arms into the gap, and the same war erupts on schedule.",
             S_ACT_INT_SAD,
             vec![rlink(13)],
         ),
@@ -1551,7 +1551,7 @@ pub fn build_vesh_dlg() -> Dlg {
         ),
         // R2: Direct INT 14 / Awareness 12 / Computer Use 12 audit
         node(
-            "[Intelligence 14 / Awareness 12 / Computer Use 12] Check the doppler bounce on your transponder log -- that burst came off an Iziz Merchant Quarter grain barge, not a gunship. Vaklu's runners hid your Beskar in relief freight.",
+            "[INT 14 / Awareness 12 / Computer Use 12] Check the doppler bounce on your transponder log -- it came off an Iziz grain barge, not a gunship. Vaklu hid your Beskar in relief freight.",
             S_ACT_AUDIT,
             vec![rlink(8)],
         ),
@@ -1573,33 +1573,33 @@ pub fn build_vesh_dlg() -> Dlg {
             S_ACT_RES_SEP,
             vec![rlink(9)],
         ),
-        // R6: Brutal / Judgmental Dark Side arbitration (Rule 13 crisp chunk)
+        // R6: Brutal / Judgmental Dark Side arbitration (Rule 13 <= 190c)
         node(
-            "[Dark Side] Declare martial forfeit over the diverted shipment and loose Clan Ordo's hunters on Vaklu's smugglers. I will wring Iziz's merchant guild for war-indemnity tribute until this sector obeys.",
+            "[Dark Side] Declare martial forfeit and loose Clan Ordo's hunters on Vaklu's smugglers. I will bleed Iziz's merchant guild for war-indemnity tribute until this sector obeys.",
             S_ACT_RES_DS,
             vec![rlink(9)],
         ),
         // R7: Fierce Undivided / Purple arbitration
         node(
-            "[Undivided Conviction] Reclaim every warhead under Mandalore's iron audit and enforce a mutual-deterrence charter -- strip BOTH Vaklu's gun-runners and Talia's strangling tariffs off civilian lanes.",
+            "[Undivided] Reclaim every warhead under Mandalore's audit and bind a mutual-deterrence charter -- strip both Vaklu's gun-runners and Talia's tariffs off civilian lanes.",
             S_ACT_RES_UND,
             vec![rlink(9)],
         ),
         // R8: WIS 15 Cycle cross-examination Beat 1 (NO script -- Escape-safe!)
         node(
-            "[Wisdom 15] Your grip on that rack is not an armorer's pride, Vesh Kal. You watched the Mandalorian Wars tear through Iziz once, and you recognize the same mobilization behind Vaklu's blockade.",
+            "[Wisdom 15] Your grip on that rack is not an armorer's pride, Vesh Kal. You saw the Mandalorian Wars burn Iziz once, and you spot the same buildup behind this blockade.",
             "",
             vec![rlink(10)],
         ),
         // R9: WIS 15 Beat 2 commit reply (re-verifies WIS >= 15, sets PR_CYCLE_MASK_A bit 4!)
         node(
-            "[Press the Cycle] The war at Onderon and Malachor never ended -- it just changed banners. While border worlds settle old scores with stolen Beskar, something beyond the Rim keeps counting every ship the Republic loses.",
+            "[Press the Cycle] The war at Onderon and Malachor never ended -- it just changed banners. While border worlds fight over stolen Beskar, something past the Rim counts Republic losses.",
             S_ACT_WIS_VSH,
             vec![rlink(11)],
         ),
         // R10: INT 16 Cycle cross-examination Beat 1 (NO script -- Escape-safe!)
         node(
-            "[Intelligence 16] Beskar breaching warheads are useless against street crowds, Armorer. They only make sense if an outside broker wants Iziz's coup to escalate fast enough to pin down a Republic sector fleet.",
+            "[Intelligence 16] Beskar breaching warheads are useless against street crowds, Armorer. They only fit a broker trying to escalate Iziz's coup and pin down a Republic sector fleet.",
             "",
             vec![rlink(12)],
         ),
@@ -3149,8 +3149,8 @@ mod tests {
                     .unwrap_or("");
                 assert!(text.is_ascii(), "{name} R{idx} must be pure ASCII");
                 assert!(
-                    text.len() <= 245,
-                    "{name} R{idx} exceeds Rule 13 reply ceiling ({} > 245): {text}",
+                    text.len() <= 190,
+                    "{name} R{idx} exceeds Rule 13 reply ceiling ({} > 190): {text}",
                     text.len()
                 );
                 let low = text.to_ascii_lowercase();

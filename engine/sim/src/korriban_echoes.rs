@@ -964,7 +964,7 @@ pub fn build_kor_czerka_dlg() -> Dlg {
             vec![rlink(5)],
         ),
         node(
-            "[Intelligence 16] Check the bombardment maps: Revan wiped out rival Sith cults yet left Korriban's landing pads, supply vaults, and Academy intact. He kept this staging ground standing to harden the galaxy against an empire past the Rim.",
+            "[Intelligence 16] Check the strike maps: Revan wiped out rival Sith cults yet spared Korriban's pads, supply vaults, and Academy. He kept this post to harden the Rim.",
             S_A_KOR_INT16,
             vec![rlink(6)],
         ),
@@ -1109,12 +1109,12 @@ pub fn build_kor_scav_dlg() -> Dlg {
             vec![rlink(7)],
         ),
         node(
-            "[Wisdom 16] Look past the looted tombs, Nera -- you already know why this valley feels wrong. Revan spared Korriban as a warning post because an older enemy is gathering strength beyond Unknown Space.",
+            "[Wisdom 16] Look past the looted tombs, Nera -- you know why this valley feels wrong. Revan spared Korriban as a warning post against an older threat past Unknown Space.",
             S_A_KOR_WIS16,
             vec![rlink(5)],
         ),
         node(
-            "[Intelligence 16] Cross-check the Great Hyperspace War, Exar Kun's campaigns, and Revan's intact Academy vaults. Revan preserved Korriban's logistics spine to force the Republic to harden before an external empire struck.",
+            "[Intelligence 16] Cross-check Exar Kun's campaigns and Revan's intact Academy vaults. Revan preserved Korriban's logistics spine to harden the Republic before an empire struck.",
             S_A_KOR_INT16,
             vec![rlink(6)],
         ),
@@ -1185,12 +1185,11 @@ pub fn build_kor_vault_dlg() -> Dlg {
             "",
             vec![link(6, S_C_KOR_WIS16), link(7, S_C_KOR_INT16), rlink(8)],
         ),
-        // E3: WIS 16 concrete Academy log audit (Entry #138, <= 280c Rule 9)
+        // E3: WIS 16 concrete Academy log audit (Entry #138, <= 190c Rule 13)
         node(
-            "[ACADEMY AUDIT -- REVAN'S DEMOLITION EXCLUSIONS]\n\
-             Revan's 3958 BBY purge razed rival cult shrines across the Valley while sparing \
-             the landing pad, supply cisterns, and deep-Rim astrogation relay. He left Korriban \
-             operational as a forward redoubt.",
+            "[ACADEMY AUDIT -- DEMOLITION EXCLUSIONS]\n\
+             Revan's 3958 BBY purge razed rival cult shrines while sparing the landing pad, \
+             supply cisterns, and deep-Rim relay as a forward redoubt.",
             "",
             vec![
                 link(0, S_VLT_OPEN),
@@ -1203,12 +1202,11 @@ pub fn build_kor_vault_dlg() -> Dlg {
                 rlink(8),
             ],
         ),
-        // E4: INT 16 concrete logistics correlation (Entry #138, <= 280c Rule 9)
+        // E4: INT 16 concrete logistics correlation (Entry #138, <= 190c Rule 13)
         node(
-            "[LOGISTICS AUDIT -- REVAN'S INOCULATION STRATEGY]\n\
-             Overlaying 3996 BBY Exar Kun manifests, 3960 BBY Mandalorian routes, and Revan's \
-             supply ledgers isolates one pattern: each war drained Republic garrisons along the \
-             same Rim vector before an exterior threat moved.",
+            "[LOGISTICS AUDIT -- INOCULATION STRATEGY]\n\
+             3996 BBY Exar Kun manifests, 3960 BBY Mandalorian routes, and Revan's ledgers \
+             show one pattern: every war drained garrisons on this Rim vector.",
             "",
             vec![
                 link(0, S_VLT_OPEN),
@@ -1249,7 +1247,7 @@ pub fn build_kor_vault_dlg() -> Dlg {
             vec![rlink(2)],
         ),
         node(
-            "[Computer Use 12 / Intelligence 16 -- Shadow Seizure] Spoof both surface relays: feed Czerka dummy metallurgy tables, send Nera the historical abstracts, and extract Revan's Rim vectors into your Shadow Network.",
+            "[Computer Use 12 / INT 16 -- Shadow Seizure] Spoof both relays: feed Czerka dummy metallurgy, send Nera the abstracts, and pull Revan's Rim vectors into your Shadow Network.",
             S_A_VLT_SHAD,
             vec![rlink(2)],
         ),
@@ -2306,8 +2304,8 @@ mod tests {
                     .unwrap_or("");
                 assert!(text.is_ascii(), "{name} R{idx} must be pure ASCII");
                 assert!(
-                    text.len() <= 240,
-                    "{name} R{idx} exceeds Rule 13 reply ceiling ({} > 240): {text}",
+                    text.len() <= 190,
+                    "{name} R{idx} exceeds Rule 13 reply ceiling ({} > 190): {text}",
                     text.len()
                 );
                 let low = text.to_ascii_lowercase();
