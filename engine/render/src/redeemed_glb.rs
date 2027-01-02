@@ -5267,6 +5267,9 @@ fn is_valid_override_for_instance(key: &str, inst: &crate::scene::Instance) -> b
             | "n_mandalorian01"
             | "n_mandalorian02"
             | "n_mandalorian03"
+            | "p_hk47_01"
+            | "c_hk50"
+            | "c_hk51"
     ) {
         return is_creature_root
             && inst
@@ -9565,6 +9568,231 @@ donemodel pr_fs_van_head
 
         let _ = std::fs::remove_file(&tmp_pbr);
         let _ = std::fs::remove_file(&tmp_sky);
+    }
+
+    #[test]
+    fn hk_series_tor_pbr_glbs_bind_retail_phk47_skeleton_and_scope_by_racetex() {
+        use std::path::PathBuf;
+
+        // 1. Verify strict RaceTex scoping in `is_valid_override_for_instance` & candidate keys.
+        let mut scene = crate::scene::Scene::blank();
+        let make_node = |idx: u16, name: &str, pos: [f32; 3]| tsl_formats::mdl::Node {
+            flags: tsl_formats::mdl::NODE_HEADER,
+            supernode: 0,
+            name_index: idx,
+            name: name.to_string(),
+            parent: None,
+            children: Vec::new(),
+            position: pos,
+            orientation: [1.0, 0.0, 0.0, 0.0],
+            controllers: Vec::new(),
+            part: tsl_formats::mdl::Part::None,
+        };
+        let retail_bones: &[(&str, [f32; 3])] = &[
+            ("P_HK47", [0.0, 0.0, 0.0]),
+            ("cutscenedummy", [0.0, 0.0, 0.0]),
+            ("rootdummy", [0.0, 0.0, 1.2325]),
+            ("InnerTorso", [0.0, 0.0, 1.2600]),
+            ("Fore_body", [0.0, 0.0, 1.4200]),
+            ("Neck", [0.0, 0.0, 1.7300]),
+            ("Hturn_g", [0.0, 0.0100, 1.7800]),
+            ("head", [0.0, 0.0100, 1.7800]),
+            ("talkdummy", [0.0, 0.0100, 1.7800]),
+            ("Mesh01", [0.0, 0.0100, 1.7800]),
+            ("L_upper_arm", [-0.2600, 0.0100, 1.6000]),
+            ("L_lower_arm", [-0.3700, 0.0100, 1.3200]),
+            ("L_hand", [-0.4600, 0.0100, 1.0500]),
+            ("lhand", [-0.4797, 0.0236, 0.9761]),
+            ("LTrgrFngr", [-0.5400, 0.0600, 0.9100]),
+            ("R_upper_arm", [0.2600, 0.0100, 1.6000]),
+            ("R_lower_arm", [0.3600, 0.0100, 1.3200]),
+            ("L_hand01", [0.4600, 0.0100, 1.0600]),
+            ("rhand", [0.4863, 0.0183, 0.9841]),
+            ("RTrgrFngr", [0.5000, 0.0600, 0.9000]),
+            ("Pelvis", [0.0, 0.0100, 1.2600]),
+            ("R_thigh", [0.1267, -0.0028, 1.1338]),
+            ("R_calf", [0.1800, -0.0333, 0.5800]),
+            ("R_foot", [0.2200, -0.0433, 0.0900]),
+            ("R_Toe", [0.2500, 0.1300, 0.0300]),
+            ("L_thigh", [-0.1278, -0.0028, 1.1301]),
+            ("L_calf", [-0.1800, -0.0333, 0.5800]),
+            ("L_foot", [-0.2300, -0.0333, 0.0900]),
+            ("L_Toe", [-0.2600, 0.1300, 0.0300]),
+        ];
+        let phk47_mdl = Rc::new(tsl_formats::mdl::Model {
+            game: tsl_formats::mdl::Game::Kotor2,
+            function_pointers: tsl_formats::mdl::Game::KOTOR2_MODEL,
+            name: "p_hk47".to_string(),
+            classification: 0,
+            subclassification: 0,
+            unknown: 0,
+            affected_by_fog: true,
+            node_count: retail_bones.len() as u32,
+            child_model_count: 0,
+            bounding_box: [[-0.6, -0.3, 0.0], [0.6, 0.3, 2.0]],
+            radius: 1.2,
+            animation_scale: 1.0,
+            supermodel: None,
+            head_root: None,
+            mdx_offset: 0,
+            mdx_size: 0,
+            names: retail_bones.iter().map(|(n, _)| (*n).to_string()).collect(),
+            nodes: retail_bones
+                .iter()
+                .enumerate()
+                .map(|(i, (n, p))| make_node(i as u16, n, *p))
+                .collect(),
+            animations: Vec::new(),
+        });
+        let k2_rest: Vec<Mat4> = retail_bones
+            .iter()
+            .map(|(_, p)| Mat4::from_translation(Vec3::from(*p)))
+            .collect();
+
+        let spawn_hk = |scene: &mut crate::scene::Scene,
+                        kind: crate::area::ObjectKind,
+                        racetex: Option<&str>,
+                        attach: Option<(usize, usize)>|
+         -> usize {
+            let placed = crate::area::Placed {
+                kind,
+                object: None,
+                model: "p_hk47".into(),
+                position: [0.0; 3],
+                facing: 0.0,
+                head: None,
+                head_texture: None,
+                texture: racetex.map(str::to_string),
+                tweak_colour: None,
+                animation: None,
+                template: "c_hk50_squad".into(),
+                weapons: Vec::new(),
+                client: None,
+            };
+            let idx = scene.add_instance_for_test(phk47_mdl.clone(), placed, None, false);
+            scene.instances[idx].attach = attach;
+            idx
+        };
+
+        let i_hk47 = spawn_hk(&mut scene, crate::area::ObjectKind::Creature, Some("P_HK47_01"), None);
+        let i_hk50 = spawn_hk(&mut scene, crate::area::ObjectKind::Creature, Some("C_HK50"), None);
+        let i_hk51 = spawn_hk(&mut scene, crate::area::ObjectKind::Creature, Some("C_HK51"), None);
+        let i_none = spawn_hk(&mut scene, crate::area::ObjectKind::Creature, None, None);
+        let i_wpn = spawn_hk(&mut scene, crate::area::ObjectKind::Creature, Some("P_HK47_01"), Some((i_hk47, 18)));
+        let i_plc = spawn_hk(&mut scene, crate::area::ObjectKind::Placeable, Some("C_HK50"), None);
+        let i_door = spawn_hk(&mut scene, crate::area::ObjectKind::Door, Some("C_HK51"), None);
+
+        assert!(is_valid_override_for_instance("p_hk47_01", &scene.instances[i_hk47]));
+        assert!(!is_valid_override_for_instance("p_hk47_01", &scene.instances[i_hk50]));
+        assert!(!is_valid_override_for_instance("p_hk47_01", &scene.instances[i_hk51]));
+        assert!(!is_valid_override_for_instance("p_hk47_01", &scene.instances[i_none]));
+        assert!(!is_valid_override_for_instance("p_hk47_01", &scene.instances[i_wpn]));
+        assert!(is_valid_override_for_instance("c_hk50", &scene.instances[i_hk50]));
+        assert!(!is_valid_override_for_instance("c_hk50", &scene.instances[i_hk47]));
+        assert!(!is_valid_override_for_instance("c_hk50", &scene.instances[i_plc]));
+        assert!(is_valid_override_for_instance("c_hk51", &scene.instances[i_hk51]));
+        assert!(!is_valid_override_for_instance("c_hk51", &scene.instances[i_hk50]));
+        assert!(!is_valid_override_for_instance("c_hk51", &scene.instances[i_door]));
+        // Bare `p_hk47` must NEVER be allowed so all 3 variants stay 100% isolated.
+        assert!(!is_valid_override_for_instance("p_hk47", &scene.instances[i_hk47]));
+        assert!(instance_override_candidate_keys(&scene.instances[i_hk47]).iter().any(|k| k == "p_hk47_01"));
+        assert!(instance_override_candidate_keys(&scene.instances[i_hk50]).iter().any(|k| k == "c_hk50"));
+        assert!(instance_override_candidate_keys(&scene.instances[i_hk51]).iter().any(|k| k == "c_hk51"));
+        assert!(!instance_override_candidate_keys(&scene.instances[i_wpn]).iter().any(|k| k == "p_hk47_01"));
+
+        // 2. Load ALL 3 real committed HK-series TOR GLBs and verify skeleton binding,
+        //    weapon hook coordinates (`rhand`/`lhand`), bounds, tri budget, and emissive ceiling.
+        let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .to_path_buf();
+
+        let toml_path = repo_root.join("tools").join("assets").join("wave7_hk_series_pbr.toml");
+        let toml_src = std::fs::read_to_string(&toml_path)
+            .unwrap_or_else(|e| panic!("failed to read {}: {e}", toml_path.display()));
+        assert!(toml_src.bytes().all(|b| b.is_ascii()), "wave7_hk_series_pbr.toml must be pure ASCII");
+        for expected_key in ["pr_npc_hk47", "p_hk47_01", "pr_npc_hk50", "c_hk50", "pr_npc_hk51", "c_hk51"] {
+            assert!(toml_src.contains(&format!("{expected_key} = ")), "manifest missing key {expected_key}");
+        }
+        assert!(
+            !toml_src.lines().any(|l| l.trim_start().starts_with("p_hk47 =")),
+            "manifest must NEVER register bare p_hk47"
+        );
+
+        let expected_rhand = Vec3::new(0.4863, 0.0183, 0.9841);
+        let expected_lhand = Vec3::new(-0.4797, 0.0236, 0.9761);
+
+        for glb_name in ["pr_npc_hk47.glb", "pr_npc_hk50.glb", "pr_npc_hk51.glb"] {
+            let glb_path = repo_root.join("pack").join("models").join(glb_name);
+            assert!(glb_path.is_file(), "missing real HK GLB {}", glb_path.display());
+            let asset = GlbAsset::load(&glb_path)
+                .unwrap_or_else(|e| panic!("GlbAsset::load failed for {glb_name}: {e}"));
+            assert!(asset.odyssey_z_up, "{glb_name} must declare extras.odyssey_z_up = true");
+            assert!(asset.includes_head, "{glb_name} must declare extras.includes_head = true");
+            assert!(!asset.primitives.is_empty(), "{glb_name} must contain primitives");
+
+            let mut total_tris: usize = 0;
+            let mut min_z = f32::INFINITY;
+            let mut max_z = f32::NEG_INFINITY;
+            for prim in &asset.primitives {
+                total_tris += prim.indices.len() / 3;
+                for p in &prim.positions {
+                    min_z = min_z.min(p.z);
+                    max_z = max_z.max(p.z);
+                }
+            }
+            assert!(total_tris > 8_000 && total_tris <= 28_000, "{glb_name} tri budget out of range: {total_tris}");
+            assert!(min_z.abs() <= 0.002, "{glb_name} must sit flush at min_z=0.000, got {min_z:.4}");
+            assert!((1.97..=2.01).contains(&max_z), "{glb_name} height must match retail 1.99 m, got {max_z:.4}");
+
+            for mat in &asset.materials {
+                for c in mat.emissive_factor {
+                    assert!(c <= 0.74 + 1e-4, "{glb_name} emissive exceeds bloom-safe 0.74 ceiling: {c}");
+                }
+            }
+
+            let mut state = GlbInstanceState::new(&asset, &phk47_mdl, &k2_rest);
+            assert!(state.root_trans_pair.is_some(), "{glb_name} must bind rootdummy root_trans_pair");
+
+            // Verify 100% of all 29 core retail P_HK47.mdl bones bind cleanly into `bone_map`
+            for (bone_name, _) in retail_bones {
+                let g_idx = asset
+                    .nodes
+                    .iter()
+                    .position(|n| n.name.eq_ignore_ascii_case(bone_name))
+                    .unwrap_or_else(|| panic!("{glb_name} missing retail P_HK47 bone {bone_name}"));
+                assert!(
+                    state.bone_map[g_idx].is_some(),
+                    "{glb_name} failed to bind retail bone {bone_name}"
+                );
+            }
+
+            // Verify `rhand` & `lhand` weapon hook rest positions match retail P_HK47.mdl within 2 mm
+            let r_idx = asset.nodes.iter().position(|n| n.name.eq_ignore_ascii_case("rhand")).unwrap();
+            let l_idx = asset.nodes.iter().position(|n| n.name.eq_ignore_ascii_case("lhand")).unwrap();
+            let r_pos = asset.rest_world[r_idx].w_axis.truncate();
+            let l_pos = asset.rest_world[l_idx].w_axis.truncate();
+            assert!(
+                r_pos.distance(expected_rhand) < 0.002,
+                "{glb_name} rhand drift: got {r_pos:?}, expected {expected_rhand:?}"
+            );
+            assert!(
+                l_pos.distance(expected_lhand) < 0.002,
+                "{glb_name} lhand drift: got {l_pos:?}, expected {expected_lhand:?}"
+            );
+
+            // Execute live zero-allocation skinning pass and verify all skinned vertices stay finite
+            state.skin_from_model_space(&asset, &k2_rest, Mat4::IDENTITY, 1.0 / 60.0);
+            let skinned_count: usize = state.skinned_verts.iter().map(Vec::len).sum();
+            assert!(skinned_count > 5_000, "{glb_name} expected skinned vertices, got {skinned_count}");
+            for buf in &state.skinned_verts {
+                for v in buf {
+                    assert!(v.position.iter().all(|c| c.is_finite()), "{glb_name} non-finite skinned vertex");
+                }
+            }
+        }
     }
 }
 

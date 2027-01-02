@@ -1,0 +1,51 @@
+# Project Redemption -- Wave 7B Track 9 Hero Droid PBR Manifest
+# Cohesive SWTOR/TOR-Style Sculpted HK-Series Assassin Droid Overhaul
+# Rigged 100% cleanly onto exact retail P_HK47.mdl skeleton (H = 1.99 m, Odyssey +Z-up, +Y forward)
+# Strictly pure ASCII, zero UTF-8 BOM, tomllib-valid.
+#
+# Engine mount path (ready for clean pack/redeemed_anim.toml integration):
+#   - HK-47 (appearance Row 3,   RaceTex = P_HK47_01) -> pr_npc_hk47 / p_hk47_01
+#   - HK-50 (appearance Row 538, RaceTex = C_HK50)    -> pr_npc_hk50 / c_hk50
+#   - HK-51 (appearance Row 539, RaceTex = C_HK51)    -> pr_npc_hk51 / c_hk51
+#   - NEVER register bare `p_hk47` so all 3 variants stay 100% isolated!
+
+[models]
+pr_npc_hk47 = "models/pr_npc_hk47.glb"
+p_hk47_01 = "models/pr_npc_hk47.glb"
+pr_npc_hk50 = "models/pr_npc_hk50.glb"
+c_hk50 = "models/pr_npc_hk50.glb"
+pr_npc_hk51 = "models/pr_npc_hk51.glb"
+c_hk51 = "models/pr_npc_hk51.glb"
+
+[droid.hk47]
+display_name = "HK-47 (Revan's Assassin Droid)"
+glb = "models/pr_npc_hk47.glb"
+rig = "P_HK47"
+height_m = 1.990
+includes_head = true
+odyssey_z_up = true
+kotor_racetex = "p_hk47_01"
+kotor_appearance_row = 3
+generator = "tools/assets/build_hk_series_tor_pbr.py"
+
+[droid.hk50]
+display_name = "HK-50 (Peragus & Hunter Squad Assassin Droid)"
+glb = "models/pr_npc_hk50.glb"
+rig = "P_HK47"
+height_m = 1.990
+includes_head = true
+odyssey_z_up = true
+kotor_racetex = "c_hk50"
+kotor_appearance_row = 538
+generator = "tools/assets/build_hk_series_tor_pbr.py"
+
+[droid.hk51]
+display_name = "HK-51 (Telos Factory Military-Spec Assassin Droid)"
+glb = "models/pr_npc_hk51.glb"
+rig = "P_HK47"
+height_m = 1.990
+includes_head = true
+odyssey_z_up = true
+kotor_racetex = "c_hk51"
+kotor_appearance_row = 539
+generator = "tools/assets/build_hk_series_tor_pbr.py"
