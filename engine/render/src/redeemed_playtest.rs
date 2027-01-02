@@ -12090,12 +12090,22 @@ pub(crate) const fn is_sim_interaction_anim_row(row: u16) -> bool {
 }
 
 /// Returns `true` when `scene.instances[player_inst]` is actively running a `tsl-sim` crate-open,
-/// unlock, computer-console, mine, or medical interaction animation so `RedeemedPlaytest` yields
-/// `play.pose_override = false` cleanly instead of locking the Exile in a stiff hand grip.
+/// unlock, computer-console, mine, medical interaction animation, OR a classic `tsl-sim` bash
+/// round targeting a locked `Door` / `Placeable`, so `RedeemedPlaytest` yields
+/// `play.pose_override = false` cleanly instead of locking the Exile in a stiff hand grip or
+/// hiding the door-bash swing animation, hit clang SFX, and impact sparks.
 pub(crate) fn player_has_active_sim_interaction_anim(scene: &Scene, player_inst: usize) -> bool {
     let Some(inst) = scene.instances.get(player_inst) else {
         return false;
     };
+    if scene.combat_fx.swings.iter().any(|s| {
+        s.attacker == player_inst
+            && s.target
+                .and_then(|ti| scene.instances.get(ti))
+                .is_some_and(|t| matches!(t.placed.kind, ObjectKind::Door | ObjectKind::Placeable))
+    }) {
+        return true;
+    }
     if inst.animations.iter().any(|a| is_sim_interaction_anim_name(a)) {
         return true;
     }
@@ -33020,10 +33030,11 @@ impl RedeemedPlaytest {
             self.pending_force_cast = None;
             self.pending_player_pose = None;
             play.pose_override = false;
-            // CRITICAL (#162): Immediately release `external_control`, clear companion poses, and
-            // snap any looping combat attack animations to idle so companions (e.g. Kreia over
-            // Batu Rem in `202tel`) NEVER keep attacking a dead body during a cutscene!
-            self.release_companions_and_halt_attacks(scene, true);
+            // CRITICAL (#162 / #253 / #254): Release `external_control`, clear companion poses, and
+            // halt any lingering combat attack clips (e.g. Kreia over Batu Rem in `202tel`) WITHOUT
+            // forcing `snap_to_idle = true` 60x/sec (which previously wiped `walk`/`run`/`cut*` and
+            // `tlknorm` overlays every frame so Kreia skated frozen in `pause1` during cutscenes!).
+            self.release_companions_and_halt_attacks(scene, false);
             for e in &mut self.enemies {
                 if e.is_module_hostile && e.active {
                     scene.set_external_control(e.instance, false);
@@ -44002,12 +44013,12 @@ impl PlaytestHook for RedeemedPlaytest {
                 return self.locked_enemy.is_some();
             }
             if self.controls.pad_bind(PadAction::LightAttack).just_pressed(&prev, &now) {
-                if guard_down {
-                    self.lt_combo_used = true;
-                    self.try_quick_throw_grenade(scene, play.as_deref_mut());
-                } else {
-                    self.trigger_light_in_scene(Some(scene), play.as_deref_mut());
-                }
+                self.trigger_light_in_scene(Some(scene), play.as_deref_mut());
+                return true;
+            }
+            if guard_down && self.controls.pad_bind(PadAction::Evade).just_pressed(&prev, &now) {
+                self.lt_combo_used = true;
+                self.try_quick_throw_grenade(scene, play.as_deref_mut());
                 return true;
             }
             // Pulling `LT` (`GuardFocus`) while hostiles are nearby or when able to guard/parry
@@ -44264,22 +44275,23 @@ impl PlaytestHook for RedeemedPlaytest {
             self.trigger_sweep_finisher(play.as_deref_mut());
         }
 
-        // 10. Light Attack (`X`) — or `LT + X` Quick-Throw Active Grenade!
+        // 10. Light Attack (`X`) -- tapping `X` while holding `LT` cleanly executes a Parry Counter /
+        //     Light Attack (never hijacked into a grenade throw!).
         let light_pad_bind = self.controls.pad_bind(PadAction::LightAttack);
         self.blaster_fire_pad_held =
             self.weapon_kind.is_blaster() && !guard_down && !rb_down && !lb_down && light_pad_bind.is_down(&now);
         if light_pad_bind.just_pressed(&prev, &now) {
+            self.trigger_light_in_scene(Some(scene), play.as_deref_mut());
+        }
+
+        // 11. `LT + B` Quick-Throw Active Grenade, or bare `B` (+ Left Stick) 360-deg Aimed Evade & Aerial Vault!
+        if self.controls.pad_bind(PadAction::Evade).just_pressed(&prev, &now) {
             if guard_down {
                 self.lt_combo_used = true;
                 self.try_quick_throw_grenade(scene, play.as_deref_mut());
             } else {
-                self.trigger_light_in_scene(Some(scene), play.as_deref_mut());
+                self.trigger_aimed_evade(Vec2::new(now.left.0, now.left.1), play.as_deref_mut());
             }
-        }
-
-        // 11. True 360° Camera-Relative Aimed Evade & Force-Jump Aerial Enemy-Vault (`B` + Left Stick)!
-        if self.controls.pad_bind(PadAction::Evade).just_pressed(&prev, &now) {
-            self.trigger_aimed_evade(Vec2::new(now.left.0, now.left.1), play.as_deref_mut());
         }
 
         // 12. `LT + A` activates selected bottom-left action bar slot; bare `A` interacts ONLY
@@ -59728,6 +59740,49 @@ difficulty = 1.00
             return;
         };
         let Ok(mut res) = Resources::new(&game, None, DEFAULT_TEXTURE_PACK) else { return };
+
+        // 1b. Classic `tsl-sim` Door bash swing (`scene.combat_fx.swings` targeting retail `dor_har01`)
+        //     MUST also yield `play.pose_override = false` so swing animation, clang SFX, and sparks play!
+        scene.instances[player_inst].animations = vec!["pause1".to_string()];
+        if let Some(door_inst) = scene.add(
+            &mut res,
+            Placed {
+                kind: ObjectKind::Door,
+                object: None,
+                model: "dor_har01".to_string(),
+                position: [1.5, 0.0, 0.0],
+                facing: 0.0,
+                head: None,
+                head_texture: None,
+                texture: None,
+                tweak_colour: None,
+                animation: None,
+                weapons: Vec::new(),
+                client: None,
+                template: "dor_har01".to_string(),
+            },
+            None,
+        ) {
+            scene.combat_fx.swings.push(tsl_render::combat_fx::Swing {
+                attacker: player_inst,
+                target: Some(door_inst),
+                animation: "g1a1".to_string(),
+                event: 0.3,
+                data: tsl_render::combat_fx::AttackData::from_update(1, 2, 0, 0, 0, 1, 0, 10, 0, 0, 0),
+                next: false,
+                seen: false,
+                abort_on_parry: false,
+                target_sized: false,
+            });
+            play.pose_override = true;
+            assert!(player_has_active_sim_interaction_anim(&scene, player_inst));
+            pt.apply_current_pose_immediate(&mut scene, &mut play);
+            assert!(
+                !play.pose_override,
+                "RedeemedPlaytest MUST yield play.pose_override during classic door bash swing!"
+            );
+            scene.combat_fx.swings.clear();
+        }
         let spawn_dummy = |sc: &mut Scene, r: &mut Resources, x: f32| -> Option<usize> {
             sc.add(
                 r,
@@ -59937,5 +59992,187 @@ difficulty = 1.00
         // Invalid instance index falls back cleanly to torso forward offset.
         let m_fb = resolve_enemy_blaster_muzzle(&scene, usize::MAX, Vec3::new(3.0, 4.0, 0.0), 0.0, false);
         assert!(m_fb.distance(fallback) < 1e-4);
+    }
+
+    #[test]
+    fn cutscene_dialog_does_not_reset_walking_or_talking_companions_to_pause1() {
+        let Some((mut scene, mut play, mut pt)) = build_minimal_test_playtest("pfbam") else { return };
+        let Some(game) = std::env::var_os("TSL_GAME_DIR")
+            .map(PathBuf::from)
+            .or_else(tsl_render::steam_install)
+        else {
+            return;
+        };
+        let Ok(mut res) = Resources::new(&game, None, DEFAULT_TEXTURE_PACK) else { return };
+        let spawn_comp = |sc: &mut Scene, r: &mut Resources, x: f32| -> Option<usize> {
+            sc.add(
+                r,
+                Placed {
+                    object: None,
+                    kind: ObjectKind::Creature,
+                    model: "pfbam".to_string(),
+                    position: [x, 0.0, 0.0],
+                    facing: 0.0,
+                    head: None,
+                    head_texture: None,
+                    texture: None,
+                    tweak_colour: None,
+                    animation: Some("pause1".to_string()),
+                    template: "pfbam".to_string(),
+                    weapons: Vec::new(),
+                    client: None,
+                },
+                None,
+            )
+        };
+        let Some(kreia_inst) = spawn_comp(&mut scene, &mut res, 2.0) else { return };
+        let Some(atton_inst) = spawn_comp(&mut scene, &mut res, 4.0) else { return };
+
+        pt.companion_brains.clear();
+        pt.companion_brains.push(CompanionRuntime {
+            sim_id: 701,
+            scene_inst: kreia_inst,
+            tag: "kreia".to_string(),
+            name: "Kreia".to_string(),
+            brain: CompanionCombatBrain::new(CompanionRole::JediGuardian, Vec3::new(2.0, 0.0, 0.0)),
+            action_anim_s: 0.0,
+            evade_vel: Vec2::ZERO,
+            evade_rem_s: 0.0,
+            ranged_wield: 0,
+            weapon_bolt_style: WeaponBoltStyle::RedBlaster,
+            current_hp: 60,
+        });
+        pt.companion_brains.push(CompanionRuntime {
+            sim_id: 702,
+            scene_inst: atton_inst,
+            tag: "atton".to_string(),
+            name: "Atton".to_string(),
+            brain: CompanionCombatBrain::new(CompanionRole::AttonGunslinger, Vec3::new(4.0, 0.0, 0.0)),
+            action_anim_s: 0.4,
+            evade_vel: Vec2::ZERO,
+            evade_rem_s: 0.0,
+            ranged_wield: 1,
+            weapon_bolt_style: WeaponBoltStyle::RedBlaster,
+            current_hp: 60,
+        });
+
+        // Kreia is walking & talking in a cutscene; Atton still has a lingering combat attack clip!
+        scene.set_external_control(kreia_inst, true);
+        scene.set_external_control(atton_inst, true);
+        scene.instances[kreia_inst].animations = vec!["walk".to_string()];
+        scene.play_overlay(kreia_inst, "tlknorm", 1.0, 0);
+        scene.instances[atton_inst].animations = vec!["g2a1".to_string()];
+
+        pt.set_overlay_state(true, false);
+        let _ = pt.pre_play_frame_inner(1.0 / 60.0, false, Vec2::ZERO, false, &mut scene, &mut play);
+
+        assert!(
+            !scene.instances[kreia_inst].external_control,
+            "Cutscene must release external_control on Kreia"
+        );
+        assert_eq!(
+            scene.instances[kreia_inst].animations.first().map(String::as_str),
+            Some("walk"),
+            "Kreia walking during a cutscene MUST keep her walk animation instead of skating in pause1!"
+        );
+        assert!(
+            scene.instances[kreia_inst].overlay.is_some(),
+            "Kreia talking overlay (`tlknorm`) MUST survive dialog frames!"
+        );
+        assert!(
+            !scene.instances[atton_inst].external_control,
+            "Cutscene must release external_control on Atton"
+        );
+        assert_ne!(
+            scene.instances[atton_inst].animations.first().map(String::as_str),
+            Some("g2a1"),
+            "Lingering combat attack clip (`g2a1`) MUST still halt when a cutscene begins!"
+        );
+
+        // Also confirm a scripted cutscene clip (`cut001`) survives dialog frames untouched.
+        scene.instances[kreia_inst].animations = vec!["cut001".to_string()];
+        let _ = pt.pre_play_frame_inner(1.0 / 60.0, false, Vec2::ZERO, false, &mut scene, &mut play);
+        assert_eq!(
+            scene.instances[kreia_inst].animations.first().map(String::as_str),
+            Some("cut001"),
+            "Scripted cutscene clip (`cut*`) MUST survive dialog frames instead of resetting to pause1!"
+        );
+    }
+
+    #[test]
+    fn lt_x_parry_counterattacks_while_lt_b_quick_throws_grenade() {
+        let Some((mut scene, mut play, mut pt)) = build_minimal_test_playtest("pfbam") else { return };
+        pt.combat_mode = true;
+        pt.combat_exit_linger_s = COMBAT_EXIT_LINGER_S;
+        pt.grenade_throw_cd_s = 0.0;
+        pt.active_grenades.clear();
+        pt.action_bar.arena_frag_grenade_count = 3;
+
+        let empty = gamepad::PadFrame::default();
+        let lt_only = gamepad::PadFrame { triggers: (1.0, 0.0), ..Default::default() };
+        let lt_x = gamepad::PadFrame {
+            buttons: 1 << gamepad::button::X,
+            triggers: (1.0, 0.0),
+            ..Default::default()
+        };
+        let lt_b = gamepad::PadFrame {
+            buttons: 1 << gamepad::button::B,
+            triggers: (1.0, 0.0),
+            ..Default::default()
+        };
+        let bare_b = gamepad::PadFrame {
+            buttons: 1 << gamepad::button::B,
+            ..Default::default()
+        };
+
+        // 1. Holding LT + tapping X executes a Parry Counter / Light Attack, NOT a grenade throw!
+        pt.on_pad("Xbox Controller", None, Some(&empty), &mut scene, Some(&mut play));
+        pt.on_pad("Xbox Controller", None, Some(&lt_only), &mut scene, Some(&mut play));
+        pt.on_pad("Xbox Controller", None, Some(&lt_x), &mut scene, Some(&mut play));
+        assert!(
+            pt.active_grenades.is_empty(),
+            "LT + X must NOT throw a grenade (must parry-counterattack cleanly!)"
+        );
+        assert!(
+            !pt.lt_combo_used,
+            "LT + X must NOT set lt_combo_used for grenade hijack"
+        );
+        assert!(
+            pt.is_in_combat_action(),
+            "LT + X must execute a Light Attack / Parry Counter!"
+        );
+
+        // 2. Holding LT + tapping B quick-throws the active grenade cleanly (no evade)!
+        pt.controller.combo.reset_to_stance(&pt.catalog);
+        pt.special_clip = None;
+        pt.grenade_throw_cd_s = 0.0;
+        pt.on_pad("Xbox Controller", None, Some(&lt_only), &mut scene, Some(&mut play));
+        pt.on_pad("Xbox Controller", None, Some(&lt_b), &mut scene, Some(&mut play));
+        assert_eq!(
+            pt.active_grenades.len(),
+            1,
+            "LT + B must quick-throw a live parabolic grenade!"
+        );
+        assert!(pt.lt_combo_used, "LT + B must mark lt_combo_used");
+        assert!(
+            !pt.controller.combo.is_evading(),
+            "LT + B grenade throw must NOT trigger an evade roll"
+        );
+
+        // 3. Releasing LT and tapping bare B evades cleanly without throwing a grenade!
+        pt.controller.combo.reset_to_stance(&pt.catalog);
+        pt.special_clip = None;
+        pt.active_grenades.clear();
+        pt.grenade_throw_cd_s = 0.0;
+        pt.on_pad("Xbox Controller", None, Some(&empty), &mut scene, Some(&mut play));
+        pt.on_pad("Xbox Controller", None, Some(&bare_b), &mut scene, Some(&mut play));
+        assert!(
+            pt.active_grenades.is_empty(),
+            "Bare B must NOT throw a grenade"
+        );
+        assert!(
+            pt.controller.combo.is_evading(),
+            "Bare B must trigger aimed Evade cleanly!"
+        );
     }
 }

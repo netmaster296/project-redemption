@@ -1156,13 +1156,14 @@ fn build_sky_dome_geometry(radius: f32, full_sphere: bool) -> Geometry {
     }
 }
 
-/// Station interior modules with panoramic exterior viewport rooms looking straight into deep
-/// space: Citadel Station (`202tel..222tel` -> `telos_citadel`) and Peragus Administration Level
-/// (`101per` -> `peragus_void`, framing the fractured molten Peragus II planet and starfield
-/// outside the `101peras`/`101perbl` Administration Console windows).
+/// Station & ship interior/exterior modules sharing panoramic deep-space orbital viewports:
+/// Citadel Station (`202tel..222tel` -> `telos_citadel`) and Peragus + docked *Harbinger*
+/// (`101per`, `104per`, `151har`, `152har`, `153har` -> `peragus_void`, unifying the fractured
+/// molten Peragus II planet and starfield across Peragus and *Harbinger* while strictly excluding
+/// `154har` so `malachor_bridge.rs` remains 100% untouched).
 fn implicit_orbital_sky_dome(module_name: &str) -> Option<&'static str> {
     match module_name.trim().to_ascii_lowercase().as_str() {
-        "101per" => Some("peragus_void"),
+        "101per" | "104per" | "151har" | "152har" | "153har" => Some("peragus_void"),
         "202tel" | "203tel" | "204tel" | "208tel" | "209tel" | "221tel" | "222tel" => {
             Some("telos_citadel")
         }
@@ -2373,9 +2374,22 @@ colliders = [
 
     #[test]
     fn peragus_101per_admin_vista_sky_dome_and_unfogged_asteroids() {
-        // 101per resolves implicit peragus_void full-sphere sky dome aligned into South windows
-        assert_eq!(implicit_orbital_sky_dome("101per"), Some("peragus_void"));
-        assert_eq!(implicit_orbital_sky_dome("101PER"), Some("peragus_void"));
+        // Peragus (101per, 104per) and docked Harbinger (151har, 152har, 153har) share the
+        // unified peragus_void full-sphere sky dome, while 154har (Malachor bridge flashback)
+        // stays strictly excluded!
+        for m in ["101per", "101PER", "104per", "151har", "152har", "153har", "151HAR"] {
+            assert_eq!(
+                implicit_orbital_sky_dome(m),
+                Some("peragus_void"),
+                "{m} must map to unified peragus_void orbital sky dome"
+            );
+        }
+        assert_eq!(
+            implicit_orbital_sky_dome("154har"),
+            None,
+            "154har (Malachor bridge) must stay strictly excluded from peragus_void"
+        );
+        assert_eq!(implicit_orbital_sky_dome("154HAR"), None);
         assert!(is_full_sphere_sky_dome("peragus_void"));
         let yaw = sky_dome_facing_rad("101per", "peragus_void");
         assert!(
@@ -2384,14 +2398,20 @@ colliders = [
         );
         assert_eq!(sky_dome_facing_rad("104per", "peragus_void"), 0.0);
 
-        // Vanilla 101perbl skybox textures (Space, Galaxy, low-poly PeragusPlanet) hide cleanly
-        // while exterior station hull trusses/windows remain visible!
+        // Vanilla 101perbl & 151harSB skybox textures (Space PER_Stars02 / HAR_Stars, Galaxy,
+        // low-poly PeragusPlanet) hide cleanly while exterior station hull trusses, Harbinger
+        // bulkheads, docked Peragus asteroid rock, and windows remain visible!
         assert!(is_vanilla_skybox_texture_name("PER_Stars02"));
+        assert!(is_vanilla_skybox_texture_name("HAR_Stars"));
         assert!(is_vanilla_skybox_texture_name("PER_nebula01"));
         assert!(is_vanilla_skybox_texture_name("PER_Plnt01"));
         assert!(!is_vanilla_skybox_texture_name("PER_Wn01"));
         assert!(!is_vanilla_skybox_texture_name("PER_Wl01"));
         assert!(!is_vanilla_skybox_texture_name("PER_Tr02"));
+        assert!(!is_vanilla_skybox_texture_name("HAR_Wl07"));
+        assert!(!is_vanilla_skybox_texture_name("HAR_Wl09"));
+        assert!(!is_vanilla_skybox_texture_name("PER_Rk01"));
+        assert!(!is_vanilla_skybox_texture_name("V_Hammrhd01"));
 
         // Exterior asteroid drift replacements must spawn unfogged (`affected_by_fog == false`)
         let mut scene = Scene::blank();
