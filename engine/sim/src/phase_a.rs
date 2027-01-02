@@ -56,8 +56,29 @@ pub const GLOBAL_UFC_OND: &str = "PR_UFC_OND";
 pub const GLOBAL_UFC_NAR: &str = "PR_UFC_NAR";
 /// Total Galactic Unarmed Circuit bouts won (`0..=4`).
 pub const GLOBAL_UFC_RANK: &str = "PR_UFC_RANK";
+/// Telos (`207tel`) Fight Dojo & Party Relay cage-match bitmask (`u8` in `Image::extended`, `0` vanilla slots):
+/// - `bits 0..=2` (`0x07`): per-party-slot KO mask (`0`=Exile, `1`=Comp 1, `2`=Comp 2)
+/// - `bits 3..=4` (`0x18`, `>> 3`): active relay fighter slot (`0..=2`)
+/// - `bit 5` (`0x20`): secret bookcase door trigger revealed/toggled
+/// - `bit 6` (`0x40`): live `207tel` Party Relay cage bout flag
+/// - `bit 7` (`0x80`): one-shot `AnnouncerCue::MidBoutHype` (`pr_w6_ufc_08`) fired for current bout
+pub const GLOBAL_UFC_RLY_MASK: &str = "PR_UFC_RLY_MASK";
+/// Last emitted `207tel` off-duty Fight Dojo ambient banter cadence bucket (`u8` in `Image::extended`, `0` vanilla slots).
+pub const GLOBAL_UFC_DOJO_IDX: &str = "PR_UFC_DOJO_IDX";
 /// Shared Undivided Force points counter (`PR_UNDIVIDED_PTS`).
 pub const GLOBAL_UNDIVIDED_PTS: &str = "PR_UNDIVIDED_PTS";
+
+const RLY_KO_BITS: u8 = 0x07;
+const RLY_SLOT_MASK: u8 = 0x18;
+const RLY_SLOT_SHIFT: u8 = 3;
+const RLY_BOOKCASE_OPEN: u8 = 1 << 5;
+const RLY_BOUT_ACTIVE: u8 = 1 << 6;
+const RLY_HYPE_FIRED: u8 = 1 << 7;
+
+const _: () = {
+    assert!(GLOBAL_UFC_RLY_MASK.len() <= 21);
+    assert!(GLOBAL_UFC_DOJO_IDX.len() <= 21);
+};
 
 pub const PICKPOCK_UNTOUCHED: u8 = 0;
 pub const PICKPOCK_LIGHT: u8 = 1;
@@ -111,6 +132,9 @@ pub const TPL_PYLON: &str = "pr_pit_pylon";
 pub const TPL_TEL_RING_ROOM: &str = "pr_tel_ring_room";
 pub const TPL_RING_DOOR: &str = "pr_ring_door";
 pub const TPL_RING_SCREEN: &str = "pr_ring_screen";
+/// Template ResRef for the hidden 3951 BBY holo-archive bookcase trigger beside the `207tel` Dojo entrance
+/// (uses vanilla `PLC_armoire` row 283 fallback until Lane C mounts `pr_tel_dojo_bookcase.glb`).
+pub const TPL_DOJO_BOOKCASE: &str = "pr_dojo_bcase";
 
 pub const STORE_VEXXA: &str = "pr_st_vexxa";
 pub const STORE_DARO: &str = "pr_st_daro";
@@ -131,6 +155,8 @@ pub const TAG_TEL_RING_EXIT: &[u8] = b"pr_tel_ring_ex";
 /// Canonical tag for the single flush, bidirectional Citadel Station blast door (`DOR_TEL14`)
 /// connecting `207tel`'s Swoop Lounge north wall seamlessly into the Octagon Dueling Ring.
 pub const TAG_TEL_RING_DOOR: &[u8] = b"pr_tel_ring_dr";
+/// Tag for the concealed 3951 BBY archive bookcase trigger that slides open the `207tel` Fight Dojo entrance.
+pub const TAG_DOJO_BOOKCASE: &[u8] = b"pr_dojo_bcase";
 /// `genericdoors.2da` row `117` (`DOR_TEL14`, `soundapptype = 86`): symmetric 3.48 m wide x
 /// 3.00 m tall Citadel Station vertical-split blast door with full `DOR_TEL140/141/142.dwk`.
 pub const TEL_RING_DOOR_GENERIC_TYPE: u8 = 117;
@@ -143,6 +169,8 @@ pub const TAG_VORGATH: &[u8] = b"pr_ufc_vorgath";
 const S_OBJ_HOLONET_USE: &str = "pr_hn_use";
 const S_OBJ_RING_ENTRY: &str = "pr_tel_ring_go";
 const S_OBJ_RING_EXIT: &str = "pr_tel_ring_ret";
+/// `OnUsed` script for `pr_dojo_bcase`: toggles the concealed `207tel` Fight Dojo sliding entrance.
+pub const S_OBJ_DOJO_BOOKCASE: &str = "pr_dojo_open";
 
 // Custom dialogue scripts (all <= 16 ASCII bytes, lowercased)
 const S_HN_IS_WIN: &str = "pr_hn_is_win";
@@ -189,13 +217,20 @@ const S_UFC_GO_DAN: &str = "pr_ufc_go_dan";
 const S_UFC_GO_OND: &str = "pr_ufc_go_ond";
 const S_UFC_GO_NAR: &str = "pr_ufc_go_nar";
 
-/// Adjoining Telos Cantina (`207tel`) Octagonal Cage-Match Dueling Ring Chamber situated
-/// directly north of the `207tel` Swoop Lounge, physically connected via a flush wall cutout,
-/// real bidirectional `DOR_TEL14` blast door, and stitched cross-room walkmesh (`207tel_1` <->
-/// `pr_tel_ring_room`). Every square meter fits cleanly inside `lbl_map207tel` (`Y <= -6.44`).
+/// Adjoining Telos Cantina (`207tel`) 2-Chamber Underground Fight Dojo situated directly north
+/// of the `207tel` Swoop Lounge, physically connected via a flush wall cutout, real bidirectional
+/// `DOR_TEL14` blast door + secret sliding archive bookcase (`[28.80, -19.30, 10.20]`), and
+/// stitched cross-room walkmesh (`207tel_1` <-> `pr_tel_ring_room`):
+/// - Chamber 1 (Lobby / Workout Gym): `X in [24.0..33.6], Y in [-18.8..-11.2], Z = 10.20`
+/// - East Connecting Archway: `X = 33.6..34.55, Y in [-15.1..-11.9], Z = 10.20`
+/// - Chamber 2 (`~10.0 m` UFC-Sized East Octagon): centered `[39.20, -13.50, 10.20]`
+///   (`visual apothem = 5.00 m`, `walk apothem = 4.65 m` -> `X in [34.55..43.85], Y in [-18.15..-8.85]`).
+/// Every square meter fits cleanly inside `lbl_map207tel` (`X < 48.35`, `Y <= -6.44`) per Entry #112!
 pub const TEL_RING_Z: f32 = 10.20;
-/// Visual steel cage fence apothem (`5.00 m`, `10.0 m` flat-to-flat — larger than a 9.14 m UFC cage).
+/// Visual steel cage fence apothem (`5.00 m`, `10.0 m` flat-to-flat -- UFC regulation cage scale).
 pub const TEL_RING_VISUAL_APOTHEM: f32 = 5.00;
+/// Full flat-to-flat UFC-regulation Octagon diameter (`10.0 m`, `9.30 m` walkable interior).
+pub const TEL_RING_DIAMETER_M: f32 = TEL_RING_VISUAL_APOTHEM * 2.0;
 /// Walkable inner octagon apothem (`4.65 m` inside the `5.00 m` steel cage fence, leaving a
 /// clean `0.35 m` collision buffer around every cage wall).
 pub const TEL_RING_WALK_APOTHEM: f32 = 4.65;
@@ -203,10 +238,31 @@ pub const TEL_RING_WALK_APOTHEM: f32 = 4.65;
 pub const TEL_RING_CORRIDOR_HALF_W: f32 = 1.35;
 /// Retail `207tel_1.wok` north Swoop Lounge walkable floor edge Y coordinate.
 pub const TEL_RING_SEAM_Y: f32 = -20.258;
+/// Locked zero-save-breakage placeable anchor for `pr_tel_ring_rm` / `pr_tel_ring_room.glb`
+/// (Entry #112 contract: stays `[28.80, -12.40, 10.20]` so every existing `207tel` save aligns!).
 pub const TEL_RING_CENTER: [f32; 3] = [28.80, -12.40, TEL_RING_Z];
-pub const TEL_RING_PC: [f32; 3] = [26.30, -12.40, TEL_RING_Z];
-pub const TEL_RING_OPP: [f32; 3] = [31.30, -12.40, TEL_RING_Z];
-pub const TEL_RING_ANN: [f32; 3] = [26.70, -15.70, TEL_RING_Z];
+/// Chamber 1 Separate Underground Lobby / Workout Gym bounds (Entry #112).
+pub const TEL_DOJO_LOBBY_X_MIN: f32 = 24.00;
+pub const TEL_DOJO_LOBBY_X_MAX: f32 = 33.60;
+pub const TEL_DOJO_LOBBY_Y_MIN: f32 = -18.80;
+pub const TEL_DOJO_LOBBY_Y_MAX: f32 = -11.20;
+const TEL_DOJO_LOBBY_CENTER: [f32; 3] = [28.80, -15.00, TEL_RING_Z];
+/// East Connecting Archway from Chamber 1 Lobby/Gym into Chamber 2 East Octagon (Entry #112).
+pub const TEL_DOJO_ARCH_X: f32 = 33.60;
+pub const TEL_DOJO_ARCH_Y_MIN: f32 = -15.10;
+pub const TEL_DOJO_ARCH_Y_MAX: f32 = -11.90;
+/// Chamber 2 `~10.0 m` UFC-Sized East Octagon center (Entry #112: `local [+10.40, -1.10, 0.0]`).
+pub const TEL_OCTAGON_CENTER: [f32; 3] = [39.20, -13.50, TEL_RING_Z];
+/// Fresh west corner starting mark inside Chamber 2 East Octagon (`[36.70, -13.50, 10.20]`).
+pub const TEL_RING_PC: [f32; 3] = [36.70, -13.50, TEL_RING_Z];
+/// Fresh east corner starting mark inside Chamber 2 East Octagon (`[41.70, -13.50, 10.20]`).
+pub const TEL_RING_OPP: [f32; 3] = [41.70, -13.50, TEL_RING_Z];
+/// Fresh west corner starting mark inside the `~9-10 m` UFC East Octagon for each relay challenger.
+pub const TEL_RING_CORNER_CHALLENGER: [f32; 3] = TEL_RING_PC;
+/// Fresh east corner starting mark inside the `~9-10 m` UFC East Octagon for the defending fighter.
+pub const TEL_RING_CORNER_DEFENDER: [f32; 3] = TEL_RING_OPP;
+/// Ring Announcer Jax Vorn inside Chamber 1 Lobby/Gym beside the East Archway (`X in [24.6..33.0], Y in [-18.2..-11.8]`).
+pub const TEL_RING_ANN: [f32; 3] = [31.80, -12.30, TEL_RING_Z];
 /// Single flush, bidirectional `DOR_TEL14` doorway recessed cleanly inside the north wall
 /// (`piece124` wall plane `Y = -19.524`, `X = 28.80`, `0.30 m` clear of east wall corner `30.84`
 /// and clear of all chairs; placed at `Y = -19.30` so the 0.35 m-thick door's front face sits
@@ -217,11 +273,430 @@ pub const TEL_RING_ENTRY_DOOR: [f32; 3] = TEL_RING_DOOR_POS;
 pub const TEL_RING_ENTRY_LAND: [f32; 3] = [28.80, -15.80, TEL_RING_Z];
 pub const TEL_RING_EXIT_DOOR: [f32; 3] = TEL_RING_DOOR_POS;
 pub const TEL_CANTINA_RETURN: [f32; 3] = [28.80, -21.30, TEL_RING_Z];
+/// Concealed sliding archive bookcase door (`pr_tel_dojo_bookcase.glb`) flush in `207tel_1`'s
+/// north wall cutout (`local [0.0, -6.90, 0.0]` -> world `[28.80, -19.30, 10.20]`, Entry #112 1:1).
+pub const TEL_DOJO_BOOKCASE_POS: [f32; 3] = [28.80, -19.30, TEL_RING_Z];
+/// Slid-open retracted position for `pr_dojo_bcase` (`2.95 m` west along the north bulkhead wall
+/// when `pr_tel_ring_dr` is open so the bookcase clears the `27.45..30.15` doorway cleanly!).
+pub const TEL_DOJO_BOOKCASE_OPEN_POS: [f32; 3] = [25.85, -19.30, TEL_RING_Z];
+/// Non-overlapping Chamber 1 Fight Dojo Lobby/Gym recovery spots (`X in [24.6..33.0], Y in [-18.2..-11.8]`,
+/// `>= 1.4 m` apart and clear of all gym NPCs & retail Cantina obstacles) where all 3 party members
+/// wake up together at `1 HP` after an all-party KO fade-to-black.
+pub const TEL_DOJO_LOUNGE_RECOVERY_SPOTS: [[f32; 3]; 3] = [
+    [28.80, -15.80, TEL_RING_Z],
+    [27.50, -16.40, TEL_RING_Z],
+    [30.10, -16.40, TEL_RING_Z],
+];
 
-const TEL_RING_TORV_HOME: [f32; 3] = [25.30, -13.90, TEL_RING_Z];
-const TEL_RING_VEXX_HOME: [f32; 3] = [31.90, -14.70, TEL_RING_Z];
-const TEL_RING_TALA_HOME: [f32; 3] = [31.70, -9.90, TEL_RING_Z];
-const TEL_RING_KORR_HOME: [f32; 3] = [25.90, -9.90, TEL_RING_Z];
+// All 4 off-duty fighters lounge & train strictly inside Chamber 1 Lobby/Gym (`X in [24.6..33.0], Y in [-18.2..-11.8]`).
+const TEL_RING_TORV_HOME: [f32; 3] = [25.60, -16.80, TEL_RING_Z];
+const TEL_RING_VEXX_HOME: [f32; 3] = [31.80, -17.10, TEL_RING_Z];
+// Tala shifted south of `[29.59, -12.20]` to clear Lane C's Chamber 1 Echani sparring dummy arm (Entry #158).
+const TEL_RING_TALA_HOME: [f32; 3] = [29.60, -12.75, TEL_RING_Z];
+const TEL_RING_KORR_HOME: [f32; 3] = [25.80, -12.40, TEL_RING_Z];
+
+// Off-duty shadowboxing micro-shift offsets (`<= 0.43 m`, strictly inside Chamber 1 Lobby/Gym).
+const TEL_RING_TORV_SHADOW: [f32; 3] = [25.95, -16.55, TEL_RING_Z];
+const TEL_RING_VEXX_SHADOW: [f32; 3] = [31.45, -16.85, TEL_RING_Z];
+const TEL_RING_TALA_SHADOW: [f32; 3] = [29.35, -12.60, TEL_RING_Z];
+const TEL_RING_KORR_SHADOW: [f32; 3] = [26.15, -12.70, TEL_RING_Z];
+
+// =================================================================================================
+// Wave 6 Fight Dojo & Party Relay Generic Core + Rule 10/12/13 VO Staging Tables (Entries #70/#71)
+// =================================================================================================
+
+/// Generic roster entry for a party fighter inside a relay cage match (engine-agnostic core).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RelaySlotStatus {
+    pub slot: u8,
+    pub creature_id: u32,
+    pub conscious: bool,
+    pub already_kod: bool,
+}
+
+/// Pure relay decision returned when the active cage fighter hits non-lethal KO (`1 HP`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RelayKoDecision {
+    /// Another conscious party member steps into the Octagon against a 100%-HP opponent.
+    NextContestant {
+        next_slot: u8,
+        next_creature_id: u32,
+        updated_ko_mask: u8,
+    },
+    /// Every party member has been KO'd -> fade to black and recover together at 1 HP in the lounge.
+    SquadEliminated { updated_ko_mask: u8 },
+}
+
+/// Pure, engine-independent Party Relay KO decision function (Entry #107 portability boundary).
+pub fn decide_party_relay_on_ko(
+    active_slot: u8,
+    ko_mask: u8,
+    roster: &[RelaySlotStatus],
+) -> RelayKoDecision {
+    let active_bit = if active_slot < 3 { 1u8 << active_slot } else { 0 };
+    let updated_ko_mask = (ko_mask | active_bit) & RLY_KO_BITS;
+    for member in roster {
+        if member.slot >= 3 || member.slot == active_slot {
+            continue;
+        }
+        let bit = 1u8 << member.slot;
+        if !member.already_kod && (updated_ko_mask & bit) == 0 && member.conscious {
+            return RelayKoDecision::NextContestant {
+                next_slot: member.slot,
+                next_creature_id: member.creature_id,
+                updated_ko_mask,
+            };
+        }
+    }
+    RelayKoDecision::SquadEliminated { updated_ko_mask }
+}
+
+/// Campy Taris-dueling-ring-style announcer callout cue identifiers (`207tel` Fight Dojo).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AnnouncerCue {
+    IntroTorv,
+    IntroVexx,
+    IntroTala,
+    IntroKorr,
+    NextContestant,
+    SquadDown,
+    ChallengerWins,
+    MidBoutHype,
+}
+
+impl AnnouncerCue {
+    pub const fn proposed_resref(self) -> &'static str {
+        match self {
+            Self::IntroTorv => "pr_w6_ufc_01",
+            Self::IntroVexx => "pr_w6_ufc_02",
+            Self::IntroTala => "pr_w6_ufc_03",
+            Self::IntroKorr => "pr_w6_ufc_04",
+            // Text matches Lane C Entry #112's `pr_ufc_ann_05` verbatim for post-merge binding
+            // once `pack/override/pr_ufc_ann_05.{wav,lip}` lands on `main`.
+            Self::NextContestant => "pr_w6_ufc_05",
+            Self::SquadDown => "pr_w6_ufc_06",
+            Self::ChallengerWins => "pr_w6_ufc_07",
+            Self::MidBoutHype => "pr_w6_ufc_08",
+        }
+    }
+
+    pub const fn line(self) -> &'static str {
+        match self {
+            Self::IntroTorv => "LADIES, GENTLEMEN, AND SMUGGLERS OF CITADEL STATION! IN THIS CORNER, FRESH MEAT -- AND ACROSS THE MAT, IRON-KNUCKLE TORV! LET THE BATTLE BEGIN!!",
+            Self::IntroVexx => "THE CROWD IS ROARING AND THE ODDS ARE SLIPPING! STEPPING INTO THE CAGE -- THE DOCKS SCRAPPER HIMSELF, VEXX THE BRUISER!!",
+            Self::IntroTala => "TWO STRAIGHT WINS AND NOBODY IS BLINKING! CLEAR THE RAILS FOR FORMER CZERKA SHOCK-BOXER -- TALA REN!!",
+            Self::IntroKorr => "THIS IS THE MAIN EVENT, CITADEL STATION! THE BELT IS ON THE LINE AGAINST REIGNING CHAMPION -- KORR THE ANVIL!!",
+            Self::NextContestant => "AND NOW -- THE NEXT CONTESTANT!!",
+            Self::SquadDown => "DOWN GOES THE ENTIRE SQUAD! CLEAR THE MAT, FOLKS -- THE HOUSE KEEPS THE PURSE TONIGHT!!",
+            Self::ChallengerWins => "UNBELIEVABLE! HANDS UP FOR THE WINNER -- CITADEL STATION HAS A NEW CAGE LEGEND!!",
+            Self::MidBoutHype => "OH, WHAT A CRACK! YOU CAN HEAR THAT JAB ALL THE WAY BACK AT THE CANTINA BAR!!",
+        }
+    }
+}
+
+/// Off-duty Fight Dojo gym banter cue (`Torv`, `Vexx`, `Tala`, `Korr` -- dry, grounded Rule 12 voice).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DojoBanterLine {
+    pub fighter_tag: &'static [u8],
+    pub speaker_name: &'static str,
+    pub proposed_vo_resref: &'static str,
+    pub text: &'static str,
+    pub shadow_pos: [f32; 3],
+    pub home_pos: [f32; 3],
+}
+
+pub const DOJO_FIGHTER_BANTER: &[DojoBanterLine] = &[
+    DojoBanterLine {
+        fighter_tag: TAG_TORV,
+        speaker_name: "Iron-Knuckle Torv",
+        proposed_vo_resref: "pr_ufc_bn_trv1",
+        text: "Keep your elbows tucked, Vexx. One sloppy jab and I am taking your docking fee too.",
+        shadow_pos: TEL_RING_TORV_SHADOW,
+        home_pos: TEL_RING_TORV_HOME,
+    },
+    DojoBanterLine {
+        fighter_tag: TAG_TEL_VEXX,
+        speaker_name: "Vexx the Bruiser",
+        proposed_vo_resref: "pr_ufc_bn_vex1",
+        text: "You swing like a rusted loader crane, Torv. Half the cantina saw that hook coming.",
+        shadow_pos: TEL_RING_VEXX_SHADOW,
+        home_pos: TEL_RING_VEXX_HOME,
+    },
+    DojoBanterLine {
+        fighter_tag: TAG_TEL_TALA,
+        speaker_name: "Tala Ren",
+        proposed_vo_resref: "pr_ufc_bn_tal1",
+        text: "Czerka taught me to break guards in three seconds. You boys waste too much breath talking.",
+        shadow_pos: TEL_RING_TALA_SHADOW,
+        home_pos: TEL_RING_TALA_HOME,
+    },
+    DojoBanterLine {
+        fighter_tag: TAG_TEL_KORR,
+        speaker_name: "Korr The Anvil",
+        proposed_vo_resref: "pr_ufc_bn_kor1",
+        text: "Three rookies broke their hands on my ribs last week. Line up whenever you feel lucky.",
+        shadow_pos: TEL_RING_KORR_SHADOW,
+        home_pos: TEL_RING_KORR_HOME,
+    },
+    DojoBanterLine {
+        fighter_tag: TAG_TORV,
+        speaker_name: "Iron-Knuckle Torv",
+        proposed_vo_resref: "pr_ufc_bn_trv2",
+        text: "My knuckles still ache from the Onderon freighter shift. Good -- means I am awake.",
+        shadow_pos: TEL_RING_TORV_SHADOW,
+        home_pos: TEL_RING_TORV_HOME,
+    },
+    DojoBanterLine {
+        fighter_tag: TAG_TEL_VEXX,
+        speaker_name: "Vexx the Bruiser",
+        proposed_vo_resref: "pr_ufc_bn_vex2",
+        text: "Tape is cheap, ribs are not. Stay off the mesh if you want to walk back to the bar.",
+        shadow_pos: TEL_RING_VEXX_SHADOW,
+        home_pos: TEL_RING_VEXX_HOME,
+    },
+    DojoBanterLine {
+        fighter_tag: TAG_TEL_TALA,
+        speaker_name: "Tala Ren",
+        proposed_vo_resref: "pr_ufc_bn_tal2",
+        text: "Watch the footwork, rookie. The cage corner ends more fights than a heavy right hand.",
+        shadow_pos: TEL_RING_TALA_SHADOW,
+        home_pos: TEL_RING_TALA_HOME,
+    },
+    DojoBanterLine {
+        fighter_tag: TAG_TEL_KORR,
+        speaker_name: "Korr The Anvil",
+        proposed_vo_resref: "pr_ufc_bn_kor2",
+        text: "Belt stays on my shoulder until somebody earns it bare-handed. No blasters, no excuses.",
+        shadow_pos: TEL_RING_KORR_SHADOW,
+        home_pos: TEL_RING_KORR_HOME,
+    },
+];
+
+/// Entry #42 / Rule 10 bespoke VO acting direction metadata for Wave 6 `207tel` Fight Dojo
+/// (`@vo-director` + Lane C Orpheus-3B + `LIP V1.0`, zero canonical voice cloning).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DojoVoActingNote {
+    pub module: &'static str,
+    pub dlg_resref: &'static str,
+    pub node_id: &'static str,
+    pub proposed_vo_resref: &'static str,
+    pub speaker_name: &'static str,
+    pub canonical_no_clone: bool,
+    pub dramatic_stakes: &'static str,
+    pub acting_direction: &'static str,
+    pub line_text: &'static str,
+}
+
+const DOJO_RELAY_RULES_LINE: &str = "One fighter in the cage at a time, weapons stowed. Drop at one hit point and your next partner steps in against a fresh opponent -- all three go down, we drag you out to the lounge.";
+
+pub const DOJO_VO_ACTING_NOTES: &[DojoVoActingNote] = &[
+    DojoVoActingNote {
+        module: "207tel",
+        dlg_resref: DLG_TEL_ANN,
+        node_id: "BARK_ANN_01",
+        proposed_vo_resref: "pr_w6_ufc_01",
+        speaker_name: "Jax Vorn (Ring Announcer)",
+        canonical_no_clone: false,
+        dramatic_stakes: "high_stakes",
+        acting_direction: "Wildly campy, swaggering Taris-dueling-ring PA announcer; booming showman vibrato through a gritty cantina mic, stretching IRON-KNUCKLE TORV for maximum crowd pop.",
+        line_text: AnnouncerCue::IntroTorv.line(),
+    },
+    DojoVoActingNote {
+        module: "207tel",
+        dlg_resref: DLG_TEL_ANN,
+        node_id: "BARK_ANN_02",
+        proposed_vo_resref: "pr_w6_ufc_02",
+        speaker_name: "Jax Vorn (Ring Announcer)",
+        canonical_no_clone: false,
+        dramatic_stakes: "high_stakes",
+        acting_direction: "Over-the-top Taris pit promoter cadence over cantina PA distortion; fast carnival hype climbing into a punchy gravel roar on VEXX THE BRUISER.",
+        line_text: AnnouncerCue::IntroVexx.line(),
+    },
+    DojoVoActingNote {
+        module: "207tel",
+        dlg_resref: DLG_TEL_ANN,
+        node_id: "BARK_ANN_03",
+        proposed_vo_resref: "pr_w6_ufc_03",
+        speaker_name: "Jax Vorn (Ring Announcer)",
+        canonical_no_clone: false,
+        dramatic_stakes: "high_stakes",
+        acting_direction: "Theatrical ringside announcer cranking the tension; sharp electric delivery through PA reverb as he builds up former Czerka shock-boxer TALA REN.",
+        line_text: AnnouncerCue::IntroTala.line(),
+    },
+    DojoVoActingNote {
+        module: "207tel",
+        dlg_resref: DLG_TEL_ANN,
+        node_id: "BARK_ANN_04",
+        proposed_vo_resref: "pr_w6_ufc_04",
+        speaker_name: "Jax Vorn (Ring Announcer)",
+        canonical_no_clone: false,
+        dramatic_stakes: "climactic",
+        acting_direction: "Peak campy championship main-event howl over cantina PA mic; dramatic pause before slamming down KORR THE ANVIL like a heavyweight bell.",
+        line_text: AnnouncerCue::IntroKorr.line(),
+    },
+    // Note: text `"AND NOW -- THE NEXT CONTESTANT!!"` matches Lane C Entry #112's `pr_ufc_ann_05`
+    // verbatim for post-merge binding once `pack/override/pr_ufc_ann_05.{wav,lip}` lands on `main`.
+    DojoVoActingNote {
+        module: "207tel",
+        dlg_resref: DLG_TEL_ANN,
+        node_id: "BARK_ANN_05",
+        proposed_vo_resref: "pr_w6_ufc_05",
+        speaker_name: "Jax Vorn (Ring Announcer)",
+        canonical_no_clone: false,
+        dramatic_stakes: "climactic",
+        acting_direction: "Explosive, gleeful Taris-style relay roar over a hot cantina PA mic; big dramatic beat on AND NOW before belting THE NEXT CONTESTANT with infectious swagger.",
+        line_text: AnnouncerCue::NextContestant.line(),
+    },
+    DojoVoActingNote {
+        module: "207tel",
+        dlg_resref: DLG_TEL_ANN,
+        node_id: "BARK_ANN_06",
+        proposed_vo_resref: "pr_w6_ufc_06",
+        speaker_name: "Jax Vorn (Ring Announcer)",
+        canonical_no_clone: false,
+        dramatic_stakes: "high_stakes",
+        acting_direction: "Gleeful, cheeky cantina announcer calling a total wipeout over PA speakers; theatrical pity flipping straight into a swaggering brag for the house.",
+        line_text: AnnouncerCue::SquadDown.line(),
+    },
+    DojoVoActingNote {
+        module: "207tel",
+        dlg_resref: DLG_TEL_ANN,
+        node_id: "BARK_ANN_07",
+        proposed_vo_resref: "pr_w6_ufc_07",
+        speaker_name: "Jax Vorn (Ring Announcer)",
+        canonical_no_clone: false,
+        dramatic_stakes: "climactic",
+        acting_direction: "Ecstatic Taris-arena victory shriek riding over crowd noise and PA crackle; pure campy showmanship crowning a fresh cage legend.",
+        line_text: AnnouncerCue::ChallengerWins.line(),
+    },
+    DojoVoActingNote {
+        module: "207tel",
+        dlg_resref: DLG_TEL_ANN,
+        node_id: "BARK_ANN_08",
+        proposed_vo_resref: "pr_w6_ufc_08",
+        speaker_name: "Jax Vorn (Ring Announcer)",
+        canonical_no_clone: false,
+        dramatic_stakes: "tense",
+        acting_direction: "Wincing, delighted ringside color commentary over cantina PA mic; crisp laugh-gasp selling the crunch of a heavy bare-knuckle shot.",
+        line_text: AnnouncerCue::MidBoutHype.line(),
+    },
+    DojoVoActingNote {
+        module: "207tel",
+        dlg_resref: DLG_TEL_ANN,
+        node_id: "E6",
+        proposed_vo_resref: "pr_w6_ufc_09",
+        speaker_name: "Jax Vorn (Ring Announcer)",
+        canonical_no_clone: false,
+        dramatic_stakes: "routine",
+        acting_direction: "Brisk, matter-of-fact promoter rundown with a dry smirk; clipped ringside cadence explaining the Party Relay rules with zero wasted words.",
+        line_text: DOJO_RELAY_RULES_LINE,
+    },
+    DojoVoActingNote {
+        module: "207tel",
+        dlg_resref: DLG_TORV,
+        node_id: "BARK_TORV_1",
+        proposed_vo_resref: "pr_ufc_bn_trv1",
+        speaker_name: "Iron-Knuckle Torv",
+        canonical_no_clone: false,
+        dramatic_stakes: "routine",
+        acting_direction: "Gruff, winded dockworker brawler ribbing a sparring partner between shadowboxing reps; dry rasp, grounded street-gym swagger.",
+        line_text: DOJO_FIGHTER_BANTER[0].text,
+    },
+    DojoVoActingNote {
+        module: "207tel",
+        dlg_resref: DLG_TEL_VEXX,
+        node_id: "BARK_VEXX_1",
+        proposed_vo_resref: "pr_ufc_bn_vex1",
+        speaker_name: "Vexx the Bruiser",
+        canonical_no_clone: false,
+        dramatic_stakes: "routine",
+        acting_direction: "Cocky, fast-talking Rodian-cadence dock scrapper throwing dry gym trash-talk; sharp nasal smirk while bouncing on the balls of his feet.",
+        line_text: DOJO_FIGHTER_BANTER[1].text,
+    },
+    DojoVoActingNote {
+        module: "207tel",
+        dlg_resref: DLG_TEL_TALA,
+        node_id: "BARK_TALA_1",
+        proposed_vo_resref: "pr_ufc_bn_tal1",
+        speaker_name: "Tala Ren",
+        canonical_no_clone: false,
+        dramatic_stakes: "routine",
+        acting_direction: "Cool, clipped ex-Czerka security boxer cutting through locker-room bravado; crisp, bored contempt from a disciplined striker.",
+        line_text: DOJO_FIGHTER_BANTER[2].text,
+    },
+    DojoVoActingNote {
+        module: "207tel",
+        dlg_resref: DLG_TEL_KORR,
+        node_id: "BARK_KORR_1",
+        proposed_vo_resref: "pr_ufc_bn_kor1",
+        speaker_name: "Korr The Anvil",
+        canonical_no_clone: false,
+        dramatic_stakes: "tense",
+        acting_direction: "Deep, gravel-throated heavyweight champion growling a casual warning across the mat; unhurried weight behind every syllable.",
+        line_text: DOJO_FIGHTER_BANTER[3].text,
+    },
+    DojoVoActingNote {
+        module: "207tel",
+        dlg_resref: DLG_TORV,
+        node_id: "BARK_TORV_2",
+        proposed_vo_resref: "pr_ufc_bn_trv2",
+        speaker_name: "Iron-Knuckle Torv",
+        canonical_no_clone: false,
+        dramatic_stakes: "routine",
+        acting_direction: "Quiet, gravelly self-talk rolling sore taped wrists between bouts; blue-collar toughness with zero theatrical posturing.",
+        line_text: DOJO_FIGHTER_BANTER[4].text,
+    },
+    DojoVoActingNote {
+        module: "207tel",
+        dlg_resref: DLG_TEL_VEXX,
+        node_id: "BARK_VEXX_2",
+        proposed_vo_resref: "pr_ufc_bn_vex2",
+        speaker_name: "Vexx the Bruiser",
+        canonical_no_clone: false,
+        dramatic_stakes: "routine",
+        acting_direction: "Sardonic, offhand pit-fighter advice tossed over a shoulder while tightening knuckle wraps; gritty practical edge.",
+        line_text: DOJO_FIGHTER_BANTER[5].text,
+    },
+    DojoVoActingNote {
+        module: "207tel",
+        dlg_resref: DLG_TEL_TALA,
+        node_id: "BARK_TALA_2",
+        proposed_vo_resref: "pr_ufc_bn_tal2",
+        speaker_name: "Tala Ren",
+        canonical_no_clone: false,
+        dramatic_stakes: "routine",
+        acting_direction: "Terse, professional corner advice delivered mid-pivot; calm fighter precision warning a newcomer off the cage mesh.",
+        line_text: DOJO_FIGHTER_BANTER[6].text,
+    },
+    DojoVoActingNote {
+        module: "207tel",
+        dlg_resref: DLG_TEL_KORR,
+        node_id: "BARK_KORR_2",
+        proposed_vo_resref: "pr_ufc_bn_kor2",
+        speaker_name: "Korr The Anvil",
+        canonical_no_clone: false,
+        dramatic_stakes: "tense",
+        acting_direction: "Low, immovable heavyweight finality; flat, ironclad conviction defending the Citadel Belt with zero bluster.",
+        line_text: DOJO_FIGHTER_BANTER[7].text,
+    },
+];
+
+const _: () = {
+    let mut i = 0;
+    while i < DOJO_VO_ACTING_NOTES.len() {
+        let note = &DOJO_VO_ACTING_NOTES[i];
+        assert!(!note.canonical_no_clone);
+        let b = note.proposed_vo_resref.as_bytes();
+        assert!(!b.is_empty() && b.len() <= 16);
+        let mut j = 0;
+        while j < b.len() {
+            assert!(b[j].is_ascii());
+            assert!(!b[j].is_ascii_uppercase());
+            j += 1;
+        }
+        i += 1;
+    }
+};
 
 /// Authentic KOTOR II retail Duros alien speech (`StreamVoice/avo/_Duro*`) for Jax Vorn.
 const VO_DUROS_GREET_1: &str = "avo_durogrets1";
@@ -231,11 +706,12 @@ const VO_DUROS_CMNT_M1: &str = "avo_durocmntm1";
 const VO_DUROS_CMNT_L2: &str = "avo_durocmntl2";
 const VO_DUROS_CMNT_L3: &str = "avo_durocmntl3";
 
-/// Verified `placeables.2da` rows (`23 = PLC_CompPnl`, `25 = PLC_Crate`).
+/// Verified `placeables.2da` rows (`23 = PLC_CompPnl`, `25 = PLC_Crate`, `283 = PLC_armoire`).
 /// Used as guaranteed valid vanilla fallbacks and seamlessly substituted 1:1 with
 /// Cook-Torrance PBR `.glb` models when `--redeemed-pack` `[models]` is active.
 const PLC_APP_COMP_PANEL: u32 = 23;
 const PLC_APP_CRATE: u32 = 25;
+const PLC_APP_BOOKCASE: u32 = 283;
 
 /// Verified `appearance.2da` rows for original Phase A NPCs.
 const APP_TWILEK_FEMALE_VEXXA: u16 = 270; // Twilek_Female_02_B
@@ -299,30 +775,47 @@ pub fn module_lights(module: &str) -> Vec<PhaseALight> {
                 colour: [0.56, 0.38, 0.16],
                 radius: 5.5,
             },
-            // Adjoining North Telos Underground Octagon Cage-Match Pit: darker, moodier, rougher
-            // lighting (focused pale-sodium overhead cage pool + dim warm-amber corner work-lamps).
+            // Chamber 1 Underground Lobby / Workout Gym (`X=[24.0..33.6], Y=[-18.8..-11.2]`)
             PhaseALight {
-                position: [TEL_RING_CENTER[0], TEL_RING_CENTER[1], TEL_RING_Z + 4.1],
-                colour: [0.52, 0.56, 0.58],
+                position: [TEL_DOJO_LOBBY_CENTER[0], TEL_DOJO_LOBBY_CENTER[1], TEL_RING_Z + 3.6],
+                colour: [0.56, 0.44, 0.24],
+                radius: 9.5,
+            },
+            PhaseALight {
+                position: [25.50, -14.80, TEL_RING_Z + 2.8],
+                colour: [0.52, 0.34, 0.16],
+                radius: 6.5,
+            },
+            // East Archway threshold lamp (`X = 33.6, Y = -13.5`) guiding sight into Chamber 2 Octagon
+            PhaseALight {
+                position: [TEL_DOJO_ARCH_X, TEL_OCTAGON_CENTER[1], TEL_RING_Z + 2.8],
+                colour: [0.58, 0.40, 0.18],
+                radius: 6.5,
+            },
+            // Chamber 2 `~10 m` East Octagon Cage-Match Pit (`[39.20, -13.50, 10.20]`):
+            // focused pale-sodium overhead cage pool + 4 dim warm-amber corner work-lamps.
+            PhaseALight {
+                position: [TEL_OCTAGON_CENTER[0], TEL_OCTAGON_CENTER[1], TEL_RING_Z + 4.1],
+                colour: [0.54, 0.56, 0.58],
                 radius: 10.5,
             },
             PhaseALight {
-                position: [TEL_RING_CENTER[0] - 3.5, TEL_RING_CENTER[1] - 3.5, TEL_RING_Z + 2.6],
+                position: [TEL_OCTAGON_CENTER[0] - 3.5, TEL_OCTAGON_CENTER[1] - 3.5, TEL_RING_Z + 2.6],
                 colour: [0.55, 0.34, 0.14],
                 radius: 6.5,
             },
             PhaseALight {
-                position: [TEL_RING_CENTER[0] + 3.5, TEL_RING_CENTER[1] - 3.5, TEL_RING_Z + 2.6],
+                position: [TEL_OCTAGON_CENTER[0] + 3.5, TEL_OCTAGON_CENTER[1] - 3.5, TEL_RING_Z + 2.6],
                 colour: [0.55, 0.34, 0.14],
                 radius: 6.5,
             },
             PhaseALight {
-                position: [TEL_RING_CENTER[0] - 3.5, TEL_RING_CENTER[1] + 3.5, TEL_RING_Z + 2.6],
+                position: [TEL_OCTAGON_CENTER[0] - 3.5, TEL_OCTAGON_CENTER[1] + 3.5, TEL_RING_Z + 2.6],
                 colour: [0.55, 0.34, 0.14],
                 radius: 6.5,
             },
             PhaseALight {
-                position: [TEL_RING_CENTER[0] + 3.5, TEL_RING_CENTER[1] + 3.5, TEL_RING_Z + 2.6],
+                position: [TEL_OCTAGON_CENTER[0] + 3.5, TEL_OCTAGON_CENTER[1] + 3.5, TEL_RING_Z + 2.6],
                 colour: [0.55, 0.34, 0.14],
                 radius: 6.5,
             },
@@ -398,6 +891,8 @@ pub fn ensure_globals(runner: &mut Runner) {
         GLOBAL_UFC_OND,
         GLOBAL_UFC_NAR,
         GLOBAL_UFC_RANK,
+        GLOBAL_UFC_RLY_MASK,
+        GLOBAL_UFC_DOJO_IDX,
         GLOBAL_UNDIVIDED_PTS,
     ] {
         ensure_number_global(runner, name);
@@ -538,31 +1033,72 @@ fn kill_creature_effect_death(runner: &mut Runner, target: u32) {
 }
 
 /// High private `Item::flags` marker bits (outside vanilla `flags::LOADED` bits `0..=8`)
-/// attached to Exile weapons stowed into `server.party.items` during an Unarmed Circuit bout so
-/// [`restore_exile_weapons_after_unarmed_bout`] re-equips the exact original main-hand / off-hand
-/// weapons per-`Server` with zero global static state or cross-session leakage.
+/// attached to party weapons stowed into `server.party.items` during an Unarmed Circuit / Party
+/// Relay bout so [`restore_all_stowed_party_weapons`] re-equips every party member's exact
+/// original main-hand / off-hand weapons per-`Server` with zero static state or cross-session leakage.
+/// - Slot 0 (Exile): bits `28` (Right) / `29` (Left) -- backwards-compatible with Wave 1-5 saves
+/// - Slot 1 (Comp 1): bits `26` (Right) / `27` (Left)
+/// - Slot 2 (Comp 2): bits `24` (Right) / `25` (Left)
 const ITEM_FLAG_UFC_STOWED_RIGHT: u32 = 1 << 28;
 const ITEM_FLAG_UFC_STOWED_LEFT: u32 = 1 << 29;
+const ITEM_FLAG_UFC_SLOT1_RIGHT: u32 = 1 << 26;
+const ITEM_FLAG_UFC_SLOT1_LEFT: u32 = 1 << 27;
+const ITEM_FLAG_UFC_SLOT2_RIGHT: u32 = 1 << 24;
+const ITEM_FLAG_UFC_SLOT2_LEFT: u32 = 1 << 25;
+const ITEM_FLAG_UFC_ALL_STOWED: u32 = ITEM_FLAG_UFC_STOWED_RIGHT
+    | ITEM_FLAG_UFC_STOWED_LEFT
+    | ITEM_FLAG_UFC_SLOT1_RIGHT
+    | ITEM_FLAG_UFC_SLOT1_LEFT
+    | ITEM_FLAG_UFC_SLOT2_RIGHT
+    | ITEM_FLAG_UFC_SLOT2_LEFT;
 
-/// Safely stows the Exile's equipped main-hand and off-hand weapons into party inventory
-/// so every Galactic Unarmed Circuit bout is fought strictly bare-handed (zero lost gear!).
-pub fn stow_exile_weapons_for_unarmed_bout(runner: &mut Runner) -> usize {
-    let Some(exile) = crate::disturbances::exile_pc(runner) else {
+const fn stow_markers_for_slot(slot: u8) -> (u32, u32) {
+    match slot {
+        0 => (ITEM_FLAG_UFC_STOWED_RIGHT, ITEM_FLAG_UFC_STOWED_LEFT),
+        1 => (ITEM_FLAG_UFC_SLOT1_RIGHT, ITEM_FLAG_UFC_SLOT1_LEFT),
+        _ => (ITEM_FLAG_UFC_SLOT2_RIGHT, ITEM_FLAG_UFC_SLOT2_LEFT),
+    }
+}
+
+/// Returns up to 3 party creature IDs in canonical relay order: slot 0 = Exile PC,
+/// slots 1..=2 = remaining companions in `server.party.creatures` order.
+fn ordered_party_relay_creatures(runner: &Runner) -> Vec<u32> {
+    let mut out = Vec::with_capacity(3);
+    if let Some(exile) = crate::disturbances::exile_pc(runner) {
+        out.push(exile);
+    }
+    for &cid in &runner.server.party.creatures {
+        if out.len() >= 3 {
+            break;
+        }
+        if !out.contains(&cid) && runner.creature_of(cid).is_some() {
+            out.push(cid);
+        }
+    }
+    out
+}
+
+/// Safely stows equipped main-hand and off-hand weapons for party slot `slot` (`0..=2`) into
+/// `server.party.items` with slot-tagged marker bits (zero lost gear across Party Relay rounds!).
+pub fn stow_party_slot_weapons(runner: &mut Runner, slot: u8) -> usize {
+    let roster = ordered_party_relay_creatures(runner);
+    let Some(&cid) = roster.get(slot as usize) else {
         return 0;
     };
+    let (m_right, m_left) = stow_markers_for_slot(slot);
     let mut stowed: Vec<(u32, tsl_world::Item)> = Vec::new();
     if let Some(Thing::Creature(c)) = runner
         .server
         .area
         .as_mut()
-        .and_then(|a| a.objects.get_mut(&ObjectId(exile)))
+        .and_then(|a| a.objects.get_mut(&ObjectId(cid)))
     {
         let mut kept = Vec::with_capacity(c.data.equipment.len());
-        for (slot, item) in c.data.equipment.drain(..) {
-            if slot == SLOT_RIGHTWEAPON || slot == SLOT_LEFTWEAPON {
-                stowed.push((slot, item));
+        for (eq_slot, item) in c.data.equipment.drain(..) {
+            if eq_slot == SLOT_RIGHTWEAPON || eq_slot == SLOT_LEFTWEAPON {
+                stowed.push((eq_slot, item));
             } else {
-                kept.push((slot, item));
+                kept.push((eq_slot, item));
             }
         }
         c.data.equipment = kept;
@@ -571,64 +1107,152 @@ pub fn stow_exile_weapons_for_unarmed_bout(runner: &mut Runner) -> usize {
         return 0;
     }
     let count = stowed.len();
-    for (slot, mut item) in stowed {
-        let marker = if slot == SLOT_RIGHTWEAPON {
-            ITEM_FLAG_UFC_STOWED_RIGHT
-        } else {
-            ITEM_FLAG_UFC_STOWED_LEFT
-        };
-        // Clear any older marker for the same slot in this party's inventory before stowing.
+    for (eq_slot, mut item) in stowed {
+        let marker = if eq_slot == SLOT_RIGHTWEAPON { m_right } else { m_left };
         for existing in &mut runner.server.party.items {
             existing.flags &= !marker;
         }
-        item.flags = (item.flags & !(ITEM_FLAG_UFC_STOWED_RIGHT | ITEM_FLAG_UFC_STOWED_LEFT)) | marker;
+        item.flags = (item.flags & !ITEM_FLAG_UFC_ALL_STOWED) | marker;
         runner.server.party.items.push(item);
     }
     count
 }
 
-/// Restores any weapons previously stowed by [`stow_exile_weapons_for_unarmed_bout`] from
-/// `server.party.items` directly back into the Exile's original main-hand / off-hand slots.
-pub fn restore_exile_weapons_after_unarmed_bout(runner: &mut Runner) -> usize {
-    let Some(exile) = crate::disturbances::exile_pc(runner) else {
-        return 0;
-    };
+/// Safely stows the Exile's equipped main-hand and off-hand weapons into party inventory
+/// so every Galactic Unarmed Circuit bout is fought strictly bare-handed (zero lost gear!).
+pub fn stow_exile_weapons_for_unarmed_bout(runner: &mut Runner) -> usize {
+    stow_party_slot_weapons(runner, 0)
+}
+
+/// Restores ALL stowed weapons for every party slot (`0..=2`: Exile + relay companions) back
+/// into each owner's exact original main-hand / off-hand slots.
+pub fn restore_all_stowed_party_weapons(runner: &mut Runner) -> usize {
+    let roster = ordered_party_relay_creatures(runner);
     let mut restored = 0usize;
-    for (slot, marker) in [
-        (SLOT_RIGHTWEAPON, ITEM_FLAG_UFC_STOWED_RIGHT),
-        (SLOT_LEFTWEAPON, ITEM_FLAG_UFC_STOWED_LEFT),
-    ] {
-        let Some(pos) = runner
-            .server
-            .party
-            .items
-            .iter()
-            .position(|it| (it.flags & marker) != 0)
-        else {
-            continue;
-        };
-        let already_filled = runner
-            .creature_of(exile)
-            .is_some_and(|c| c.data.equipment.iter().any(|(s, _)| *s == slot));
-        if already_filled {
-            runner.server.party.items[pos].flags &= !(ITEM_FLAG_UFC_STOWED_RIGHT | ITEM_FLAG_UFC_STOWED_LEFT);
-            continue;
-        }
-        let mut item = runner.server.party.items.remove(pos);
-        item.flags &= !(ITEM_FLAG_UFC_STOWED_RIGHT | ITEM_FLAG_UFC_STOWED_LEFT);
-        if let Some(Thing::Creature(c)) = runner
-            .server
-            .area
-            .as_mut()
-            .and_then(|a| a.objects.get_mut(&ObjectId(exile)))
-        {
-            c.data.equipment.push((slot, item));
-            restored += 1;
-        } else {
-            runner.server.party.items.push(item);
+    for (slot_idx, &cid) in roster.iter().enumerate() {
+        let (m_right, m_left) = stow_markers_for_slot(slot_idx as u8);
+        for (eq_slot, marker) in [(SLOT_RIGHTWEAPON, m_right), (SLOT_LEFTWEAPON, m_left)] {
+            let Some(pos) = runner
+                .server
+                .party
+                .items
+                .iter()
+                .position(|it| (it.flags & marker) != 0)
+            else {
+                continue;
+            };
+            let already_filled = runner
+                .creature_of(cid)
+                .is_some_and(|c| c.data.equipment.iter().any(|(s, _)| *s == eq_slot));
+            if already_filled {
+                runner.server.party.items[pos].flags &= !ITEM_FLAG_UFC_ALL_STOWED;
+                continue;
+            }
+            let mut item = runner.server.party.items.remove(pos);
+            item.flags &= !ITEM_FLAG_UFC_ALL_STOWED;
+            if let Some(Thing::Creature(c)) = runner
+                .server
+                .area
+                .as_mut()
+                .and_then(|a| a.objects.get_mut(&ObjectId(cid)))
+            {
+                c.data.equipment.push((eq_slot, item));
+                restored += 1;
+            } else {
+                runner.server.party.items.push(item);
+            }
         }
     }
     restored
+}
+
+/// Restores any weapons previously stowed by [`stow_exile_weapons_for_unarmed_bout`] or
+/// [`stow_party_slot_weapons`] across all party members back into their original slots.
+pub fn restore_exile_weapons_after_unarmed_bout(runner: &mut Runner) -> usize {
+    restore_all_stowed_party_weapons(runner)
+}
+
+/// Switches active party control cleanly to `target_id` (Exile or a relay companion), clearing
+/// stealth mode without granting any free heal above `1 HP`.
+fn set_controlled_party_fighter(runner: &mut Runner, target_id: u32) -> Option<u32> {
+    let exile = crate::disturbances::exile_pc(runner);
+    let is_exile = exile == Some(target_id);
+    // Resolve companion NPC index strictly via `Party::npc_of_creature` / `Party::npc_of`
+    // (parallel to `party.creatures` + `party.npc_objects`, NEVER indexing `party.npcs` by
+    // rotated `client_slots`!).
+    let npc_idx: i32 = if is_exile {
+        -1
+    } else if let Some(npc) = runner.server.party.npc_of_creature(target_id) {
+        npc
+    } else if let Some(npc) = runner.server.party.npc_of(target_id) {
+        npc
+    } else {
+        runner
+            .server
+            .party
+            .creatures
+            .iter()
+            .position(|&c| c == target_id)
+            .map_or(0, |p| p.saturating_sub(1) as i32)
+    };
+    let prev = runner.server.party.controlled_creature();
+    let needs_switch = prev != target_id
+        || runner
+            .server
+            .party
+            .client_slots
+            .first()
+            .copied()
+            .is_some_and(|c| c != target_id);
+    let table_mismatch = runner
+        .server
+        .party
+        .table
+        .as_ref()
+        .is_some_and(|t| t.controlled_npc != i64::from(npc_idx));
+    if needs_switch {
+        let switched = runner.set_party_leader(npc_idx).is_some()
+            && runner.server.party.controlled_creature() == target_id;
+        if !switched {
+            if let Some(slot) = runner
+                .server
+                .party
+                .client_slots
+                .iter()
+                .position(|&c| c == target_id)
+            {
+                let _ = runner.server.party.set_leader_slot(slot);
+            }
+            runner.server.party.set_leader_npc(npc_idx);
+            runner.server.party.controlled = Some(target_id);
+            if prev != tsl_nwscript::commands::INVALID && prev != target_id {
+                runner.leader_perception(target_id, prev);
+            }
+        }
+        if let Some(table) = runner.server.party.table.as_mut() {
+            table.controlled_npc = i64::from(npc_idx);
+        }
+        if prev != tsl_nwscript::commands::INVALID && prev != target_id {
+            crate::dialogue::rebind_player_creature(runner, prev, target_id);
+        }
+    } else if table_mismatch {
+        runner.server.party.set_leader_npc(npc_idx);
+        if let Some(table) = runner.server.party.table.as_mut() {
+            table.controlled_npc = i64::from(npc_idx);
+        }
+    }
+    runner.server.state_mut(target_id).perception.stealth_mode = 0;
+    if let Some(Thing::Creature(c)) = runner
+        .server
+        .area
+        .as_mut()
+        .and_then(|a| a.objects.get_mut(&ObjectId(target_id)))
+        && c.data.object.current_hp == 0
+    {
+        c.data.object.current_hp = 1;
+        c.data.current_hit_points_read = 1;
+    }
+    Some(target_id)
 }
 
 /// Ensures the Exile is the active controlled party leader (even if the player spoke to Jax Vorn
@@ -636,66 +1260,230 @@ pub fn restore_exile_weapons_after_unarmed_bout(runner: &mut Runner) -> usize {
 /// mode so the challenger spots them on frame 0, and guarantees at least 1 HP.
 fn ensure_exile_controls_party(runner: &mut Runner) -> Option<u32> {
     let exile = crate::disturbances::exile_pc(runner)?;
-    let prev = runner.server.party.controlled_creature();
-    let needs_switch = prev != exile
-        || runner
-            .server
-            .party
-            .client_slots
-            .first()
-            .copied()
-            .is_some_and(|c| c != exile);
-    if needs_switch {
-        if runner.set_party_leader(-1).is_none() {
-            if let Some(slot) = runner
-                .server
-                .party
-                .client_slots
-                .iter()
-                .position(|&c| c == exile)
-            {
-                let _ = runner.server.party.set_leader_slot(slot);
-            }
-            runner.server.party.set_leader_npc(-1);
-            runner.server.party.controlled = Some(exile);
-            if prev != tsl_nwscript::commands::INVALID && prev != exile {
-                runner.leader_perception(exile, prev);
-            }
-        }
-        if let Some(table) = runner.server.party.table.as_mut() {
-            table.controlled_npc = -1;
-        }
-        if prev != tsl_nwscript::commands::INVALID && prev != exile {
-            crate::dialogue::rebind_player_creature(runner, prev, exile);
-        }
-    }
-    runner.server.state_mut(exile).perception.stealth_mode = 0;
-    if let Some(Thing::Creature(c)) = runner
-        .server
-        .area
-        .as_mut()
-        .and_then(|a| a.objects.get_mut(&ObjectId(exile)))
-        && c.data.object.current_hp == 0
-    {
-        c.data.object.current_hp = 1;
-        c.data.current_hit_points_read = 1;
-    }
-    Some(exile)
+    set_controlled_party_fighter(runner, exile)
 }
 
-/// Clears queued actions on every non-Exile party companion and (inside `207tel`) parks any
-/// companion sitting north of the Swoop Lounge doorway safely outside the 1v1 fighting cage.
-fn park_companions_outside_telos_ring(runner: &mut Runner, exile: u32) {
+/// Returns the creature ID of the currently active fighter inside the `207tel` Party Relay
+/// Octagon (`slot 0..=2` from `PR_UFC_RLY_MASK`), falling back to the Exile PC outside a relay.
+pub fn active_telos_ring_fighter(runner: &Runner) -> Option<u32> {
+    let mask = get_global(runner, GLOBAL_UFC_RLY_MASK);
+    if active_module_lower(runner).eq_ignore_ascii_case("207tel") && (mask & RLY_BOUT_ACTIVE) != 0 {
+        let slot = ((mask & RLY_SLOT_MASK) >> RLY_SLOT_SHIFT) as usize;
+        let roster = ordered_party_relay_creatures(runner);
+        if let Some(&cid) = roster.get(slot) {
+            return Some(cid);
+        }
+    }
+    crate::disturbances::exile_pc(runner)
+}
+
+fn clear_telos_relay_bout_flags(runner: &mut Runner) {
+    let cur = get_global(runner, GLOBAL_UFC_RLY_MASK);
+    set_global(runner, GLOBAL_UFC_RLY_MASK, cur & RLY_BOOKCASE_OPEN);
+}
+
+fn set_telos_relay_state(runner: &mut Runner, active_slot: u8, ko_mask: u8, active: bool) {
+    let cur = get_global(runner, GLOBAL_UFC_RLY_MASK);
+    let kept = cur & RLY_BOOKCASE_OPEN;
+    let next = kept
+        | (ko_mask & RLY_KO_BITS)
+        | (((active_slot.min(2)) << RLY_SLOT_SHIFT) & RLY_SLOT_MASK)
+        | if active { RLY_BOUT_ACTIVE } else { 0 };
+    set_global(runner, GLOBAL_UFC_RLY_MASK, next);
+}
+
+/// Broadcasts a Rule 10 clean-staged (`sound = ""`) campy Taris-style Fight Dojo announcer cue
+/// through `server.barks.said` (`OneLiner` + `Bark` + `Log`).
+pub fn emit_ufc_announcer_cue(runner: &mut Runner, cue: AnnouncerCue) {
+    let speaker = find_creature_by_tag(runner, TAG_TEL_ANN)
+        .or_else(|| crate::disturbances::exile_pc(runner))
+        .unwrap_or(0);
+    let text = cue.line();
+    let bytes = text.as_bytes().to_vec();
+    let log_line = format!("Jax Vorn: {text}").into_bytes();
+    runner.server.barks.said.push(crate::barks::Said::OneLiner {
+        speaker,
+        text: bytes.clone(),
+        sound: String::new(),
+        target: 0,
+        language: 0,
+    });
+    runner.server.barks.said.push(crate::barks::Said::Bark {
+        over: speaker,
+        text: bytes,
+        sound: String::new(),
+    });
+    runner
+        .server
+        .barks
+        .said
+        .push(crate::barks::Said::Log { line: log_line });
+}
+
+fn emit_dojo_system_bark(runner: &mut Runner, over: u32, speaker_label: &str, text: &str) {
+    let bytes = text.as_bytes().to_vec();
+    let log_line = format!("{speaker_label}: {text}").into_bytes();
+    runner.server.barks.said.push(crate::barks::Said::OneLiner {
+        speaker: over,
+        text: bytes.clone(),
+        sound: String::new(),
+        target: 0,
+        language: 0,
+    });
+    runner.server.barks.said.push(crate::barks::Said::Bark {
+        over,
+        text: bytes,
+        sound: String::new(),
+    });
+    runner
+        .server
+        .barks
+        .said
+        .push(crate::barks::Said::Log { line: log_line });
+}
+
+/// Triggers KOTOR II's native fade-to-black-and-fade-back-in recovery transition (`SetGlobalFadeIn`
+/// snaps `alpha = 1.0` black immediately, holds `0.55 s`, then smoothly fades back in over `0.75 s`
+/// with `script_fade_out = false` so the screen can never stay permanently black).
+fn trigger_dojo_ko_fade_to_black(runner: &mut Runner, caller: u32) {
+    let _ = runner.engine_call(
+        "SetGlobalFadeIn",
+        &[
+            Value::Float(0.55),
+            Value::Float(0.75),
+            Value::Float(0.0),
+            Value::Float(0.0),
+            Value::Float(0.0),
+        ],
+        caller,
+    );
+}
+
+/// Secret bookcase door trigger (`pr_dojo_bcase` / `S_OBJ_DOJO_BOOKCASE`): slides open or closes
+/// the concealed `207tel` Fight Dojo bulkhead (`pr_tel_ring_dr`) while respecting active bouts.
+pub fn toggle_telos_dojo_bookcase(runner: &mut Runner, self_object: u32) -> bool {
+    if !active_module_lower(runner).eq_ignore_ascii_case("207tel") {
+        return false;
+    }
+    ensure_globals(runner);
+    if is_unarmed_ring_bout(runner) {
+        emit_dojo_system_bark(
+            runner,
+            self_object,
+            "Archive Bookcase",
+            "The cage bulkhead is sealed until the bout ends.",
+        );
+        return false;
+    }
+    ensure_telos_ring_walkmesh(runner);
+    let door_id = spawn_telos_ring_door(runner);
+    let is_currently_open = runner
+        .server
+        .area
+        .as_ref()
+        .and_then(|a| a.get(ObjectId(door_id)))
+        .is_some_and(|t| matches!(t, Thing::Door(d) if d.open_state != crate::door::CLOSED));
+    let cur = get_global(runner, GLOBAL_UFC_RLY_MASK);
+    set_global(runner, GLOBAL_UFC_RLY_MASK, cur | RLY_BOOKCASE_OPEN);
+    if is_currently_open {
+        set_telos_ring_door_locked(runner, false, Some(false));
+        emit_dojo_system_bark(
+            runner,
+            self_object,
+            "Archive Bookcase",
+            "The concealed latch clicks shut, sealing the Fight Dojo entrance.",
+        );
+    } else {
+        set_telos_ring_door_locked(runner, false, Some(true));
+        emit_dojo_system_bark(
+            runner,
+            self_object,
+            "Archive Bookcase",
+            "A concealed latch clicks behind the archive shelf -- the Fight Dojo bulkhead slides open.",
+        );
+    }
+    true
+}
+
+/// Advances off-duty Fight Dojo fighter lounging/shadowboxing and dry ambient inter-fighter
+/// trash-talk barks (`Torv`, `Vexx`, `Tala`, `Korr`) on a clean `12.0 s` cadence (deduplicated
+/// per-`Server` via `PR_UFC_DOJO_IDX`, strictly Rule 10 `sound == ""`, strictly silent during
+/// active bouts or conversations).
+pub fn tick_telos_dojo_ambient(runner: &mut Runner, time_secs: f32) -> Option<&'static DojoBanterLine> {
+    if !active_module_lower(runner).eq_ignore_ascii_case("207tel")
+        || is_unarmed_ring_bout(runner)
+        || time_secs < 4.0
+    {
+        return None;
+    }
+    let in_dialog = runner.server.dialogue.gui_state != 0 || !runner.server.dialogue.dialogs.is_empty();
+    if in_dialog {
+        return None;
+    }
+    let bucket_raw = ((time_secs / 12.0) as u32) + 1;
+    let bucket_u8 = (((bucket_raw - 1) % 255) + 1) as u8;
+    let last_bucket = get_global(runner, GLOBAL_UFC_DOJO_IDX);
+    if last_bucket == bucket_u8 {
+        return None;
+    }
+    set_global(runner, GLOBAL_UFC_DOJO_IDX, bucket_u8);
+
+    let line = &DOJO_FIGHTER_BANTER[((bucket_raw - 1) as usize) % DOJO_FIGHTER_BANTER.len()];
+    let speaker_id = find_creature_by_tag(runner, line.fighter_tag)?;
+    let is_idle_neutral = runner.creature_of(speaker_id).is_some_and(|c| {
+        c.data.stats.faction != FACTION_HOSTILE_1 && c.data.object.current_hp > 0
+    });
+    if !is_idle_neutral {
+        return None;
+    }
+    emit_dojo_system_bark(runner, speaker_id, line.speaker_name, line.text);
+
+    // Gentle shadowboxing step strictly inside Chamber 1 Lobby/Gym when idle!
+    if runner.queue_mut(speaker_id).nodes.is_empty() {
+        let cur = runner
+            .creature_of(speaker_id)
+            .map(|c| c.data.object.position())
+            .unwrap_or(line.home_pos);
+        let d_home = (cur[0] - line.home_pos[0]).hypot(cur[1] - line.home_pos[1]);
+        let dst = if d_home < 0.15 { line.shadow_pos } else { line.home_pos };
+        if is_inside_telos_dojo_lobby(dst) {
+            let yaw = (TEL_DOJO_LOBBY_CENTER[1] - dst[1]).atan2(TEL_DOJO_LOBBY_CENTER[0] - dst[0]);
+            if let crate::script::Answer::Push(vals) = runner.engine_call(
+                "Location",
+                &[
+                    Value::Float(dst[0]),
+                    Value::Float(dst[1]),
+                    Value::Float(dst[2]),
+                    Value::Float(yaw.to_degrees()),
+                ],
+                speaker_id,
+            ) && let Some(loc_val) = vals.into_iter().next()
+            {
+                let _ = runner.action_call(
+                    speaker_id,
+                    "ActionMoveToLocation",
+                    &[loc_val, Value::Int(0)],
+                    None,
+                );
+            }
+        }
+    }
+    Some(line)
+}
+
+/// Clears queued actions on every non-active party member and (inside `207tel`) parks them
+/// safely outside the locked Octagon fighting cage in the Fight Dojo lounge.
+fn park_other_party_members_outside_telos_ring(runner: &mut Runner, active_id: u32) {
     let is_207tel = active_module_lower(runner).eq_ignore_ascii_case("207tel");
-    let companions: Vec<u32> = runner
+    let others: Vec<u32> = runner
         .server
         .party
         .creatures
         .iter()
         .copied()
-        .filter(|&id| id != exile)
+        .filter(|&id| id != active_id)
         .collect();
-    for (idx, cid) in companions.into_iter().enumerate() {
+    for (idx, cid) in others.into_iter().enumerate() {
         runner.clear_all_actions(cid, false);
         if is_207tel {
             let cur = runner
@@ -708,6 +1496,10 @@ fn park_companions_outside_telos_ring(runner: &mut Runner, exile: u32) {
             }
         }
     }
+}
+
+fn park_companions_outside_telos_ring(runner: &mut Runner, exile: u32) {
+    park_other_party_members_outside_telos_ring(runner, exile);
 }
 
 /// Ensures standard KOTOR II combat AI scripts are attached to an Unarmed Circuit fighter
@@ -842,10 +1634,18 @@ pub fn is_unarmed_ring_bout(runner: &Runner) -> bool {
 }
 
 /// Non-lethal KO handler for any Galactic Unarmed Fighting Circuit cage match (`Torv`, `Vexx`,
-/// `Tala`, `Korr`, `Sera`, `Krag`, `Vorgath`): clamps the Exile safely to `1 HP`, stands down all
-/// hostile ring challengers back to `FACTION_STANDARD_NEUTRAL` with restored HP, clears queued
-/// combat actions, restores stowed weapons, and unlocks/opens the Telos Dueling Ring blast door
-/// so the bout ends cleanly without Game Over!
+/// `Tala`, `Korr`, `Sera`, `Krag`, `Vorgath`).
+///
+/// Inside `207tel` (Entry #71 **Party Relay Cage Matches**):
+/// - If any remaining conscious party member (`Atton`, `Kreia`, etc.) has not yet been KO'd in
+///   this bout: clamps the fallen fighter to `1 HP`, parks them in the Dojo lounge, resets the
+///   opponent cleanly to **`100%` FULL HP**, teleports BOTH fighters to fresh corner starting
+///   spots inside the `~9-10 m` UFC Octagon, stows the next fighter's weapons, shifts active
+///   control cleanly to them, and broadcasts `"AND NOW -- THE NEXT CONTESTANT!!"` (`sound = ""`).
+/// - If ALL party members are KO'd (1/1 solo, 2/2 duo, or 3/3 full party): triggers fade-to-black
+///   recovery, restores ALL stowed weapons across the party, unlocks & opens `pr_tel_ring_dr`,
+///   neutralizes the opponent, and spawns every party member back together in the Underground
+///   Fight Dojo lounge **AT `1 HP`** (no free heal, zero softlock!).
 pub fn abort_unarmed_ring_bout_on_ko(runner: &mut Runner) -> bool {
     let fighter_ids: Vec<u32> = runner
         .server
@@ -874,6 +1674,172 @@ pub fn abort_unarmed_ring_bout_on_ko(runner: &mut Runner) -> bool {
     if fighter_ids.is_empty() {
         return false;
     }
+
+    let is_207tel = active_module_lower(runner).eq_ignore_ascii_case("207tel");
+    if is_207tel {
+        ensure_globals(runner);
+        let roster_ids = ordered_party_relay_creatures(runner);
+        let cur_mask = get_global(runner, GLOBAL_UFC_RLY_MASK);
+        let ko_mask = if (cur_mask & RLY_BOUT_ACTIVE) != 0 {
+            cur_mask & RLY_KO_BITS
+        } else {
+            0
+        };
+        let active_id = active_telos_ring_fighter(runner)
+            .or_else(|| roster_ids.first().copied())
+            .unwrap_or(0);
+        let active_slot = roster_ids
+            .iter()
+            .position(|&cid| cid == active_id)
+            .unwrap_or(0) as u8;
+
+        // Clamp the fallen active fighter strictly to `1 HP` (real stakes, no free heal).
+        if active_id != 0 {
+            runner.clear_all_actions(active_id, false);
+            if let Some(Thing::Creature(c)) = runner
+                .server
+                .area
+                .as_mut()
+                .and_then(|a| a.objects.get_mut(&ObjectId(active_id)))
+            {
+                c.data.object.current_hp = 1;
+                c.data.current_hit_points_read = 1;
+            }
+        }
+
+        let roster_status: Vec<RelaySlotStatus> = roster_ids
+            .iter()
+            .enumerate()
+            .map(|(idx, &cid)| {
+                let slot = idx as u8;
+                let hp = runner
+                    .creature_of(cid)
+                    .map_or(0, |c| c.data.object.current_hp);
+                RelaySlotStatus {
+                    slot,
+                    creature_id: cid,
+                    conscious: hp > 0,
+                    already_kod: (ko_mask & (1u8 << slot)) != 0,
+                }
+            })
+            .collect();
+
+        match decide_party_relay_on_ko(active_slot, ko_mask, &roster_status) {
+            RelayKoDecision::NextContestant {
+                next_slot,
+                next_creature_id,
+                updated_ko_mask,
+            } => {
+                // 1. Persist updated relay slot + KO bitmask in Image::extended.
+                set_telos_relay_state(runner, next_slot, updated_ko_mask, true);
+
+                // 2. Reset hostile opponent(s) cleanly to 100% FULL HP & clear combat queue.
+                let primary_opp = fighter_ids[0];
+                for &fid in &fighter_ids {
+                    runner.clear_all_actions(fid, false);
+                    if let Some(Thing::Creature(c)) = runner
+                        .server
+                        .area
+                        .as_mut()
+                        .and_then(|a| a.objects.get_mut(&ObjectId(fid)))
+                    {
+                        let full_hp = c.data.object.max_hp.max(1);
+                        c.data.object.current_hp = full_hp;
+                        c.data.current_hit_points_read = full_hp.min(i16::MAX as u32) as i16;
+                        c.data.stats.faction = FACTION_HOSTILE_1;
+                        c.data.object.plot = 0;
+                        c.data.object.min_one_hp = 0;
+                    }
+                }
+
+                // 3. Stow next fighter's weapons cleanly, shift active control, park KO'd + waiting
+                //    party members safely outside the Octagon cage!
+                stow_party_slot_weapons(runner, next_slot);
+                let _ = set_controlled_party_fighter(runner, next_creature_id);
+                park_other_party_members_outside_telos_ring(runner, next_creature_id);
+
+                // 4. Teleport BOTH fighters cleanly to fresh corner starting spots inside the Octagon.
+                teleport_creature(runner, next_creature_id, TEL_RING_CORNER_CHALLENGER, 0.0);
+                teleport_creature(runner, primary_opp, TEL_RING_CORNER_DEFENDER, PI);
+                let _ = runner.action_call(
+                    primary_opp,
+                    "ActionAttack",
+                    &[Value::Object(next_creature_id), Value::Int(0)],
+                    None,
+                );
+
+                // 5. Campy Taris-style Announcer roars "AND NOW -- THE NEXT CONTESTANT!!" (Rule 10).
+                emit_ufc_announcer_cue(runner, AnnouncerCue::NextContestant);
+                return true;
+            }
+            RelayKoDecision::SquadEliminated { .. } => {
+                clear_telos_relay_bout_flags(runner);
+
+                // Stand down opponent(s) cleanly & return them to ringside corners at full HP.
+                for &fid in &fighter_ids {
+                    let _ = runner.engine_call(
+                        "ChangeToStandardFaction",
+                        &[Value::Object(fid), Value::Int(FACTION_STANDARD_NEUTRAL as i32)],
+                        fid,
+                    );
+                    runner.clear_all_actions(fid, false);
+                    if let Some(Thing::Creature(c)) = runner
+                        .server
+                        .area
+                        .as_mut()
+                        .and_then(|a| a.objects.get_mut(&ObjectId(fid)))
+                    {
+                        c.data.stats.faction = FACTION_STANDARD_NEUTRAL;
+                        let full_hp = c.data.object.max_hp.max(1);
+                        c.data.object.current_hp = full_hp;
+                        c.data.current_hit_points_read = full_hp.min(i16::MAX as u32) as i16;
+                    }
+                }
+                for (tag, pos, yaw) in [
+                    (TAG_TEL_ANN, TEL_RING_ANN, 0.65),
+                    (TAG_TORV, TEL_RING_TORV_HOME, 0.40),
+                    (TAG_TEL_VEXX, TEL_RING_VEXX_HOME, 2.45),
+                    (TAG_TEL_TALA, TEL_RING_TALA_HOME, -2.40),
+                    (TAG_TEL_KORR, TEL_RING_KORR_HOME, -0.74),
+                ] {
+                    if let Some(id) = find_creature_by_tag(runner, tag) {
+                        teleport_creature(runner, id, pos, yaw);
+                    }
+                }
+
+                // Trigger fade-to-black recovery, restore ALL stowed weapons across the squad,
+                // unlock & open the cage door, and spawn ALL party members back together in the
+                // Underground Fight Dojo lounge AT 1 HP (zero free full heal, zero softlock!).
+                let fade_caller = roster_ids.first().copied().unwrap_or(0);
+                trigger_dojo_ko_fade_to_black(runner, fade_caller);
+                restore_all_stowed_party_weapons(runner);
+                set_telos_ring_door_locked(runner, false, Some(true));
+
+                for (idx, &cid) in roster_ids.iter().enumerate() {
+                    runner.clear_all_actions(cid, false);
+                    if let Some(Thing::Creature(c)) = runner
+                        .server
+                        .area
+                        .as_mut()
+                        .and_then(|a| a.objects.get_mut(&ObjectId(cid)))
+                    {
+                        c.data.object.current_hp = 1;
+                        c.data.current_hit_points_read = 1;
+                    }
+                    let dst = TEL_DOJO_LOUNGE_RECOVERY_SPOTS
+                        [idx % TEL_DOJO_LOUNGE_RECOVERY_SPOTS.len()];
+                    teleport_creature(runner, cid, dst, -FRAC_PI_2);
+                }
+                if let Some(exile) = crate::disturbances::exile_pc(runner) {
+                    let _ = set_controlled_party_fighter(runner, exile);
+                }
+                emit_ufc_announcer_cue(runner, AnnouncerCue::SquadDown);
+                return true;
+            }
+        }
+    }
+
+    // Off-world 1v1 bouts (Dantooine, Onderon, Nar Shaddaa): classic non-lethal KO abort.
     for fid in fighter_ids {
         let _ = runner.engine_call(
             "ChangeToStandardFaction",
@@ -905,10 +1871,7 @@ pub fn abort_unarmed_ring_bout_on_ko(runner: &mut Runner) -> bool {
             c.data.current_hit_points_read = 1;
         }
     }
-    restore_exile_weapons_after_unarmed_bout(runner);
-    if active_module_lower(runner).eq_ignore_ascii_case("207tel") {
-        set_telos_ring_door_locked(runner, false, Some(true));
-    }
+    restore_all_stowed_party_weapons(runner);
     true
 }
 
@@ -974,7 +1937,8 @@ pub fn recover_stale_locked_telos_ring(runner: &mut Runner) -> bool {
     if door_locked {
         set_telos_ring_door_locked(runner, false, Some(true));
     }
-    restore_exile_weapons_after_unarmed_bout(runner);
+    clear_telos_relay_bout_flags(runner);
+    restore_all_stowed_party_weapons(runner);
     true
 }
 
@@ -1079,7 +2043,27 @@ pub fn custom_journal_entry(plot_id: &str, state: i64) -> Option<(&'static str, 
 /// their purse/XP/Championship gear, updates `PR_UFC_RANK`, and triggers their voiced concession
 /// dialogue!
 pub fn try_yield_unarmed_fighter(runner: &mut Runner, id: u32) -> bool {
-    if crate::disturbances::exile_pc(runner) == Some(id) && is_unarmed_ring_bout(runner) {
+    let is_party_fighter = crate::disturbances::exile_pc(runner) == Some(id)
+        || runner.server.party.creatures.contains(&id);
+    if is_party_fighter && is_unarmed_ring_bout(runner) {
+        if active_module_lower(runner).eq_ignore_ascii_case("207tel") {
+            if active_telos_ring_fighter(runner) != Some(id) {
+                // Parked bystander outside the Octagon (e.g. poison/DoT): clamp safely at 1 HP
+                // without falsely KO'ing the healthy active fighter inside the cage!
+                if let Some(Thing::Creature(c)) = runner
+                    .server
+                    .area
+                    .as_mut()
+                    .and_then(|a| a.objects.get_mut(&ObjectId(id)))
+                {
+                    c.data.object.current_hp = 1;
+                    c.data.current_hit_points_read = 1;
+                }
+                return true;
+            }
+        } else if crate::disturbances::exile_pc(runner) != Some(id) {
+            return false;
+        }
         return abort_unarmed_ring_bout_on_ko(runner);
     }
     let Some(tag) = runner.creature_of(id).map(|c| c.data.object.tag.clone()) else {
@@ -1150,12 +2134,16 @@ pub fn try_yield_unarmed_fighter(runner: &mut Runner, id: u32) -> bool {
         }
     }
 
-    // Unconditionally restore any stowed weapons when a bout concludes (including Telos Ring
-    // bouts, since players now walk freely back out through the open bidirectional cage door!),
-    // and unlock/open the Telos cage blast door so the fighter can step straight back out.
-    restore_exile_weapons_after_unarmed_bout(runner);
+    // Unconditionally restore any stowed weapons across ALL party members when a bout concludes,
+    // clear active Party Relay bout state, unlock/open the Telos cage door, and celebrate!
+    clear_telos_relay_bout_flags(runner);
+    restore_all_stowed_party_weapons(runner);
     if tel_tier_opt.is_some() {
         set_telos_ring_door_locked(runner, false, Some(true));
+        emit_ufc_announcer_cue(runner, AnnouncerCue::ChallengerWins);
+        if let Some(exile) = crate::disturbances::exile_pc(runner) {
+            let _ = set_controlled_party_fighter(runner, exile);
+        }
     }
 
     // Advance the Galactic Unarmed Fighting Circuit journal quest so defeating Torv, Vexx, Tala,
@@ -1212,6 +2200,10 @@ pub fn run_custom_object_script(runner: &mut Runner, name: &str, self_object: u3
     }
     if name == S_OBJ_RING_EXIT {
         return_from_telos_dueling_ring(runner);
+        return true;
+    }
+    if name == S_OBJ_DOJO_BOOKCASE {
+        let _ = toggle_telos_dojo_bookcase(runner, self_object);
         return true;
     }
     if name != S_OBJ_HOLONET_USE {
@@ -1344,21 +2336,29 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
         S_UFC_FIGHT1 | S_UFC_GO_TEL => {
             stage_telos_dueling_ring_bout(runner, TAG_TORV, owner);
             let _ = begin_unarmed_bout(runner, TAG_TORV, owner);
+            set_telos_relay_state(runner, 0, 0, true);
+            emit_ufc_announcer_cue(runner, AnnouncerCue::IntroTorv);
             Some(None)
         }
         S_UFC_FIGHT2 | S_UFC_GO_T2 => {
             stage_telos_dueling_ring_bout(runner, TAG_TEL_VEXX, owner);
             let _ = begin_unarmed_bout(runner, TAG_TEL_VEXX, owner);
+            set_telos_relay_state(runner, 0, 0, true);
+            emit_ufc_announcer_cue(runner, AnnouncerCue::IntroVexx);
             Some(None)
         }
         S_UFC_FIGHT3 | S_UFC_GO_T3 => {
             stage_telos_dueling_ring_bout(runner, TAG_TEL_TALA, owner);
             let _ = begin_unarmed_bout(runner, TAG_TEL_TALA, owner);
+            set_telos_relay_state(runner, 0, 0, true);
+            emit_ufc_announcer_cue(runner, AnnouncerCue::IntroTala);
             Some(None)
         }
         S_UFC_FIGHT4 | S_UFC_GO_T4 => {
             stage_telos_dueling_ring_bout(runner, TAG_TEL_KORR, owner);
             let _ = begin_unarmed_bout(runner, TAG_TEL_KORR, owner);
+            set_telos_relay_state(runner, 0, 0, true);
+            emit_ufc_announcer_cue(runner, AnnouncerCue::IntroKorr);
             Some(None)
         }
         S_UFC_ABORT => {
@@ -1423,18 +2423,30 @@ pub fn tick_bazaar_patrol(runner: &mut Runner, time_secs: f32) {
     if module.eq_ignore_ascii_case("207tel") {
         if !in_dialog {
             if is_unarmed_ring_bout(runner) {
-                if let Some(exile) = ensure_exile_controls_party(runner) {
-                    park_companions_outside_telos_ring(runner, exile);
+                if let Some(active_fighter) = active_telos_ring_fighter(runner) {
+                    let _ = set_controlled_party_fighter(runner, active_fighter);
+                    park_other_party_members_outside_telos_ring(runner, active_fighter);
                     for tag in [TAG_TORV, TAG_TEL_VEXX, TAG_TEL_TALA, TAG_TEL_KORR] {
                         let Some(fid) = find_creature_by_tag(runner, tag) else { continue };
-                        let is_live_hostile = runner.creature_of(fid).is_some_and(|c| {
-                            c.data.object.current_hp > 0 && c.data.stats.faction == FACTION_HOSTILE_1
+                        let (is_live_hostile, below_mid_hp) = runner.creature_of(fid).map_or((false, false), |c| {
+                            let hp = c.data.object.current_hp;
+                            let max_hp = c.data.object.max_hp.max(1);
+                            let live = hp > 0 && c.data.stats.faction == FACTION_HOSTILE_1;
+                            let low = live && hp.saturating_mul(100) < max_hp.saturating_mul(55);
+                            (live, low)
                         });
+                        if below_mid_hp {
+                            let cur_mask = get_global(runner, GLOBAL_UFC_RLY_MASK);
+                            if (cur_mask & RLY_HYPE_FIRED) == 0 {
+                                set_global(runner, GLOBAL_UFC_RLY_MASK, cur_mask | RLY_HYPE_FIRED);
+                                emit_ufc_announcer_cue(runner, AnnouncerCue::MidBoutHype);
+                            }
+                        }
                         if is_live_hostile && runner.queue_mut(fid).nodes.is_empty() {
                             let _ = runner.action_call(
                                 fid,
                                 "ActionAttack",
-                                &[Value::Object(exile), Value::Int(0)],
+                                &[Value::Object(active_fighter), Value::Int(0)],
                                 None,
                             );
                         }
@@ -1442,6 +2454,7 @@ pub fn tick_bazaar_patrol(runner: &mut Runner, time_secs: f32) {
                 }
             } else {
                 let _ = recover_stale_locked_telos_ring(runner);
+                let _ = tick_telos_dojo_ambient(runner, time_secs);
             }
         }
         return;
@@ -1584,6 +2597,7 @@ fn spawn_placeable(
     let skip_collision = tag.eq_ignore_ascii_case("pr_tel_ring_rm")
         || tag.eq_ignore_ascii_case("pr_tel_ring_en")
         || tag.eq_ignore_ascii_case("pr_tel_ring_ex")
+        || tag.eq_ignore_ascii_case("pr_dojo_bcase")
         || tag.starts_with("pr_bz_arch_");
     if let Some(area) = runner.server.area.as_mut() {
         p.object.area = area.header.id;
@@ -1865,6 +2879,35 @@ fn spawn_telos_ring_door(runner: &mut Runner) -> u32 {
     id.0
 }
 
+/// Synchronizes `pr_dojo_bcase` (`bearing = 0.0` flush along `Y = -19.30`, stripped of carrier
+/// collision) to slide cleanly aside to [`TEL_DOJO_BOOKCASE_OPEN_POS`] when open or return flush
+/// to [`TEL_DOJO_BOOKCASE_POS`] when closed.
+fn sync_telos_dojo_bookcase_pose(runner: &mut Runner, open: bool) {
+    let Some(bid) = find_placeable_by_tag(runner, TAG_DOJO_BOOKCASE) else {
+        return;
+    };
+    let dst = if open {
+        TEL_DOJO_BOOKCASE_OPEN_POS
+    } else {
+        TEL_DOJO_BOOKCASE_POS
+    };
+    if let Some(area) = runner.server.area.as_mut() {
+        let mut needs_move = false;
+        if let Some(Thing::Placeable(p)) = area.objects.get_mut(&ObjectId(bid)) {
+            p.object.set_orientation([0.0f32, 1.0, 0.0].map(f32::to_bits));
+            p.bearing = 0.0f32.to_bits();
+            p.set_orientation([1.0, 0.0, 0.0, 0.0]);
+            let cur = p.object.position();
+            needs_move = (cur[0] - dst[0]).hypot(cur[1] - dst[1]) > 0.01;
+        }
+        if needs_move {
+            area.set_position(ObjectId(bid), dst.map(f32::to_bits), true);
+        }
+        area.remove_static_box(ObjectId(bid));
+        area.walkmeshes.remove(&ObjectId(bid));
+    }
+}
+
 fn set_telos_ring_door_locked(runner: &mut Runner, locked: bool, set_open: Option<bool>) {
     let Some(did) = find_door_by_tag(runner, TAG_TEL_RING_DOOR) else {
         return;
@@ -1887,23 +2930,49 @@ fn set_telos_ring_door_locked(runner: &mut Runner, locked: bool, set_open: Optio
             None => {}
         }
     }
+    if let Some(open) = set_open {
+        sync_telos_dojo_bookcase_pose(runner, open);
+    }
 }
 
-/// Returns `true` when `pos` lies inside the walkable `TEL_RING_WALK_APOTHEM` (`4.65 m`)
-/// flat-sided regular octagon OR its `2.70 m`-wide connecting South vestibule corridor
-/// (`x in [27.45, 30.15]`, `y in [-20.26, -17.05]`) centered at `TEL_RING_CENTER`.
-pub fn is_inside_telos_ring_octagon(pos: [f32; 3]) -> bool {
-    let rx = pos[0] - TEL_RING_CENTER[0];
-    let ry = pos[1] - TEL_RING_CENTER[1];
-    let dx = rx.abs();
-    let dy = ry.abs();
-    let in_oct = dx <= TEL_RING_WALK_APOTHEM
+/// Returns `true` when `pos` lies strictly inside Chamber 2's walkable `~10 m` UFC East Octagon
+/// centered at `TEL_OCTAGON_CENTER` (`[39.20, -13.50, 10.20]`, `apothem = 4.65 m` -> `X in [34.55..43.85]`,
+/// `Y in [-18.15..-8.85]`).
+pub fn is_inside_telos_east_octagon(pos: [f32; 3]) -> bool {
+    let dx = (pos[0] - TEL_OCTAGON_CENTER[0]).abs();
+    let dy = (pos[1] - TEL_OCTAGON_CENTER[1]).abs();
+    dx <= TEL_RING_WALK_APOTHEM
         && dy <= TEL_RING_WALK_APOTHEM
-        && (dx + dy) * FRAC_1_SQRT_2 <= TEL_RING_WALK_APOTHEM;
-    let in_south_corridor = dx <= TEL_RING_CORRIDOR_HALF_W
-        && ry <= -TEL_RING_WALK_APOTHEM
+        && (dx + dy) * FRAC_1_SQRT_2 <= TEL_RING_WALK_APOTHEM
+}
+
+/// Returns `true` when `pos` lies strictly inside Chamber 1's Separate Underground Lobby / Workout
+/// Gym (`X in [24.0..33.6], Y in [-18.8..-11.2]`, Entry #112).
+pub fn is_inside_telos_dojo_lobby(pos: [f32; 3]) -> bool {
+    pos[0] >= TEL_DOJO_LOBBY_X_MIN
+        && pos[0] <= TEL_DOJO_LOBBY_X_MAX
+        && pos[1] >= TEL_DOJO_LOBBY_Y_MIN
+        && pos[1] <= TEL_DOJO_LOBBY_Y_MAX
+}
+
+/// Returns `true` when `pos` lies inside the connected `207tel` 2-Chamber Underground Fight Dojo:
+/// - South vestibule doorway corridor (`X in [27.45..30.15], Y in [-20.26..-18.80]`)
+/// - Chamber 1 Lobby / Workout Gym (`X in [24.0..33.6], Y in [-18.8..-11.2]`)
+/// - East Connecting Archway (`X in [33.60..34.55], Y in [-15.10..-11.90]`)
+/// - Chamber 2 `~10 m` East Octagon (`[39.20, -13.50]`, `apothem = 4.65 m`)
+pub fn is_inside_telos_ring_octagon(pos: [f32; 3]) -> bool {
+    if is_inside_telos_east_octagon(pos) || is_inside_telos_dojo_lobby(pos) {
+        return true;
+    }
+    let in_south_corridor = (pos[0] - TEL_RING_CENTER[0]).abs() <= TEL_RING_CORRIDOR_HALF_W
+        && pos[1] <= TEL_DOJO_LOBBY_Y_MIN
         && pos[1] >= TEL_RING_SEAM_Y - 0.02;
-    in_oct || in_south_corridor
+    let oct_west_x = TEL_OCTAGON_CENTER[0] - TEL_RING_WALK_APOTHEM;
+    let in_east_archway = pos[0] >= TEL_DOJO_ARCH_X
+        && pos[0] <= oct_west_x
+        && pos[1] >= TEL_DOJO_ARCH_Y_MIN
+        && pos[1] <= TEL_DOJO_ARCH_Y_MAX;
+    in_south_corridor || in_east_archway
 }
 
 fn build_3d_aabb_tree(
@@ -2217,11 +3286,18 @@ fn split_207tel_north_doorway(
     Some((p_l, p_r))
 }
 
-/// Appends the Telos Cantina Octagonal Cage-Match Dueling Ring walkable floor room
-/// (`pr_tel_ring_room`: regular flat-sided 8-sided walkable `Metal` octagon with `apothem = 4.65 m`
-/// + `2.70 m`-wide connecting South vestibule corridor stitched directly into `207tel_1.wok`'s
-/// north Swoop Lounge edge via cross-room perimeter transitions `0 <-> ring_idx`) into `207tel`'s
-/// walkmesh (shared by both server `tsl-sim` and client `tsl-render` `Area::load`).
+/// Appends the `207tel` 2-Chamber Underground Fight Dojo walkable floor room (`pr_tel_ring_room`,
+/// Entry #112 / Entry #125 1:1 geometry):
+/// - `2.70 m`-wide South vestibule corridor (`X in [27.45..30.15]`, stitched directly into
+///   `207tel_1.wok` north Swoop Lounge edge via cross-room perimeter transitions `0 <-> ring_idx`)
+/// - Chamber 1 Separate Underground Lobby / Workout Gym (`X in [24.0..33.6], Y in [-18.8..-11.2]`)
+/// - East Connecting Archway (`X in [33.60..34.55], Y in [-15.10..-11.90]`)
+/// - Chamber 2 `~10.0 m` UFC-Sized East Octagon centered at `[39.20, -13.50, 10.20]`
+///   (`walk apothem = 4.65 m`, `X in [34.55..43.85], Y in [-18.15..-8.85]`)
+///
+/// All 22 walkable `Metal` triangles are strictly CCW with zero T-junctions, exact conforming
+/// half-edge adjacency, a single head-to-tail chained 20-edge CCW perimeter loop (Entry #112
+/// `perimeter_crossings` invariant), and inward-facing vertical `Nonwalk` walls on every solid edge.
 pub fn append_telos_ring_walkmesh(walkmesh: &mut tsl_walkmesh::Area) {
     if walkmesh
         .rooms
@@ -2231,7 +3307,7 @@ pub fn append_telos_ring_walkmesh(walkmesh: &mut tsl_walkmesh::Area) {
         return;
     }
     let walkable_mask = walkmesh.materials.masks.walkable;
-    // Prefer KOTOR II `surfacemat.2da` row 10 (`Metal`) for steel cage flooring.
+    // Prefer KOTOR II `surfacemat.2da` row 10 (`Metal`) for steel dojo/cage flooring.
     let walk_mat = if (walkable_mask & (1 << 10)) != 0 {
         10u32
     } else if (walkable_mask & (1 << 3)) != 0 {
@@ -2241,18 +3317,16 @@ pub fn append_telos_ring_walkmesh(walkmesh: &mut tsl_walkmesh::Area) {
     } else {
         10u32
     };
-    // Prefer KOTOR II `surfacemat.2da` row 7 (`Nonwalk`) for the outer cage boundary & corridor walls.
+    // Prefer KOTOR II `surfacemat.2da` row 7 (`Nonwalk`) for vertical walls & cage boundary.
     let nonwalk_mat = if (walkable_mask & (1 << 7)) == 0 {
         7u32
     } else {
         (!walkable_mask).trailing_zeros()
     };
 
-    const SIDES: usize = 8;
-    const SKIRT_APOTHEM: f32 = 6.20;
-    let [cx, cy, z] = TEL_RING_CENTER;
-    let x_l = cx - TEL_RING_CORRIDOR_HALF_W;
-    let x_r = cx + TEL_RING_CORRIDOR_HALF_W;
+    let z = TEL_RING_Z;
+    let x_l = TEL_RING_CENTER[0] - TEL_RING_CORRIDOR_HALF_W;
+    let x_r = TEL_RING_CENTER[0] + TEL_RING_CORRIDOR_HALF_W;
     let ring_idx = walkmesh.rooms.len() as i32;
 
     // Stitch directly into `207tel_1.wok` (room 0) whenever present!
@@ -2267,109 +3341,119 @@ pub fn append_telos_ring_walkmesh(walkmesh: &mut tsl_walkmesh::Area) {
         ([x_l, TEL_RING_SEAM_Y, z], [x_r, TEL_RING_SEAM_Y, z], -1i32)
     };
 
+    let [ox, oy, _] = TEL_OCTAGON_CENTER;
     let cos_half = FRAC_PI_8.cos();
     let r_in = TEL_RING_WALK_APOTHEM / cos_half;
-    let r_out = SKIRT_APOTHEM / cos_half;
+    let oct_west_x = ox - TEL_RING_WALK_APOTHEM; // 34.55
 
-    // Vertices:
-    //   0: center `[cx, cy, z]`
-    //   1..=8: inner walkable octagon (`22.5° + k*45°`; South wall is side k=5: v6 -> v7)
-    //   9..=16: outer cage boundary skirt (`22.5° + k*45°`; South outer edge is v14 -> v15)
-    //   17..=20: South corridor (`A_L`, `A_R` on y = cy - 4.65; `B_L = seam_l`, `B_R = seam_r`)
-    //   21..=22: South outer skirt split anchors (`O_L`, `O_R` on y = cy - SKIRT_APOTHEM)
-    //   23..=26: Top vertices of vertical corridor side walls (`Z = z + 3.60`)
-    let mut vertices = Vec::with_capacity(27);
-    vertices.push([cx, cy, z]);
-    for k in 0..SIDES {
-        let theta = (k as f32 + 0.5) * FRAC_PI_4;
-        vertices.push([cx + r_in * theta.cos(), cy + r_in * theta.sin(), z]);
-    }
-    for k in 0..SIDES {
-        let theta = (k as f32 + 0.5) * FRAC_PI_4;
-        vertices.push([cx + r_out * theta.cos(), cy + r_out * theta.sin(), z]);
-    }
-    let y_south = cy - TEL_RING_WALK_APOTHEM;
-    let y_outer = (cy - SKIRT_APOTHEM).max(seam_l[1].max(seam_r[1]) + 0.05);
-    let v_al = vertices.len() as u32; // 17
-    vertices.push([x_l, y_south, z]);
-    let v_ar = vertices.len() as u32; // 18
-    vertices.push([x_r, y_south, z]);
-    let v_bl = vertices.len() as u32; // 19 (`seam_l`, shared exact edge with room 0!)
-    vertices.push(seam_l);
-    let v_br = vertices.len() as u32; // 20 (`seam_r`, shared exact edge with room 0!)
-    vertices.push(seam_r);
-    let v_ol = vertices.len() as u32; // 21
-    vertices.push([x_l, y_outer, z]);
-    let v_or = vertices.len() as u32; // 22
-    vertices.push([x_r, y_outer, z]);
-    let wall_top = z + 3.60;
-    let v_alt = vertices.len() as u32; // 23
-    vertices.push([x_l, y_south, wall_top]);
-    let v_art = vertices.len() as u32; // 24
-    vertices.push([x_r, y_south, wall_top]);
-    let v_blt = vertices.len() as u32; // 25
-    vertices.push([seam_l[0], seam_l[1], wall_top]);
-    let v_brt = vertices.len() as u32; // 26
-    vertices.push([seam_r[0], seam_r[1], wall_top]);
+    let mut vertices: Vec<[f32; 3]> = Vec::with_capacity(64);
+    let mut push_v = |p: [f32; 3]| -> u32 {
+        let idx = vertices.len() as u32;
+        vertices.push(p);
+        idx
+    };
 
-    // 12 conforming walkable `Metal` triangles (zero T-junctions, strictly CCW from +Z):
-    //   F0..F4: sides k=0..4 (`[0, 1, 2]` .. `[0, 5, 6]`)
-    //   F5..F7: South wall k=5 split at `A_L` & `A_R` (`[0, 6, A_L]`, `[0, A_L, A_R]`, `[0, A_R, 7]`)
-    //   F8..F9: sides k=6..7 (`[0, 7, 8]`, `[0, 8, 1]`)
-    //   F10..F11: Connecting South vestibule corridor quad (`[A_L, B_L, B_R]`, `[A_L, B_R, A_R]`)
+    // Chamber 1 Lobby/Gym interior star center + 8 CCW perimeter vertices
+    let v_lc = push_v(TEL_DOJO_LOBBY_CENTER);
+    let v_sw = push_v([TEL_DOJO_LOBBY_X_MIN, TEL_DOJO_LOBBY_Y_MIN, z]);
+    let v_al = push_v([x_l, TEL_DOJO_LOBBY_Y_MIN, z]);
+    let v_ar = push_v([x_r, TEL_DOJO_LOBBY_Y_MIN, z]);
+    let v_se = push_v([TEL_DOJO_LOBBY_X_MAX, TEL_DOJO_LOBBY_Y_MIN, z]);
+    let v_eb = push_v([TEL_DOJO_ARCH_X, TEL_DOJO_ARCH_Y_MIN, z]);
+    let v_et = push_v([TEL_DOJO_ARCH_X, TEL_DOJO_ARCH_Y_MAX, z]);
+    let v_ne = push_v([TEL_DOJO_LOBBY_X_MAX, TEL_DOJO_LOBBY_Y_MAX, z]);
+    let v_nw = push_v([TEL_DOJO_LOBBY_X_MIN, TEL_DOJO_LOBBY_Y_MAX, z]);
+
+    // South vestibule corridor Cantina seam endpoints (shared exact edge with room 0 `207tel_1`!)
+    let v_bl = push_v(seam_l);
+    let v_br = push_v(seam_r);
+
+    // Chamber 2 East Octagon center + 8 CCW vertices (`22.5 deg + k*45 deg`) + West archway splits
+    let v_oc = push_v(TEL_OCTAGON_CENTER);
+    let mut oct_v = [0u32; 8];
+    for (k, slot) in oct_v.iter_mut().enumerate() {
+        let theta = (k as f32 + 0.5) * FRAC_PI_4;
+        *slot = push_v([ox + r_in * theta.cos(), oy + r_in * theta.sin(), z]);
+    }
+    let v_o_at = push_v([oct_west_x, TEL_DOJO_ARCH_Y_MAX, z]);
+    let v_o_ab = push_v([oct_west_x, TEL_DOJO_ARCH_Y_MIN, z]);
+
+    // 22 conforming walkable `Metal` triangles (zero T-junctions, strictly CCW from +Z):
+    //   8 Chamber 1 Lobby/Gym + 2 South Vestibule + 2 East Archway + 10 Chamber 2 East Octagon
     let mut faces: Vec<[u32; 3]> = vec![
-        [0, 1, 2],          // F0
-        [0, 2, 3],          // F1
-        [0, 3, 4],          // F2
-        [0, 4, 5],          // F3
-        [0, 5, 6],          // F4
-        [0, 6, v_al],       // F5 (SW wall slice)
-        [0, v_al, v_ar],    // F6 (South gate mouth -> shares side 1 with F11 side 2)
-        [0, v_ar, 7],       // F7 (SE wall slice)
-        [0, 7, 8],          // F8
-        [0, 8, 1],          // F9
-        [v_al, v_bl, v_br], // F10 (Corridor W/S half; side 1 B_L->B_R transitions to room 0!)
-        [v_al, v_br, v_ar], // F11 (Corridor E/N half -> side 2 touches F6 side 1)
+        // Chamber 1 Lobby/Gym fan around `v_lc`
+        [v_lc, v_sw, v_al],
+        [v_lc, v_al, v_ar],
+        [v_lc, v_ar, v_se],
+        [v_lc, v_se, v_eb],
+        [v_lc, v_eb, v_et],
+        [v_lc, v_et, v_ne],
+        [v_lc, v_ne, v_nw],
+        [v_lc, v_nw, v_sw],
+        // South Vestibule Corridor (`v_bl -> v_br` transitions to room 0 `207tel_1`)
+        [v_al, v_bl, v_br],
+        [v_al, v_br, v_ar],
+        // East Archway Bridge (`X: 33.60 -> 34.55`, `Y: -15.10 -> -11.90`)
+        [v_eb, v_o_ab, v_o_at],
+        [v_eb, v_o_at, v_et],
+        // Chamber 2 East Octagon fan around `v_oc` (West flat edge `oct_v[3] -> oct_v[4]` split at `v_o_at`/`v_o_ab`)
+        [v_oc, oct_v[0], oct_v[1]],
+        [v_oc, oct_v[1], oct_v[2]],
+        [v_oc, oct_v[2], oct_v[3]],
+        [v_oc, oct_v[3], v_o_at],
+        [v_oc, v_o_at, v_o_ab],
+        [v_oc, v_o_ab, oct_v[4]],
+        [v_oc, oct_v[4], oct_v[5]],
+        [v_oc, oct_v[5], oct_v[6]],
+        [v_oc, oct_v[6], oct_v[7]],
+        [v_oc, oct_v[7], oct_v[0]],
     ];
     let walkable_count = faces.len();
     let mut materials = vec![walk_mat; walkable_count];
     let mut normals = vec![[0.0, 0.0, 1.0]; walkable_count];
     let mut distances = vec![-z; walkable_count];
 
-    // Exact conforming half-edge adjacency for all 12 walkable faces (`face * 3 + side` or `-1`).
-    let adjacency: Vec<[i32; 3]> = vec![
-        [9 * 3 + 2, -1, 3],          // F0
-        [2, -1, 2 * 3],              // F1
-        [3 + 2, -1, 3 * 3],          // F2
-        [2 * 3 + 2, -1, 4 * 3],      // F3
-        [3 * 3 + 2, -1, 5 * 3],      // F4
-        [4 * 3 + 2, -1, 6 * 3],      // F5
-        [5 * 3 + 2, 11 * 3 + 2, 7 * 3], // F6
-        [6 * 3 + 2, -1, 8 * 3],      // F7
-        [7 * 3 + 2, -1, 9 * 3],      // F8
-        [8 * 3 + 2, -1, 0],          // F9
-        [-1, -1, 11 * 3],            // F10
-        [10 * 3 + 2, -1, 6 * 3 + 1], // F11
-    ];
-    // Single 12-edge closed CCW perimeter loop around the octagon + South vestibule corridor,
-    // with edge F10.s1 (`B_L -> B_R`) carrying `transition = south_transition` (`0` = `207tel_1`)!
-    let edges: Vec<tsl_formats::bwm::PerimeterEdge> = [
-        (1u32, -1),                      // F0.s1  (1 -> 2)
-        (4, -1),                         // F1.s1  (2 -> 3)
-        (7, -1),                         // F2.s1  (3 -> 4)
-        (10, -1),                        // F3.s1  (4 -> 5)
-        (13, -1),                        // F4.s1  (5 -> 6)
-        (16, -1),                        // F5.s1  (6 -> A_L)
-        (10 * 3, -1),                    // F10.s0 (A_L -> B_L)
-        (10 * 3 + 1, south_transition),  // F10.s1 (B_L -> B_R -> room 0 `207tel_1`!)
-        (11 * 3 + 1, -1),                // F11.s1 (B_R -> A_R)
-        (7 * 3 + 1, -1),                 // F7.s1  (A_R -> 7)
-        (8 * 3 + 1, -1),                 // F8.s1  (7 -> 8)
-        (9 * 3 + 1, -1),                 // F9.s1  (8 -> 1)
-    ]
-    .into_iter()
-    .map(|(edge, transition)| tsl_formats::bwm::PerimeterEdge { edge, transition })
-    .collect();
+    // Exact conforming half-edge adjacency + head-to-tail chained single CCW perimeter loop!
+    let mut edge_map: std::collections::HashMap<(u32, u32), usize> =
+        std::collections::HashMap::with_capacity(walkable_count * 3);
+    for (fi, f) in faces.iter().enumerate() {
+        for s in 0..3 {
+            edge_map.insert((f[s], f[(s + 1) % 3]), fi * 3 + s);
+        }
+    }
+    let mut adjacency = vec![[-1i32; 3]; walkable_count];
+    let mut boundary_by_start: std::collections::HashMap<u32, (u32, u32)> =
+        std::collections::HashMap::with_capacity(24);
+    for (fi, f) in faces.iter().enumerate() {
+        for s in 0..3 {
+            let u = f[s];
+            let v = f[(s + 1) % 3];
+            if let Some(&opp) = edge_map.get(&(v, u)) {
+                adjacency[fi][s] = opp as i32;
+            } else {
+                boundary_by_start.insert(u, ((fi * 3 + s) as u32, v));
+            }
+        }
+    }
+    let mut edges: Vec<tsl_formats::bwm::PerimeterEdge> =
+        Vec::with_capacity(boundary_by_start.len());
+    let mut cur_v = v_sw;
+    while let Some(&(edge_id, next_v)) = boundary_by_start.get(&cur_v) {
+        let transition = if cur_v == v_bl && next_v == v_br {
+            south_transition
+        } else {
+            -1
+        };
+        edges.push(tsl_formats::bwm::PerimeterEdge {
+            edge: edge_id,
+            transition,
+        });
+        cur_v = next_v;
+        if cur_v == v_sw || edges.len() >= boundary_by_start.len() {
+            break;
+        }
+    }
+    debug_assert_eq!(edges.len(), boundary_by_start.len());
     let perimeters = vec![edges.len() as u32];
 
     let push_nonwalk = |faces: &mut Vec<[u32; 3]>,
@@ -2397,38 +3481,47 @@ pub fn append_telos_ring_walkmesh(walkmesh: &mut tsl_walkmesh::Area) {
         distances.push(d);
     };
 
-    // Non-walkable outer cage boundary skirt around all 7 non-South sides + West & East of South
-    // corridor (leaving the South corridor strictly OPEN to room 0!).
-    for k in 0..SIDES {
-        let in0 = (k + 1) as u32;
-        let in1 = ((k + 1) % SIDES + 1) as u32;
-        let out0 = (k + 1 + SIDES) as u32;
-        let out1 = ((k + 1) % SIDES + 1 + SIDES) as u32;
-        if k == 5 {
-            // Only SW (`x <= x_l`) and SE (`x >= x_r`) skirts — NEVER block the corridor opening!
-            for tri in [
-                [in0, out0, v_ol],
-                [in0, v_ol, v_al],
-                [v_ar, v_or, out1],
-                [v_ar, out1, in1],
-            ] {
-                push_nonwalk(&mut faces, &mut materials, &mut normals, &mut distances, &vertices, tri);
-            }
-        } else {
-            for tri in [[in0, out0, out1], [in0, out1, in1]] {
-                push_nonwalk(&mut faces, &mut materials, &mut normals, &mut distances, &vertices, tri);
-            }
+    // Extrude inward-facing vertical `Nonwalk` walls (`Z = z .. z + 3.60`) on EVERY solid boundary
+    // edge of the 2-chamber perimeter (leaving ONLY the South Cantina doorway seam open!).
+    let wall_top = z + 3.60;
+    let base_vert_count = vertices.len();
+    let mut top_of: Vec<Option<u32>> = vec![None; base_vert_count];
+    for pe in &edges {
+        if pe.transition >= 0 {
+            continue;
         }
-    }
-    // Vertical inward-facing `Nonwalk` corridor side walls along West (`X = x_l`, normal `+X`)
-    // and East (`X = x_r`, normal `-X`) so walkers & camera stay strictly inside the vestibule.
-    for tri in [
-        [v_al, v_alt, v_blt],
-        [v_al, v_blt, v_bl],
-        [v_br, v_brt, v_art],
-        [v_br, v_art, v_ar],
-    ] {
-        push_nonwalk(&mut faces, &mut materials, &mut normals, &mut distances, &vertices, tri);
+        let fi = (pe.edge / 3) as usize;
+        let s = (pe.edge % 3) as usize;
+        let u = faces[fi][s];
+        let v = faces[fi][(s + 1) % 3];
+        let u_top = *top_of[u as usize].get_or_insert_with(|| {
+            let p = vertices[u as usize];
+            let idx = vertices.len() as u32;
+            vertices.push([p[0], p[1], wall_top]);
+            idx
+        });
+        let v_top = *top_of[v as usize].get_or_insert_with(|| {
+            let p = vertices[v as usize];
+            let idx = vertices.len() as u32;
+            vertices.push([p[0], p[1], wall_top]);
+            idx
+        });
+        push_nonwalk(
+            &mut faces,
+            &mut materials,
+            &mut normals,
+            &mut distances,
+            &vertices,
+            [u, u_top, v_top],
+        );
+        push_nonwalk(
+            &mut faces,
+            &mut materials,
+            &mut normals,
+            &mut distances,
+            &vertices,
+            [u, v_top, v],
+        );
     }
 
     let mut indices: Vec<usize> = (0..faces.len()).collect();
@@ -2507,6 +3600,7 @@ fn stage_telos_dueling_ring_bout(runner: &mut Runner, fighter_tag: &[u8], fallba
     let Some(exile) = ensure_exile_controls_party(runner) else {
         return;
     };
+    set_telos_relay_state(runner, 0, 0, true);
     stow_exile_weapons_for_unarmed_bout(runner);
     park_companions_outside_telos_ring(runner, exile);
     let fighter = find_creature_by_tag(runner, fighter_tag).unwrap_or(fallback_owner);
@@ -2574,7 +3668,8 @@ pub fn return_from_telos_dueling_ring(runner: &mut Runner) {
     if !active_module_lower(runner).eq_ignore_ascii_case("207tel") {
         return;
     }
-    restore_exile_weapons_after_unarmed_bout(runner);
+    clear_telos_relay_bout_flags(runner);
+    restore_all_stowed_party_weapons(runner);
     set_telos_ring_door_locked(runner, false, Some(true));
     if let Some(exile) = crate::disturbances::exile_pc(runner) {
         teleport_creature(runner, exile, TEL_CANTINA_RETURN, -FRAC_PI_2);
@@ -2688,7 +3783,8 @@ fn migrate_legacy_207tel_ring_objects(runner: &mut Runner) {
 
     // 3. Ensure the single real bidirectional `DOR_TEL14` door exists flush in the north wall and
     //    self-heal any stale-locked ring door (unlock + open + restore weapons) when no active
-    //    1v1 cage bout is currently underway!
+    //    1v1 cage bout is currently underway, then repair `pr_dojo_bcase` bearing (`0.0`) & slide
+    //    position to match the door's open/closed state cleanly!
     let door_id = spawn_telos_ring_door(runner);
     if !is_unarmed_ring_bout(runner) {
         let _ = recover_stale_locked_telos_ring(runner);
@@ -2701,6 +3797,13 @@ fn migrate_legacy_207tel_ring_objects(runner: &mut Runner) {
             d.visible_model = 1;
         }
     }
+    let door_open = runner
+        .server
+        .area
+        .as_ref()
+        .and_then(|a| a.get(ObjectId(door_id)))
+        .is_some_and(|t| matches!(t, Thing::Door(d) if d.open_state != crate::door::CLOSED));
+    sync_telos_dojo_bookcase_pose(runner, door_open);
 
     // 4. Relocate any legacy ring NPCs cleanly to their new Octagon Cage perimeter spots (while
     //    leaving any active hostile fighter already inside the new octagon undisturbed).
@@ -2731,7 +3834,7 @@ fn migrate_legacy_207tel_ring_objects(runner: &mut Runner) {
     // 5. If a legacy save had the Exile inside any older ring layout (e.g. `[62, -24]`,
     //    `[28.5, -10.2]`, `[28.5, -2.5]`, or `000020 - Game19`'s `[27.468, -12.078]`), rescue them
     //    cleanly to `TEL_RING_ENTRY_LAND` while leaving an Exile already saved inside the new
-    //    connected Octagon undisturbed!
+    //    2-Chamber Fight Dojo (including East Octagon `X in [34.55..43.85]`) undisturbed!
     let exile_id = crate::disturbances::exile_pc(runner);
     if let Some(exile) = exile_id {
         let cur = runner
@@ -2739,7 +3842,7 @@ fn migrate_legacy_207tel_ring_objects(runner: &mut Runner) {
             .map(|c| c.data.object.position())
             .unwrap_or(TEL_CANTINA_RETURN);
         let in_north_ring_zone = cur[0] >= 18.0 && cur[1] > -19.0;
-        if cur[0] > 42.0
+        if cur[0] > 48.0
             || (in_north_ring_zone && (old_ring_migrated || !is_inside_telos_ring_octagon(cur)))
         {
             teleport_creature(runner, exile, TEL_RING_ENTRY_LAND, FRAC_PI_2);
@@ -2761,7 +3864,7 @@ fn migrate_legacy_207tel_ring_objects(runner: &mut Runner) {
             .creature_of(cid)
             .map(|c| c.data.object.position())
             .unwrap_or(TEL_CANTINA_RETURN);
-        let trapped_north = cur[0] > 42.0
+        let trapped_north = cur[0] > 48.0
             || (cur[0] >= 18.0
                 && cur[1] > -19.0
                 && (old_ring_migrated || !is_inside_telos_ring_octagon(cur) || is_unarmed_ring_bout(runner)));
@@ -2945,6 +4048,19 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
                 "",
                 "",
             );
+            // Secret sliding 3951 BBY holo-archive bookcase latch flush along `Y = -19.30` (`bearing = 0.0`)!
+            spawn_placeable(
+                runner,
+                "pr_dojo_bcase",
+                TPL_DOJO_BOOKCASE,
+                "Archive Bookcase",
+                PLC_APP_BOOKCASE,
+                TEL_DOJO_BOOKCASE_POS,
+                0.0,
+                true,
+                S_OBJ_DOJO_BOOKCASE,
+                "",
+            );
             spawn_telos_ring_door(runner);
             // 3. Enclosed Adjoining North Citadel Octagon Cage Room + Vestibule Tunnel
             spawn_placeable(
@@ -3030,7 +4146,7 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
                 8,
                 400,
             );
-            spawned += 9;
+            spawned += 10;
         }
         "601dan" => {
             // Keep the Dantooine Ebon Hawk Landing Pad 100% clean (no holoterminal / swoop clutter!).
@@ -3746,7 +4862,7 @@ pub fn build_telos_announcer_dlg() -> Dlg {
             "WHAT A KNOCKOUT! WE HAVE A NEW TELOS CANTINA CHAMPION! Take that title off-world to Dantooine, Onderon, and Nar Shaddaa--or pick any rematch on the Telos slate!",
             VO_DUROS_GREET_2,
             "",
-            vec![rlink(0), rlink(1), rlink(2), rlink(3), rlink(9), rlink(4)],
+            vec![rlink(0), rlink(1), rlink(2), rlink(3), rlink(10), rlink(9), rlink(4)],
         ),
         // E1: Welcome & Live Telos Ladder Slate (Duros speech)
         voiced_entry(
@@ -3758,6 +4874,7 @@ pub fn build_telos_announcer_dlg() -> Dlg {
                 link(1, S_UFC_CAN_T2),
                 link(2, S_UFC_CAN_T3),
                 link(3, S_UFC_CAN_T4),
+                rlink(10),
                 rlink(9),
                 rlink(4),
             ],
@@ -3790,6 +4907,20 @@ pub fn build_telos_announcer_dlg() -> Dlg {
             S_UFC_STAGE4,
             vec![rlink(8)],
         ),
+        // E6: Party Relay Cage-Match Rules (Rule 10 staged empty sound for pr_w6_ufc_09; Rule 12/13 concise 2 sentences)
+        voiced_entry(
+            DOJO_RELAY_RULES_LINE,
+            "",
+            "",
+            vec![
+                rlink(0),
+                link(1, S_UFC_CAN_T2),
+                link(2, S_UFC_CAN_T3),
+                link(3, S_UFC_CAN_T4),
+                rlink(9),
+                rlink(4),
+            ],
+        ),
     ];
     let replies = vec![
         reply_node("[Bout 1 - Bare-Handed] Sign me up against Iron-Knuckle Torv!", "", vec![rlink(2)]),
@@ -3802,6 +4933,7 @@ pub fn build_telos_announcer_dlg() -> Dlg {
         reply_node("[Raise Fists - FIGHT!]", S_UFC_FIGHT3, vec![]),
         reply_node("[Raise Fists - FIGHT!]", S_UFC_FIGHT4, vec![]),
         reply_node("I'm stepping back out to the Cantina.", S_UFC_RING_RET, vec![]),
+        reply_node("How do the Party Relay rules work?", "", vec![rlink(6)]),
     ];
     let mut dlg = wrap_dlg(vec![link(0, S_UFC_IS_T4), rlink(1)], entries, replies);
     dlg.end_conversation = res(S_UFC_ABORT);
@@ -4089,9 +5221,17 @@ mod tests {
             let vo = String::from_utf8_lossy(&e.sound);
             let vo = vo.trim_end_matches('\0');
             assert!(vo.len() <= 16, "{name} E{ei}: VO resref >16 bytes: {vo}");
-            assert!(!vo.is_empty(), "{name} E{ei}: every Phase A NPC entry must be voiced!");
-            assert_eq!(e.no_vo, 0, "{name} E{ei}: voiced entry must have no_vo == 0");
-            assert_eq!(e.sound_exists, 1, "{name} E{ei}: voiced entry must have sound_exists == 1");
+            // Wave 6 Rule 10 staged entry (Jax Vorn E6 Party Relay rules) stays strictly empty-sound
+            // until Lane C synthesizes pr_w6_ufc_09.{wav,lip}; all legacy Phase A entries stay voiced.
+            if name == DLG_TEL_ANN && ei == 6 {
+                assert!(vo.is_empty(), "{name} E{ei}: Wave 6 Rule 10 entry must have empty sound");
+                assert_eq!(e.no_vo, 1, "{name} E{ei}: Rule 10 staged entry must have no_vo == 1");
+                assert_eq!(e.sound_exists, 0, "{name} E{ei}: Rule 10 staged entry must have sound_exists == 0");
+            } else {
+                assert!(!vo.is_empty(), "{name} E{ei}: every Phase A NPC entry must be voiced!");
+                assert_eq!(e.no_vo, 0, "{name} E{ei}: voiced entry must have no_vo == 0");
+                assert_eq!(e.sound_exists, 1, "{name} E{ei}: voiced entry must have sound_exists == 1");
+            }
             for l in &e.links {
                 assert!((l.index as usize) < dlg.replies.len(), "{name} E{ei}: reply link out of bounds");
             }
@@ -4132,22 +5272,28 @@ mod tests {
         }
         for tpl in [
             TPL_HOLONET, TPL_STALL_SPICE, TPL_STALL_ARMS, TPL_ARCH, TPL_CRATES, TPL_PYLON,
-            TPL_TEL_RING_ROOM, TPL_RING_DOOR, TPL_RING_SCREEN,
+            TPL_TEL_RING_ROOM, TPL_RING_DOOR, TPL_RING_SCREEN, TPL_DOJO_BOOKCASE,
         ] {
             assert!(tpl.len() <= 16 && tpl.is_ascii(), "Template ResRef {tpl} exceeds 16-byte Odyssey CResRef limit");
         }
         for g in [
             GLOBAL_HN_VISITED, GLOBAL_NAR_PICKPOCK, GLOBAL_UFC_TEL, GLOBAL_UFC_TEL_TIER,
             GLOBAL_UFC_DAN, GLOBAL_UFC_OND, GLOBAL_UFC_NAR, GLOBAL_UFC_RANK,
+            GLOBAL_UFC_RLY_MASK, GLOBAL_UFC_DOJO_IDX,
         ] {
             assert!(g.len() <= 21, "Global {g} exceeds 21-byte GLOBALVARS.res limit");
         }
-        // Verify Jax Vorn (Duros) speaks strictly authentic KOTOR II Duros speech (`avo_duro*`)!
+        // Verify Jax Vorn (Duros) E0..=E5 speak strictly authentic KOTOR II Duros speech (`avo_duro*`),
+        // and Wave 6 E6 (Party Relay rules) obeys Rule 10 empty-sound staging!
         let ann_dlg = build_telos_announcer_dlg();
         for (ei, e) in ann_dlg.entries.iter().enumerate() {
             let vo = String::from_utf8_lossy(&e.sound);
             let vo = vo.trim_end_matches('\0');
-            assert!(vo.starts_with("avo_duro"), "Jax Vorn E{ei} must speak Duros VO, got {vo}");
+            if ei == 6 {
+                assert!(vo.is_empty(), "Jax Vorn E6 must keep Rule 10 empty sound, got {vo}");
+            } else {
+                assert!(vo.starts_with("avo_duro"), "Jax Vorn E{ei} must speak Duros VO, got {vo}");
+            }
         }
     }
 
@@ -4546,19 +5692,29 @@ mod tests {
         assert!(((kp[0] - ap[0]).powi(2) + (kp[1] - ap[1]).powi(2)).sqrt() > 0.5, "companions must not stack: kreia={kp:?} atton={ap:?}");
         assert!((tp[0] - t3_cantina_pos[0]).abs() < 0.02 && (tp[1] - t3_cantina_pos[1]).abs() < 0.02);
 
-        // Exile saved ALREADY inside NEW octagon `[27.2, -12.4, 10.20]` MUST NOT be yanked back!
-        let inside_new_oct = [27.2f32, -12.4, TEL_RING_Z];
-        teleport_creature(&mut r, exile, inside_new_oct, 0.0);
-        // Corrupt door lock/static flags & verify unconditional repair when not in a bout!
-        if let Some(Thing::Door(d)) = r.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(door_id)) {
-            d.locked = 1;
-            d.is_static = 1;
+        // Exile saved ALREADY inside Chamber 1 Lobby (`[27.2, -12.4]`) OR East Octagon east side
+        // (`[43.50, -13.50]`, `42.0..43.85`) MUST NOT be falsely ejected!
+        for safe_spot in [[27.2f32, -12.4, TEL_RING_Z], [43.50f32, -13.50, TEL_RING_Z]] {
+            teleport_creature(&mut r, exile, safe_spot, 0.0);
+            if let Some(Thing::Door(d)) = r.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(door_id)) {
+                d.locked = 1;
+                d.is_static = 1;
+            }
+            migrate_legacy_207tel_ring_objects(&mut r);
+            let pc_after = r.creature_of(exile).unwrap().data.object.position();
+            assert!(
+                (pc_after[0] - safe_spot[0]).abs() < 0.02 && (pc_after[1] - safe_spot[1]).abs() < 0.02,
+                "Exile saved at valid 2-chamber spot {safe_spot:?} must NOT be yanked back, got {pc_after:?}"
+            );
         }
+        // Legacy `[28.80, -9.90]` behind Chamber 1's north wall (`Y = -11.2`) IS rescued cleanly!
+        teleport_creature(&mut r, exile, [28.80, -9.90, TEL_RING_Z], 0.0);
         migrate_legacy_207tel_ring_objects(&mut r);
-        let pc_after = r.creature_of(exile).unwrap().data.object.position();
+        let rescued_behind = r.creature_of(exile).unwrap().data.object.position();
         assert!(
-            (pc_after[0] - inside_new_oct[0]).abs() < 0.02 && (pc_after[1] - inside_new_oct[1]).abs() < 0.02,
-            "Exile saved inside new octagon must NOT be yanked back to entry land, got {pc_after:?}"
+            (rescued_behind[0] - TEL_RING_ENTRY_LAND[0]).abs() < 0.05
+                && (rescued_behind[1] - TEL_RING_ENTRY_LAND[1]).abs() < 0.05,
+            "legacy save behind Chamber 1 north wall must rescue cleanly, got {rescued_behind:?}"
         );
         if let Some(Thing::Door(d)) = r.server.area.as_ref().unwrap().get(ObjectId(door_id)) {
             assert_eq!(d.locked, 0, "idle cage door must be unlocked after migration");
@@ -4637,48 +5793,97 @@ mod tests {
             {
                 let area = lr.server.area.as_ref().unwrap();
                 let wm = &area.walkmesh;
+                // Verify `pr_tel_ring_room` perimeter edges are chained strictly head-to-tail (Entry #112)!
+                let dojo_room = wm
+                    .rooms
+                    .iter()
+                    .find(|rm| rm.model.as_str().eq_ignore_ascii_case("pr_tel_ring_room"))
+                    .and_then(|rm| rm.walkmesh.as_ref())
+                    .expect("pr_tel_ring_room walkmesh");
+                assert_eq!(dojo_room.perimeters, vec![dojo_room.edges.len() as u32]);
+                assert!(dojo_room.edges.len() >= 18);
+                for idx in 0..dojo_room.edges.len() {
+                    let e0 = dojo_room.edges[idx].edge as usize;
+                    let e1 = dojo_room.edges[(idx + 1) % dojo_room.edges.len()].edge as usize;
+                    let v_end = dojo_room.faces[e0 / 3][((e0 % 3) + 1) % 3];
+                    let v_start = dojo_room.faces[e1 / 3][e1 % 3];
+                    assert_eq!(v_end, v_start, "perimeter edge {idx} not chained head-to-tail!");
+                }
+                // Verify Chamber 2 East Octagon (`[39.20, -13.50]`, apothem 4.65 m) walkability & outer wall block!
                 for k in 0..8 {
                     let ang = (k as f32) * FRAC_PI_4;
                     let inside = [
-                        TEL_RING_CENTER[0] + 4.40 * ang.cos(),
-                        TEL_RING_CENTER[1] + 4.40 * ang.sin(),
+                        TEL_OCTAGON_CENTER[0] + 4.40 * ang.cos(),
+                        TEL_OCTAGON_CENTER[1] + 4.40 * ang.sin(),
                         TEL_RING_Z + 0.3,
                     ];
                     assert!(
                         wm.position_walkable(inside).unwrap_or(false),
-                        "angle {} deg at r=4.40m must be walkable inside octagon",
+                        "East Octagon angle {} deg at r=4.40m must be walkable",
                         k * 45
                     );
-                    if k != 6 {
+                    if k != 4 {
+                        // k=4 (180 deg) opens West into the East Archway! All other 7 sides block at r=5.10 m.
                         let outside = [
-                            TEL_RING_CENTER[0] + 5.10 * ang.cos(),
-                            TEL_RING_CENTER[1] + 5.10 * ang.sin(),
+                            TEL_OCTAGON_CENTER[0] + 5.10 * ang.cos(),
+                            TEL_OCTAGON_CENTER[1] + 5.10 * ang.sin(),
                             TEL_RING_Z + 0.3,
                         ];
                         assert!(
                             !wm.position_walkable(outside).unwrap_or(false),
-                            "angle {} deg at r=5.10m must be blocked by non-walkable cage skirt",
+                            "East Octagon angle {} deg at r=5.10m must be blocked by cage wall",
                             k * 45
                         );
                     }
                 }
-                // Entire connecting corridor from Cantina (`-21.2`) through doorway (`-19.5`) into Ring (`-15.8`) is walkable!
-                for y in [-21.2f32, -20.4, -20.1, -19.5, -18.5, -17.5, -16.5, -15.8] {
+                // Entire connecting corridor from Cantina (`-21.2`) through doorway (`-19.3`) into Chamber 1 (`-15.8`) is walkable!
+                for y in [-21.2f32, -20.4, -20.1, -19.5, -19.3, -18.5, -17.5, -16.5, -15.8] {
                     assert!(
                         wm.position_walkable([28.80, y, TEL_RING_Z + 0.3]).unwrap_or(false),
                         "corridor point [28.80, {y}] must be walkable"
                     );
                 }
-                // Flanking West/East of corridor is blocked!
+                // Flanking West/East of South vestibule & north of Chamber 1 (`Y = -10.5`) are blocked!
                 for blocked_pt in [
-                    [27.0, -18.5, TEL_RING_Z + 0.3],
-                    [30.6, -18.5, TEL_RING_Z + 0.3],
+                    [27.0, -19.5, TEL_RING_Z + 0.3],
+                    [30.6, -19.5, TEL_RING_Z + 0.3],
+                    [28.8, -10.5, TEL_RING_Z + 0.3],
+                    [23.5, -15.0, TEL_RING_Z + 0.3],
                 ] {
-                    assert!(!wm.position_walkable(blocked_pt).unwrap_or(false), "corridor side {blocked_pt:?} must be blocked");
+                    assert!(!wm.position_walkable(blocked_pt).unwrap_or(false), "exterior point {blocked_pt:?} must be blocked");
                 }
-                // When door is CLOSED: `test_direct_line_hit` MUST be blocked in BOTH directions!
+                // Chamber 1 Lobby (`[28.80, -13.85]`) -> East Archway (`[33.60..34.55, -13.85]`) -> East Octagon (`[41.70, -13.85]`):
+                // MUST be `DirectLine::Clear` in BOTH directions including continuous 2.8 cm micro-steps!
                 let walker = tsl_walkmesh::Walker::new(0, 0.35, 0.5, 1.8);
                 let mut hit_info = tsl_walkmesh::WalkHitInfo::new();
+                let lobby_arch_start = [28.80f32, -13.85, TEL_RING_Z];
+                let oct_arch_end = [41.70f32, -13.85, TEL_RING_Z];
+                assert_eq!(
+                    crate::direct_line::test_direct_line_hit(area, &walker, lobby_arch_start, oct_arch_end, 0.35, 1.8, &mut hit_info),
+                    Ok(tsl_walkmesh::DirectLine::Clear),
+                    "East Archway Lobby -> East Octagon must be DirectLine::Clear"
+                );
+                assert_eq!(
+                    crate::direct_line::test_direct_line_hit(area, &walker, oct_arch_end, lobby_arch_start, 0.35, 1.8, &mut hit_info),
+                    Ok(tsl_walkmesh::DirectLine::Clear),
+                    "East Archway East Octagon -> Lobby must be DirectLine::Clear"
+                );
+                let mut x = 28.80f32;
+                while x < 41.70 {
+                    let nx = (x + 0.028).min(41.70);
+                    let res = crate::direct_line::test_direct_line_hit(
+                        area,
+                        &walker,
+                        [x, -13.85, TEL_RING_Z],
+                        [nx, -13.85, TEL_RING_Z],
+                        0.35,
+                        1.8,
+                        &mut hit_info,
+                    );
+                    assert_eq!(res, Ok(tsl_walkmesh::DirectLine::Clear), "archway micro-step {x:.3}->{nx:.3} blocked: {hit_info:?}");
+                    x = nx;
+                }
+                // When door is CLOSED: `test_direct_line_hit` MUST be blocked in BOTH directions!
                 let fwd_closed = crate::direct_line::test_direct_line_hit(area, &walker, cantina_pt, ring_pt, 0.35, 1.8, &mut hit_info);
                 let rev_closed = crate::direct_line::test_direct_line_hit(area, &walker, ring_pt, cantina_pt, 0.35, 1.8, &mut hit_info);
                 assert_eq!(fwd_closed, Ok(tsl_walkmesh::DirectLine::Object), "closed DOR_TEL14 must block Cantina -> Ring");
@@ -4860,13 +6065,19 @@ mod tests {
             assert_ne!(d.open_state, crate::door::CLOSED, "yield must open cage door");
         }
 
-        // Losing an Unarmed Ring Bout (`abort_unarmed_ring_bout_on_ko`) MUST clamp Exile to 1 HP,
-        // stand down the hostile fighter cleanly, restore stowed weapons, and unlock/open `pr_tel_ring_dr`!
+        // Losing an Unarmed Ring Bout (`abort_unarmed_ring_bout_on_ko`) relays through conscious
+        // companions (Exile -> Kreia -> Atton) and on final squad KO clamps everyone to 1 HP,
+        // stands down the hostile fighter cleanly, restores stowed weapons, and unlocks/opens `pr_tel_ring_dr`!
         run_custom_dialogue_script(&mut r, S_UFC_STAGE1, torv);
         run_custom_dialogue_script(&mut r, S_UFC_FIGHT1, torv);
         assert!(is_unarmed_ring_bout(&r));
-        assert!(abort_unarmed_ring_bout_on_ko(&mut r));
-        assert!(!is_unarmed_ring_bout(&r));
+        let mut ko_rounds = 0u8;
+        while is_unarmed_ring_bout(&r) && ko_rounds < 4 {
+            assert!(abort_unarmed_ring_bout_on_ko(&mut r));
+            ko_rounds += 1;
+        }
+        assert!(!is_unarmed_ring_bout(&r), "squad KO must conclude bout cleanly");
+        assert!(ko_rounds >= 1 && ko_rounds <= 3, "relay must run 1..=3 rounds, ran {ko_rounds}");
         assert_eq!(r.creature_of(exile).unwrap().data.object.current_hp, 1, "KO abort must clamp Exile to 1 HP");
         assert_eq!(r.creature_of(torv).unwrap().data.stats.faction, FACTION_STANDARD_NEUTRAL, "KO abort must neutralize opponent");
         let eq_after_ko = &r.creature_of(exile).unwrap().data.equipment;
@@ -5085,20 +6296,26 @@ mod tests {
                 assert_eq!(d.locked, 1, "Bout {tier_idx}: ring door locked during active bout");
             }
 
-            // On Bout 1, also prove Classic Combat Exile KO (`try_yield_unarmed_fighter(exile)`)
-            // clamps Exile to 1 HP, stands down Torv, unlocks/opens door, and restores weapons!
+            // On Bout 1, prove Entry #71 Party Relay KO: Exile KO clamps Exile to 1 HP & hands off
+            // to conscious companion Atton against a 100%-HP Torv; Atton KO triggers full-squad KO
+            // fade-to-black, stands down Torv, unlocks/opens door, and restores stowed weapons at 1 HP!
             if tier_idx == 1 {
                 assert!(try_yield_unarmed_fighter(&mut r, exile), "Exile KO in active bout must be non-lethal");
+                assert!(is_unarmed_ring_bout(&r), "Relay bout must stay active when Atton is conscious");
+                assert_eq!(r.creature_of(exile).unwrap().data.object.current_hp, 1);
+                assert_eq!(r.server.party.controlled_creature(), atton_id.0, "Relay must hand control to Atton");
+                assert!(try_yield_unarmed_fighter(&mut r, atton_id.0), "Atton KO must finish 2-member relay non-lethally");
                 assert!(!is_unarmed_ring_bout(&r));
                 assert_eq!(r.creature_of(exile).unwrap().data.object.current_hp, 1);
+                assert_eq!(r.creature_of(atton_id.0).unwrap().data.object.current_hp, 1);
                 assert_eq!(r.creature_of(fid).unwrap().data.stats.faction, FACTION_STANDARD_NEUTRAL);
                 if let Some(Thing::Door(d)) = r.server.area.as_ref().unwrap().get(ObjectId(door_id)) {
-                    assert_eq!(d.locked, 0, "Exile KO must unlock ring door");
-                    assert_ne!(d.open_state, crate::door::CLOSED, "Exile KO must open ring door");
+                    assert_eq!(d.locked, 0, "Full-squad KO must unlock ring door");
+                    assert_ne!(d.open_state, crate::door::CLOSED, "Full-squad KO must open ring door");
                 }
                 assert!(
                     r.creature_of(exile).unwrap().data.equipment.iter().any(|(s, it)| *s == SLOT_RIGHTWEAPON && it.object.id == mh_id),
-                    "Exile KO must restore stowed weapons"
+                    "Full-squad KO must restore stowed weapons"
                 );
                 // Re-enter Bout 1 cleanly for Victory!
                 run_custom_dialogue_script(&mut r, S_UFC_FIGHT1, ann_id);
@@ -5250,6 +6467,565 @@ mod tests {
         assert!(
             !area.walkmeshes.contains_key(&ObjectId(rm_id)),
             "carrier walkmesh must be stripped from pr_tel_ring_rm"
+        );
+    }
+
+    #[test]
+    fn party_relay_core_and_full_three_member_cage_relay_fade_and_weapon_restore() {
+        // 1. Pure generic relay core (Entry #107 portability boundary).
+        let roster3 = [
+            RelaySlotStatus { slot: 0, creature_id: 100, conscious: true, already_kod: false },
+            RelaySlotStatus { slot: 1, creature_id: 200, conscious: true, already_kod: false },
+            RelaySlotStatus { slot: 2, creature_id: 300, conscious: true, already_kod: false },
+        ];
+        assert_eq!(
+            decide_party_relay_on_ko(0, 0, &roster3),
+            RelayKoDecision::NextContestant {
+                next_slot: 1,
+                next_creature_id: 200,
+                updated_ko_mask: 0b001,
+            }
+        );
+        assert_eq!(
+            decide_party_relay_on_ko(1, 0b001, &roster3),
+            RelayKoDecision::NextContestant {
+                next_slot: 2,
+                next_creature_id: 300,
+                updated_ko_mask: 0b011,
+            }
+        );
+        assert_eq!(
+            decide_party_relay_on_ko(2, 0b011, &roster3),
+            RelayKoDecision::SquadEliminated { updated_ko_mask: 0b111 }
+        );
+
+        // 2. Full 3-person Party Relay E2E in `207tel` (Exile -> Atton -> Kreia) with weapons on ALL 3!
+        let mut r = minimal_runner("207tel");
+        ensure_module_spawns(&mut r);
+        let exile = crate::disturbances::exile_pc(&r).expect("exile");
+        let torv = find_creature_by_tag(&r, TAG_TORV).expect("Torv");
+        let door_id = find_door_by_tag(&r, TAG_TEL_RING_DOOR).expect("DOR_TEL14");
+
+        let mut add_companion = |tag: &[u8], hp: u32| -> u32 {
+            let cid = r.server.ids.allocate(false);
+            let mut npc = tsl_world::Creature::new(cid);
+            npc.object.tag = tag.to_vec();
+            npc.party_member = 1;
+            npc.object.max_hp = hp;
+            npc.object.current_hp = hp;
+            npc.current_hit_points_read = hp as i16;
+            npc.object.set_position(TEL_CANTINA_RETURN.map(f32::to_bits), false);
+            r.server.register_creature(npc, None);
+            r.server.party.creatures.push(cid.0);
+            cid.0
+        };
+        let atton = add_companion(b"atton", 140);
+        let kreia = add_companion(b"kreia", 130);
+        // Realistic KOTOR II layout: `npcs = [-1, 0, 6]` (Exile=-1, Atton=0, Kreia=6) parallel to
+        // `creatures = [exile, atton, kreia]`, while `client_slots` starts members-first / reversed
+        // (`[kreia, atton, exile]`) and `party.table` tracks live `PARTYTABLE.res` leader state!
+        r.server.party.client_slots = vec![kreia, atton, exile];
+        r.server.party.npcs = vec![-1, 0, 6];
+        r.server.party.table = Some(tsl_formats::save::PartyTable {
+            pc_name: "Exile".to_string(),
+            credits: 0,
+            components: 0,
+            chemicals: 0,
+            swoop_times: [0; 3],
+            xp_pool: 0,
+            seconds_played: 0,
+            controlled_npc: -1,
+            solo_mode: false,
+            cheat_used: 0,
+            members: vec![
+                tsl_formats::save::party::Member { npc: 0, is_leader: false },
+                tsl_formats::save::party::Member { npc: 6, is_leader: false },
+            ],
+            puppets: Vec::new(),
+            npcs: Vec::new(),
+            puppets_available: Vec::new(),
+            influence: Vec::new(),
+            ai_state: 0,
+            follow_state: 0,
+            galaxy_map: None,
+            pazaak_cards: Vec::new(),
+            pazaak_side_deck: Vec::new(),
+            tutorials_shown: Vec::new(),
+            last_gui_panel: 0,
+            cost_multipliers: Vec::new(),
+            journal_sort_order: 0,
+            journal: Vec::new(),
+            feedback_log: Vec::new(),
+            dialogue_log: Vec::new(),
+            combat_log: Vec::new(),
+        });
+
+        let mut equip_weapon = |owner: u32, slot: u32, tag: &[u8]| -> ObjectId {
+            let wid = r.server.ids.allocate(false);
+            let mut item = tsl_world::Item::new(wid);
+            item.object.tag = tag.to_vec();
+            if let Some(Thing::Creature(c)) = r.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(owner)) {
+                c.data.equipment.push((slot, item));
+            }
+            wid
+        };
+        let ex_mh = equip_weapon(exile, SLOT_RIGHTWEAPON, b"ex_saber_r");
+        let ex_oh = equip_weapon(exile, SLOT_LEFTWEAPON, b"ex_saber_l");
+        let at_mh = equip_weapon(atton, SLOT_RIGHTWEAPON, b"at_blast_r");
+        let at_oh = equip_weapon(atton, SLOT_LEFTWEAPON, b"at_blast_l");
+        let kr_mh = equip_weapon(kreia, SLOT_RIGHTWEAPON, b"kr_saber_r");
+
+        // Start Bout 1 (Torv) -> IntroTorv campy announcer cue (Rule 10 empty sound) & Exile leads!
+        r.server.barks.said.clear();
+        run_custom_dialogue_script(&mut r, S_UFC_FIGHT1, torv);
+        assert!(is_unarmed_ring_bout(&r));
+        assert_eq!(r.server.party.controlled_creature(), exile);
+        assert_eq!(r.server.party.client_slots[0], exile);
+        assert_eq!(r.server.party.leader_npc(), -1);
+        assert_eq!(r.server.party.table.as_ref().unwrap().controlled_npc, -1);
+        assert!(r.server.barks.said.iter().any(|s| matches!(
+            s,
+            crate::barks::Said::OneLiner { text, sound, .. }
+                if String::from_utf8_lossy(text) == AnnouncerCue::IntroTorv.line() && sound.is_empty()
+        )));
+
+        // MidBoutHype MUST NOT fire while Torv is >= 55% HP.
+        r.server.barks.said.clear();
+        tick_bazaar_patrol(&mut r, 2.0);
+        assert!(!r.server.barks.said.iter().any(|s| matches!(
+            s,
+            crate::barks::Said::OneLiner { text, .. }
+                if String::from_utf8_lossy(text) == AnnouncerCue::MidBoutHype.line()
+        )));
+        assert_eq!(get_global(&r, GLOBAL_UFC_RLY_MASK) & RLY_HYPE_FIRED, 0);
+
+        // Chip Torv down to 35 HP (< 55% max HP) -> MidBoutHype fires STRICTLY ONCE via bit 7 (0x80)!
+        let torv_max = r.creature_of(torv).unwrap().data.object.max_hp;
+        if let Some(Thing::Creature(c)) = r.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(torv)) {
+            c.data.object.current_hp = 35;
+            c.data.current_hit_points_read = 35;
+        }
+        teleport_creature(&mut r, torv, [29.0, -11.0, TEL_RING_Z], 0.0);
+        r.server.barks.said.clear();
+        tick_bazaar_patrol(&mut r, 3.0);
+        assert!(r.server.barks.said.iter().any(|s| matches!(
+            s,
+            crate::barks::Said::OneLiner { text, sound, .. }
+                if String::from_utf8_lossy(text) == AnnouncerCue::MidBoutHype.line() && sound.is_empty()
+        )));
+        assert_ne!(get_global(&r, GLOBAL_UFC_RLY_MASK) & RLY_HYPE_FIRED, 0);
+        r.server.barks.said.clear();
+        tick_bazaar_patrol(&mut r, 4.0);
+        assert!(
+            !r.server.barks.said.iter().any(|s| matches!(
+                s,
+                crate::barks::Said::OneLiner { text, .. }
+                    if String::from_utf8_lossy(text) == AnnouncerCue::MidBoutHype.line()
+            )),
+            "MidBoutHype must fire strictly once per bout round"
+        );
+
+        // Parked bystander DoT guard: parked Atton hitting 0 HP outside the cage must clamp Atton
+        // to 1 HP WITHOUT falsely KO'ing healthy active cage fighter Exile or healing Torv!
+        if let Some(Thing::Creature(c)) = r.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(atton)) {
+            c.data.object.current_hp = 0;
+            c.data.current_hit_points_read = 0;
+        }
+        r.server.barks.said.clear();
+        assert!(try_yield_unarmed_fighter(&mut r, atton), "parked bystander 0-HP must stay non-lethal");
+        assert_eq!(r.creature_of(atton).unwrap().data.object.current_hp, 1, "parked bystander clamped to 1 HP");
+        assert_eq!(r.server.party.controlled_creature(), exile, "Exile must stay active cage fighter");
+        assert_eq!(active_telos_ring_fighter(&r), Some(exile));
+        assert_eq!(r.creature_of(torv).unwrap().data.object.current_hp, 35, "Torv must NOT prematurely reset");
+        assert!(!r.server.barks.said.iter().any(|s| matches!(
+            s,
+            crate::barks::Said::OneLiner { text, .. }
+                if String::from_utf8_lossy(text) == AnnouncerCue::NextContestant.line()
+        )));
+        // Restore Atton to full HP before Round 1 -> Round 2 relay.
+        if let Some(Thing::Creature(c)) = r.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(atton)) {
+            c.data.object.current_hp = 140;
+            c.data.current_hit_points_read = 140;
+        }
+
+        // --- ROUND 1 KO: Exile drops -> Atton (NPC 0) steps in! ---
+        r.server.barks.said.clear();
+        assert!(abort_unarmed_ring_bout_on_ko(&mut r));
+        assert!(is_unarmed_ring_bout(&r), "Bout must continue with Atton stepping in");
+        assert_eq!(r.creature_of(exile).unwrap().data.object.current_hp, 1, "Exile clamped at 1 HP");
+        assert_eq!(r.creature_of(torv).unwrap().data.object.current_hp, torv_max, "Torv MUST reset to 100% FULL HP");
+        assert_eq!(r.server.party.controlled_creature(), atton, "Active control must shift to Atton");
+        assert_eq!(r.server.party.client_slots[0], atton, "set_party_leader(0) rotated Atton to slot 0");
+        assert_eq!(r.server.party.leader_npc(), 0, "PARTYTABLE leader must be Atton (0)");
+        assert_eq!(r.server.party.table.as_ref().unwrap().controlled_npc, 0, "PARTYTABLE controlled_npc must be 0 (Atton)");
+        assert_eq!(active_telos_ring_fighter(&r), Some(atton));
+        assert_eq!(get_global(&r, GLOBAL_UFC_RLY_MASK) & RLY_HYPE_FIRED, 0, "fresh relay round clears MidBoutHype bit");
+        assert!(r.creature_of(atton).unwrap().data.equipment.is_empty(), "Atton weapons must stow cleanly");
+        let at_pos = r.creature_of(atton).unwrap().data.object.position();
+        let tv_pos = r.creature_of(torv).unwrap().data.object.position();
+        assert!((at_pos[0] - TEL_RING_CORNER_CHALLENGER[0]).abs() < 0.05, "Atton teleported to fresh challenger corner");
+        assert!((tv_pos[0] - TEL_RING_CORNER_DEFENDER[0]).abs() < 0.05, "Torv teleported to fresh defender corner");
+        assert!(r.creature_of(exile).unwrap().data.object.position()[1] <= -20.2, "KO'd Exile parked in Dojo lounge");
+        assert!(r.server.barks.said.iter().any(|s| matches!(
+            s,
+            crate::barks::Said::OneLiner { text, sound, .. }
+                if String::from_utf8_lossy(text) == "AND NOW -- THE NEXT CONTESTANT!!" && sound.is_empty()
+        )));
+
+        // tick_bazaar_patrol MUST keep Atton in control (NEVER yank control back to 1-HP Exile)!
+        tick_bazaar_patrol(&mut r, 5.0);
+        assert_eq!(r.server.party.controlled_creature(), atton, "tick must keep active relay fighter Atton in control");
+        assert_eq!(r.server.party.table.as_ref().unwrap().controlled_npc, 0);
+
+        // Parked KO'd Exile taking DoT while Atton fights must NOT disrupt Atton!
+        assert!(try_yield_unarmed_fighter(&mut r, exile));
+        assert_eq!(r.creature_of(exile).unwrap().data.object.current_hp, 1);
+        assert_eq!(r.server.party.controlled_creature(), atton);
+
+        // --- ROUND 2 KO: Atton drops -> Kreia (NPC 6!) steps in! ---
+        // Even after client_slots rotated to `[atton, exile, kreia]`, `set_controlled_party_fighter`
+        // MUST resolve Kreia's true NPC ID (`6`) via `party.npc_of` (NEVER mis-indexing `party.npcs[1]==0`)!
+        if let Some(Thing::Creature(c)) = r.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(torv)) {
+            c.data.object.current_hp = 50;
+            c.data.current_hit_points_read = 50;
+        }
+        r.server.barks.said.clear();
+        assert!(try_yield_unarmed_fighter(&mut r, atton), "Classic Combat companion KO must trigger relay");
+        assert!(is_unarmed_ring_bout(&r), "Bout must continue with Kreia stepping in");
+        assert_eq!(r.creature_of(atton).unwrap().data.object.current_hp, 1, "Atton clamped at 1 HP");
+        assert_eq!(r.creature_of(torv).unwrap().data.object.current_hp, torv_max, "Torv reset to 100% HP for Kreia");
+        assert_eq!(r.server.party.controlled_creature(), kreia, "Active control must shift to Kreia");
+        assert_eq!(r.server.party.client_slots[0], kreia, "set_party_leader(6) rotated Kreia to slot 0");
+        assert_eq!(r.server.party.leader_npc(), 6, "PARTYTABLE leader must be Kreia (6)");
+        assert_eq!(r.server.party.table.as_ref().unwrap().controlled_npc, 6, "PARTYTABLE controlled_npc must be 6 (Kreia)");
+        assert!(r.creature_of(kreia).unwrap().data.equipment.is_empty(), "Kreia weapon must stow cleanly");
+        assert!(r.server.barks.said.iter().any(|s| matches!(
+            s,
+            crate::barks::Said::OneLiner { text, sound, .. }
+                if String::from_utf8_lossy(text) == "AND NOW -- THE NEXT CONTESTANT!!" && sound.is_empty()
+        )));
+
+        // --- ROUND 3 KO: ALL THREE KO'd -> Fade to black, restore ALL 5 weapons, unlock door, spawn ALL 3 in lounge AT 1 HP! ---
+        r.server.cutscene.started.clear();
+        r.server.barks.said.clear();
+        assert!(abort_unarmed_ring_bout_on_ko(&mut r));
+        assert!(!is_unarmed_ring_bout(&r), "All-3-KO must end bout cleanly");
+        assert!(!r.server.cutscene.started.is_empty(), "All-3-KO must trigger fade-to-black recovery");
+        assert!(!r.server.cutscene.script_fade_out, "Fade-in must never strand screen permanently black");
+        assert_eq!(r.creature_of(torv).unwrap().data.stats.faction, FACTION_STANDARD_NEUTRAL);
+        assert_eq!(r.server.party.controlled_creature(), exile, "Control returns to Exile after squad recovery");
+        assert_eq!(r.server.party.client_slots[0], exile, "set_party_leader(-1) rotated Exile back to slot 0");
+        assert_eq!(r.server.party.leader_npc(), -1, "PARTYTABLE leader returned to Exile (-1)");
+        assert_eq!(r.server.party.table.as_ref().unwrap().controlled_npc, -1, "PARTYTABLE controlled_npc returned to -1 (Exile)");
+        assert_eq!(get_global(&r, GLOBAL_UFC_RLY_MASK) & RLY_HYPE_FIRED, 0, "Bout end clears MidBoutHype bit");
+        if let Some(Thing::Door(d)) = r.server.area.as_ref().unwrap().get(ObjectId(door_id)) {
+            assert_eq!(d.locked, 0, "All-3-KO must unlock cage door");
+            assert_ne!(d.open_state, crate::door::CLOSED, "All-3-KO must open cage door");
+        }
+        // ALL 3 party members MUST wake up together in the Dojo lounge STRICTLY AT 1 HP (NO free heal!)
+        for (idx, &cid) in [exile, atton, kreia].iter().enumerate() {
+            let c = &r.creature_of(cid).unwrap().data;
+            assert_eq!(c.object.current_hp, 1, "slot {idx} must recover strictly at 1 HP (zero free heal!)");
+            let p = c.object.position();
+            let dst = TEL_DOJO_LOUNGE_RECOVERY_SPOTS[idx];
+            assert!((p[0] - dst[0]).abs() < 0.05 && (p[1] - dst[1]).abs() < 0.05, "slot {idx} spawned in Dojo lounge");
+        }
+        // ALL 5 stowed weapons MUST restore to their exact original owners & slots!
+        assert!(r.creature_of(exile).unwrap().data.equipment.iter().any(|(s, it)| *s == SLOT_RIGHTWEAPON && it.object.id == ex_mh));
+        assert!(r.creature_of(exile).unwrap().data.equipment.iter().any(|(s, it)| *s == SLOT_LEFTWEAPON && it.object.id == ex_oh));
+        assert!(r.creature_of(atton).unwrap().data.equipment.iter().any(|(s, it)| *s == SLOT_RIGHTWEAPON && it.object.id == at_mh));
+        assert!(r.creature_of(atton).unwrap().data.equipment.iter().any(|(s, it)| *s == SLOT_LEFTWEAPON && it.object.id == at_oh));
+        assert!(r.creature_of(kreia).unwrap().data.equipment.iter().any(|(s, it)| *s == SLOT_RIGHTWEAPON && it.object.id == kr_mh));
+        assert!(r.server.barks.said.iter().any(|s| matches!(
+            s,
+            crate::barks::Said::OneLiner { text, sound, .. }
+                if String::from_utf8_lossy(text) == AnnouncerCue::SquadDown.line() && sound.is_empty()
+        )));
+
+        // 3. Companion Victory Test: Atton wins Round 2 after Exile is KO'd -> awards tier, restores ALL weapons, keeps Exile at 1 HP!
+        if let Some(Thing::Creature(c)) = r.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(atton)) {
+            c.data.object.current_hp = 140;
+            c.data.current_hit_points_read = 140;
+        }
+        run_custom_dialogue_script(&mut r, S_UFC_FIGHT1, torv);
+        assert!(abort_unarmed_ring_bout_on_ko(&mut r)); // Exile KO -> Atton steps in!
+        assert_eq!(r.server.party.controlled_creature(), atton);
+        r.server.barks.said.clear();
+        assert!(try_yield_unarmed_fighter(&mut r, torv), "Atton defeating Torv must win the bout");
+        assert!(!is_unarmed_ring_bout(&r));
+        assert_eq!(telos_ladder_tier(&r), 1);
+        assert_eq!(r.creature_of(exile).unwrap().data.object.current_hp, 1, "Victory must not grant free heal to KO'd Exile");
+        assert!(r.creature_of(exile).unwrap().data.equipment.iter().any(|(s, it)| *s == SLOT_RIGHTWEAPON && it.object.id == ex_mh));
+        assert!(r.creature_of(atton).unwrap().data.equipment.iter().any(|(s, it)| *s == SLOT_RIGHTWEAPON && it.object.id == at_mh));
+        assert!(r.server.barks.said.iter().any(|s| matches!(
+            s,
+            crate::barks::Said::OneLiner { text, sound, .. }
+                if String::from_utf8_lossy(text) == AnnouncerCue::ChallengerWins.line() && sound.is_empty()
+        )));
+    }
+
+    #[test]
+    fn secret_bookcase_trigger_and_off_duty_fighter_banter_obey_rules_10_12_13() {
+        let mut r = minimal_runner("207tel");
+        ensure_module_spawns(&mut r);
+        let bcase = find_placeable_by_tag(&r, TAG_DOJO_BOOKCASE).expect("pr_dojo_bcase spawned");
+        let door_id = find_door_by_tag(&r, TAG_TEL_RING_DOOR).expect("pr_tel_ring_dr spawned");
+        let torv = find_creature_by_tag(&r, TAG_TORV).expect("Torv");
+
+        // 1. Bookcase spawns flush at `TEL_DOJO_BOOKCASE_POS` (`bearing == 0.0`); clicking opens
+        //    closed door & slides `pr_dojo_bcase` aside to `TEL_DOJO_BOOKCASE_OPEN_POS`, and
+        //    clicking again slides it back flush to `TEL_DOJO_BOOKCASE_POS`!
+        let bcase_pose = |runner: &Runner| -> ([f32; 3], f32) {
+            match runner.server.area.as_ref().unwrap().get(ObjectId(bcase)) {
+                Some(Thing::Placeable(p)) => (p.object.position(), f32::from_bits(p.bearing)),
+                _ => panic!("pr_dojo_bcase missing"),
+            }
+        };
+        let (p0, b0) = bcase_pose(&r);
+        assert!(b0.abs() < 1e-4, "bookcase must spawn flush at bearing 0.0, got {b0}");
+        assert!((p0[0] - TEL_DOJO_BOOKCASE_POS[0]).abs() < 0.02 && (p0[1] - TEL_DOJO_BOOKCASE_POS[1]).abs() < 0.02);
+
+        set_telos_ring_door_locked(&mut r, false, Some(false));
+        assert!(run_custom_object_script(&mut r, S_OBJ_DOJO_BOOKCASE, bcase));
+        assert_ne!(get_global(&r, GLOBAL_UFC_RLY_MASK) & RLY_BOOKCASE_OPEN, 0);
+        if let Some(Thing::Door(d)) = r.server.area.as_ref().unwrap().get(ObjectId(door_id)) {
+            assert_ne!(d.open_state, crate::door::CLOSED, "bookcase trigger must open Fight Dojo door");
+        }
+        let (p_open, b_open) = bcase_pose(&r);
+        assert!(b_open.abs() < 1e-4);
+        assert!(
+            (p_open[0] - TEL_DOJO_BOOKCASE_OPEN_POS[0]).abs() < 0.02
+                && (p_open[1] - TEL_DOJO_BOOKCASE_OPEN_POS[1]).abs() < 0.02,
+            "open bookcase must slide to TEL_DOJO_BOOKCASE_OPEN_POS, got {p_open:?}"
+        );
+
+        // Migration MUST repair a legacy corrupted `FRAC_PI_2` bearing back to `0.0` while keeping open slide synced!
+        if let Some(Thing::Placeable(p)) = r.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(bcase)) {
+            p.bearing = FRAC_PI_2.to_bits();
+        }
+        migrate_legacy_207tel_ring_objects(&mut r);
+        let (p_mig, b_mig) = bcase_pose(&r);
+        assert!(b_mig.abs() < 1e-4, "migration must repair corrupted bookcase bearing to 0.0, got {b_mig}");
+        assert!((p_mig[0] - TEL_DOJO_BOOKCASE_OPEN_POS[0]).abs() < 0.02);
+
+        assert!(run_custom_object_script(&mut r, S_OBJ_DOJO_BOOKCASE, bcase));
+        if let Some(Thing::Door(d)) = r.server.area.as_ref().unwrap().get(ObjectId(door_id)) {
+            assert_eq!(d.open_state, crate::door::CLOSED, "second bookcase toggle must close Fight Dojo door");
+        }
+        let (p_closed, b_closed) = bcase_pose(&r);
+        assert!(b_closed.abs() < 1e-4);
+        assert!(
+            (p_closed[0] - TEL_DOJO_BOOKCASE_POS[0]).abs() < 0.02
+                && (p_closed[1] - TEL_DOJO_BOOKCASE_POS[1]).abs() < 0.02,
+            "closed bookcase must slide back to TEL_DOJO_BOOKCASE_POS, got {p_closed:?}"
+        );
+
+        // Verify Tala clears Lane C's Chamber 1 Echani sparring dummy strike arm at `[29.59, -12.20]`.
+        assert!((TEL_RING_TALA_HOME[0] - 29.59).hypot(TEL_RING_TALA_HOME[1] - (-12.20)) >= 0.50);
+        assert!((TEL_RING_TALA_SHADOW[0] - 29.59).hypot(TEL_RING_TALA_SHADOW[1] - (-12.20)) >= 0.45);
+
+        // 2. Bookcase trigger refuses to unseal cage during an active bout!
+        run_custom_dialogue_script(&mut r, S_UFC_FIGHT1, torv);
+        assert!(!toggle_telos_dojo_bookcase(&mut r, bcase));
+        if let Some(Thing::Door(d)) = r.server.area.as_ref().unwrap().get(ObjectId(door_id)) {
+            assert_eq!(d.locked, 1, "bookcase must NEVER unlock an active cage bout");
+        }
+        assert!(try_yield_unarmed_fighter(&mut r, torv));
+
+        // 3. Off-duty fighter ambient lounging/banter stays silent during Torv's active concession
+        //    conversation, then fires once per 12s bucket with Rule 10 empty sound once idle!
+        assert!(
+            tick_telos_dojo_ambient(&mut r, 12.0).is_none(),
+            "ambient banter must stay silent while Torv's concession dialogue is active"
+        );
+        crate::dialogue::destroy_object(&mut r, torv);
+        r.server.dialogue.gui_state = 0;
+        r.server.dialogue.dialogs.clear();
+
+        r.server.barks.said.clear();
+        let b1 = tick_telos_dojo_ambient(&mut r, 12.0).expect("first banter bucket fires");
+        assert!(tick_telos_dojo_ambient(&mut r, 14.0).is_none(), "same 12s bucket must not spam");
+        let b2 = tick_telos_dojo_ambient(&mut r, 24.5).expect("next 12s bucket fires");
+        assert_ne!(b1.proposed_vo_resref, b2.proposed_vo_resref);
+        assert!(r.server.barks.said.iter().all(|s| match s {
+            crate::barks::Said::OneLiner { sound, text, .. }
+            | crate::barks::Said::Bark { sound, text, .. } => {
+                sound.is_empty() && text.is_ascii()
+            }
+            _ => true,
+        }));
+    }
+
+    #[test]
+    fn dojo_extended_globals_and_vo_acting_notes_zero_vanilla_slots_and_zero_collisions() {
+        // 1. PR_UFC_RLY_MASK & PR_UFC_DOJO_IDX consume ZERO vanilla slots at 1,000/1,000 full table!
+        let mut server = Server::blank_for_test();
+        for i in 0..1000u32 {
+            let k = format!("VAN_SLOT_{i:04}");
+            assert!(globals::add(&mut server.globals, k.as_bytes(), globals::KIND_NUMBER).is_some());
+        }
+        let mut r = Runner::new(server, Definitions::parse("").unwrap());
+        ensure_globals(&mut r);
+        assert_eq!(r.server.globals.counts(), [0, 1000, 0, 0]);
+        set_global(&mut r, GLOBAL_UFC_RLY_MASK, RLY_BOOKCASE_OPEN | RLY_BOUT_ACTIVE | 0b010);
+        set_global(&mut r, GLOBAL_UFC_DOJO_IDX, 7);
+        let gff = tsl_world::save::globals::write_table(&r.server.globals);
+        let mut reloaded = tsl_world::save::globals::new_table();
+        for i in 0..1000u32 {
+            let k = format!("VAN_SLOT_{i:04}");
+            globals::add(&mut reloaded, k.as_bytes(), globals::KIND_NUMBER).unwrap();
+        }
+        tsl_world::save::globals::load(&mut reloaded, &gff).expect("reload GLOBALVARS.res");
+        assert_eq!(reloaded.counts(), [0, 1000, 0, 0]);
+        assert_eq!(
+            globals::get_value_number(&reloaded, GLOBAL_UFC_RLY_MASK.as_bytes()).1,
+            RLY_BOOKCASE_OPEN | RLY_BOUT_ACTIVE | 0b010
+        );
+        assert_eq!(globals::get_value_number(&reloaded, GLOBAL_UFC_DOJO_IDX.as_bytes()).1, 7);
+
+        // 2. Validate all 17 DOJO_VO_ACTING_NOTES: pure ASCII, unique <=16 lowercase resrefs,
+        //    canonical_no_clone=false, >= 40-char stakes-matched directions, 0 pack/override collisions!
+        assert_eq!(DOJO_VO_ACTING_NOTES.len(), 17);
+        let mut seen = std::collections::HashSet::new();
+        for note in DOJO_VO_ACTING_NOTES {
+            assert!(!note.canonical_no_clone);
+            assert!(seen.insert(note.proposed_vo_resref), "duplicate {}", note.proposed_vo_resref);
+            assert!(note.proposed_vo_resref.starts_with("pr_w6_ufc_") || note.proposed_vo_resref.starts_with("pr_ufc_bn_"));
+            assert!(
+                !note.proposed_vo_resref.starts_with("pr_ufc_ann_")
+                    && !note.proposed_vo_resref.starts_with("pr_ufc_ftr_"),
+                "must stay disjoint from Lane C Entry #112 reserved pr_ufc_ann_01..12 / pr_ufc_ftr_01..08"
+            );
+            assert!(matches!(note.dramatic_stakes, "routine" | "tense" | "high_stakes" | "climactic"));
+            assert!(note.acting_direction.is_ascii() && note.acting_direction.len() >= 40);
+            assert!(note.line_text.is_ascii() && !note.line_text.trim().is_empty());
+            assert!(!note.line_text.contains('*') && !note.line_text.contains('{'));
+        }
+        let ov_dir = std::path::Path::new(r"C:\Users\Jack\project-redemption\pack\override");
+        if ov_dir.exists() {
+            for ent in std::fs::read_dir(ov_dir).unwrap() {
+                if let Some(stem) = ent.unwrap().path().file_stem().and_then(|s| s.to_str()) {
+                    assert!(!seen.contains(stem.to_ascii_lowercase().as_str()), "override collision {stem}");
+                }
+            }
+        }
+        // Verify UFC-sized Octagon diameter constant (`10.0 m`, walkable `9.30 m`).
+        assert!((TEL_RING_DIAMETER_M - 10.0).abs() < 1e-4);
+        assert!(TEL_RING_WALK_APOTHEM * 2.0 >= 9.0);
+    }
+
+    #[test]
+    fn live_207tel_dojo_bookcase_lounge_recovery_and_shadow_spots_on_real_walkmesh() {
+        let game = [
+            std::env::var_os("TSL_GAME_DIR").map(std::path::PathBuf::from),
+            Some(std::path::PathBuf::from(
+                r"C:\Program Files (x86)\Steam\steamapps\common\Knights of the Old Republic II",
+            )),
+            Some(std::path::PathBuf::from(
+                r"D:\SteamLibrary\steamapps\common\Knights of the Old Republic II",
+            )),
+        ]
+        .into_iter()
+        .flatten()
+        .find(|p| p.join("chitin.key").is_file());
+        let Some(game) = game else { return };
+        let defs = crate::script::definitions(&game).expect("nwscript defs");
+        let server = Server::load_module(&game, "207tel").expect("load 207tel");
+        let mut lr = Runner::new(server, defs);
+        // Snapshot all retail `207tel.git` placeables and doors BEFORE custom spawns.
+        let retail_obstacles: Vec<(String, [f32; 3])> = lr
+            .server
+            .area
+            .as_ref()
+            .expect("area")
+            .objects
+            .values()
+            .filter_map(|t| match t {
+                Thing::Placeable(p) => Some((
+                    String::from_utf8_lossy(&p.object.tag).into_owned(),
+                    p.object.position(),
+                )),
+                Thing::Door(d) => Some((
+                    String::from_utf8_lossy(&d.object.tag).into_owned(),
+                    d.object.position(),
+                )),
+                _ => None,
+            })
+            .collect();
+        ensure_module_spawns(&mut lr);
+
+        let area = lr.server.area.as_ref().expect("area");
+        // Verify bookcase trigger, all 3 Dojo lounge recovery spots, fresh relay corners, and all 4 shadow spots!
+        let spots: &[(&str, [f32; 3])] = &[
+            ("bookcase", TEL_DOJO_BOOKCASE_POS),
+            ("lounge_0", TEL_DOJO_LOUNGE_RECOVERY_SPOTS[0]),
+            ("lounge_1", TEL_DOJO_LOUNGE_RECOVERY_SPOTS[1]),
+            ("lounge_2", TEL_DOJO_LOUNGE_RECOVERY_SPOTS[2]),
+            ("corner_pc", TEL_RING_CORNER_CHALLENGER),
+            ("corner_opp", TEL_RING_CORNER_DEFENDER),
+            ("shadow_torv", TEL_RING_TORV_SHADOW),
+            ("shadow_vexx", TEL_RING_VEXX_SHADOW),
+            ("shadow_tala", TEL_RING_TALA_SHADOW),
+            ("shadow_korr", TEL_RING_KORR_SHADOW),
+        ];
+        for &(label, pos) in spots {
+            let pt = [pos[0], pos[1], pos[2] + 0.3];
+            assert!(area.walkmesh.position_walkable(pt).unwrap_or(false), "{label} {pos:?} not walkable on live 207tel");
+            let (wz, _) = area.walkmesh.compute_height(pt, true, None).expect("compute_height");
+            assert!((pos[2] - wz).abs() < 0.06, "{label} z={} vs wok_z={wz}", pos[2]);
+        }
+        // All 3 Dojo lounge recovery spots must be >= 1.1 m apart (zero stacking!) AND >= 1.2 m
+        // clear of every retail `207tel.git` placeable/chair and door (zero clipping!).
+        for i in 0..3 {
+            for j in (i + 1)..3 {
+                let a = TEL_DOJO_LOUNGE_RECOVERY_SPOTS[i];
+                let b = TEL_DOJO_LOUNGE_RECOVERY_SPOTS[j];
+                let dist = (a[0] - b[0]).hypot(a[1] - b[1]);
+                assert!(dist >= 1.1, "lounge recovery spots {i} & {j} too close ({dist:.2} m)");
+            }
+            let sp = TEL_DOJO_LOUNGE_RECOVERY_SPOTS[i];
+            for (tag, opos) in &retail_obstacles {
+                let d = (sp[0] - opos[0]).hypot(sp[1] - opos[1]);
+                assert!(
+                    d >= 1.2,
+                    "lounge recovery spot {i} {sp:?} collides with retail 207tel obstacle `{tag}` at {opos:?} ({d:.2} m < 1.2 m)"
+                );
+            }
+        }
+        // Verify Chamber 1 Lobby/Gym containment (`X in [24.6..33.0], Y in [-18.2..-11.8]`) for
+        // Announcer, all 4 fighters, all 4 shadowboxing targets, AND all 3 KO recovery spots!
+        let in_gym_safe_box = |p: [f32; 3]| {
+            p[0] >= 24.6 && p[0] <= 33.0 && p[1] >= -18.2 && p[1] <= -11.8
+        };
+        for (label, pos) in [
+            ("announcer", TEL_RING_ANN),
+            ("torv", TEL_RING_TORV_HOME),
+            ("vexx", TEL_RING_VEXX_HOME),
+            ("tala", TEL_RING_TALA_HOME),
+            ("korr", TEL_RING_KORR_HOME),
+            ("shadow_torv", TEL_RING_TORV_SHADOW),
+            ("shadow_vexx", TEL_RING_VEXX_SHADOW),
+            ("shadow_tala", TEL_RING_TALA_SHADOW),
+            ("shadow_korr", TEL_RING_KORR_SHADOW),
+            ("lounge_0", TEL_DOJO_LOUNGE_RECOVERY_SPOTS[0]),
+            ("lounge_1", TEL_DOJO_LOUNGE_RECOVERY_SPOTS[1]),
+            ("lounge_2", TEL_DOJO_LOUNGE_RECOVERY_SPOTS[2]),
+        ] {
+            assert!(
+                in_gym_safe_box(pos) && is_inside_telos_dojo_lobby(pos),
+                "{label} {pos:?} must sit inside Chamber 1 Lobby/Gym X=[24.6..33.0], Y=[-18.2..-11.8]"
+            );
+        }
+        // Bout corners & East Octagon center sit strictly inside Chamber 2 East Octagon (`[39.20, -13.50]`)!
+        assert!(is_inside_telos_east_octagon(TEL_OCTAGON_CENTER));
+        assert!(is_inside_telos_east_octagon(TEL_RING_CORNER_CHALLENGER));
+        assert!(is_inside_telos_east_octagon(TEL_RING_CORNER_DEFENDER));
+        assert!(!is_inside_telos_east_octagon(TEL_RING_CENTER), "pr_tel_ring_rm anchor stays in Chamber 1");
+        assert!(
+            module_lights("207tel")
+                .iter()
+                .any(|l| (l.position[0] - TEL_OCTAGON_CENTER[0]).hypot(l.position[1] - TEL_OCTAGON_CENTER[1]) < 1.0),
+            "module_lights(\"207tel\") must illuminate Chamber 2 East Octagon [39.20, -13.50]"
         );
     }
 }
