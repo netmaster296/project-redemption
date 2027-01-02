@@ -43,8 +43,11 @@ use crate::citadel_orbital::{
     TradeSponsor, VehicleUpgradeSlot, VehicleUpgrades, adjust_pc_credits, pc_credits,
     read_orbital_state, write_orbital_state,
 };
-use crate::disturbances::exile_pc;
+use crate::disturbances::{
+    NPC_BAODUR, SUMMARY_EVENT_INFLUENCE_GAINED, exile_pc,
+};
 use crate::faction_bridge::{self, FactionId};
+use crate::party_world::NPC_KREIA;
 use crate::phase_a::{PhaseALight, active_module_lower};
 use crate::script::{Quiet, Runner};
 use crate::server::Server;
@@ -66,6 +69,10 @@ pub const MAX_RESREF_BYTES: usize = 16;
 /// - `bit 6 (0x40)`: Passed Daro Talin's `[Wisdom 14]` Exile Cycles pilot-anxiety reflection (once!)
 /// - `bit 7 (0x80)`: Passed Daro Talin's `[Intelligence 15]` Exile Cycles Rim boom-crash analysis (once!)
 pub const GLOBAL_CIT_SHOP_F: &str = "PR_CIT_SHOP_F";
+
+/// Persistent Persuade haggling tier with Daro Talin (`u8`, `0..=3`: `0% / 5% / 10% / 15%` real
+/// yard discount across hulls and upgrades; `PR_*` -> `Image::extended`, `0` vanilla slots).
+pub const GLOBAL_DARO_HAGGLE: &str = "PR_DARO_HAGGLE";
 
 pub const FLAG_VISITED_YARD: u8 = 1 << 0;
 pub const FLAG_MET_MECHANIC: u8 = 1 << 1;
@@ -138,6 +145,12 @@ const S_CHK_UP_ECM: &str = "pr_y_cu_ecm";
 const S_CHK_INV_REP: &str = "pr_y_ci_rep";
 const S_CHK_INV_EXC: &str = "pr_y_ci_exc";
 const S_CHK_IN_PORT_MOD: &str = "pr_y_c_pmod";
+const S_CHK_YARD_OPEN: &str = "pr_y_c_open";
+const S_CHK_BAODUR_IN: &str = "pr_y_c_bao";
+const S_CHK_KREIA_IN: &str = "pr_y_c_kre";
+const S_CHK_HAG_1: &str = "pr_y_c_hag1";
+const S_CHK_HAG_2: &str = "pr_y_c_hag2";
+const S_CHK_HAG_3: &str = "pr_y_c_hag3";
 const S_CHK_DARO_WIS: &str = "pr_y_c_dwis";
 const S_CHK_DARO_INT: &str = "pr_y_c_dint";
 
@@ -148,6 +161,9 @@ const S_ACT_MECH_MET: &str = "pr_y_a_mmet";
 const S_ACT_MECH_TECH: &str = "pr_y_a_tech";
 const S_ACT_MECH_SPN: &str = "pr_y_a_spnb";
 const S_ACT_CAT_READ: &str = "pr_y_a_cat";
+const S_ACT_HAG_1: &str = "pr_y_a_hag1";
+const S_ACT_HAG_2: &str = "pr_y_a_hag2";
+const S_ACT_HAG_3: &str = "pr_y_a_hag3";
 const S_ACT_BUY_TS40: &str = "pr_y_ab_ts40";
 const S_ACT_SEL_TS40: &str = "pr_y_as_ts40";
 const S_ACT_BUY_CX9: &str = "pr_y_ab_cx9";
@@ -171,7 +187,7 @@ const S_ACT_YARD_TEST: &str = "pr_y_ay_tst";
 const S_ACT_DARO_WIS: &str = "pr_y_a_dwis";
 const S_ACT_DARO_INT: &str = "pr_y_a_dint";
 
-const ALL_SHOP_RESREFS: [&str; 64] = [
+const ALL_SHOP_RESREFS: [&str; 73] = [
     ROOM_CIT_YARD,
     RETAIL_DLG_INFO_TERM,
     TPL_VEH_TS40,
@@ -208,6 +224,12 @@ const ALL_SHOP_RESREFS: [&str; 64] = [
     S_CHK_INV_REP,
     S_CHK_INV_EXC,
     S_CHK_IN_PORT_MOD,
+    S_CHK_YARD_OPEN,
+    S_CHK_BAODUR_IN,
+    S_CHK_KREIA_IN,
+    S_CHK_HAG_1,
+    S_CHK_HAG_2,
+    S_CHK_HAG_3,
     S_CHK_DARO_WIS,
     S_CHK_DARO_INT,
     S_ACT_ENTER_YARD,
@@ -216,6 +238,9 @@ const ALL_SHOP_RESREFS: [&str; 64] = [
     S_ACT_MECH_TECH,
     S_ACT_MECH_SPN,
     S_ACT_CAT_READ,
+    S_ACT_HAG_1,
+    S_ACT_HAG_2,
+    S_ACT_HAG_3,
     S_ACT_BUY_TS40,
     S_ACT_SEL_TS40,
     S_ACT_BUY_CX9,
@@ -241,12 +266,17 @@ const ALL_SHOP_RESREFS: [&str; 64] = [
 const ALL_SHOP_LAUNCH_SCRIPTS: [&str; 2] = [S_ACT_YARD_LAUNCH, S_ACT_YARD_TEST];
 
 const _: () = {
-    let g = GLOBAL_CIT_SHOP_F.as_bytes();
-    assert!(g.len() > 0 && g.len() <= MAX_GLOBAL_KEY_BYTES);
-    let mut gi = 0;
-    while gi < g.len() {
-        assert!(g[gi] >= 0x20 && g[gi] <= 0x7E);
-        gi += 1;
+    let globals_list = [GLOBAL_CIT_SHOP_F, GLOBAL_DARO_HAGGLE];
+    let mut g_idx = 0;
+    while g_idx < globals_list.len() {
+        let g = globals_list[g_idx].as_bytes();
+        assert!(g.len() > 0 && g.len() <= MAX_GLOBAL_KEY_BYTES);
+        let mut gi = 0;
+        while gi < g.len() {
+            assert!(g[gi] >= 0x20 && g[gi] <= 0x7E);
+            gi += 1;
+        }
+        g_idx += 1;
     }
 
     let mut i = 0;
@@ -355,7 +385,9 @@ const FACTION_STANDARD_NEUTRAL: u32 = 5;
 /// `CreatureRules::ability_modifiers` uses NWScript order: `[STR(0), DEX(1), CON(2), INT(3), WIS(4), CHA(5)]`.
 const NW_ABILITY_INT: usize = 3;
 const NW_ABILITY_WIS: usize = 4;
-/// `skills.2da` row `5` = `Repair`.
+const NW_ABILITY_CHA: usize = 5;
+/// `skills.2da` row `4` = `Persuade`, row `5` = `Repair`.
+const SKILL_PERSUADE: u8 = 4;
 const SKILL_REPAIR: u8 = 5;
 
 // =================================================================================================
@@ -414,6 +446,39 @@ pub fn ensure_globals(runner: &mut Runner) {
     citadel_orbital::ensure_globals(runner);
     faction_bridge::ensure_globals(runner);
     ensure_number_global_server(&mut runner.server, GLOBAL_CIT_SHOP_F);
+    ensure_number_global_server(&mut runner.server, GLOBAL_DARO_HAGGLE);
+}
+
+/// Entry #88 #5: Module 074 (Citadel Vehicle Yard / Daro Talin) is strictly locked until AFTER
+/// finishing the Telos Polar Region (`262TEL_Escape_Telos > 0`).
+pub fn is_yard_unlocked(runner: &Runner) -> bool {
+    faction_bridge::read_global_any(runner, "262TEL_Escape_Telos") > 0
+}
+
+pub fn get_daro_haggle_tier(runner: &Runner) -> u8 {
+    globals::get_value_number(&runner.server.globals, GLOBAL_DARO_HAGGLE.as_bytes())
+        .1
+        .min(3)
+}
+
+fn set_daro_haggle_tier(runner: &mut Runner, tier: u8) -> bool {
+    ensure_number_global_server(&mut runner.server, GLOBAL_DARO_HAGGLE);
+    let cur = get_daro_haggle_tier(runner);
+    let clamped = tier.min(3);
+    if clamped <= cur {
+        return false;
+    }
+    globals::set_value_number(
+        &mut runner.server.globals,
+        GLOBAL_DARO_HAGGLE.as_bytes(),
+        clamped,
+    );
+    true
+}
+
+/// Additional credit discount (`0% / 5% / 10% / 15%`) won via Persuade haggling with Daro Talin.
+pub fn daro_haggle_discount_pct(runner: &Runner) -> u32 {
+    u32::from(get_daro_haggle_tier(runner)) * 5
 }
 
 pub fn get_shop_flags(runner: &Runner) -> u8 {
@@ -465,13 +530,16 @@ pub fn faction_loyalty_discount_pct(runner: &Runner, vehicle: OrbitalVehicleId) 
 }
 
 /// Computes the final Module 074 Vehicle Yard credit price for `vehicle`, stacking Citadel Trade
-/// Hub prosperity discount (`citadel_orbital::CitadelOrbitalState::effective_vehicle_price`) with
-/// the Exile's `faction_bridge` sponsor loyalty discount (`0%` / `5%` / `10%`).
+/// Hub prosperity discount (`citadel_orbital::CitadelOrbitalState::effective_vehicle_price`),
+/// `faction_bridge` sponsor loyalty discount (`0%` / `5%` / `10%`), and Daro Talin's Persuade
+/// haggle discount (`0%` / `5%` / `10%` / `15%`).
 pub fn effective_shop_vehicle_price(runner: &Runner, vehicle: OrbitalVehicleId) -> u32 {
     let st = read_orbital_state(runner);
     let base_after_prosp = st.effective_vehicle_price(vehicle);
-    let loyalty = faction_loyalty_discount_pct(runner, vehicle);
-    base_after_prosp - (base_after_prosp * loyalty) / 100
+    let combined_pct = (faction_loyalty_discount_pct(runner, vehicle)
+        + daro_haggle_discount_pct(runner))
+    .min(30);
+    base_after_prosp - (base_after_prosp * combined_pct) / 100
 }
 
 /// Purchases a personal orbital craft at Module 074 Vehicle Yard applying both prosperity and
@@ -516,7 +584,8 @@ pub fn purchase_vehicle_at_yard(
     Ok(cost)
 }
 
-/// Computes the exact credit cost of the next upgrade tier for `slot` at Module 074 Yard.
+/// Computes the exact credit cost of the next upgrade tier for `slot` at off-grid Citadel
+/// specialist bays (strictly prosperity-only, matching `citadel_orbital::purchase_upgrade` 1:1).
 pub fn next_upgrade_cost(runner: &Runner, slot: VehicleUpgradeSlot) -> Option<(u8, u32)> {
     let st = read_orbital_state(runner);
     let cur = match slot {
@@ -529,6 +598,61 @@ pub fn next_upgrade_cost(runner: &Runner, slot: VehicleUpgradeSlot) -> Option<(u
     let disc = st.prosperity_tier().yard_discount_pct();
     let cost = base - (base * disc) / 100;
     Some((cur + 1, cost))
+}
+
+/// Computes the exact credit cost of the next upgrade tier for `slot` at Module 074 Yard,
+/// including Citadel Trade Hub prosperity discount AND Daro Talin Persuade haggle discount.
+pub fn next_yard_upgrade_cost(runner: &Runner, slot: VehicleUpgradeSlot) -> Option<(u8, u32)> {
+    let st = read_orbital_state(runner);
+    let cur = match slot {
+        VehicleUpgradeSlot::Engine => st.upgrades.engine_tier,
+        VehicleUpgradeSlot::Weapon => st.upgrades.weapon_tier,
+        VehicleUpgradeSlot::Shield => st.upgrades.shield_tier,
+        VehicleUpgradeSlot::Ecm => st.upgrades.ecm_tier,
+    };
+    let base = VehicleUpgrades::next_tier_cost(cur)?;
+    let disc = (st.prosperity_tier().yard_discount_pct() + daro_haggle_discount_pct(runner)).min(35);
+    let cost = base - (base * disc) / 100;
+    Some((cur + 1, cost))
+}
+
+/// Installs the next subsystem upgrade tier for `slot` at Module 074 Yard, applying BOTH
+/// Citadel Trade Hub prosperity discount AND Daro Talin's Persuade haggle discount (`PR_DARO_HAGGLE`)
+/// so displayed, checked, and charged costs match 1:1.
+pub fn purchase_upgrade_at_yard(
+    runner: &mut Runner,
+    slot: VehicleUpgradeSlot,
+) -> Result<(u8, u32), CitadelPurchaseError> {
+    ensure_globals(runner);
+    let mut st = read_orbital_state(runner);
+    if !st.owns_any_personal_vehicle() {
+        return Err(CitadelPurchaseError::NoPersonalVehicleOwned);
+    }
+    let Some((next_tier, cost)) = next_yard_upgrade_cost(runner, slot) else {
+        return Err(CitadelPurchaseError::AlreadyMaxTier);
+    };
+    let gold = pc_credits(runner);
+    if gold < cost {
+        return Err(CitadelPurchaseError::InsufficientCredits {
+            required: cost,
+            available: gold,
+        });
+    }
+    if !adjust_pc_credits(runner, -(cost as i32)) {
+        return Err(CitadelPurchaseError::InsufficientCredits {
+            required: cost,
+            available: gold,
+        });
+    }
+    match slot {
+        VehicleUpgradeSlot::Engine => st.upgrades.engine_tier = next_tier,
+        VehicleUpgradeSlot::Weapon => st.upgrades.weapon_tier = next_tier,
+        VehicleUpgradeSlot::Shield => st.upgrades.shield_tier = next_tier,
+        VehicleUpgradeSlot::Ecm => st.upgrades.ecm_tier = next_tier,
+    }
+    write_orbital_state(runner, &st);
+    register_dialogues(runner);
+    Ok((next_tier, cost))
 }
 
 fn can_buy_vehicle_now(runner: &Runner, vehicle: OrbitalVehicleId) -> bool {
@@ -544,7 +668,7 @@ fn can_buy_upgrade_now(runner: &Runner, slot: VehicleUpgradeSlot) -> bool {
     if !st.owns_any_personal_vehicle() {
         return false;
     }
-    let Some((_, cost)) = next_upgrade_cost(runner, slot) else {
+    let Some((_, cost)) = next_yard_upgrade_cost(runner, slot) else {
         return false;
     };
     pc_credits(runner) >= cost
@@ -584,6 +708,82 @@ fn speaker_wis_score(runner: &Runner) -> i32 {
     let effective = i32::from(crate::torment_philosophy::exile_effective_wisdom(runner));
     let bonus = i32::from(c.data.stats.rules.ability_modifiers[NW_ABILITY_WIS]);
     effective.max(10 + bonus.saturating_mul(2))
+}
+
+fn speaker_persuade_rank(runner: &mut Runner) -> i32 {
+    let Some(exile) = exile_pc(runner) else {
+        return 0;
+    };
+    use tsl_world::rules::Rules as _;
+    let has_skills = runner
+        .server
+        .rules
+        .rule_tables()
+        .is_some_and(|t| usize::from(SKILL_PERSUADE) < t.skills.len());
+    if has_skills {
+        i32::from(crate::bench::skill_rank(runner, exile, SKILL_PERSUADE))
+    } else {
+        let base_rank = i32::from(crate::bench::rank(runner, exile, SKILL_PERSUADE));
+        let cha_mod = runner
+            .creature_of(exile)
+            .map(|c| {
+                let raw_cha = i32::from(c.data.stats.abilities[5]);
+                let rules_mod = i32::from(c.data.stats.rules.ability_modifiers[NW_ABILITY_CHA]);
+                rules_mod.max((raw_cha - 10).div_euclid(2))
+            })
+            .unwrap_or(0);
+        base_rank + cha_mod
+    }
+}
+
+fn find_active_party_npc(runner: &Runner, npc_slot: i32, tag: &[u8]) -> Option<u32> {
+    if let Some(id) = runner.server.party.creature_of_npc(npc_slot)
+        && runner
+            .creature_of(id)
+            .is_some_and(|c| c.data.object.current_hp > 0)
+    {
+        return Some(id);
+    }
+    let area = runner.server.area.as_ref()?;
+    area.objects.iter().find_map(|(&oid, t)| match t {
+        Thing::Creature(c)
+            if c.data.party_member != 0
+                && c.data.object.current_hp > 0
+                && c.data.object.tag.eq_ignore_ascii_case(tag) =>
+        {
+            Some(oid.0)
+        }
+        _ => None,
+    })
+}
+
+fn find_active_baodur(runner: &Runner) -> Option<u32> {
+    find_active_party_npc(runner, NPC_BAODUR as i32, b"baodur")
+}
+
+fn find_active_kreia(runner: &Runner) -> Option<u32> {
+    find_active_party_npc(runner, NPC_KREIA, b"kreia")
+}
+
+fn adjust_baodur_influence(runner: &mut Runner, delta: i32) {
+    if delta == 0 || find_active_baodur(runner).is_none() {
+        return;
+    }
+    let idx = NPC_BAODUR as usize;
+    if let Some(table) = runner.server.party.table.as_mut() {
+        if table.influence.len() <= idx {
+            table.influence.resize(12.max(idx + 1), -1);
+        }
+        let prev = table.influence[idx];
+        let cur = if prev < 0 { 50 } else { prev };
+        table.influence[idx] = (cur + i64::from(delta)).clamp(0, 100);
+        if delta > 0 {
+            runner
+                .server
+                .summary_events
+                .push((SUMMARY_EVENT_INFLUENCE_GAINED, NPC_BAODUR));
+        }
+    }
 }
 
 fn speaker_int_or_repair_ready(runner: &mut Runner) -> bool {
@@ -783,7 +983,7 @@ pub fn append_vehicle_yard_walkmesh(walkmesh: &mut tsl_walkmesh::Area) {
     let distances = vec![-z; f_cnt];
 
     let mut adjacency = vec![[-1i32; 3]; f_cnt];
-    let mut edges = Vec::new();
+    let mut raw_edges: Vec<(u32, u32, tsl_formats::bwm::PerimeterEdge)> = Vec::new();
     for fi in 0..f_cnt {
         for side in 0..3 {
             let u = faces[fi][side];
@@ -802,14 +1002,39 @@ pub fn append_vehicle_yard_walkmesh(walkmesh: &mut tsl_walkmesh::Area) {
             }
             adjacency[fi][side] = found;
             if found < 0 {
-                edges.push(tsl_formats::bwm::PerimeterEdge {
-                    edge: (fi * 3 + side) as u32,
-                    transition: -1,
-                });
+                raw_edges.push((
+                    u,
+                    v,
+                    tsl_formats::bwm::PerimeterEdge {
+                        edge: (fi * 3 + side) as u32,
+                        transition: -1,
+                    },
+                ));
             }
         }
     }
-    let perimeters = vec![edges.len() as u32];
+    // Entry #112 fix: chain perimeter half-edges strictly head-to-tail (`v[i] == u[i+1]`) into
+    // closed loops as required by `tsl_walkmesh::RoomMesh::perimeter_crossings`, preventing
+    // invisible diagonal walls across Zone 1 & Zone 2!
+    let mut edges: Vec<tsl_formats::bwm::PerimeterEdge> = Vec::with_capacity(raw_edges.len());
+    let mut perimeters: Vec<u32> = Vec::new();
+    let mut used = vec![false; raw_edges.len()];
+    while let Some(start_idx) = used.iter().position(|&flag| !flag) {
+        used[start_idx] = true;
+        let (loop_start_u, mut cur_v, first_edge) = raw_edges[start_idx];
+        edges.push(first_edge);
+        while cur_v != loop_start_u {
+            let Some(next_idx) = (0..raw_edges.len())
+                .find(|&idx| !used[idx] && raw_edges[idx].0 == cur_v)
+            else {
+                break;
+            };
+            used[next_idx] = true;
+            cur_v = raw_edges[next_idx].1;
+            edges.push(raw_edges[next_idx].2);
+        }
+        perimeters.push(edges.len() as u32);
+    }
     let mut all_indices: Vec<usize> = (0..f_cnt).collect();
     let mut aabbs = Vec::with_capacity(f_cnt * 2);
     let aabb_root = build_3d_aabb_tree(&faces, &vertices, &mut all_indices, &mut aabbs) as u32;
@@ -909,6 +1134,12 @@ fn spawn_placeable(
     strip_collision: bool,
 ) -> (u32, bool) {
     if let Some(existing) = find_placeable_by_tag(runner, tag) {
+        // Entry #112 fix: on save reload, re-strip any restored `.pwk` / `StaticBox` collision off
+        // `pr_m074_shell` and the 5 showcase pads so the player never gets trapped after reload!
+        if strip_collision && let Some(area) = runner.server.area.as_mut() {
+            area.statics.retain(|s| s.id != existing);
+            area.walkmeshes.remove(&ObjectId(existing));
+        }
         return (existing, false);
     }
     let id = runner.server.ids.allocate(false);
@@ -1072,7 +1303,7 @@ pub fn register_dialogues(runner: &mut Runner) {
     ensure_globals(runner);
     let st = read_orbital_state(runner);
     let gold = pc_credits(runner);
-    let d_shuttle = build_yard_shuttle_dlg(&st);
+    let d_shuttle = build_yard_shuttle_dlg(is_yard_unlocked(runner), &st);
     let d_mech = build_mechanic_dlg(runner, &st);
     let d_term = build_yard_terminal_dlg(runner, &st, gold);
     let d_launch = build_yard_launch_dlg(&st);
@@ -1320,6 +1551,18 @@ pub fn run_custom_dialogue_script(
             active_module_lower(runner).as_str(),
             "201tel" | "202tel"
         )))),
+        S_CHK_YARD_OPEN => Some(Some(i32::from(is_yard_unlocked(runner)))),
+        S_CHK_BAODUR_IN => Some(Some(i32::from(find_active_baodur(runner).is_some()))),
+        S_CHK_KREIA_IN => Some(Some(i32::from(find_active_kreia(runner).is_some()))),
+        S_CHK_HAG_1 => Some(Some(i32::from(
+            get_daro_haggle_tier(runner) == 0 && speaker_persuade_rank(runner) >= 6,
+        ))),
+        S_CHK_HAG_2 => Some(Some(i32::from(
+            get_daro_haggle_tier(runner) == 1 && speaker_persuade_rank(runner) >= 10,
+        ))),
+        S_CHK_HAG_3 => Some(Some(i32::from(
+            get_daro_haggle_tier(runner) == 2 && speaker_persuade_rank(runner) >= 14,
+        ))),
         S_CHK_BUY_TS40 => Some(Some(i32::from(can_buy_vehicle_now(
             runner,
             OrbitalVehicleId::CzerkaTs40,
@@ -1388,6 +1631,9 @@ pub fn run_custom_dialogue_script(
 
         // --- Navigation & Launch Actions ---
         S_ACT_ENTER_YARD => {
+            if !is_yard_unlocked(runner) {
+                return Some(None);
+            }
             ensure_module_hooks(runner);
             set_shop_flag_once(runner, FLAG_VISITED_YARD);
             let mut st = read_orbital_state(runner);
@@ -1416,6 +1662,9 @@ pub fn run_custom_dialogue_script(
             Some(None)
         }
         S_ACT_KIOSK_YARD => {
+            if !is_yard_unlocked(runner) {
+                return Some(None);
+            }
             ensure_globals(runner);
             let mut st = read_orbital_state(runner);
             st.discovered_mask |= CitadelModuleId::OuterTrade074.bit();
@@ -1442,15 +1691,37 @@ pub fn run_custom_dialogue_script(
             Some(None)
         }
 
-        // --- Mechanic & Catalog Milestone Actions ---
+        // --- Mechanic, Persuade Haggling & Catalog Milestone Actions ---
         S_ACT_MECH_MET => {
             set_shop_flag_once(runner, FLAG_MET_MECHANIC);
             Some(None)
         }
         S_ACT_MECH_TECH => {
-            if set_shop_flag_once(runner, FLAG_TECH_BONUS) {
+            if speaker_int_or_repair_ready(runner) && set_shop_flag_once(runner, FLAG_TECH_BONUS) {
                 award_xp(runner, object, 150);
                 let _ = faction_bridge::adjust_rep(runner, FactionId::Republic, 3);
+                adjust_baodur_influence(runner, 8);
+            }
+            Some(None)
+        }
+        S_ACT_HAG_1 => {
+            if speaker_persuade_rank(runner) >= 6 && set_daro_haggle_tier(runner, 1) {
+                award_xp(runner, object, 75);
+                register_dialogues(runner);
+            }
+            Some(None)
+        }
+        S_ACT_HAG_2 => {
+            if speaker_persuade_rank(runner) >= 10 && set_daro_haggle_tier(runner, 2) {
+                award_xp(runner, object, 100);
+                register_dialogues(runner);
+            }
+            Some(None)
+        }
+        S_ACT_HAG_3 => {
+            if speaker_persuade_rank(runner) >= 14 && set_daro_haggle_tier(runner, 3) {
+                award_xp(runner, object, 150);
+                register_dialogues(runner);
             }
             Some(None)
         }
@@ -1466,6 +1737,7 @@ pub fn run_custom_dialogue_script(
                 award_xp(runner, object, 175);
                 let _ = faction_bridge::adjust_rep(runner, FactionId::Republic, 2);
                 let _ = faction_bridge::adjust_rep(runner, FactionId::Tsf, 2);
+                adjust_baodur_influence(runner, 4);
             }
             Some(None)
         }
@@ -1525,25 +1797,21 @@ pub fn run_custom_dialogue_script(
             Some(None)
         }
 
-        // --- Subsystem Upgrade Actions ---
+        // --- Subsystem Upgrade Actions (apply BOTH prosperity & Daro Persuade haggle discounts!) ---
         S_ACT_UP_ENG => {
-            let _ = citadel_orbital::purchase_upgrade(runner, VehicleUpgradeSlot::Engine);
-            register_dialogues(runner);
+            let _ = purchase_upgrade_at_yard(runner, VehicleUpgradeSlot::Engine);
             Some(None)
         }
         S_ACT_UP_WPN => {
-            let _ = citadel_orbital::purchase_upgrade(runner, VehicleUpgradeSlot::Weapon);
-            register_dialogues(runner);
+            let _ = purchase_upgrade_at_yard(runner, VehicleUpgradeSlot::Weapon);
             Some(None)
         }
         S_ACT_UP_SHD => {
-            let _ = citadel_orbital::purchase_upgrade(runner, VehicleUpgradeSlot::Shield);
-            register_dialogues(runner);
+            let _ = purchase_upgrade_at_yard(runner, VehicleUpgradeSlot::Shield);
             Some(None)
         }
         S_ACT_UP_ECM => {
-            let _ = citadel_orbital::purchase_upgrade(runner, VehicleUpgradeSlot::Ecm);
-            register_dialogues(runner);
+            let _ = purchase_upgrade_at_yard(runner, VehicleUpgradeSlot::Ecm);
             Some(None)
         }
 
@@ -1691,6 +1959,166 @@ fn reply_node(text: &str, script: &str, entries: Vec<Link>) -> Node {
     }
 }
 
+fn entry_node_speaker(speaker: &[u8], text: &str, script: &str, replies: Vec<Link>) -> Node {
+    let mut n = entry_node(text, script, replies);
+    n.speaker = speaker.to_vec();
+    n
+}
+
+fn auto_reply(entries: Vec<Link>) -> Node {
+    let mut n = reply_node("", "", entries);
+    n.text = Some(LocText {
+        strref: u32::MAX,
+        strings: vec![(0, Vec::new())],
+    });
+    n
+}
+
+// =================================================================================================
+// Rule 10 Bespoke VO Acting Direction Notes (`DARO_VO_ACTING_NOTES`)
+// =================================================================================================
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DaroVoNote {
+    pub node_id: &'static str,
+    pub proposed_vo_resref: &'static str,
+    pub speaker_name: &'static str,
+    pub canonical_no_clone: bool,
+    pub dramatic_stakes: &'static str,
+    pub acting_direction: &'static str,
+}
+
+pub const DARO_VO_ACTING_NOTES: &[DaroVoNote] = &[
+    DaroVoNote {
+        node_id: "DARO_E0_GREET",
+        proposed_vo_resref: "pr_m74_d01",
+        speaker_name: "Daro Talin",
+        canonical_no_clone: false,
+        dramatic_stakes: "routine",
+        acting_direction: "Slick, fast-talking used-ship lot hustler waving a buyer onto the apron; upbeat, slightly pushy sales grin.",
+    },
+    DaroVoNote {
+        node_id: "DARO_E1_TS40",
+        proposed_vo_resref: "pr_m74_d02",
+        speaker_name: "Daro Talin",
+        canonical_no_clone: false,
+        dramatic_stakes: "routine",
+        acting_direction: "Breezy, shameless spin brushing off plasma scorch marks as 'factory character'; quick slap-the-hull salesman cadence.",
+    },
+    DaroVoNote {
+        node_id: "DARO_E2_CX9",
+        proposed_vo_resref: "pr_m74_d03",
+        speaker_name: "Daro Talin",
+        canonical_no_clone: false,
+        dramatic_stakes: "routine",
+        acting_direction: "Conspiratorial wink pitching speed over comfort; dry chuckle on 'only ever flew it fast from customs'.",
+    },
+    DaroVoNote {
+        node_id: "DARO_E3_AEGIS",
+        proposed_vo_resref: "pr_m74_d04",
+        speaker_name: "Daro Talin",
+        canonical_no_clone: false,
+        dramatic_stakes: "routine",
+        acting_direction: "Smooth pivot into straight-laced respectability for TSF hardware, ending with a practical shrug about Lieutenant Grenn.",
+    },
+    DaroVoNote {
+        node_id: "DARO_E4_VIPER",
+        proposed_vo_resref: "pr_m74_d05",
+        speaker_name: "Daro Talin",
+        canonical_no_clone: false,
+        dramatic_stakes: "tense",
+        acting_direction: "Voice dropping half a notch with a sly sideways glance; hushed off-ledger pitch for Exchange and Hutt buyers.",
+    },
+    DaroVoNote {
+        node_id: "DARO_E5_VERDANT",
+        proposed_vo_resref: "pr_m74_d06",
+        speaker_name: "Daro Talin",
+        canonical_no_clone: false,
+        dramatic_stakes: "routine",
+        acting_direction: "Easy, proud closer gesturing toward the cruiser's shields; quick wink pointing back to the sales terminal.",
+    },
+    DaroVoNote {
+        node_id: "DARO_E6_KREIA",
+        proposed_vo_resref: "pr_m74_k01",
+        speaker_name: "Kreia",
+        canonical_no_clone: true,
+        dramatic_stakes: "routine",
+        acting_direction: "Bone-dry, unimpressed aside; faint sardonic pause before 'Let him talk', dissecting a loud salesman in two beats.",
+    },
+    DaroVoNote {
+        node_id: "DARO_E7_KREIA_RETORT",
+        proposed_vo_resref: "pr_m74_d07",
+        speaker_name: "Daro Talin",
+        canonical_no_clone: false,
+        dramatic_stakes: "routine",
+        acting_direction: "Indignant mock-offense defending his welds, snapping quickly into a cheeky jab at Kreia's age.",
+    },
+    DaroVoNote {
+        node_id: "DARO_E8_TECH_CAUGHT",
+        proposed_vo_resref: "pr_m74_d08",
+        speaker_name: "Daro Talin",
+        canonical_no_clone: false,
+        dramatic_stakes: "tense",
+        acting_direction: "Caught red-handed mid-pitch; quick sheepish hush admitting he pulled the CX-9 cowling for heat bleed.",
+    },
+    DaroVoNote {
+        node_id: "DARO_E9_BAODUR",
+        proposed_vo_resref: "pr_m74_b01",
+        speaker_name: "Bao-Dur",
+        canonical_no_clone: true,
+        dramatic_stakes: "routine",
+        acting_direction: "Soft, steady Zabrak engineer's candor; quiet approval for the General with a dry poke at Daro's missing armor pitch.",
+    },
+    DaroVoNote {
+        node_id: "DARO_E10_TECH_END",
+        proposed_vo_resref: "pr_m74_d09",
+        speaker_name: "Daro Talin",
+        canonical_no_clone: false,
+        dramatic_stakes: "routine",
+        acting_direction: "Good-natured surrender waving his wrench; crisp nod logging the Republic endorsement.",
+    },
+    DaroVoNote {
+        node_id: "DARO_E19_HAG1",
+        proposed_vo_resref: "pr_m74_d10",
+        speaker_name: "Daro Talin",
+        canonical_no_clone: false,
+        dramatic_stakes: "routine",
+        acting_direction: "Playful protest over his buffer-pad expenses crumbling quickly into a grudging five-percent concession.",
+    },
+    DaroVoNote {
+        node_id: "DARO_E20_HAG2",
+        proposed_vo_resref: "pr_m74_d11",
+        speaker_name: "Daro Talin",
+        canonical_no_clone: false,
+        dramatic_stakes: "routine",
+        acting_direction: "Exasperated dealer groan pretending his margins are bleeding; brisk hand-wave granting ten percent off.",
+    },
+    DaroVoNote {
+        node_id: "DARO_E21_HAG3",
+        proposed_vo_resref: "pr_m74_d12",
+        speaker_name: "Daro Talin",
+        canonical_no_clone: false,
+        dramatic_stakes: "tense",
+        acting_direction: "Short bark of genuine broker respect; firm, clipped line drawing a hard floor at fifteen percent off.",
+    },
+    DaroVoNote {
+        node_id: "DARO_E15_WIS14",
+        proposed_vo_resref: "pr_m74_d13",
+        speaker_name: "Daro Talin",
+        canonical_no_clone: false,
+        dramatic_stakes: "tense",
+        acting_direction: "Sales grin dropping for two honest seconds; low, candid admission that buyers are paying for an escape vector.",
+    },
+    DaroVoNote {
+        node_id: "DARO_E16_INT15",
+        proposed_vo_resref: "pr_m74_d14",
+        speaker_name: "Daro Talin",
+        canonical_no_clone: false,
+        dramatic_stakes: "tense",
+        acting_direction: "Low appreciative whistle tapping his datapad; pragmatic trader's realism sizing up a boom-and-bust market.",
+    },
+];
+
 fn wrap_dlg(starting: Vec<Link>, entries: Vec<Node>, replies: Vec<Node>) -> Dlg {
     let cycle = angle_cycle(&[0; 16]);
     Dlg {
@@ -1793,7 +2221,8 @@ pub fn patch_info_term_dlg(orig: &Dlg) -> Dlg {
                 .unwrap_or(node.links.len());
             node.links
                 .insert(insert_pos, clink(r_launch_idx, S_CHK_HAS_CRAFT));
-            node.links.insert(insert_pos + 1, rlink(r_yard_idx));
+            node.links
+                .insert(insert_pos + 1, clink(r_yard_idx, S_CHK_YARD_OPEN));
             node.link_count = node.links.len() as u32;
         }
     }
@@ -1804,10 +2233,17 @@ pub fn patch_info_term_dlg(orig: &Dlg) -> Dlg {
 }
 
 /// Charter shuttle boarding terminal (`pr_m074_shuttle`) in Docking 126 & Entertainment 081.
-pub fn build_yard_shuttle_dlg(st: &CitadelOrbitalState) -> Dlg {
+/// Locked strictly until AFTER finishing the Telos Polar Region (`262TEL_Escape_Telos > 0`).
+pub fn build_yard_shuttle_dlg(unlocked: bool, st: &CitadelOrbitalState) -> Dlg {
+    if !unlocked {
+        let e0 = "[MODULE 074 CHARTER TERMINAL -- QUARANTINE LOCK] Outer Trade Concourse shuttles are suspended until Telos surface airspace clears. Check back after the Polar situation is settled.";
+        let entries = vec![entry_node(e0, "", vec![rlink(0)])];
+        let replies = vec![reply_node("[Step away from Charter Terminal]", "", vec![])];
+        return wrap_dlg(vec![rlink(0)], entries, replies);
+    }
     let active_label = st.active_vehicle.spec().name;
     let e0 = format!(
-        "[MODULE 074 CHARTER TERMINAL -- OUTER TRADE CONCOURSE & VEHICLE YARD] Shuttle pod standing by for Outer Trade Concourse Module 074. Active craft on your flight ID: {active_label}. Trade Hub Prosperity: {}% ({}).",
+        "[MODULE 074 CHARTER TERMINAL -- OUTER TRADE CONCOURSE] Shuttle pod standing by. Active craft: {active_label} | Trade Prosperity: {}% ({}).",
         st.prosperity,
         st.prosperity_tier().label(),
     );
@@ -1823,15 +2259,18 @@ pub fn build_yard_shuttle_dlg(st: &CitadelOrbitalState) -> Dlg {
     wrap_dlg(vec![rlink(0)], entries, replies)
 }
 
-/// Chief Orbital Mechanic **Daro Talin** (`pr_m074_mech`) inside Module 074 Vehicle Yard.
+/// Chief Orbital Mechanic & Used-Ship Dealer **Daro Talin** (`pr_m074_mech`) inside Module 074.
+/// Rule 12 + Rule 13 compliant: slick used-car-salesman voice, 1 dedicated chunk per vehicle,
+/// Bao-Dur Influence + banter on Repair/INT checks, 3 tiered Persuade haggle checks, and grounded
+/// Kreia commentary when Kreia is in the active party.
 pub fn build_mechanic_dlg(runner: &Runner, st: &CitadelOrbitalState) -> Dlg {
-    let prosp_line = match st.prosperity {
-        0..=39 => "Half the bays out here are dark since the Mandalorian Wars bled the Republic dry. You want off the public rail, we bolt together what works.",
-        40..=69 => "Freight traffic's finally picking up across the outer ring. Better parts are coming off the Corellian haulers every week.",
-        _ => "Look at those approach lanes -- full docking boards, clean spare manifolds, and real trade humming through Module 074 again.",
+    let prosp_pitch = match st.prosperity {
+        0..=39 => "Bays are half-empty, which means I'm practically giving hulls away today.",
+        40..=69 => "Freight traffic's finally moving again, so fresh Corellian parts are hitting my racks every week.",
+        _ => "Docking boards are packed solid and parts are flying off my floor -- grab a ship before the prices climb.",
     };
     let e0 = format!(
-        "Watch your boots around the hydraulic jacks -- oil's fresher than the durasteel on half these hulls. Daro Talin, chief wrench for Module 074's orbital vehicle yard. {prosp_line} Looking to buy your own craft, tune what you're flying, or put credits behind Citadel's trade concourse?"
+        "Hold up -- don't walk past the apron without looking! Daro Talin, Module 074 Vehicle Yard. {prosp_pitch}"
     );
 
     let rep_cost = TradeSponsor::tier_cost(st.republic_invest_tier);
@@ -1841,57 +2280,107 @@ pub fn build_mechanic_dlg(runner: &Runner, st: &CitadelOrbitalState) -> Dlg {
         st.republic_invest_tier,
         st.exchange_invest_tier,
     );
-    let inv_summary = format!(
-        "Citadel Station sits on a razor edge. Put credits through Republic Trade Concourse charters and you fund clean beacons, steady freight insurance, and TSF patrol fuel -- slow build, honest margins (current tier {}/3{}). Back Exchange Shadow Logistics instead and illicit cargo floods Module 074 overnight -- fast prosperity and yard discounts, though Lieutenant Grenn won't thank you for it (current tier {}/3{}).",
+    let e11_rep_brief = format!(
+        "Two ways to put credits behind Module 074. Back Republic Trade Concourse charters for honest freight lanes and TSF fuel -- slow returns, clean books (tier {}/3{}).",
         st.republic_invest_tier,
         rep_cost.map_or(" -- MAX".to_string(), |c| format!(", next {c} cr")),
+    );
+    let e12_exc_brief = format!(
+        "Or wire Exchange Shadow Logistics off the public ledger. Parts flood my slips overnight and yard discounts jump fast, though Grenn won't like it (tier {}/3{}).",
         st.exchange_invest_tier,
         exc_cost.map_or(" -- MAX".to_string(), |c| format!(", next {c} cr")),
     );
-    let e7_int_cycle = format!(
-        "[Daro gives a low whistle and taps the datapad chained to his tool rack] Spoken like someone who's watched more than one frontier boom go cold. {market_brief} That's why I keep spare ion seals stocked in cash instead of Senate bonds. Credits cycle in, fleets cycle out -- the only thing left standing after the crash is a well-built hull and a pilot sharp enough to fly it."
+    let e16_int_brief = format!(
+        "Heh -- alright, you've watched a frontier boom go bust before. {market_brief}"
     );
 
+    let main_links = vec![
+        rlink(0),
+        clink(1, S_CHK_TECH_OK),
+        clink(12, S_CHK_HAG_1),
+        clink(13, S_CHK_HAG_2),
+        clink(14, S_CHK_HAG_3),
+        rlink(2),
+        clink(6, S_CHK_DARO_WIS),
+        clink(7, S_CHK_DARO_INT),
+        rlink(3),
+    ];
+    let post_pitch_links = vec![
+        clink(12, S_CHK_HAG_1),
+        clink(13, S_CHK_HAG_2),
+        clink(14, S_CHK_HAG_3),
+        clink(1, S_CHK_TECH_OK),
+        rlink(2),
+        clink(6, S_CHK_DARO_WIS),
+        clink(7, S_CHK_DARO_INT),
+        rlink(3),
+    ];
+
     let entries = vec![
-        // E0: Opening greeting
+        // E0: Slick used-ship salesman greeting
+        entry_node(&e0, S_ACT_MECH_MET, main_links.clone()),
+        // E1..E5: Rule 13 -- ONE dedicated 1-2 sentence chunk per vehicle on the apron!
         entry_node(
-            &e0,
-            S_ACT_MECH_MET,
-            vec![
-                rlink(0),
-                clink(1, S_CHK_TECH_OK),
-                rlink(2),
-                clink(6, S_CHK_DARO_WIS),
-                clink(7, S_CHK_DARO_INT),
-                rlink(3),
-            ],
-        ),
-        // E1: Overview of the 5 personal orbital models & honest wear philosophy
-        entry_node(
-            "Five hulls on the apron, each built for the work it actually does. Czerka's TS-40 is a scarred dock-tender that won't quit. Corellian's CX-9 is an exposed-manifold orbital interceptor -- hot-running, heat-blued exhausts, and fast enough to outturn anything short of a starfighter. Beyond those, the specialized frames take real standing: TSF's Aegis-IV patrol cutter, the Exchange's matte-baffled Viper-K skiff, and the Ithorians' heavy-shield Verdant-7 cruiser. Check the Sales Terminal beside me to buy, switch active craft, or install upgrades.",
+            "First up, Pad 1: Czerka TS-40 utility shuttle. Don't mind the plasma scorch on the port wing -- that's factory character, and it's the cheapest ride into orbit.",
             S_ACT_CAT_READ,
-            vec![
-                rlink(2),
-                clink(6, S_CHK_DARO_WIS),
-                clink(7, S_CHK_DARO_INT),
-                rlink(3),
-            ],
+            vec![rlink(8), rlink(15)],
         ),
-        // E2: [Intelligence 15 / Repair 10] technical exchange on CX-9 manifolds (commit on R1!)
         entry_node(
-            "[Daro pauses mid-wipe, eyeing you with genuine respect] Not many pilots walking off the public rail spot heat-blued titanium shunts on a Corellian manifold without reading the manual. Right on the mark -- running them unshrouded dumps waste heat straight to vacuum so the sublight burn doesn't cook the cockpit bulkhead. Tell you what: I'll log a clean Republic engineering endorsement on your yard docket. Good to have someone who respects the hardware.",
+            "Next over, Pad 3: Corellian CX-9 interceptor. Exposed ion manifolds, zero comfort, pure speed -- one careful owner, only ever flew it fast from customs.",
             "",
-            vec![
-                rlink(0),
-                rlink(2),
-                clink(6, S_CHK_DARO_WIS),
-                clink(7, S_CHK_DARO_INT),
-                rlink(3),
-            ],
+            vec![rlink(9), rlink(15)],
         ),
-        // E3: Citadel Trade Hub investment explanation & live options
         entry_node(
-            &inv_summary,
+            "Pad 4 is the TSF Aegis-IV patrol cutter. Heavy plating and clean transponder codes, though Grenn's desk won't sign the release unless TSF trusts you.",
+            "",
+            vec![rlink(10), rlink(15)],
+        ),
+        entry_node(
+            "Keep your voice down by Pad 2 -- Exchange Viper-K skiff. Baffled engines, off-ledger title, strictly for buyers with Exchange or Hutt pull.",
+            "",
+            vec![rlink(11), rlink(15)],
+        ),
+        entry_node(
+            "Last one on Pad 5: Ithorian Verdant-7 cruiser. Shields thick enough to nap through a firefight, if the Ithorians like you enough to clear the voucher.",
+            "",
+            vec![rlink(16)],
+        ),
+        // E6: Grounded Kreia commentary (speaker="kreia", gated via R16 -> S_CHK_KREIA_IN)
+        entry_node_speaker(
+            b"kreia",
+            "He paints over rust and calls it history. Let him talk -- men who love their own bargain always miss what they give away.",
+            "",
+            vec![rlink(17)],
+        ),
+        // E7: Daro snapping back at Kreia
+        entry_node(
+            "Hey, lady, my welds hold vacuum! Don't listen to your friend -- she clearly hasn't flown anything built in this century.",
+            "",
+            post_pitch_links.clone(),
+        ),
+        // E8: Repair / INT 15 check -- Daro caught red-handed (commit lives on R1!)
+        entry_node(
+            "Whoa, keep your voice down! Yeah, I pulled the CX-9's cowling off to bleed waste heat into vacuum -- not for 'Corellian racing aero.'",
+            "",
+            vec![rlink(18)],
+        ),
+        // E9: Bao-Dur interjection (speaker="baodur", gated via R18 -> S_CHK_BAODUR_IN)
+        entry_node_speaker(
+            b"baodur",
+            "Good eye, General. Running those titanium shunts bare keeps the bulkhead from cooking, even if he tried selling missing armor as an upgrade.",
+            "",
+            vec![rlink(19)],
+        ),
+        // E10: Daro logging Republic engineering endorsement
+        entry_node(
+            "Tough crowd. Fine -- I'll log a clean Republic engineering endorsement on your yard docket so nobody tries padding your repair bill.",
+            "",
+            main_links.clone(),
+        ),
+        // E11 & E12: Trade Hub sponsorship split into 2 clean chunks
+        entry_node(&e11_rep_brief, "", vec![rlink(20)]),
+        entry_node(
+            &e12_exc_brief,
             S_ACT_MECH_SPN,
             vec![
                 clink(4, S_CHK_INV_REP),
@@ -1901,37 +2390,55 @@ pub fn build_mechanic_dlg(runner: &Runner, st: &CitadelOrbitalState) -> Dlg {
                 rlink(3),
             ],
         ),
-        // E4: Republic investment confirmed
+        // E13: Republic investment confirmed
         entry_node(
-            "Republic Trade Concourse charter signed and routed to Docking 126. Expect heavier commercial lanes, stronger station stability, and sharper yard discounts as traffic picks up.",
+            "Republic Trade Concourse charter signed and routed to Dock 126. More honest freighters, steady stability, and better yard discounts.",
             S_ACT_INV_REP,
-            vec![
-                clink(6, S_CHK_DARO_WIS),
-                clink(7, S_CHK_DARO_INT),
-                rlink(3),
-            ],
+            vec![clink(6, S_CHK_DARO_WIS), clink(7, S_CHK_DARO_INT), rlink(3)],
         ),
-        // E5: Exchange investment confirmed
+        // E14: Exchange investment confirmed
         entry_node(
-            "Exchange shadow brokerage wired cleanly -- no names on the public ledger. Contraband volume through Module 074 just spiked, and spare parts are moving fast off the outer slips.",
+            "Exchange shadow brokerage wired cleanly -- no names on the public ledger. Parts volume through Module 074 just spiked.",
             S_ACT_INV_EXC,
-            vec![
-                clink(6, S_CHK_DARO_WIS),
-                clink(7, S_CHK_DARO_INT),
-                rlink(3),
-            ],
+            vec![clink(6, S_CHK_DARO_WIS), clink(7, S_CHK_DARO_INT), rlink(3)],
         ),
-        // E6: [Wisdom 14] Exile Cycles pilot-anxiety response (Rule 10: sound == [0; 16], commit on R6!)
+        // E15: [Wisdom 14] grounded response (commit on R6!)
         entry_node(
-            "[Daro sets his hydrospanner down on a crate and looks out toward the north launch bay] You read a hangar better than most customs inspectors. Yeah -- nine out of ten spacers who scrape together four thousand credits out here ask for top boost speed before they ask about hold volume. You don't need to be a Jedi to feel what's under that: folks remember the Mandalorians burning Telos from orbit, and they remember Malak's fleet right after. People buy an exit vector when they stop trusting the walls around them.",
+            "Alright, you read a lot better than customs does. Nine out of ten buyers scrape together four thousand credits asking for top boost speed, not cargo room -- nobody here trusts Citadel's walls to hold.",
             "",
             vec![clink(7, S_CHK_DARO_INT), rlink(2), rlink(3)],
         ),
-        // E7: [Intelligence 15] Exile Cycles economic boom-and-crash synthesis (Rule 10: sound == [0; 16], commit on R7!)
+        // E16: [Intelligence 15] beat 1 (contains live `market_brief` telemetry; commit on R7!)
+        entry_node(&e16_int_brief, "", vec![rlink(21)]),
+        // E17: Daro non-Kreia pitch wrap
         entry_node(
-            &e7_int_cycle,
+            "Sales terminal's right behind me when you're ready to sign -- or try talking me down if you think you've got the nerve.",
+            "",
+            post_pitch_links.clone(),
+        ),
+        // E18: [Intelligence 15] beat 2
+        entry_node(
+            "That's why I hold spare ion seals in hard credits instead of Republic bonds. Fleets come and go; a solid drive is what gets you out alive.",
             "",
             vec![clink(6, S_CHK_DARO_WIS), rlink(2), rlink(3)],
+        ),
+        // E19: [Persuade 6] Haggle Tier 1 -> 5% off (commit on R12!)
+        entry_node(
+            "Hey, I paid good credits for a buffer pad! Alright, alright -- five percent off the whole lot, just don't tell the dockmaster.",
+            "",
+            post_pitch_links.clone(),
+        ),
+        // E20: [Persuade 10] Haggle Tier 2 -> 10% off (commit on R13!)
+        entry_node(
+            "You're killing my margins here, pal. Ten percent off hulls and bay upgrades -- and I'm throwing in a fresh sealant wipe for free.",
+            "",
+            post_pitch_links.clone(),
+        ),
+        // E21: [Persuade 14] Haggle Tier 3 -> 15% off (commit on R14!)
+        entry_node(
+            "Heh... you've got nerve. Fifteen percent off across the board, rock bottom -- squeeze another credit and I'm bolting the clamps back shut.",
+            "",
+            post_pitch_links,
         ),
     ];
 
@@ -1950,30 +2457,57 @@ pub fn build_mechanic_dlg(runner: &Runner, st: &CitadelOrbitalState) -> Dlg {
     };
 
     let replies = vec![
+        // R0..R7: Preserved core reply indices for clean test & dialogue parity
         reply_node("Walk me through the five orbital craft parked on your apron.", "", vec![rlink(1)]),
         reply_node(
-            "[Intelligence 15 / Repair 10] You left the Corellian CX-9's twin ion manifolds unshrouded on purpose -- dumping thermal bleed straight to vacuum for faster burn cycling.",
+            "[Intelligence 15 / Repair 10] You left the CX-9's twin ion manifolds bare to dump heat to vacuum -- stop selling missing cowling as racing trim.",
             S_ACT_MECH_TECH,
-            vec![rlink(2)],
+            vec![rlink(8)],
         ),
+        reply_node("Tell me about investing in Citadel Station's trade hub.", "", vec![rlink(11)]),
+        reply_node("I'll check the apron and the Sales Terminal.", "", vec![]),
+        reply_node(&rep_reply, "", vec![rlink(13)]),
+        reply_node(&exc_reply, "", vec![rlink(14)]),
         reply_node(
-            "Tell me about investing in Citadel Station's orbital trade hub.",
-            "",
-            vec![rlink(3)],
-        ),
-        reply_node("I'll inspect the apron and check the Sales Terminal.", "", vec![]),
-        reply_node(&rep_reply, "", vec![rlink(4)]),
-        reply_node(&exc_reply, "", vec![rlink(5)]),
-        reply_node(
-            "[Wisdom 14] Half the pilots browsing your apron aren't buying cargo capacity. They're buying thruster burn and ECM baffles because they don't believe Citadel's calm will hold.",
+            "[Wisdom 14] Your buyers aren't shopping for cargo space. They're buying thruster burn and ECM because they expect Citadel to get hit again.",
             S_ACT_DARO_WIS,
-            vec![rlink(6)],
+            vec![rlink(15)],
         ),
         reply_node(
-            "[Intelligence 15] Watch the ledger on Module 074's traffic boom. Postwar frontier stations always pull in Republic subsidies or syndicate credits, inflate orbital trade overnight, and crash the moment the next galactic conflict pulls capital back to the Core.",
+            "[Intelligence 15] Postwar stations always boom on subsidies or syndicate credit, then crash the second the next war pulls funding back to the Core.",
             S_ACT_DARO_INT,
-            vec![rlink(7)],
+            vec![rlink(16)],
         ),
+        // R8..R11: Step-by-step ship tour replies (1 ship per chunk!)
+        reply_node("What's next on the apron?", "", vec![rlink(2)]),
+        reply_node("Keep going -- what about the patrol cutter?", "", vec![rlink(3)]),
+        reply_node("And the matte-black skiff?", "", vec![rlink(4)]),
+        reply_node("What's the last hull on Pad 5?", "", vec![rlink(5)]),
+        // R12..R14: Tiered Persuade haggle checks (5% / 10% / 15% real credit discount!)
+        reply_node(
+            "[Persuade 6] Those 'character marks' on the TS-40 are plasma burns from a bad dock clamp. Knock five percent off your sticker price.",
+            S_ACT_HAG_1,
+            vec![rlink(19)],
+        ),
+        reply_node(
+            "[Persuade 10] Half your pads have dust on the skids, Daro. You need credits moving more than I need a shuttle -- make it ten percent.",
+            S_ACT_HAG_2,
+            vec![rlink(20)],
+        ),
+        reply_node(
+            "[Persuade 14] Cut me a fifteen percent broker's rate and I'll make sure half the freight crews on Dock 126 hear whose drives actually pass inspection.",
+            S_ACT_HAG_3,
+            vec![rlink(21)],
+        ),
+        // R15: Skip remaining ship tour
+        reply_node("I get the idea. Let's talk business.", "", vec![rlink(17)]),
+        // R16..R21: Auto-continue connectors for Kreia, Bao-Dur, and chunked beats
+        auto_reply(vec![clink(6, S_CHK_KREIA_IN), rlink(17)]),
+        auto_reply(vec![rlink(7)]),
+        auto_reply(vec![clink(9, S_CHK_BAODUR_IN), rlink(10)]),
+        auto_reply(vec![rlink(10)]),
+        auto_reply(vec![rlink(12)]),
+        auto_reply(vec![rlink(18)]),
     ];
 
     wrap_dlg(vec![rlink(0)], entries, replies)
@@ -1982,8 +2516,9 @@ pub fn build_mechanic_dlg(runner: &Runner, st: &CitadelOrbitalState) -> Dlg {
 /// Interactive Module 074 Vehicle Yard Sales & Upgrade Terminal (`pr_m074_term`).
 pub fn build_yard_terminal_dlg(runner: &Runner, st: &CitadelOrbitalState, gold: u32) -> Dlg {
     let prosp_disc = st.prosperity_tier().yard_discount_pct();
+    let haggle_disc = daro_haggle_discount_pct(runner);
     let e0 = format!(
-        "[MODULE 074 VEHICLE SALES & UPGRADE TERMINAL] Credits Available: {gold} cr | Active Craft: {} | Trade Prosperity: {}% ({}, {prosp_disc}% yard discount). Upgrades: ENG {}/3 | WPN {}/3 | SHD {}/3 | ECM {}/3.",
+        "[MODULE 074 VEHICLE SALES & UPGRADE TERMINAL] Credits: {gold} cr | Active Craft: {} | Prosperity: {}% ({}, {prosp_disc}% off) | Haggle Discount: {haggle_disc}%. Upgrades: ENG {}/3 | WPN {}/3 | SHD {}/3 | ECM {}/3.",
         st.active_vehicle.spec().name,
         st.prosperity,
         st.prosperity_tier().label(),
@@ -2075,7 +2610,7 @@ pub fn build_yard_terminal_dlg(runner: &Runner, st: &CitadelOrbitalState, gold: 
     ];
 
     let up_label = |slot: VehicleUpgradeSlot| -> String {
-        match next_upgrade_cost(runner, slot) {
+        match next_yard_upgrade_cost(runner, slot) {
             Some((tier, cost)) => format!("[Upgrade {} -> Tier {tier}] ({cost} cr)", slot.label()),
             None => format!("[{} -- MAX TIER]", slot.label()),
         }
@@ -2246,10 +2781,24 @@ mod tests {
         let mut r = make_runner("201tel", 20_000, 16, 12);
         ensure_module_hooks(&mut r);
         let st = read_orbital_state(&r);
-        assert_dlg_pure_ascii_and_diegetic(DLG_YARD_SHUTTLE, &build_yard_shuttle_dlg(&st));
+        assert_dlg_pure_ascii_and_diegetic(DLG_YARD_SHUTTLE, &build_yard_shuttle_dlg(false, &st));
+        assert_dlg_pure_ascii_and_diegetic(DLG_YARD_SHUTTLE, &build_yard_shuttle_dlg(true, &st));
         assert_dlg_pure_ascii_and_diegetic(DLG_YARD_MECHANIC, &build_mechanic_dlg(&r, &st));
         assert_dlg_pure_ascii_and_diegetic(DLG_YARD_TERMINAL, &build_yard_terminal_dlg(&r, &st, 20_000));
         assert_dlg_pure_ascii_and_diegetic(DLG_YARD_LAUNCH, &build_yard_launch_dlg(&st));
+        // Rule 10 VO acting notes hygiene for Daro (non-canonical), Bao-Dur & Kreia (no-clone).
+        assert_eq!(DARO_VO_ACTING_NOTES.len(), 16);
+        let mut seen_vo = std::collections::HashSet::new();
+        for note in DARO_VO_ACTING_NOTES {
+            assert!(seen_vo.insert(note.proposed_vo_resref));
+            assert!(note.proposed_vo_resref.len() <= 16 && note.proposed_vo_resref.is_ascii());
+            assert!(note.acting_direction.len() >= 40 && note.acting_direction.is_ascii());
+            if matches!(note.speaker_name, "Kreia" | "Bao-Dur") {
+                assert!(note.canonical_no_clone);
+            } else {
+                assert!(!note.canonical_no_clone);
+            }
+        }
         assert!(!module_lights("201tel").is_empty());
         assert!(!module_lights("202tel").is_empty());
         assert!(module_lights("003ebo").is_empty());
@@ -2445,13 +2994,14 @@ mod tests {
             assert_eq!(patched.entries[idx].params, orig.entries[idx].params);
         }
 
-        // Verify all 4 destination pickers (E12, E13, E14, E16) contain BOTH new links + all original links!
+        // Verify all 4 destination pickers (E12, E13, E14, E16) contain BOTH new links + all original links,
+        // and Module 074 yard shuttle is gated on post-Polar S_CHK_YARD_OPEN!
         let r_launch = orig.replies.len() as u32;
         let r_yard = orig.replies.len() as u32 + 1;
         for idx in [12usize, 13, 14, 16] {
             let lks = &patched.entries[idx].links;
             assert!(lks.iter().any(|l| l.index == r_launch && l.active == res(S_CHK_HAS_CRAFT)));
-            assert!(lks.iter().any(|l| l.index == r_yard));
+            assert!(lks.iter().any(|l| l.index == r_yard && l.active == res(S_CHK_YARD_OPEN)));
             for orig_l in &orig.entries[idx].links {
                 assert!(lks.iter().any(|l| l.index == orig_l.index));
             }
@@ -2543,7 +3093,7 @@ mod tests {
         assert_eq!(faction_bridge::get_rep(&r, FactionId::Republic), rep0);
         assert_eq!(faction_bridge::get_rep(&r, FactionId::Tsf), tsf0);
 
-        // Verify live economic-cycle telemetry is woven into Daro's E7 prose!
+        // Verify live economic-cycle telemetry is woven into Daro's E16 prose!
         let mech_dlg = r
             .server
             .dialogue
@@ -2551,10 +3101,10 @@ mod tests {
             .get(DLG_YARD_MECHANIC)
             .expect("Daro DLG")
             .clone();
-        let e7 = std::str::from_utf8(&mech_dlg.entries[7].text.as_ref().unwrap().strings[0].1).unwrap();
-        assert!(e7.contains(citadel_orbital::trade_cycle_pressure_brief(68, 0, 2)));
+        let e16 = std::str::from_utf8(&mech_dlg.entries[16].text.as_ref().unwrap().strings[0].1).unwrap();
+        assert!(e16.contains(citadel_orbital::trade_cycle_pressure_brief(68, 0, 2)));
 
-        // Re-open Daro's dialogue and pick R6 ([Wisdom 14]), then pick R7 ([Intelligence 15]) from E6!
+        // Re-open Daro's dialogue and pick R6 ([Wisdom 14]), then pick R7 ([Intelligence 15]) from E15!
         assert!(crate::dialogue::start(&mut r, &mut quiet, daro, pc, DLG_YARD_MECHANIC, 0));
         crate::dialogue::advance(&mut r, &mut quiet, true, 60_000);
         let view0 = crate::dialogue::view(&mut r).expect("Daro E0 view");
@@ -2571,19 +3121,19 @@ mod tests {
         assert_eq!(faction_bridge::get_rep(&r, FactionId::Republic), rep0 + 2);
         assert_eq!(r.creature_of(pc).unwrap().data.stats.good_evil, ge0, "Daro WIS check is alignment-neutral");
 
-        // Now pick R7 ([Intelligence 15]) offered live on E6!
-        let view6 = crate::dialogue::view(&mut r).expect("Daro E6 view");
-        assert_eq!(view6.entry.as_ref().map(|e| e.0), Some(6));
-        let r7_link = view6
+        // Now pick R7 ([Intelligence 15]) offered live on Daro E15!
+        let view15 = crate::dialogue::view(&mut r).expect("Daro E15 view");
+        assert_eq!(view15.entry.as_ref().map(|e| e.0), Some(15));
+        let r7_link = view15
             .replies
             .iter()
             .find(|&&(_, reply_idx, _, live)| reply_idx == 7 && live)
-            .expect("R7 [Intelligence 15] must be offered live on Daro E6")
+            .expect("R7 [Intelligence 15] must be offered live on Daro E15")
             .0;
         crate::dialogue::reply(&mut r, &mut quiet, daro, crate::dialogue::PLAYER, r7_link);
         crate::dialogue::advance(&mut r, &mut quiet, true, 60_000);
-        let view7 = crate::dialogue::view(&mut r).expect("Daro E7 view");
-        assert_eq!(view7.entry.as_ref().map(|e| e.0), Some(7));
+        let view16 = crate::dialogue::view(&mut r).expect("Daro E16 view");
+        assert_eq!(view16.entry.as_ref().map(|e| e.0), Some(16));
         assert_eq!(
             get_shop_flags(&r) & (FLAG_DARO_WIS_CYCLE | FLAG_DARO_INT_CYCLE),
             FLAG_DARO_WIS_CYCLE | FLAG_DARO_INT_CYCLE
@@ -2601,6 +3151,256 @@ mod tests {
         assert_eq!(r.creature_of(pc).unwrap().data.stats.experience, xp0 + 325);
         assert_eq!(faction_bridge::get_rep(&r, FactionId::Republic), rep0 + 4);
         assert_eq!(faction_bridge::get_rep(&r, FactionId::Tsf), tsf0 + 2);
+    }
+
+    #[test]
+    fn post_polar_gate_baodur_influence_persuade_haggling_and_5_chunk_ship_pitch() {
+        let mut r = make_runner("201tel", 20_000, 16, 10);
+        // Set Persuade (skills.2da row 4) = 14 for full 3-tier haggling!
+        let pc = exile_pc(&r).unwrap();
+        if let Some(Thing::Creature(c)) = r.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(pc)) {
+            c.data.stats.rules.skill_ranks[usize::from(SKILL_PERSUADE)] = 14;
+        }
+        // Attach Bao-Dur and Kreia to active party + PartyTable!
+        let bd_id = r.server.ids.allocate(false);
+        let mut bd = tsl_world::Creature::new(bd_id);
+        bd.object.tag = b"baodur".to_vec();
+        bd.party_member = 1;
+        bd.object.max_hp = 100;
+        bd.object.current_hp = 100;
+        r.server.register_creature(bd, None);
+        r.server.party.creatures.push(bd_id.0);
+
+        let kr_id = r.server.ids.allocate(false);
+        let mut kr = tsl_world::Creature::new(kr_id);
+        kr.object.tag = b"kreia".to_vec();
+        kr.party_member = 1;
+        kr.object.max_hp = 100;
+        kr.object.current_hp = 100;
+        r.server.register_creature(kr, None);
+        r.server.party.creatures.push(kr_id.0);
+
+        r.server.party.table = Some(tsl_formats::save::PartyTable {
+            pc_name: "Exile".into(),
+            credits: 20_000,
+            components: 0,
+            chemicals: 0,
+            swoop_times: [0; 3],
+            xp_pool: 0,
+            seconds_played: 0,
+            controlled_npc: -1,
+            solo_mode: false,
+            cheat_used: 0,
+            members: Vec::new(),
+            puppets: Vec::new(),
+            npcs: Vec::new(),
+            puppets_available: Vec::new(),
+            influence: vec![50; 12],
+            ai_state: 0,
+            follow_state: 0,
+            galaxy_map: None,
+            pazaak_cards: Vec::new(),
+            pazaak_side_deck: Vec::new(),
+            tutorials_shown: Vec::new(),
+            last_gui_panel: 0,
+            cost_multipliers: Vec::new(),
+            journal_sort_order: 0,
+            journal: Vec::new(),
+            feedback_log: Vec::new(),
+            dialogue_log: Vec::new(),
+            combat_log: Vec::new(),
+        });
+
+        // 1. Entry #88 #5: Strictly locked BEFORE finishing Telos Polar Region (`262TEL_Escape_Telos == 0`)!
+        assert!(!is_yard_unlocked(&r));
+        assert_eq!(run_custom_dialogue_script(&mut r, S_CHK_YARD_OPEN, 0), Some(Some(0)));
+        run_custom_dialogue_script(&mut r, S_ACT_ENTER_YARD, 0);
+        assert_eq!(get_shop_flags(&r) & FLAG_VISITED_YARD, 0, "pre-Polar enter must refuse");
+        let locked_shuttle = build_yard_shuttle_dlg(false, &read_orbital_state(&r));
+        assert_eq!(locked_shuttle.replies.len(), 1, "locked shuttle only offers step-away");
+
+        // Unlock strictly post-Polar (`262TEL_Escape_Telos = 1`)!
+        faction_bridge::write_raw_u8(&mut r, "262TEL_Escape_Telos", 1);
+        assert!(is_yard_unlocked(&r));
+        assert_eq!(run_custom_dialogue_script(&mut r, S_CHK_YARD_OPEN, 0), Some(Some(1)));
+        run_custom_dialogue_script(&mut r, S_ACT_ENTER_YARD, 0);
+        assert_eq!(get_shop_flags(&r) & FLAG_VISITED_YARD, FLAG_VISITED_YARD);
+
+        // 2. Bao-Dur Influence Gain on Repair/INT check (+8) & INT 15 check (+4)!
+        assert_eq!(run_custom_dialogue_script(&mut r, S_CHK_BAODUR_IN, 0), Some(Some(1)));
+        assert_eq!(run_custom_dialogue_script(&mut r, S_CHK_KREIA_IN, 0), Some(Some(1)));
+        run_custom_dialogue_script(&mut r, S_ACT_MECH_TECH, 0);
+        assert_eq!(
+            r.server.party.table.as_ref().unwrap().influence[NPC_BAODUR as usize],
+            58,
+            "Bao-Dur must gain +8 Influence when Exile passes Daro Repair/INT check"
+        );
+        run_custom_dialogue_script(&mut r, S_ACT_DARO_INT, 0);
+        assert_eq!(
+            r.server.party.table.as_ref().unwrap().influence[NPC_BAODUR as usize],
+            62,
+            "Bao-Dur must gain +4 Influence when Exile passes Daro INT 15 hardware/economy check"
+        );
+
+        // 3. 3-Tier Persuade Haggling lowers real vehicle & upgrade prices (5% -> 10% -> 15%)!
+        let p0 = effective_shop_vehicle_price(&r, OrbitalVehicleId::CorellianCx9);
+        assert_eq!(run_custom_dialogue_script(&mut r, S_CHK_HAG_1, 0), Some(Some(1)));
+        assert_eq!(run_custom_dialogue_script(&mut r, S_CHK_HAG_2, 0), Some(Some(0)));
+        run_custom_dialogue_script(&mut r, S_ACT_HAG_1, 0);
+        let p1 = effective_shop_vehicle_price(&r, OrbitalVehicleId::CorellianCx9);
+        assert!(p1 < p0 && daro_haggle_discount_pct(&r) == 5);
+
+        assert_eq!(run_custom_dialogue_script(&mut r, S_CHK_HAG_2, 0), Some(Some(1)));
+        run_custom_dialogue_script(&mut r, S_ACT_HAG_2, 0);
+        let p2 = effective_shop_vehicle_price(&r, OrbitalVehicleId::CorellianCx9);
+        assert!(p2 < p1 && daro_haggle_discount_pct(&r) == 10);
+
+        assert_eq!(run_custom_dialogue_script(&mut r, S_CHK_HAG_3, 0), Some(Some(1)));
+        run_custom_dialogue_script(&mut r, S_ACT_HAG_3, 0);
+        let p3 = effective_shop_vehicle_price(&r, OrbitalVehicleId::CorellianCx9);
+        assert!(p3 < p2 && daro_haggle_discount_pct(&r) == 15);
+        assert_eq!(run_custom_dialogue_script(&mut r, S_CHK_HAG_3, 0), Some(Some(0)));
+
+        // 3b. Verify BOTH upgrade price paths stay 1:1 honest at `PR_DARO_HAGGLE == 3`:
+        //     (i) Shared `next_upgrade_cost` stays strictly prosperity-only (matching
+        //         `citadel_orbital::purchase_upgrade` used by all 4 off-grid bays 099/118/132/063!).
+        //     (ii) Module 074 Yard `next_yard_upgrade_cost` applies the 15% haggle discount and
+        //          matches terminal display == `S_CHK_UP_*` == `purchase_upgrade_at_yard` 1:1!
+        assert!(purchase_vehicle_at_yard(&mut r, OrbitalVehicleId::CzerkaTs40).is_ok());
+        let unhaggled_eng = VehicleUpgrades::next_tier_cost(0).unwrap();
+        let prosp_disc = read_orbital_state(&r).prosperity_tier().yard_discount_pct();
+        let expected_offgrid = unhaggled_eng - (unhaggled_eng * prosp_disc) / 100;
+        assert_eq!(
+            next_upgrade_cost(&r, VehicleUpgradeSlot::Engine),
+            Some((1, expected_offgrid)),
+            "shared next_upgrade_cost MUST remain strictly prosperity-only for off-grid bays"
+        );
+        let (next_t, haggled_eng) = next_yard_upgrade_cost(&r, VehicleUpgradeSlot::Engine).unwrap();
+        assert_eq!(next_t, 1);
+        assert!(
+            haggled_eng < expected_offgrid,
+            "15% haggle must discount Module 074 Engine tier 1 ({haggled_eng} < {expected_offgrid})"
+        );
+        let term = build_yard_terminal_dlg(&r, &read_orbital_state(&r), haggled_eng);
+        assert!(
+            term.replies.iter().any(|rep| {
+                rep.text.as_ref().is_some_and(|lt| {
+                    String::from_utf8_lossy(&lt.strings[0].1)
+                        .contains(&format!("({haggled_eng} cr)"))
+                })
+            }),
+            "Module 074 terminal label must advertise exact haggled cost ({haggled_eng} cr)"
+        );
+
+        // Set exact credit balance equal to haggled_eng (< expected_offgrid)!
+        let cur_gold = pc_credits(&r);
+        let _ = adjust_pc_credits(&mut r, (haggled_eng as i32) - (cur_gold as i32));
+        assert_eq!(pc_credits(&r), haggled_eng);
+        assert_eq!(run_custom_dialogue_script(&mut r, S_CHK_UP_ENG, 0), Some(Some(1)));
+        run_custom_dialogue_script(&mut r, S_ACT_UP_ENG, 0);
+        assert_eq!(
+            read_orbital_state(&r).upgrades.engine_tier,
+            1,
+            "S_ACT_UP_ENG must install upgrade when pc_credits == haggled_eng < expected_offgrid"
+        );
+        assert_eq!(
+            pc_credits(&r),
+            0,
+            "S_ACT_UP_ENG must charge exact haggled_eng (zero overcharge)"
+        );
+
+        // Verify off-grid `citadel_orbital::purchase_upgrade` still matches `next_upgrade_cost` 1:1
+        // at `PR_DARO_HAGGLE == 3`!
+        let (wpn_t, offgrid_wpn_cost) = next_upgrade_cost(&r, VehicleUpgradeSlot::Weapon).unwrap();
+        assert_eq!(wpn_t, 1);
+        let _ = adjust_pc_credits(&mut r, offgrid_wpn_cost as i32);
+        let paid = citadel_orbital::purchase_upgrade(&mut r, VehicleUpgradeSlot::Weapon)
+            .expect("off-grid bay purchase_upgrade must succeed at exact next_upgrade_cost");
+        assert_eq!(paid, (1, offgrid_wpn_cost));
+        assert_eq!(pc_credits(&r), 0);
+
+        // 4. Rule 13: Verify 5 separate vehicle chunks (E1..E5) + Kreia commentary (E6) + Bao-Dur (E9)!
+        let mech = build_mechanic_dlg(&r, &read_orbital_state(&r));
+        for (idx, ship) in [
+            (1usize, "TS-40"),
+            (2, "CX-9"),
+            (3, "Aegis-IV"),
+            (4, "Viper-K"),
+            (5, "Verdant-7"),
+        ] {
+            let txt = std::str::from_utf8(&mech.entries[idx].text.as_ref().unwrap().strings[0].1).unwrap();
+            assert!(txt.contains(ship), "E{idx} must be dedicated chunk for {ship}");
+            assert!(txt.len() <= 210, "Rule 13 chunk cap exceeded on E{idx}: {txt}");
+        }
+        assert_eq!(mech.entries[6].speaker, b"kreia");
+        assert_eq!(mech.entries[9].speaker, b"baodur");
+    }
+
+    #[test]
+    fn module_074_perimeter_edges_chained_and_unobstructed_clear_line_of_sight() {
+        let mut r = make_runner("201tel", 5_000, 12, 4);
+        ensure_module_hooks(&mut r);
+
+        // 1. Verify every perimeter edge in `pr_cit_yard` chains head-to-tail (`v[i] == u[i+1]`).
+        let area = r.server.area.as_ref().unwrap();
+        let yard_room = area
+            .walkmesh
+            .rooms
+            .iter()
+            .find(|rm| rm.model.as_str().eq_ignore_ascii_case(ROOM_CIT_YARD))
+            .expect("pr_cit_yard room present");
+        let wm = yard_room.walkmesh.as_ref().expect("pr_cit_yard walkmesh");
+        assert_eq!(wm.perimeters.len(), 1, "single closed perimeter loop");
+        let loop_len = wm.perimeters[0] as usize;
+        assert_eq!(loop_len, wm.edges.len());
+        assert_eq!(loop_len, 10, "exact 10-edge perimeter around welded Zone 1 + Zone 2");
+        for i in 0..loop_len {
+            let e_cur = wm.edges[i].edge as usize;
+            let e_nxt = wm.edges[(i + 1) % loop_len].edge as usize;
+            let f_cur = wm.faces[e_cur / 3];
+            let f_nxt = wm.faces[e_nxt / 3];
+            let v_cur = f_cur[((e_cur % 3) + 1) % 3];
+            let u_nxt = f_nxt[e_nxt % 3];
+            assert_eq!(
+                v_cur, u_nxt,
+                "perimeter edge {i} tail {v_cur} must chain directly to next head {u_nxt}"
+            );
+        }
+
+        // 2. Verify unobstructed `clear_line_of_sight` from YARD_ENTRY_POS across Zone 1 & Zone 2!
+        for target in [
+            YARD_MECHANIC_POS,
+            YARD_TERMINAL_POS,
+            YARD_LAUNCH_POS,
+            [220.0, -145.0, YARD_Z],
+            [220.0, -135.0, YARD_Z],
+            [206.0, -128.0, YARD_Z],
+            [220.0, -128.0, YARD_Z],
+            [234.0, -128.0, YARD_Z],
+        ] {
+            let res_los = area
+                .walkmesh
+                .clear_line_of_sight(YARD_ENTRY_POS, target)
+                .expect("walkmesh LOS check");
+            assert!(
+                res_los.is_ok(),
+                "Entry #112 regression: Module 074 blocked between {YARD_ENTRY_POS:?} and {target:?}: {res_los:?}"
+            );
+        }
+
+        // 3. Verify save-reload re-strips stale `.pwk` / `StaticBox` off `pr_m074_shell` & showcase pads!
+        let shell_id = find_placeable_by_tag(&r, TAG_YARD_SHELL).expect("shell spawned");
+        r.server.area.as_mut().unwrap().statics.push(tsl_walkmesh::StaticBox {
+            id: shell_id,
+            min: [219.0, -141.0, YARD_Z],
+            max: [221.0, -139.0, YARD_Z + 2.0],
+        });
+        assert!(r.server.area.as_ref().unwrap().statics.iter().any(|s| s.id == shell_id));
+        ensure_module_hooks(&mut r);
+        assert!(
+            !r.server.area.as_ref().unwrap().statics.iter().any(|s| s.id == shell_id),
+            "reload ensure_module_hooks must re-strip stale StaticBox collision off pr_m074_shell"
+        );
     }
 
     #[test]
