@@ -752,6 +752,20 @@ pub struct Scene {
     /// whenever `is_skybox_bg == true`, even for zero-geometry PBR anchors, or via
     /// `set_instance_skybox_bg`). Kept on `Scene` so `Instance` struct layout stays untouched.
     pub skybox_instances: Vec<bool>,
+    /// Runtime-managed translucent shimmering blue door forcefield film instances keyed by
+    /// door instance index (e.g. `101per` Atton's holding cell `PrisonRoomDr`).
+    door_energy_shields: std::collections::HashMap<usize, usize>,
+    /// Cached per-creature runtime hologram `DrawItem` clone sets keyed by body instance index
+    /// so `Scene::set_creature_hologram` can toggle vanilla MDL and PBR GLB actors into/out of
+    /// the native `holotex` cyan hologram path with zero buffer leaks.
+    creature_holo_clones: std::collections::HashMap<usize, HoloCloneSet>,
+}
+
+#[derive(Default)]
+struct HoloCloneSet {
+    orig_items: Vec<usize>,
+    holo_items: Vec<usize>,
+    parts: Vec<usize>,
 }
 
 fn mesh_geometry(mesh: &tsl_formats::mdl::Mesh) -> Option<Geometry> {
@@ -934,6 +948,8 @@ impl Scene {
             hidden_items: Vec::new(),
             hidden_item_count: 0,
             skybox_instances: Vec::new(),
+            door_energy_shields: std::collections::HashMap::new(),
+            creature_holo_clones: std::collections::HashMap::new(),
         }
     }
 
@@ -1114,6 +1130,8 @@ impl Scene {
             hidden_items: Vec::new(),
             hidden_item_count: 0,
             skybox_instances: Vec::new(),
+            door_energy_shields: std::collections::HashMap::new(),
+            creature_holo_clones: std::collections::HashMap::new(),
         };
         scene.wind.set_power(area.lighting.wind_power);
         // The visual effects load through resources of their own, made at the first effect.
@@ -1542,6 +1560,310 @@ impl Scene {
             self.set_instance_skybox_bg(index, true);
         }
         index
+    }
+
+    /// Creates or updates a translucent shimmering cyan-blue energy forcefield film spanning
+    /// both faces of a doorway (`door_instance`, e.g. `101per` Atton's holding cell `PrisonRoomDr`)
+    /// driven strictly by live server state (`active`). When `active` flips `false`, the film
+    /// hides immediately and any lingering bumped-out shell on the door is cleared.
+    pub fn sync_door_energy_shield(&mut self, door_instance: usize, active: bool) -> Option<usize> {
+        if door_instance >= self.instances.len() {
+            return None;
+        }
+        if !active {
+            if let Some(&shield_inst) = self.door_energy_shields.get(&door_instance)
+                && let Some(inst) = self.instances.get_mut(shield_inst)
+            {
+                inst.hidden = true;
+                inst.force_visible = false;
+            }
+            self.vfx.clear_shell(door_instance);
+            return self.door_energy_shields.get(&door_instance).copied();
+        }
+        let door_base = self.instances[door_instance].base;
+        let door_pos = self.instances[door_instance].placed.position;
+        let door_facing = self.instances[door_instance].placed.facing;
+        if let Some(&shield_inst) = self.door_energy_shields.get(&door_instance) {
+            if let Some(inst) = self.instances.get_mut(shield_inst) {
+                inst.base = door_base;
+                if let Some(w0) = inst.world.first_mut() {
+                    *w0 = door_base;
+                }
+                inst.placed.position = door_pos;
+                inst.placed.facing = door_facing;
+                inst.hidden = false;
+                inst.force_visible = true;
+                inst.sight.visible = true;
+            }
+            return Some(shield_inst);
+        }
+
+        let (min_x, max_x, half_y, min_z, max_z) = self.door_shield_aperture(door_instance);
+        let rim_tex = Rc::new(build_door_shield_rim_texture());
+        let wave_tex = Rc::new(build_door_shield_wave_texture());
+
+        let rim_geom = door_shield_double_face_quads(min_x, max_x, half_y + 0.032, min_z, max_z);
+        let rim_mat = Material {
+            diffuse_texture: Some(rim_tex),
+            blending: Blend::Normal,
+            diffuse: Vec3::ZERO,
+            ambient: Vec3::ZERO,
+            self_illum: Vec3::new(0.18, 0.54, 0.80),
+            alpha: 0.72,
+            two_sided: true,
+            uv_pulse_hz: 1.4,
+            receive_sun_shadow: false,
+            ..Material::default()
+        };
+        let placed = Placed {
+            kind: ObjectKind::Placeable,
+            object: None,
+            model: "__pr_door_energy_shield".to_string(),
+            position: door_pos,
+            facing: door_facing,
+            head: None,
+            head_texture: None,
+            texture: None,
+            tweak_colour: None,
+            animation: None,
+            template: "__pr_door_energy_shield".to_string(),
+            weapons: Vec::new(),
+            client: None,
+        };
+        let shield_inst = self.add_synthetic_item(
+            "__pr_door_energy_shield",
+            placed,
+            rim_geom,
+            rim_mat,
+            false,
+            true,
+            true,
+        );
+        if let Some(inst) = self.instances.get_mut(shield_inst) {
+            inst.base = door_base;
+            if let Some(w0) = inst.world.first_mut() {
+                *w0 = door_base;
+            }
+            inst.force_visible = true;
+            inst.sight.visible = true;
+        }
+
+        // Layer 2: upward-scrolling additive shimmering plasma scanlines.
+        let wave1_geom = door_shield_double_face_quads(min_x, max_x, half_y + 0.046, min_z, max_z);
+        let wave1_mat = Material {
+            diffuse_texture: Some(wave_tex.clone()),
+            blending: Blend::Additive,
+            diffuse: Vec3::ZERO,
+            ambient: Vec3::ZERO,
+            self_illum: Vec3::new(0.12, 0.40, 0.68),
+            alpha: 0.55,
+            two_sided: true,
+            linear_uv_scroll: Some([0.05, 0.30]),
+            receive_sun_shadow: false,
+            ..Material::default()
+        };
+        self.items.push(DrawItem {
+            instance: shield_inst,
+            node: 0,
+            name: "__pr_door_energy_shield_wave1".to_string(),
+            geometry: Rc::new(wave1_geom),
+            skin: None,
+            material: wave1_mat,
+            is_object: true,
+            tweak: None,
+            affected_by_fog: true,
+            grass: None,
+            dangly: None,
+            is_skybox_bg: false,
+        });
+
+        // Layer 3: counter-scrolling additive interference shimmer.
+        let wave2_geom = door_shield_double_face_quads(min_x, max_x, half_y + 0.056, min_z, max_z);
+        let wave2_mat = Material {
+            diffuse_texture: Some(wave_tex),
+            blending: Blend::Additive,
+            diffuse: Vec3::ZERO,
+            ambient: Vec3::ZERO,
+            self_illum: Vec3::new(0.08, 0.28, 0.52),
+            alpha: 0.38,
+            two_sided: true,
+            linear_uv_scroll: Some([-0.07, -0.22]),
+            receive_sun_shadow: false,
+            ..Material::default()
+        };
+        self.items.push(DrawItem {
+            instance: shield_inst,
+            node: 0,
+            name: "__pr_door_energy_shield_wave2".to_string(),
+            geometry: Rc::new(wave2_geom),
+            skin: None,
+            material: wave2_mat,
+            is_object: true,
+            tweak: None,
+            affected_by_fog: true,
+            grass: None,
+            dangly: None,
+            is_skybox_bg: false,
+        });
+
+        self.door_energy_shields.insert(door_instance, shield_inst);
+        Some(shield_inst)
+    }
+
+    /// Computes model-space doorway extents `(min_x, max_x, half_y, min_z, max_z)` for a door
+    /// energy shield film, defaulting to `DOR_PER01`'s exact aperture (`[-2.28, 2.28] x 0.312 x [0.02, 2.96]`).
+    fn door_shield_aperture(&self, door_instance: usize) -> (f32, f32, f32, f32, f32) {
+        let Some(inst) = self.instances.get(door_instance) else {
+            return (-2.28, 2.28, 0.312, 0.02, 2.96);
+        };
+        let mut lo = Vec3::splat(f32::MAX);
+        let mut hi = Vec3::splat(f32::MIN);
+        let mut found = false;
+        for item in &self.items {
+            if item.instance != door_instance {
+                continue;
+            }
+            let xform = if item.skin.is_some() {
+                Mat4::IDENTITY
+            } else {
+                inst.rest_model.get(item.node).copied().unwrap_or(Mat4::IDENTITY)
+            };
+            for &p in &item.geometry.positions {
+                let mp = xform.transform_point3(Vec3::from(p));
+                lo = lo.min(mp);
+                hi = hi.max(mp);
+                found = true;
+            }
+        }
+        if !found || (hi.x - lo.x) < 0.4 || (hi.z - lo.z) < 0.8 {
+            return (-2.28, 2.28, 0.312, 0.02, 2.96);
+        }
+        let min_x = (lo.x + 0.02).min(-0.3);
+        let max_x = (hi.x - 0.02).max(0.3);
+        let half_y = lo.y.abs().max(hi.y.abs()).clamp(0.08, 0.48);
+        let min_z = lo.z.max(0.02);
+        let max_z = hi.z.max(min_z + 1.5);
+        (min_x, max_x, half_y, min_z, max_z)
+    }
+
+    /// Returns whether `door_instance` currently has a visible runtime door energy shield film.
+    pub fn door_energy_shield_active(&self, door_instance: usize) -> bool {
+        self.door_energy_shields
+            .get(&door_instance)
+            .and_then(|&idx| self.instances.get(idx))
+            .is_some_and(|inst| !inst.hidden)
+    }
+
+    /// Toggles a creature (`body_instance` plus its attached head/headgear/weapons) into or out of
+    /// the native cyan hologram renderer (`gob_flags.hologram` + `holotex`) at runtime without
+    /// rebuilding instances or disrupting camera/dialogue/viseme bindings.
+    ///
+    /// Works seamlessly for BOTH PBR GLB overrides (which inspect `gob_flags.hologram` every frame)
+    /// and vanilla MDL draw items (by appending a cached `holotex`-bound clone set toggled via
+    /// `Scene::set_item_hidden`, so `Gpu::load_new_items` builds genuine `holotex` bind groups).
+    pub fn set_creature_hologram(&mut self, body_instance: usize, on: bool) -> bool {
+        if body_instance >= self.instances.len() {
+            return false;
+        }
+        let mut parts: Vec<usize> = (0..self.instances.len())
+            .filter(|&i| i == body_instance || self.top_instance(i) == body_instance)
+            .collect();
+        if let Some(existing) = self.creature_holo_clones.get(&body_instance) {
+            for &p in &existing.parts {
+                if p < self.instances.len() && !parts.contains(&p) {
+                    parts.push(p);
+                }
+            }
+        }
+        if self.gob_flags.hologram.len() < self.instances.len() {
+            self.gob_flags.hologram.resize(self.instances.len(), false);
+        }
+        if !on {
+            for &p in &parts {
+                self.gob_flags.hologram[p] = false;
+            }
+            if let Some(set) = self.creature_holo_clones.get(&body_instance) {
+                let orig = set.orig_items.clone();
+                let holo = set.holo_items.clone();
+                for idx in holo {
+                    self.set_item_hidden(idx, true);
+                }
+                for idx in orig {
+                    self.set_item_hidden(idx, false);
+                }
+            }
+            return true;
+        }
+
+        if self.gob_flags.holotex.is_none() {
+            self.gob_flags.holotex = self
+                .vfx
+                .load_texture("holotex")
+                .or_else(|| Some(Rc::new(build_holotex_fallback_texture())));
+        }
+        for &p in &parts {
+            self.gob_flags.hologram[p] = true;
+        }
+
+        let mut set = self
+            .creature_holo_clones
+            .remove(&body_instance)
+            .unwrap_or_default();
+        for &p in &parts {
+            if !set.parts.contains(&p) {
+                set.parts.push(p);
+            }
+        }
+        let scan_end = self.items.len();
+        let mut to_clone: Vec<usize> = Vec::new();
+        for idx in 0..scan_end {
+            let inst_idx = self.items[idx].instance;
+            if !parts.contains(&inst_idx)
+                || !self.items[idx].is_object
+                || self.is_saber(idx)
+                || set.orig_items.contains(&idx)
+                || set.holo_items.contains(&idx)
+            {
+                continue;
+            }
+            to_clone.push(idx);
+        }
+        for orig_idx in to_clone {
+            let src = &self.items[orig_idx];
+            let cloned = DrawItem {
+                instance: src.instance,
+                node: src.node,
+                name: src.name.clone(),
+                geometry: src.geometry.clone(),
+                skin: src.skin.clone(),
+                material: src.material.clone(),
+                is_object: src.is_object,
+                tweak: src.tweak,
+                affected_by_fog: src.affected_by_fog,
+                grass: src.grass,
+                dangly: None,
+                is_skybox_bg: src.is_skybox_bg,
+            };
+            let holo_idx = self.items.len();
+            self.items.push(cloned);
+            set.orig_items.push(orig_idx);
+            set.holo_items.push(holo_idx);
+        }
+        let orig = set.orig_items.clone();
+        let holo = set.holo_items.clone();
+        self.creature_holo_clones.insert(body_instance, set);
+        for idx in orig {
+            self.set_item_hidden(idx, true);
+        }
+        for idx in holo {
+            self.set_item_hidden(idx, false);
+        }
+        true
+    }
+
+    /// Returns whether `body_instance` currently has hologram rendering active.
+    pub fn creature_hologram_active(&self, body_instance: usize) -> bool {
+        self.gob_flags.hologram(body_instance)
     }
 
     /// An object's instances as the area's load makes them (Scene::build; src/control_follow.rs for a creature
@@ -2085,6 +2407,17 @@ impl Scene {
                         MeshKind::Skin(skin) => skin_binding(&model, node_index, &rest_model, &geometry, mesh, skin),
                         _ => None,
                     };
+                    // Skinned items are transformed by `inst.base` (model space -> world space)
+                    // rather than `inst.world[node]` (`Scene::item_transform`). Store rest
+                    // model-space positions/normals in `geometry` (while `SkinBinding::exe`
+                    // retains node-local vertices for `ExeSkin`) so GPU frustum/shadow/light
+                    // bounds match model space even on high-offset full-body skinned nodes
+                    // (e.g. `DP_MineSctyOff.mdl` and `N_AdmOnasiF.mdl` `Head` at local z=+3.25
+                    // with raw vertices at z=-1.70..-1.45).
+                    if let Some(ref binding) = skin {
+                        geometry.positions = binding.rest_positions.iter().map(|p| p.to_array()).collect();
+                        geometry.normals = binding.rest_normals.iter().map(|n| n.to_array()).collect();
+                    }
                     let material = material(res, &self.area_module, &placed, node, mesh, self.default_env_map.as_deref());
                     let Some(mut material) = material else { continue };
                     // PartLightsaber::Draw turns culling and lighting off and draws white:
@@ -5371,6 +5704,128 @@ fn clip_207tel_ring_doorway(geom: &mut Geometry, to_world: Mat4) {
     }
 }
 
+/// Builds a double-faced doorway quad pair at `y = -abs_y` and `y = +abs_y` spanning
+/// `[min_x, max_x] x [min_z, max_z]` with clean outward normals and unit `[0..1]` UVs.
+fn door_shield_double_face_quads(min_x: f32, max_x: f32, abs_y: f32, min_z: f32, max_z: f32) -> Geometry {
+    let positions = vec![
+        // Outer (-Y) face
+        [min_x, -abs_y, min_z],
+        [max_x, -abs_y, min_z],
+        [max_x, -abs_y, max_z],
+        [min_x, -abs_y, max_z],
+        // Inner (+Y) face
+        [max_x, abs_y, min_z],
+        [min_x, abs_y, min_z],
+        [min_x, abs_y, max_z],
+        [max_x, abs_y, max_z],
+    ];
+    let normals = vec![
+        [0.0, -1.0, 0.0],
+        [0.0, -1.0, 0.0],
+        [0.0, -1.0, 0.0],
+        [0.0, -1.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, 1.0, 0.0],
+    ];
+    let uv0 = vec![
+        [0.0, 0.0],
+        [1.0, 0.0],
+        [1.0, 1.0],
+        [0.0, 1.0],
+        [0.0, 0.0],
+        [1.0, 0.0],
+        [1.0, 1.0],
+        [0.0, 1.0],
+    ];
+    let uv1 = uv0.clone();
+    let indices = vec![0, 1, 2, 0, 2, 3, 4, 5, 6, 4, 6, 7];
+    Geometry { positions, normals, uv0, uv1, indices }
+}
+
+/// Procedural translucent cyan-blue containment veil with static emitter perimeter glow for
+/// doorway forcefield barriers (e.g. `101per` Atton's holding cell door).
+fn build_door_shield_rim_texture() -> LoadedTexture {
+    const W: u32 = 256;
+    const H: u32 = 256;
+    let mut rgba = vec![0u8; (W * H * 4) as usize];
+    for y in 0..H {
+        let v = (y as f32 + 0.5) / H as f32;
+        let dv = v.min(1.0 - v);
+        let scan = 0.90 + 0.10 * (v * std::f32::consts::TAU * 48.0).sin();
+        for x in 0..W {
+            let u = (x as f32 + 0.5) / W as f32;
+            let du = u.min(1.0 - u);
+            let edge = du.min(dv);
+            let rim = (-edge * 22.0).exp();
+            let corner = (-(du + dv) * 10.0).exp() * 0.35;
+            let body = 0.32 + 0.08 * ((u * std::f32::consts::TAU * 3.0).cos() * (v * std::f32::consts::TAU * 2.0).sin());
+            let alpha_f = (body * scan + rim * 0.54 + corner).clamp(0.24, 0.90);
+            let r = (76.0 + rim * 124.0).clamp(0.0, 255.0) as u8;
+            let g = (196.0 + rim * 54.0).clamp(0.0, 255.0) as u8;
+            let b = 255u8;
+            let a = (alpha_f * 255.0).round() as u8;
+            let off = ((y * W + x) * 4) as usize;
+            rgba[off] = r;
+            rgba[off + 1] = g;
+            rgba[off + 2] = b;
+            rgba[off + 3] = a;
+        }
+    }
+    crate::env_overhaul::make_rgba_loaded_texture("__pr_peragus_door_shield_rim", W, H, rgba)
+}
+
+/// Seamlessly tileable (`2*pi` periodic in U and V) shimmering cyan plasma wave & scanline
+/// overlay texture for animated scrolling doorway energy shields.
+fn build_door_shield_wave_texture() -> LoadedTexture {
+    const W: u32 = 256;
+    const H: u32 = 256;
+    let mut rgba = vec![0u8; (W * H * 4) as usize];
+    for y in 0..H {
+        let v = y as f32 / H as f32;
+        for x in 0..W {
+            let u = x as f32 / W as f32;
+            let warp = 0.16 * (std::f32::consts::TAU * u * 2.0).sin();
+            let band = 0.5 + 0.5 * (std::f32::consts::TAU * (v * 5.0 + warp)).sin();
+            let fine = 0.5 + 0.5 * (std::f32::consts::TAU * v * 32.0).sin();
+            let lattice = 0.5
+                + 0.5
+                    * (std::f32::consts::TAU * (u * 6.0 + v * 3.0)).sin()
+                    * (std::f32::consts::TAU * (u * 6.0 - v * 3.0)).sin();
+            let intensity = (band.powf(2.0) * 0.55 + fine * 0.25 + lattice * 0.20).clamp(0.0, 1.0);
+            let r = (88.0 + intensity * 128.0).clamp(0.0, 255.0) as u8;
+            let g = (205.0 + intensity * 50.0).clamp(0.0, 255.0) as u8;
+            let b = 255u8;
+            let a = ((0.08 + intensity * 0.64) * 255.0).round().clamp(0.0, 255.0) as u8;
+            let off = ((y * W + x) * 4) as usize;
+            rgba[off] = r;
+            rgba[off + 1] = g;
+            rgba[off + 2] = b;
+            rgba[off + 3] = a;
+        }
+    }
+    crate::env_overhaul::make_rgba_loaded_texture("__pr_peragus_door_shield_wave", W, H, rgba)
+}
+
+/// Offline fallback cyan scanline texture used only when retail `holotex` is absent (unit tests).
+fn build_holotex_fallback_texture() -> LoadedTexture {
+    const W: u32 = 64;
+    const H: u32 = 64;
+    let mut rgba = vec![0u8; (W * H * 4) as usize];
+    for y in 0..H {
+        let scan = if y % 4 == 0 { 235u8 } else { 145u8 };
+        for x in 0..W {
+            let off = ((y * W + x) * 4) as usize;
+            rgba[off] = (scan / 3).max(40);
+            rgba[off + 1] = scan;
+            rgba[off + 2] = 255;
+            rgba[off + 3] = 220;
+        }
+    }
+    crate::env_overhaul::make_rgba_loaded_texture("__pr_holotex_fallback", W, H, rgba)
+}
+
 #[cfg(test)]
 mod regression_tests {
     use super::*;
@@ -5988,5 +6443,446 @@ donemodel s_female03
         // Vertex 0 (weight 1.0 on bone1 rotated +90 deg around Z, translated +0.2 Z): (1,0,1) -> (0,1,1.2)
         assert!((Vec3::from(pos_a[0]) - Vec3::new(0.0, 1.0, 1.2)).length() < 1e-4, "got {:?}", pos_a[0]);
         assert!((Vec3::from(norm_a[0]) - Vec3::Y).length() < 1e-4, "got {:?}", norm_a[0]);
+    }
+
+    #[test]
+    fn high_offset_full_body_skinned_head_uses_model_space_bounds_and_passes_dialogue_frustum() {
+        // Mirrors real `override\DP_MineSctyOff.mdl` (Peragus Security Hologram `SecOff`: Head at
+        // z=+3.225, raw verts z=-1.716..-1.449) and `override\N_AdmOnasiF.mdl` (Admiral Carth
+        // Onasi: Head at z=+3.250, raw verts z=-1.703..-1.525). Previously `Scene::add` kept
+        // node-local vertices in `item.geometry.positions`, placing the Head bounding sphere
+        // underground at `floor - 1.61 m` so close-up dialogue cameras frustum-culled the head
+        // while leaving rigid eyes/mouth floating in midair.
+        use tsl_formats::mdl::{Face, Game, Mesh, NODE_HEADER, NODE_MESH, NODE_SKIN, Node, Skin, VertexData, VertexLayout};
+        let raw_positions = vec![
+            [-0.09, 0.08, -1.703],
+            [0.09, 0.08, -1.703],
+            [0.09, -0.08, -1.525],
+            [-0.09, -0.08, -1.525],
+        ];
+        let raw_normals = vec![[0.0, 1.0, 0.0]; 4];
+        let raw_uvs = vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+        // head_g sits at world/model z = 1.62; Head node sits at z = 3.250.
+        // In binary KOTOR MDL skins, qbone/tbone express bone_to_skin_inv = inverse(rest_head_g) * rest_Head,
+        // i.e. translation (0, -0.002, 3.250 - 1.620 = +1.630).
+        let skin_part = Skin {
+            weights_offset: Some(0),
+            indices_offset: Some(16),
+            bone_map: vec![0.0, 1.0, 2.0, -1.0],
+            qbones: vec![[1.0, 0.0, 0.0, 0.0]; 3],
+            tbones: vec![
+                [0.0, -0.002, 3.250],
+                [0.0, -0.002, 1.770],
+                [0.0, -0.002, 1.630],
+            ],
+            bone_constants: vec![0, 1, 2],
+            bones: [0, 1, 2, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff, 0xffff],
+        };
+        let head_mesh_box = Box::new(Mesh {
+            function_pointers: Game::KOTOR2_SKIN,
+            faces: vec![
+                Face { normal: [0.0, 1.0, 0.0], distance: 0.0, material: 0, adjacent: [0xffff; 3], vertices: [0, 1, 2] },
+                Face { normal: [0.0, 1.0, 0.0], distance: 0.0, material: 0, adjacent: [0xffff; 3], vertices: [0, 2, 3] },
+            ],
+            bounding_box: [[-0.09, -0.08, -1.703], [0.09, 0.08, -1.525]],
+            radius: 0.155,
+            average: [0.0, 0.0, -1.614],
+            diffuse: [1.0; 3],
+            ambient: [1.0; 3],
+            transparency_hint: 0,
+            textures: ["P_CarthH01".into(), String::new()],
+            texture_count: 1,
+            index_lists: vec![vec![0, 1, 2, 0, 2, 3]],
+            animate_uv: false,
+            uv_direction: [0.0; 2],
+            uv_jitter: 0.0,
+            uv_jitter_speed: 0.0,
+            lightmapped: false,
+            rotate_texture: false,
+            background_geometry: false,
+            shadow: false,
+            beaming: false,
+            render: true,
+            dirt_enabled: false,
+            dirt_texture: 0,
+            dirt_coordinate_space: 0,
+            hide_in_holograms: false,
+            total_area: 0.05,
+            mdx_offset: 0,
+            layout: VertexLayout {
+                stride: 32,
+                flags: 0,
+                position: Some(0),
+                normal: Some(12),
+                color: None,
+                uv: [Some(24), None, None, None],
+                tangent: [None; 4],
+            },
+            vertices: raw_positions.clone(),
+            vertex_data: VertexData {
+                positions: raw_positions,
+                normals: raw_normals,
+                colors: Vec::new(),
+                uvs: [raw_uvs, Vec::new(), Vec::new(), Vec::new()],
+                tangent_spaces: [Vec::new(), Vec::new(), Vec::new(), Vec::new()],
+                bone_weights: vec![[1.0, 0.0, 0.0, 0.0]; 4],
+                bone_indices: vec![[2.0, 0.0, 0.0, 0.0]; 4],
+            },
+            kind: MeshKind::Skin(skin_part),
+        });
+        let model = Rc::new(Model {
+            game: Game::Kotor2,
+            function_pointers: Game::KOTOR2_MODEL,
+            name: "n_admonasif_test".into(),
+            classification: 4,
+            subclassification: 0,
+            unknown: 0,
+            affected_by_fog: true,
+            node_count: 4,
+            child_model_count: 0,
+            bounding_box: [[-0.5, -0.5, 0.0], [0.5, 0.5, 1.8]],
+            radius: 1.0,
+            animation_scale: 1.0,
+            supermodel: None,
+            head_root: None,
+            mdx_offset: 0,
+            mdx_size: 0,
+            names: vec!["n_admonasif_test".into(), "neck_g".into(), "head_g".into(), "Head".into()],
+            nodes: vec![
+                Node {
+                    flags: NODE_HEADER,
+                    supernode: 0,
+                    name_index: 0,
+                    name: "n_admonasif_test".into(),
+                    parent: None,
+                    children: vec![1, 3],
+                    position: [0.0; 3],
+                    orientation: [1.0, 0.0, 0.0, 0.0],
+                    controllers: Vec::new(),
+                    part: Part::None,
+                },
+                Node {
+                    flags: NODE_HEADER,
+                    supernode: 0,
+                    name_index: 1,
+                    name: "neck_g".into(),
+                    parent: Some(0),
+                    children: vec![2],
+                    position: [0.0, 0.0, 1.48],
+                    orientation: [1.0, 0.0, 0.0, 0.0],
+                    controllers: Vec::new(),
+                    part: Part::None,
+                },
+                Node {
+                    flags: NODE_HEADER,
+                    supernode: 0,
+                    name_index: 2,
+                    name: "head_g".into(),
+                    parent: Some(1),
+                    children: Vec::new(),
+                    position: [0.0, 0.0, 0.14],
+                    orientation: [1.0, 0.0, 0.0, 0.0],
+                    controllers: Vec::new(),
+                    part: Part::None,
+                },
+                Node {
+                    flags: NODE_HEADER | NODE_MESH | NODE_SKIN,
+                    supernode: 0,
+                    name_index: 3,
+                    name: "Head".into(),
+                    parent: Some(0),
+                    children: Vec::new(),
+                    position: [0.0, -0.002, 3.250],
+                    orientation: [1.0, 0.0, 0.0, 0.0],
+                    controllers: Vec::new(),
+                    part: Part::Mesh(head_mesh_box),
+                },
+            ],
+            animations: Vec::new(),
+        });
+        let head_node = model.find("Head").expect("Head node");
+        let head_mesh = model.nodes[head_node].mesh().expect("Head mesh");
+        let MeshKind::Skin(head_skin) = &head_mesh.kind else {
+            panic!("Head must be MeshKind::Skin");
+        };
+        let rest = Pose::rest(&model);
+        let rest_model = rest.world(&model);
+        let mut geom = mesh_geometry(head_mesh).expect("head geom");
+        // Verify raw node-local Z is indeed deeply negative (-1.703..-1.525).
+        assert!(geom.positions.iter().all(|p| p[2] < -1.4), "raw verts should be negative Z");
+
+        let binding = skin_binding(&model, head_node, &rest_model, &geom, head_mesh, head_skin)
+            .expect("skin_binding");
+        assert!(binding.exe.is_some(), "ExeSkin must retain node-local source mesh");
+        geom.positions = binding.rest_positions.iter().map(|p| p.to_array()).collect();
+        geom.normals = binding.rest_normals.iter().map(|n| n.to_array()).collect();
+
+        // Model-space bounds must sit at actual human head height (~1.54..1.73 m), NEVER underground!
+        let (lo, hi) = geom.positions.iter().fold(
+            (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)),
+            |(a, b), p| (a.min(Vec3::from(*p)), b.max(Vec3::from(*p))),
+        );
+        assert!(lo.z > 1.50 && hi.z < 1.80, "Head bounds must be at head height, got {lo:?}..{hi:?}");
+
+        // Close-up dialogue camera 1.35 m in front of the face aimed straight at Z = 9.02 + 1.65:
+        // previously culled the underground (-1.61 m) head; with model-space bounds it MUST pass!
+        let floor_z = 9.02f32;
+        let base = Mat4::from_translation(Vec3::new(0.0, 0.0, floor_z));
+        let cam_pos = Vec3::new(0.0, 1.35, floor_z + 1.65);
+        let target = Vec3::new(0.0, 0.0, floor_z + 1.65);
+        let view = Mat4::look_at_rh(cam_pos, target, Vec3::Z);
+        let proj = Mat4::perspective_rh(55.0_f32.to_radians(), 16.0 / 9.0, 0.1, 100.0);
+        let frustum = crate::gpu::Frustum::from_view_proj(proj * view);
+        let radius = (hi - lo).length() * 0.5;
+        let pad = crate::gpu::frustum_cull_pad(true, true, false, false, radius);
+        let (wc, wr, _, _) = crate::gpu::Frustum::transform_bounds_sphere(base, lo, hi, pad);
+        assert!(
+            frustum.intersects_sphere(wc, wr),
+            "Close-up dialogue camera must NOT frustum-cull high-offset skinned Head (wc={wc:?}, wr={wr})"
+        );
+
+        // Verify ExeSkin still skins accurately under a 45-deg yaw head turn using its saved node-local mesh.
+        let rot = Quat::from_rotation_z(std::f32::consts::FRAC_PI_4);
+        let mut posed = rest.clone();
+        let head_bone = model.find("head_g").unwrap();
+        posed.local[head_bone].1 = rot;
+        let model_space = posed.world(&model);
+        let (skinned_pos, _) = skin_vertices_raw(
+            &model,
+            &posed.local,
+            &rest.local,
+            &model_space,
+            &rest_model,
+            None,
+            &binding,
+            false,
+        );
+        for p in &skinned_pos {
+            assert!(
+                p[2] > 1.50 && p[2] < 1.80,
+                "Rotated skinned Head vertex must remain at head height, got {p:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn retail_peragus_secoff_and_carth_heads_have_model_space_bounds_and_pass_frustum() {
+        let Some(game) = crate::discover_install().filter(|g| g.join("chitin.key").is_file()) else {
+            return;
+        };
+        let Ok(mut res) = Resources::new(&game, Some("101per"), crate::resources::DEFAULT_TEXTURE_PACK) else {
+            return;
+        };
+        // Check full-body override models (`DP_MineSctyOff` = Peragus Security Hologram `SecOff`,
+        // `N_AdmOnasiF` = Admiral Carth Onasi) when present, plus vanilla `N_ScrtyOffH`/`P_CarthH`.
+        let mut checked_any = false;
+        for model_name in ["DP_MineSctyOff", "N_AdmOnasiF"] {
+            if res.model(model_name).is_none() {
+                continue;
+            }
+            checked_any = true;
+            let mut scene = Scene::blank();
+            let floor_z = 9.02f32;
+            let placed = Placed {
+                kind: ObjectKind::Creature,
+                object: None,
+                model: model_name.to_string(),
+                position: [0.0, 0.0, floor_z],
+                facing: 0.0,
+                head: None,
+                head_texture: None,
+                texture: None,
+                tweak_colour: None,
+                animation: None,
+                template: model_name.to_string(),
+                weapons: Vec::new(),
+                client: None,
+            };
+            let inst = scene.add(&mut res, placed, None).expect("add creature");
+            let head_item = scene
+                .items
+                .iter()
+                .find(|it| it.instance == inst && it.name.eq_ignore_ascii_case("head"))
+                .expect("Head draw item");
+            let (lo, hi) = head_item.geometry.positions.iter().fold(
+                (Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)),
+                |(a, b), p| (a.min(Vec3::from(*p)), b.max(Vec3::from(*p))),
+            );
+            assert!(
+                lo.z > 1.25 && hi.z < 2.05,
+                "{model_name} Head draw item bounds must be in model space at head height, got {lo:?}..{hi:?}"
+            );
+            let cam_pos = Vec3::new(0.0, 1.4, floor_z + 1.65);
+            let target = Vec3::new(0.0, 0.0, floor_z + 1.65);
+            let view = Mat4::look_at_rh(cam_pos, target, Vec3::Z);
+            let proj = Mat4::perspective_rh(55.0_f32.to_radians(), 16.0 / 9.0, 0.1, 100.0);
+            let frustum = crate::gpu::Frustum::from_view_proj(proj * view);
+            let radius = (hi - lo).length() * 0.5;
+            let pad = crate::gpu::frustum_cull_pad(true, head_item.skin.is_some(), false, false, radius);
+            let (wc, wr, _, _) =
+                crate::gpu::Frustum::transform_bounds_sphere(scene.item_transform(head_item), lo, hi, pad);
+            assert!(
+                frustum.intersects_sphere(wc, wr),
+                "{model_name} Head must pass close-up dialogue frustum culling (wc={wc:?}, wr={wr})"
+            );
+        }
+        // Always also verify vanilla separate head models load cleanly if neither override is installed.
+        if !checked_any {
+            for head_name in ["N_ScrtyOffH", "P_CarthH"] {
+                let mut scene = Scene::blank();
+                let placed = Placed {
+                    kind: ObjectKind::Creature,
+                    object: None,
+                    model: head_name.to_string(),
+                    position: [0.0; 3],
+                    facing: 0.0,
+                    head: None,
+                    head_texture: None,
+                    texture: None,
+                    tweak_colour: None,
+                    animation: None,
+                    template: head_name.to_string(),
+                    weapons: Vec::new(),
+                    client: None,
+                };
+                assert!(scene.add(&mut res, placed, None).is_some(), "{head_name} should load");
+            }
+        }
+    }
+
+    #[test]
+    fn door_energy_shield_film_builds_layers_and_toggles_cleanly() {
+        let mut scene = Scene::blank();
+        let door_placed = Placed {
+            kind: ObjectKind::Door,
+            object: None,
+            model: "dor_per01".to_string(),
+            position: [73.6167, -12.3572, 9.0247],
+            facing: 1.5676,
+            head: None,
+            head_texture: None,
+            texture: None,
+            tweak_colour: None,
+            animation: None,
+            template: "sw_door_per013".to_string(),
+            weapons: Vec::new(),
+            client: None,
+        };
+        let door_geom = door_shield_double_face_quads(-2.30, 2.30, 0.312, -0.047, 2.953);
+        let door_inst = scene.add_synthetic_item(
+            "dor_per01",
+            door_placed,
+            door_geom,
+            Material::default(),
+            false,
+            false,
+            true,
+        );
+        // Seed a fake bumped-out VFX shell on the door to verify deactivation clears it too.
+        scene.vfx.shells.insert(
+            door_inst,
+            crate::vfx::Shell {
+                on: true,
+                texture: Some(Rc::new(build_holotex_fallback_texture())),
+                blending: tsl_formats::txi::Blending::Normal,
+                bump: 0.02,
+            },
+        );
+        assert!(scene.vfx.shell_of(door_inst).is_some());
+
+        let shield_inst = scene
+            .sync_door_energy_shield(door_inst, true)
+            .expect("shield instance created");
+        assert!(scene.door_energy_shield_active(door_inst));
+        assert!(scene.instances[shield_inst].force_visible);
+        assert!(!scene.instances[shield_inst].hidden);
+
+        let shield_items: Vec<&DrawItem> = scene
+            .items
+            .iter()
+            .filter(|it| it.instance == shield_inst)
+            .collect();
+        assert_eq!(shield_items.len(), 3, "shield must emit rim veil + 2 shimmering additive wave layers");
+        assert!(shield_items.iter().all(|it| it.material.translucent() && it.material.two_sided));
+        assert!(shield_items.iter().any(|it| it.material.linear_uv_scroll.is_some()));
+
+        // Idempotent repeat ON must not duplicate instances or items.
+        let count_before = scene.items.len();
+        assert_eq!(scene.sync_door_energy_shield(door_inst, true), Some(shield_inst));
+        assert_eq!(scene.items.len(), count_before);
+
+        // Live state OFF must immediately hide the film AND clear the lingering door shell.
+        scene.sync_door_energy_shield(door_inst, false);
+        assert!(!scene.door_energy_shield_active(door_inst));
+        assert!(scene.instances[shield_inst].hidden);
+        assert!(scene.vfx.shell_of(door_inst).is_none());
+    }
+
+    #[test]
+    fn creature_hologram_toggle_applies_holotex_clones_and_restores_without_leaks() {
+        let mut scene = Scene::blank();
+        let body_placed = Placed {
+            kind: ObjectKind::Creature,
+            object: None,
+            model: "p_exile_body".to_string(),
+            position: [86.37, -69.03, 8.95],
+            facing: 0.0,
+            head: None,
+            head_texture: None,
+            texture: None,
+            tweak_colour: None,
+            animation: None,
+            template: "player".to_string(),
+            weapons: Vec::new(),
+            client: None,
+        };
+        let geom = door_shield_double_face_quads(-0.25, 0.25, 0.15, 0.0, 1.45);
+        let body = scene.add_synthetic_item(
+            "p_exile_body",
+            body_placed.clone(),
+            geom.clone(),
+            Material::default(),
+            false,
+            false,
+            true,
+        );
+        let head = scene.add_synthetic_item(
+            "p_exile_head",
+            Placed { model: "p_exile_head".to_string(), ..body_placed },
+            geom,
+            Material::default(),
+            false,
+            false,
+            true,
+        );
+        scene.instances[head].attach = Some((body, 0));
+
+        let orig_item_count = scene.items.len();
+        assert_eq!(orig_item_count, 2);
+        assert!(!scene.creature_hologram_active(body));
+        assert!(!scene.gob_flags.hologram(head));
+
+        // Toggle ON: flags both body & attached head, loads holotex, hides original non-holo items,
+        // and appends cached holo DrawItem clones so Gpu::load_new_items binds holotex on unit 1.
+        assert!(scene.set_creature_hologram(body, true));
+        assert!(scene.creature_hologram_active(body));
+        assert!(scene.gob_flags.hologram(head));
+        assert!(scene.gob_flags.holotex.is_some());
+        assert_eq!(scene.items.len(), 4);
+        assert!(scene.item_hidden(0) && scene.item_hidden(1));
+        assert!(!scene.item_hidden(2) && !scene.item_hidden(3));
+
+        // Toggle OFF: clears flags, hides holo clones, and restores originals cleanly.
+        assert!(scene.set_creature_hologram(body, false));
+        assert!(!scene.creature_hologram_active(body));
+        assert!(!scene.gob_flags.hologram(head));
+        assert!(!scene.item_hidden(0) && !scene.item_hidden(1));
+        assert!(scene.item_hidden(2) && scene.item_hidden(3));
+
+        // Repeat ON: reuses cached holo clones with zero DrawItem growth.
+        assert!(scene.set_creature_hologram(body, true));
+        assert_eq!(scene.items.len(), 4);
+        assert!(scene.item_hidden(0) && scene.item_hidden(1));
+        assert!(!scene.item_hidden(2) && !scene.item_hidden(3));
     }
 }

@@ -287,6 +287,9 @@ pub struct PlaySim {
     /// Live Telos Surface (`231tel`/`233tel`) + Military Base (`232tel`) overhaul runtime
     /// (ocean ripple bridge, mercenary tactics, swoop drive-bys, HK-50 deathtrap, Tank Droid boss).
     pub(crate) telos: crate::telos_runtime::TelosOverhaulRuntime,
+    /// Exile scene body instance currently rendered as a cyan hologram during the `101per`
+    /// Admin Console -> T3-M4 holocall (`101t3m4.dlg`), cleared when the comm call ends.
+    t3m4_holocall_pc_inst: Option<usize>,
 }
 
 /// Vanilla `CClientExoApp::StartServices` seeds the CRT RNG from `GetTickCount()` so every live
@@ -362,6 +365,7 @@ impl PlaySim {
             sim_dt_us_rem: 0.0,
             placeable_dt_ms_rem: 0.0,
             telos: crate::telos_runtime::TelosOverhaulRuntime::new(),
+            t3m4_holocall_pc_inst: None,
         }
     }
 
@@ -416,7 +420,7 @@ impl PlaySim {
         let redeemed_live_active = if pack_mounted { Self::redeemed_mode_active_initial(scene) } else { false };
         // Expansion content (Phases A-D & Peragus Superboss) mounts whenever the pack is present,
         // independent of whether the player starts in Classic or Redeemed Action combat mode!
-        let mut sim = PlaySim { runner, lenient, save: save.map(Path::to_path_buf), instances: HashMap::new(), doors: HashMap::new(), placeables: HashMap::new(), door_sounds: None, placeable_driver: Default::default(), shown: HashMap::new(), requested: HashMap::new(), hands: HashMap::new(), injured: HashMap::new(), hit_points_read: 0, fight: None, pc: INVALID, pc_instance, pc_tag: None, client: None, pc_animation: None, player_redraw: false, last_synced_pc: None, pending_pc_snap: None, pc_look: None, looks_seen: HashMap::new(), body_looks: HashMap::new(), door_timed: HashSet::new(), doors_need_snap: false, stale_scene_instances: Vec::new(), traps: HashSet::new(), use_client_key: None, stealth_shown: HashMap::new(), stealth_hidden: HashMap::new(), external_combat_companions: HashMap::new(), last_creature_pos: HashMap::new(), spawn_failed: HashSet::new(), suppress_module_load_scripts: false, redeemed_live_active, freelook_active: false, redeemed_good_buffs: 0, redeemed_good_buffs_by_id: HashMap::new(), pack_mounted, phase_a_lights_module: None, ithorian_alert_blend: 0.0, ithorian_alert_active_applied: false, last_space_quest_dialog_owner: INVALID, last_arcade_rpg_ctx: None, sim_dt_us_rem: 0.0, placeable_dt_ms_rem: 0.0, telos: crate::telos_runtime::TelosOverhaulRuntime::new() };
+        let mut sim = PlaySim { runner, lenient, save: save.map(Path::to_path_buf), instances: HashMap::new(), doors: HashMap::new(), placeables: HashMap::new(), door_sounds: None, placeable_driver: Default::default(), shown: HashMap::new(), requested: HashMap::new(), hands: HashMap::new(), injured: HashMap::new(), hit_points_read: 0, fight: None, pc: INVALID, pc_instance, pc_tag: None, client: None, pc_animation: None, player_redraw: false, last_synced_pc: None, pending_pc_snap: None, pc_look: None, looks_seen: HashMap::new(), body_looks: HashMap::new(), door_timed: HashSet::new(), doors_need_snap: false, stale_scene_instances: Vec::new(), traps: HashSet::new(), use_client_key: None, stealth_shown: HashMap::new(), stealth_hidden: HashMap::new(), external_combat_companions: HashMap::new(), last_creature_pos: HashMap::new(), spawn_failed: HashSet::new(), suppress_module_load_scripts: false, redeemed_live_active, freelook_active: false, redeemed_good_buffs: 0, redeemed_good_buffs_by_id: HashMap::new(), pack_mounted, phase_a_lights_module: None, ithorian_alert_blend: 0.0, ithorian_alert_active_applied: false, last_space_quest_dialog_owner: INVALID, last_arcade_rpg_ctx: None, sim_dt_us_rem: 0.0, placeable_dt_ms_rem: 0.0, telos: crate::telos_runtime::TelosOverhaulRuntime::new(), t3m4_holocall_pc_inst: None };
         if client {
             // The server's client updates from the load's first frame on (its 5/1 and 5/2 wait in the client's ring
             // for the load hold's first pump); the RenderClient with the viewer's area as its module's.
@@ -2250,6 +2254,7 @@ impl PlaySim {
         self.telos.reset_for_module_leave(None);
         self.ithorian_alert_blend = 0.0;
         self.ithorian_alert_active_applied = false;
+        self.t3m4_holocall_pc_inst = None;
         self.ensure_peragus_disturbance(scene);
         self.ensure_phase_a();
         self.sync_room_replacement_colliders(scene);
@@ -2377,6 +2382,8 @@ impl PlaySim {
         self.sync_from_client(scene);
         self.sync_creature_force_sight(scene);
         self.sync_custom_placeable_overrides(scene);
+        self.sync_peragus_prison_door_shield(scene);
+        self.sync_peragus_t3m4_holocall(scene);
         self.sync_trap_animations(scene);
         for line in self.client_lines() {
             println!("{line}");
@@ -2942,6 +2949,8 @@ impl PlaySim {
         self.mirror_doors_placeables(scene, dt);
         let ts4 = prof.then(std::time::Instant::now);
         self.sync_custom_placeable_overrides(scene);
+        self.sync_peragus_prison_door_shield(scene);
+        self.sync_peragus_t3m4_holocall(scene);
         self.sync_trap_animations(scene);
         let ts5 = prof.then(std::time::Instant::now);
         self.mirror_creatures(scene, dt);
@@ -3495,7 +3504,67 @@ impl PlaySim {
             }
         }
         self.sync_custom_placeable_overrides(scene);
+        self.sync_peragus_prison_door_shield(scene);
         changed
+    }
+
+    /// Drives the shimmering translucent blue energy forcefield film across Atton's holding cell
+    /// door (`101per` `PrisonRoomDr` / `sw_door_per013`) strictly from live server state: active
+    /// while `locked != 0`, door is closed, and `k_door_heart`'s `LocalBoolean(30) == 0`, toggling
+    /// cleanly OFF the instant the Administration Level console disables the holding cell shield.
+    pub(crate) fn sync_peragus_prison_door_shield(&self, scene: &mut Scene) {
+        if !self.runner.server.module.name.eq_ignore_ascii_case("101per") {
+            return;
+        }
+        let Some(area) = self.runner.server.area.as_ref() else { return };
+        for (&id, &(instance, _)) in &self.doors {
+            let Some(Thing::Door(d)) = area.get(ObjectId(id)) else { continue };
+            let is_prison_door = d.object.tag.eq_ignore_ascii_case(b"PrisonRoomDr")
+                || scene
+                    .instances
+                    .get(instance)
+                    .is_some_and(|i| i.placed.template.eq_ignore_ascii_case("sw_door_per013"));
+            if !is_prison_door {
+                continue;
+            }
+            let released = self.runner.server.state(id).is_some_and(|s| {
+                tsl_nwscript::commands::locals::value(
+                    &s.locals,
+                    30,
+                    tsl_nwscript::commands::globals::Kind::Boolean,
+                ) != 0
+            });
+            let shield_active =
+                d.locked != 0 && d.current_open_state == tsl_sim::door::CLOSED && !released;
+            scene.sync_door_energy_shield(instance, shield_active);
+        }
+    }
+
+    /// Renders the Exile as a cyan hologram via the native hologram renderer during the `101per`
+    /// Administration Console -> T3-M4 contact holocall (`101t3m4.dlg`), cleanly restoring normal
+    /// solid rendering as soon as the comm conversation ends or the module changes.
+    pub(crate) fn sync_peragus_t3m4_holocall(&mut self, scene: &mut Scene) {
+        let active_holocall = self.runner.server.module.name.eq_ignore_ascii_case("101per")
+            && tsl_sim::dialogue::running(&self.runner).is_some_and(|owner| {
+                self.runner
+                    .server
+                    .dialogue
+                    .owned(owner)
+                    .is_some_and(|d| d.resref.eq_ignore_ascii_case("101t3m4"))
+            });
+        if active_holocall
+            && let Some(pc_inst) = self.pc_instance
+        {
+            if let Some(prev) = self.t3m4_holocall_pc_inst
+                && prev != pc_inst
+            {
+                scene.set_creature_hologram(prev, false);
+            }
+            scene.set_creature_hologram(pc_inst, true);
+            self.t3m4_holocall_pc_inst = Some(pc_inst);
+        } else if let Some(prev) = self.t3m4_holocall_pc_inst.take() {
+            scene.set_creature_hologram(prev, false);
+        }
     }
 
     /// Synchronizes `Scene` creature instances against the live simulation area in `Match` mode:
@@ -6052,6 +6121,7 @@ mod tests {
             sim_dt_us_rem: 0.0,
             placeable_dt_ms_rem: 0.0,
             telos: crate::telos_runtime::TelosOverhaulRuntime::new(),
+            t3m4_holocall_pc_inst: None,
         };
 
         // 1. Varek NPC hook in 202tel discovers TelosExchangeAmbush AND grants Flexible Boarding Umbilical
@@ -8195,5 +8265,110 @@ mod tests {
             sim.runner.server.state(pc).unwrap().actions.nodes.iter().any(|n| n.kind == kind::ATTACK && n.object(0) == door_id),
             "PC door-bash ATTACK action must be preserved"
         );
+    }
+
+    #[test]
+    fn peragus_prison_door_shield_and_t3m4_exile_holocall_follow_live_server_state() {
+        let Some(game) = install() else { return };
+        let Ok(mut res) = Resources::new(&game, Some("101per"), tsl_render::resources::DEFAULT_TEXTURE_PACK) else { return };
+        let Ok(mut area) = Area::load(&mut res, "101per", true) else { return };
+        let spot = area.entry.expect("101per entry");
+        let spawn = crate::stand_in_campaign_exile(&mut res, &mut area, spot);
+        let mut scene = Scene::build(&mut res, &area, 0.0);
+        let play = crate::play(&mut res, &mut area, &mut scene, spawn, crate::ini_camera(&game)).expect("play 101per");
+        let pc_inst = play.instance.expect("pc instance");
+        let mut sim = PlaySim::new(&game, None, "101per", &scene, Some(pc_inst)).expect("PlaySim 101per");
+        sim.bootstrap_campaign_exile(&mut scene, play.player.pos, play.player.facing);
+
+        // 1. Atton's holding cell door (`PrisonRoomDr` / `sw_door_per013`): live locked state turns
+        //    shimmering translucent blue forcefield film ON immediately (zero heartbeat wait!).
+        let (prison_id, prison_inst) = sim
+            .doors
+            .iter()
+            .find_map(|(&did, &(inst, _))| {
+                match sim.runner.server.area.as_ref()?.get(ObjectId(did)) {
+                    Some(Thing::Door(d)) if d.object.tag.eq_ignore_ascii_case(b"PrisonRoomDr") => Some((did, inst)),
+                    _ => None,
+                }
+            })
+            .expect("101per must contain PrisonRoomDr");
+        sim.sync_peragus_prison_door_shield(&mut scene);
+        assert!(
+            scene.door_energy_shield_active(prison_inst),
+            "PrisonRoomDr energy shield must be active while locked and LocalBoolean(30)==0"
+        );
+
+        // Unlocking PrisonRoomDr & flipping LocalBoolean(30)=1 (exact Administration Console
+        // `a_unlock_prison` -> `k_door_heart` outcome) must disable the shield immediately.
+        if let Some(Thing::Door(d)) = sim
+            .runner
+            .server
+            .area
+            .as_mut()
+            .and_then(|a| a.objects.get_mut(&ObjectId(prison_id)))
+        {
+            d.locked = 0;
+        }
+        tsl_nwscript::commands::locals::set(
+            &mut sim.runner.server.state_mut(prison_id).locals,
+            30,
+            1,
+            tsl_nwscript::commands::globals::Kind::Boolean,
+        );
+        sim.sync_peragus_prison_door_shield(&mut scene);
+        assert!(
+            !scene.door_energy_shield_active(prison_inst),
+            "PrisonRoomDr energy shield must toggle cleanly OFF when unlocked by Admin Console"
+        );
+
+        // 2. Exile cyan holocall during `101t3m4.dlg`: start live conversation `101t3m4` on `t3m4`
+        //    and verify the Exile PC body (+ attached head if present) toggles into cyan hologram
+        //    mode with `holotex` loaded, then cleanly restores non-hologram when `101t3m4` ends.
+        let t3_id = sim
+            .runner
+            .server
+            .area
+            .as_ref()
+            .and_then(|a| {
+                a.objects.iter().find_map(|(&oid, t)| match t {
+                    Thing::Creature(c) if c.data.object.tag.eq_ignore_ascii_case(b"t3m4") => Some(oid.0),
+                    _ => None,
+                })
+            })
+            .expect("101per must contain t3m4");
+        assert!(!scene.creature_hologram_active(pc_inst));
+        assert!(
+            tsl_sim::dialogue::start(&mut sim.runner, &mut sim.lenient, t3_id, sim.pc, "101t3m4", 0),
+            "101t3m4 dialogue must start cleanly on t3m4"
+        );
+        sim.sync_peragus_t3m4_holocall(&mut scene);
+        assert!(
+            scene.creature_hologram_active(pc_inst),
+            "Exile PC must render as cyan hologram while 101t3m4 holocall is active"
+        );
+        assert!(
+            scene.gob_flags.holotex.is_some(),
+            "holotex must be loaded for Exile cyan holocall"
+        );
+        if let Some(head) = scene.head_of(pc_inst) {
+            assert!(
+                scene.gob_flags.hologram(head),
+                "Exile attached head must also have hologram flag active during 101t3m4"
+            );
+        }
+
+        // End `101t3m4` conversation -> Exile must cleanly restore normal non-hologram rendering!
+        tsl_sim::dialogue::destroy_object(&mut sim.runner, t3_id);
+        sim.sync_peragus_t3m4_holocall(&mut scene);
+        assert!(
+            !scene.creature_hologram_active(pc_inst),
+            "Exile PC must restore normal rendering immediately when 101t3m4 ends"
+        );
+        if let Some(head) = scene.head_of(pc_inst) {
+            assert!(
+                !scene.gob_flags.hologram(head),
+                "Exile attached head must clear hologram flag when 101t3m4 ends"
+            );
+        }
     }
 }
