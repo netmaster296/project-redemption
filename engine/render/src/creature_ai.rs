@@ -505,5 +505,12 @@ pub use telos_merc_ai::{
     is_moving_backwards_from_player, is_thruster_or_hover_droid,
 };
 
+/// Re-exported active enemy parrying & aggressive melee charge/rush controllers (Entry #97 #2).
+pub use crate::hivemind_ai::{
+    EnemyChargeController, EnemyChargeProfile, EnemyChargeState, EnemyChargeStep,
+    EnemyParryArchetype, EnemyParryDecision, EnemyParryProfile, EnemyParryState,
+    IncomingPlayerStrike, StrikeKind,
+};
+
 #[cfg(test)]
 mod tests;
