@@ -18,7 +18,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use glam::Vec3;
@@ -92,18 +92,19 @@ pub fn play_seed() -> Option<u32> {
 }
 
 /// Optional explicit initial Redeemed Combat active state set by `main.rs` before `PlaySim::new`
-/// (`Some(false)` when a combat pack is mounted for live mid-session switching while starting in Classic mode).
-static INITIAL_REDEEMED_LIVE: OnceLock<bool> = OnceLock::new();
+/// (`0` = unset, `1` = Classic, `2` = Redeemed Live). Uses an atomic instead of `OnceLock` so
+/// single-window in-process session handoffs (Entry #84) can toggle modes cleanly across sessions.
+static INITIAL_REDEEMED_LIVE: AtomicU8 = AtomicU8::new(0);
 /// When set true (`--no-redeemed`), forces strict Classic Vanilla mode even if `REDEMPTION_REDEEMED_PACK`
 /// is present in the environment.
-static CLASSIC_VANILLA_ONLY: OnceLock<bool> = OnceLock::new();
+static CLASSIC_VANILLA_ONLY: AtomicBool = AtomicBool::new(false);
 
 pub fn set_initial_redeemed_live(active: bool) {
-    let _ = INITIAL_REDEEMED_LIVE.set(active);
+    INITIAL_REDEEMED_LIVE.store(if active { 2 } else { 1 }, Ordering::Relaxed);
 }
 
 pub fn set_classic_vanilla_only(strict_vanilla: bool) {
-    let _ = CLASSIC_VANILLA_ONLY.set(strict_vanilla);
+    CLASSIC_VANILLA_ONLY.store(strict_vanilla, Ordering::Relaxed);
 }
 
 /// 5 s of game time in frames of 1/30 s: the longest load hold ( section 3, "a load hold", and
@@ -290,6 +291,11 @@ pub struct PlaySim {
     /// Exile scene body instance currently rendered as a cyan hologram during the `101per`
     /// Admin Console -> T3-M4 holocall (`101t3m4.dlg`), cleared when the comm call ends.
     t3m4_holocall_pc_inst: Option<usize>,
+    /// Universal world-projected floating combat damage numbers & callouts (Entry #135: Classic
+    /// creature hits, crits, misses, parries, and Door/Placeable bash hits).
+    pub damage_numbers: tsl_render::damage_numbers::DamageNumberPool,
+    /// Monotonic counter alternating bash impact SFX variants across consecutive strikes.
+    bash_hit_seq: u32,
 }
 
 /// Vanilla `CClientExoApp::StartServices` seeds the CRT RNG from `GetTickCount()` so every live
@@ -366,6 +372,8 @@ impl PlaySim {
             placeable_dt_ms_rem: 0.0,
             telos: crate::telos_runtime::TelosOverhaulRuntime::new(),
             t3m4_holocall_pc_inst: None,
+            damage_numbers: tsl_render::damage_numbers::DamageNumberPool::new(),
+            bash_hit_seq: 0,
         }
     }
 
@@ -398,7 +406,7 @@ impl PlaySim {
     }
 
     fn pack_mounted_for(scene: &Scene) -> bool {
-        if CLASSIC_VANILLA_ONLY.get().copied().unwrap_or(false) {
+        if CLASSIC_VANILLA_ONLY.load(Ordering::Relaxed) {
             return false;
         }
         let redeemed_live_active = Self::redeemed_mode_active_initial(scene);
@@ -420,7 +428,7 @@ impl PlaySim {
         let redeemed_live_active = if pack_mounted { Self::redeemed_mode_active_initial(scene) } else { false };
         // Expansion content (Phases A-D & Peragus Superboss) mounts whenever the pack is present,
         // independent of whether the player starts in Classic or Redeemed Action combat mode!
-        let mut sim = PlaySim { runner, lenient, save: save.map(Path::to_path_buf), instances: HashMap::new(), doors: HashMap::new(), placeables: HashMap::new(), door_sounds: None, placeable_driver: Default::default(), shown: HashMap::new(), requested: HashMap::new(), hands: HashMap::new(), injured: HashMap::new(), hit_points_read: 0, fight: None, pc: INVALID, pc_instance, pc_tag: None, client: None, pc_animation: None, player_redraw: false, last_synced_pc: None, pending_pc_snap: None, pc_look: None, looks_seen: HashMap::new(), body_looks: HashMap::new(), door_timed: HashSet::new(), doors_need_snap: false, stale_scene_instances: Vec::new(), traps: HashSet::new(), use_client_key: None, stealth_shown: HashMap::new(), stealth_hidden: HashMap::new(), external_combat_companions: HashMap::new(), last_creature_pos: HashMap::new(), spawn_failed: HashSet::new(), suppress_module_load_scripts: false, redeemed_live_active, freelook_active: false, redeemed_good_buffs: 0, redeemed_good_buffs_by_id: HashMap::new(), pack_mounted, phase_a_lights_module: None, ithorian_alert_blend: 0.0, ithorian_alert_active_applied: false, last_space_quest_dialog_owner: INVALID, last_arcade_rpg_ctx: None, sim_dt_us_rem: 0.0, placeable_dt_ms_rem: 0.0, telos: crate::telos_runtime::TelosOverhaulRuntime::new(), t3m4_holocall_pc_inst: None };
+        let mut sim = PlaySim { runner, lenient, save: save.map(Path::to_path_buf), instances: HashMap::new(), doors: HashMap::new(), placeables: HashMap::new(), door_sounds: None, placeable_driver: Default::default(), shown: HashMap::new(), requested: HashMap::new(), hands: HashMap::new(), injured: HashMap::new(), hit_points_read: 0, fight: None, pc: INVALID, pc_instance, pc_tag: None, client: None, pc_animation: None, player_redraw: false, last_synced_pc: None, pending_pc_snap: None, pc_look: None, looks_seen: HashMap::new(), body_looks: HashMap::new(), door_timed: HashSet::new(), doors_need_snap: false, stale_scene_instances: Vec::new(), traps: HashSet::new(), use_client_key: None, stealth_shown: HashMap::new(), stealth_hidden: HashMap::new(), external_combat_companions: HashMap::new(), last_creature_pos: HashMap::new(), spawn_failed: HashSet::new(), suppress_module_load_scripts: false, redeemed_live_active, freelook_active: false, redeemed_good_buffs: 0, redeemed_good_buffs_by_id: HashMap::new(), pack_mounted, phase_a_lights_module: None, ithorian_alert_blend: 0.0, ithorian_alert_active_applied: false, last_space_quest_dialog_owner: INVALID, last_arcade_rpg_ctx: None, sim_dt_us_rem: 0.0, placeable_dt_ms_rem: 0.0, telos: crate::telos_runtime::TelosOverhaulRuntime::new(), t3m4_holocall_pc_inst: None, damage_numbers: tsl_render::damage_numbers::DamageNumberPool::new(), bash_hit_seq: 0 };
         if client {
             // The server's client updates from the load's first frame on (its 5/1 and 5/2 wait in the client's ring
             // for the load hold's first pump); the RenderClient with the viewer's area as its module's.
@@ -518,11 +526,152 @@ impl PlaySim {
     /// Returns `true` when Redeemed combat mode is initially active via explicit startup mode,
     /// mounted animation pack, or env var.
     fn redeemed_mode_active_initial(scene: &Scene) -> bool {
-        if let Some(&explicit) = INITIAL_REDEEMED_LIVE.get() {
-            return explicit;
+        match INITIAL_REDEEMED_LIVE.load(Ordering::Relaxed) {
+            1 => return false,
+            2 => return true,
+            _ => {}
         }
         scene.vfx.source.as_ref().is_some_and(|s| s.anim_packs.is_some())
             || std::env::var_os("REDEMPTION_REDEEMED_PACK").is_some_and(|v| !v.is_empty())
+    }
+
+    /// Resolves the attacker's coarse weapon class for Door/Placeable bash audio & floating feedback.
+    fn bash_weapon_class_for(&self, attacker: u32, is_ranged: bool) -> tsl_render::damage_numbers::kotor_adapter::BashWeaponClass {
+        use tsl_render::damage_numbers::kotor_adapter::BashWeaponClass;
+        let base_item = self
+            .runner
+            .creature_of(attacker)
+            .and_then(|c| {
+                c.data
+                    .equipment
+                    .iter()
+                    .find(|(slot, _)| *slot == 0x10)
+                    .map(|(_, it)| it.base_item)
+            });
+        let mat = base_item.map_or(0, |b| if tsl_audio::combat::is_lightsaber(b) { 1 } else { 2 });
+        BashWeaponClass::from_base_item(base_item, mat, is_ranged)
+    }
+
+    /// Builds a [`tsl_world::breakable::Breakable`] snapshot for a Door or Placeable object in the
+    /// active area (preserving `hardness`, `plot`, and `min_one_hp` clamp flags verbatim).
+    pub(crate) fn breakable_snapshot(&self, id: u32) -> Option<tsl_world::breakable::Breakable> {
+        let area = self.runner.server.area.as_ref()?;
+        match area.objects.get(&ObjectId(id))? {
+            Thing::Door(d) => Some(tsl_world::breakable::Breakable {
+                kind: tsl_world::breakable::TYPE_DOOR,
+                position: d.object.position(),
+                area: d.object.area.0,
+                plot: d.object.plot,
+                hit_points: d.object.current_hp as i32,
+                max_hit_points: d.object.max_hp as i32,
+                bonus_hit_points: d.object.bonus_hp as i32,
+                min_one_hp: d.object.min_one_hp,
+                open_state: d.open_state,
+                locked: d.locked,
+                animation: d.object.animation,
+                hardness: d.hardness,
+                open_on_bash: false,
+            }),
+            Thing::Placeable(p) => Some(tsl_world::breakable::Breakable {
+                kind: tsl_world::breakable::TYPE_PLACEABLE,
+                position: p.object.position(),
+                area: p.object.area.0,
+                plot: p.object.plot,
+                hit_points: p.object.current_hp as i32,
+                max_hit_points: p.object.max_hp as i32,
+                bonus_hit_points: p.object.bonus_hp as i32,
+                min_one_hp: p.object.min_one_hp,
+                open_state: p.open as u8,
+                locked: p.locked,
+                animation: p.object.animation,
+                hardness: p.hardness,
+                open_on_bash: p.has_inventory != 0 && p.is_body_bag == 0 && p.die_when_empty == 0,
+            }),
+            _ => None,
+        }
+    }
+
+    /// Evaluates a Door/Placeable bash hit against [`tsl_world::breakable::Breakable`] (honoring
+    /// `hardness`, `plot`, and `min_one_hp` clamps) and emits floating damage / `RESIST` feedback.
+    pub fn record_breakable_bash(
+        &mut self,
+        attacker: u32,
+        target: u32,
+        raw_damage: i32,
+        is_crit: bool,
+        is_ranged: bool,
+    ) -> Option<tsl_render::damage_numbers::kotor_adapter::BashFeedbackPlan> {
+        use tsl_render::damage_numbers::kotor_adapter::{
+            BashMaterial, bash_input_from_breakable, solve_bash_feedback,
+        };
+        let breakable = self.breakable_snapshot(target)?;
+        let attacker_pos = self
+            .position(attacker)
+            .map(|v| v.to_array())
+            .unwrap_or(breakable.position);
+        let weapon = self.bash_weapon_class_for(attacker, is_ranged);
+        let seq = self.bash_hit_seq;
+        self.bash_hit_seq = self.bash_hit_seq.wrapping_add(1);
+        let input = bash_input_from_breakable(
+            attacker,
+            attacker_pos,
+            target,
+            &breakable,
+            None,
+            raw_damage,
+            is_crit,
+            BashMaterial::Metal,
+            weapon,
+            seq,
+        )?;
+        solve_bash_feedback(&mut self.damage_numbers, &input)
+    }
+
+    /// Routes one Classic `tsl-net` [`tsl_net::update::Attack`] into [`PlaySim::damage_numbers`]:
+    /// - Door / Placeable targets route through [`Self::record_breakable_bash`] (`Breakable::min_one_hp` clamp).
+    /// - Creature targets (when `!suppress_creature_fx`) route through `ingest_classic_net_attack`.
+    pub fn record_classic_attack(
+        &mut self,
+        attacker: u32,
+        attack: &tsl_net::update::Attack,
+        suppress_creature_fx: bool,
+    ) -> Option<u64> {
+        let tid = attack.target.server().raw();
+        let target_is_object = matches!(
+            self.runner.server.area.as_ref().and_then(|a| a.objects.get(&ObjectId(tid))),
+            Some(Thing::Door(_) | Thing::Placeable(_))
+        );
+        if target_is_object {
+            let hardness = self.breakable_snapshot(tid).map_or(0, |b| i32::from(b.hardness));
+            let dmg = i32::from(attack.damage);
+            // `tsl-combat` already applied object hardness before writing `attack.damage`:
+            // reconstruct `raw_damage` so `solve_bash_feedback` emits exact post-hardness damage
+            // on penetrating hits and `RESIST` when `attack.damage == 0`.
+            let raw_damage = if dmg > 0 { dmg.saturating_add(hardness) } else { 0 };
+            let is_crit = attack.b5c == 2;
+            let is_ranged = attack.b40 != 0;
+            return self
+                .record_breakable_bash(attacker, tid, raw_damage, is_crit, is_ranged)
+                .and_then(|plan| plan.spawned_number_id);
+        }
+        if suppress_creature_fx {
+            return None;
+        }
+        let target_pos = self
+            .runner
+            .server
+            .area
+            .as_ref()
+            .and_then(|a| a.creature(ObjectId(tid)))
+            .map(|c| c.data.object.position())?;
+        let target_is_player = tid == self.pc || self.runner.server.party.creatures.contains(&tid);
+        tsl_render::damage_numbers::kotor_adapter::ingest_classic_net_attack(
+            &mut self.damage_numbers,
+            attacker,
+            attack,
+            target_pos,
+            target_is_player,
+        )
     }
 
     /// Ensures Superboss #1 (`pr_106_boss`) and its custom in-memory dialogue are wired whenever
@@ -2954,6 +3103,7 @@ impl PlaySim {
         self.sync_trap_animations(scene);
         let ts5 = prof.then(std::time::Instant::now);
         self.mirror_creatures(scene, dt);
+        self.damage_numbers.update(dt);
         {
             let pc_id = self.pc;
             let redeemed_live = self.redeemed_live_active;
@@ -3858,6 +4008,11 @@ impl PlaySim {
         // is kept for them, and neither the rounds nor a swing alone are played from the server's side here.
         let client_rounds = self.client.is_some();
         let suppress_classic_fx = self.redeemed_owns_live_combat();
+        for round in &combat.rounds {
+            for a in &round.attacks {
+                self.record_classic_attack(round.attacker, a, suppress_classic_fx);
+            }
+        }
         let target_is_object = |tid: u32| -> bool {
             matches!(
                 self.runner.server.area.as_ref().and_then(|a| a.objects.get(&ObjectId(tid))),
@@ -6149,6 +6304,8 @@ mod tests {
             placeable_dt_ms_rem: 0.0,
             telos: crate::telos_runtime::TelosOverhaulRuntime::new(),
             t3m4_holocall_pc_inst: None,
+            damage_numbers: tsl_render::damage_numbers::DamageNumberPool::new(),
+            bash_hit_seq: 0,
         };
 
         // 1. Varek NPC hook in 202tel discovers TelosExchangeAmbush AND grants Flexible Boarding Umbilical
@@ -8397,5 +8554,122 @@ mod tests {
                 "Exile attached head must clear hologram flag when 101t3m4 ends"
             );
         }
+    }
+
+    #[test]
+    fn classic_combat_and_breakable_bash_emit_damage_numbers_respecting_min_one_hp_and_toggle() {
+        use tsl_net::ids::{ClientId, ServerId};
+        use tsl_net::update::Attack as NetAttack;
+        use tsl_render::damage_numbers::{CombatCallout, DamageNumberKind};
+
+        let mut server = Server::blank_for_test();
+        let masks = tsl_walkmesh::MaterialMasks { walkable: 0, walk_check: 0, line_of_sight: 0, all: 0 };
+        let wm = tsl_walkmesh::Area::new(
+            &tsl_formats::lyt::Layout::default(),
+            tsl_walkmesh::SurfaceMaterials::from_masks(masks),
+            |_| Ok(None),
+        )
+        .unwrap();
+        let mut area = tsl_sim::area::Area::new(tsl_world::Area::new(ObjectId(1)), wm);
+
+        let pc_id = ObjectId(0x10);
+        let mut pc = tsl_world::Creature::new(pc_id);
+        pc.object.set_position([0.0f32, 0.0, 0.0].map(f32::to_bits), false);
+        area.objects.insert(
+            pc_id,
+            Thing::Creature(Box::new(tsl_sim::Creature {
+                data: pc,
+                pathfind: tsl_walkmesh::Walker::new(pc_id.0, 0.4, 0.5, 1.8),
+            })),
+        );
+
+        let foe_id = ObjectId(0x20);
+        let mut foe = tsl_world::Creature::new(foe_id);
+        foe.object.set_position([2.5f32, 0.0, 0.0].map(f32::to_bits), false);
+        area.objects.insert(
+            foe_id,
+            Thing::Creature(Box::new(tsl_sim::Creature {
+                data: foe,
+                pathfind: tsl_walkmesh::Walker::new(foe_id.0, 0.4, 0.5, 1.8),
+            })),
+        );
+
+        let door_id = ObjectId(0x30);
+        let mut door = tsl_world::Door::new(door_id);
+        door.object.set_position([3.0f32, 1.0, 0.0].map(f32::to_bits), false);
+        door.object.current_hp = 20;
+        door.object.max_hp = 40;
+        door.hardness = 5;
+        area.objects.insert(door_id, Thing::Door(Box::new(door)));
+
+        let chest_id = ObjectId(0x40);
+        let mut chest = tsl_world::Placeable::new(chest_id);
+        chest.object.set_position([4.0f32, 1.0, 0.0].map(f32::to_bits), false);
+        chest.object.current_hp = 8;
+        chest.object.max_hp = 25;
+        chest.object.min_one_hp = 1;
+        chest.hardness = 2;
+        chest.has_inventory = 1;
+        area.objects.insert(chest_id, Thing::Placeable(Box::new(chest)));
+
+        server.area = Some(area);
+        server.party.creatures.push(pc_id.0);
+        let runner = Runner::new(server, tsl_nwscript::nss::Definitions::parse("").unwrap());
+        let mut sim = PlaySim::for_test_runner(runner, pc_id.0, false);
+
+        // 1. Classic creature normal hit, crit, miss, parry, and player-taken damage.
+        let mk_attack = |target: ObjectId, result: u8, damage: u16| NetAttack {
+            target: ClientId(ServerId(target.0).client().0),
+            w12: 0,
+            w14: 0,
+            w08: 0,
+            b5c: result,
+            w64: 0,
+            damage,
+            b40: 0,
+            b48: 0,
+            b3a: 1,
+            ..Default::default()
+        };
+        assert!(sim.record_classic_attack(pc_id.0, &mk_attack(foe_id, 1, 14), false).is_some());
+        assert!(sim.record_classic_attack(pc_id.0, &mk_attack(foe_id, 2, 34), false).is_some());
+        assert!(sim.record_classic_attack(pc_id.0, &mk_attack(foe_id, 4, 0), false).is_some());
+        assert!(sim.record_classic_attack(pc_id.0, &mk_attack(foe_id, 8, 0), false).is_some());
+        assert!(sim.record_classic_attack(foe_id.0, &mk_attack(pc_id, 1, 9), false).is_some());
+        assert_eq!(sim.damage_numbers.len(), 5);
+        assert_eq!(sim.damage_numbers.entries()[0].kind, DamageNumberKind::NormalDamage);
+        assert_eq!(sim.damage_numbers.entries()[0].text, "14");
+        assert_eq!(sim.damage_numbers.entries()[1].kind, DamageNumberKind::CriticalHit);
+        assert_eq!(sim.damage_numbers.entries()[1].text, "34!");
+        assert_eq!(sim.damage_numbers.entries()[2].kind, DamageNumberKind::Callout(CombatCallout::Miss));
+        assert_eq!(sim.damage_numbers.entries()[3].kind, DamageNumberKind::Callout(CombatCallout::Parry));
+        assert_eq!(sim.damage_numbers.entries()[4].kind, DamageNumberKind::PlayerDamageTaken);
+        assert_eq!(sim.damage_numbers.entries()[4].text, "-9");
+
+        // 2. Door bash via Classic NetAttack (penetrating + hardness-absorbed RESIST).
+        assert!(sim.record_classic_attack(pc_id.0, &mk_attack(door_id, 1, 12), true).is_some());
+        assert_eq!(sim.damage_numbers.entries().last().unwrap().text, "12");
+        assert!(sim.record_classic_attack(pc_id.0, &mk_attack(door_id, 1, 0), true).is_some());
+        assert_eq!(
+            sim.damage_numbers.entries().last().unwrap().kind,
+            DamageNumberKind::Callout(CombatCallout::Resist)
+        );
+
+        // 3. Placeable bash honoring Breakable::min_one_hp clamp (lethal raw damage clamps hp_after to 1!).
+        let plan = sim
+            .record_breakable_bash(pc_id.0, chest_id.0, 40, true, false)
+            .expect("breakable bash plan");
+        assert_eq!(plan.damage_applied, 38);
+        assert_eq!(plan.hp_after, 1, "min_one_hp must clamp remaining HP at 1");
+        assert!(!plan.broke_open, "min_one_hp placeable must not break open");
+        assert_eq!(sim.damage_numbers.entries().last().unwrap().text, "38!");
+
+        // 4. Disabling Floating Damage Numbers clears pool and suppresses all subsequent hits.
+        sim.damage_numbers.set_enabled(false);
+        assert!(sim.damage_numbers.is_empty());
+        assert!(sim.record_classic_attack(pc_id.0, &mk_attack(foe_id, 1, 20), false).is_none());
+        let muted = sim.record_breakable_bash(pc_id.0, door_id.0, 20, false, false).expect("plan");
+        assert!(muted.spawned_number_id.is_none());
+        assert!(sim.damage_numbers.is_empty());
     }
 }

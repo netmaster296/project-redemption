@@ -2391,7 +2391,7 @@ impl SimPartySnapshot {
             });
 
         let mut abilities = pc.stats.abilities;
-        let bal_cha = tsl_sim::undivided::balance_buff_tier(server, pc_id).charisma_bonus();
+        let bal_cha = tsl_sim::undivided::proximity_balance_tier(server, pc_id).charisma_bonus();
         let pc_balance_cha_preapplied = bal_cha > 0;
         if bal_cha > 0 {
             abilities[5] = abilities[5].saturating_add(bal_cha);
@@ -3487,6 +3487,11 @@ pub static LEFT_TO_MENU: std::sync::atomic::AtomicBool = std::sync::atomic::Atom
 /// Whether the game's window closed for the main menu (`LEFT_TO_MENU`).
 pub fn left_to_menu() -> bool {
     LEFT_TO_MENU.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Resets `LEFT_TO_MENU` before starting a new in-process gameplay session on the shared window.
+pub fn reset_left_to_menu() {
+    LEFT_TO_MENU.store(false, std::sync::atomic::Ordering::Relaxed);
 }
 
 pub struct Viewer {
@@ -6255,14 +6260,15 @@ impl ApplicationHandler for Viewer {
             .with_title(&self.title)
             .with_inner_size(winit::dpi::PhysicalSize::new(self.options.width, self.options.height))
             .with_window_icon(crate::winit_loop::app_icon());
-        let window = match event_loop.create_window(attributes) {
-            Ok(w) => Arc::new(w),
+        let window = match crate::winit_loop::window(event_loop, attributes) {
+            Ok(w) => w,
             Err(e) => {
                 eprintln!("error: {e}");
                 event_loop.exit();
                 return;
             }
         };
+        window.set_visible(true);
         self.window = Some(window.clone());
         if let Err(e) = self.init_gpu(window) {
             eprintln!("error: {e}");
@@ -9277,5 +9283,93 @@ mod redeemed_platform_tests {
             sim_snapshot_needs_immediate_sync(&server, Some(&snap)),
             "Controlled party switch MUST trigger immediate snapshot"
         );
+    }
+
+    #[test]
+    fn left_to_menu_flag_resets_cleanly_between_in_process_sessions() {
+        reset_left_to_menu();
+        assert!(!left_to_menu());
+        LEFT_TO_MENU.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(left_to_menu());
+        reset_left_to_menu();
+        assert!(!left_to_menu());
+    }
+
+    #[test]
+    fn sim_party_snapshot_applies_earned_proximity_balance_cha_bonus() {
+        use tsl_nwscript::commands::globals as nw_globals;
+        use tsl_world::Creature;
+
+        let mut server = tsl_sim::server::Server::blank_for_test();
+        let masks = tsl_walkmesh::MaterialMasks { walkable: 0, walk_check: 0, line_of_sight: 0, all: 0 };
+        let wm = tsl_walkmesh::Area::new(
+            &tsl_formats::lyt::Layout::default(),
+            tsl_walkmesh::SurfaceMaterials::from_masks(masks),
+            |_| Ok(None),
+        )
+        .unwrap();
+        let mut area = tsl_sim::area::Area::new(tsl_world::Area::new(tsl_world::ObjectId(1)), wm);
+        let pc_id = tsl_world::ObjectId(0x10);
+        let mut pc = Creature::new(pc_id);
+        pc.object.tag = b"PLAYER".to_vec();
+        pc.player_created = 1;
+        pc.stats.is_pc = 1;
+        pc.party_member = 1;
+        pc.stats.abilities = [12, 12, 12, 12, 12, 14];
+        pc.stats.good_evil = 50;
+        pc.object.max_hp = 100;
+        pc.object.current_hp = 100;
+        area.objects.insert(
+            pc_id,
+            tsl_sim::Thing::Creature(Box::new(tsl_sim::Creature {
+                data: pc,
+                pathfind: tsl_walkmesh::Walker::new(pc_id.0, 0.4, 0.5, 1.8),
+            })),
+        );
+        area.add_to_list(pc_id);
+        server.area = Some(area);
+        server.party.controlled = Some(pc_id.0);
+        server.party.creatures = vec![pc_id.0];
+        server.party.client_slots = vec![pc_id.0];
+
+        let scene = Scene::blank();
+
+        // 0 earned alignment activity -> zero free early-game CHA bonus even at dead center 50.
+        let snap0 = SimPartySnapshot::from_server(&server, &scene, None).expect("snap0");
+        assert_eq!(snap0.abilities[5], 14);
+        assert!(!snap0.pc_balance_cha_preapplied);
+
+        // Grant >= 50 earned alignment activity via PR_UNDIVIDED_PTS (7 * 8 = 56 >= 50).
+        let _ = nw_globals::add(&mut server.globals, b"PR_UNDIVIDED_PTS", nw_globals::KIND_NUMBER);
+        let _ = nw_globals::set_value_number(&mut server.globals, b"PR_UNDIVIDED_PTS", 7);
+
+        // Dead center 50 (CenterMastery): +3 CHA.
+        let snap3 = SimPartySnapshot::from_server(&server, &scene, None).expect("snap3");
+        assert_eq!(snap3.abilities[5], 17);
+        assert!(snap3.pc_balance_cha_preapplied);
+
+        // InnerEquilibrium (56): +2 CHA.
+        if let Some(tsl_sim::Thing::Creature(c)) = server.area.as_mut().unwrap().objects.get_mut(&pc_id) {
+            c.data.stats.good_evil = 56;
+        }
+        let snap2 = SimPartySnapshot::from_server(&server, &scene, None).expect("snap2");
+        assert_eq!(snap2.abilities[5], 16);
+        assert!(snap2.pc_balance_cha_preapplied);
+
+        // OuterEquilibrium (59): +1 CHA.
+        if let Some(tsl_sim::Thing::Creature(c)) = server.area.as_mut().unwrap().objects.get_mut(&pc_id) {
+            c.data.stats.good_evil = 59;
+        }
+        let snap1 = SimPartySnapshot::from_server(&server, &scene, None).expect("snap1");
+        assert_eq!(snap1.abilities[5], 15);
+        assert!(snap1.pc_balance_cha_preapplied);
+
+        // Outside tight 40..=60 window (75): +0 CHA.
+        if let Some(tsl_sim::Thing::Creature(c)) = server.area.as_mut().unwrap().objects.get_mut(&pc_id) {
+            c.data.stats.good_evil = 75;
+        }
+        let snap_out = SimPartySnapshot::from_server(&server, &scene, None).expect("snap_out");
+        assert_eq!(snap_out.abilities[5], 14);
+        assert!(!snap_out.pc_balance_cha_preapplied);
     }
 }

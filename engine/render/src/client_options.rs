@@ -19,6 +19,7 @@ pub const SOUND: &str = "Sound Options";
 pub const KEYMAPPING: &str = "Keymapping";
 pub const REDEMPTION: &str = "Redemption Options";
 pub const RB_WHEEL_HOLD_MS_KEY: &str = "RbWheelHoldMs";
+pub const FLOATING_DAMAGE_NUMBERS_KEY: &str = "FloatingDamageNumbers";
 pub const MODS: &str = "Mods";
 pub const MOD_REDEEMED_COMBAT_KEY: &str = "RedeemedCombat";
 pub const MOD_AUTO_UPDATE_KEY: &str = "AutoUpdate";
@@ -230,6 +231,10 @@ pub struct ClientOptions {
     /// [Redemption Options] RbWheelHoldMs: hold duration in milliseconds (`50..=2000`, default `1000` = `1.00 s`)
     /// before holding `RB` (`RightShoulder`) opens the Radial Force & Items Wheel.
     pub rb_wheel_hold_ms: u32,
+    /// [Redemption Options] FloatingDamageNumbers: displays world-projected floating combat damage
+    /// numbers and callouts (Classic, Redeemed, and Door/Placeable bash hits). Defaults to `true`
+    /// and stays synchronized with vanilla `feedback::FLOATING_NUMBERS`.
+    pub floating_damage_numbers: bool,
     /// Opt-in Redeemed Combat overhaul toggle (Main Menu -> Options -> Mods; persisted in `[Mods]`).
     pub redeemed_combat: bool,
     /// Whether a `redeemed_anim.toml` combat pack was found (via CLI or beside the binary).
@@ -300,6 +305,7 @@ impl Default for ClientOptions {
             wait_on_load_screen: false,
             fps_limit: 0,
             rb_wheel_hold_ms: tsl_render::force_wheel::RB_HOLD_ARM_THRESHOLD_DEFAULT_MS,
+            floating_damage_numbers: true,
             redeemed_combat: false,
             redeemed_pack_available: false,
             tslrcm_detected: false,
@@ -334,6 +340,20 @@ impl ClientOptions {
 
     pub fn set_feedback_bit(&mut self, bit: u32, on: bool) {
         set_bit(&mut self.feedback, bit, on);
+        if bit == feedback::FLOATING_NUMBERS {
+            self.floating_damage_numbers = on;
+        }
+    }
+
+    /// Returns whether floating damage numbers are enabled (default `true`).
+    pub fn floating_damage_numbers_enabled(&self) -> bool {
+        self.floating_damage_numbers && self.feedback_bit(feedback::FLOATING_NUMBERS)
+    }
+
+    /// Updates both `[Redemption Options] FloatingDamageNumbers` and vanilla `feedback::FLOATING_NUMBERS`.
+    pub fn set_floating_damage_numbers(&mut self, on: bool) {
+        self.floating_damage_numbers = on;
+        set_bit(&mut self.feedback, feedback::FLOATING_NUMBERS, on);
     }
 
     /// SetDefaultOptions: every section's defaults, in its order.
@@ -379,6 +399,7 @@ impl ClientOptions {
             f |= 1 << bit;
         }
         self.feedback = f | keep;
+        self.floating_damage_numbers = true;
         self.set_small_fonts_with(self.feedback >> feedback::SMALL_FONTS & 1, fx);
         self.wait_on_load_screen = false;
     }
@@ -611,6 +632,7 @@ impl ClientOptions {
         let (mut fields, mut extra) = (o.fields(), o.extra());
         os::load_options(&mut fields, &mut extra, &mut calls, first_time);
         o.take(&fields, &extra);
+        o.floating_damage_numbers = o.feedback_bit(feedback::FLOATING_NUMBERS);
         // The setters LoadOptions called, in its order, on the values it had read by then (they touch
         // other bits and fields than its own reads do).
         for call in calls.calls {
@@ -663,6 +685,9 @@ impl ClientOptions {
         }
         if let Some(v) = get(REDEMPTION, RB_WHEEL_HOLD_MS_KEY) {
             o.rb_wheel_hold_ms = tsl_render::force_wheel::normalize_rb_hold_ms(v);
+        }
+        if let Some(v) = get(REDEMPTION, FLOATING_DAMAGE_NUMBERS_KEY) {
+            o.set_floating_damage_numbers(v != 0);
         }
         if let Some(v) = get(MODS, MOD_REDEEMED_COMBAT_KEY) {
             o.redeemed_combat = v != 0;
@@ -745,6 +770,13 @@ impl ClientOptions {
             REDEMPTION,
             RB_WHEEL_HOLD_MS_KEY,
             &tsl_render::force_wheel::clamp_rb_hold_ms(self.rb_wheel_hold_ms).to_string(),
+        );
+        ini.write_entry(
+            &mut files,
+            FILE,
+            REDEMPTION,
+            FLOATING_DAMAGE_NUMBERS_KEY,
+            if self.floating_damage_numbers_enabled() { "1" } else { "0" },
         );
         String::from_utf8_lossy(&files.read(FILE).unwrap_or_default()).into_owned()
     }
@@ -1361,6 +1393,33 @@ mod tests {
         assert_eq!(reset.rb_wheel_hold_ms, 250, "Gameplay default must not clobber Mods RB hold setting");
         reset.set_defaults();
         assert_eq!(reset.rb_wheel_hold_ms, 1000, "Full set_defaults must restore 1000 ms default");
+    }
+
+    #[test]
+    fn floating_damage_numbers_defaults_on_and_persists_cleanly() {
+        let mut opt = ClientOptions::default();
+        assert!(opt.floating_damage_numbers);
+        assert!(opt.floating_damage_numbers_enabled());
+        assert!(opt.feedback_bit(feedback::FLOATING_NUMBERS));
+
+        opt.set_floating_damage_numbers(false);
+        assert!(!opt.floating_damage_numbers);
+        assert!(!opt.floating_damage_numbers_enabled());
+        assert!(!opt.feedback_bit(feedback::FLOATING_NUMBERS));
+
+        let saved_off = opt.written("");
+        assert!(saved_off.contains(&format!("{FLOATING_DAMAGE_NUMBERS_KEY}=0")));
+        let back_off = ClientOptions::from_ini(&saved_off);
+        assert!(!back_off.floating_damage_numbers_enabled());
+        assert_eq!(back_off, opt);
+
+        // Explicit [Redemption Options] key takes precedence and round-trips back to true.
+        let mut back_on = ClientOptions::from_ini("[Redemption Options]\nFloatingDamageNumbers=1\n");
+        assert!(back_on.floating_damage_numbers_enabled());
+        back_on.set_feedback_bit(feedback::FLOATING_NUMBERS, false);
+        assert!(!back_on.floating_damage_numbers_enabled());
+        back_on.default_feedback();
+        assert!(back_on.floating_damage_numbers_enabled());
     }
 }
 

@@ -970,6 +970,8 @@ pub enum Act {
     SaveOptions,
     /// Open the KOTOR II // Redemption settings & controls overlay from the in-game Options screen.
     OpenRedemptionMenu,
+    /// Open the 2004-grid Custom Combo Builder UI with live swept-hitbox preview.
+    OpenComboBuilder,
 }
 
 /// What the screens read: the simulation, the 2DAs, the player the tokens are about, the party
@@ -1014,6 +1016,8 @@ pub enum Request {
     Tutorial { id: u8, args: [u32; 3] },
     /// Open the KOTOR II // Redemption settings & controls menu from In-Game Options -> Redemption.
     OpenRedemptionMenu,
+    /// Open the 2004-grid Custom Combo Builder UI from In-Game Options -> Combos.
+    OpenComboBuilder,
 }
 
 /// A message box a screen wants up (CGuiInGame CSWGuiMessageBox: SetAllowCancel, SetCallback
@@ -1119,6 +1123,142 @@ pub fn options_writes(event: u32) -> bool {
 /// A screen's OnPanelRemoved where it does more than the panel's: CSWGuiInGameOptions::virtual method clears
 /// the active control (its dispatch table +8, SetActiveControl(0, 0)) before CSWGuiPanel::virtual method; virtual method makes the
 /// first button active again at the next opening.
+/// Wrapper around [`crate::gui_screens::Options`] that injects a zero-overlap `"Combos"`
+/// (`BTN_COMBOBUILDER`) button neatly to the left of `BTN_EXIT` under `LB_DESC` so players can
+/// launch the 2004-grid Custom Combo Builder directly from the in-game Options menu.
+struct OptionsWithCombos {
+    inner: crate::gui_screens::Options,
+    desc: TextBox,
+    btn_combos: Option<u32>,
+}
+
+impl OptionsWithCombos {
+    fn new(w: &mut MemWorld<ResHost>) -> Res<Self> {
+        let inner = crate::gui_screens::Options::new(w)?;
+        let panel = inner.panel();
+        let desc = TextBox::new(w, panel.get("LB_DESC").unwrap_or(0))?;
+        let mut btn_combos = None;
+        if let (Some(btn_exit), Some(btn_proto)) = (panel.get("BTN_EXIT"), panel.get("BTN_SOUND")) {
+            let exit_ext = extent_of(w, btn_exit + control::EXTENT)?;
+            let desc_left = panel
+                .get("LB_DESC")
+                .and_then(|d| extent_of(w, d + control::EXTENT).ok())
+                .map(|e| e[0])
+                .unwrap_or(exit_ext[0] - exit_ext[2] - 12);
+            let left_col_right = panel
+                .get("BTN_MODS")
+                .or_else(|| panel.get("BTN_QUIT"))
+                .and_then(|m| extent_of(w, m + control::EXTENT).ok())
+                .map(|e| e[0] + e[2] + 8)
+                .unwrap_or(desc_left);
+            let gap = 8;
+            let min_x = desc_left.max(left_col_right);
+            let avail_w = exit_ext[0] - gap - min_x;
+            if avail_w >= 48 {
+                let w_btn = avail_w.min(exit_ext[2].max(96));
+                let x_btn = (exit_ext[0] - gap - w_btn).max(min_x);
+                let combos_ext = [x_btn, exit_ext[1], w_btn, exit_ext[3]];
+                let c = w.new_control(Class::Button)?;
+                let ext_at = put_extent(w, combos_ext)?;
+                w.vcall(c, V_INITIALIZE_LIKE, &[ext_at, btn_proto, 1f32.to_bits()])?;
+                set_text_at(w, text_params(Class::Button, c), b"Combos")?;
+                w.wbits(c + control::FLAGS, control::HIGHLIGHTS, control::HIGHLIGHTS)?;
+                w.tcall(
+                    F_BORDER_SET_PULSING,
+                    c + button::HILIGHT + tsl_gui::obj::border::PARAMS,
+                    &[1, 1, 0],
+                )?;
+                w.tcall(F_PANEL_ADD_CONTROL, panel.panel, &[c])?;
+                let left_nav = panel.get("BTN_MODS").or_else(|| panel.get("BTN_QUIT")).unwrap_or(0);
+                w.w32(c + tsl_gui::obj::navigable::LEFT, left_nav)?;
+                w.w32(c + tsl_gui::obj::navigable::RIGHT, btn_exit)?;
+                w.w32(c + tsl_gui::obj::navigable::UP, 0)?;
+                w.w32(c + tsl_gui::obj::navigable::DOWN, 0)?;
+                if left_nav != 0 {
+                    w.w32(left_nav + tsl_gui::obj::navigable::RIGHT, c)?;
+                }
+                w.w32(btn_exit + tsl_gui::obj::navigable::LEFT, c)?;
+                w.reset_scratch();
+                btn_combos = Some(c);
+            }
+        }
+        Ok(Self { inner, desc, btn_combos })
+    }
+}
+
+impl Screen for OptionsWithCombos {
+    fn panel(&self) -> &Panel {
+        self.inner.panel()
+    }
+    fn overlay(&self, w: &mut MemWorld<ResHost>) -> Vec<tsl_gui::mem::Draw> {
+        self.inner.overlay(w)
+    }
+    fn take_message(&mut self) -> Option<Message> {
+        self.inner.take_message()
+    }
+    fn message_colours(&mut self) -> Option<([f32; 3], [f32; 3])> {
+        self.inner.message_colours()
+    }
+    fn answered(&mut self, w: &mut MemWorld<ResHost>, cx: &mut Ctx, token: u32, ok: bool) -> Res<Act> {
+        self.inner.answered(w, cx, token, ok)
+    }
+    fn panels(&self) -> Vec<u32> {
+        self.inner.panels()
+    }
+    fn controls(&self) -> Controls {
+        let mut out = self.inner.controls();
+        if let Some(c) = self.btn_combos {
+            out.push(("BTN_COMBOBUILDER".to_string(), Class::Button, c));
+        }
+        out
+    }
+    fn opened(&mut self, w: &mut MemWorld<ResHost>, cx: &mut Ctx) -> Res<()> {
+        self.inner.opened(w, cx)
+    }
+    fn member_changed(&mut self, w: &mut MemWorld<ResHost>, cx: &mut Ctx) -> Res<()> {
+        self.inner.member_changed(w, cx)
+    }
+    fn update(&mut self, w: &mut MemWorld<ResHost>, cx: &mut Ctx) -> Res<()> {
+        self.inner.update(w, cx)
+    }
+    fn closed(&mut self, w: &mut MemWorld<ResHost>, cx: &mut Ctx) -> Res<()> {
+        self.inner.closed(w, cx)
+    }
+    fn tick(&mut self, dt: f32) {
+        self.inner.tick(dt);
+    }
+    fn take_member_buttons(&mut self) -> Option<bool> {
+        self.inner.take_member_buttons()
+    }
+    fn input(&mut self, w: &mut MemWorld<ResHost>, cx: &mut Ctx, event: u32) -> Res<Act> {
+        self.inner.input(w, cx, event)
+    }
+    fn pressed(&mut self, w: &mut MemWorld<ResHost>, cx: &mut Ctx, c: u32) -> Res<()> {
+        self.inner.pressed(w, cx, c)
+    }
+    fn clicked(&mut self, w: &mut MemWorld<ResHost>, cx: &mut Ctx, c: u32) -> Res<Act> {
+        if self.btn_combos == Some(c) {
+            return Ok(Act::OpenComboBuilder);
+        }
+        self.inner.clicked(w, cx, c)
+    }
+    fn hovered(&mut self, w: &mut MemWorld<ResHost>, cx: &mut Ctx, c: u32) -> Res<()> {
+        if self.btn_combos == Some(c) {
+            return self.desc.set(
+                w,
+                b"Open the 2004-grid Custom Combo Builder to inspect live 3D swept hitboxes and assemble custom unarmed, single, dual, and double-blade combat chains (also F6 in-game).",
+            );
+        }
+        self.inner.hovered(w, cx, c)
+    }
+    fn left(&mut self, w: &mut MemWorld<ResHost>, cx: &mut Ctx, c: u32) -> Res<()> {
+        self.inner.left(w, cx, c)
+    }
+    fn typed(&mut self, w: &mut MemWorld<ResHost>, cx: &mut Ctx, text: &str) -> Res<()> {
+        self.inner.typed(w, cx, text)
+    }
+}
+
 fn removed(w: &mut MemWorld<ResHost>, id: ScreenId, panel: u32) -> Res<()> {
     if id == ScreenId::Options {
         w.tcall(F_PANEL_SET_ACTIVE_CONTROL, panel, &[0, 0])?;
@@ -1472,7 +1612,7 @@ impl InGameMenu {
             ScreenId::Party => Box::new(crate::gui_party::PartySelection::new(w)?),
             ScreenId::Journal => Box::new(crate::gui_journal::Journal::new(w)?),
             ScreenId::Map => Box::new(crate::gui_screens::Map::new(w)?),
-            ScreenId::Options => Box::new(crate::gui_screens::Options::new(w)?),
+            ScreenId::Options => Box::new(OptionsWithCombos::new(w)?),
             ScreenId::Factions => Box::new(FactionsScreen::new(w)?),
         };
         // Keep every screen's top-left title label centered inside the shortened LBL_SECTITLE pill.
@@ -1732,6 +1872,10 @@ impl InGameMenu {
             }
             Act::OpenRedemptionMenu => {
                 self.requests.push(Request::OpenRedemptionMenu);
+                self.close_in(w, runner, player)
+            }
+            Act::OpenComboBuilder => {
+                self.requests.push(Request::OpenComboBuilder);
                 self.close_in(w, runner, player)
             }
             Act::Pass | Act::Done => Ok(()),
@@ -4394,6 +4538,52 @@ pub(crate) mod tests {
         assert!(
             reqs.iter().any(|q| matches!(q, Request::OpenRedemptionMenu)),
             "clicking BTN_REDEMPTION must emit Request::OpenRedemptionMenu: {reqs:?}"
+        );
+    }
+
+    #[test]
+    fn in_game_options_exposes_combo_builder_button_zero_overlap_and_emits_request() {
+        let Some((mut w, mut r, player, mut menu)) = setup() else { return };
+        menu.open(&mut w, &mut r, &player, Some(ScreenId::Options)).expect("open");
+        let controls = menu.controls();
+        let combo_ctl = controls
+            .iter()
+            .find(|t| t.0 == "BTN_COMBOBUILDER")
+            .map(|t| t.2)
+            .expect("in-game Options must expose BTN_COMBOBUILDER");
+        let combo_ext = extent_of(&mut w, combo_ctl + control::EXTENT).expect("combo ext");
+        assert!(combo_ext[2] >= 48 && combo_ext[3] > 0, "valid combo button size: {combo_ext:?}");
+        let overlaps = |a: [i32; 4], b: [i32; 4]| {
+            a[0] < b[0] + b[2] && a[0] + a[2] > b[0] && a[1] < b[1] + b[3] && a[1] + a[3] > b[1]
+        };
+        for tag in [
+            "BTN_LOADGAME",
+            "BTN_SAVEGAME",
+            "BTN_GAMEPLAY",
+            "BTN_FEEDBACK",
+            "BTN_AUTOPAUSE",
+            "BTN_GRAPHICS",
+            "BTN_SOUND",
+            "BTN_QUIT",
+            "BTN_REDEMPTION",
+            "BTN_MODS",
+            "BTN_EXIT",
+            "LB_DESC",
+        ] {
+            if let Some(&(_, _, other)) = controls.iter().find(|t| t.0 == tag) {
+                let o_ext = extent_of(&mut w, other + control::EXTENT).expect("sibling ext");
+                assert!(
+                    !overlaps(combo_ext, o_ext),
+                    "BTN_COMBOBUILDER {combo_ext:?} must not overlap {tag} {o_ext:?}"
+                );
+            }
+        }
+        assert!(menu.click_control(&mut w, &mut r, &player, "BTN_COMBOBUILDER").expect("click combos"));
+        assert!(!menu.is_open(), "clicking Combos closes the vanilla Options menu cleanly");
+        let reqs = menu.take_requests();
+        assert!(
+            reqs.iter().any(|q| matches!(q, Request::OpenComboBuilder)),
+            "clicking BTN_COMBOBUILDER must emit Request::OpenComboBuilder: {reqs:?}"
         );
     }
 
