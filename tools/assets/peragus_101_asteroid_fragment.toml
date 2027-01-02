@@ -1,0 +1,326 @@
+# ==============================================================================
+# Wave 7B Track 10 (Entry #127): 101per Administration Level Hollowed-Out
+# Asteroid Architecture & Full Module/Asset Upscale (24 .mdl-Verified Entries).
+# Declarative [[room_replacements]] fragment for pack/env_models.toml integration.
+#
+# Verified against ACTUAL retail KOTOR II 101per .mdl, .lyt, .wok, and .git:
+#   - 4 hero PBR GLBs: pr_per101_cavern_rib, pr_per101_viewport_frame,
+#     pr_per101_morgue_unit, pr_per101_sec_console.
+#   - 0 .mdl wall/ceiling/floor/glass triangle intersections & >= 0.25 m clearance.
+#   - 0 glass occlusion on 101perzc/101perbl Harbinger & starfield viewports.
+#   - >= 5.5 m clear of PrisonRoomDr (DOR_PER01) preserving live blue cell shield.
+#   - >= 2.0 m clear of Wave 7A Track 1 (0bfe089) & >= 2.5 m pairwise clear.
+#   - Offsets are strictly ROOM-RELATIVE (world_pos - room_origin).
+# ==============================================================================
+
+# 101per/101per2a -- Medbay opening ward forensic stasis table and surgical lamp | World (-5.75, 18.14, 9.02)
+[[room_replacements]]
+resref = "pr_per101_morgue_unit"
+file = "models/pr_per101_morgue_unit.glb"
+modules = ["101per"]
+room = "101per2a"
+hide_nodes = []
+offset = [-38.537, -15.494, 9.020]
+yaw_deg = 110.9
+colliders = [
+  [0.00, 0.00, 0.90, 0.56, 0.00, 0.00, 2.06],
+]
+
+# 101per/101perbj -- Medbay annex west forensic autopsy unit | World (-18.09, -1.20, 9.08)
+[[room_replacements]]
+resref = "pr_per101_morgue_unit"
+file = "models/pr_per101_morgue_unit.glb"
+modules = ["101per"]
+room = "101perbj"
+hide_nodes = []
+offset = [-28.643, -26.650, 9.080]
+yaw_deg = 58.0
+colliders = [
+  [0.00, 0.00, 0.90, 0.56, 0.00, 0.00, 2.06],
+]
+
+# 101per/101peram -- Morgue clinic south-west diagnostic table | World (-12.45, -8.87, 9.06)
+[[room_replacements]]
+resref = "pr_per101_morgue_unit"
+file = "models/pr_per101_morgue_unit.glb"
+modules = ["101per"]
+room = "101peram"
+hide_nodes = []
+offset = [-25.510, -26.535, 9.060]
+yaw_deg = 130.2
+colliders = [
+  [0.00, 0.00, 0.90, 0.56, 0.00, 0.00, 2.06],
+]
+
+# 101per/101perav -- North morgue bay examination gantry | World (-25.13, 9.77, 9.12)
+[[room_replacements]]
+resref = "pr_per101_morgue_unit"
+file = "models/pr_per101_morgue_unit.glb"
+modules = ["101per"]
+room = "101perav"
+hide_nodes = []
+offset = [-32.634, -30.318, 9.120]
+yaw_deg = 166.9
+colliders = [
+  [0.00, 0.00, 0.90, 0.56, 0.00, 0.00, 2.06],
+]
+
+# 101per/101perw -- Security hall west battered checkpoint console | World (-31.47, -20.17, 9.06)
+[[room_replacements]]
+resref = "pr_per101_sec_console"
+file = "models/pr_per101_sec_console.glb"
+modules = ["101per"]
+room = "101perw"
+hide_nodes = []
+offset = [-21.480, -38.582, 9.060]
+yaw_deg = 168.9
+colliders = [
+  [0.00, 0.00, 1.00, 0.48, 0.00, 0.00, 2.10],
+]
+
+# 101per/101peri -- Admin Hub central security checkpoint desk | World (79.83, -39.08, 9.06)
+[[room_replacements]]
+resref = "pr_per101_sec_console"
+file = "models/pr_per101_sec_console.glb"
+modules = ["101per"]
+room = "101peri"
+hide_nodes = []
+offset = [3.070, 16.946, 9.060]
+yaw_deg = -109.6
+colliders = [
+  [0.00, 0.00, 1.00, 0.48, 0.00, 0.00, 2.10],
+]
+
+# 101per/101perk -- Guard room approach security locker console | World (53.62, -29.84, 9.10)
+[[room_replacements]]
+resref = "pr_per101_sec_console"
+file = "models/pr_per101_sec_console.glb"
+modules = ["101per"]
+room = "101perk"
+hide_nodes = []
+offset = [7.099, 10.312, 9.100]
+yaw_deg = -7.9
+colliders = [
+  [0.00, 0.00, 1.00, 0.48, 0.00, 0.00, 2.10],
+]
+
+# 101per/101peraz -- South security junction armored console | World (42.57, -54.19, 9.10)
+[[room_replacements]]
+resref = "pr_per101_sec_console"
+file = "models/pr_per101_sec_console.glb"
+modules = ["101per"]
+room = "101peraz"
+hide_nodes = []
+offset = [11.296, -0.295, 9.100]
+yaw_deg = 72.5
+colliders = [
+  [0.00, 0.00, 1.00, 0.48, 0.00, 0.00, 2.10],
+]
+
+# 101per/101pero -- Admin corridor security checkpoint station | World (26.91, -44.31, 9.06)
+[[room_replacements]]
+resref = "pr_per101_sec_console"
+file = "models/pr_per101_sec_console.glb"
+modules = ["101per"]
+room = "101pero"
+hide_nodes = []
+offset = [8.173, -6.517, 9.060]
+yaw_deg = 14.7
+colliders = [
+  [0.00, 0.00, 1.00, 0.48, 0.00, 0.00, 2.10],
+]
+
+# 101per/101peras -- Atrium east overlook rock-cut viewport collar | World (96.78, -58.02, 8.95)
+[[room_replacements]]
+resref = "pr_per101_viewport_frame"
+file = "models/pr_per101_viewport_frame.glb"
+modules = ["101per"]
+room = "101peras"
+hide_nodes = []
+offset = [39.079, 31.368, 8.950]
+yaw_deg = -53.8
+colliders = [
+  [0.00, 0.00, 0.78, 0.46, 0.00, 0.00, 2.72],
+]
+
+# 101per/101peri -- Admin Hub north exterior observation viewport frame | World (83.33, -18.08, 9.04)
+[[room_replacements]]
+resref = "pr_per101_viewport_frame"
+file = "models/pr_per101_viewport_frame.glb"
+modules = ["101per"]
+room = "101peri"
+hide_nodes = []
+offset = [6.570, 37.946, 9.040]
+yaw_deg = -167.9
+colliders = [
+  [0.00, 0.00, 0.78, 0.46, 0.00, 0.00, 2.72],
+]
+
+# 101per/101peri -- Admin Hub south-west observation viewport frame | World (91.03, -35.58, 9.05)
+[[room_replacements]]
+resref = "pr_per101_viewport_frame"
+file = "models/pr_per101_viewport_frame.glb"
+modules = ["101per"]
+room = "101peri"
+hide_nodes = []
+offset = [14.270, 20.446, 9.050]
+yaw_deg = 62.4
+colliders = [
+  [0.00, 0.00, 0.78, 0.46, 0.00, 0.00, 2.72],
+]
+
+# 101per/101perh -- West Harbinger airlock gallery viewport pylon | World (26.67, -72.15, 12.46)
+[[room_replacements]]
+resref = "pr_per101_viewport_frame"
+file = "models/pr_per101_viewport_frame.glb"
+modules = ["101per"]
+room = "101perh"
+hide_nodes = []
+offset = [17.895, -7.178, 12.460]
+yaw_deg = 70.2
+colliders = [
+  [0.00, 0.00, 0.78, 0.46, 0.00, 0.00, 2.72],
+]
+
+# 101per/101perz -- East docking overlook gallery viewport pylon | World (136.16, -79.10, 12.46)
+[[room_replacements]]
+resref = "pr_per101_viewport_frame"
+file = "models/pr_per101_viewport_frame.glb"
+modules = ["101per"]
+room = "101perz"
+hide_nodes = []
+offset = [36.858, 46.027, 12.460]
+yaw_deg = 117.0
+colliders = [
+  [0.00, 0.00, 0.78, 0.46, 0.00, 0.00, 2.72],
+]
+
+# 101per/101peri -- Admin Hub west carved basalt structural rib | World (79.13, 2.22, 9.04)
+[[room_replacements]]
+resref = "pr_per101_cavern_rib"
+file = "models/pr_per101_cavern_rib.glb"
+modules = ["101per"]
+room = "101peri"
+hide_nodes = []
+offset = [2.370, 58.246, 9.040]
+yaw_deg = 64.2
+colliders = [
+  [0.00, 0.00, 1.12, 0.40, 0.00, 0.00, 2.62],
+]
+
+# 101per/101peri -- Admin Hub north-east asteroid bulkhead buttress | World (86.83, 4.32, 9.04)
+[[room_replacements]]
+resref = "pr_per101_cavern_rib"
+file = "models/pr_per101_cavern_rib.glb"
+modules = ["101per"]
+room = "101peri"
+hide_nodes = []
+offset = [10.070, 60.346, 9.040]
+yaw_deg = 8.8
+colliders = [
+  [0.00, 0.00, 1.12, 0.40, 0.00, 0.00, 2.62],
+]
+
+# 101per/101peras -- Atrium north-east carved cavern rib | World (103.78, -66.42, 6.06)
+[[room_replacements]]
+resref = "pr_per101_cavern_rib"
+file = "models/pr_per101_cavern_rib.glb"
+modules = ["101per"]
+room = "101peras"
+hide_nodes = []
+offset = [46.079, 22.968, 6.060]
+yaw_deg = -58.5
+colliders = [
+  [0.00, 0.00, 1.12, 0.40, 0.00, 0.00, 2.62],
+]
+
+# 101per/101perw -- Security hall north carved asteroid buttress | World (-20.97, -13.17, 9.06)
+[[room_replacements]]
+resref = "pr_per101_cavern_rib"
+file = "models/pr_per101_cavern_rib.glb"
+modules = ["101per"]
+room = "101perw"
+hide_nodes = []
+offset = [-10.980, -31.582, 9.060]
+yaw_deg = -99.6
+colliders = [
+  [0.00, 0.00, 1.12, 0.40, 0.00, 0.00, 2.62],
+]
+
+# 101per/101perac -- Admin SW corridor exposed obsidian rib | World (-10.20, -32.64, 9.06)
+[[room_replacements]]
+resref = "pr_per101_cavern_rib"
+file = "models/pr_per101_cavern_rib.glb"
+modules = ["101per"]
+room = "101perac"
+hide_nodes = []
+offset = [-7.662, -33.291, 9.060]
+yaw_deg = 147.0
+colliders = [
+  [0.00, 0.00, 1.12, 0.40, 0.00, 0.00, 2.62],
+]
+
+# 101per/101perai -- Admin south corridor carved basalt rib | World (8.41, -41.71, 9.06)
+[[room_replacements]]
+resref = "pr_per101_cavern_rib"
+file = "models/pr_per101_cavern_rib.glb"
+modules = ["101per"]
+room = "101perai"
+hide_nodes = []
+offset = [1.732, -22.507, 9.060]
+yaw_deg = 138.0
+colliders = [
+  [0.00, 0.00, 1.12, 0.40, 0.00, 0.00, 2.62],
+]
+
+# 101per/101pero -- Admin hall north-west carved asteroid rib | World (23.41, -43.61, 9.06)
+[[room_replacements]]
+resref = "pr_per101_cavern_rib"
+file = "models/pr_per101_cavern_rib.glb"
+modules = ["101per"]
+room = "101pero"
+hide_nodes = []
+offset = [4.673, -5.817, 9.060]
+yaw_deg = -40.0
+colliders = [
+  [0.00, 0.00, 1.12, 0.40, 0.00, 0.00, 2.62],
+]
+
+# 101per/101perza -- Turbine chamber north carved basalt rib | World (49.00, 20.97, 9.35)
+[[room_replacements]]
+resref = "pr_per101_cavern_rib"
+file = "models/pr_per101_cavern_rib.glb"
+modules = ["101per"]
+room = "101perza"
+hide_nodes = []
+offset = [-23.987, 8.948, 0.004]
+yaw_deg = -36.7
+colliders = [
+  [0.00, 0.00, 1.12, 0.40, 0.00, 0.00, 2.62],
+]
+
+# 101per/101perh -- West airlock hall carved asteroid buttress | World (29.47, -77.75, 12.46)
+[[room_replacements]]
+resref = "pr_per101_cavern_rib"
+file = "models/pr_per101_cavern_rib.glb"
+modules = ["101per"]
+room = "101perh"
+hide_nodes = []
+offset = [20.695, -12.778, 12.460]
+yaw_deg = -138.9
+colliders = [
+  [0.00, 0.00, 1.12, 0.40, 0.00, 0.00, 2.62],
+]
+
+# 101per/101perz -- East airlock hall carved asteroid buttress | World (141.06, -79.10, 12.46)
+[[room_replacements]]
+resref = "pr_per101_cavern_rib"
+file = "models/pr_per101_cavern_rib.glb"
+modules = ["101per"]
+room = "101perz"
+hide_nodes = []
+offset = [41.758, 46.027, 12.460]
+yaw_deg = -136.3
+colliders = [
+  [0.00, 0.00, 1.12, 0.40, 0.00, 0.00, 2.62],
+]
