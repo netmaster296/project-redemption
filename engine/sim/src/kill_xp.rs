@@ -250,6 +250,19 @@ pub fn award(runner: &mut Runner, creature: u32, faction: u32, damager: u32) {
     } else {
         damager
     };
+    // Entry #77 ("Cutting the Threads of the Force"): strictly suppress XP (0 XP) on murdered
+    // unarmed civilians/innocents while applying Dark Side, rep slashes, plot-datapad drops, and
+    // spawning escalating hub security squads (which DO grant real combat XP).
+    if crate::cut_the_threads::on_creature_killed_by_party(runner, creature, faction, damager)
+        == crate::cut_the_threads::KillXpPolicy::SuppressInnocentZeroXp
+    {
+        let tag = runner
+            .creature_of(creature)
+            .map_or_else(|| format!("{creature:#x}"), |c| String::from_utf8_lossy(&c.data.object.tag).into_owned());
+        let line = format!("kill experience: {tag} ({creature:#x}) suppressed (unarmed civilian: 0 xp)");
+        runner.server.party.calls.push(Call::Kill { creature, line });
+        return;
+    }
     let before: Vec<(u32, u32)> = members.iter().map(|&m| (m, runner.creature_of(m).map_or(0, |c| c.data.stats.experience))).collect();
     let ((result, reading, player_xp), scripts) = with_world(runner, |w| {
         // The experience the table's row is read by is the first player's, before the kill's is given.

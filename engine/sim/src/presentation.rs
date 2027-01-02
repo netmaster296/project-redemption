@@ -482,6 +482,14 @@ impl Presentation for Env<'_> {
             );
             return;
         }
+        // Entry #77 ("All Roads Lead to Telos"): under TSF Docking Embargo (`PR_REP_TSF <= -25`),
+        // deny normal Docking Module 126 arrival from `003ebo` and route through Czerka Mod 063,
+        // Ithorian Mod 118, or Exchange Undercity Mod 099 (zero softlock).
+        if let Request::StartNewModule { module, .. } = &request
+            && crate::cut_the_threads::intercept_telos_embargo_transition(self.runner, module)
+        {
+            return;
+        }
         // The dialog state as the handler meets it (before the request's own server half, which may write it).
         let state = self.runner.server.dialogue.gui_state;
         apply(&mut *self.runner, &mut *self.observer, self.me, &request);

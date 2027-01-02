@@ -1490,6 +1490,7 @@ pub fn register_dialogues(runner: &mut Runner) {
 /// and Hangar terminals are registered and spawned cleanly. 100% idempotent across reloads.
 pub fn ensure_module_hooks(runner: &mut Runner) -> usize {
     ensure_globals(runner);
+    let _ = crate::cut_the_threads::ensure_module_hooks(runner);
     register_dialogues(runner);
     let module = active_module_lower(runner);
     let mut spawned = 0usize;
@@ -2540,8 +2541,13 @@ pub fn build_ops_terminal_dlg_with_dossier(status: TsfDispatchStatus, dossier_su
         TsfPatrolStage::Warrant2Done => "ALL PRIORITY WARRANTS CLEARED -- Sector Green",
     };
 
+    let dock_banner = if status.tsf_rep <= crate::cut_the_threads::TSF_EMBARGO_THRESHOLD {
+        "EMBARGO ACTIVE -- DOCKING 126 DENIED"
+    } else {
+        "CLEARED -- WARRANT 126-B PURGED"
+    };
     let e0_text = format!(
-        "[TSF ORBITAL OPERATIONS TERMINAL -- ENTERTAINMENT MODULE 081] Transponder ID: EBON HAWK [CLEARED -- WARRANT 126-B PURGED]. Surface Charter: {} ({}). TSF Standing: {:+} | Exchange Standing: {:+}. Active Patrol Status: {}.",
+        "[TSF ORBITAL OPERATIONS TERMINAL -- ENTERTAINMENT MODULE 081] Transponder ID: EBON HAWK [{dock_banner}]. Surface Charter: {} ({}). TSF Standing: {:+} | Exchange Standing: {:+}. Active Patrol Status: {}.",
         status.sponsor.leader_name(),
         status.sponsor.docking_bay_label(),
         status.tsf_rep,
