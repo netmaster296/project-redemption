@@ -276,6 +276,9 @@ pub const TEL_CANTINA_RETURN: [f32; 3] = [28.80, -21.30, TEL_RING_Z];
 /// Concealed sliding archive bookcase door (`pr_tel_dojo_bookcase.glb`) flush in `207tel_1`'s
 /// north wall cutout (`local [0.0, -6.90, 0.0]` -> world `[28.80, -19.30, 10.20]`, Entry #112 1:1).
 pub const TEL_DOJO_BOOKCASE_POS: [f32; 3] = [28.80, -19.30, TEL_RING_Z];
+/// Slid-open retracted position for `pr_dojo_bcase` (`2.95 m` west along the north bulkhead wall
+/// when `pr_tel_ring_dr` is open so the bookcase clears the `27.45..30.15` doorway cleanly!).
+pub const TEL_DOJO_BOOKCASE_OPEN_POS: [f32; 3] = [25.85, -19.30, TEL_RING_Z];
 /// Non-overlapping Chamber 1 Fight Dojo Lobby/Gym recovery spots (`X in [24.6..33.0], Y in [-18.2..-11.8]`,
 /// `>= 1.4 m` apart and clear of all gym NPCs & retail Cantina obstacles) where all 3 party members
 /// wake up together at `1 HP` after an all-party KO fade-to-black.
@@ -288,13 +291,14 @@ pub const TEL_DOJO_LOUNGE_RECOVERY_SPOTS: [[f32; 3]; 3] = [
 // All 4 off-duty fighters lounge & train strictly inside Chamber 1 Lobby/Gym (`X in [24.6..33.0], Y in [-18.2..-11.8]`).
 const TEL_RING_TORV_HOME: [f32; 3] = [25.60, -16.80, TEL_RING_Z];
 const TEL_RING_VEXX_HOME: [f32; 3] = [31.80, -17.10, TEL_RING_Z];
-const TEL_RING_TALA_HOME: [f32; 3] = [29.80, -12.20, TEL_RING_Z];
+// Tala shifted south of `[29.59, -12.20]` to clear Lane C's Chamber 1 Echani sparring dummy arm (Entry #158).
+const TEL_RING_TALA_HOME: [f32; 3] = [29.60, -12.75, TEL_RING_Z];
 const TEL_RING_KORR_HOME: [f32; 3] = [25.80, -12.40, TEL_RING_Z];
 
 // Off-duty shadowboxing micro-shift offsets (`<= 0.43 m`, strictly inside Chamber 1 Lobby/Gym).
 const TEL_RING_TORV_SHADOW: [f32; 3] = [25.95, -16.55, TEL_RING_Z];
 const TEL_RING_VEXX_SHADOW: [f32; 3] = [31.45, -16.85, TEL_RING_Z];
-const TEL_RING_TALA_SHADOW: [f32; 3] = [29.50, -12.50, TEL_RING_Z];
+const TEL_RING_TALA_SHADOW: [f32; 3] = [29.35, -12.60, TEL_RING_Z];
 const TEL_RING_KORR_SHADOW: [f32; 3] = [26.15, -12.70, TEL_RING_Z];
 
 // =================================================================================================
@@ -2875,6 +2879,35 @@ fn spawn_telos_ring_door(runner: &mut Runner) -> u32 {
     id.0
 }
 
+/// Synchronizes `pr_dojo_bcase` (`bearing = 0.0` flush along `Y = -19.30`, stripped of carrier
+/// collision) to slide cleanly aside to [`TEL_DOJO_BOOKCASE_OPEN_POS`] when open or return flush
+/// to [`TEL_DOJO_BOOKCASE_POS`] when closed.
+fn sync_telos_dojo_bookcase_pose(runner: &mut Runner, open: bool) {
+    let Some(bid) = find_placeable_by_tag(runner, TAG_DOJO_BOOKCASE) else {
+        return;
+    };
+    let dst = if open {
+        TEL_DOJO_BOOKCASE_OPEN_POS
+    } else {
+        TEL_DOJO_BOOKCASE_POS
+    };
+    if let Some(area) = runner.server.area.as_mut() {
+        let mut needs_move = false;
+        if let Some(Thing::Placeable(p)) = area.objects.get_mut(&ObjectId(bid)) {
+            p.object.set_orientation([0.0f32, 1.0, 0.0].map(f32::to_bits));
+            p.bearing = 0.0f32.to_bits();
+            p.set_orientation([1.0, 0.0, 0.0, 0.0]);
+            let cur = p.object.position();
+            needs_move = (cur[0] - dst[0]).hypot(cur[1] - dst[1]) > 0.01;
+        }
+        if needs_move {
+            area.set_position(ObjectId(bid), dst.map(f32::to_bits), true);
+        }
+        area.remove_static_box(ObjectId(bid));
+        area.walkmeshes.remove(&ObjectId(bid));
+    }
+}
+
 fn set_telos_ring_door_locked(runner: &mut Runner, locked: bool, set_open: Option<bool>) {
     let Some(did) = find_door_by_tag(runner, TAG_TEL_RING_DOOR) else {
         return;
@@ -2896,6 +2929,9 @@ fn set_telos_ring_door_locked(runner: &mut Runner, locked: bool, set_open: Optio
             }
             None => {}
         }
+    }
+    if let Some(open) = set_open {
+        sync_telos_dojo_bookcase_pose(runner, open);
     }
 }
 
@@ -3745,27 +3781,10 @@ fn migrate_legacy_207tel_ring_objects(runner: &mut Runner) {
         area.walkmeshes.remove(&ObjectId(pid));
     }
 
-    // 2b. Relocate any legacy-saved `pr_dojo_bcase` cleanly onto `TEL_DOJO_BOOKCASE_POS`
-    //     (`[28.80, -19.30, 10.20]`) and strip any carrier `StaticBox` / `.pwk` collision so
-    //     the sliding bookcase never blocks open `pr_tel_ring_dr`!
-    if let Some(bid) = find_placeable_by_tag(runner, TAG_DOJO_BOOKCASE)
-        && let Some(area) = runner.server.area.as_mut()
-    {
-        if let Some(Thing::Placeable(p)) = area.objects.get_mut(&ObjectId(bid)) {
-            let cur = p.object.position();
-            let dist_sq = (cur[0] - TEL_DOJO_BOOKCASE_POS[0]).powi(2)
-                + (cur[1] - TEL_DOJO_BOOKCASE_POS[1]).powi(2);
-            if dist_sq > 0.04 {
-                area.set_position(ObjectId(bid), TEL_DOJO_BOOKCASE_POS.map(f32::to_bits), true);
-            }
-        }
-        area.remove_static_box(ObjectId(bid));
-        area.walkmeshes.remove(&ObjectId(bid));
-    }
-
     // 3. Ensure the single real bidirectional `DOR_TEL14` door exists flush in the north wall and
     //    self-heal any stale-locked ring door (unlock + open + restore weapons) when no active
-    //    1v1 cage bout is currently underway!
+    //    1v1 cage bout is currently underway, then repair `pr_dojo_bcase` bearing (`0.0`) & slide
+    //    position to match the door's open/closed state cleanly!
     let door_id = spawn_telos_ring_door(runner);
     if !is_unarmed_ring_bout(runner) {
         let _ = recover_stale_locked_telos_ring(runner);
@@ -3778,6 +3797,13 @@ fn migrate_legacy_207tel_ring_objects(runner: &mut Runner) {
             d.visible_model = 1;
         }
     }
+    let door_open = runner
+        .server
+        .area
+        .as_ref()
+        .and_then(|a| a.get(ObjectId(door_id)))
+        .is_some_and(|t| matches!(t, Thing::Door(d) if d.open_state != crate::door::CLOSED));
+    sync_telos_dojo_bookcase_pose(runner, door_open);
 
     // 4. Relocate any legacy ring NPCs cleanly to their new Octagon Cage perimeter spots (while
     //    leaving any active hostile fighter already inside the new octagon undisturbed).
@@ -4022,7 +4048,7 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
                 "",
                 "",
             );
-            // Secret sliding 3951 BBY holo-archive bookcase latch beside the Dojo bulkhead!
+            // Secret sliding 3951 BBY holo-archive bookcase latch flush along `Y = -19.30` (`bearing = 0.0`)!
             spawn_placeable(
                 runner,
                 "pr_dojo_bcase",
@@ -4030,7 +4056,7 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
                 "Archive Bookcase",
                 PLC_APP_BOOKCASE,
                 TEL_DOJO_BOOKCASE_POS,
-                FRAC_PI_2,
+                0.0,
                 true,
                 S_OBJ_DOJO_BOOKCASE,
                 "",
@@ -5826,12 +5852,12 @@ mod tests {
                 ] {
                     assert!(!wm.position_walkable(blocked_pt).unwrap_or(false), "exterior point {blocked_pt:?} must be blocked");
                 }
-                // Chamber 1 Lobby (`[28.80, -13.50]`) -> East Archway (`[33.60..34.55, -13.50]`) -> East Octagon (`[41.70, -13.50]`):
+                // Chamber 1 Lobby (`[28.80, -13.85]`) -> East Archway (`[33.60..34.55, -13.85]`) -> East Octagon (`[41.70, -13.85]`):
                 // MUST be `DirectLine::Clear` in BOTH directions including continuous 2.8 cm micro-steps!
                 let walker = tsl_walkmesh::Walker::new(0, 0.35, 0.5, 1.8);
                 let mut hit_info = tsl_walkmesh::WalkHitInfo::new();
-                let lobby_arch_start = [28.80f32, -13.50, TEL_RING_Z];
-                let oct_arch_end = [41.70f32, -13.50, TEL_RING_Z];
+                let lobby_arch_start = [28.80f32, -13.85, TEL_RING_Z];
+                let oct_arch_end = [41.70f32, -13.85, TEL_RING_Z];
                 assert_eq!(
                     crate::direct_line::test_direct_line_hit(area, &walker, lobby_arch_start, oct_arch_end, 0.35, 1.8, &mut hit_info),
                     Ok(tsl_walkmesh::DirectLine::Clear),
@@ -5848,8 +5874,8 @@ mod tests {
                     let res = crate::direct_line::test_direct_line_hit(
                         area,
                         &walker,
-                        [x, -13.50, TEL_RING_Z],
-                        [nx, -13.50, TEL_RING_Z],
+                        [x, -13.85, TEL_RING_Z],
+                        [nx, -13.85, TEL_RING_Z],
                         0.35,
                         1.8,
                         &mut hit_info,
@@ -6746,17 +6772,57 @@ mod tests {
         let door_id = find_door_by_tag(&r, TAG_TEL_RING_DOOR).expect("pr_tel_ring_dr spawned");
         let torv = find_creature_by_tag(&r, TAG_TORV).expect("Torv");
 
-        // 1. Clicking secret bookcase opens closed door & sets RLY_BOOKCASE_OPEN; clicking again closes it.
+        // 1. Bookcase spawns flush at `TEL_DOJO_BOOKCASE_POS` (`bearing == 0.0`); clicking opens
+        //    closed door & slides `pr_dojo_bcase` aside to `TEL_DOJO_BOOKCASE_OPEN_POS`, and
+        //    clicking again slides it back flush to `TEL_DOJO_BOOKCASE_POS`!
+        let bcase_pose = |runner: &Runner| -> ([f32; 3], f32) {
+            match runner.server.area.as_ref().unwrap().get(ObjectId(bcase)) {
+                Some(Thing::Placeable(p)) => (p.object.position(), f32::from_bits(p.bearing)),
+                _ => panic!("pr_dojo_bcase missing"),
+            }
+        };
+        let (p0, b0) = bcase_pose(&r);
+        assert!(b0.abs() < 1e-4, "bookcase must spawn flush at bearing 0.0, got {b0}");
+        assert!((p0[0] - TEL_DOJO_BOOKCASE_POS[0]).abs() < 0.02 && (p0[1] - TEL_DOJO_BOOKCASE_POS[1]).abs() < 0.02);
+
         set_telos_ring_door_locked(&mut r, false, Some(false));
         assert!(run_custom_object_script(&mut r, S_OBJ_DOJO_BOOKCASE, bcase));
         assert_ne!(get_global(&r, GLOBAL_UFC_RLY_MASK) & RLY_BOOKCASE_OPEN, 0);
         if let Some(Thing::Door(d)) = r.server.area.as_ref().unwrap().get(ObjectId(door_id)) {
             assert_ne!(d.open_state, crate::door::CLOSED, "bookcase trigger must open Fight Dojo door");
         }
+        let (p_open, b_open) = bcase_pose(&r);
+        assert!(b_open.abs() < 1e-4);
+        assert!(
+            (p_open[0] - TEL_DOJO_BOOKCASE_OPEN_POS[0]).abs() < 0.02
+                && (p_open[1] - TEL_DOJO_BOOKCASE_OPEN_POS[1]).abs() < 0.02,
+            "open bookcase must slide to TEL_DOJO_BOOKCASE_OPEN_POS, got {p_open:?}"
+        );
+
+        // Migration MUST repair a legacy corrupted `FRAC_PI_2` bearing back to `0.0` while keeping open slide synced!
+        if let Some(Thing::Placeable(p)) = r.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(bcase)) {
+            p.bearing = FRAC_PI_2.to_bits();
+        }
+        migrate_legacy_207tel_ring_objects(&mut r);
+        let (p_mig, b_mig) = bcase_pose(&r);
+        assert!(b_mig.abs() < 1e-4, "migration must repair corrupted bookcase bearing to 0.0, got {b_mig}");
+        assert!((p_mig[0] - TEL_DOJO_BOOKCASE_OPEN_POS[0]).abs() < 0.02);
+
         assert!(run_custom_object_script(&mut r, S_OBJ_DOJO_BOOKCASE, bcase));
         if let Some(Thing::Door(d)) = r.server.area.as_ref().unwrap().get(ObjectId(door_id)) {
             assert_eq!(d.open_state, crate::door::CLOSED, "second bookcase toggle must close Fight Dojo door");
         }
+        let (p_closed, b_closed) = bcase_pose(&r);
+        assert!(b_closed.abs() < 1e-4);
+        assert!(
+            (p_closed[0] - TEL_DOJO_BOOKCASE_POS[0]).abs() < 0.02
+                && (p_closed[1] - TEL_DOJO_BOOKCASE_POS[1]).abs() < 0.02,
+            "closed bookcase must slide back to TEL_DOJO_BOOKCASE_POS, got {p_closed:?}"
+        );
+
+        // Verify Tala clears Lane C's Chamber 1 Echani sparring dummy strike arm at `[29.59, -12.20]`.
+        assert!((TEL_RING_TALA_HOME[0] - 29.59).hypot(TEL_RING_TALA_HOME[1] - (-12.20)) >= 0.50);
+        assert!((TEL_RING_TALA_SHADOW[0] - 29.59).hypot(TEL_RING_TALA_SHADOW[1] - (-12.20)) >= 0.45);
 
         // 2. Bookcase trigger refuses to unseal cage during an active bout!
         run_custom_dialogue_script(&mut r, S_UFC_FIGHT1, torv);
