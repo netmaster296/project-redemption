@@ -874,6 +874,16 @@ fn entry_node(text: &str, script: &str, replies: Vec<Link>) -> Node {
     }
 }
 
+/// Rule 10 bespoke Orpheus-3B voiced entry node (`no_vo: 0`, `sound_exists: 1`, `wait_flags: 2`).
+fn entry_node_vo(text: &str, script: &str, vo: &str, replies: Vec<Link>) -> Node {
+    let mut n = entry_node(text, script, replies);
+    n.wait_flags = 2;
+    n.no_vo = 0;
+    n.sound = res(vo);
+    n.sound_exists = 1;
+    n
+}
+
 fn reply_node(text: &str, script: &str, entries: Vec<Link>) -> Node {
     entry_node(text, script, entries)
 }
@@ -986,21 +996,23 @@ pub fn build_ithorian_liaison_dlg() -> Dlg {
             vec![rlink(0), rlink(4)],
         ),
         // E6: Wave 5 WIS 14 concession (Ecological wound echo haunting Telos restoration)
-        entry_node(
+        entry_node_vo(
             "Maelo's twin throats resonate with a low, mournful hum. 'You listen deeper than any \
              Republic auditor who has walked this ridge. Yes -- we plant roots knowing another fleet \
              could glass this coast before our children see shade. Yet if fear stops the planting, \
              the bombardment never really ended.'",
             "",
+            "pr_w5_tsp01",
             vec![rlink(0), rlink(4)],
         ),
         // E7: Wave 5 INT 14 concession (Surface-orbit dependency Cycle)
-        entry_node(
+        entry_node_vo(
             "Maelo inclines his broad head slowly. 'You see the whole loop in one breath: Citadel \
              Station starves without a living crust, and the crust cannot mend without orbital \
              shields. Break either half and Telos stays locked inside a repeating Cycle of ruin and \
              triage.'",
             "",
+            "pr_w5_tsp02",
             vec![rlink(0), rlink(4)],
         ),
     ];
@@ -1111,20 +1123,22 @@ pub fn build_czerka_liaison_dlg() -> Dlg {
             vec![rlink(0), rlink(4)],
         ),
         // E6: Wave 5 WIS 14 concession (Corporate crisis-extraction reflex)
-        entry_node(
+        entry_node_vo(
             "Korin's smirk falters for half a beat. 'Off the record? Half our board on Coruscant \
              already wrote off the Outer Rim for the next war. They strip Telos on ninety-day \
              quarters because nobody in a Core tower believes peace lasts fifty years anymore.'",
             "",
+            "pr_w5_tsp03",
             vec![rlink(0), rlink(4)],
         ),
         // E7: Wave 5 INT 14 concession (Monetizing a repeating Cycle of ruin)
-        entry_node(
+        entry_node_vo(
             "Korin gives a sharp, reluctant laugh. 'Saul Karath made the scrap, Czerka sells the \
              recovery, and if the crust buckles we bill the Senate for emergency evacuations. You \
              have an auditor's eye, Exile -- wreck and salvage really are two halves of the same \
              Cycle.'",
             "",
+            "pr_w5_tsp04",
             vec![rlink(0), rlink(4)],
         ),
     ];
@@ -1348,13 +1362,14 @@ pub fn build_q3_charter_dlg() -> Dlg {
             vec![rlink(6)],
         ),
         // E3: Wave 5 WIS 14 / INT 14 Ecological Cycle archive cross-reference
-        entry_node(
+        entry_node_vo(
             "[PRE-BOMBARDMENT ARCHIVE CORRELATION]\n\
              Geo-stabilizer logs predate Saul Karath's raid by forty years: the Republic built \
              this coastal shield during the Mandalorian Wars to survive orbital fire, then leased \
              its maintenance to competing contractors the moment peace returned. Crisis, extraction, \
              and fragile reconstruction repeat across the exact same bedrock.",
             "",
+            "pr_w5_tsp05",
             vec![
                 rlink(0),
                 rlink(1),
@@ -1604,21 +1619,23 @@ pub fn build_land_court_dlg_with_dossier(dossier_summary: &str) -> Dlg {
         // E14: Live Galactic Faction Standings Dossier (`pr_fac_doss` mirror)
         entry_node(dossier_summary, "pr_fac_sync", vec![rlink(8)]),
         // E15: Wave 5 WIS 15 concession (Scarcity-fear weaponizing frontier law)
-        entry_node(
+        entry_node_vo(
             "Magistrate Rusk sets his gavel down with quiet gravity. 'You see straight through the \
              statutes, Exile. Neither petitioner came here trusting the Republic to protect Telos; \
              both came trying to seize enough leverage to outlive the next storm. When fear writes \
              the charter, law merely postpones the next rupture.'",
             "",
+            "pr_w5_tsp06",
             vec![link(18, S_COURT_READY), link(19, S_COURT_WAIT), rlink(8)],
         ),
         // E16: Wave 5 INT 15 concession (Repeating Republic monopoly-collapse legal Cycle)
-        entry_node(
+        entry_node_vo(
             "Magistrate Rusk enters a crisp notation into the Senate court log, his jaw set. \
              'Great Hyperspace, Exar Kun, Malachor -- every frontier recovery outsourced to rival \
              monopolies fractured long before an enemy fleet arrived. Your constitutional warning is \
              now part of Telos's permanent docket.'",
             "",
+            "pr_w5_tsp07",
             vec![link(18, S_COURT_READY), link(19, S_COURT_WAIT), rlink(8)],
         ),
     ];
@@ -2492,9 +2509,43 @@ mod tests {
                     "{name} starting[{i}] OOB"
                 );
             }
+            let override_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("..")
+                .join("..")
+                .join("pack")
+                .join("override");
             for (i, e) in dlg.entries.iter().enumerate() {
-                assert_eq!(e.sound, [0; 16], "{name} E{i} violates Rule 10 (non-empty sound)");
-                assert_eq!(e.sound_exists, 0, "{name} E{i} violates Rule 10 (sound_exists != 0)");
+                let expected_vo: Option<&str> = match (name, i) {
+                    ("pr_tp_ithlia", 6) => Some("pr_w5_tsp01"),
+                    ("pr_tp_ithlia", 7) => Some("pr_w5_tsp02"),
+                    ("pr_tp_czklia", 6) => Some("pr_w5_tsp03"),
+                    ("pr_tp_czklia", 7) => Some("pr_w5_tsp04"),
+                    ("pr_tp_q3con", 3) => Some("pr_w5_tsp05"),
+                    ("pr_tp_court", 15) => Some("pr_w5_tsp06"),
+                    ("pr_tp_court", 16) => Some("pr_w5_tsp07"),
+                    _ => None,
+                };
+                if let Some(vo) = expected_vo {
+                    assert_eq!(tsl_dialogue::model::res_text(&e.sound), vo, "{name} E{i} expected bespoke VO {vo}");
+                    assert_eq!(e.no_vo, 0, "{name} E{i} no_vo must be 0");
+                    assert_eq!(e.sound_exists, 1, "{name} E{i} sound_exists must be 1");
+                    assert_eq!(e.wait_flags, 2, "{name} E{i} wait_flags must be 2");
+                    let wav = std::fs::read(override_dir.join(format!("{vo}.wav")))
+                        .unwrap_or_else(|err| panic!("{name} E{i}: missing {vo}.wav: {err}"));
+                    assert!(wav.len() > 44 && &wav[0..4] == b"RIFF" && &wav[8..12] == b"WAVE");
+                    assert_eq!(u16::from_le_bytes([wav[20], wav[21]]), 1, "{vo}: PCM");
+                    assert_eq!(u16::from_le_bytes([wav[22], wav[23]]), 1, "{vo}: mono");
+                    assert_eq!(u32::from_le_bytes([wav[24], wav[25], wav[26], wav[27]]), 48_000, "{vo}: 48 kHz");
+                    assert_eq!(u16::from_le_bytes([wav[34], wav[35]]), 16, "{vo}: 16-bit");
+                    let lip_bytes = std::fs::read(override_dir.join(format!("{vo}.lip")))
+                        .unwrap_or_else(|err| panic!("{name} E{i}: missing {vo}.lip: {err}"));
+                    let lip = tsl_formats::lip::Lip::parse(&lip_bytes)
+                        .unwrap_or_else(|err| panic!("{name} E{i}: bad {vo}.lip: {err}"));
+                    assert!(lip.length > 0.5 && lip.keys.len() >= 4 && lip.curve(0.0).is_some());
+                } else {
+                    assert_eq!(e.sound, [0; 16], "{name} E{i} violates Rule 10 (non-empty sound)");
+                    assert_eq!(e.sound_exists, 0, "{name} E{i} violates Rule 10 (sound_exists != 0)");
+                }
                 let txt = String::from_utf8_lossy(&e.text.as_ref().unwrap().strings[0].1);
                 assert!(txt.is_ascii(), "{name} E{i} non-ASCII: {txt}");
                 for l in &e.links {

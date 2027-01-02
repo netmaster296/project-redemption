@@ -1,0 +1,1170 @@
+# Project Redemption — Clean-Room Environment Placeables & Nar Shaddaa Models Manifest
+#
+# Loaded automatically by `tsl-render` (`discover_pack_dir()`) across headless and windowed
+# entrypoints. Strictly scoped to non-character, non-alien, non-corpse, non-door, non-swoop,
+# non-space, `UseTweakColor == 0` placeable assets (`odyssey_z_up = true`).
+
+version = 1
+
+[models]
+# --- Reworked Core 6 Star Wars 3951 BBY Placeables ---
+plc_comppnl = "models/pr_env_comp_pnl.glb"
+plc_comppnl_b = "models/pr_env_comp_pnl.glb"
+
+plc_crate = "models/pr_env_crate.glb"
+
+plc_footlker = "models/pr_env_locker.glb"
+
+plc_kolp1 = "models/pr_env_kolto.glb"
+plc_kolp2 = "models/pr_env_kolto.glb"
+plc_koltank = "models/pr_env_kolto_tank.glb"
+
+plc_mantab2 = "models/pr_env_cantina_tbl.glb"
+
+plc_reptab1 = "models/pr_env_lab_station.glb"
+plc_reptab2 = "models/pr_env_workbench.glb"
+
+# --- Expanded Industrial Cargo Containers & Storage ---
+plc_plstccrt = "models/pr_env_plasteel_cyl.glb"
+plc_metalbox = "models/pr_env_metal_crate.glb"
+plc_barrel2 = "models/pr_env_fuel_barrel.glb"
+plc_barrel1 = "models/pr_env_fuel_barrel.glb"
+plc_bag02 = "models/pr_env_metal_case.glb"
+plc_lockerlg = "models/pr_env_locker_tall.glb"
+plc_nil_locker = "models/pr_env_nil_locker.glb"
+plc_shelf001 = "models/pr_env_shelf_rack.glb"
+plc_shelf02 = "models/pr_env_shelf_rack.glb"
+plc_shelf03 = "models/pr_env_shelf_rack.glb"
+plc_shelf04 = "models/pr_env_shelf_rack.glb"
+
+# --- Expanded Station, Ship & Office Furniture & Consoles ---
+plc_chair2 = "models/pr_env_chair_exec.glb"
+plc_chair4 = "models/pr_env_chair_cantina.glb"
+plc_desk1 = "models/pr_env_office_desk.glb"
+plc_exdesk = "models/pr_env_ex_desk.glb"
+plc_filecab = "models/pr_env_file_cabinet.glb"
+plc_infoterm = "models/pr_env_info_terminal.glb"
+plc_infoterm_b = "models/pr_env_info_terminal.glb"
+plc_pwrcond = "models/pr_env_pwr_conduit.glb"
+plc_medcan = "models/pr_env_med_canister.glb"
+plc_medbench = "models/pr_env_lab_bench.glb"
+plc_bench = "models/pr_env_bench.glb"
+plc_bed1 = "models/pr_env_bed_cot.glb"
+plc_gentable = "models/pr_env_gen_table.glb"
+
+# --- Ancient Sith Tombs (Malachor V / Korriban / Dxun) & Cantina Props ---
+plc_sithmn2 = "models/pr_env_sith_monument.glb"
+plc_sithmn5 = "models/pr_env_sith_monument.glb"
+plc_sithmn = "models/pr_env_sith_obelisk.glb"
+plc_cjar = "models/pr_env_tomb_urn.glb"
+plc_sithcst = "models/pr_env_sith_casket.glb"
+plc_potwh1 = "models/pr_env_tomb_amphora.glb"
+plc_beer = "models/pr_env_cantina_mug.glb"
+
+# --- Telos IV Hero Props, 64-Seg Circular Force Cages & Ithorian Restoration Flora ---
+plc_fccage2 = "models/pr_tel_force_cage.glb"
+plc_fccage = "models/pr_tel_force_cage_bare.glb"
+plc_commpanel = "models/pr_tel_comm_console.glb"
+plc_desk2 = "models/pr_tel_reception_desk.glb"
+plc_fntnmetl = "models/pr_tel_fountain.glb"
+plc_fntnmrbl = "models/pr_tel_marble_fountain.glb"
+plc_planter2 = "models/pr_tel_planter_large.glb"
+plant_tel002 = "models/pr_tel_bachaani.glb"
+plc_pplant01 = "models/pr_tel_potted_plant.glb"
+plc_pplant02 = "models/pr_tel_potted_urn.glb"
+plc_plant1 = "models/pr_tel_alien_planter_low.glb"
+plc_plant2 = "models/pr_tel_alien_planter_tall.glb"
+plc_ithplant1 = "models/pr_tel_ith_vivarium_flora.glb"
+plc_armoire = "models/pr_tel_ith_bookcase.glb"
+plc_czsign = "models/pr_tel_czerka_sign.glb"
+plc_bed2 = "models/pr_tel_double_bed.glb"
+plc_statue1 = "models/pr_cz_bowing_statue.glb"
+pr_tel_dojo_bookcase = "models/pr_tel_dojo_bookcase.glb"
+pr_dojo_bcase = "models/pr_tel_dojo_bookcase.glb"
+
+[nar_models]
+# Nar Shaddaa revamp clean-room architectural & environmental props (`odyssey_z_up = true`)
+pr_nar_neon_marquee = "models/pr_nar_neon_marquee.glb"
+pr_nar_neon_pillar = "models/pr_nar_neon_pillar.glb"
+pr_nar_shanty_awning = "models/pr_nar_shanty_awning.glb"
+pr_nar_bounty_kiosk = "models/pr_nar_bounty_kiosk.glb"
+pr_nar_vent_stack = "models/pr_nar_vent_stack.glb"
+pr_nar_speeder = "models/pr_nar_speeder.glb"
+pr_nar_holo_billboard = "models/pr_nar_holo_billboard.glb"
+pr_nar_cable_arch = "models/pr_nar_cable_arch.glb"
+pr_nar_reclaimed_stall = "models/pr_nar_reclaimed_stall.glb"
+
+# ==============================================================================
+# Declarative Room-Baked Submesh Replacements (`env_overhaul.rs::apply_room_replacements`)
+# Hides low-poly vanilla baked room nodes & mounts clean-room `odyssey_z_up = true` PBR GLBs
+# at millimeter-verified room coordinates (100% disabled under `PR_VANILLA_LIGHTING=1`).
+# ==============================================================================
+
+# --- Ebon Hawk Interior & Cockpit Window Exterior (`003ebo`-`007ebo`) ---
+# Entry #86 #1 (Jack P0 "lego disaster"): the procedural box-kit `pr_ebon_cockpit_hull` override
+# (oatmeal Lego mandible/nose blocks seen through the `003ebo` cockpit glass) is RETIRED. The
+# vanilla `Ship` exterior node renders again until a space-combat-hull cockpit shell is fitted.
+# [[room_replacements]]
+# resref = "pr_ebon_cockpit_hull"
+# file = "models/pr_ebon_cockpit_hull.glb"
+# modules = ["003ebo", "004ebo", "005ebo", "006ebo", "007ebo"]
+# room_suffix = "ebop"
+# hide_nodes = ["Ship"]
+# offset = [0.0, 0.0, 0.0]
+# yaw_deg = 0.0
+
+[[room_replacements]]
+resref = "pr_ebon_cockpit_seats"
+file = "models/pr_ebon_cockpit_seats.glb"
+modules = ["003ebo", "004ebo", "005ebo", "006ebo", "007ebo"]
+room_suffix = "ebop"
+hide_nodes = ["cockpit_chair01", "ck_scush"]
+offset = [0.0, 0.0, 0.0]
+yaw_deg = 0.0
+
+[[room_replacements]]
+resref = "pr_ebon_nav_seats"
+file = "models/pr_ebon_nav_seats.glb"
+modules = ["003ebo", "004ebo", "005ebo", "006ebo", "007ebo"]
+room_suffix = "ebob"
+hide_nodes = ["cockpit_chair08", "cockpit_chair09", "navi_chair03", "navi_chair04"]
+offset = [0.0, 0.0, 0.0]
+yaw_deg = 0.0
+
+[[room_replacements]]
+resref = "pr_ebon_sec_comp"
+file = "models/pr_ebon_sec_comp.glb"
+modules = ["003ebo", "004ebo", "005ebo", "006ebo", "007ebo"]
+room_suffix = "ebob"
+hide_nodes = ["Object134"]
+offset = [0.0, 0.0, 0.0]
+yaw_deg = 0.0
+
+[[room_replacements]]
+resref = "pr_ebon_lounge_seats"
+file = "models/pr_ebon_lounge_seats.glb"
+modules = ["003ebo", "004ebo", "005ebo", "006ebo", "007ebo"]
+room_suffix = "ebof"
+hide_nodes = ["mroom_Chair24", "mroom_Chair25", "mroom_Chair26", "mroom_Chair28", "mroom_Chair29"]
+offset = [0.0, 0.0, 0.0]
+yaw_deg = 0.0
+
+# --- Landed Exterior Ebon Hawk Across All 6 Planetary Landing Pads (<=1.5mm Procrustes Fit) ---
+[[room_replacements]]
+resref = "pr_ebon_exterior"
+file = "models/pr_ebon_exterior.glb"
+modules = ["106per"]
+room = "106per01"
+hide_nodes = ["101PER01_EH1", "101PER01_EH2"]
+offset = [-2.752, 2.509, 0.857]
+yaw_deg = -34.00
+
+[[room_replacements]]
+resref = "pr_ebon_exterior"
+file = "models/pr_ebon_exterior.glb"
+modules = ["201tel"]
+room = "201tel01"
+hide_nodes = ["EHawk", "Object11"]
+offset = [27.467, -52.289, 13.121]
+yaw_deg = -173.61
+
+[[room_replacements]]
+resref = "pr_ebon_exterior"
+file = "models/pr_ebon_exterior.glb"
+modules = ["301nar"]
+room = "301nara"
+hide_nodes = ["Ehok01", "Ehok02"]
+offset = [58.192, -1.867, 9.726]
+yaw_deg = -56.50
+
+[[room_replacements]]
+resref = "pr_ebon_exterior"
+file = "models/pr_ebon_exterior.glb"
+modules = ["401dxn"]
+room = "401dxna"
+hide_nodes = ["DXN_EH1_a", "PER_EH2_a"]
+offset = [44.373, -60.756, 43.107]
+yaw_deg = -63.52
+
+[[room_replacements]]
+resref = "pr_ebon_exterior"
+file = "models/pr_ebon_exterior.glb"
+modules = ["601dan"]
+room = "601dani"
+hide_nodes = ["101PER01_EH1", "101PER01_EH2"]
+offset = [-33.661, -160.283, 8.068]
+yaw_deg = 178.39
+
+[[room_replacements]]
+resref = "pr_ebon_exterior"
+file = "models/pr_ebon_exterior.glb"
+modules = ["701kor"]
+room = "701kore"
+hide_nodes = ["Ehok01", "Ehok02"]
+offset = [118.146, 68.269, 0.365]
+yaw_deg = -180.00
+
+# --- Telos IV Citadel Station Central Module Atrium Trees (`203tel`, `204tel`, `220tel`, `221tel`) ---
+# Replaces all 22 paired vanilla (TreeA*, TreeB*) low-poly courtyard trees (44 nodes) with
+# upscaled Ithorian Bafforr-lineage silver-ash grove trees (`pr_tel_atrium_tree_a.glb`, H=4.96m)
+# and Onderon/Dantooine ornamental cedar-blba trees (`pr_tel_atrium_tree_b.glb`, H=4.03m),
+# strictly clearing overhead fixtures (Z >= 5.29m) and walkways while rooting flush into soil beds.
+
+# 203tel (Residential 082 East — `203tell`, 8 trees = 16 nodes)
+[[room_replacements]]
+resref = "pr_tel_atrium_tree_a"
+file = "models/pr_tel_atrium_tree_a.glb"
+modules = ["203tel"]
+room = "203tell"
+hide_nodes = ["TreeA01", "TreeB01"]
+offset = [194.10, -5.60, 0.00]
+yaw_deg = 18.0
+colliders = [[0.0, 0.0, 0.32, 0.32, 0.0, 0.0, 2.5]]
+
+[[room_replacements]]
+resref = "pr_tel_atrium_tree_b"
+file = "models/pr_tel_atrium_tree_b.glb"
+modules = ["203tel"]
+room = "203tell"
+hide_nodes = ["TreeA04", "TreeB04"]
+offset = [205.20, -6.18, 0.05]
+yaw_deg = 74.0
+colliders = [[0.0, 0.0, 0.32, 0.32, 0.0, 0.0, 2.5]]
+
+[[room_replacements]]
+resref = "pr_tel_atrium_tree_a"
+file = "models/pr_tel_atrium_tree_a.glb"
+modules = ["203tel"]
+room = "203tell"
+hide_nodes = ["TreeA05", "TreeB05"]
+offset = [176.00, -5.90, 0.08]
+yaw_deg = 142.0
+colliders = [[0.0, 0.0, 0.32, 0.32, 0.0, 0.0, 2.5]]
+
+[[room_replacements]]
+resref = "pr_tel_atrium_tree_b"
+file = "models/pr_tel_atrium_tree_b.glb"
+modules = ["203tel"]
+room = "203tell"
+hide_nodes = ["TreeA06", "TreeB06"]
+offset = [179.25, -5.73, 0.40]
+yaw_deg = -35.0
+colliders = [[0.0, 0.0, 0.32, 0.32, 0.0, 0.0, 2.5]]
+
+[[room_replacements]]
+resref = "pr_tel_atrium_tree_a"
+file = "models/pr_tel_atrium_tree_a.glb"
+modules = ["203tel"]
+room = "203tell"
+hide_nodes = ["TreeA07", "TreeB07"]
+offset = [156.20, -5.80, 0.00]
+yaw_deg = -112.0
+colliders = [[0.0, 0.0, 0.32, 0.32, 0.0, 0.0, 2.5]]
+
+[[room_replacements]]
+resref = "pr_tel_atrium_tree_b"
+file = "models/pr_tel_atrium_tree_b.glb"
+modules = ["203tel"]
+room = "203tell"
+hide_nodes = ["TreeA08", "TreeB08"]
+offset = [151.00, -6.18, 0.12]
+yaw_deg = 158.0
+colliders = [[0.0, 0.0, 0.32, 0.32, 0.0, 0.0, 2.5]]
+
+[[room_replacements]]
+resref = "pr_tel_atrium_tree_b"
+file = "models/pr_tel_atrium_tree_b.glb"
+modules = ["203tel"]
+room = "203tell"
+hide_nodes = ["TreeA09", "TreeB09"]
+offset = [221.73, -6.51, 0.05]
+yaw_deg = -78.0
+colliders = [[0.0, 0.0, 0.32, 0.32, 0.0, 0.0, 2.5]]
+
+[[room_replacements]]
+resref = "pr_tel_atrium_tree_b"
+file = "models/pr_tel_atrium_tree_b.glb"
+modules = ["203tel"]
+room = "203tell"
+hide_nodes = ["TreeA10", "TreeB10"]
+offset = [219.21, -5.55, 0.05]
+yaw_deg = 42.0
+colliders = [[0.0, 0.0, 0.32, 0.32, 0.0, 0.0, 2.5]]
+
+# 204tel (Residential 082 West — `204telc`, right outside Onderon Diplomat & Ithorian Compound, 3 trees = 6 nodes)
+[[room_replacements]]
+resref = "pr_tel_atrium_tree_a"
+file = "models/pr_tel_atrium_tree_a.glb"
+modules = ["204tel"]
+room = "204telc"
+hide_nodes = ["TreeA01", "TreeB01"]
+offset = [51.97, -1.14, 0.00]
+yaw_deg = 32.0
+colliders = [[0.0, 0.0, 0.32, 0.32, 0.0, 0.0, 2.5]]
+
+[[room_replacements]]
+resref = "pr_tel_atrium_tree_b"
+file = "models/pr_tel_atrium_tree_b.glb"
+modules = ["204tel"]
+room = "204telc"
+hide_nodes = ["TreeA04", "TreeB04"]
+offset = [63.08, -1.73, 0.05]
+yaw_deg = -124.0
+colliders = [[0.0, 0.0, 0.32, 0.32, 0.0, 0.0, 2.5]]
+
+[[room_replacements]]
+resref = "pr_tel_atrium_tree_b"
+file = "models/pr_tel_atrium_tree_b.glb"
+modules = ["204tel"]
+room = "204telc"
+hide_nodes = ["TreeA06", "TreeB06"]
+offset = [32.77, -1.30, 0.40]
+yaw_deg = 115.0
+colliders = [[0.0, 0.0, 0.32, 0.32, 0.0, 0.0, 2.5]]
+
+# 220tel (Suburban East — `220telf`, 8 trees = 16 nodes)
+[[room_replacements]]
+resref = "pr_tel_atrium_tree_a"
+file = "models/pr_tel_atrium_tree_a.glb"
+modules = ["220tel"]
+room = "220telf"
+hide_nodes = ["TreeA01", "TreeB01"]
+offset = [194.10, -5.60, 0.00]
+yaw_deg = 64.0
+colliders = [[0.0, 0.0, 0.32, 0.32, 0.0, 0.0, 2.5]]
+
+[[room_replacements]]
+resref = "pr_tel_atrium_tree_b"
+file = "models/pr_tel_atrium_tree_b.glb"
+modules = ["220tel"]
+room = "220telf"
+hide_nodes = ["TreeA04", "TreeB04"]
+offset = [205.20, -6.18, 0.05]
+yaw_deg = -46.0
+colliders = [[0.0, 0.0, 0.32, 0.32, 0.0, 0.0, 2.5]]
+
+[[room_replacements]]
+resref = "pr_tel_atrium_tree_a"
+file = "models/pr_tel_atrium_tree_a.glb"
+modules = ["220tel"]
+room = "220telf"
+hide_nodes = ["TreeA05", "TreeB05"]
+offset = [176.00, -5.90, 0.08]
+yaw_deg = -155.0
+colliders = [[0.0, 0.0, 0.32, 0.32, 0.0, 0.0, 2.5]]
+
+[[room_replacements]]
+resref = "pr_tel_atrium_tree_b"
+file = "models/pr_tel_atrium_tree_b.glb"
+modules = ["220tel"]
+room = "220telf"
+hide_nodes = ["TreeA06", "TreeB06"]
+offset = [179.25, -5.73, 0.40]
+yaw_deg = 88.0
+colliders = [[0.0, 0.0, 0.32, 0.32, 0.0, 0.0, 2.5]]
+
+[[room_replacements]]
+resref = "pr_tel_atrium_tree_a"
+file = "models/pr_tel_atrium_tree_a.glb"
+modules = ["220tel"]
+room = "220telf"
+hide_nodes = ["TreeA07", "TreeB07"]
+offset = [156.20, -5.80, 0.00]
+yaw_deg = 12.0
+colliders = [[0.0, 0.0, 0.32, 0.32, 0.0, 0.0, 2.5]]
+
+[[room_replacements]]
+resref = "pr_tel_atrium_tree_b"
+file = "models/pr_tel_atrium_tree_b.glb"
+modules = ["220tel"]
+room = "220telf"
+hide_nodes = ["TreeA08", "TreeB08"]
+offset = [151.00, -6.18, 0.12]
+yaw_deg = -92.0
+colliders = [[0.0, 0.0, 0.32, 0.32, 0.0, 0.0, 2.5]]
+
+[[room_replacements]]
+resref = "pr_tel_atrium_tree_b"
+file = "models/pr_tel_atrium_tree_b.glb"
+modules = ["220tel"]
+room = "220telf"
+hide_nodes = ["TreeA09", "TreeB09"]
+offset = [221.73, -6.51, 0.05]
+yaw_deg = 134.0
+colliders = [[0.0, 0.0, 0.32, 0.32, 0.0, 0.0, 2.5]]
+
+[[room_replacements]]
+resref = "pr_tel_atrium_tree_b"
+file = "models/pr_tel_atrium_tree_b.glb"
+modules = ["220tel"]
+room = "220telf"
+hide_nodes = ["TreeA10", "TreeB10"]
+offset = [219.21, -5.55, 0.05]
+yaw_deg = -22.0
+colliders = [[0.0, 0.0, 0.32, 0.32, 0.0, 0.0, 2.5]]
+
+# 221tel (Suburban West — `221tela`, 3 trees = 6 nodes)
+[[room_replacements]]
+resref = "pr_tel_atrium_tree_a"
+file = "models/pr_tel_atrium_tree_a.glb"
+modules = ["221tel"]
+room = "221tela"
+hide_nodes = ["TreeA01", "TreeB01"]
+offset = [51.97, -1.14, 0.00]
+yaw_deg = -68.0
+colliders = [[0.0, 0.0, 0.32, 0.32, 0.0, 0.0, 2.5]]
+
+[[room_replacements]]
+resref = "pr_tel_atrium_tree_b"
+file = "models/pr_tel_atrium_tree_b.glb"
+modules = ["221tel"]
+room = "221tela"
+hide_nodes = ["TreeA04", "TreeB04"]
+offset = [63.08, -1.73, 0.05]
+yaw_deg = 52.0
+colliders = [[0.0, 0.0, 0.32, 0.32, 0.0, 0.0, 2.5]]
+
+[[room_replacements]]
+resref = "pr_tel_atrium_tree_b"
+file = "models/pr_tel_atrium_tree_b.glb"
+modules = ["221tel"]
+room = "221tela"
+hide_nodes = ["TreeA06", "TreeB06"]
+offset = [32.77, -1.30, 0.40]
+yaw_deg = -148.0
+colliders = [[0.0, 0.0, 0.32, 0.32, 0.0, 0.0, 2.5]]
+
+# --- Telos IV Citadel Cantina Barware, Tableware & Bar Hardware (`207tel`, `207tel_1`) ---
+# Replaces all 13 low-poly `TEL_BarS` bar/shelf/table bottle & glassware nodes (`Object21..33`,
+# 122 items — turning 5.5 cm flat overhead shelf cutouts into full-round 3D bottles cleanly seated
+# inside the 43–48 cm `Object07` recess) plus the standalone left-end IG-88 beverage dispenser tower
+# (`GR_Bar1..3`, `GR_Duct`), 4-spigot draft tap console (`Object13..15`), and bartender countertop POS
+# terminal (`Box02`, `Object34`). Leaves main bar counter/shell (`Object02`/`04`/`05`/`07`) untouched
+# for 4x PBR architecture textures.
+
+[[room_replacements]]
+resref = "pr_tel_cantina_barware"
+file = "models/pr_tel_cantina_barware.glb"
+modules = ["207tel"]
+room = "207tel_1"
+hide_nodes = ["Object21", "Object22", "Object23", "Object27", "Object28"]
+offset = [2.80, 13.80, 10.25]
+yaw_deg = 0.0
+
+[[room_replacements]]
+resref = "pr_tel_cantina_tableware"
+file = "models/pr_tel_cantina_tableware.glb"
+modules = ["207tel"]
+room = "207tel_1"
+hide_nodes = ["Object24", "Object25", "Object26", "Object29", "Object30", "Object31", "Object32", "Object33"]
+offset = [4.00, 18.50, 10.78]
+yaw_deg = 0.0
+
+[[room_replacements]]
+resref = "pr_tel_cantina_bar_hw"
+file = "models/pr_tel_cantina_bar_hw.glb"
+modules = ["207tel"]
+room = "207tel_1"
+hide_nodes = ["GR_Bar1", "GR_Bar2", "GR_Bar3", "GR_Duct", "Object13", "Object14", "Object15", "Box02", "Object34"]
+offset = [0.50, 12.20, 10.53]
+yaw_deg = 0.0
+
+# --- Dxun/Onderon Atrium Flora & Ithorian Compound Terraforming Gardens ---
+# Lush, ultra-lean closed-manifold 3D PBR Dxunian jungle ferns, Onderonian broadleaf shoots,
+# crimson-amber jungle bromeliads & velvety moss clusters strictly inside exterior planter beds
+# across `203tel`/`204tel`/`220tel`/`221tel` (~8.5k tris total in 203tel, ~3.9k in 204tel),
+# PLUS living Ithorian terraforming test gardens & vertical hydroponic walls inside `204tel`
+# Ithorian Compound (`204telf` Reception + `204tele` Fountain Court, Chodo Sanctuary & Vivarium).
+
+# 203tel Residential 082 East — 4 exterior atrium beds (`203tell`)
+[[room_replacements]]
+resref = "pr_tel_dxun_bed1"
+file = "models/pr_tel_dxun_bed1.glb"
+modules = ["203tel"]
+room = "203tell"
+hide_nodes = []
+offset = [156.20, -5.88, 0.0]
+yaw_deg = 0.0
+
+[[room_replacements]]
+resref = "pr_tel_dxun_bed2"
+file = "models/pr_tel_dxun_bed2.glb"
+modules = ["203tel"]
+room = "203tell"
+hide_nodes = []
+offset = [179.84, -5.90, 0.0]
+yaw_deg = 0.0
+
+[[room_replacements]]
+resref = "pr_tel_dxun_bed3"
+file = "models/pr_tel_dxun_bed3.glb"
+modules = ["203tel"]
+room = "203tell"
+hide_nodes = []
+offset = [199.08, -5.90, 0.0]
+yaw_deg = 0.0
+
+[[room_replacements]]
+resref = "pr_tel_dxun_bed4"
+file = "models/pr_tel_dxun_bed4.glb"
+modules = ["203tel"]
+room = "203tell"
+hide_nodes = []
+offset = [218.71, -5.90, 0.0]
+yaw_deg = 0.0
+
+# 204tel Residential 082 West — 2 exterior atrium beds (`204telc`)
+[[room_replacements]]
+resref = "pr_tel_dxun_bed_west"
+file = "models/pr_tel_dxun_bed_west.glb"
+modules = ["204tel"]
+room = "204telc"
+hide_nodes = []
+offset = [35.06, -1.43, 0.0]
+yaw_deg = 0.0
+
+[[room_replacements]]
+resref = "pr_tel_dxun_bed3"
+file = "models/pr_tel_dxun_bed3.glb"
+modules = ["204tel"]
+room = "204telc"
+hide_nodes = []
+offset = [56.9632, -1.4353, 0.0]
+yaw_deg = 0.0
+
+# 220tel Suburban East — 4 exterior atrium beds (`220telf`)
+[[room_replacements]]
+resref = "pr_tel_dxun_bed1"
+file = "models/pr_tel_dxun_bed1.glb"
+modules = ["220tel"]
+room = "220telf"
+hide_nodes = []
+offset = [156.20, -5.88, 0.0]
+yaw_deg = 0.0
+
+[[room_replacements]]
+resref = "pr_tel_dxun_bed2"
+file = "models/pr_tel_dxun_bed2.glb"
+modules = ["220tel"]
+room = "220telf"
+hide_nodes = []
+offset = [179.84, -5.90, 0.0]
+yaw_deg = 0.0
+
+[[room_replacements]]
+resref = "pr_tel_dxun_bed3"
+file = "models/pr_tel_dxun_bed3.glb"
+modules = ["220tel"]
+room = "220telf"
+hide_nodes = []
+offset = [199.08, -5.90, 0.0]
+yaw_deg = 0.0
+
+[[room_replacements]]
+resref = "pr_tel_dxun_bed4"
+file = "models/pr_tel_dxun_bed4.glb"
+modules = ["220tel"]
+room = "220telf"
+hide_nodes = []
+offset = [218.71, -5.90, 0.0]
+yaw_deg = 0.0
+
+# 221tel Suburban West — 2 exterior atrium beds (`221tela`)
+[[room_replacements]]
+resref = "pr_tel_dxun_bed_west"
+file = "models/pr_tel_dxun_bed_west.glb"
+modules = ["221tel"]
+room = "221tela"
+hide_nodes = []
+offset = [35.06, -1.43, 0.0]
+yaw_deg = 0.0
+
+[[room_replacements]]
+resref = "pr_tel_dxun_bed3"
+file = "models/pr_tel_dxun_bed3.glb"
+modules = ["221tel"]
+room = "221tela"
+hide_nodes = []
+offset = [56.9632, -1.4353, 0.0]
+yaw_deg = 0.0
+
+# 204tel Ithorian Compound Interior — Living Dxun/Onderon Terraforming Test Site
+# Solid walkmesh OBB colliders `[cx, cy, hx, hy, local_yaw_deg, z_min, z_max]` in GLB-local space;
+# verified >= 2.99 m from ALL 13 `204tel.lyt` doors and >= 0.60 m from ALL `204tel` NPC spawns.
+[[room_replacements]]
+resref = "pr_tel_ith_reception_garden"
+file = "models/pr_tel_ith_reception_garden.glb"
+modules = ["204tel"]
+room = "204telf"
+hide_nodes = []
+offset = [-5.5977, 65.9478, 0.0]
+yaw_deg = 0.0
+colliders = [
+    [0.0, 0.24, 2.76, 0.22, 180.0, 0.0, 3.2],
+    [-6.01, 0.1, 2.44, 0.43, 90.0, 0.0, 0.97],
+    [6.52, 0.1, 2.44, 0.43, -90.0, 0.0, 0.97],
+]
+
+[[room_replacements]]
+resref = "pr_tel_ith_court_gardens"
+file = "models/pr_tel_ith_court_gardens.glb"
+modules = ["204tel"]
+room = "204tele"
+hide_nodes = []
+offset = [5.9143, 29.6240, 0.0]
+yaw_deg = 0.0
+colliders = [
+    [-3.29, -13.15, 2.44, 0.49, 0.0, 0.0, 0.99],
+    [4.51, -13.19, 2.34, 0.46, 0.0, 0.0, 0.99],
+    [-10.84, -9.52, 2.24, 0.46, -51.1, 0.0, 0.99],
+    [11.91, -9.52, 2.24, 0.46, 51.1, 0.0, 0.99],
+    [0.46, -13.39, 0.66, 0.22, 180.0, 0.0, 3.35],
+    [-7.656, -12.638, 0.66, 0.22, 155.22, 0.0, 3.35],
+    [8.576, -12.638, 0.66, 0.22, -155.22, 0.0, 3.35],
+    [-15.09, 7.33, 2.34, 0.52, 90.0, 0.0, 3.45],
+    [15.67, 1.53, 2.24, 0.52, -90.0, 0.0, 3.45],
+    [-4.49, 11.68, 1.64, 0.46, 180.0, 0.0, 3.3],
+    [4.31, 11.68, 1.64, 0.46, 180.0, 0.0, 3.3],
+    [-13.29, -4.77, 1.24, 0.47, -72.0, 0.0, 0.95],
+    [14.51, -4.37, 1.24, 0.47, 72.0, 0.0, 0.95],
+]
+
+[[room_replacements]]
+resref = "pr_tel_ith_chodo_sanctuary"
+file = "models/pr_tel_ith_chodo_sanctuary.glb"
+modules = ["204tel"]
+room = "204tele"
+hide_nodes = []
+offset = [-10.4757, 52.6540, 0.0]
+yaw_deg = 0.0
+colliders = [
+    [-3.1, 6.3, 0.915, 0.4, 180.0, 0.0, 2.95],
+    [2.95, 6.3, 0.915, 0.4, 180.0, 0.0, 2.95],
+    [6.72, -0.6, 2.44, 0.45, -90.0, 0.0, 2.95],
+]
+
+[[room_replacements]]
+resref = "pr_tel_ith_vivarium_lab"
+file = "models/pr_tel_ith_vivarium_lab.glb"
+modules = ["204tel"]
+room = "204tele"
+hide_nodes = []
+offset = [22.5243, 52.6540, 0.0]
+yaw_deg = 0.0
+colliders = [
+    [-1.4, 6.6, 3.16, 0.22, 0.0, 0.0, 2.95],
+    [-6.42, -0.6, 3.16, 0.22, 90.0, 0.0, 2.95],
+    [7.48, -5.8, 1.54, 0.38, -90.0, 0.0, 0.95],
+]
+
+# 204tel Ithorian Compound — Brand-New Citadel Station Recessed Star Wars Light Housings
+# Frames all 48 dynamic cyan-white <-> crimson-red recessed wall light strips (6 in 204telf, 42 in 204tele)
+# with open 9-louver brushed titanium/gunmetal/champagne-bronze sconces (zero walkway obstruction).
+[[room_replacements]]
+resref = "pr_tel_ith_lights_rec"
+file = "models/pr_tel_ith_lights_rec.glb"
+modules = ["204tel"]
+room = "204telf"
+hide_nodes = []
+offset = [0.0, 0.0, 0.0]
+yaw_deg = 0.0
+
+[[room_replacements]]
+resref = "pr_tel_ith_lights_court"
+file = "models/pr_tel_ith_lights_court.glb"
+modules = ["204tel"]
+room = "204tele"
+hide_nodes = []
+offset = [0.0, 0.0, 0.0]
+yaw_deg = 0.0
+
+# ==============================================================================
+# Czerka Offices (`209tel`) Overhaul — Brand-New Citadel Station Construction
+# All colliders mathematically verified clear of doors (>=2.2m), NPCs, waypoints & `[5.80, -21.55]`.
+# ==============================================================================
+
+# 1. `209teld` — Czerka Main Office Wing: Brand-New Sterile Corporate-Hell Cubicle Farm
+[[room_replacements]]
+resref = "pr_cz_cubicle_farm"
+file = "models/pr_cz_cubicle_farm.glb"
+modules = ["209tel"]
+room = "209teld"
+hide_nodes = []
+offset = [0.36009, 35.15400, 0.00000]
+yaw_deg = 0.0
+colliders = [
+    [-4.985, 3.854, 3.805, 0.630, 0.000, 0.000, 1.550],
+    [-4.985, 1.348, 3.805, 0.630, 0.000, 0.000, 1.550],
+    [-4.985, -1.236, 3.805, 0.630, 0.000, 0.000, 1.550],
+    [-4.985, -4.092, 3.805, 0.630, 0.000, 0.000, 1.550],
+    [4.440, 3.792, 3.850, 0.630, 0.000, 0.000, 1.550],
+    [4.440, 1.368, 3.850, 0.630, 0.000, 0.000, 1.550],
+    [4.440, -1.296, 3.850, 0.630, 0.000, 0.000, 1.550],
+    [4.440, -4.152, 3.850, 0.630, 0.000, 0.000, 1.550],
+    [18.900, 6.240, 1.750, 0.420, 0.000, 0.000, 1.500],
+    [20.580, 4.750, 0.360, 0.950, 0.000, 0.000, 1.400],
+]
+
+# 2. `209telv` — Jana Lorso's Magnificent Art-, Trophy- & Collectible-Filled Executive Office
+[[room_replacements]]
+resref = "pr_cz_lorso_office"
+file = "models/pr_cz_lorso_office.glb"
+modules = ["209tel"]
+room = "209telv"
+hide_nodes = []
+offset = [7.98910, -5.97480, 0.00000]
+yaw_deg = 0.0
+colliders = [
+    [-0.400, 7.470, 1.840, 0.420, 0.000, 0.000, 1.750],
+    [-3.400, 7.330, 0.460, 0.460, 0.000, 0.000, 1.960],
+    [2.600, 7.330, 0.460, 0.460, 0.000, 0.000, 1.960],
+    [-4.100, -7.100, 0.460, 0.460, 0.000, 0.000, 1.960],
+    [-4.300, 5.100, 0.380, 0.380, 0.000, 0.000, 1.850],
+    [-4.300, -5.100, 0.380, 0.380, 0.000, 0.000, 1.850],
+    [6.600, -7.610, 0.940, 0.360, 0.000, 0.000, 1.480],
+]
+
+# 3. `209telw` — Czerka Mainframe Room: Brand-New 3951 BBY High-End Star Wars Data Center
+#    (Preserves ALL existing ceiling-mounted cables `mFrame89`/`mFrame21`/`mFrame98`/`mFrame12`;
+#     hides ONLY the 37 old flat blurry `TEL_Mon1`/`TEL_Mon2` screen quads!)
+[[room_replacements]]
+resref = "pr_cz_mainframe_datacenter"
+file = "models/pr_cz_mainframe_datacenter.glb"
+modules = ["209tel"]
+room = "209telw"
+hide_nodes = ["mFrame13", "mFrame28", "mFrame52", "mFrame67", "mFrame123", "mFrame134", "mFrame138", "mFrame149", "mFrame09", "mFrame10", "mFrame11", "mFrame05", "mFrame06", "mFrame07", "mFrame41", "mFrame42", "mFrame44", "mFrame45", "mFrame47", "mFrame48", "mFrame94", "mFrame104", "mFrame84", "mFrame82", "mFrame116", "mFrame118", "mFrame119", "mFrame127", "mFrame129", "mFrame130", "mFrame139", "mFrame140", "mFrame142", "mFrame150", "mFrame151", "mFrame153", "Object16"]
+offset = [10.12030, 3.18630, 0.00000]
+yaw_deg = 0.0
+colliders = [
+    [-6.720, 5.900, 0.380, 0.920, 0.000, 0.000, 2.850],
+    [-6.800, -0.100, 0.400, 1.280, 0.000, 0.000, 2.850],
+    [-6.720, -6.500, 0.380, 0.920, 0.000, 0.000, 2.850],
+    [6.920, 5.900, 0.380, 0.920, 0.000, 0.000, 2.850],
+    [7.000, -0.100, 0.400, 1.280, 0.000, 0.000, 2.850],
+    [6.920, -6.500, 0.380, 0.920, 0.000, 0.000, 2.850],
+]
+
+# ==============================================================================
+# Wave 7 Track 1: Peragus II Morbid Backwater Mining Colony & Asteroid Rock
+# Declarative [[room_replacements]] fragment for pack/env_models.toml integration.
+#
+# Verified against retail KOTOR II .lyt, .wok, and .git files:
+#   - Covers 101per, 102per, 103per, 105per, and 106per (30 placements total).
+#   - Strictly ZERO entries in 104per (Track 2 spacewalk) or 154har (malachor_bridge).
+#   - Every floor prop grounded to exact local .wok floor Z (<= 0.02 m error),
+#     tucked flush along wide room perimeter walls (>= 1.50 m clear of corridor
+#     centers, >= 4.5 m clear of doors, >= 2.4 m clear of retail NPCs/placeables,
+#     >= 3.0 m clear of Wave 5 props, >= 22 m clear of 106per Ebon Hawk & Boss).
+#   - Every overhead pr_per_rock_arch provides 3.46 m clear headroom (>= 3.30 m)
+#     and 5.24 m clear lateral span with colliders = [] so 3rd-person camera never clips.
+#   - Offsets are strictly ROOM-RELATIVE (world_pos - room_origin).
+# ==============================================================================
+
+# 101per/101per2a -- Medbay west wall overturned gurney and spilled hyposprays | World (-6.12, 20.63, 9.02)
+[[room_replacements]]
+resref = "pr_per_med_debris"
+file = "models/pr_per_med_debris.glb"
+modules = ["101per"]
+room = "101per2a"
+hide_nodes = []
+offset = [-38.907, -13.004, 9.020]
+yaw_deg = 85.6
+colliders = [
+  [0.00, 0.00, 0.88, 0.68, 0.00, 0.00, 0.96],
+]
+
+# 101per/101per2a -- Medbay south-east clinic wall spilled kolto ampoules | World (0.85, 15.46, 9.02)
+[[room_replacements]]
+resref = "pr_per_med_debris"
+file = "models/pr_per_med_debris.glb"
+modules = ["101per"]
+room = "101per2a"
+hide_nodes = []
+offset = [-31.937, -18.174, 9.020]
+yaw_deg = -155.5
+colliders = [
+  [0.00, 0.00, 0.88, 0.68, 0.00, 0.00, 0.96],
+]
+
+# 101per/101peri -- Admin Hub west clinic recess overturned med cart | World (68.12, -44.41, 9.04)
+[[room_replacements]]
+resref = "pr_per_med_debris"
+file = "models/pr_per_med_debris.glb"
+modules = ["101per"]
+room = "101peri"
+hide_nodes = []
+offset = [-8.640, 11.616, 9.040]
+yaw_deg = 89.9
+colliders = [
+  [0.00, 0.00, 0.88, 0.68, 0.00, 0.00, 0.96],
+]
+
+# 101per/101peri -- Admin Hub north-west HK-50 coup last-stand barricade | World (71.12, -34.28, 9.05)
+[[room_replacements]]
+resref = "pr_per_coup_barricade"
+file = "models/pr_per_coup_barricade.glb"
+modules = ["101per"]
+room = "101peri"
+hide_nodes = []
+offset = [-5.640, 21.746, 9.050]
+yaw_deg = -0.1
+colliders = [
+  [0.00, 0.00, 1.18, 0.64, 0.00, 0.00, 1.48],
+]
+
+# 101per/101peri -- Admin Hub east exposed carved asteroid bulkhead | World (94.89, -21.97, 9.06)
+[[room_replacements]]
+resref = "pr_per_rock_wall"
+file = "models/pr_per_rock_wall.glb"
+modules = ["101per"]
+room = "101peri"
+hide_nodes = []
+offset = [18.130, 34.056, 9.060]
+yaw_deg = -90.5
+colliders = [
+  [0.00, -0.06, 2.10, 0.42, 0.00, 0.00, 3.42],
+]
+
+# 101per/101peras -- Atrium west carved asteroid rock wall with shore jacks | World (69.15, -67.51, 6.04)
+[[room_replacements]]
+resref = "pr_per_rock_wall"
+file = "models/pr_per_rock_wall.glb"
+modules = ["101per"]
+room = "101peras"
+hide_nodes = []
+offset = [11.449, 21.878, 6.040]
+yaw_deg = 48.6
+colliders = [
+  [0.00, -0.06, 2.10, 0.42, 0.00, 0.00, 3.42],
+]
+
+# 101per/101peras -- Atrium lower passage carved-asteroid overhead arch | World (82.82, -76.25, 6.06)
+[[room_replacements]]
+resref = "pr_per_rock_arch"
+file = "models/pr_per_rock_arch.glb"
+modules = ["101per"]
+room = "101peras"
+hide_nodes = []
+offset = [25.119, 13.138, 6.060]
+yaw_deg = 77.6
+colliders = []
+
+# 101per/101perw -- Security hall west overturned security desk and smashed droid | World (-27.18, -23.10, 9.06)
+[[room_replacements]]
+resref = "pr_per_coup_barricade"
+file = "models/pr_per_coup_barricade.glb"
+modules = ["101per"]
+room = "101perw"
+hide_nodes = []
+offset = [-17.190, -41.512, 9.060]
+yaw_deg = -125.6
+colliders = [
+  [0.00, 0.00, 1.18, 0.64, 0.00, 0.00, 1.48],
+]
+
+# 101per/101perac -- Admin south-west corridor exposed carved basalt face | World (-13.59, -32.42, 9.06)
+[[room_replacements]]
+resref = "pr_per_rock_wall"
+file = "models/pr_per_rock_wall.glb"
+modules = ["101per"]
+room = "101perac"
+hide_nodes = []
+offset = [-11.052, -33.071, 9.060]
+yaw_deg = 146.4
+colliders = [
+  [0.00, -0.06, 2.10, 0.42, 0.00, 0.00, 3.42],
+]
+
+# 101per/101perai -- Admin corridor north wall abandoned miner cart and hard hats | World (8.69, -34.52, 9.06)
+[[room_replacements]]
+resref = "pr_per_mining_gear"
+file = "models/pr_per_mining_gear.glb"
+modules = ["101per"]
+room = "101perai"
+hide_nodes = []
+offset = [2.012, -15.317, 9.060]
+yaw_deg = -28.0
+colliders = [
+  [0.00, 0.00, 0.98, 0.74, 0.00, 0.00, 1.24],
+]
+
+# 102per/102pera -- Upper mining hub south-east exposed jagged asteroid wall | World (-7.97, 7.25, 3.36)
+[[room_replacements]]
+resref = "pr_per_rock_wall"
+file = "models/pr_per_rock_wall.glb"
+modules = ["102per"]
+room = "102pera"
+hide_nodes = []
+offset = [25.620, -40.887, 3.360]
+yaw_deg = -134.6
+colliders = [
+  [0.00, -0.06, 2.10, 0.42, 0.00, 0.00, 3.42],
+]
+
+# 102per/102pera -- Upper mining hub overloaded ore cart and laser scorch plate | World (6.01, 22.41, 3.36)
+[[room_replacements]]
+resref = "pr_per_mining_gear"
+file = "models/pr_per_mining_gear.glb"
+modules = ["102per"]
+room = "102pera"
+hide_nodes = []
+offset = [39.600, -25.727, 3.360]
+yaw_deg = -135.1
+colliders = [
+  [0.00, 0.00, 0.98, 0.74, 0.00, 0.00, 1.24],
+]
+
+# 102per/102pera -- Upper mining tunnel carved-asteroid hydraulic arch | World (-32.71, 36.78, 3.36)
+[[room_replacements]]
+resref = "pr_per_rock_arch"
+file = "models/pr_per_rock_arch.glb"
+modules = ["102per"]
+room = "102pera"
+hide_nodes = []
+offset = [0.880, -11.357, 3.360]
+yaw_deg = 134.8
+colliders = []
+
+# 102per/102pery -- West mining shaft east raw basalt wall and bulkhead collar | World (-74.24, -29.15, 3.36)
+[[room_replacements]]
+resref = "pr_per_rock_wall"
+file = "models/pr_per_rock_wall.glb"
+modules = ["102per"]
+room = "102pery"
+hide_nodes = []
+offset = [-28.213, 26.615, 3.360]
+yaw_deg = -68.3
+colliders = [
+  [0.00, -0.06, 2.10, 0.42, 0.00, 0.00, 3.42],
+]
+
+# 102per/102pery -- West mining shaft deep overhead rock lintel arch | World (-73.70, -62.29, 3.37)
+[[room_replacements]]
+resref = "pr_per_rock_arch"
+file = "models/pr_per_rock_arch.glb"
+modules = ["102per"]
+room = "102pery"
+hide_nodes = []
+offset = [-27.673, -6.525, 3.370]
+yaw_deg = 160.4
+colliders = []
+
+# 102per/102pergg -- Connecting bore shaft mined-to-death plasma cutter cluster | World (-71.96, -21.55, 3.37)
+[[room_replacements]]
+resref = "pr_per_mining_gear"
+file = "models/pr_per_mining_gear.glb"
+modules = ["102per"]
+room = "102pergg"
+hide_nodes = []
+offset = [-3.802, -31.264, 3.370]
+yaw_deg = -158.7
+colliders = [
+  [0.00, 0.00, 0.98, 0.74, 0.00, 0.00, 1.24],
+]
+
+# 102per/102pergg -- Connecting bore shaft carved-asteroid ceiling bracing arch | World (-37.20, 9.53, 3.36)
+[[room_replacements]]
+resref = "pr_per_rock_arch"
+file = "models/pr_per_rock_arch.glb"
+modules = ["102per"]
+room = "102pergg"
+hide_nodes = []
+offset = [30.958, -0.184, 3.360]
+yaw_deg = 38.2
+colliders = []
+
+# 103per/103pera -- Upper fuel depot exposed asteroid rock face and shore struts | World (-60.19, -3.43, 22.38)
+[[room_replacements]]
+resref = "pr_per_rock_wall"
+file = "models/pr_per_rock_wall.glb"
+modules = ["103per"]
+room = "103pera"
+hide_nodes = []
+offset = [-33.136, -31.505, 22.380]
+yaw_deg = -57.7
+colliders = [
+  [0.00, -0.06, 2.10, 0.42, 0.00, 0.00, 3.42],
+]
+
+# 103per/103pers -- Lower fuel vault abandoned mining ore cart and hard hats | World (-24.08, -3.36, 11.91)
+[[room_replacements]]
+resref = "pr_per_mining_gear"
+file = "models/pr_per_mining_gear.glb"
+modules = ["103per"]
+room = "103pers"
+hide_nodes = []
+offset = [44.264, -74.444, 11.910]
+yaw_deg = 43.5
+colliders = [
+  [0.00, 0.00, 0.98, 0.74, 0.00, 0.00, 1.24],
+]
+
+# 103per/103pers -- Lower fuel vault carved-asteroid ceiling bracing arch | World (-54.97, 16.62, 11.91)
+[[room_replacements]]
+resref = "pr_per_rock_arch"
+file = "models/pr_per_rock_arch.glb"
+modules = ["103per"]
+room = "103pers"
+hide_nodes = []
+offset = [13.374, -54.464, 11.910]
+yaw_deg = -143.7
+colliders = []
+
+# 103per/103perp -- North fuel sump last-stand miner barricade and wrecked droid | World (-38.76, 38.01, 11.91)
+[[room_replacements]]
+resref = "pr_per_coup_barricade"
+file = "models/pr_per_coup_barricade.glb"
+modules = ["103per"]
+room = "103perp"
+hide_nodes = []
+offset = [-20.101, -35.581, 11.910]
+yaw_deg = 135.0
+colliders = [
+  [0.00, 0.00, 1.18, 0.64, 0.00, 0.00, 1.48],
+]
+
+# 103per/103perc -- Upper fuel conduit gallery carved-asteroid overhead arch | World (-76.70, -1.43, 22.37)
+[[room_replacements]]
+resref = "pr_per_rock_arch"
+file = "models/pr_per_rock_arch.glb"
+modules = ["103per"]
+room = "103perc"
+hide_nodes = []
+offset = [9.886, 5.726, 22.373]
+yaw_deg = 123.2
+colliders = []
+
+# 105per/105pero -- Dormitory main hall north last-stand barricade vs HK-50 droids | World (-9.72, -35.32, 8.60)
+[[room_replacements]]
+resref = "pr_per_coup_barricade"
+file = "models/pr_per_coup_barricade.glb"
+modules = ["105per"]
+room = "105pero"
+hide_nodes = []
+offset = [-4.708, 20.667, 8.600]
+yaw_deg = 0.0
+colliders = [
+  [0.00, 0.00, 1.18, 0.64, 0.00, 0.00, 1.48],
+]
+
+# 105per/105perp -- North dormitory wing spilled medbay antidote kit and tray | World (57.61, 16.32, 10.00)
+[[room_replacements]]
+resref = "pr_per_med_debris"
+file = "models/pr_per_med_debris.glb"
+modules = ["105per"]
+room = "105perp"
+hide_nodes = []
+offset = [-0.030, -46.216, 10.000]
+yaw_deg = -180.0
+colliders = [
+  [0.00, 0.00, 0.88, 0.68, 0.00, 0.00, 0.96],
+]
+
+# 105per/105perl -- North dorm corridor carved-asteroid hydraulic arch | World (45.79, 30.24, 10.00)
+[[room_replacements]]
+resref = "pr_per_rock_arch"
+file = "models/pr_per_rock_arch.glb"
+modules = ["105per"]
+room = "105perl"
+hide_nodes = []
+offset = [18.667, -2.913, 10.000]
+yaw_deg = 90.0
+colliders = []
+
+# 105per/105perm -- South dorm corridor carved-asteroid hydraulic arch | World (45.79, -10.68, 10.00)
+[[room_replacements]]
+resref = "pr_per_rock_arch"
+file = "models/pr_per_rock_arch.glb"
+modules = ["105per"]
+room = "105perm"
+hide_nodes = []
+offset = [19.443, 1.863, 10.000]
+yaw_deg = 90.0
+colliders = []
+
+# 106per/106per01 -- Hangar Bay 25 south outer asteroid rock wall and collar | World (5.79, -30.20, 0.86)
+[[room_replacements]]
+resref = "pr_per_rock_wall"
+file = "models/pr_per_rock_wall.glb"
+modules = ["106per"]
+room = "106per01"
+hide_nodes = []
+offset = [5.753, -29.723, 0.860]
+yaw_deg = 179.0
+colliders = [
+  [0.00, -0.06, 2.10, 0.42, 0.00, 0.00, 3.42],
+]
+
+# 106per/106per01 -- Hangar Bay 25 west outer carved rock bulkhead | World (-28.51, 16.73, 0.86)
+[[room_replacements]]
+resref = "pr_per_rock_wall"
+file = "models/pr_per_rock_wall.glb"
+modules = ["106per"]
+room = "106per01"
+hide_nodes = []
+offset = [-28.547, 17.207, 0.860]
+yaw_deg = 77.5
+colliders = [
+  [0.00, -0.06, 2.10, 0.42, 0.00, 0.00, 3.42],
+]
+
+# 106per/106per01 -- Hangar Bay 25 east deck abandoned miner ore cart and gear | World (27.80, 16.54, 0.86)
+[[room_replacements]]
+resref = "pr_per_mining_gear"
+file = "models/pr_per_mining_gear.glb"
+modules = ["106per"]
+room = "106per01"
+hide_nodes = []
+offset = [27.763, 17.017, 0.860]
+yaw_deg = -77.0
+colliders = [
+  [0.00, 0.00, 0.98, 0.74, 0.00, 0.00, 1.24],
+]
+
+# 106per/106per15 -- Hangar upper control gallery overturned security barricade | World (3.64, 81.78, 9.34)
+[[room_replacements]]
+resref = "pr_per_coup_barricade"
+file = "models/pr_per_coup_barricade.glb"
+modules = ["106per"]
+room = "106per15"
+hide_nodes = []
+offset = [1.880, 6.479, -0.006]
+yaw_deg = -0.4
+colliders = [
+  [0.00, 0.00, 1.18, 0.64, 0.00, 0.00, 1.48],
+]
+
+# ==============================================================================
+# Wave 7 Track 2: Peragus II (104per) Upscaled Exterior Harbinger Cruiser &
+# Connecting Peragus-to-Harbinger Docking Arms / Pressurized Fuel Umbilicals.
+#
+# Verified 1:1 against retail 104per.lyt, 104PERa.mdl & 104PERg.mdl (scriptloop03):
+#   - Harbinger world center: (27.90, -201.65, 267.80), length 256m, prow -X, stern +X.
+#   - Docking arms anchored on 104pera at world (0.00, -155.00, 265.00), hiding ALL
+#     12 overlapping 104PERa exterior DockingBay1/2 arm & gantry meshes (zero Z-fight).
+#   - Zero intersection (>= 18m drifts, >= 184m retail 104PERb animated asteroids).
+#   - Keeps 104PERg walkmesh_g + ShipSmoke_01..03 + FuelSmoke_01 and 104PERa station
+#     bulkheads / fuel elbow intact.
+# ==============================================================================
+
+# 104per/104perg -- Upscaled Exterior Republic Hammerhead-Class Cruiser Harbinger
+[[room_replacements]]
+resref = "pr_per_harbinger_ext"
+file = "models/pr_per_harbinger_ext.glb"
+modules = ["104per"]
+room = "104perg"
+hide_nodes = ["Harbinger", "Harbinger_wn", "FuelHatchA", "FuelHatchB", "PER_pp01", "PERPp01_FuelPipe1", "PERZ01_FuelPipe1", "PERPp01_DockingBay1", "PERLt06_DockingBay1", "PERTr02_DockingBay1c", "PERPp01_Dock", "PERWn01_DockingBay1"]
+offset = [-172.246, 98.541, 267.800]
+yaw_deg = 0.0
+colliders = []
+
+# 104per/104pera -- Upscaled Docking Arms, Structural Gantry Clamps & Fuel Umbilicals
+[[room_replacements]]
+resref = "pr_per_docking_arms"
+file = "models/pr_per_docking_arms.glb"
+modules = ["104per"]
+room = "104pera"
+hide_nodes = ["PERCl01_DockingBay1", "PERLt02_Dockingbay01", "PERTr02_DockingBay1", "PERPp01_DockB", "PERLt06_DockingBay2", "PERTr02_DockingBay2", "PERCl01_DockingBay2", "PERWn01_DockingBay2", "PERPp01DockingBay2", "PERLt02_DockingBay02", "PERZ01_DockingBay2", "PERWl01_DockingBay2"]
+offset = [-6.196, -169.082, 265.000]
+yaw_deg = 0.0
+colliders = []

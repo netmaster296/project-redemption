@@ -419,6 +419,10 @@ pub struct State {
     reticle: u32,
     /// The sticky target's reticle label, built after it.
     sticky: u32,
+    area_name: String,
+    base_map_texture: String,
+    base_map: AreaMap,
+    m074_map_active: bool,
     map: AreaMap,
     map_frame: Option<minimap::Frame>,
     /// The hider's picture.
@@ -671,6 +675,10 @@ impl State {
             panel,
             reticle,
             sticky,
+            area_name: String::new(),
+            base_map_texture: String::new(),
+            base_map: AreaMap::new(),
+            m074_map_active: false,
             map: AreaMap::new(),
             map_frame: None,
             hider,
@@ -739,6 +747,9 @@ impl State {
     /// options' minimap bit, bit 3, taken as set).
     pub fn enter_area(&mut self, w: &mut MemWorld<ResHost>, controls: &Controls, area: &str, are: Option<&tsl_formats::gff::Gff>, saved: Option<&Explored>) -> Res<()> {
         let texture = format!("lbl_map{}", area.to_ascii_lowercase());
+        self.area_name = area.to_ascii_lowercase();
+        self.base_map_texture = texture.clone();
+        self.m074_map_active = false;
         crate::map_hider::ensure_207tel_minimap_overlay(w, area);
         let fields = if w.host.texture_exists(&texture) { are.and_then(|g| minimap::map_fields(&g.root)) } else { None };
         self.map = AreaMap::of(fields.as_ref());
@@ -747,6 +758,7 @@ impl State {
         if let Some((data, rx, ry)) = saved {
             self.map.load_saved(data, *rx, *ry);
         }
+        self.base_map = self.map.clone();
         let (Some(map), Some(arrow)) = (find(controls, "LBL_MAP"), find(controls, "LBL_ARROW")) else { return Ok(()) };
         // The constructor keeps LBL_MAPVIEW's extent and LBL_MAP's.gui size (
         // ) before anything resizes it.
@@ -1803,8 +1815,50 @@ impl State {
         Ok(hit)
     }
 
+    fn sync_m074_minimap(&mut self, w: &mut MemWorld<ResHost>, controls: &Controls, frame: minimap::Frame, map_ctrl: u32, leader_xy: Option<[f32; 2]>) -> Res<()> {
+        let want_m074 = leader_xy.is_some_and(|[x, y]| crate::map_hider::is_in_module_074_area(&self.area_name, x, y));
+        if want_m074 == self.m074_map_active {
+            return Ok(());
+        }
+        if want_m074 {
+            // Stash the live retail 201tel/202tel explored state before switching to Module 074.
+            self.base_map = self.map.clone();
+            crate::map_hider::ensure_m074_minimap_texture(w);
+            let mut m = AreaMap::of(Some(&crate::map_hider::m074_map_fields()));
+            m.explore_all();
+            self.map = m;
+            self.m074_map_active = true;
+            fill(w, map_ctrl + label::BORDER + border::PARAMS, crate::map_hider::M074_MAP_TEXTURE)?;
+            w.wbits(map_ctrl + label::BORDER + border::FLAGS, 3, 2)?;
+            self.map_size = frame.map_size(self.map.zoom_scale);
+            set_extent(w, map_ctrl, (0, 0, self.map_size.0, self.map_size.1))?;
+            set_visible(w, controls, "LBL_MAPBORDER", true)?;
+            set_visible(w, controls, "LBL_ARROW", true)?;
+            visible(w, map_ctrl, true)?;
+            set_visible(w, controls, "BTN_MINIMAP", true)?;
+        } else {
+            // Exiting Module 074: immediately restore retail 201tel/202tel texture & explored cells.
+            self.map = self.base_map.clone();
+            self.m074_map_active = false;
+            let has = self.map.has_map();
+            if has {
+                fill(w, map_ctrl + label::BORDER + border::PARAMS, &self.base_map_texture)?;
+                w.wbits(map_ctrl + label::BORDER + border::FLAGS, 3, 2)?;
+                self.map_size = frame.map_size(self.map.zoom_scale);
+                set_extent(w, map_ctrl, (0, 0, self.map_size.0, self.map_size.1))?;
+            }
+            set_visible(w, controls, "LBL_MAPBORDER", has)?;
+            set_visible(w, controls, "LBL_ARROW", has)?;
+            visible(w, map_ctrl, has)?;
+            set_visible(w, controls, "BTN_MINIMAP", has)?;
+        }
+        Ok(())
+    }
+
     fn update_map(&mut self, w: &mut MemWorld<ResHost>, controls: &Controls, f: &FrameIn) -> Res<()> {
         let (Some(frame), Some(map)) = (self.map_frame, find(controls, "LBL_MAP")) else { return Ok(()) };
+        let leader_xy = f.leader.or_else(|| f.party_positions.first().copied()).map(|p| [p[0], p[1]]);
+        self.sync_m074_minimap(w, controls, frame, map, leader_xy)?;
         if !self.map.has_map() {
             return Ok(());
         }
@@ -1985,15 +2039,32 @@ impl State {
         Ok(())
     }
 
-    /// The module's map object as it stands.
+    /// The module's canonical map object (returns the stashed `201tel`/`202tel` base map while
+    /// Module 074's off-grid minimap overlay is active so `sync_area_map_to_server` always
+    /// persists the module's native `res_x` fog-of-war bitmap rather than M074's `res_x = 16`).
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn map(&self) -> &AreaMap {
-        &self.map
+        if self.m074_map_active {
+            &self.base_map
+        } else {
+            &self.map
+        }
     }
 
-    /// Mutable access to the module's map (for NWScript `RevealMap` presentation requests).
+    /// Mutable access to the module's canonical map (for NWScript `RevealMap` presentation
+    /// requests; targets `base_map` while Module 074's overlay is active).
     pub fn map_mut(&mut self) -> &mut AreaMap {
-        &mut self.map
+        if self.m074_map_active {
+            &mut self.base_map
+        } else {
+            &mut self.map
+        }
+    }
+
+    /// The currently displayed HUD minimap (Module 074 overlay while inside M074, else `map`).
+    #[cfg(test)]
+    pub fn active_map(&self) -> &AreaMap {
+        &self.map
     }
 
     #[cfg_attr(not(test), allow(dead_code))]
@@ -2118,20 +2189,132 @@ mod tests {
         let arrow_angle = state.map().map_yaw([0.0, 1.0, 0.0]);
         let arrow = draws.iter().rposition(|d| matches!(d, Draw::Image { angle, .. } if *angle == arrow_angle)).expect("minimap arrow");
         assert!(picture < arrow, "composited lbl_map207tel must draw under the player arrow");
-        // Verify the in-memory `lbl_map207tel` texture carries the painted Octagon Ring floor!
+        // Verify the in-memory `lbl_map207tel` texture carries BOTH Chamber 1 Lobby and Chamber 2 UFC Octagon floor!
         let tex = w.host.texture("lbl_map207tel").expect("lbl_map207tel");
         let (tw, th) = (tex.texture.width as usize, tex.texture.height as usize);
         let rgba = tex.texture.rgba(0, 0).expect("rgba");
-        let (ok, px, py) = state.map().map_pixel(ring_ctr[0], ring_ctr[1]);
-        assert!(ok);
-        let ix = ((px as usize) * tw / 588).min(tw - 1);
-        let iy_bot = th - 1 - ((py as usize) * th / 294).min(th - 1);
-        let idx = (iy_bot * tw + ix) * 4;
+        for [wx, wy] in [
+            [ring_ctr[0], ring_ctr[1]],
+            crate::map_hider::TEL207_DOJO_LOBBY_CENTER,
+            crate::map_hider::TEL207_DOJO_OCT_CENTER,
+        ] {
+            let (ok, px, py) = state.map().map_pixel(wx, wy);
+            assert!(ok);
+            let ix = ((px as usize) * tw / 588).min(tw - 1);
+            let iy_bot = th - 1 - ((py as usize) * th / 294).min(th - 1);
+            let idx = (iy_bot * tw + ix) * 4;
+            assert!(
+                rgba[idx] >= 65 && rgba[idx + 1] >= 65,
+                "HUD minimap lbl_map207tel must contain painted 2-chamber dojo floor at ({wx},{wy}) -> ({ix},{iy_bot}), got {:?}",
+                &rgba[idx..idx + 4]
+            );
+        }
+    }
+
+    #[test]
+    fn m074_minimap_switches_automatically_on_enter_and_restores_on_exit() {
+        let Some((mut w, controls, mut state)) = hud() else { return };
+        assert!(state.map().has_map());
+        // Walk inside retail 201tel first and verify explored bit at (0, 0).
+        let retail_f = FrameIn {
+            leader: Some([0.0, 0.0, 0.0]),
+            party_positions: vec![[0.0, 0.0, 0.0]],
+            camera_forward: [0.0, 1.0, 0.0],
+            ..Default::default()
+        };
+        state.update(&mut w, &controls, &retail_f, 0.0).unwrap();
+        assert!(state.map().is_world_point_explored(0.0, 0.0));
+        w.take_draws();
+        state.draw(&mut w, &controls, 0.0).unwrap();
+        let d0 = w.take_draws();
+        assert!(d0.iter().any(|d| matches!(d, Draw::Image { name, .. } if name == b"lbl_map201tel")));
+
+        // Enter Module 074 Outer Trade Concourse: HUD minimap must switch cleanly to `lbl_map_m074`
+        // with full exploration (no fog-of-war blacking out the apron) and live arrow tracking.
+        let m074_pos = tsl_sim::citadel_hangar_shop::YARD_ENTRY_POS;
+        let m074_f = FrameIn {
+            leader: Some(m074_pos),
+            party_positions: vec![m074_pos],
+            camera_forward: [0.0, 1.0, 0.0],
+            ..Default::default()
+        };
+        state.update(&mut w, &controls, &m074_f, 0.0).unwrap();
+        assert!(state.m074_map_active);
+        assert!(state.active_map().member(0).is_some(), "leader inside Module 074 must project cleanly onto M074 minimap");
+        assert!(state.active_map().is_world_point_explored(234.0, -124.5), "Module 074 minimap must be fully explored");
+        w.take_draws();
+        state.draw(&mut w, &controls, 0.0).unwrap();
+        let d1 = w.take_draws();
         assert!(
-            rgba[idx] >= 65 && rgba[idx + 1] >= 65,
-            "HUD minimap lbl_map207tel must contain painted Octagon Ring floor at ({ix},{iy_bot}), got {:?}",
-            &rgba[idx..idx + 4]
+            d1.iter().any(|d| matches!(d, Draw::Image { name, .. } if name == crate::map_hider::M074_MAP_TEXTURE.as_bytes())),
+            "HUD minimap must draw lbl_map_m074 when inside Module 074"
         );
+
+        // Exit Module 074 back to retail 201tel: must immediately restore `lbl_map201tel` AND keep
+        // previously explored retail cells intact!
+        state.update(&mut w, &controls, &retail_f, 0.0).unwrap();
+        assert!(!state.m074_map_active);
+        assert!(state.map().is_world_point_explored(0.0, 0.0), "retail 201tel explored cells must survive M074 round-trip");
+        w.take_draws();
+        state.draw(&mut w, &controls, 0.0).unwrap();
+        let d2 = w.take_draws();
+        assert!(
+            d2.iter().any(|d| matches!(d, Draw::Image { name, .. } if name == b"lbl_map201tel")),
+            "HUD minimap must restore lbl_map201tel immediately upon exiting Module 074"
+        );
+    }
+
+    #[test]
+    fn m074_overlay_preserves_201tel_native_fog_of_war_persistence_bitmap() {
+        let Some((mut w, controls, mut state)) = hud() else { return };
+        let retail_f = FrameIn {
+            leader: Some([0.0, 0.0, 0.0]),
+            party_positions: vec![[0.0, 0.0, 0.0]],
+            camera_forward: [0.0, 1.0, 0.0],
+            ..Default::default()
+        };
+        state.update(&mut w, &controls, &retail_f, 0.0).unwrap();
+        let (base_bits, (_, base_res_x, base_res_y)) = state
+            .map()
+            .map_data()
+            .expect("201tel must expose native AreaMapData");
+        let base_bits = base_bits.to_vec();
+        assert_eq!(base_res_x, 24, "201tel native fog-of-war grid must have res_x == 24");
+
+        // Enter Module 074: active_map() switches to M074 (res_x == 16), while map() / map_mut()
+        // keep returning 201tel's native res_x == 24 bitmap so sync_area_map_to_server never
+        // corrupts save-state fog-of-war!
+        let m074_pos = tsl_sim::citadel_hangar_shop::YARD_ENTRY_POS;
+        let m074_f = FrameIn {
+            leader: Some(m074_pos),
+            party_positions: vec![m074_pos],
+            camera_forward: [0.0, 1.0, 0.0],
+            ..Default::default()
+        };
+        state.update(&mut w, &controls, &m074_f, 0.0).unwrap();
+        assert!(state.m074_map_active);
+
+        let (m074_bits, (_, m074_res_x, _)) = state
+            .active_map()
+            .map_data()
+            .expect("active_map must expose M074 overlay bitmap");
+        assert_eq!(m074_res_x, 16, "Module 074 display overlay uses res_x == 16");
+        assert!(!m074_bits.is_empty());
+
+        let (persisted_bits, (_, persisted_res_x, persisted_res_y)) = state
+            .map()
+            .map_data()
+            .expect("state.map() must still expose 201tel canonical bitmap inside M074");
+        assert_eq!(persisted_res_x, 24, "persisted res_x must remain 201tel's native 24, not M074's 16");
+        assert_eq!(persisted_res_y, base_res_y);
+        assert_eq!(persisted_bits, base_bits.as_slice());
+
+        // map_mut() must also target 201tel's canonical base_map while inside Module 074.
+        let (_, (_, mut_res_x, _)) = state
+            .map_mut()
+            .map_data()
+            .expect("state.map_mut() must target 201tel canonical bitmap inside M074");
+        assert_eq!(mut_res_x, 24);
     }
 
     /// The party button's tooltip: after the manager's delay of resting on BTN_CHAR1 the panel

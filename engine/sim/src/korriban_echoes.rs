@@ -27,10 +27,11 @@
 //!      inoculation against the True Sith Empire beyond the Rim.
 //!
 //! Persistence uses ONLY `PR_KOR_ECHO_M` (13 B) and shared `PR_CYCLE_MASK_A` (15 B) inside
-//! `Image::extended` (0 vanilla `KIND_NUMBER` slots consumed). Every custom spoken line obeys
-//! Rule 10 (`sound: [0; 16]`, `sound_exists: 0`) and carries per-line stakes-matched emotional
-//! acting direction in [`VO_ACTING_NOTES`] for Lane C Orpheus-3B synthesis. Pure 7-bit ASCII;
-//! zero retail files modified.
+//! `Image::extended` (0 vanilla `KIND_NUMBER` slots consumed). All 16 original spoken NPC entries
+//! carry bespoke Rule 10 Orpheus-3B WAV + binary `LIP V1.0` bindings (`pr_ke_czk01..08`,
+//! `pr_ke_scv01..08`) alongside [`VO_ACTING_NOTES`], while the Archive terminal (`pr_ke_vlt`) and
+//! player replies remain silent (`sound: [0; 16]`, `sound_exists: 0`, `no_vo: 1`). Pure 7-bit
+//! ASCII; zero retail files modified.
 
 use tsl_dialogue::model::{
     Camera, Dlg, Link, LocText, Node, Res, Stage, angle_cycle, res_from_text,
@@ -651,7 +652,7 @@ pub fn custom_journal_entry(plot_id: &str, state: i64) -> Option<(&'static str, 
 }
 
 // ====================================================================================================
-// Pure-ASCII Dialogue Builders (Rule 10: sound == [0; 16], sound_exists == 0)
+// Pure-ASCII Dialogue Builders (Rule 10 Bespoke Spoken VO on NPC Entries; Silent Console/Replies)
 // ====================================================================================================
 
 fn resref16(s: &str) -> [u8; 16] {
@@ -712,7 +713,8 @@ fn rlink(index: u32) -> Link {
     link(index, "")
 }
 
-fn node(text: &str, script: &str, links: Vec<Link>) -> Node {
+fn voiced_entry(text: &str, vo: &str, script: &str, links: Vec<Link>) -> Node {
+    let has_vo = !vo.is_empty();
     let link_count = links.len() as u32;
     Node {
         speaker: Vec::new(),
@@ -724,11 +726,11 @@ fn node(text: &str, script: &str, links: Vec<Link>) -> Node {
         param_str: Vec::new(),
         param_str2: Vec::new(),
         unskippable: 0,
-        wait_flags: 0,
+        wait_flags: if has_vo { 2 } else { 0 },
         delay: 0,
         delay_source: 0,
-        no_vo: 1,
-        sound: [0; 16],
+        no_vo: u32::from(!has_vo),
+        sound: res(vo),
         quest: Vec::new(),
         quest_entry: 0,
         plot_index: -1,
@@ -737,7 +739,7 @@ fn node(text: &str, script: &str, links: Vec<Link>) -> Node {
         fade_color: [0; 3],
         fade_length: 0,
         fade_delay: 0,
-        sound_exists: 0,
+        sound_exists: u8::from(has_vo),
         alien_race: 0,
         emotion: 4,
         facial_anim: 0,
@@ -747,6 +749,10 @@ fn node(text: &str, script: &str, links: Vec<Link>) -> Node {
         link_count,
         source: 0,
     }
+}
+
+fn node(text: &str, script: &str, links: Vec<Link>) -> Node {
+    voiced_entry(text, "", script, links)
 }
 
 fn wrap_dlg(computer_type: u8, starting: Vec<Link>, entries: Vec<Node>, replies: Vec<Node>) -> Dlg {
@@ -791,11 +797,12 @@ fn wrap_dlg(computer_type: u8, starting: Vec<Link>, entries: Vec<Node>, replies:
 pub fn build_kor_czerka_dlg() -> Dlg {
     let entries = vec![
         // E0: Active Valley opening (vault unresolved)
-        node(
+        voiced_entry(
             "Easy with your hands, spacer. Bram Velor, Czerka Special Acquisitions. Nobody lands in \
              this red dust for the view -- you are either hunting dead Jedi or looking for what the \
              Sith left behind when they tore each other apart. If you are stepping inside that \
              ruined Academy, Czerka pays hard credits for the sealed datavault.",
+            "pr_ke_czk01",
             "",
             vec![
                 rlink(0),
@@ -805,20 +812,22 @@ pub fn build_kor_czerka_dlg() -> Dlg {
             ],
         ),
         // E1: Briefing details (committed via R0 reply -- Escape-safe!)
-        node(
+        voiced_entry(
             "Simple contract. Inside the ruined Sith Academy sits a pre-war Republic and Sith \
              archive terminal that survived the civil war. My crew lost two droids trying to cross \
              the courtyard, and some half-mad scavenger named Nera Solis keeps sabotaging our \
              beacons because she thinks old war charts belong in a museum. Upload Czerka's salvage \
              key to that terminal, and Coruscant wires a finder's fee straight to your account.",
+            "pr_ke_czk02",
             "",
             vec![link(2, S_C_KOR_WIS16), link(3, S_C_KOR_INT16), rlink(4)],
         ),
         // E2: Post-resolution -- Czerka received the vault
-        node(
+        voiced_entry(
             "Clean uplink. My pad just pulled three centuries of Sith hyperlane schematics and \
              academy supply logs before the sandstorms could fry the relay. Take your hazard bonus, \
              spacer -- Korriban finally paid someone back without eating them alive.",
+            "pr_ke_czk03",
             "",
             vec![
                 link(1, S_DEB_OPEN),
@@ -828,10 +837,11 @@ pub fn build_kor_czerka_dlg() -> Dlg {
             ],
         ),
         // E3: Post-resolution -- Archive / Exile locked Czerka out
-        node(
+        voiced_entry(
             "Our salvage beacon burned out the second you touched that terminal. You sided with a \
              ghost-chasing scavenger -- or torched the whole vault out of sheer spite. Take your \
              principles and choke on the sand.",
+            "pr_ke_czk04",
             "",
             vec![
                 link(1, S_DEB_OPEN),
@@ -841,10 +851,11 @@ pub fn build_kor_czerka_dlg() -> Dlg {
             ],
         ),
         // E4: Post-resolution -- Shadow Seizure spoofed both sides
-        node(
+        voiced_entry(
             "We got a clean block of outer-rim metallurgy charts, yet every tactical appendix after \
              Revan's departure reads like blank static. You scrubbed the sharp edges before handing \
              us the bone, did you not?",
+            "pr_ke_czk05",
             "",
             vec![
                 link(1, S_DEB_OPEN),
@@ -854,27 +865,30 @@ pub fn build_kor_czerka_dlg() -> Dlg {
             ],
         ),
         // E5: WIS 16 Revan's Necessary Shadow concession
-        node(
+        voiced_entry(
             "Do not say that aloud near the tombs. Half my survey crew quit on the landing pad \
              swearing the silence here was watching them back. If Revan kept this valley standing \
              as a warning bell for something past the Rim, Czerka's board has no idea what they are \
              bidding on.",
+            "pr_ke_czk06",
             "",
             vec![rlink(5), rlink(4)],
         ),
         // E6: INT 16 Revan's Inoculation Cycle concession
-        node(
+        voiced_entry(
             "You read the structural records better than our analysts on Coruscant. Revan smashed \
              Malak's weakest disciples yet left the supply yards, tactical vaults, and training \
              doctrine untouched -- like an officer hardening a fortress before a larger siege \
              arrives. That changes what those files are worth.",
+            "pr_ke_czk07",
             "",
             vec![rlink(5), rlink(4)],
         ),
         // E7: Debrief closure confirmation
-        node(
+        voiced_entry(
             "The Valley ledger is logged and my shuttle is already warming thrusters. Good luck \
              walking out of Korriban with your head intact.",
+            "pr_ke_czk08",
             "",
             vec![rlink(4)],
         ),
@@ -932,11 +946,12 @@ pub fn build_kor_czerka_dlg() -> Dlg {
 pub fn build_kor_scav_dlg() -> Dlg {
     let entries = vec![
         // E0: Active Valley opening (vault unresolved)
-        node(
+        voiced_entry(
             "Hold still -- you do not sound like the rest of the galaxy through the Force. I am \
              Nera Solis. Do not mistake me for a Sith acolyte; I scavenge dead archives before \
              Czerka turns history into scrap auctions. Inside the ruined Academy lies a sealed \
              ledger Revan left behind, and Czerka's surveyor down the slope is itching to strip it.",
+            "pr_ke_scv01",
             "",
             vec![
                 rlink(0),
@@ -946,21 +961,23 @@ pub fn build_kor_scav_dlg() -> Dlg {
             ],
         ),
         // E1: Briefing details (committed via R0 reply -- Escape-safe!)
-        node(
+        voiced_entry(
             "Most scavengers only look for lightsabers and Sith amulets. I listened to the stone \
              instead. The ruined Academy's main datavault still holds Revan's frontier astrogation \
              warnings and records of why Korriban never truly died after Exar Kun or the Jedi Civil \
              War. If Czerka sells those keys to blind buyers, the Republic loses the only map to \
              what is waking past the Rim. Seal the Sith rites and send the historical records to \
              my archive relay.",
+            "pr_ke_scv02",
             "",
             vec![link(2, S_C_KOR_WIS16), link(3, S_C_KOR_INT16), rlink(4)],
         ),
         // E2: Post-resolution -- Czerka got the vault
-        node(
+        voiced_entry(
             "Czerka's uplink cleared the valley ridge ten minutes ago. Every generation sells the \
              warning signs to buy one quiet year -- and then acts surprised when the sky turns \
              black again.",
+            "pr_ke_scv03",
             "",
             vec![
                 link(1, S_DEB_OPEN),
@@ -970,10 +987,11 @@ pub fn build_kor_scav_dlg() -> Dlg {
             ],
         ),
         // E3: Post-resolution -- Archive / Exile preserved the records
-        node(
+        voiced_entry(
             "The historical warnings arrived intact, and the dangerous Sith rites stayed buried \
              behind dead locks. Whatever drove you inside that Academy -- mercy, duty, or sheer \
              contempt for Czerka -- you kept the memory alive.",
+            "pr_ke_scv04",
             "",
             vec![
                 link(1, S_DEB_OPEN),
@@ -983,10 +1001,11 @@ pub fn build_kor_scav_dlg() -> Dlg {
             ],
         ),
         // E4: Post-resolution -- Shadow Seizure spoofed both sides
-        node(
+        voiced_entry(
             "My relay received the historical abstracts, Czerka got harmless metallurgy tables, \
              and the unredacted tactical vectors vanished into a ghost channel I cannot trace. A \
              careful hand -- at least the Republic will read the warning before the dark finds us.",
+            "pr_ke_scv05",
             "",
             vec![
                 link(1, S_DEB_OPEN),
@@ -996,27 +1015,30 @@ pub fn build_kor_scav_dlg() -> Dlg {
             ],
         ),
         // E5: WIS 16 Revan's Necessary Shadow concession
-        node(
+        voiced_entry(
             "I heard that rhythm in the tombs for weeks and could not name it. You felt it in a \
              single heartbeat -- Korriban is not a graveyard, it is an answering resonance. Revan \
              left this wound awake because a far older chorus of echoes is gathering beyond Unknown \
              Space.",
+            "pr_ke_scv06",
             "",
             vec![rlink(5), rlink(4)],
         ),
         // E6: INT 16 Revan's Inoculation Cycle concession
-        node(
+        voiced_entry(
             "Great Hyperspace, Exar Kun, the Mandalorian Wars, and then Revan sparing Korriban's \
              supply spine while purging the weakest cults -- he was not trying to destroy the \
              Republic. He was trying to inoculate it against a repeating Cycle driven from beyond \
              the Rim.",
+            "pr_ke_scv07",
             "",
             vec![rlink(5), rlink(4)],
         ),
         // E7: Debrief closure confirmation
-        node(
+        voiced_entry(
             "My cipher copies are already bound for secure Republic historians off-world. Walk \
              carefully beyond this valley, Exile -- the echoes follow you louder than any of us.",
+            "pr_ke_scv08",
             "",
             vec![rlink(4)],
         ),
@@ -1747,6 +1769,18 @@ mod tests {
             (DLG_KOR_SCAV, build_kor_scav_dlg()),
             (DLG_KOR_VAULT, build_kor_vault_dlg()),
         ];
+        let expected_vo_map: std::collections::HashMap<(&str, usize), &str> = VO_ACTING_NOTES
+            .iter()
+            .map(|n| {
+                let idx: usize = n
+                    .node_id
+                    .strip_prefix('E')
+                    .expect("E<idx> node_id")
+                    .parse()
+                    .expect("numeric node_id");
+                ((n.dlg_resref, idx), n.proposed_vo_resref)
+            })
+            .collect();
         let raw_mod_ids = ["701kor", "702kor", "711kor", "201tel", "301nar"];
         for (name, dlg) in &dlgs {
             assert!(dlg.ok && dlg.stage == Stage::Done, "{name} invalid");
@@ -1759,8 +1793,17 @@ mod tests {
                 }
             }
             for (i, e) in dlg.entries.iter().enumerate() {
-                assert_eq!(e.sound, [0; 16], "{name} E{i} violates Rule 10");
-                assert_eq!(e.sound_exists, 0, "{name} E{i} violates Rule 10");
+                if let Some(&expected_vo) = expected_vo_map.get(&(*name, i)) {
+                    assert_eq!(e.sound, res(expected_vo), "{name} E{i} must bind VO '{expected_vo}'");
+                    assert_eq!(e.sound_exists, 1, "{name} E{i} sound_exists must be 1");
+                    assert_eq!(e.no_vo, 0, "{name} E{i} no_vo must be 0");
+                    assert_eq!(e.wait_flags, 2, "{name} E{i} wait_flags must be 2");
+                } else {
+                    assert_eq!(e.sound, [0; 16], "{name} E{i} silent console violates Rule 10");
+                    assert_eq!(e.sound_exists, 0, "{name} E{i} silent console sound_exists != 0");
+                    assert_eq!(e.no_vo, 1, "{name} E{i} silent console no_vo != 1");
+                    assert_eq!(e.wait_flags, 0, "{name} E{i} silent console wait_flags != 0");
+                }
                 assert!(res_text(&e.script).is_empty(), "{name} E{i} must stay Escape-safe (no entry script)");
                 let txt = String::from_utf8_lossy(&e.text.as_ref().unwrap().strings[0].1);
                 assert!(txt.is_ascii(), "{name} E{i} non-ASCII");
@@ -1827,7 +1870,12 @@ mod tests {
             assert_eq!(planet, PLANET_KORRIBAN);
             assert_eq!(done, st >= 30);
         }
-        // Entry #42 VO_ACTING_NOTES completeness & uniqueness check across both spoken NPC dialogues!
+        // Entry #42 VO_ACTING_NOTES completeness, uniqueness, and on-disk WAV + LIP V1.0 check!
+        let pack_override = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("pack")
+            .join("override");
         let mut seen = std::collections::HashSet::new();
         for note in VO_ACTING_NOTES {
             assert!(note.proposed_vo_resref.len() <= 16 && note.proposed_vo_resref.is_ascii());
@@ -1838,6 +1886,23 @@ mod tests {
                 "routine" | "tense" | "high_stakes" | "climactic"
             ));
             assert!(note.acting_direction.is_ascii() && note.acting_direction.len() >= 20);
+            let wav_path = pack_override.join(format!("{}.wav", note.proposed_vo_resref));
+            let lip_path = pack_override.join(format!("{}.lip", note.proposed_vo_resref));
+            let wav_bytes = std::fs::read(&wav_path)
+                .unwrap_or_else(|e| panic!("missing WAV {}: {e}", wav_path.display()));
+            assert!(wav_bytes.len() > 44 && &wav_bytes[0..4] == b"RIFF" && &wav_bytes[8..12] == b"WAVE");
+            assert_eq!(u16::from_le_bytes([wav_bytes[20], wav_bytes[21]]), 1, "PCM16");
+            assert_eq!(u16::from_le_bytes([wav_bytes[22], wav_bytes[23]]), 1, "mono");
+            assert_eq!(
+                u32::from_le_bytes([wav_bytes[24], wav_bytes[25], wav_bytes[26], wav_bytes[27]]),
+                48_000,
+                "48 kHz"
+            );
+            let lip_bytes = std::fs::read(&lip_path)
+                .unwrap_or_else(|e| panic!("missing LIP {}: {e}", lip_path.display()));
+            let lip = tsl_formats::lip::Lip::parse(&lip_bytes)
+                .unwrap_or_else(|e| panic!("invalid LIP {}: {e:?}", lip_path.display()));
+            assert!(lip.length > 0.5 && lip.curve(0.0).is_some(), "valid LIP curve");
         }
         assert_eq!(VO_ACTING_NOTES.len(), 16);
     }

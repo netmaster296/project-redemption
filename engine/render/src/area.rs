@@ -526,9 +526,16 @@ impl Area {
         let mut sim = SimArea::new(WorldArea::new(INVALID), walkmesh);
         let files = |name: &str, restype| res.resman.read(name, restype).ok().flatten();
         let declined = sim.place(&mut loaded, &rules, &files);
-        if self.name.eq_ignore_ascii_case("207tel") && !tsl_sim::server::is_classic_vanilla_only() {
-            tsl_sim::phase_a::normalize_telos_ring_door_walkmeshes(&mut sim);
-            strip_telos_ring_room_collision(&mut sim);
+        if !tsl_sim::server::is_classic_vanilla_only() {
+            if self.name.eq_ignore_ascii_case("207tel") {
+                tsl_sim::phase_a::normalize_telos_ring_door_walkmeshes(&mut sim);
+            }
+            if self.name.eq_ignore_ascii_case("207tel")
+                || self.name.eq_ignore_ascii_case("201tel")
+                || self.name.eq_ignore_ascii_case("202tel")
+            {
+                strip_custom_room_carrier_collision(&mut sim);
+            }
         }
         for d in declined {
             self.warnings.push(format!("{:#x}: not placed ({}), left where the .git says", d.id.0, d.what));
@@ -779,32 +786,92 @@ fn name(template: &[u8; 16], tag: &[u8]) -> String {
     String::from_utf8_lossy(if template.is_empty() { tag } else { template }).into_owned()
 }
 
-/// Strips the carrier `PLC_Crate.pwk` walkmesh and `StaticBox` collision off `pr_tel_ring_rm`
-/// (and any placeable carrying template `pr_tel_ring_room`) in the client `World::Sim` area,
-/// mirroring server `tsl_sim::phase_a::migrate_legacy_207tel_ring_objects` so saved `207tel`
-/// ring rooms never trap the party inside an invisible crate collision box.
-pub(crate) fn strip_telos_ring_room_collision<W>(sim: &mut tsl_sim::Area<W>) {
-    let ring_ids: Vec<ObjectId> = sim
+fn eq_prefix_ignore_ascii_case(bytes: &[u8], prefix: &[u8]) -> bool {
+    bytes.len() >= prefix.len() && bytes[..prefix.len()].eq_ignore_ascii_case(prefix)
+}
+
+/// Returns true when a placeable is a custom architectural room shell or parked showcase craft
+/// mounted on a vanilla carrier (`PLC_Crate` / `PLC_CompPnl_b`) whose `.pwk` / `StaticBox` would
+/// otherwise trap the player on save reload. Interactive terminals, airlock doors, and ordinary
+/// props return `false`.
+fn is_custom_room_carrier_placeable(p: &Placeable) -> bool {
+    let tag = p.object.tag.as_slice();
+    let tpl = p.template.split(|&b| b == 0).next().unwrap_or(&[]);
+
+    // 207tel Fight Dojo room shell and sliding bookcase doorway carrier
+    if tag.eq_ignore_ascii_case(b"pr_tel_ring_rm")
+        || tpl.eq_ignore_ascii_case(b"pr_tel_ring_room")
+        || tag.eq_ignore_ascii_case(b"pr_tel_dojo_bookcase")
+        || tpl.eq_ignore_ascii_case(b"pr_tel_dojo_bookcase")
+        || tag.eq_ignore_ascii_case(b"pr_dojo_bcase")
+        || tpl.eq_ignore_ascii_case(b"pr_dojo_bcase")
+    {
+        return true;
+    }
+    // Module 074 Outer Trade Concourse / Vehicle Yard shell + 5 parked showcase craft
+    if tag.eq_ignore_ascii_case(b"pr_m074_shell")
+        || tpl.eq_ignore_ascii_case(b"pr_cit_yard")
+        || eq_prefix_ignore_ascii_case(tag, b"pr_m074_ship")
+        || tag.eq_ignore_ascii_case(b"pr_m074_ts40")
+        || tag.eq_ignore_ascii_case(b"pr_m074_cx9")
+        || tag.eq_ignore_ascii_case(b"pr_m074_aegis4")
+        || tag.eq_ignore_ascii_case(b"pr_m074_viperk")
+        || tag.eq_ignore_ascii_case(b"pr_m074_verd7")
+        || tpl.eq_ignore_ascii_case(b"pr_cit_ts40")
+        || tpl.eq_ignore_ascii_case(b"pr_cit_cx9")
+        || tpl.eq_ignore_ascii_case(b"pr_cit_aegis4")
+        || tpl.eq_ignore_ascii_case(b"pr_cit_viperk")
+        || tpl.eq_ignore_ascii_case(b"pr_cit_verdant7")
+    {
+        return true;
+    }
+    // Citadel off-grid module shells (Mod 099, 118, 132, 063)
+    if tag.eq_ignore_ascii_case(b"pr_cit_099_shl")
+        || tag.eq_ignore_ascii_case(b"pr_cit_118_shl")
+        || tag.eq_ignore_ascii_case(b"pr_cit_132_shl")
+        || tag.eq_ignore_ascii_case(b"pr_cit_063_shl")
+        || eq_prefix_ignore_ascii_case(tag, b"pr_cit_mod")
+        || eq_prefix_ignore_ascii_case(tpl, b"pr_cit_mod")
+        || eq_prefix_ignore_ascii_case(tag, b"pr_mod099")
+        || eq_prefix_ignore_ascii_case(tpl, b"pr_mod099")
+        || eq_prefix_ignore_ascii_case(tag, b"pr_mod118")
+        || eq_prefix_ignore_ascii_case(tpl, b"pr_mod118")
+        || eq_prefix_ignore_ascii_case(tag, b"pr_mod132")
+        || eq_prefix_ignore_ascii_case(tpl, b"pr_mod132")
+        || eq_prefix_ignore_ascii_case(tag, b"pr_mod063")
+        || eq_prefix_ignore_ascii_case(tpl, b"pr_mod063")
+    {
+        return true;
+    }
+    false
+}
+
+/// Strips carrier `.pwk` walkmeshes and `StaticBox` collision off custom architectural room
+/// shells and parked showcase craft in the client `World::Sim` area so save-reloaded `207tel`
+/// Fight Dojo, `201tel`/`202tel` Module 074 Hangar, and off-grid Citadel rooms never trap the
+/// party inside invisible carrier collision boxes.
+pub(crate) fn strip_custom_room_carrier_collision<W>(sim: &mut tsl_sim::Area<W>) {
+    let carrier_ids: Vec<ObjectId> = sim
         .list
         .iter()
         .copied()
         .filter(|&oid| {
             matches!(
                 sim.objects.get(&oid),
-                Some(Thing::Placeable(p))
-                    if p.object.tag.eq_ignore_ascii_case(b"pr_tel_ring_rm")
-                        || p.template
-                            .split(|&b| b == 0)
-                            .next()
-                            .unwrap_or(&[])
-                            .eq_ignore_ascii_case(b"pr_tel_ring_room")
+                Some(Thing::Placeable(p)) if is_custom_room_carrier_placeable(p)
             )
         })
         .collect();
-    for oid in ring_ids {
+    for oid in carrier_ids {
         sim.remove_static_box(oid);
         sim.walkmeshes.remove(&oid);
     }
+}
+
+/// Backwards-compatible alias for [`strip_custom_room_carrier_collision`].
+#[cfg(test)]
+pub(crate) fn strip_telos_ring_room_collision<W>(sim: &mut tsl_sim::Area<W>) {
+    strip_custom_room_carrier_collision(sim);
 }
 
 /// A simulation placeable (such as a dynamically spawned corpse / body bag) as a `Placed`
@@ -1011,5 +1078,125 @@ mod custom_room_walkmesh_tests {
             !sim_207.walkmeshes.contains_key(&pid),
             "207tel client SimArea must strip carrier .pwk from pr_tel_ring_rm"
         );
+    }
+
+    #[test]
+    fn client_m074_and_offgrid_strips_carrier_collision_on_reload() {
+        let mut sim = SimArea::new(WorldArea::new(INVALID), tsl_walkmesh::test_mesh::two_rooms());
+        let make_plc = |id: u32, tag: &[u8], tpl: &[u8]| -> (ObjectId, Placeable) {
+            let oid = ObjectId(id);
+            let mut p = Placeable::new(oid);
+            p.object.tag = tag.to_vec();
+            let n = tpl.len().min(16);
+            p.template[..n].copy_from_slice(&tpl[..n]);
+            (oid, p)
+        };
+
+        let should_strip = vec![
+            make_plc(0x8001_0001, b"pr_m074_shell", b"pr_cit_yard"),
+            make_plc(0x8001_0002, b"custom_yard_tag", b"pr_cit_yard"),
+            make_plc(0x8001_0003, b"pr_m074_ship_01", b"plc_crate"),
+            make_plc(0x8001_0004, b"pr_m074_ts40", b"pr_cit_ts40"),
+            make_plc(0x8001_0005, b"pr_m074_cx9", b"pr_cit_cx9"),
+            make_plc(0x8001_0006, b"pr_m074_aegis4", b"pr_cit_aegis4"),
+            make_plc(0x8001_0007, b"pr_m074_viperk", b"pr_cit_viperk"),
+            make_plc(0x8001_0008, b"pr_m074_verd7", b"pr_cit_verdant7"),
+            make_plc(0x8001_0009, b"pr_cit_099_shl", b"pr_cit_mod099"),
+            make_plc(0x8001_000a, b"pr_cit_118_shl", b"pr_cit_mod118"),
+            make_plc(0x8001_000b, b"pr_cit_132_shl", b"pr_cit_mod132"),
+            make_plc(0x8001_000c, b"pr_cit_063_shl", b"pr_cit_mod063"),
+            make_plc(0x8001_000d, b"pr_mod132_shell", b"plc_comppnl"),
+            make_plc(0x8001_000e, b"pr_dojo_bcase", b"pr_dojo_bcase"),
+            make_plc(0x8001_000f, b"pr_tel_dojo_bookcase", b"pr_tel_dojo_bookcase"),
+        ];
+        let should_keep = vec![
+            make_plc(0x8001_0101, b"pr_m074_term", b"plc_comppnl"),
+            make_plc(0x8001_0102, b"pr_m074_exit", b"plc_comppnl"),
+            make_plc(0x8001_0103, b"plc_crate_keep", b"plc_crate"),
+        ];
+
+        for (oid, p) in should_strip.iter().chain(should_keep.iter()) {
+            sim.list.push(*oid);
+            sim.objects.insert(*oid, Thing::Placeable(Box::new(p.clone())));
+            sim.statics.push(tsl_walkmesh::StaticBox {
+                id: oid.0,
+                min: [-0.5, -0.5, 0.0],
+                max: [0.5, 0.5, 1.0],
+            });
+            sim.walkmeshes
+                .insert(*oid, tsl_sim::area::ObjectWalkmesh::Placeable(None));
+        }
+
+        strip_custom_room_carrier_collision(&mut sim);
+
+        for (oid, p) in &should_strip {
+            let tag = String::from_utf8_lossy(&p.object.tag);
+            assert!(
+                !sim.statics.iter().any(|b| b.id == oid.0),
+                "{tag}: StaticBox must be stripped on reload"
+            );
+            assert!(
+                !sim.walkmeshes.contains_key(oid),
+                "{tag}: carrier .pwk must be stripped on reload"
+            );
+        }
+        for (oid, p) in &should_keep {
+            let tag = String::from_utf8_lossy(&p.object.tag);
+            assert!(
+                sim.statics.iter().any(|b| b.id == oid.0),
+                "{tag}: interactive/regular StaticBox must stay intact"
+            );
+            assert!(
+                sim.walkmeshes.contains_key(oid),
+                "{tag}: interactive/regular .pwk must stay intact"
+            );
+        }
+
+        // Verify real retail 201tel reload with carrier PLC_CompPnl_b (347) & PLC_Crate (25)
+        let Some(game) = retail_game_dir() else {
+            return;
+        };
+        let mut res = Resources::new(&game, Some("201tel"), "swpc_tex_tpa.erf").expect("open 201tel");
+        let area = Area::load(&mut res, "201tel", false).expect("load 201tel layout");
+        let mut walkmesh = crate::walk::load(&mut res, &area.layout).expect("load 201tel walkmesh");
+        tsl_sim::citadel_hangar_shop::append_vehicle_yard_walkmesh(&mut walkmesh);
+        let rules = world_rules(&mut res);
+        let mut ids = ObjectIds::default();
+
+        let shell_id = ids.allocate(false);
+        let mut shell = Placeable::new(shell_id);
+        shell.object.tag = b"pr_m074_shell".to_vec();
+        shell.template[..11].copy_from_slice(b"pr_cit_yard");
+        shell.appearance = 347; // PLC_CompPnl_b carrier
+        shell.object.set_position(
+            tsl_sim::citadel_hangar_shop::YARD_CENTER.map(f32::to_bits),
+            true,
+        );
+
+        let ship_id = ids.allocate(false);
+        let mut ship = Placeable::new(ship_id);
+        ship.object.tag = b"pr_m074_ship_01".to_vec();
+        ship.template[..11].copy_from_slice(b"pr_cit_ts40");
+        ship.appearance = 25; // PLC_Crate carrier
+        ship.object.set_position([206.0_f32, -124.5, 13.14].map(f32::to_bits), true);
+
+        let mut git = Git {
+            placeables: vec![shell, ship],
+            ..Default::default()
+        };
+        let mut sim_201 = SimArea::new(WorldArea::new(INVALID), walkmesh);
+        let files = |name: &str, restype| res.resman.read(name, restype).ok().flatten();
+        let _ = sim_201.place(&mut git, &rules, &files);
+        assert!(
+            sim_201.statics.iter().any(|b| b.id == shell_id.0 || b.id == ship_id.0)
+                || sim_201.walkmeshes.contains_key(&shell_id)
+                || sim_201.walkmeshes.contains_key(&ship_id),
+            "sim.place must attach carrier collision before strip runs"
+        );
+        strip_custom_room_carrier_collision(&mut sim_201);
+        for (lbl, oid) in [("pr_m074_shell", shell_id), ("pr_m074_ship_01", ship_id)] {
+            assert!(!sim_201.statics.iter().any(|b| b.id == oid.0), "{lbl} StaticBox not stripped");
+            assert!(!sim_201.walkmeshes.contains_key(&oid), "{lbl} .pwk not stripped");
+        }
     }
 }

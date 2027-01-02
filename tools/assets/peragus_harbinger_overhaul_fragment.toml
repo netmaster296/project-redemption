@@ -199,25 +199,25 @@ offset = [-32.200, -106.080, 271.000]
 yaw_deg = 114.0
 colliders = []
 
-# 104per/104pera -- Port spacewalk deep-space drift | World (18.00, -196.00, 264.00)
+# 104per/104pera -- Port deep-space drift (Wave 7 relocated >= 50m clear of Harbinger bow) | World (-154.00, -252.00, 286.00)
 [[room_replacements]]
 resref = "pr_per_asteroid_drift"
 file = "models/pr_per_asteroid_drift.glb"
 modules = ["104per"]
 room = "104pera"
 hide_nodes = []
-offset = [11.800, -210.080, 264.000]
+offset = [-160.200, -266.080, 286.000]
 yaw_deg = -52.0
 colliders = []
 
-# 104per/104pera -- Far-port airlock approach drift | World (-68.00, -186.00, 266.00)
+# 104per/104pera -- Far-stern deep-space drift (Wave 7 relocated >= 50m clear of Harbinger stern) | World (208.00, -238.00, 282.00)
 [[room_replacements]]
 resref = "pr_per_asteroid_drift"
 file = "models/pr_per_asteroid_drift.glb"
 modules = ["104per"]
 room = "104pera"
 hide_nodes = []
-offset = [-74.200, -200.080, 266.000]
+offset = [201.800, -252.080, 282.000]
 yaw_deg = 162.0
 colliders = []
 

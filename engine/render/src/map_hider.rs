@@ -94,10 +94,12 @@ pub fn new_image(w: &mut MemWorld<crate::gui::ResHost>) -> Res<u32> {
 /// the hider's), then SetImage(&resref, 0) and SetDrawStyle(0) on its parameters (ingamemap_lifted::picture's resref).
 pub fn set_picture(w: &mut MemWorld<crate::gui::ResHost>, image: u32, resref: &[u8; 16]) -> Res<()> {
     let end = resref.iter().position(|&b| b == 0).unwrap_or(resref.len());
-    if let Ok(name) = std::str::from_utf8(&resref[..end])
-        && let Some(area) = name.to_ascii_lowercase().strip_prefix("lbl_map")
-    {
-        ensure_207tel_minimap_overlay(w, area);
+    if let Ok(name) = std::str::from_utf8(&resref[..end]) {
+        if name.eq_ignore_ascii_case(M074_MAP_TEXTURE) {
+            ensure_m074_minimap_texture(w);
+        } else if let Some(area) = name.to_ascii_lowercase().strip_prefix("lbl_map") {
+            ensure_207tel_minimap_overlay(w, area);
+        }
     }
     let m = w.manager;
     let size = (w.r16(m + tsl_gui::obj::manager::WIDTH)? as i16 as i32, w.r16(m + tsl_gui::obj::manager::HEIGHT)? as i16 as i32);
@@ -115,11 +117,451 @@ pub fn set_picture(w: &mut MemWorld<crate::gui::ResHost>, image: u32, resref: &[
     Ok(())
 }
 
+/// In-memory procedural KOTOR II map texture registered for Citadel Station Module 074
+/// Outer Trade Concourse & Vehicle Yard (`X in [198..242]`, `Y in [-158..-112]`).
+pub const M074_MAP_TEXTURE: &str = "lbl_map_m074";
+
+/// Returns `true` when `module` is a Citadel Station host module (`201tel` or `202tel`) and world
+/// `(x, y)` lies inside Module 074 Outer Trade Concourse & Vehicle Yard (`X in [198..242]`,
+/// `Y in [-158..-112]`). Suppressed in Classic Vanilla mode.
+pub fn is_in_module_074_area(module: &str, x: f32, y: f32) -> bool {
+    if tsl_sim::server::is_classic_vanilla_only() {
+        return false;
+    }
+    let m = module.trim();
+    if !m.eq_ignore_ascii_case("201tel") && !m.eq_ignore_ascii_case("202tel") {
+        return false;
+    }
+    (198.0..=242.0).contains(&x) && (-158.0..=-112.0).contains(&y)
+}
+
+/// Returns `true` when the active party leader in `r` is standing inside Citadel Station Module 074.
+pub fn runner_in_module_074(r: &tsl_sim::script::Runner) -> bool {
+    let server = &r.server;
+    let entry = server.module.entry_area.trim();
+    let area_name = if entry.is_empty() { server.module.name.as_str() } else { entry };
+    let Some(&leader_id) = server.party.creatures.first() else {
+        return false;
+    };
+    let Some(c) = server.area.as_ref().and_then(|a| a.creature(tsl_world::ObjectId(leader_id))) else {
+        return false;
+    };
+    let p = c.data.object.position();
+    is_in_module_074_area(area_name, p[0], p[1])
+}
+
+/// Exact isotropic `MapFields` (`NorthAxis = 0`, `1:1` world scale centered in `588x294`) covering
+/// Module 074 Outer Trade Concourse & 5-Pad Vehicle Apron (`X in [196..244]`, `Y in [-158..-110]`,
+/// extending cleanly across `X in [172..268]` across the full 2:1 frame).
+pub fn m074_map_fields() -> tsl_render::minimap::MapFields {
+    tsl_render::minimap::MapFields {
+        res_x: 16,
+        north_axis: 0,
+        world: [196.0, -110.0, 244.0, -158.0],
+        map: [147, 0, 441, 294],
+        zoom: 1,
+    }
+}
+
+fn seg_dist(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f32 {
+    let vx = bx - ax;
+    let vy = by - ay;
+    let len2 = vx * vx + vy * vy;
+    if len2 <= 1e-6 {
+        return (px - ax).hypot(py - ay);
+    }
+    let t = (((px - ax) * vx + (py - ay) * vy) / len2).clamp(0.0, 1.0);
+    (px - (ax + t * vx)).hypot(py - (ay + t * vy))
+}
+
+/// Evaluates a crisp top-down spacecraft hull silhouette SDF in pad-local coordinates
+/// (`lx`, `ly` in meters around the pad center, `+ly` pointing North toward the orbital launch bay).
+fn m074_ship_sdf(pad_idx: usize, lx: f32, ly: f32) -> f32 {
+    match pad_idx {
+        // Pad 1: Czerka TS-40 Utility Shuttle (sturdy boxy fuselage + twin wide aft sponsons)
+        0 => {
+            let hull = box_sdf(lx, ly - 0.15, 0.92, 1.95);
+            let nose = box_sdf(lx, ly - 2.15, 0.62, 0.45);
+            let pods = box_sdf(lx.abs() - 1.35, ly + 0.85, 0.48, 1.05);
+            hull.min(nose).min(pods)
+        }
+        // Pad 2: Exchange Viper-K Skiff (sleek swept-forward needle + twin side nacelles)
+        1 => {
+            let spine = box_sdf(lx, ly + 0.05, 0.50, 2.35);
+            let canopy = box_sdf(lx, ly - 0.45, 0.78, 0.85);
+            let prong_l = seg_dist(lx.abs(), ly, 0.45, -0.75, 1.48, 1.55) - 0.28;
+            let aft = box_sdf(lx.abs() - 0.95, ly + 1.55, 0.34, 0.62);
+            spine.min(canopy).min(prong_l).min(aft)
+        }
+        // Pad 3: Corellian CX-9 Interceptor (hero sharp delta-wing needle interceptor)
+        2 => {
+            let fuselage = box_sdf(lx, ly + 0.10, 0.46, 2.55);
+            let wing = seg_dist(lx.abs(), ly, 0.38, 1.25, 1.72, -1.35) - 0.34;
+            let tail = box_sdf(lx, ly + 1.25, 1.55, 0.48);
+            let thrusters = box_sdf(lx.abs() - 0.72, ly + 2.05, 0.28, 0.42);
+            fuselage.min(wing).min(tail).min(thrusters)
+        }
+        // Pad 4: TSF Aegis-IV Patrol Cutter (armored patrol wedge + twin gun pods)
+        3 => {
+            let wedge_w = (1.42 - (ly + 1.8) * 0.24).clamp(0.45, 1.42);
+            let hull = box_sdf(lx, ly, wedge_w, 2.25);
+            let guns = box_sdf(lx.abs() - 1.52, ly + 0.15, 0.24, 1.15);
+            let aft = box_sdf(lx, ly + 1.85, 1.18, 0.55);
+            hull.min(guns).min(aft)
+        }
+        // Pad 5: Ithorian Verdant-7 Cruiser (smooth organic curved twin shoulder nacelles + ovoid bridge)
+        _ => {
+            let core = box_sdf(lx, ly + 0.15, 0.72, 1.90) - 0.18;
+            let bow_arc = seg_dist(lx.abs(), ly, 0.15, 1.85, 1.52, 0.85) - 0.44;
+            let nacelle = seg_dist(lx.abs(), ly, 1.52, 0.85, 1.28, -1.55) - 0.36;
+            let stern = (lx * 0.75).hypot(ly + 1.85) - 0.82;
+            core.min(bow_arc).min(nacelle).min(stern)
+        }
+    }
+}
+
+/// Renders a bespoke top-down `width x height` RGBA KOTOR II-style map for Citadel Station
+/// Module 074 Outer Trade Concourse & 5-Pad Vehicle Yard, matching `m074_map_fields()`
+/// pixel-for-pixel identically to `AreaMap::map_pixel`.
+pub fn render_m074_map_rgba(width: u32, height: u32) -> Vec<u8> {
+    let (w, h) = (width as usize, height as usize);
+    let mut rgba = vec![0u8; w * h * 4];
+    if w == 0 || h == 0 {
+        return rgba;
+    }
+    let map = AreaMap::of(Some(&m074_map_fields()));
+    let sx_img = (tsl_render::minimap::MAP_WIDTH / w as f64) * map.scale[0] as f64;
+    let sy_img = (tsl_render::minimap::MAP_HEIGHT / h as f64) * map.scale[1] as f64;
+    let ox = map.offset[0] as f64;
+    let oy = map.offset[1] as f64;
+
+    let blend_px = |dst: &mut [u8], rgb: [f32; 3], alpha: f32| {
+        let a = alpha.clamp(0.0, 1.0);
+        for c in 0..3 {
+            let v = dst[c] as f32 * (1.0 - a) + rgb[c] * a;
+            dst[c] = v.round().clamp(0.0, 255.0) as u8;
+        }
+        dst[3] = 255;
+    };
+
+    const PAD_XS: [f32; 5] = [206.0, 213.0, 220.0, 227.0, 234.0];
+    const PAD_Y: f32 = -124.5;
+    const SHIP_ACCENTS: [[f32; 3]; 5] = [
+        [176.0, 146.0, 96.0],  // Czerka TS-40 utilitarian brass
+        [172.0, 114.0, 102.0], // Exchange Viper-K rust crimson
+        [188.0, 162.0, 106.0], // Corellian CX-9 brushed gold-steel
+        [114.0, 162.0, 206.0], // TSF Aegis-IV patrol blue-silver
+        [108.0, 174.0, 148.0], // Ithorian Verdant-7 verdant teal
+    ];
+
+    for iy in 0..h {
+        let wy = (oy + (iy as f64 + 0.5) * sy_img) as f32;
+        for ix in 0..w {
+            let wx = (ox + (ix as f64 + 0.5) * sx_img) as f32;
+            let idx = (iy * w + ix) * 4;
+            let px = &mut rgba[idx..idx + 4];
+
+            // Base dark KOTOR II minimap backdrop with subtle Citadel orbital horizon north of bay
+            let mut bg = [10.0f32, 13.0, 17.0];
+            if wy > -116.8 {
+                let space_t = ((wy + 116.8) / 6.8).clamp(0.0, 1.0);
+                let span_t = (1.0 - ((wx - 220.0).abs() / 26.0)).clamp(0.0, 1.0);
+                bg = [
+                    7.0 + 6.0 * space_t * span_t,
+                    12.0 + 16.0 * space_t * span_t,
+                    20.0 + 26.0 * space_t * span_t,
+                ];
+                // Smooth Telos atmospheric curve fading softly across the northern orbital horizon
+                let arc_y = -110.8 - 0.0042 * (wx - 220.0) * (wx - 220.0);
+                let arc_d = (wy - arc_y).abs();
+                let horiz_fade = 1.0 - (((wx - 220.0).abs() - 18.0) / 26.0).clamp(0.0, 1.0);
+                let horiz_smooth = horiz_fade * horiz_fade * (3.0 - 2.0 * horiz_fade);
+                if arc_d < 1.35 && horiz_smooth > 0.001 {
+                    let g = (1.0 - arc_d / 1.35) * 0.30 * horiz_smooth;
+                    bg[0] += 36.0 * g;
+                    bg[1] += 118.0 * g;
+                    bg[2] += 156.0 * g;
+                }
+                // Deterministic crisp orbital starfield pins
+                let h0 = ((ix as u32).wrapping_mul(374_761_393) ^ (iy as u32).wrapping_mul(668_265_263))
+                    .wrapping_mul(1_274_126_177);
+                if (h0 & 0x1ff) == 0 && (wx - 220.0).abs() < 40.0 {
+                    let b = 115.0 + ((h0 >> 9) & 0x3f) as f32;
+                    bg = [b * 0.85, b * 0.94, b];
+                }
+            }
+            px[0] = bg[0].round().clamp(0.0, 255.0) as u8;
+            px[1] = bg[1].round().clamp(0.0, 255.0) as u8;
+            px[2] = bg[2].round().clamp(0.0, 255.0) as u8;
+            px[3] = 255;
+
+            // Architectural footprint SDF:
+            // - Zone 1 Concourse: X in [206..234], Y in [-154..-136]
+            // - South Charter Airlock Vestibule: X in [217.2..222.8], Y in [-155.8..-153.6]
+            // - Zone 2 Orbital Apron: X in [202..238], Y in [-136..-116]
+            // - Exterior Orbital Guide Pylons flanking launch mouth: X=[202..205.2] & [234.8..238], Y=[-116..-112.5]
+            let d_zone1 = box_sdf(wx - 220.0, wy + 145.0, 14.0, 9.0);
+            let d_airlock = box_sdf(wx - 220.0, wy + 154.7, 2.8, 1.1);
+            let d_zone2 = box_sdf(wx - 220.0, wy + 126.0, 18.0, 10.0);
+            let d_room = d_zone1.min(d_airlock).min(d_zone2);
+
+            // Structural interior bulkhead shoulders between Zone 1 and Zone 2 at Y = -136.0
+            // (open central 15 m archway spans X in [212.5..227.5])
+            let d_div_w = box_sdf(wx - 209.25, wy + 136.0, 3.35, 0.42);
+            let d_div_e = box_sdf(wx - 230.75, wy + 136.0, 3.35, 0.42);
+            let d_divider = d_div_w.min(d_div_e);
+
+            // Exterior orbital docking guide pylons extending north of the hangar flanks
+            let d_pylon_w = box_sdf(wx - 203.8, wy + 114.2, 1.6, 1.8);
+            let d_pylon_e = box_sdf(wx - 236.2, wy + 114.2, 1.6, 1.8);
+            let d_pylon = d_pylon_w.min(d_pylon_e);
+
+            // Glowing cyan North Launch Bay Forcefield opening spans X in [206.8..233.2] at Y = -116.0
+            let in_forcefield_span = (206.8..=233.2).contains(&wx);
+            let is_north_forcefield_wall = in_forcefield_span && wy >= -116.15 && d_room > 0.0;
+
+            if d_room <= 0.0 {
+                let tile = if (((wx * 1.0).floor() as i32) ^ ((wy * 1.0).floor() as i32)) & 1 == 0 {
+                    2.5
+                } else {
+                    -2.5
+                };
+                let seam_x = ((wx - wx.floor()) - 0.5).abs() > 0.45;
+                let seam_y = ((wy - wy.floor()) - 0.5).abs() > 0.45;
+                let seam = if seam_x || seam_y { -4.0 } else { 0.0 };
+                let wall_ao = (0.78 + 0.22 * ((-d_room) / 1.1).clamp(0.0, 1.0)).clamp(0.78, 1.0);
+
+                let mut rgb = if wy <= -136.0 {
+                    // Zone 1 Trade Concourse: bright Citadel steel-grate floor matching 201tel/207tel
+                    [
+                        (94.0 + tile + seam) * wall_ao,
+                        (98.0 + tile + seam) * wall_ao,
+                        (96.0 + tile + seam) * wall_ao,
+                    ]
+                } else {
+                    // Zone 2 Orbital Hangar Apron: heavier industrial steel deck plating
+                    [
+                        (76.0 + tile + seam) * wall_ao,
+                        (82.0 + tile + seam) * wall_ao,
+                        (86.0 + tile + seam) * wall_ao,
+                    ]
+                };
+
+                // --- Zone 1 architectural landmarks ---
+                if wy <= -136.0 {
+                    // Central north-south concourse promenade deck runner
+                    if (wx - 220.0).abs() <= 2.45 && (-154.0..=-136.0).contains(&wy) {
+                        rgb[0] += 8.0;
+                        rgb[1] += 10.0;
+                        rgb[2] += 11.0;
+                        if ((wx - 220.0).abs() - 2.28).abs() < 0.14 {
+                            rgb = [132.0, 148.0, 152.0];
+                        }
+                    }
+                    // South Charter Airlock floor & green-cyan docking threshold seam at Y = -154.0
+                    if wy < -153.75 {
+                        rgb = [82.0, 96.0, 96.0];
+                        if (wy + 154.0).abs() < 0.22 && (wx - 220.0).abs() < 2.65 {
+                            rgb = [94.0, 212.0, 168.0];
+                        }
+                    }
+                    // Daro Talin's West Workshop Bay (X=[206.8..213.6], Y=[-148.5..-139.0])
+                    let d_work = box_sdf(wx - 210.2, wy + 143.75, 3.4, 4.75);
+                    if d_work <= 0.0 {
+                        rgb = [
+                            (74.0 + tile * 0.6) * wall_ao,
+                            (76.0 + tile * 0.6) * wall_ao,
+                            (72.0 + tile * 0.6) * wall_ao,
+                        ];
+                        // Warm amber workshop safety border along east entrance lip
+                        if d_work > -0.24 && wx > 213.1 {
+                            rgb = [188.0, 142.0, 68.0];
+                        }
+                        // Mechanic workbenches + diagnostic hoist bay block
+                        let bench = box_sdf(wx - 208.1, wy + 143.8, 0.95, 3.2);
+                        let hoist = box_sdf(wx - 211.2, wy + 143.2, 1.05, 1.35);
+                        if bench <= 0.0 {
+                            rgb = [124.0, 114.0, 98.0];
+                        } else if hoist <= 0.0 && hoist > -0.22 {
+                            rgb = [166.0, 134.0, 80.0];
+                        }
+                    }
+                    // East Trade Brokerage Desk & Cargo Bay (X=[226.4..233.2], Y=[-148.5..-139.0])
+                    let d_brok = box_sdf(wx - 229.8, wy + 143.75, 3.4, 4.75);
+                    if d_brok <= 0.0 {
+                        rgb = [
+                            (74.0 + tile * 0.6) * wall_ao,
+                            (80.0 + tile * 0.6) * wall_ao,
+                            (86.0 + tile * 0.6) * wall_ao,
+                        ];
+                        if d_brok > -0.24 && wx < 226.9 {
+                            rgb = [98.0, 168.0, 188.0];
+                        }
+                        let desk = box_sdf(wx - 228.5, wy + 143.8, 0.72, 2.75);
+                        let crates = box_sdf(wx - 231.7, wy + 145.8, 0.88, 1.35);
+                        if desk <= 0.0 {
+                            rgb = [120.0, 144.0, 156.0];
+                        } else if crates <= 0.0 {
+                            rgb = [110.0, 114.0, 118.0];
+                        }
+                    }
+                    // Center Trade Concourse Terminal octagonal plinth at [220.0, -141.40]
+                    let d_term = oct_sdf(wx - 220.0, wy + 141.40, 1.15);
+                    if d_term <= 0.0 {
+                        rgb = [118.0, 144.0, 154.0];
+                        if d_term > -0.20 {
+                            rgb = [162.0, 204.0, 214.0];
+                        } else if (wx - 220.0).hypot(wy + 141.40) < 0.38 {
+                            rgb = [104.0, 228.0, 242.0];
+                        }
+                    }
+                    // Orbital Launch Control Console at [220.0, -136.80]
+                    let d_launch = box_sdf(wx - 220.0, wy + 136.80, 2.15, 0.52);
+                    if d_launch <= 0.0 {
+                        rgb = [108.0, 174.0, 198.0];
+                    }
+                }
+
+                // Wide North Archway threshold deck markings at Y = -136.0 (X in [212.5..227.5])
+                if (wy + 136.0).abs() < 0.24 && (212.5..=227.5).contains(&wx) {
+                    rgb = [128.0, 152.0, 158.0];
+                }
+
+                // --- Zone 2: 5-Pad Orbital Vehicle Display Apron ---
+                if wy > -136.0 {
+                    // South apron hazard taxiway stripe along Y = -131.6
+                    if (wy + 131.6).abs() < 0.16 && (204.0..=236.0).contains(&wx) {
+                        let stripe = ((wx * 1.4).floor() as i32) & 1 == 0;
+                        rgb = if stripe { [176.0, 136.0, 66.0] } else { [64.0, 68.0, 72.0] };
+                    }
+                    // 5 individual landing pads + distinct top-down craft silhouettes
+                    for (pad_idx, &pad_x) in PAD_XS.iter().enumerate() {
+                        let lx = wx - pad_x;
+                        let ly = wy - PAD_Y;
+                        let d_pad = box_sdf(lx, ly, 2.75, 4.15);
+                        if d_pad <= 0.0 {
+                            rgb = [52.0 + tile * 0.4, 58.0 + tile * 0.4, 64.0 + tile * 0.4];
+                            // Chamfered corner amber landing brackets
+                            let near_edge = d_pad > -0.22;
+                            let near_corner = lx.abs() > 1.55 || ly.abs() > 2.85;
+                            if near_edge && near_corner {
+                                rgb = [196.0, 148.0, 68.0];
+                            } else if near_edge {
+                                rgb = [94.0, 108.0, 118.0];
+                            } else if lx.abs() < 0.09 || ly.abs() < 0.09 {
+                                rgb = [66.0, 74.0, 82.0];
+                            }
+                            // Top-down silhouette of the parked showcase orbital vehicle
+                            let d_ship = m074_ship_sdf(pad_idx, lx, ly);
+                            if d_ship <= 0.0 {
+                                let acc = SHIP_ACCENTS[pad_idx];
+                                let body_hi = if d_ship > -0.18 { 1.16 } else { 0.92 };
+                                rgb = [
+                                    (acc[0] * body_hi).min(235.0),
+                                    (acc[1] * body_hi).min(235.0),
+                                    (acc[2] * body_hi).min(235.0),
+                                ];
+                            }
+                        }
+                    }
+                }
+
+                // Interior bulkhead divider shoulders between Zone 1 and Zone 2
+                if d_divider <= 0.0 {
+                    rgb = [208.0, 212.0, 206.0];
+                } else if d_divider <= 0.36 {
+                    let sh = (1.0 - d_divider / 0.36) * 0.55;
+                    rgb[0] *= 1.0 - sh;
+                    rgb[1] *= 1.0 - sh;
+                    rgb[2] *= 1.0 - sh;
+                }
+
+                blend_px(px, rgb, 1.0);
+            } else if !is_north_forcefield_wall && d_room <= 0.44 {
+                // Crisp KOTOR II bright architectural wall outline (~2.5 px)
+                let t = if d_room < 0.28 {
+                    1.0
+                } else {
+                    1.0 - ((d_room - 0.28) / 0.16)
+                };
+                blend_px(px, [210.0, 214.0, 208.0], t);
+            } else if !is_north_forcefield_wall && d_room <= 1.05 {
+                // Soft dark charcoal drop shadow outside the room walls matching retail rooms
+                let t = (1.0 - (d_room - 0.44) / 0.61) * 0.78;
+                blend_px(px, [8.0, 10.0, 12.0], t);
+            }
+
+            // Exterior orbital docking pylons flanking the launch bay
+            if d_pylon <= 0.0 && wy > -116.0 {
+                blend_px(px, [56.0, 64.0, 72.0], 0.92);
+            } else if d_pylon > 0.0 && d_pylon <= 0.32 && wy > -116.0 {
+                let t = 1.0 - d_pylon / 0.32;
+                blend_px(px, [170.0, 180.0, 186.0], t * 0.9);
+            }
+
+            // Glowing Cyan North Launch Bay Forcefield across X in [206.8..233.2] at Y = -116.0
+            if (206.2..=233.8).contains(&wx) {
+                let dy_ff = (wy + 116.0).abs();
+                if in_forcefield_span && dy_ff <= 1.85 {
+                    let shimmer = 0.88 + 0.12 * ((wx * 1.8).sin());
+                    if dy_ff <= 0.30 {
+                        blend_px(px, [170.0, 248.0, 255.0], 0.96);
+                    } else if dy_ff <= 0.65 {
+                        let t = 1.0 - (dy_ff - 0.30) / 0.35;
+                        blend_px(px, [66.0, 218.0, 255.0], (0.35 + 0.55 * t) * shimmer);
+                    } else {
+                        let t = 1.0 - (dy_ff - 0.65) / 1.20;
+                        blend_px(px, [38.0, 178.0, 238.0], t * t * 0.42 * shimmer);
+                    }
+                    // Field emitter rib ticks along the containment barrier
+                    let rib = ((wx - 206.8) % 4.4).abs();
+                    if (rib < 0.22 || rib > 4.18) && dy_ff <= 0.42 {
+                        blend_px(px, [224.0, 252.0, 255.0], 0.92);
+                    }
+                }
+                // Heavy armored bulkhead field emitter pylons at X = 206.8 and X = 233.2
+                if ((wx - 206.8).abs() < 0.48 || (wx - 233.2).abs() < 0.48) && dy_ff < 0.58 {
+                    blend_px(px, [218.0, 228.0, 234.0], 1.0);
+                }
+            }
+        }
+    }
+
+    rgba
+}
+
+/// Ensures the procedural `512x256` KOTOR II map texture `lbl_map_m074` is registered in `w.host`
+/// (100% idempotent, suppressed in Classic Vanilla mode, never touches disk).
+pub fn ensure_m074_minimap_texture(w: &mut MemWorld<crate::gui::ResHost>) {
+    if tsl_sim::server::is_classic_vanilla_only() {
+        return;
+    }
+    if w.host.texture_exists(M074_MAP_TEXTURE) {
+        return;
+    }
+    let rgba = render_m074_map_rgba(512, 256);
+    w.host.set_picture(M074_MAP_TEXTURE, 512, 256, &rgba);
+}
+
 /// Exact retail `207tel.are` `Map` struct parameters (`MapResX=6`, `NorthAxis=0`) used to project
-/// the Octagonal Dueling Ring + vestibule corridor onto `lbl_map207tel` pixel-for-pixel identically
-/// to `AreaMap::map_pixel`.
+/// the 2-Chamber Underground Fight Dojo (Lobby/Gym + East Archway + 10m UFC Octagon) onto
+/// `lbl_map207tel` pixel-for-pixel identically to `AreaMap::map_pixel`.
 const TEL207_MAP_WORLD: [f32; 4] = [7.8, -13.35, 15.66, -27.05];
 const TEL207_MAP_FRAC: [f32; 4] = [0.417, 0.192, 0.53, 0.568];
+
+/// Canonical 2-Chamber Underground Fight Dojo map geometry for `207tel` (synced 1:1 with the
+/// Secret Bookcase doorway, Chamber 1 Lobby/Workout Gym, East Archway, and Chamber 2 10m UFC Octagon):
+/// - Secret Bookcase Doorway: `X = 28.80, Y = -19.30`
+/// - Chamber 1 Lobby / Workout Gym: `X in [24.0..33.6], Y in [-18.8..-11.2]`
+/// - East Connecting Archway: `X = 33.6, Y in [-15.1..-11.9]`
+/// - Chamber 2 Enlarged ~10.0m UFC Octagon: center `[39.20, -13.50]`, apothem `5.00 m`
+pub const TEL207_DOJO_DOOR_XY: [f32; 2] = [28.80, -19.30];
+pub const TEL207_DOJO_LOBBY_CENTER: [f32; 2] = [28.80, -15.00];
+pub const TEL207_DOJO_LOBBY_HALF: [f32; 2] = [4.80, 3.80];
+pub const TEL207_DOJO_ARCH_CENTER: [f32; 2] = [33.95, -13.50];
+pub const TEL207_DOJO_ARCH_HALF: [f32; 2] = [0.95, 1.60];
+pub const TEL207_DOJO_OCT_CENTER: [f32; 2] = [39.20, -13.50];
+pub const TEL207_DOJO_OCT_APOTHEM: f32 = 5.00;
 
 fn oct_sdf(x: f32, y: f32, apothem: f32) -> f32 {
     let ax = x.abs();
@@ -134,16 +576,7 @@ fn box_sdf(x: f32, y: f32, hx: f32, hy: f32) -> f32 {
     dx.max(0.0).hypot(dy.max(0.0)) + dx.max(dy).min(0.0)
 }
 
-/// Composites the new `207tel` Octagonal Dueling Ring room + connecting vestibule corridor
-/// directly onto a top-down `width x height` RGBA image of `lbl_map207tel` in authentic KOTOR II
-/// minimap style (matching `207tel`'s steel-grate floor fill, subtle recessed cage mat & ochre
-/// ring markings, crisp bright wall outline with soft outer drop-shadow, and cleanly opened
-/// doorway mouth into the Swoop Lounge north wall).
-pub fn composite_207tel_ring_on_map_rgba(rgba: &mut [u8], width: u32, height: u32) {
-    let (w, h) = (width as usize, height as usize);
-    if w == 0 || h == 0 || rgba.len() < w * h * 4 {
-        return;
-    }
+fn tel207_area_map() -> AreaMap {
     let fields = tsl_render::minimap::MapFields {
         res_x: 6,
         north_axis: 0,
@@ -156,21 +589,40 @@ pub fn composite_207tel_ring_on_map_rgba(rgba: &mut [u8], width: u32, height: u3
         ],
         zoom: 1,
     };
-    let map = AreaMap::of(Some(&fields));
-    let [cx, cy, _] = tsl_sim::phase_a::TEL_RING_CENTER;
-    let ring_ap = tsl_sim::phase_a::TEL_RING_VISUAL_APOTHEM; // 5.00 m
-    let corr_hw = tsl_sim::phase_a::TEL_RING_CORRIDOR_HALF_W + 0.14; // 1.49 m
-    let corr_y_min = -20.22f32; // reaches just past retail north wall white outline to open doorway cleanly
-    let corr_y_max = cy - ring_ap + 0.35;
+    AreaMap::of(Some(&fields))
+}
+
+/// Composites the `207tel` 2-Chamber Underground Fight Dojo (Secret Bookcase doorway + Chamber 1
+/// Lobby/Workout Gym + East Connecting Archway + Chamber 2 Enlarged 10m UFC Octagon) directly
+/// onto a top-down `width x height` RGBA image of `lbl_map207tel` in authentic KOTOR II minimap
+/// style (matching `207tel`'s steel-grate floor fill, gym training mat, recessed octagon fight
+/// canvas & ochre cage border, crisp bright white wall outline with soft outer drop-shadow, and
+/// cleanly opened doorway mouth into the Swoop Lounge north wall).
+pub fn composite_207tel_ring_on_map_rgba(rgba: &mut [u8], width: u32, height: u32) {
+    let (w, h) = (width as usize, height as usize);
+    if w == 0 || h == 0 || rgba.len() < w * h * 4 {
+        return;
+    }
+    let map = tel207_area_map();
+    let [door_x, door_y] = TEL207_DOJO_DOOR_XY;
+    let [lob_cx, lob_cy] = TEL207_DOJO_LOBBY_CENTER;
+    let [lob_hx, lob_hy] = TEL207_DOJO_LOBBY_HALF;
+    let [arch_cx, arch_cy] = TEL207_DOJO_ARCH_CENTER;
+    let [arch_hx, arch_hy] = TEL207_DOJO_ARCH_HALF;
+    let [oct_cx, oct_cy] = TEL207_DOJO_OCT_CENTER;
+    let oct_ap = TEL207_DOJO_OCT_APOTHEM;
+
+    let corr_hw = 1.45f32;
+    let corr_y_min = -20.52f32; // reaches fully past retail Swoop Lounge north white outline to open doorway cleanly
+    let corr_y_max = lob_cy - lob_hy + 0.45;
     let corr_cy = 0.5 * (corr_y_min + corr_y_max);
     let corr_hy = 0.5 * (corr_y_max - corr_y_min);
-    let door_y = tsl_sim::phase_a::TEL_RING_DOOR_POS[1];
 
-    // World bounds to iterate tightly over the Octagon + corridor region only.
-    let wx_min = cx - ring_ap - 1.2;
-    let wx_max = cx + ring_ap + 1.2;
-    let wy_min = -20.10f32;
-    let wy_max = cy + ring_ap + 1.2;
+    // Tight world bounding box enclosing Chamber 1 Lobby, Secret Bookcase corridor, Archway & Chamber 2 Octagon.
+    let wx_min = (lob_cx - lob_hx).min(oct_cx - oct_ap) - 1.2;
+    let wx_max = (lob_cx + lob_hx).max(oct_cx + oct_ap) + 1.2;
+    let wy_min = -20.56f32;
+    let wy_max = (lob_cy + lob_hy).max(oct_cy + oct_ap) + 1.2;
 
     let sx_img = (tsl_render::minimap::MAP_WIDTH / w as f64) * map.scale[0] as f64;
     let sy_img = (tsl_render::minimap::MAP_HEIGHT / h as f64) * map.scale[1] as f64;
@@ -196,14 +648,16 @@ pub fn composite_207tel_ring_on_map_rgba(rgba: &mut [u8], width: u32, height: u3
         let wy = (oy + (iy as f64 + 0.5) * sy_img) as f32;
         for ix in ix0..=ix1 {
             let wx = (ox + (ix as f64 + 0.5) * sx_img) as f32;
-            let d_oct = oct_sdf(wx - cx, wy - cy, ring_ap);
-            let d_corr = box_sdf(wx - cx, wy - corr_cy, corr_hw, corr_hy);
-            let d_room = d_oct.min(d_corr);
+            let d_corr = box_sdf(wx - door_x, wy - corr_cy, corr_hw, corr_hy);
+            let d_lobby = box_sdf(wx - lob_cx, wy - lob_cy, lob_hx, lob_hy);
+            let d_arch = box_sdf(wx - arch_cx, wy - arch_cy, arch_hx, arch_hy);
+            let d_oct = oct_sdf(wx - oct_cx, wy - oct_cy, oct_ap);
+            let d_room = d_corr.min(d_lobby).min(d_arch).min(d_oct);
             let idx = (iy * w + ix) * 4;
             let px = &mut rgba[idx..idx + 4];
 
             // South of the Swoop Lounge north wall (`wy < -19.46`): ONLY punch open the
-            // doorway corridor floor so we erase the retail white wall stroke across the door
+            // secret bookcase doorway floor so we erase the retail white wall stroke across the
             // opening without painting any wall line inside the Swoop Lounge!
             if wy < -19.46 {
                 if d_corr <= 0.0 {
@@ -228,35 +682,70 @@ pub fn composite_207tel_ring_on_map_rgba(rgba: &mut [u8], width: u32, height: u3
                     (94.0 + grid) * wall_ao,
                     (90.0 + grid) * wall_ao,
                 ];
-                // Subtle octagon cage fight-mat floor markings inside the octagon chamber
-                if d_oct <= -0.35 {
+
+                // Chamber 1 Lobby / Workout Gym details (`X in [24.0..33.6], Y in [-18.8..-11.2]`)
+                if d_lobby <= 0.0 && d_oct > 0.0 {
+                    // Subtle sparring / workout gym floor mat on the west half
+                    let d_mat = box_sdf(wx - 26.55, wy + 14.95, 1.85, 2.35);
+                    if d_mat <= 0.0 {
+                        rgb = [
+                            (76.0 + grid * 0.5) * wall_ao,
+                            (82.0 + grid * 0.5) * wall_ao,
+                            (84.0 + grid * 0.5) * wall_ao,
+                        ];
+                        if d_mat > -0.18 {
+                            rgb = [132.0, 114.0, 82.0];
+                        }
+                    }
+                    // Subtle north-wall gym training rack / heavy-bag footprint markers
+                    let d_rack = box_sdf(wx - 30.8, wy + 11.85, 1.65, 0.35);
+                    if d_rack <= 0.0 {
+                        rgb = [118.0, 120.0, 116.0];
+                    }
+                    // Announcer / fighter registration bench near SE Lobby corner
+                    let d_desk = box_sdf(wx - 31.7, wy + 17.85, 1.15, 0.42);
+                    if d_desk <= 0.0 {
+                        rgb = [122.0, 116.0, 102.0];
+                    }
+                }
+
+                // Chamber 2 Enlarged 10m UFC Octagon fight-canvas mat + ochre cage ring + center emblem
+                if d_oct <= -0.32 {
                     rgb = [
-                        (76.0 + grid * 0.6) * wall_ao,
-                        (79.0 + grid * 0.6) * wall_ao,
-                        (78.0 + grid * 0.6) * wall_ao,
+                        (74.0 + grid * 0.55) * wall_ao,
+                        (78.0 + grid * 0.55) * wall_ao,
+                        (77.0 + grid * 0.55) * wall_ao,
                     ];
-                    // Muted weathered ochre outer cage boundary ring
-                    let ring_dist = (d_oct + 0.55).abs();
-                    if ring_dist < 0.18 {
-                        let t = 1.0 - (ring_dist / 0.18);
-                        rgb[0] = rgb[0] * (1.0 - t * 0.65) + 154.0 * (t * 0.65);
-                        rgb[1] = rgb[1] * (1.0 - t * 0.65) + 114.0 * (t * 0.65);
-                        rgb[2] = rgb[2] * (1.0 - t * 0.65) + 60.0 * (t * 0.65);
+                    // Weathered ochre octagonal cage boundary ring
+                    let ring_dist = (d_oct + 0.56).abs();
+                    if ring_dist < 0.20 {
+                        let t = 1.0 - (ring_dist / 0.20);
+                        rgb[0] = rgb[0] * (1.0 - t * 0.70) + 162.0 * (t * 0.70);
+                        rgb[1] = rgb[1] * (1.0 - t * 0.70) + 118.0 * (t * 0.70);
+                        rgb[2] = rgb[2] * (1.0 - t * 0.70) + 60.0 * (t * 0.70);
                     }
-                    // Subtle center octagon pit emblem
-                    let r = (wx - cx).hypot(wy - cy);
-                    let hub = (r - 1.15).abs();
-                    if hub < 0.16 {
-                        let t = 1.0 - (hub / 0.16);
-                        rgb[0] = rgb[0] * (1.0 - t * 0.55) + 132.0 * (t * 0.55);
-                        rgb[1] = rgb[1] * (1.0 - t * 0.55) + 136.0 * (t * 0.55);
-                        rgb[2] = rgb[2] * (1.0 - t * 0.55) + 134.0 * (t * 0.55);
+                    // Center UFC pit emblem ring + subtle inner hub dot
+                    let r = (wx - oct_cx).hypot(wy - oct_cy);
+                    let hub = (r - 1.25).abs();
+                    if hub < 0.17 {
+                        let t = 1.0 - (hub / 0.17);
+                        rgb[0] = rgb[0] * (1.0 - t * 0.62) + 144.0 * (t * 0.62);
+                        rgb[1] = rgb[1] * (1.0 - t * 0.62) + 132.0 * (t * 0.62);
+                        rgb[2] = rgb[2] * (1.0 - t * 0.62) + 104.0 * (t * 0.62);
+                    } else if r < 0.34 {
+                        rgb = [118.0, 108.0, 92.0];
                     }
                 }
-                // Crisp subtle internal blast-door threshold seam at `door_y` (`-19.50`)
-                if (wy - door_y).abs() < 0.13 && (wx - cx).abs() <= corr_hw {
-                    rgb = [148.0, 166.0, 162.0];
+
+                // Crisp subtle Secret Bookcase doorway threshold seam at `door_y` (`-19.30`)
+                if (wy - door_y).abs() < 0.13 && (wx - door_x).abs() <= corr_hw {
+                    rgb = [156.0, 144.0, 120.0];
                 }
+                // Crisp subtle East Archway threshold seam between Lobby and Octagon (`X = 33.90`)
+                if (wx - 33.90).abs() < 0.13 && (wy - arch_cy).abs() <= arch_hy {
+                    rgb = [146.0, 160.0, 156.0];
+                }
+
                 blend_px(px, rgb, 1.0);
             } else if d_room <= 0.34 {
                 // Crisp KOTOR II bright light-grey/white architectural wall outline (~2 px)
@@ -275,10 +764,10 @@ pub fn composite_207tel_ring_on_map_rgba(rgba: &mut [u8], width: u32, height: u3
     }
 }
 
-/// Ensures `lbl_map207tel` in `w.host` has the Octagonal Dueling Ring + connecting vestibule
-/// composited onto its in-memory RGBA texture (100% idempotent, suppressed in Classic Vanilla
-/// mode, never modifies retail files on disk). Used by BOTH HUD minimap (`gui_hud.rs`) AND
-/// full Area Map (`map_hider.rs`).
+/// Ensures `lbl_map207tel` in `w.host` has the 2-Chamber Underground Fight Dojo (Lobby/Workout Gym
+/// + East Archway + 10m UFC Octagon) composited onto its in-memory RGBA texture (100% idempotent,
+/// suppressed in Classic Vanilla mode, never modifies retail files on disk). Used by BOTH HUD
+/// minimap (`gui_hud.rs`) AND full Area Map (`map_hider.rs`).
 pub fn ensure_207tel_minimap_overlay(w: &mut MemWorld<crate::gui::ResHost>, area: &str) {
     if !area.eq_ignore_ascii_case("207tel") || tsl_sim::server::is_classic_vanilla_only() {
         return;
@@ -302,12 +791,22 @@ pub fn ensure_207tel_minimap_overlay(w: &mut MemWorld<crate::gui::ResHost>, area
         .flatten()
         .copied()
         .collect();
-    // Idempotency check: retail `lbl_map207tel` at the Octagon center (~(369, 42) in 512x256)
-    // is dark background (< 45 luma); once composited, floor luma is >= 70.
-    let probe_x = ((369 * width as usize) / 512).min(width as usize - 1);
-    let probe_y = ((42 * height as usize) / 256).min(height as usize - 1);
-    let pi = (probe_y * width as usize + probe_x) * 4;
-    if top_down[pi] >= 60 && top_down[pi + 1] >= 60 {
+    // Idempotency check: retail `lbl_map207tel` at BOTH Chamber 1 Lobby center and Chamber 2
+    // Octagon center is dark background (< 45 luma); once composited, both floors are >= 60.
+    let map = tel207_area_map();
+    let probe_painted = |wx: f32, wy: f32| -> bool {
+        let (ok, px, py) = map.map_pixel(wx, wy);
+        if !ok {
+            return false;
+        }
+        let ix = ((px as usize * width as usize) / 588).min(width as usize - 1);
+        let iy = ((py as usize * height as usize) / 294).min(height as usize - 1);
+        let pi = (iy * width as usize + ix) * 4;
+        top_down[pi] >= 60 && top_down[pi + 1] >= 60
+    };
+    if probe_painted(TEL207_DOJO_LOBBY_CENTER[0], TEL207_DOJO_LOBBY_CENTER[1])
+        && probe_painted(TEL207_DOJO_OCT_CENTER[0], TEL207_DOJO_OCT_CENTER[1])
+    {
         return;
     }
     composite_207tel_ring_on_map_rgba(&mut top_down, width, height);
@@ -562,6 +1061,53 @@ impl Hider {
 pub fn of_runner(w: &mut tsl_gui::mem::MemWorld<crate::gui::ResHost>, r: &tsl_sim::script::Runner, has_picture: bool) -> Hider {
     use tsl_world::ObjectId;
     let server = &r.server;
+    if has_picture && runner_in_module_074(r) {
+        let mut map = AreaMap::of(Some(&m074_map_fields()));
+        map.explore_all();
+        let party = &server.party.creatures;
+        for (i, &id) in party.iter().take(3).enumerate() {
+            if let Some(c) = server.area.as_ref().and_then(|a| a.creature(ObjectId(id))) {
+                let p = c.data.object.position();
+                map.set_member_location(i, p[0], p[1]);
+                if i == 0 {
+                    map.set_member_orientation(0, c.data.object.orientation());
+                }
+            }
+        }
+        let notes = vec![
+            Note {
+                id: 0x0074_0001,
+                position: tsl_sim::citadel_hangar_shop::YARD_EXIT_POS,
+                enabled: true,
+                text: b"South Charter Airlock (Exit to Citadel Station)".to_vec(),
+            },
+            Note {
+                id: 0x0074_0002,
+                position: tsl_sim::citadel_hangar_shop::YARD_MECHANIC_POS,
+                enabled: true,
+                text: b"Daro Talin - Chief Orbital Mechanic & Workshop".to_vec(),
+            },
+            Note {
+                id: 0x0074_0003,
+                position: tsl_sim::citadel_hangar_shop::YARD_TERMINAL_POS,
+                enabled: true,
+                text: b"Vehicle Sales & Upgrade Bay Terminal".to_vec(),
+            },
+            Note {
+                id: 0x0074_0004,
+                position: tsl_sim::citadel_hangar_shop::YARD_LAUNCH_POS,
+                enabled: true,
+                text: b"Orbital Launch Pad Control".to_vec(),
+            },
+            Note {
+                id: 0x0074_0005,
+                position: [220.0, -124.5, tsl_sim::citadel_hangar_shop::YARD_Z],
+                enabled: true,
+                text: b"5-Pad Orbital Vehicle Display Apron".to_vec(),
+            },
+        ];
+        return Hider::new(Some(map), notes, party.len());
+    }
     let are = tsl_formats::ResType::from_extension("are")
         .and_then(|ext| server.resman.read(&server.module.entry_area, ext).ok().flatten())
         .and_then(|d| tsl_formats::gff::Gff::parse(&d).ok());
@@ -768,6 +1314,19 @@ mod tests {
         assert_eq!((b[0].note, b[0].rect, b[0].pool), (1, [140, 110, 20, 20], None));
     }
 
+    fn write_rgba_png(path: &std::path::Path, width: u32, height: u32, top_down_rgba: &[u8]) {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).expect("create png output dir");
+        }
+        let file = std::fs::File::create(path).expect("create png file");
+        let w = std::io::BufWriter::new(file);
+        let mut encoder = png::Encoder::new(w, width, height);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.set_depth(png::BitDepth::Eight);
+        let mut writer = encoder.write_header().expect("write png header");
+        writer.write_image_data(top_down_rgba).expect("write png rgba");
+    }
+
     #[test]
     fn round10_207tel_area_map_renders_adjoining_octagon_dueling_ring_area() {
         let Some(game) = tsl_render::steam_install() else { return };
@@ -780,22 +1339,26 @@ mod tests {
         let fields = tsl_render::minimap::map_fields(&are.root).expect("207tel map fields");
         let mut m = AreaMap::of(Some(&fields));
 
-        // Verify the entire Octagon Dueling Ring (center, N/S/E/W edges, doorway) fits 100% INSIDE
-        // `lbl_map207tel` (`map_pixel` returns `ok == true` for every point inside the cage)!
+        // Verify the entire 2-Chamber Fight Dojo (Secret Bookcase doorway, Chamber 1 Lobby/Gym,
+        // East Archway, and Chamber 2 10m UFC Octagon N/S/E/W edges) fits 100% INSIDE `lbl_map207tel`!
         for [wx, wy] in [
-            [tsl_sim::phase_a::TEL_RING_DOOR_POS[0], tsl_sim::phase_a::TEL_RING_DOOR_POS[1]],
-            [tsl_sim::phase_a::TEL_RING_CENTER[0], tsl_sim::phase_a::TEL_RING_CENTER[1]],
-            [tsl_sim::phase_a::TEL_RING_CENTER[0], tsl_sim::phase_a::TEL_RING_CENTER[1] + 4.6],
-            [tsl_sim::phase_a::TEL_RING_CENTER[0], tsl_sim::phase_a::TEL_RING_CENTER[1] - 4.6],
-            [tsl_sim::phase_a::TEL_RING_CENTER[0] - 4.6, tsl_sim::phase_a::TEL_RING_CENTER[1]],
-            [tsl_sim::phase_a::TEL_RING_CENTER[0] + 4.6, tsl_sim::phase_a::TEL_RING_CENTER[1]],
+            TEL207_DOJO_DOOR_XY,
+            TEL207_DOJO_LOBBY_CENTER,
+            [24.2, -18.6],
+            [33.4, -11.4],
+            TEL207_DOJO_ARCH_CENTER,
+            TEL207_DOJO_OCT_CENTER,
+            [TEL207_DOJO_OCT_CENTER[0], TEL207_DOJO_OCT_CENTER[1] + 4.8],
+            [TEL207_DOJO_OCT_CENTER[0], TEL207_DOJO_OCT_CENTER[1] - 4.8],
+            [TEL207_DOJO_OCT_CENTER[0] - 4.8, TEL207_DOJO_OCT_CENTER[1]],
+            [TEL207_DOJO_OCT_CENTER[0] + 4.8, TEL207_DOJO_OCT_CENTER[1]],
         ] {
             let (ok, px, py) = m.map_pixel(wx, wy);
-            assert!(ok && px > 0 && px < 588 && py > 0 && py < 294, "ring point ({wx},{wy}) must fit inside 588x294 map, got ({ok},{px},{py})");
+            assert!(ok && px > 0 && px < 588 && py > 0 && py < 294, "dojo point ({wx},{wy}) must fit inside 588x294 map, got ({ok},{px},{py})");
         }
 
-        // Calling `set_picture` with `lbl_map207tel` composites the new Octagonal Dueling Ring
-        // room + crisp KOTOR II wall outline onto the in-memory texture (leaving retail disk untouched).
+        // Calling `set_picture` with `lbl_map207tel` composites the 2-Chamber Fight Dojo
+        // (Lobby/Gym + East Archway + 10m UFC Octagon) onto the in-memory texture.
         let mut resref = [0u8; 16];
         resref[..13].copy_from_slice(b"lbl_map207tel");
         set_picture(&mut w, img, &resref).unwrap();
@@ -811,30 +1374,104 @@ mod tests {
             let idx = (iy_bot * tw + ix) * 4;
             [bottom_up[idx], bottom_up[idx + 1], bottom_up[idx + 2], bottom_up[idx + 3]]
         };
-        // Octagon interior floor painted (~76..95 slate grey), wall outline bright (~200+ light grey),
-        // and doorway corridor cleanly open!
-        let ctr_px = pixel_at_world(tsl_sim::phase_a::TEL_RING_CENTER[0], tsl_sim::phase_a::TEL_RING_CENTER[1]);
-        assert!(ctr_px[0] >= 65 && ctr_px[1] >= 65 && ctr_px[2] >= 65, "Octagon center floor must be painted: {ctr_px:?}");
-        let wall_px = pixel_at_world(tsl_sim::phase_a::TEL_RING_CENTER[0], tsl_sim::phase_a::TEL_RING_CENTER[1] + 5.12);
-        assert!(wall_px[0] >= 170 && wall_px[1] >= 170, "Octagon north wall outline must be crisp bright grey: {wall_px:?}");
-        let corr_px = pixel_at_world(tsl_sim::phase_a::TEL_RING_DOOR_POS[0], tsl_sim::phase_a::TEL_RING_DOOR_POS[1] + 0.8);
-        assert!(corr_px[0] >= 65 && corr_px[1] >= 65, "Vestibule corridor floor must be painted: {corr_px:?}");
+        // Chamber 1 Lobby floor, East Archway floor, Chamber 2 Octagon center floor, Octagon north wall,
+        // and Secret Bookcase doorway corridor must all be crisply painted!
+        let lob_px = pixel_at_world(TEL207_DOJO_LOBBY_CENTER[0], TEL207_DOJO_LOBBY_CENTER[1]);
+        assert!(lob_px[0] >= 65 && lob_px[1] >= 65 && lob_px[2] >= 65, "Chamber 1 Lobby floor must be painted: {lob_px:?}");
+        let arch_px = pixel_at_world(TEL207_DOJO_ARCH_CENTER[0], TEL207_DOJO_ARCH_CENTER[1]);
+        assert!(arch_px[0] >= 65 && arch_px[1] >= 65, "East Archway floor must be painted: {arch_px:?}");
+        let oct_px = pixel_at_world(TEL207_DOJO_OCT_CENTER[0], TEL207_DOJO_OCT_CENTER[1]);
+        assert!(oct_px[0] >= 65 && oct_px[1] >= 65 && oct_px[2] >= 65, "Chamber 2 Octagon floor must be painted: {oct_px:?}");
+        let wall_px = pixel_at_world(TEL207_DOJO_OCT_CENTER[0], TEL207_DOJO_OCT_CENTER[1] + 5.14);
+        assert!(wall_px[0] >= 170 && wall_px[1] >= 170, "Chamber 2 Octagon north wall outline must be crisp bright grey: {wall_px:?}");
+        let corr_px = pixel_at_world(TEL207_DOJO_DOOR_XY[0], TEL207_DOJO_DOOR_XY[1] + 0.8);
+        assert!(corr_px[0] >= 65 && corr_px[1] >= 65, "Secret Bookcase corridor floor must be painted: {corr_px:?}");
+
+        // Optional visual proof render dump when `PR_W7_MAP_PROOF_DIR` is set.
+        if let Ok(dir) = std::env::var("PR_W7_MAP_PROOF_DIR") {
+            let row_bytes = tw * 4;
+            let top_down: Vec<u8> = bottom_up.chunks_exact(row_bytes).rev().flatten().copied().collect();
+            write_rgba_png(&std::path::Path::new(&dir).join("lbl_map207tel_2chamber.png"), tw as u32, th as u32, &top_down);
+        }
 
         // Fog-of-war naturally conceals the Octagon when unexplored, and uncovers it when visited!
-        assert!(!m.is_world_point_explored(tsl_sim::phase_a::TEL_RING_CENTER[0], tsl_sim::phase_a::TEL_RING_CENTER[1]));
-        m.set_world_point_explored(tsl_sim::phase_a::TEL_RING_CENTER[0], tsl_sim::phase_a::TEL_RING_CENTER[1], 1);
-        assert!(m.is_world_point_explored(tsl_sim::phase_a::TEL_RING_CENTER[0], tsl_sim::phase_a::TEL_RING_CENTER[1]));
-        m.set_member_location(0, tsl_sim::phase_a::TEL_RING_CENTER[0], tsl_sim::phase_a::TEL_RING_CENTER[1]);
+        assert!(!m.is_world_point_explored(TEL207_DOJO_OCT_CENTER[0], TEL207_DOJO_OCT_CENTER[1]));
+        m.set_world_point_explored(TEL207_DOJO_OCT_CENTER[0], TEL207_DOJO_OCT_CENTER[1], 1);
+        assert!(m.is_world_point_explored(TEL207_DOJO_OCT_CENTER[0], TEL207_DOJO_OCT_CENTER[1]));
+        m.set_member_location(0, TEL207_DOJO_OCT_CENTER[0], TEL207_DOJO_OCT_CENTER[1]);
         let h = Hider::new(Some(m), Vec::new(), 1);
         let d = draw_object(&mut w, object, Some(img), &h, (10, 20, 588, 294)).unwrap();
         assert!(d.iter().any(|x| matches!(x, Draw::Image { name, .. } if name == b"lbl_map207tel")));
         assert!(d.iter().any(|x| matches!(x, Draw::Image { name, .. } if name == b"mm_barrow")));
     }
+
+    #[test]
+    fn m074_procedural_map_renders_two_zones_five_pads_and_cyan_forcefield() {
+        assert!(is_in_module_074_area("201tel", 220.0, -140.0));
+        assert!(is_in_module_074_area("202TEL", 206.0, -124.5));
+        assert!(!is_in_module_074_area("201tel", 66.45, -42.90));
+        assert!(!is_in_module_074_area("207tel", 220.0, -140.0));
+
+        let mut map = AreaMap::of(Some(&m074_map_fields()));
+        map.explore_all();
+        assert!(map.has_map());
+        // Verify isotropic 1:1 world scale and that every Zone 1/2 landmark fits inside 588x294.
+        assert!((map.scale[0].abs() - map.scale[1].abs()).abs() < 1e-4, "M074 map must be isotropic: {:?}", map.scale);
+        for [wx, wy] in [
+            [220.0, -152.6],
+            [215.6, -143.2],
+            [220.0, -141.4],
+            [220.0, -136.8],
+            [206.0, -124.5],
+            [213.0, -124.5],
+            [220.0, -124.5],
+            [227.0, -124.5],
+            [234.0, -124.5],
+            [220.0, -116.0],
+        ] {
+            let (ok, px, py) = map.map_pixel(wx, wy);
+            assert!(ok && px > 0 && px < 588 && py > 0 && py < 294, "M074 point ({wx},{wy}) out of bounds: ({ok},{px},{py})");
+            assert!(map.is_world_point_explored(wx, wy), "M074 point ({wx},{wy}) must be explored");
+        }
+
+        let rgba = render_m074_map_rgba(512, 256);
+        assert_eq!(rgba.len(), 512 * 256 * 4);
+        let sample = |wx: f32, wy: f32| -> [u8; 4] {
+            let (ok, px, py) = map.map_pixel(wx, wy);
+            assert!(ok);
+            let ix = ((px as usize) * 512 / 588).min(511);
+            let iy = ((py as usize) * 256 / 294).min(255);
+            let idx = (iy * 512 + ix) * 4;
+            [rgba[idx], rgba[idx + 1], rgba[idx + 2], rgba[idx + 3]]
+        };
+        // Zone 1 concourse floor painted, Zone 2 apron floor painted, all 5 ship silhouettes brighter
+        // than dark pad surround, glowing cyan forcefield strongly cyan-dominant at Y = -116.0!
+        let z1 = sample(220.0, -148.0);
+        assert!(z1[0] >= 80 && z1[1] >= 85, "Zone 1 concourse floor must be bright slate: {z1:?}");
+        let ff = sample(220.0, -116.0);
+        assert!(ff[2] >= 220 && ff[1] >= 200, "North Launch Bay forcefield must glow cyan: {ff:?}");
+        for pad_x in [206.0f32, 213.0, 220.0, 227.0, 234.0] {
+            let ship = sample(pad_x, -124.5);
+            assert!(ship[0].max(ship[1]).max(ship[2]) >= 95, "Ship silhouette on pad {pad_x} must stand out: {ship:?}");
+        }
+        let wall_w = sample(201.82, -126.0);
+        assert!(wall_w[0] >= 180 && wall_w[1] >= 180, "Apron west wall must have crisp KOTOR white stroke: {wall_w:?}");
+
+        if let Ok(dir) = std::env::var("PR_W7_MAP_PROOF_DIR") {
+            write_rgba_png(&std::path::Path::new(&dir).join("lbl_map_m074.png"), 512, 256, &rgba);
+        }
+
+        // Verify `set_picture` registers `lbl_map_m074` in ResHost without modifying disk.
+        let Some(game) = tsl_render::steam_install() else { return };
+        let mut w = crate::gui::Gui::world(&game, None, 800, 600).expect("the GUI's world");
+        let img = new_image(&mut w).unwrap();
+        let mut resref = [0u8; 16];
+        resref[..M074_MAP_TEXTURE.len()].copy_from_slice(M074_MAP_TEXTURE.as_bytes());
+        set_picture(&mut w, img, &resref).unwrap();
+        assert!(w.host.texture_exists(M074_MAP_TEXTURE));
+    }
 }
 
 #[cfg(test)]
 mod image_tests {
-    use super::*;
-
-
 }
