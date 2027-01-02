@@ -7042,6 +7042,19 @@ struct CompanionRuntime {
     current_hp: i16,
 }
 
+/// Per-companion `JediSupportAiController` (`AISTATE = 13`) state keyed by `sim_id` (Entry #132 #2).
+struct CompanionSupportState {
+    ai_state: u8,
+    max_hp: i16,
+    current_fp: i16,
+    max_fp: i16,
+    alignment: u8,
+    armor_restricts_force: bool,
+    known_power_ids: Vec<u16>,
+    known_support_spells: Vec<tsl_render::jedi_support_ai::SupportSpellSpec>,
+    controller: tsl_render::jedi_support_ai::JediSupportAiController,
+}
+
 /// Returns crisp, weapon-matched blaster shooting animation candidates for an AI party companion
 /// (prioritizing authored 0.47-0.93s Gun-Fu clips in `s_redeemed_combat.mdl`, falling back to
 /// authentic retail `s_male02` pistol `b5a*` / dual `b6a*` / rifle `b7a*` / droid `b0a*` clips!).
@@ -8443,8 +8456,13 @@ pub struct RedeemedPlaytest {
     custom_combo_loadout: Option<tsl_render::gui_combo_builder::ComboLoadout>,
     /// Current 0..4 light-chain cursor when executing a saved custom combo loadout.
     custom_combo_step: usize,
+    /// Per-companion `JediSupportAiController` (`AISTATE = 13`) states keyed by `sim_id` (Entry #132 #2).
+    companion_support_states: HashMap<u32, CompanionSupportState>,
     /// Party member sim IDs already KO'd during the current `207tel` Fight Dojo Party Relay bout (Entry #125).
     telos_relay_ko_ids: HashSet<u32>,
+    /// True strictly while a `207tel` Fight Dojo Party Relay bout (`PR_UFC_RLY_MASK & 0x40 != 0`)
+    /// is active (strictly `false` for single-fighter cage bouts even when companions are in party!).
+    telos_relay_bout: bool,
     /// Latched on `207tel` Party Relay KO handoff so `play.player.pos` snaps immediately to the incoming
     /// relay contestant's Octagon corner (`TEL_RING_CORNER_CHALLENGER`) or Dojo lounge recovery spot.
     pending_telos_relay_snap: bool,
@@ -13605,7 +13623,9 @@ impl RedeemedPlaytest {
             floating_damage_numbers_enabled: true,
             custom_combo_loadout: None,
             custom_combo_step: 0,
+            companion_support_states: HashMap::new(),
             telos_relay_ko_ids: HashSet::new(),
+            telos_relay_bout: false,
             pending_telos_relay_snap: false,
             active_preset,
             weapon_kind,
@@ -14107,7 +14127,10 @@ impl RedeemedPlaytest {
         let int_crit_steps = tsl_rules::combat::int_critical_threat_bonus(
             CharacterCombatStats::ability_mod(self.stats.effective_int()),
         );
-        let style_crit_steps = (style_desc.crit_threat_delta * 20.0).round() as i32;
+        // Use `.trunc()` so EchaniBoxing's 0.04 flavor delta (0.8) adds 0 d20 steps (keeping
+        // Lv 1-3 Echani unarmed at exact 5% INT 10 / 10% INT 12), while Ataru +0.05 -> +1,
+        // Juyo +0.12 -> +2, Soresu -0.05 -> -1!
+        let style_crit_steps = (style_desc.crit_threat_delta * 20.0).trunc() as i32;
         let cryo_crit_steps = self
             .enemies
             .get(e_idx)
@@ -14515,29 +14538,6 @@ impl RedeemedPlaytest {
         }
     }
 
-    /// Syncs saved custom combo chains (`PR_CMB_*` `Image::extended` keys) from `GLOBALVARS.res`
-    /// so saved Combo Builder loadouts execute live in Redeemed Action Combat.
-    pub fn sync_custom_combo_loadout_from_globals(
-        &mut self,
-        globals: &tsl_nwscript::commands::globals::Image,
-    ) -> bool {
-        let catalog = tsl_render::combo_hitbox_preview::MoveCatalog::from_catalog_and_toml(
-            Some(&self.catalog),
-            None,
-        );
-        if let Some(loadout) =
-            tsl_render::gui_combo_builder::load_combo_loadout_from_globals(globals, &catalog)
-        {
-            self.custom_combo_loadout = Some(loadout);
-            self.custom_combo_step = 0;
-            true
-        } else {
-            self.custom_combo_loadout = None;
-            self.custom_combo_step = 0;
-            false
-        }
-    }
-
     /// Resolves the custom Combo Builder clip ID for `(self.weapon_kind, step_idx, heavy)` when
     /// a saved custom loadout is active and the clip exists in the live animation catalog.
     pub fn resolve_custom_combo_clip(&self, step_idx: usize, heavy: bool) -> Option<&str> {
@@ -14667,6 +14667,9 @@ impl RedeemedPlaytest {
     /// True when the active `207tel` Fight Dojo cage bout still has at least one conscious party
     /// member ready to step into the Octagon as the next relay contestant (Entry #125 Major #1).
     fn is_telos_dojo_relay_next_available(&self) -> bool {
+        if !self.telos_relay_bout {
+            return false;
+        }
         let in_207tel = self.current_area_resref.eq_ignore_ascii_case("207tel")
             || self.enemies.iter().any(|e| {
                 e.active && e.cage_fighter_tier > 0 && {
@@ -15013,9 +15016,10 @@ impl RedeemedPlaytest {
                     if let Some(step) = order.charge_step {
                         let raw_d = Vec3::from(step.move_delta);
                         if raw_d.truncate().length_squared() > 1e-6 {
-                            let e_z = self.enemies[ei].pos.z;
+                            let prev_pos = self.enemies[ei].pos;
+                            let e_z = prev_pos.z;
                             let clamped = clamp_move_with_obstacles(
-                                self.enemies[ei].pos,
+                                prev_pos,
                                 Vec3::new(raw_d.x, raw_d.y, 0.0),
                                 0.42,
                                 &self.walkmesh,
@@ -15024,6 +15028,37 @@ impl RedeemedPlaytest {
                                 &|x, y| self.walkmesh.ground_height_near(x, y, e_z, 1.2),
                             );
                             self.enemies[ei].pos = clamped;
+                            let act_len = (clamped - prev_pos).truncate().length();
+                            if act_len > 0.004 {
+                                let e_inst = self.enemies[ei].instance;
+                                let mdl_name = scene
+                                    .instances
+                                    .get(e_inst)
+                                    .map_or("", |inst| inst.placed.model.as_str());
+                                if !is_thruster_or_hover_droid(
+                                    mdl_name,
+                                    self.enemies[ei].archetype,
+                                    self.enemies[ei].is_droid,
+                                ) {
+                                    let is_creature_rig = self.enemies[ei].is_droid
+                                        || self.enemies[ei].is_beast
+                                        || self.enemies[ei].is_turret;
+                                    let (run_cands, run_rate) = combat_enemy_run_anim_and_rate(
+                                        self.enemies[ei].is_floating_saber,
+                                        is_creature_rig,
+                                        self.enemies[ei].is_droid,
+                                        act_len / dt.max(1e-4),
+                                    );
+                                    set_enemy_animation_snappy_ex(
+                                        scene, e_inst, run_cands, 0.10, false, run_rate, false,
+                                    );
+                                }
+                                scene.set_transform(
+                                    e_inst,
+                                    self.enemies[ei].pos,
+                                    self.enemies[ei].facing - std::f32::consts::FRAC_PI_2,
+                                );
+                            }
                         }
                         if let Some(yaw) = step.facing_yaw
                             && yaw.is_finite()
@@ -15326,7 +15361,7 @@ impl RedeemedPlaytest {
                 && (self.lb_hold_s >= LB_HOLD_OPEN_S || stick_active || dpad_now.is_some() || rb_now)
             {
                 self.lb_wheel_armed = true;
-                self.open_layered_style_wheel(self.wheel.page);
+                self.open_layered_style_wheel(StyleWheelPage::WeaponForms);
                 tsl_render::sound_calls::push(tsl_render::sound_calls::Call::OneShot2d {
                     sound: "gui_open".to_string(),
                     group: 2,
@@ -17287,11 +17322,14 @@ impl RedeemedPlaytest {
             if swapped_actor {
                 self.pc_is_droid = false;
             }
-            let dex_mod = CharacterCombatStats::ability_mod(self.stats.effective_dex());
-            let est_armor_ac = self.sim_pc_ac.map(|ac| (ac - 10 - dex_mod).max(0));
-            self.set_equipped_armor_item_mask(
-                tsl_render::force_wheel::armor_item_mask_from_body_model(&skeleton.name, est_armor_ac),
-            );
+            // In live campaign (`has_sim_snapshot == true`), `SimPartySnapshot::pc_armor_item_mask`
+            // is authoritative from slot `0x02` (never overwrite with AC heuristics that false-positive
+            // on Miner Uniform + Battle Precognition!). Only infer from body model in standalone arena.
+            if !self.has_sim_snapshot {
+                self.set_equipped_armor_item_mask(
+                    tsl_render::force_wheel::armor_item_mask_from_body_model(&skeleton.name, None),
+                );
+            }
         }
         self.chain_scales = self.pack.registry.chain_animation_scales(&chain);
         let anim_scale = self.chain_scales.get(1).copied().unwrap_or_else(|| {
@@ -17624,10 +17662,11 @@ impl RedeemedPlaytest {
         self.solo_ring_bout = snap.solo_ring_bout || snap.unarmed_ring_bout || snap.polar_vision_active;
         let was_unarmed_ring = self.unarmed_ring_bout;
         self.unarmed_ring_bout = snap.unarmed_ring_bout;
+        self.telos_relay_bout = snap.telos_relay_bout;
         if !self.unarmed_ring_bout || !was_unarmed_ring {
             self.telos_relay_ko_ids.clear();
         }
-        if self.unarmed_ring_bout && pc_changed {
+        if self.telos_relay_bout && pc_changed {
             // Party Relay handoff switched controlled PC inside `207tel` Octagon: snap `play.player.pos`
             // cleanly onto the newly active fighter's corner position on the very next frame!
             self.pending_telos_relay_snap = true;
@@ -17681,6 +17720,13 @@ impl RedeemedPlaytest {
         }
         self.pc_stealth_run = snap.pc_stealth_run;
         self.pc_stealth_skill = snap.pc_stealth_skill;
+        // Entry #144 (Blocker #7): Exact slot `0x02` chest armor mask from `tsl-sim` (Miner Uniform & robes = 0!).
+        self.set_equipped_armor_item_mask(snap.pc_armor_item_mask);
+        // Entry #129 (Blocker #5): Live saved Combo Builder custom chain loadout (`PR_CMB_*` globals).
+        if self.custom_combo_loadout != snap.custom_combo_loadout {
+            self.custom_combo_loadout = snap.custom_combo_loadout.clone();
+            self.custom_combo_step = 0;
+        }
 
         // Sync always-on equipped Energy / Melee Shield from forearm/droid equipment slots!
         if !bare_arena_standin {
@@ -18786,6 +18832,36 @@ impl RedeemedPlaytest {
                         current_hp: live_hp,
                     });
                 }
+                // Entry #132 #2: Sync `JediSupportAiController` (`AISTATE = 13`) metadata & known spells.
+                let support_entry = self
+                    .companion_support_states
+                    .entry(c.sim_id)
+                    .or_insert_with(|| CompanionSupportState {
+                        ai_state: c.ai_state,
+                        max_hp: c.max_hp.max(1),
+                        current_fp: c.current_fp.max(0),
+                        max_fp: c.max_fp.max(c.current_fp).max(0),
+                        alignment: c.alignment,
+                        armor_restricts_force: c.armor_restricts_force,
+                        known_power_ids: Vec::new(),
+                        known_support_spells: Vec::new(),
+                        controller: tsl_render::jedi_support_ai::JediSupportAiController::default(),
+                    });
+                support_entry.ai_state = c.ai_state;
+                support_entry.max_hp = c.max_hp.max(1);
+                support_entry.current_fp = c.current_fp.max(0);
+                support_entry.max_fp = c.max_fp.max(c.current_fp).max(0);
+                support_entry.alignment = c.alignment;
+                support_entry.armor_restricts_force = c.armor_restricts_force;
+                if support_entry.known_power_ids != c.known_powers {
+                    support_entry.known_power_ids = c.known_powers.clone();
+                    support_entry.known_support_spells =
+                        tsl_render::jedi_support_ai::kotor2_known_spells_from_ids(
+                            &c.known_powers,
+                            i32::from(c.alignment),
+                            support_entry.controller.config().fp_cost_mult,
+                        );
+                }
             }
             for b in &self.companion_brains {
                 if !active_sim_ids.contains(&b.sim_id) {
@@ -18793,6 +18869,8 @@ impl RedeemedPlaytest {
                 }
             }
             self.companion_brains.retain(|b| active_sim_ids.contains(&b.sim_id));
+            self.companion_support_states
+                .retain(|id, _| active_sim_ids.contains(id));
             self.active_combat_companion_poses
                 .retain(|(id, _, _)| active_sim_ids.contains(id));
         }
@@ -19105,6 +19183,56 @@ impl RedeemedPlaytest {
 
         let mut pending_bolts: Vec<(Vec3, usize, i32, bool, bool, &'static str, WeaponBoltStyle)> = Vec::new();
         let mut pending_melee: Vec<(usize, usize, &'static str, i32, f32, bool, &'static str)> = Vec::new();
+        let mut pending_support_casts: Vec<(u32, usize, Vec3, tsl_render::jedi_support_ai::ConsularTacticalDecision)> =
+            Vec::new();
+        let leader_sim_id = self.last_synced_pc_id.unwrap_or(0);
+        let mut support_allies: Vec<tsl_render::jedi_support_ai::SupportAllySnapshot> =
+            Vec::with_capacity(self.companion_brains.len() + 1);
+        support_allies.push(tsl_render::jedi_support_ai::SupportAllySnapshot {
+            sim_id: leader_sim_id,
+            pos: play.player.pos.to_array(),
+            hp: self.stats.hp.round().max(0.0) as i32,
+            max_hp: self.stats.max_hp.round().max(1.0) as i32,
+            is_leader: true,
+            alive: !self.player_dead && self.stats.hp > 0.0,
+            conscious: !self.player_dead && self.stats.hp > 0.0,
+        });
+        for c in &self.companion_brains {
+            let max_hp = self
+                .companion_support_states
+                .get(&c.sim_id)
+                .map_or(i32::from(c.current_hp.max(1)), |s| i32::from(s.max_hp.max(1)));
+            support_allies.push(tsl_render::jedi_support_ai::SupportAllySnapshot {
+                sim_id: c.sim_id,
+                pos: c.brain.pos.to_array(),
+                hp: i32::from(c.current_hp.max(0)),
+                max_hp,
+                is_leader: false,
+                alive: c.current_hp > 0,
+                conscious: c.current_hp > 0,
+            });
+        }
+        let support_enemies: Vec<tsl_render::jedi_support_ai::SupportEnemySnapshot> = self
+            .enemies
+            .iter()
+            .filter(|e| e.archetype != EnemyArchetype::TrainingDummy)
+            .map(|e| tsl_render::jedi_support_ai::SupportEnemySnapshot {
+                sim_id: e.sim_id.unwrap_or(e.instance as u32),
+                pos: e.pos.to_array(),
+                hp: e.hp,
+                max_hp: e.max_hp,
+                alive: e.is_alive()
+                    && (!e.is_plot
+                        || (self.sim_in_combat && e.name.to_ascii_lowercase().contains("sion"))),
+                aggroed: e.aggro == EnemyAggroState::Aggro,
+                is_droid: e.is_droid,
+                force_immune: false,
+                crowd_controlled: e.stun_s > 0.0 || e.insanity_s > 0.0 || e.guard_broken_s > 0.0,
+                debuffed: e.plague_s > 0.0 || e.shocked_s > 0.0,
+                has_force_buffs: e.has_active_buffs,
+                has_los: e.has_clear_sight(),
+            })
+            .collect();
         let smooth_yaw = |cur: f32, target: f32, rate: f32| -> f32 {
             let diff = (target - cur + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
             cur + diff * (dt * rate).min(1.0)
@@ -19140,6 +19268,123 @@ impl RedeemedPlaytest {
                 if comp.evade_rem_s <= 0.0 {
                     comp.evade_vel = Vec2::ZERO;
                 }
+            }
+
+            // Entry #132 #2: Live Redeemed `JediSupportAiController` (`AISTATE = 13`) for Force-caster companions!
+            let mut handled_by_jedi_support = false;
+            if let Some(sup) = self.companion_support_states.get_mut(&comp.sim_id)
+                && tsl_render::jedi_support_ai::is_jedi_support_style(u16::from(sup.ai_state))
+                && !sup.known_support_spells.is_empty()
+            {
+                use tsl_render::jedi_support_ai::{
+                    ConsularTacticalDecision, SupportCasterSnapshot, buff_slot,
+                };
+                sup.controller
+                    .sync_buff_remaining(buff_slot::VALOR, self.stats.force_valor_s);
+                sup.controller
+                    .sync_buff_remaining(buff_slot::FORCE_SPEED, self.stats.force_speed_s);
+                sup.controller
+                    .sync_buff_remaining(buff_slot::ENERGY_RESISTANCE, self.stats.energy_res_s);
+                sup.controller
+                    .sync_buff_remaining(buff_slot::FORCE_RESISTANCE, self.stats.force_res_s);
+                let caster_snap = SupportCasterSnapshot {
+                    sim_id: comp.sim_id,
+                    ai_style: u16::from(sup.ai_state),
+                    pos: comp.brain.pos.to_array(),
+                    facing_yaw: comp.brain.facing_rad,
+                    hp: i32::from(comp.current_hp.max(0)),
+                    max_hp: i32::from(sup.max_hp.max(1)),
+                    fp: f32::from(sup.current_fp.max(0)),
+                    max_fp: f32::from(sup.max_fp.max(1)),
+                    alignment: i32::from(sup.alignment),
+                    alive: comp.current_hp > 0,
+                    incapacitated: comp.action_anim_s > 0.0 || comp.evade_rem_s > 0.0,
+                    in_dialog: self.overlay_in_dialog,
+                    combat_active: self.combat_mode,
+                    armor_restricts_force: sup.armor_restricts_force,
+                    has_grenades: false,
+                };
+                let decision = sup.controller.tick(
+                    dt,
+                    &caster_snap,
+                    &sup.known_support_spells,
+                    &support_allies,
+                    &support_enemies,
+                );
+                match decision {
+                    ConsularTacticalDecision::CastPartyBuff { fp_cost, .. }
+                    | ConsularTacticalDecision::CastPartyHeal { fp_cost, .. }
+                    | ConsularTacticalDecision::CastOffensiveOrCc { fp_cost, .. } => {
+                        handled_by_jedi_support = true;
+                        let fp_spent = fp_cost.round().max(0.0) as i16;
+                        sup.current_fp = (sup.current_fp - fp_spent).max(0);
+                        comp.action_anim_s = 0.65;
+                        let cast_clips: &[&str] = if matches!(
+                            decision,
+                            ConsularTacticalDecision::CastOffensiveOrCc { .. }
+                        ) {
+                            &["castout1", "castout2", "g2r1"]
+                        } else {
+                            &["castself", "castout1", "g2r1"]
+                        };
+                        if scene
+                            .play_once(comp.scene_inst, cast_clips, &["g2r1", "pause1"], &[])
+                            .is_none()
+                        {
+                            set_enemy_animation_snappy(scene, comp.scene_inst, cast_clips, 0.08);
+                        }
+                        pending_support_casts.push((comp.sim_id, comp.scene_inst, comp.brain.pos, decision));
+                    }
+                    ConsularTacticalDecision::HoldMidRangeStandOff {
+                        desired_pos,
+                        face_yaw_rad,
+                    } => {
+                        handled_by_jedi_support = true;
+                        let prev_p = comp.brain.pos;
+                        let mut moved_sup = false;
+                        if comp.action_anim_s <= 0.0 && comp.evade_rem_s <= 0.0 {
+                            let to_dst = (Vec3::from(desired_pos) - prev_p).truncate();
+                            if to_dst.length() > 0.35 {
+                                let step = to_dst.clamp_length_max(4.4 * dt);
+                                let next = clamp_move_with_obstacles(
+                                    prev_p,
+                                    Vec3::new(step.x, step.y, 0.0),
+                                    0.40,
+                                    &self.walkmesh,
+                                    &self.closed_door_boxes,
+                                    &self.solid_placeable_obstacles,
+                                    &|x, y| self.walkmesh.ground_height_near(x, y, prev_p.z, 1.2),
+                                );
+                                comp.brain.pos = next;
+                                moved_sup = (next - prev_p).truncate().length_squared() > 1e-5;
+                            }
+                        }
+                        if face_yaw_rad.is_finite() {
+                            comp.brain.facing_rad = smooth_yaw(comp.brain.facing_rad, face_yaw_rad, 11.0);
+                        }
+                        if comp.action_anim_s <= 0.0 {
+                            if moved_sup {
+                                set_enemy_animation_snappy(scene, comp.scene_inst, &["run", "walk"], 0.12);
+                            } else {
+                                let ready = companion_ready_stance_clips(comp.brain.role, comp.ranged_wield);
+                                set_enemy_animation_snappy(scene, comp.scene_inst, ready, 0.14);
+                            }
+                        }
+                    }
+                    ConsularTacticalDecision::FallbackWeaponAttack { .. }
+                    | ConsularTacticalDecision::GrenadierSupport { .. }
+                    | ConsularTacticalDecision::DeferToStyleOrIdle => {}
+                }
+            }
+            if handled_by_jedi_support {
+                scene.set_transform(
+                    comp.scene_inst,
+                    comp.brain.pos,
+                    comp.brain.facing_rad - std::f32::consts::FRAC_PI_2,
+                );
+                self.active_combat_companion_poses
+                    .push((comp.sim_id, comp.brain.pos, comp.brain.facing_rad));
+                continue;
             }
 
             let comp_buff = self.character_buffs.get(&comp.sim_id).copied().unwrap_or_default();
@@ -19283,6 +19528,11 @@ impl RedeemedPlaytest {
                     }
                 }
             }
+            if !moved_this_frame && comp.action_anim_s > 0.0 && comp.evade_rem_s <= 0.0 {
+                // Entry #145: Even if `brain.update` shifted `pos` without emitting `MoveTo`,
+                // never translate a companion mid-swing or mid-cast (zero skating!).
+                comp.brain.pos = prev_pos;
+            }
             if !moved_this_frame && comp.action_anim_s <= 0.0 && comp.evade_rem_s <= 0.0 {
                 let ready = companion_ready_stance_clips(comp.brain.role, comp.ranged_wield);
                 set_enemy_animation_snappy(scene, comp.scene_inst, ready, 0.16);
@@ -19294,6 +19544,147 @@ impl RedeemedPlaytest {
             );
             self.active_combat_companion_poses
                 .push((comp.sim_id, comp.brain.pos, comp.brain.facing_rad));
+        }
+
+        // Entry #132 #2: Dispatch live `JediSupportAiController` (`AISTATE = 13`) casts!
+        for (caster_sim_id, caster_inst, caster_pos, decision) in pending_support_casts {
+            use tsl_render::jedi_support_ai::ConsularTacticalDecision;
+            if let Some(sup) = self.companion_support_states.get(&caster_sim_id)
+                && let Some(c) = self.companion_brains.iter().find(|c| c.sim_id == caster_sim_id)
+            {
+                self.pending_outgoing_vitals
+                    .push_back((caster_sim_id, c.current_hp, sup.current_fp));
+            }
+            match decision {
+                ConsularTacticalDecision::CastPartyBuff { spell_id, .. } => {
+                    let dur = 24.0f32;
+                    match spell_id {
+                        17 | 18 | 19 | 167 | 168 | 169 => {
+                            self.stats.force_valor_s = self.stats.force_valor_s.max(dur);
+                            self.stats.force_valor_max_s = self.stats.force_valor_max_s.max(dur);
+                            self.stats.active_valor_tier = self.stats.active_valor_tier.max(1);
+                            self.stats.recompute_pools();
+                        }
+                        20 | 21 | 22 => {
+                            self.stats.force_speed_s = self.stats.force_speed_s.max(dur);
+                            self.stats.force_speed_max_s = self.stats.force_speed_max_s.max(dur);
+                            self.stats.active_speed_tier = self.stats.active_speed_tier.max(1);
+                        }
+                        42 | 40 | 133 | 135..=137 => {
+                            self.stats.energy_res_s = self.stats.energy_res_s.max(dur);
+                            self.stats.energy_res_tier = self.stats.energy_res_tier.max(1);
+                        }
+                        _ => {
+                            self.stats.force_res_s = self.stats.force_res_s.max(dur);
+                            self.stats.force_res_tier = self.stats.force_res_tier.max(1);
+                        }
+                    }
+                    for inst_id in [Some(caster_inst), play.instance].into_iter().flatten() {
+                        let _ = scene.add_visual_effect(&VfxRequest {
+                            visual: 1015,
+                            once: true,
+                            on: On::Instance(inst_id),
+                            other: None,
+                            source_flag: 0,
+                            target_flag: 0,
+                            size: None,
+                        });
+                    }
+                    tsl_render::sound_calls::push(tsl_render::sound_calls::Call::OneShot {
+                        sound: "v_pro_frcshield".to_string(),
+                        at: caster_pos.to_array(),
+                        group: 13,
+                        pitch: 0.04,
+                    });
+                }
+                ConsularTacticalDecision::CastPartyHeal { target_sim_id, .. } => {
+                    let heal = (18.0 + f32::from(self.stats.level) * 2.5).min(self.stats.max_hp * 0.45);
+                    let heal_i32 = heal.round().max(1.0) as i32;
+                    if target_sim_id == leader_sim_id {
+                        let prev_hp = self.stats.hp;
+                        self.stats.hp = (self.stats.hp + heal).min(self.stats.max_hp);
+                        self.sim_vitals_dirty = true;
+                        self.heal_player_trauma_for_hp(scene, play.instance, prev_hp);
+                        let _ = tsl_render::damage_numbers::kotor_adapter::ingest_redeemed_hit(
+                            &mut self.damage_numbers,
+                            &tsl_render::damage_numbers::kotor_adapter::RedeemedCombatHit {
+                                target_id: Some(0),
+                                world_pos: (play.player.pos + Vec3::Z * 1.75).to_array(),
+                                damage: heal_i32,
+                                is_crit: false,
+                                is_force: true,
+                                is_heal: true,
+                                is_player_victim: false,
+                                callout: None,
+                            },
+                        );
+                    } else if let Some(c) = self.companion_brains.iter_mut().find(|c| c.sim_id == target_sim_id) {
+                        let cap = self
+                            .companion_support_states
+                            .get(&target_sim_id)
+                            .map_or(c.current_hp.saturating_add(heal_i32 as i16), |s| s.max_hp.max(1));
+                        c.current_hp = (i32::from(c.current_hp) + heal_i32).clamp(1, i32::from(cap)) as i16;
+                        let fp = self
+                            .companion_support_states
+                            .get(&target_sim_id)
+                            .map_or(0, |s| s.current_fp);
+                        self.pending_outgoing_vitals.push_back((target_sim_id, c.current_hp, fp));
+                    }
+                    let _ = scene.add_visual_effect(&VfxRequest {
+                        visual: 1019,
+                        once: true,
+                        on: On::Instance(caster_inst),
+                        other: None,
+                        source_flag: 0,
+                        target_flag: 0,
+                        size: None,
+                    });
+                    tsl_render::sound_calls::push(tsl_render::sound_calls::Call::OneShot {
+                        sound: "v_imp_heal".to_string(),
+                        at: caster_pos.to_array(),
+                        group: 13,
+                        pitch: 0.05,
+                    });
+                }
+                ConsularTacticalDecision::CastOffensiveOrCc {
+                    spell_id,
+                    target_sim_id,
+                    ..
+                } => {
+                    if let Some(ei) = self
+                        .enemies
+                        .iter()
+                        .position(|e| e.sim_id.unwrap_or(e.instance as u32) == target_sim_id && e.is_alive())
+                    {
+                        let e_pos = self.enemies[ei].pos;
+                        self.push_force_bolt(
+                            caster_pos + Vec3::Z * 1.25,
+                            e_pos + Vec3::Z * 1.15,
+                            [0.48, 0.72, 1.0, 0.96],
+                            0.28,
+                            2,
+                        );
+                        if matches!(spell_id, 29 | 46 | 16 | 30 | 31 | 47 | 12 | 13) {
+                            self.enemies[ei].stun_s = self.enemies[ei].stun_s.max(2.0);
+                            self.enemies[ei].duel_attack = None;
+                        }
+                        let base_dmg = (12 + i32::from(self.stats.level) * 2).clamp(12, 42);
+                        self.damage_enemy_with_scale(
+                            ei,
+                            base_dmg,
+                            false,
+                            true,
+                            false,
+                            "JEDI SUPPORT",
+                            DamageScaleMode::AuthenticForce,
+                            scene,
+                            play.player.pos,
+                            play.player.facing,
+                        );
+                    }
+                }
+                _ => {}
+            }
         }
 
         // Emit companion blaster bolts (Atton / Mira / HK-47 / Hanharr Bowcaster / Droid)!
@@ -19396,7 +19787,7 @@ impl RedeemedPlaytest {
     /// SIMULTANEOUSLY alongside the active Lightsaber Form (never clears `ActiveStyle::Lightsaber`!).
     pub fn set_force_form(&mut self, form: ForceForm, play: Option<&Play>) {
         if self.is_force_blocked_by_unarmed_ring() {
-            self.show_banner("NO FORCE POWERS — UNARMED CAGE MATCH RULES!", 1.5);
+            self.show_banner("NO FORCE POWERS -- UNARMED CAGE MATCH RULES!", 1.5);
             return;
         }
         if self.is_playable_droid() || self.player_is_mandalore {
@@ -22777,7 +23168,7 @@ impl RedeemedPlaytest {
         }
         if self.build_profile.eligibility().is_jedi() {
             if self.is_force_blocked_by_unarmed_ring() {
-                self.show_banner("NO FORCE POWERS — UNARMED CAGE MATCH RULES!", 1.5);
+                self.show_banner("NO FORCE POWERS -- UNARMED CAGE MATCH RULES!", 1.5);
                 return false;
             }
             let pwr = if self.is_campaign_sheet_synced() {
@@ -24156,7 +24547,7 @@ impl RedeemedPlaytest {
             return false;
         }
         if self.is_force_blocked_by_unarmed_ring() {
-            self.show_banner("NO FORCE POWERS — UNARMED CAGE MATCH RULES!", 1.5);
+            self.show_banner("NO FORCE POWERS -- UNARMED CAGE MATCH RULES!", 1.5);
             return false;
         }
         if self.is_campaign_sheet_synced() && !self.is_force_power_known(power) {
@@ -26707,6 +27098,7 @@ impl RedeemedPlaytest {
             self.locked_enemy = None;
             self.combat_mode = false;
             self.unarmed_ring_bout = false;
+            self.telos_relay_bout = false;
             self.solo_ring_bout = false;
             self.telos_relay_ko_ids.clear();
             for e in &mut self.enemies {
@@ -31938,7 +32330,7 @@ impl RedeemedPlaytest {
     }
 
     /// Throws the currently selected grenade in Slot 7 (or the first available grenade in inventory).
-    /// Bound to keyboard `G` (in campaign combat), controller `LT + X`, and Slot 7 (`8` / D-Pad + `RB`).
+    /// Bound to keyboard `G` (in campaign combat), controller `LT + B`, and Slot 7 (`8` / D-Pad + `RB`).
     pub fn try_quick_throw_grenade(&mut self, scene: &mut Scene, play: Option<&mut Play>) -> bool {
         let opts = self.action_bar_options(7);
         let cur_idx = self.action_bar.slot_indices[7].min(opts.len().saturating_sub(1));
@@ -32825,7 +33217,7 @@ impl RedeemedPlaytest {
         mut play: Option<&mut Play>,
     ) -> bool {
         if self.is_force_blocked_by_unarmed_ring() {
-            self.show_banner("NO FORCE POWERS — UNARMED CAGE MATCH RULES!", 1.5);
+            self.show_banner("NO FORCE POWERS -- UNARMED CAGE MATCH RULES!", 1.5);
             return false;
         }
         if self.player_dead
@@ -42313,6 +42705,23 @@ impl RedeemedPlaytest {
                                         if req_len > 0.02 && act_len < req_len * 0.35 {
                                             ctrl.interrupt_by_cc_or_wall();
                                         }
+                                        if act_len > 0.004 {
+                                            let mdl_name = scene
+                                                .instances
+                                                .get(e.instance)
+                                                .map_or("", |inst| inst.placed.model.as_str());
+                                            if !is_thruster_or_hover_droid(mdl_name, e.archetype, e.is_droid) {
+                                                let (run_cands, run_rate) = combat_enemy_run_anim_and_rate(
+                                                    is_floating_saber,
+                                                    is_creature_rig,
+                                                    e.is_droid,
+                                                    act_len / dt.max(1e-4),
+                                                );
+                                                set_enemy_animation_snappy_ex(
+                                                    scene, e.instance, run_cands, 0.10, false, run_rate, false,
+                                                );
+                                            }
+                                        }
                                         moving_duel = true;
                                     }
                                     if cstep.impact_triggered && !player_invuln {
@@ -44958,6 +45367,8 @@ impl RedeemedPlaytest {
 
         // Entry #120: Active Enemy Parrying (`hivemind_ai::EnemyParryState`) for non-cage melee enemies!
         // Respects frontal facing cone, poise budget, light-spam adaptation, flank bypass, and heavy guard break.
+        // Never parries when enemy is already mid-swing (`duel_attack.is_some()`), or against player
+        // Forward-Dodge Lunges or guaranteed Perfect-Parry/Evade counter-ripostes!
         if target_cage_prof.is_none()
             && target_arch != EnemyArchetype::TrainingDummy
             && !self.enemies[e_idx].is_turret
@@ -44965,6 +45376,9 @@ impl RedeemedPlaytest {
             && !self.floating_mines.contains_key(&target_inst)
             && !enemy_blocking
             && !enemy_mid_counter
+            && self.enemies[e_idx].duel_attack.is_none()
+            && self.guaranteed_counter_crit_s <= 0.0
+            && self.active_forward_dodge_strike.is_none()
             && (self.sparring_mode.is_combat_ai_active() || self.enemies[e_idx].is_module_hostile)
         {
             let enemy_incap = self.enemies[e_idx].stun_s > 0.0
@@ -46456,7 +46870,9 @@ impl RedeemedPlaytest {
         self.player_cryo_speed_mult = 1.0;
         self.player_cryo_frozen_s = 0.0;
         self.damage_numbers.clear();
+        self.companion_support_states.clear();
         self.telos_relay_ko_ids.clear();
+        self.telos_relay_bout = false;
         self.pending_telos_relay_snap = false;
         self.wheel.open = false;
         self.menu.open = false;
@@ -46735,6 +47151,10 @@ impl PlaytestHook for RedeemedPlaytest {
 
     fn sync_sim_snapshot(&mut self, snap: &SimPartySnapshot) {
         self.apply_sim_snapshot_inner(snap);
+    }
+
+    fn set_floating_damage_numbers_enabled(&mut self, enabled: bool) {
+        self.set_floating_damage_numbers_enabled(enabled);
     }
 
     fn set_interact_prompt(&mut self, prompt: Option<(String, String)>) {
@@ -47440,7 +47860,8 @@ impl PlaytestHook for RedeemedPlaytest {
         //   to vanilla HUD `pad_hud_event` so locked lockers/doors/mines (`Bash | Security | Security Spike`,
         //   `Disable Mine | Recover Mine`) are selectable with D-Pad + A; if no target menu is open,
         //   `Viewer::poll_pad` forwards D-Pad right back to `on_fallback_dpad` for the 8-slot bar!
-        if !self.wheel.open && (!self.is_campaign_live() || self.is_combat_mode_engaged()) {
+        let lb_held_now = self.controls.pad_bind(PadAction::FormPrev).is_down(&now);
+        if !self.wheel.open && !lb_held_now && (!self.is_campaign_live() || self.is_combat_mode_engaged()) {
             if PadBind::DPadLeft.just_pressed(&prev, &now) {
                 self.action_bar_move_slot(-1, play.as_deref());
                 return true;
@@ -61041,7 +61462,7 @@ difficulty = 1.00
     /// Round 10 `#413` regression test:
     /// 1. During an Unarmed Circuit Cage Match (`unarmed_ring_bout == true`, `polar_vision_active == false`):
     ///    - ALL Force powers (Push/Lightning/Heal/Speed/Valor/EnergyRes/DrainForce/ForceForm/RB slots)
-    ///      are blocked cleanly with `"NO FORCE POWERS — UNARMED CAGE MATCH RULES!"` and spend 0 FP!
+    ///      are blocked cleanly with `"NO FORCE POWERS -- UNARMED CAGE MATCH RULES!"` and spend 0 FP!
     ///    - Pre-buffed Force Speed / Valor / Shields are stripped immediately on ring entry!
     ///    - Force-Jump aerial vault is disabled, and `toggle_unarmed` / `select_form` cannot re-draw weapons!
     /// 2. During the Telos Polar Plateau Vision (`polar_vision_active == true`, `unarmed_ring_bout == false`):
@@ -61107,7 +61528,7 @@ difficulty = 1.00
             );
             assert_eq!(
                 pt.banner.as_ref().map(|(s, _, _)| s.as_str()),
-                Some("NO FORCE POWERS — UNARMED CAGE MATCH RULES!"),
+                Some("NO FORCE POWERS -- UNARMED CAGE MATCH RULES!"),
                 "Must display exact Cage Match no-Force toast in default HUD for {power:?}"
             );
         }
@@ -61115,19 +61536,19 @@ difficulty = 1.00
         assert!(!pt.activate_rb_slot(0, &mut scene, Some(&mut play)), "RB Force slot must be blocked in Cage Match");
         assert_eq!(
             pt.banner.as_ref().map(|(s, _, _)| s.as_str()),
-            Some("NO FORCE POWERS — UNARMED CAGE MATCH RULES!")
+            Some("NO FORCE POWERS -- UNARMED CAGE MATCH RULES!")
         );
         pt.banner = None;
         assert!(!pt.cast_drain_force(&mut scene, Some(&mut play)), "Drain Force must be blocked in Cage Match");
         assert_eq!(
             pt.banner.as_ref().map(|(s, _, _)| s.as_str()),
-            Some("NO FORCE POWERS — UNARMED CAGE MATCH RULES!")
+            Some("NO FORCE POWERS -- UNARMED CAGE MATCH RULES!")
         );
         pt.banner = None;
         pt.set_force_form(ForceForm::Potency, Some(&play));
         assert_eq!(
             pt.banner.as_ref().map(|(s, _, _)| s.as_str()),
-            Some("NO FORCE POWERS — UNARMED CAGE MATCH RULES!")
+            Some("NO FORCE POWERS -- UNARMED CAGE MATCH RULES!")
         );
         assert!((pt.stats.fp - fp_before).abs() < 1e-3, "Blocked Force casts must spend 0 FP");
 
@@ -61894,32 +62315,62 @@ difficulty = 1.00
             pt.enemies[torv_idx].hp
         );
 
-        // 3. MC KO (even with `pc_min_one_hp = true`!) MUST clamp Exile to 1 HP, announce
-        //    `"THE VICTOR IS IRON-KNUCKLE TORV"`, request sim KO abort, and unlock/open `DOR_TEL14`!
-        pt.pc_min_one_hp = true;
-        pt.trigger_player_death("IRON-KNUCKLE TORV", &mut scene, Some(&mut play));
-        assert!(!pt.player_dead, "Ring KO must never trigger Game Over");
-        assert_eq!(pt.stats.hp, 1.0, "Ring KO must clamp Exile to 1 HP");
-        assert!(pt.take_unarmed_ring_ko_request(), "Ring KO must request sim abort_unarmed_ring_ko");
-        assert!(!pt.unarmed_ring_bout && !pt.solo_ring_bout);
-        assert_eq!(
-            pt.banner.as_ref().map(|(s, _, _)| s.as_str()),
-            Some("THE VICTOR IS IRON-KNUCKLE TORV"),
-            "Ring KO must announce THE VICTOR IS IRON-KNUCKLE TORV even when pc_min_one_hp is set!"
-        );
-        assert!(tsl_sim::phase_a::abort_unarmed_ring_bout_on_ko(&mut ui.sim.runner));
+        // 3. Entry #125 Live 3-Fighter `207tel` Party Relay KO Handoff (Exile -> Atton -> Handmaiden ->
+        //    Squad Eliminated): even with `pc_min_one_hp = true`, Fighter 1 & Fighter 2 KOs clamp to 1 HP,
+        //    keep the relay bout LIVE, hand control to the next conscious party fighter, and keep `DOR_TEL14`
+        //    locked; Fighter 3 (final squad KO) announces `"THE VICTOR IS IRON-KNUCKLE TORV"`, ends the bout,
+        //    and unlocks/opens `DOR_TEL14`!
+        let mut relay_rounds = 0usize;
+        loop {
+            relay_rounds += 1;
+            assert!(relay_rounds <= 3, "3-member party relay must terminate within 3 KOs");
+            pt.pc_min_one_hp = true;
+            pt.trigger_player_death("IRON-KNUCKLE TORV", &mut scene, Some(&mut play));
+            assert!(!pt.player_dead, "Ring KO must never trigger Game Over");
+            assert_eq!(pt.stats.hp, 1.0, "Ring KO must clamp fallen fighter to 1 HP");
+            assert!(pt.take_unarmed_ring_ko_request(), "Ring KO must request sim abort_unarmed_ring_ko");
+            assert!(tsl_sim::phase_a::abort_unarmed_ring_bout_on_ko(&mut ui.sim.runner));
+            if !pt.unarmed_ring_bout {
+                assert!(!pt.solo_ring_bout, "Final squad KO must clear solo_ring_bout");
+                assert_eq!(
+                    pt.banner.as_ref().map(|(s, _, _)| s.as_str()),
+                    Some("THE VICTOR IS IRON-KNUCKLE TORV"),
+                    "Final squad KO must announce THE VICTOR IS IRON-KNUCKLE TORV even when pc_min_one_hp is set!"
+                );
+                break;
+            }
+            assert_eq!(
+                pt.banner.as_ref().map(|(s, _, _)| s.as_str()),
+                Some("AND NOW -- THE NEXT CONTESTANT!!"),
+                "Intermediate relay KO {relay_rounds} must announce AND NOW -- THE NEXT CONTESTANT!!"
+            );
+            let next_pc = ui.sim.runner.server.party.controlled_creature();
+            let snap_next = tsl_render::window::SimPartySnapshot::from_server_with(
+                &ui.sim.runner.server,
+                &scene,
+                play.instance,
+                Some(next_pc),
+                |id| ui.sim.instance_of(id),
+            )
+            .expect("next relay fighter snapshot");
+            assert!(snap_next.unarmed_ring_bout && snap_next.telos_relay_bout);
+            pt.apply_sim_snapshot_inner(&snap_next);
+            pt.reconcile_sim_hostiles_and_companions(&mut scene, &play);
+        }
+        assert_eq!(relay_rounds, 3, "Exile -> Atton -> Handmaiden relay must span all 3 party fighters");
         if let Some(tsl_sim::Thing::Door(d)) = ui.sim.runner.server.area.as_ref().unwrap().get(tsl_world::ObjectId(door_id)) {
-            assert_eq!(d.locked, 0, "MC KO must unlock DOR_TEL14");
-            assert_ne!(d.open_state, tsl_sim::door::CLOSED, "MC KO must open DOR_TEL14");
+            assert_eq!(d.locked, 0, "Squad elimination KO must unlock DOR_TEL14");
+            assert_ne!(d.open_state, tsl_sim::door::CLOSED, "Squad elimination KO must open DOR_TEL14");
         }
 
         // 4. Victory: re-enter Bout 1, drop Torv to 0 HP -> emits `pending_sim_kills` -> non-lethal yield unlocks DOR_TEL14!
         tsl_sim::phase_a::run_custom_dialogue_script(&mut ui.sim.runner, "pr_ufc_fgt_1", ann_id);
+        let rematch_pc = ui.sim.runner.server.party.controlled_creature();
         let snap2 = tsl_render::window::SimPartySnapshot::from_server_with(
             &ui.sim.runner.server,
             &scene,
             play.instance,
-            Some(ui.sim.pc),
+            Some(rematch_pc),
             |id| ui.sim.instance_of(id),
         )
         .expect("Bout 1 rematch snapshot");
@@ -64528,9 +64979,143 @@ difficulty = 1.00
         );
     }
 
+    /// Helper for Drop #2 integration tests: builds a genuine pack-backed `Scene` + `Play` +
+    /// `RedeemedPlaytest` with `extra_actor_positions` spawned via `scene.add(&mut res, ...)` so
+    /// every synthetic enemy/companion has a full retail model & animation chain (`run`, `pause1`,
+    /// `g2a1`, etc.). Panics loudly if `REDEMPTION_REDEEMED_PACK` is set and setup fails so
+    /// pack-backed tests can NEVER silently early-return in 0.00s!
+    fn require_drop2_test_playtest_with_actors(
+        model_name: &str,
+        extra_actor_positions: &[Vec3],
+    ) -> Option<(Scene, Play, RedeemedPlaytest, Vec<usize>)> {
+        use tsl_render::follow::{CameraOptions, CameraStyle, FollowCamera, FollowInput};
+        use tsl_render::player::{PlayerController, Travel, World};
+        use tsl_walkmesh::test_mesh::{STONE, materials, room};
+
+        let build = || -> Option<(Scene, Play, RedeemedPlaytest, Vec<usize>)> {
+            let game = std::env::var_os("TSL_GAME_DIR")
+                .map(PathBuf::from)
+                .or_else(tsl_render::steam_install)?;
+            let pack_manifest = discover_test_pack_manifest()?;
+            let pack = LoadedRedeemedPack::load(&pack_manifest).ok()?;
+            let mut res = Resources::new(&game, None, DEFAULT_TEXTURE_PACK).ok()?;
+            pack.mount_into(&mut res);
+
+            let floor = room(
+                &[
+                    ([[-30.0, -30.0, 0.0], [30.0, -30.0, 0.0], [30.0, 30.0, 0.0]], STONE),
+                    ([[-30.0, -30.0, 0.0], [30.0, 30.0, 0.0], [-30.0, 30.0, 0.0]], STONE),
+                ],
+                |_, _| -1,
+            );
+            let area_wm = tsl_walkmesh::Area {
+                rooms: vec![tsl_walkmesh::Room {
+                    model: tsl_formats::ResRef::new("test_flat"),
+                    position: [0.0; 3],
+                    walkmesh: Some(floor),
+                }],
+                materials: materials(),
+            };
+            let empty_area = tsl_render::area::Area {
+                sim: None,
+                module: String::new(),
+                name: "test_drop2_unit".into(),
+                layout: Default::default(),
+                visibility: None,
+                lighting: Default::default(),
+                rooms: Vec::new(),
+                objects: Vec::new(),
+                entry: None,
+                warnings: Vec::new(),
+                head_tracks: Default::default(),
+                creature_audio: Default::default(),
+            };
+            let mut scene = Scene::build(&mut res, &empty_area, 0.0);
+            let make_placed = |pos: Vec3| Placed {
+                object: None,
+                kind: ObjectKind::Creature,
+                model: model_name.to_string(),
+                position: pos.to_array(),
+                facing: 0.0,
+                head: None,
+                head_texture: None,
+                texture: None,
+                tweak_colour: None,
+                animation: Some("pause1".to_string()),
+                template: model_name.to_string(),
+                weapons: Vec::new(),
+                client: None,
+            };
+            let inst = scene.add(&mut res, make_placed(Vec3::ZERO), None)?;
+            let mut extra_insts = Vec::with_capacity(extra_actor_positions.len());
+            for &pos in extra_actor_positions {
+                extra_insts.push(scene.add(&mut res, make_placed(pos), None)?);
+            }
+            let world = World::Walls(area_wm);
+            let mut player = PlayerController::new(Vec3::ZERO, 0.0);
+            let walker = tsl_walkmesh::Walker::new(
+                tsl_walkmesh::NO_OBJECT,
+                player.radius,
+                player.radius,
+                player.height,
+            );
+            player.settle(&world.walking(&walker));
+            let style = CameraStyle::from_table(res.table("camerastyle").as_deref(), 0);
+            let mut follow =
+                FollowCamera::new(style, CameraOptions::default(), player.pos, player.facing, 1.08);
+            follow.frame(player.pos, Vec3::Z, &FollowInput::default(), 0.0, &world.rays());
+            let mut play = Play {
+                player,
+                world,
+                walker,
+                instance: Some(inst),
+                follow,
+                follow_input: FollowInput::default(),
+                driving: true,
+                doors: Vec::new(),
+                travel: Travel::new(1.0),
+                server_travel: false,
+                route: None,
+                route_detour: None,
+                paths: tsl_sim::path::Paths::new(Default::default()),
+                waypoint: usize::MAX,
+                motion: tsl_render::motion::PlayMotion::new(
+                    res.table("appearance"),
+                    res.table("camerastyle"),
+                    0,
+                    None,
+                ),
+                modes: Default::default(),
+                party_formation: None,
+                pose_override: false,
+                shake_offset: Vec3::ZERO,
+                speed_multiplier: 1.0,
+                stealth: false,
+                stealth_run: false,
+                debilitated: false,
+                view_override: None,
+            };
+            let pt = RedeemedPlaytest::new(pack, &mut res, &mut scene, &mut play, true, None).ok()?;
+            Some((scene, play, pt, extra_insts))
+        };
+
+        let built = build();
+        if built.is_none() && std::env::var_os("REDEMPTION_REDEEMED_PACK").is_some() {
+            panic!(
+                "REDEMPTION_REDEEMED_PACK is set, but require_drop2_test_playtest_with_actors({model_name:?}) returned None!"
+            );
+        }
+        built
+    }
+
+    fn require_drop2_test_playtest(model_name: &str) -> Option<(Scene, Play, RedeemedPlaytest)> {
+        let (scene, play, pt, _) = require_drop2_test_playtest_with_actors(model_name, &[])?;
+        Some((scene, play, pt))
+    }
+
     #[test]
     fn drop2_entry130_lb_3page_style_wheel_works_in_exploration_and_combat_with_unarmed_unlocks() {
-        let Some((mut scene, mut play, mut pt)) = build_minimal_test_playtest("pfbam") else { return };
+        let Some((mut scene, mut play, mut pt)) = require_drop2_test_playtest("pfbam") else { return };
         pt.has_sim_snapshot = true;
         pt.combat_mode = false;
         pt.weapon_kind = WeaponKind::Unarmed;
@@ -64557,7 +65142,23 @@ difficulty = 1.00
             ..Default::default()
         };
 
+        // 0. Blocker #4 regression: holding LB + tapping D-Pad Right within < 0.18 s in combat
+        //    MUST NOT bleed into the bottom-left action bar slot selection!
+        pt.combat_mode = true;
+        pt.action_bar.selected_slot = 0;
+        pt.on_pad("Xbox Controller", None, Some(&empty), &mut scene, Some(&mut play));
+        pt.on_pad("Xbox Controller", None, Some(&lb_only), &mut scene, Some(&mut play));
+        // Still < 0.18 s hold (wheel not open yet): tap D-Pad Right while holding LB!
+        pt.on_pad("Xbox Controller", None, Some(&lb_dpad_right), &mut scene, Some(&mut play));
+        assert_eq!(
+            pt.action_bar.selected_slot, 0,
+            "LB + D-Pad Right within < 0.18 s MUST NOT bleed into bottom-left action bar!"
+        );
+        pt.on_pad("Xbox Controller", None, Some(&empty), &mut scene, Some(&mut play));
+        pt.combat_mode = false;
+
         // 1. Exploration quick-tap LB -> Prev Target (`pending_cycle_target == Some(-1)`), no wheel!
+        pt.pending_cycle_target = None;
         pt.on_pad("Xbox Controller", None, Some(&empty), &mut scene, Some(&mut play));
         pt.on_pad("Xbox Controller", None, Some(&lb_only), &mut scene, Some(&mut play));
         pt.on_pad("Xbox Controller", None, Some(&empty), &mut scene, Some(&mut play));
@@ -64585,11 +65186,17 @@ difficulty = 1.00
             "Advanced Unarmed Disciplines must stay locked until earned!"
         );
 
-        // Unlocking Unarmed Specialist tier 1 unlocks Teras Kasi!
-        pt.unarmed_milestones.unarmed_specialist_tier = 1;
+        // Unlocking Unarmed Specialist tier 2 unlocks Wing Chun (idx 1) while Capoeira/Teras Kasi stay locked;
+        // tier 6 unlocks Teras Kasi (idx 3)!
+        pt.unarmed_milestones.unarmed_specialist_tier = 2;
         pt.open_layered_style_wheel(StyleWheelPage::WeaponForms);
-        let unarmed_after = &pt.wheel.page_slices[StyleWheelPage::WeaponForms.index()];
-        assert!(unarmed_after[1].unlocked, "Unarmed Specialist I must unlock Teras Kasi!");
+        let unarmed_t2 = &pt.wheel.page_slices[StyleWheelPage::WeaponForms.index()];
+        assert!(unarmed_t2[1].unlocked, "Unarmed Specialist II must unlock Wing Chun (idx 1)!");
+        assert!(!unarmed_t2[3].unlocked, "Teras Kasi (idx 3) must remain locked at tier 2!");
+        pt.unarmed_milestones.unarmed_specialist_tier = 6;
+        pt.open_layered_style_wheel(StyleWheelPage::WeaponForms);
+        let unarmed_t6 = &pt.wheel.page_slices[StyleWheelPage::WeaponForms.index()];
+        assert!(unarmed_t6[3].unlocked, "Unarmed Specialist VI must unlock Teras Kasi (idx 3)!");
 
         // D-Pad Left -> Page 1 (Feat Forms), D-Pad Right twice -> Page 3 (Force Forms).
         pt.on_pad("Xbox Controller", None, Some(&lb_dpad_left), &mut scene, Some(&mut play));
@@ -64601,12 +65208,12 @@ difficulty = 1.00
         pt.on_pad("Xbox Controller", None, Some(&lb_dpad_right), &mut scene, Some(&mut play));
         assert_eq!(pt.wheel.page, StyleWheelPage::ForceForms);
 
-        // Apply Feat Form (Power T2) + Lightsaber Form (Juyo) + Force Form (Potency) and confirm stacking!
+        // Apply Feat Form (Page 1: 0=Standard, 1=Flurry, 2=Power, 3=Critical) + Lightsaber Form (Juyo)!
         pt.weapon_kind = WeaponKind::LightsaberSingle;
         pt.active_style = ActiveStyle::Lightsaber(LightsaberForm::Juyo);
         pt.open_layered_style_wheel(StyleWheelPage::FeatForms);
-        pt.wheel.hovered = 1; // Power Attack
-        pt.apply_layered_wheel_selection(StyleWheelPage::FeatForms, 1, &mut scene, Some(&mut play));
+        pt.wheel.hovered = 2; // Power Attack (slice 2 on Page 1)
+        pt.apply_layered_wheel_selection(StyleWheelPage::FeatForms, 2, &mut scene, Some(&mut play));
         assert_eq!(pt.layered_style.feat_form, Some(FeatFormKind::Power));
         assert_eq!(pt.layered_style.feat_tier, 2);
         let combined = pt.effective_style_descriptor();
@@ -64630,7 +65237,7 @@ difficulty = 1.00
 
     #[test]
     fn drop2_entry136_grenade_hud_prompts_use_lt_b_with_zero_stale_lt_x() {
-        let Some((mut scene, mut play, mut pt)) = build_minimal_test_playtest("pfbam") else { return };
+        let Some((mut scene, mut play, mut pt)) = require_drop2_test_playtest("pfbam") else { return };
         pt.action_bar.arena_frag_grenade_count = 3;
         pt.action_bar.selected_slot = 7; // Slot 7 = Grenades & Mines
         let _ = pt.pre_play_frame_inner(1.0 / 60.0, false, Vec2::ZERO, false, &mut scene, &mut play);
@@ -64661,8 +65268,8 @@ difficulty = 1.00
     }
 
     #[test]
-    fn drop2_entry144_chest_armor_blocks_forbid_mask_force_powers_while_robes_cast() {
-        let Some((mut scene, mut play, mut pt)) = build_minimal_test_playtest("pfbam") else { return };
+    fn drop2_entry144_chest_armor_blocks_forbid_mask_force_powers_while_robes_and_miner_uniform_cast() {
+        let Some((mut scene, mut play, mut pt)) = require_drop2_test_playtest("pfbam") else { return };
         pt.combat_mode = true;
         pt.stats.fp = 120.0;
         pt.stats.max_fp = 120.0;
@@ -64671,8 +65278,45 @@ difficulty = 1.00
         pt.stats.force_tiers.set_tier(ForcePower::Push, 3);
         pt.stats.force_tiers.set_tier(ForcePower::Heal, 2);
 
-        // Equip Heavy Armor (`Armor_Class_9` -> bit 0x20) in slot 0x02!
-        pt.set_equipped_armor_item_mask(0x20);
+        // Blocker #7 regression: Peragus Miner Uniform (`pc_armor_item_mask == 0` from slot 0x02)
+        // with high Battle Precognition + Force Speed AC (`pc_ac == 22`) MUST keep mask == 0 and
+        // allow ALL Force powers even across `ensure_player_instance_bound`!
+        let miner_snap = SimPartySnapshot {
+            pc_id: 10,
+            pc_name: "Exile".to_string(),
+            pc_ac: 22,
+            pc_armor_item_mask: 0,
+            abilities: [12, 12, 12, 12, 18, 12],
+            level: 4,
+            classes: vec![(4, 4)],
+            known_powers: vec![43, 22, 26, 28],
+            max_hp: 90,
+            current_hp: 90,
+            max_fp: 120,
+            current_fp: 120,
+            ..SimPartySnapshot::default()
+        };
+        pt.sync_sim_snapshot(&miner_snap);
+        pt.last_player_inst = None; // force full rebind check!
+        pt.ensure_player_instance_bound(&mut scene, &play);
+        assert_eq!(
+            pt.equipped_armor_item_mask, 0,
+            "Miner Uniform + Battle Precognition high AC must NEVER false-lock Force powers!"
+        );
+        assert!(
+            pt.cast_force_power(ForcePower::Lightning, &mut scene, Some(&mut play)),
+            "Force Lightning MUST cast cleanly in Peragus Miner Uniform!"
+        );
+
+        // Equip Heavy Armor (`Armor_Class_9` -> bit 0x20) via live SimPartySnapshot!
+        pt.force_gcd_s = 0.0;
+        pt.force_cooldowns.fill(0.0);
+        pt.pending_force_cast = None;
+        pt.special_clip = None;
+        pt.controller.combo.reset_to_stance(&pt.catalog);
+        let mut heavy_snap = miner_snap.clone();
+        heavy_snap.pc_armor_item_mask = 0x20;
+        pt.sync_sim_snapshot(&heavy_snap);
         assert!(pt.is_spell_restricted_by_armor(43), "Force Lightning (43) must be armor-restricted");
         assert!(pt.is_spell_restricted_by_armor(22), "Master Speed (22) must be armor-restricted");
         assert!(!pt.is_spell_restricted_by_armor(26), "Force Wave (26) must stay castable in armor");
@@ -64701,7 +65345,7 @@ difficulty = 1.00
         );
 
         // Swapping to Jedi Robes (`mask == 0`) restores Force Lightning casting immediately!
-        pt.set_equipped_armor_item_mask(0);
+        pt.sync_sim_snapshot(&miner_snap);
         pt.force_gcd_s = 0.0;
         pt.force_cooldowns.fill(0.0);
         pt.pending_force_cast = None;
@@ -64715,7 +65359,15 @@ difficulty = 1.00
 
     #[test]
     fn drop2_qa_addendum2_melee_threat_min_d20_restores_all_4_rpg_modifiers() {
-        let Some((_scene, _play, mut pt)) = build_minimal_test_playtest("pfbam") else { return };
+        let Some((_scene, _play, mut pt, extra)) =
+            require_drop2_test_playtest_with_actors("pfbam", &[Vec3::new(2.0, 0.0, 0.0)])
+        else {
+            return;
+        };
+        let e_inst = extra[0];
+        pt.enemies.clear();
+        pt.enemies.push(make_test_droid_enemy(e_inst, Some(501), Vec3::new(2.0, 0.0, 0.0), 100));
+
         pt.has_sim_weapon_stats = true;
         pt.weapon_kind = WeaponKind::Unarmed;
         pt.active_style = ActiveStyle::Unarmed(UnarmedDiscipline::EchaniBoxing);
@@ -64723,13 +65375,16 @@ difficulty = 1.00
             UnarmedDiscipline::EchaniBoxing,
         ));
         pt.stats.feat_critical_strike_tier = 0;
+        pt.stats.gear_endgame_robes = false;
+        pt.stats.force_valor_s = 0.0;
+        pt.stats.force_form = ForceForm::None;
         pt.build_profile.feats.clear();
         pt.stats.int_base = 10;
         pt.player_is_mandalore = false;
         pt.mandalore_active_implant = 0;
 
-        // 0. Exact Lv 1-3 Echani Unarmed baseline (zero double-roll inflation!):
-        //    INT 10 -> 20/x2 (5%), INT 12 -> 19-20/x2 (10%).
+        // 0. Blocker #2: Exact Lv 1-3 Echani Unarmed baseline (`.trunc()` ensures Echani's 0.04
+        //    flavor delta adds 0 steps: INT 10 -> 20/x2 = 5%, INT 12 -> 19-20/x2 = 10%!).
         assert_eq!(pt.compute_melee_threat_min_d20(0), 20, "Lv1 Echani INT 10 must be exact 20/x2 (5%)");
         pt.stats.int_base = 12;
         assert_eq!(pt.compute_melee_threat_min_d20(0), 19, "Lv1 Echani INT 12 must be exact 19-20/x2 (10%)");
@@ -64749,21 +65404,19 @@ difficulty = 1.00
 
         // 2. CryoBan chilled target (`cryo_crit_vuln` when `cryo_slow_s > 0.0`).
         pt.active_style = ActiveStyle::Lightsaber(LightsaberForm::ShiiCho);
-        if !pt.enemies.is_empty() {
-            pt.enemies[0].cryo_slow_s = 3.0;
-            pt.enemies[0].cryo_crit_vuln = 0.15; // +3 d20 steps
-            assert_eq!(
-                pt.compute_melee_threat_min_d20(0),
-                16,
-                "CryoBan chilled target (+15% crit vuln) must widen threat by +3"
-            );
-            pt.enemies[0].cryo_slow_s = 0.0;
-            assert_eq!(
-                pt.compute_melee_threat_min_d20(0),
-                19,
-                "Expired cryo_slow_s must not keep cryo crit vulnerability"
-            );
-        }
+        pt.enemies[0].cryo_slow_s = 3.0;
+        pt.enemies[0].cryo_crit_vuln = 0.15; // +3 d20 steps
+        assert_eq!(
+            pt.compute_melee_threat_min_d20(0),
+            16,
+            "CryoBan chilled target (+15% crit vuln) must widen threat by +3"
+        );
+        pt.enemies[0].cryo_slow_s = 0.0;
+        assert_eq!(
+            pt.compute_melee_threat_min_d20(0),
+            19,
+            "Expired cryo_slow_s must not keep cryo crit vulnerability"
+        );
 
         // 3. Mandalore Combat Implant #2 (+12% -> +2 steps).
         pt.player_is_mandalore = true;
@@ -64776,8 +65429,8 @@ difficulty = 1.00
         pt.player_is_mandalore = false;
         pt.mandalore_active_implant = 0;
 
-        // 4. `passives.critical_strike_tier` (Master Critical Strike feat 0x52 with stats tier == 0).
-        pt.build_profile.feats.push(0x52);
+        // 4. `passives.critical_strike_tier` (Master Critical Strike feat 0x51 with stats tier == 0).
+        pt.build_profile.feats.push(0x51);
         assert_eq!(
             pt.compute_melee_threat_min_d20(0),
             16,
@@ -64786,16 +65439,26 @@ difficulty = 1.00
     }
 
     #[test]
-    fn drop2_entry120_hivemind_relay_z_charge_cryo_turret_and_clamped_floating_mine() {
-        let Some((mut scene, mut play, mut pt)) = build_minimal_test_playtest("pfbam") else { return };
+    fn drop2_entry120_hivemind_relay_z_charge_no_skate_cryo_turret_and_clamped_floating_mine() {
+        let actor_positions = [
+            Vec3::new(6.0, 0.0, 0.0),  // 0: Droid A
+            Vec3::new(24.0, 0.0, 0.0), // 1: Droid B
+            Vec3::new(62.0, 0.0, 0.0), // 2: Droid C
+            Vec3::new(8.0, 0.0, 0.0),  // 3: Charger
+            Vec3::new(6.0, 0.0, 0.0),  // 4: Cryo Turret
+            Vec3::new(6.0, 0.0, 0.0),  // 5: Floating Mine
+        ];
+        let Some((mut scene, mut play, mut pt, extra)) =
+            require_drop2_test_playtest_with_actors("pfbam", &actor_positions)
+        else {
+            return;
+        };
         pt.sparring_mode = SparringMode::ActiveDuel;
         pt.combat_mode = true;
         pt.current_area_resref = "105per".to_string();
         play.player.pos = Vec3::new(0.0, 0.0, 0.0);
         pt.controller.set_position(play.player.pos);
 
-        // Reuse existing dummy/sparring scene instances cleanly for synthetic enemy actors.
-        let base_inst = pt.enemies[0].instance;
         pt.enemies.clear();
         pt.mining_droid_insts.clear();
         pt.mining_hivemind.clear();
@@ -64805,7 +65468,9 @@ difficulty = 1.00
 
         // 1. Mining Droid 26m Relay: Droid A (x=6), Droid B (x=24 -> 18m from A), Droid C (x=62 -> 38m from B).
         for (i, (sid, x)) in [(101u32, 6.0f32), (102, 24.0), (103, 62.0)].into_iter().enumerate() {
-            let mut d = make_test_droid_enemy(base_inst + i, Some(sid), Vec3::new(x, 0.0, 0.0), 80);
+            let pos = Vec3::new(x, 0.0, 0.0);
+            let inst = extra[i];
+            let mut d = make_test_droid_enemy(inst, Some(sid), pos, 80);
             d.name = format!("Mining Droid {i}");
             d.aggro = EnemyAggroState::Idle;
             d.has_los = true;
@@ -64820,7 +65485,7 @@ difficulty = 1.00
         assert_eq!(pt.enemies[1].aggro, EnemyAggroState::Aggro, "Droid B within 26m relay must awaken!");
         assert_eq!(pt.enemies[2].aggro, EnemyAggroState::Idle, "Droid C beyond 26m relay must remain Idle");
 
-        // 2. Multi-deck Z-gated charge: dz = 4.5 m (> 2.2 m) MUST refuse charge; dz = 0.0 m starts cleanly!
+        // 2. Multi-deck Z-gated charge + Blocker #3 ZERO-SKATING check on live charging enemy!
         let mut z_ctrl = tsl_render::hivemind_ai::EnemyChargeController::new(
             tsl_render::hivemind_ai::EnemyChargeProfile::aggressive_melee(),
         );
@@ -64832,13 +65497,43 @@ difficulty = 1.00
             z_ctrl.try_start_charge([6.0, 0.0, 0.0], [0.0, 0.0, 0.0], true, false),
             "Same-deck rusher within trigger range must initiate charge cleanly!"
         );
+        // Live melee charger at x = 8.0m -> transitions Telegraphing -> Charging and MUST play a run clip!
+        pt.enemies.clear();
+        pt.mining_droid_insts.clear();
+        let charger_pos = Vec3::new(8.0, 0.0, 0.0);
+        let charger_inst = extra[3];
+        let mut charger = make_test_droid_enemy(charger_inst, Some(150), charger_pos, 120);
+        charger.archetype = EnemyArchetype::SithMarauder;
+        charger.is_droid = false;
+        charger.idle_clip = "g2r1";
+        charger.flinch_clip = "g2d1";
+        charger.attack_clip = "g2a1";
+        charger.aggro = EnemyAggroState::Aggro;
+        charger.has_los = true;
+        charger.world_los_clear = true;
+        pt.enemies.push(charger);
+        let mut saw_charge_run_anim = false;
+        for _ in 0..25 {
+            pt.step_sparring_enemies(0.05, &mut scene, &mut play);
+            if let Some(anim) = scene.instances[charger_inst].animations.first()
+                && (anim.starts_with("run") || anim.starts_with("crun"))
+            {
+                saw_charge_run_anim = true;
+            }
+        }
+        assert!(
+            saw_charge_run_anim,
+            "Charging melee enemy MUST enter a speed-matched run clip (zero idle skating! got {:?})",
+            scene.instances[charger_inst].animations
+        );
 
         // 3. Peragus Fire Suppression Turret (`105per`): Cryo Beam ONLY, ZERO blaster bolts!
         pt.enemies.clear();
-        pt.mining_droid_insts.clear();
         pt.active_bolts.clear();
         pt.force_bolts.clear();
-        let mut turret_e = make_test_droid_enemy(base_inst, Some(201), Vec3::new(6.0, 0.0, 0.0), 80);
+        let turret_pos = Vec3::new(6.0, 0.0, 0.0);
+        let turret_inst = extra[4];
+        let mut turret_e = make_test_droid_enemy(turret_inst, Some(201), turret_pos, 80);
         turret_e.name = "Automated Fire Extinguisher".to_string();
         turret_e.is_turret = true;
         turret_e.aggro = EnemyAggroState::Aggro;
@@ -64866,10 +65561,10 @@ difficulty = 1.00
             "Cryo beam must build progressive chill slow (got {})",
             pt.player_cryo_speed_mult
         );
-        pt.fire_turrets.get_mut(&base_inst).unwrap().deactivate_by_terminal();
+        pt.fire_turrets.get_mut(&turret_inst).unwrap().deactivate_by_terminal();
         pt.step_sparring_enemies(0.05, &mut scene, &mut play);
         assert!(
-            pt.fire_turrets[&base_inst].is_deactivated(),
+            pt.fire_turrets[&turret_inst].is_deactivated(),
             "Deactivated turret must remain deactivated"
         );
 
@@ -64878,7 +65573,6 @@ difficulty = 1.00
         pt.fire_turrets.clear();
         pt.floating_mines.clear();
         pt.closed_door_boxes.clear();
-        // Place a closed bulkhead door directly at X = 3.0 between mine (X = 6.0) and player (X = 0.0)!
         pt.closed_door_boxes.push(ClosedDoorObb {
             center: [3.0, 0.0, 0.0],
             cos_yaw: 1.0,
@@ -64886,7 +65580,9 @@ difficulty = 1.00
             local_min: [-0.45, -3.0, -1.0],
             local_max: [0.45, 3.0, 4.0],
         });
-        let mut mine_e = make_test_droid_enemy(base_inst, Some(301), Vec3::new(6.0, 0.0, 0.0), 40);
+        let mine_pos = Vec3::new(6.0, 0.0, 0.0);
+        let mine_inst = extra[5];
+        let mut mine_e = make_test_droid_enemy(mine_inst, Some(301), mine_pos, 40);
         mine_e.name = "Floating Mine".to_string();
         mine_e.has_los = true;
         mine_e.world_los_clear = true;
@@ -64910,15 +65606,24 @@ difficulty = 1.00
     }
 
     #[test]
-    fn drop2_entry135_damage_numbers_and_entry159_bg3_combat_ledger_live_wiring() {
-        let Some((mut scene, mut play, mut pt)) = build_minimal_test_playtest("pfbam") else { return };
+    fn drop2_entry135_damage_numbers_combo_snapshot_and_entry159_bg3_combat_ledger_live_wiring() {
+        let e_pos = Vec3::new(2.0, 0.0, 0.0);
+        let Some((mut scene, mut play, mut pt, extra)) =
+            require_drop2_test_playtest_with_actors("pfbam", &[e_pos])
+        else {
+            return;
+        };
+        let e_inst = extra[0];
+        let mut enemy = make_test_droid_enemy(e_inst, Some(601), e_pos, 200);
+        enemy.ac = 8;
+        enemy.max_hp = 200;
+        pt.enemies.clear();
+        pt.enemies.push(enemy);
+
         tsl_render::gui_combat_ledger::clear_entries();
         pt.damage_numbers.clear();
-        pt.set_floating_damage_numbers_enabled(true);
+        <RedeemedPlaytest as PlaytestHook>::set_floating_damage_numbers_enabled(&mut pt, true);
         pt.combat_mode = true;
-        pt.enemies[0].hp = 200;
-        pt.enemies[0].max_hp = 200;
-        pt.enemies[0].ac = 8; // guarantee hit on melee strike
         pt.stats.str_base = 20;
         pt.guaranteed_counter_crit_s = 1.0;
 
@@ -64957,8 +65662,30 @@ difficulty = 1.00
             "HudSnapshot must expose live damage_number_pool to redeemed_hud!"
         );
 
-        // 3. Disabling floating damage numbers cleanly suppresses BOTH `damage_numbers` AND `popups`!
-        pt.set_floating_damage_numbers_enabled(false);
+        // 2b. Blocker #6: Even after `damage_number_pool` expires empty, legacy `draw_minimal_floating_popups`
+        //     MUST NOT ghost-flash any lingering `hud.popups` while `damage_number_pool` is enabled!
+        pt.damage_numbers.clear();
+        pt.popups.push(DamagePopupHud {
+            world_pos: e_pos + Vec3::Z * 1.5,
+            text: "24".to_string(),
+            is_crit: false,
+            is_force: false,
+            is_heavy: false,
+            age_s: 0.10,
+            lifetime_s: 1.0,
+        });
+        let snap_expired = pt.build_hud_snapshot();
+        let cam = Camera::new(Vec3::new(2.0, -5.0, 2.0), 0.0, 0.0);
+        let (over_len, text_len) =
+            crate::redeemed_hud::minimal_floating_popup_vertex_counts(&snap_expired, &cam, 16.0 / 9.0);
+        assert_eq!(
+            (over_len, text_len),
+            (0, 0),
+            "Enabled damage_number_pool (even when empty) must emit 0 legacy popup vertices (no ghost flash)!"
+        );
+
+        // 3. Blocker #5: PlaytestHook::set_floating_damage_numbers_enabled(false) suppresses BOTH pools!
+        <RedeemedPlaytest as PlaytestHook>::set_floating_damage_numbers_enabled(&mut pt, false);
         assert!(!pt.floating_damage_numbers_enabled);
         assert!(pt.damage_numbers.is_empty() && pt.popups.is_empty());
         pt.damage_enemy_with_scale(
@@ -64983,8 +65710,7 @@ difficulty = 1.00
             "HudSnapshot must propagate floating_damage_numbers_enabled == false and suppress popups!"
         );
 
-        // 4. Saved Combo Builder `PR_CMB_*` globals sync live into Redeemed Action Combat!
-        let mut globals = tsl_nwscript::commands::globals::Image::default();
+        // 4. Blocker #5: Live `SimPartySnapshot.custom_combo_loadout` hydrates & executes saved chain!
         let cb_cat = tsl_render::combo_hitbox_preview::MoveCatalog::from_catalog_and_toml(
             Some(&pt.catalog),
             None,
@@ -64995,15 +65721,15 @@ difficulty = 1.00
         );
         loadout.chain_mut(tsl_render::combo_hitbox_preview::ComboStyleCategory::SingleBlade).slots[0] =
             Some("rk_ls_l2".to_string());
-        assert!(tsl_render::gui_combo_builder::save_combo_loadout_to_globals(
-            &mut globals,
-            &loadout,
-            &cb_cat
-        ));
-        assert!(
-            pt.sync_custom_combo_loadout_from_globals(&globals),
-            "sync_custom_combo_loadout_from_globals must restore saved PR_CMB_* chains!"
-        );
+        let combo_snap = SimPartySnapshot {
+            pc_id: 10,
+            pc_name: "Exile".to_string(),
+            custom_combo_loadout: Some(loadout),
+            max_hp: 100,
+            current_hp: 100,
+            ..SimPartySnapshot::default()
+        };
+        pt.sync_sim_snapshot(&combo_snap);
         pt.weapon_kind = WeaponKind::LightsaberSingle;
         if pt.catalog.get("rk_ls_l2").is_some() {
             assert_eq!(pt.resolve_custom_combo_clip(0, false), Some("rk_ls_l2"));
@@ -65012,30 +65738,44 @@ difficulty = 1.00
             assert_eq!(
                 pt.special_clip.as_ref().map(|s| s.clip.as_str()),
                 Some("rk_ls_l2"),
-                "Saved custom Combo Builder slot 0 clip must execute live on Light Attack!"
+                "Saved custom Combo Builder slot 0 clip from SimPartySnapshot must execute live!"
             );
         }
     }
 
     #[test]
     fn drop2_entry125_207tel_party_relay_ko_handoff_and_player_teleport_snap() {
-        let Some((mut scene, mut play, mut pt)) = build_minimal_test_playtest("pfbam") else { return };
+        let torv_pos = Vec3::new(41.70, -13.50, 10.20);
+        let comp_pos = Vec3::new(28.8, -15.0, 10.2);
+        let Some((mut scene, mut play, mut pt, extra)) =
+            require_drop2_test_playtest_with_actors("pfbam", &[torv_pos, comp_pos])
+        else {
+            return;
+        };
         let Some(p_inst) = play.instance else { return };
+        let torv_inst = extra[0];
+        let comp_inst = extra[1];
+        let mut torv = make_test_droid_enemy(torv_inst, Some(701), torv_pos, 120);
+        torv.name = "Torv".to_string();
+        torv.is_droid = false;
+        torv.cage_fighter_tier = 1;
+        torv.hp = 35;
+        torv.max_hp = 120;
+        torv.active = true;
+        pt.enemies.clear();
+        pt.enemies.push(torv);
+
         pt.has_sim_snapshot = true;
         pt.current_area_resref = "207tel".to_string();
         pt.unarmed_ring_bout = true;
+        pt.telos_relay_bout = true;
         pt.combat_mode = true;
         pt.last_synced_pc_id = Some(10);
         pt.stats.hp = 0.0;
         pt.stats.max_hp = 100.0;
-        pt.enemies[0].name = "Torv".to_string();
-        pt.enemies[0].cage_fighter_tier = 1;
-        pt.enemies[0].hp = 35;
-        pt.enemies[0].max_hp = 120;
-        pt.enemies[0].active = true;
 
         // Add conscious companion (Atton, sim_id = 11) awaiting in Fight Dojo lounge!
-        let comp_inst = pt.enemies[0].instance;
+        pt.companion_brains.clear();
         pt.companion_brains.push(CompanionRuntime {
             sim_id: 11,
             scene_inst: comp_inst,
@@ -65083,25 +65823,50 @@ difficulty = 1.00
             "Final KO must announce THE VICTOR IS TORV"
         );
 
-        // 4. Single-fighter cage bout (zero companions) still ends immediately on first KO!
-        pt.companion_brains.clear();
+        // 4. Single-fighter cage bout (`telos_relay_bout == false`, EVEN with conscious companions
+        //    waiting in the lounge!) still ends immediately on first KO!
         pt.telos_relay_ko_ids.clear();
         pt.unarmed_ring_bout = true;
+        pt.telos_relay_bout = false;
         pt.stats.hp = 0.0;
         pt.trigger_player_death("Torv", &mut scene, Some(&mut play));
-        assert!(!pt.unarmed_ring_bout, "Solo cage bout must end immediately on first KO!");
+        assert!(
+            !pt.unarmed_ring_bout,
+            "Solo 207tel cage bout (PR_UFC_RLY_MASK & 0x40 == 0) must end immediately on first KO even with party members!"
+        );
     }
 
     #[test]
-    fn drop2_entry145_harbinger_kreia_vs_sion_stance_no_skating_or_premature_halt() {
-        let Some((mut scene, mut play, mut pt)) = build_minimal_test_playtest("pfbam") else { return };
-        let kreia_inst = pt.enemies[0].instance;
+    fn drop2_entry145_harbinger_kreia_vs_sion_stance_and_entry132_jedi_support_ai_live_wiring() {
+        let kreia_pos = Vec3::new(3.0, 0.0, 0.0);
+        let sion_pos = Vec3::new(9.5, 0.0, 0.0);
+        let Some((mut scene, mut play, mut pt, extra)) =
+            require_drop2_test_playtest_with_actors("pfbam", &[kreia_pos, sion_pos])
+        else {
+            return;
+        };
+        let kreia_inst = extra[0];
+        let sion_inst = extra[1];
+
+        let mut sion = make_test_droid_enemy(sion_inst, Some(801), sion_pos, 300);
+        sion.name = "Darth Sion".to_string();
+        sion.is_droid = false;
+        sion.is_plot = true;
+        sion.is_module_hostile = true;
+        sion.aggro = EnemyAggroState::Aggro;
+        sion.active = true;
+        sion.has_los = true;
+        sion.world_los_clear = true;
+        pt.enemies.clear();
+        pt.enemies.push(sion);
+
+        pt.companion_brains.clear();
         pt.companion_brains.push(CompanionRuntime {
             sim_id: 201,
             scene_inst: kreia_inst,
             name: "Kreia".to_string(),
             tag: "kreia".to_string(),
-            brain: CompanionCombatBrain::new(CompanionRole::JediGuardian, Vec3::new(3.0, 0.0, 0.0)),
+            brain: CompanionCombatBrain::new(CompanionRole::JediGuardian, kreia_pos),
             action_anim_s: 0.45,
             evade_vel: Vec2::ZERO,
             evade_rem_s: 0.0,
@@ -65110,8 +65875,8 @@ difficulty = 1.00
             current_hp: 110,
         });
 
-        // 1. Cutscene / Harbinger dialog stance: Kreia already owned by script (`external_control == false`)
-        //    playing `g2r1` / `g2a1` must NOT be prematurely halted to `pause1`!
+        // 1. Entry #145: Cutscene / Harbinger dialog stance -- Kreia already owned by script
+        //    (`external_control == false`) playing `g2a1` must NOT be halted prematurely to `pause1`!
         scene.set_external_control(kreia_inst, false);
         scene.instances[kreia_inst].animations = vec!["g2a1".to_string()];
         pt.set_overlay_state(true, false);
@@ -65122,22 +65887,89 @@ difficulty = 1.00
             "Scripted Harbinger Kreia combat stance (`g2a1`) must NOT be halted prematurely during dialog!"
         );
 
-        // 2. Live companion combat AI: mid-action (`action_anim_s > 0.0`) Kreia MUST NOT skate across the floor!
+        // 2. Entry #145: Live companion combat AI -- mid-action (`action_anim_s > 0.0`) Kreia MUST NOT skate!
         pt.set_overlay_state(false, false);
         pt.sim_in_combat = true;
         pt.combat_mode = true;
-        let sion_pos = Vec3::new(9.5, 0.0, 0.0);
-        pt.enemies[0].name = "Darth Sion".to_string();
-        pt.enemies[0].pos = sion_pos;
-        pt.enemies[0].is_plot = true;
-        pt.enemies[0].is_module_hostile = true;
-        pt.enemies[0].aggro = EnemyAggroState::Aggro;
-        pt.enemies[0].active = true;
+        pt.companion_brains[0].action_anim_s = 0.45;
         let pos_before = pt.companion_brains[0].brain.pos;
-        pt.step_party_companions(1.0 / 30.0, &mut scene, &mut play);
+        pt.step_party_companions(1.0 / 30.0, &mut scene, &play);
         assert!(
             (pt.companion_brains[0].brain.pos - pos_before).truncate().length() < 1e-4,
             "Kreia mid-swing (`action_anim_s > 0.0`) must NOT skate across the floor!"
+        );
+
+        // 3. Bonus Entry #132 #2: Live `JediSupportAiController` (`ai_state == 13`) casts urgent Heal
+        //    for an injured Exile and proactively buffs Valor in live Redeemed combat!
+        let support_snap = SimPartySnapshot {
+            pc_id: 10,
+            pc_name: "Exile".to_string(),
+            pc_in_sim_combat: true,
+            max_hp: 100,
+            current_hp: 30,
+            max_fp: 80,
+            current_fp: 80,
+            hostiles: vec![tsl_render::window::SimHostileRef {
+                sim_id: 801,
+                scene_inst: Some(sion_inst),
+                tag: "darthsion".to_string(),
+                name: "Darth Sion".to_string(),
+                max_hp: 300,
+                current_hp: 300,
+                is_humanoid: true,
+                wields_saber: true,
+                is_plot: true,
+                ..Default::default()
+            }],
+            companions: vec![SimCompanionRef {
+                sim_id: 201,
+                scene_inst: Some(kreia_inst),
+                tag: "kreia".to_string(),
+                name: "Kreia".to_string(),
+                current_hp: 110,
+                max_hp: 110,
+                current_fp: 100,
+                max_fp: 120,
+                ai_state: 13, // NPC_AISTYLE_PARTY_SUPPORT
+                alignment: 50,
+                armor_restricts_force: false,
+                known_powers: vec![28, 17, 43], // Heal, Force Valor, Force Lightning
+                ..Default::default()
+            }],
+            ..SimPartySnapshot::default()
+        };
+        pt.sync_sim_snapshot(&support_snap);
+        pt.reconcile_sim_hostiles_and_companions(&mut scene, &play);
+        pt.combat_mode = true;
+        pt.sim_in_combat = true;
+        if let Some(e) = pt.enemies.first_mut() {
+            e.aggro = EnemyAggroState::Aggro;
+            e.has_los = true;
+            e.world_los_clear = true;
+        }
+        pt.companion_brains[0].action_anim_s = 0.0;
+        pt.force_chain_kreia_ai_cd_s = 99.0; // isolate JediSupportAiController path from legacy Force Chain!
+        pt.stats.hp = 30.0;
+        pt.stats.max_hp = 100.0;
+        pt.stats.force_valor_s = 0.0;
+        pt.damage_numbers.clear();
+        pt.step_party_companions(0.05, &mut scene, &play);
+        assert!(
+            pt.stats.hp > 30.0,
+            "JediSupportAiController (ai_state=13) must reactively heal injured Exile (hp={})!",
+            pt.stats.hp
+        );
+        assert!(
+            pt.companion_support_states[&201].current_fp < 100,
+            "Companion support cast must spend companion FP"
+        );
+        // Heal Exile to full, advance past GCD (2.3s), and confirm proactive Valor party buff!
+        pt.stats.hp = 100.0;
+        pt.companion_brains[0].action_anim_s = 0.0;
+        pt.step_party_companions(2.35, &mut scene, &play);
+        assert!(
+            pt.stats.force_valor_s > 0.0,
+            "JediSupportAiController (ai_state=13) must proactively cast party Valor after GCD!"
         );
     }
 }

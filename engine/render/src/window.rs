@@ -878,6 +878,16 @@ pub struct SimCompanionRef {
     pub current_hp: i16,
     pub max_hp: i16,
     pub current_fp: i16,
+    /// Live Max FP in `tsl-sim` (supports Redeemed `JediSupportAiController` FP ratio checks).
+    pub max_fp: i16,
+    /// Live KOTOR II `AIState` (`9` Aggressive, `11` Ranged, `12` Stationary, `13` Jedi Support / Grenadier).
+    pub ai_state: u8,
+    /// Live KOTOR II alignment (`0..=100`, `50` = neutral) for Force power cost scaling.
+    pub alignment: u8,
+    /// True when the companion's equipped torso armor in slot `0x02` restricts armor-forbidden Force powers.
+    pub armor_restricts_force: bool,
+    /// Known Force powers (`spells.2da` IDs) for `JediSupportAiController` (`AISTATE = 13`).
+    pub known_powers: Vec<u16>,
 }
 
 /// Reference to a live hostile creature in the simulation and scene (beasts, droids, humanoids, Sith).
@@ -1213,6 +1223,9 @@ pub struct SimPartySnapshot {
     /// (`Torv`, `Vexx`, `Tala`, `Korr`, `Sera`, `Krag`, `Vorgath`) is active — strictly `false`
     /// during the Polar Plateau Vision so cage matches ban Force powers while Polar Vision keeps them!
     pub unarmed_ring_bout: bool,
+    /// True strictly when a `207tel` Fight Dojo Party Relay bout is active (`PR_UFC_RLY_MASK & 0x40 != 0`),
+    /// distinguishing multi-fighter relay bouts from single-fighter cage matches where companions wait outside!
+    pub telos_relay_bout: bool,
     /// True while the Exile is inside the Telos Polar Plateau (`261tel`) "White Silence" solo vision
     /// (`PR_DISTURB_261TEL == 2`): enforces 1-on-1 unarmed combat while keeping ALL Force powers & FP!
     pub polar_vision_active: bool,
@@ -1248,6 +1261,11 @@ pub struct SimPartySnapshot {
     pub current_fp: i16,
     /// Authoritative KOTOR II Gameplay Difficulty (`server.rules.difficulty`: `0 = Easy`, `1 = Normal`, `2 = Difficult`).
     pub vanilla_difficulty: u8,
+    /// Exact slot `0x02` torso armor `ForbidItemMask` bit (`0` = Jedi robes / Miner Uniform / unarmored,
+    /// `0x01..=0x20` = armor class 4..9 / flight suit, Entry #144). Never inferred from AC!
+    pub pc_armor_item_mask: u32,
+    /// Live saved Combo Builder custom chain loadout (`PR_CMB_*` `Image::extended` keys, Entry #129).
+    pub custom_combo_loadout: Option<crate::gui_combo_builder::ComboLoadout>,
     pub main_weapon: SimWeaponInfo,
     pub off_weapon: Option<SimWeaponInfo>,
     pub companions: Vec<SimCompanionRef>,
@@ -1278,6 +1296,7 @@ impl Default for SimPartySnapshot {
             tactical_int_combat: false,
             solo_ring_bout: false,
             unarmed_ring_bout: false,
+            telos_relay_bout: false,
             polar_vision_active: false,
             pc_ac: 10,
             closed_door_boxes: Vec::new(),
@@ -1296,6 +1315,8 @@ impl Default for SimPartySnapshot {
             max_fp: 0,
             current_fp: 0,
             vanilla_difficulty: 1,
+            pc_armor_item_mask: 0,
+            custom_combo_loadout: None,
             main_weapon: SimWeaponInfo::default(),
             off_weapon: None,
             companions: Vec::new(),
@@ -2027,6 +2048,51 @@ impl SimPartySnapshot {
                 .clamp(0, i32::from(i16::MAX)) as i16;
             let comp_max_hp = computed_max_hp(&c.data).clamp(1, i32::from(i16::MAX)) as i16;
             let comp_cur_fp = c.data.stats.rules.current_force_points.max(0);
+            let comp_max_fp = if let Some(view) = shared_rules_view.as_ref() {
+                tsl_rules::creature::max_force_points(view, c.data.object.id)
+                    .ok()
+                    .unwrap_or(c.data.stats.force_points as i16)
+                    .max(comp_cur_fp)
+                    .max(0)
+            } else {
+                (c.data.stats.force_points as i16).max(comp_cur_fp).max(0)
+            };
+            let comp_ai_state = c.data.stats.ai_state.min(u16::from(u8::MAX)) as u8;
+            let comp_alignment = c.data.stats.good_evil.min(100) as u8;
+            let comp_class_count =
+                (c.data.stats.rules.class_count as usize).min(c.data.stats.rules.classes.len());
+            let mut comp_known_powers = Vec::new();
+            for slot in &c.data.stats.rules.classes[..comp_class_count] {
+                for &sp in &slot.known[0] {
+                    if let Ok(id) = u16::try_from(sp)
+                        && !comp_known_powers.contains(&id)
+                    {
+                        comp_known_powers.push(id);
+                    }
+                }
+            }
+            let comp_armor_restricts_force = if c.data.stats.race == 5 {
+                false
+            } else {
+                c.data
+                    .equipment
+                    .iter()
+                    .rev()
+                    .find(|(slot, _)| *slot == 0x02)
+                    .is_some_and(|(_, it)| {
+                        let live_item_type = tsl_world::rules::int_value(
+                            &server.rules,
+                            tsl_world::rules::Table::BaseItems,
+                            it.base_item as i32,
+                            "itemtype",
+                        )
+                        .and_then(|v| u8::try_from(v).ok());
+                        crate::force_wheel::armor_item_mask_from_base_item(
+                            it.base_item,
+                            live_item_type,
+                        ) != 0
+                    })
+            };
             companions.push(SimCompanionRef {
                 sim_id: cid,
                 scene_inst: resolve_inst(cid, &c.data, true),
@@ -2038,6 +2104,11 @@ impl SimPartySnapshot {
                 current_hp: comp_cur_hp,
                 max_hp: comp_max_hp,
                 current_fp: comp_cur_fp,
+                max_fp: comp_max_fp,
+                ai_state: comp_ai_state,
+                alignment: comp_alignment,
+                armor_restricts_force: comp_armor_restricts_force,
+                known_powers: comp_known_powers,
             });
         }
 
@@ -2367,6 +2438,14 @@ impl SimPartySnapshot {
             matches!(t.as_str(), "circlemandalorian" | "sisterdojo" | "dojo" | "visasbed" | "visascut" | "pr_261_shadow")
         });
         let unarmed_ring_bout = tsl_sim::phase_a::is_unarmed_ring_bout_in_server(server);
+        let telos_relay_bout = unarmed_ring_bout
+            && (tsl_nwscript::commands::globals::get_value_number(
+                &server.globals,
+                tsl_sim::phase_a::GLOBAL_UFC_RLY_MASK.as_bytes(),
+            )
+            .1
+                & 0x40)
+                != 0;
         let polar_vision_active = tsl_sim::polar_vision::is_polar_vision_active_in_server(server);
 
         let pc_stealth_active = server
@@ -2410,6 +2489,39 @@ impl SimPartySnapshot {
             0
         };
 
+        let pc_armor_item_mask = if pc_is_droid {
+            0
+        } else {
+            pc.equipment
+                .iter()
+                .rev()
+                .find(|(slot, _)| *slot == 0x02)
+                .map_or(0, |(_, it)| {
+                    let live_item_type = tsl_world::rules::int_value(
+                        &server.rules,
+                        tsl_world::rules::Table::BaseItems,
+                        it.base_item as i32,
+                        "itemtype",
+                    )
+                    .and_then(|v| u8::try_from(v).ok());
+                    crate::force_wheel::armor_item_mask_from_base_item(it.base_item, live_item_type)
+                })
+        };
+        let has_saved_combo_globals = crate::gui_combo_builder::COMBO_EXT_KEYS
+            .iter()
+            .flat_map(|row| row.iter())
+            .any(|k| tsl_nwscript::commands::globals::find(&server.globals, k.as_bytes()).is_some());
+        let custom_combo_loadout = if has_saved_combo_globals {
+            static COMBO_CAT: std::sync::OnceLock<crate::combo_hitbox_preview::MoveCatalog> =
+                std::sync::OnceLock::new();
+            let cat = COMBO_CAT.get_or_init(|| {
+                crate::combo_hitbox_preview::MoveCatalog::from_catalog_and_toml(None, None)
+            });
+            crate::gui_combo_builder::load_combo_loadout_from_globals(&server.globals, cat)
+        } else {
+            None
+        };
+
         Some(SimPartySnapshot {
             pc_id,
             pc_tag,
@@ -2432,6 +2544,7 @@ impl SimPartySnapshot {
             tactical_int_combat,
             solo_ring_bout: unarmed_ring_bout || solo_story_duel || polar_vision_active,
             unarmed_ring_bout,
+            telos_relay_bout,
             polar_vision_active,
             pc_ac,
             closed_door_boxes,
@@ -2450,6 +2563,8 @@ impl SimPartySnapshot {
             max_fp,
             current_fp,
             vanilla_difficulty: server.rules.difficulty.min(2),
+            pc_armor_item_mask,
+            custom_combo_loadout,
             main_weapon,
             off_weapon,
             companions,
@@ -9498,6 +9613,130 @@ mod redeemed_platform_tests {
             keys.borrow().is_empty(),
             "native pad_frame modal must skip Class::Gui START->Escape synthesis: {:?}",
             *keys.borrow()
+        );
+    }
+
+    #[test]
+    fn drop2_snapshot_extracts_exact_slot02_armor_mask_combo_globals_and_companion_support_ai() {
+        use tsl_sim::server::Server;
+        use tsl_sim::Thing;
+        use tsl_world::{Creature, Item, ObjectId};
+
+        let mut server = Server::blank_for_test();
+        let masks = tsl_walkmesh::MaterialMasks {
+            walkable: 0,
+            walk_check: 0,
+            line_of_sight: 0,
+            all: 0,
+        };
+        let wm = tsl_walkmesh::Area::new(
+            &tsl_formats::lyt::Layout::default(),
+            tsl_walkmesh::SurfaceMaterials::from_masks(masks),
+            |_| Ok(None),
+        )
+        .unwrap();
+        let mut area = tsl_sim::area::Area::new(tsl_world::Area::new(ObjectId(1)), wm);
+        let pc_id = 100u32;
+        let kreia_id = 101u32;
+
+        let mut pc = Creature::new(ObjectId(pc_id));
+        pc.object.tag = b"exile".to_vec();
+        pc.player_created = 1;
+        pc.stats.is_pc = 1;
+        pc.object.current_hp = 80;
+        pc.object.max_hp = 80;
+        pc.party_member = 1;
+        // Equip Peragus Miner Uniform (`base_item == 103`, `ItemType == 38`) in slot `0x02`
+        // alongside high WIS/Battle Precognition AC -- MUST yield `pc_armor_item_mask == 0`!
+        let mut miner_uniform = Item::new(ObjectId(500));
+        miner_uniform.base_item = 103;
+        pc.equipment.push((0x02, miner_uniform));
+
+        let mut kreia = Creature::new(ObjectId(kreia_id));
+        kreia.object.tag = b"kreia".to_vec();
+        kreia.object.current_hp = 90;
+        kreia.object.max_hp = 90;
+        kreia.party_member = 1;
+        kreia.stats.ai_state = u16::from(crate::jedi_support_ai::NPC_AISTYLE_PARTY_SUPPORT);
+        kreia.stats.rules.current_force_points = 110;
+        kreia.stats.force_points = 120;
+        kreia.stats.good_evil = 50;
+        kreia.stats.rules.class_count = 1;
+        kreia.stats.rules.classes[0].class = 4; // Jedi Consular
+        kreia.stats.rules.classes[0].level = 8;
+        kreia.stats.rules.classes[0].known[0] = vec![28, 17, 43]; // Heal, Valor, Lightning
+
+        area.objects.insert(
+            ObjectId(pc_id),
+            Thing::Creature(Box::new(tsl_sim::Creature {
+                data: pc,
+                pathfind: tsl_walkmesh::Walker::new(pc_id, 0.4, 0.5, 1.8),
+            })),
+        );
+        area.add_to_list(ObjectId(pc_id));
+        area.objects.insert(
+            ObjectId(kreia_id),
+            Thing::Creature(Box::new(tsl_sim::Creature {
+                data: kreia,
+                pathfind: tsl_walkmesh::Walker::new(kreia_id, 0.4, 0.5, 1.8),
+            })),
+        );
+        area.add_to_list(ObjectId(kreia_id));
+        server.area = Some(area);
+        server.party.creatures = vec![pc_id, kreia_id];
+        server.party.controlled = Some(pc_id);
+        server.party.client_slots = vec![pc_id, kreia_id];
+
+        // Persist a custom Combo Builder loadout into `server.globals` (`PR_CMB_*`).
+        let cat = crate::combo_hitbox_preview::MoveCatalog::from_catalog_and_toml(None, None);
+        let mut saved_loadout = crate::gui_combo_builder::ComboLoadout::default_for(
+            &cat,
+            &crate::combo_hitbox_preview::CombatUnlockFlags::all_unlocked(),
+        );
+        saved_loadout
+            .chain_mut(crate::combo_hitbox_preview::ComboStyleCategory::SingleBlade)
+            .slots[0] = Some("rk_ls_l2".to_string());
+        assert!(crate::gui_combo_builder::save_combo_loadout_to_globals(
+            &mut server.globals,
+            &saved_loadout,
+            &cat
+        ));
+
+        let scene = Scene::blank();
+        let snap1 = SimPartySnapshot::from_server(&server, &scene, None).expect("snapshot 1");
+        assert_eq!(
+            snap1.pc_armor_item_mask, 0,
+            "Peragus Miner Uniform (base_item 103) must NEVER set an armor restriction mask!"
+        );
+        assert_eq!(
+            snap1.custom_combo_loadout.as_ref().and_then(|l| {
+                l.chain(crate::combo_hitbox_preview::ComboStyleCategory::SingleBlade).slots[0]
+                    .as_deref()
+            }),
+            Some("rk_ls_l2"),
+            "Saved PR_CMB_* loadout must hydrate live into SimPartySnapshot!"
+        );
+        assert_eq!(snap1.companions.len(), 1);
+        assert_eq!(snap1.companions[0].ai_state, 13);
+        assert_eq!(snap1.companions[0].known_powers, vec![28, 17, 43]);
+        assert_eq!(snap1.companions[0].max_fp, 120);
+        assert!(!snap1.companions[0].armor_restricts_force);
+
+        // Swap PC slot `0x02` to Heavy Armor (`Armor_Class_9`, `base_item == 43`) -> exact bit `0x20`!
+        if let Some(Thing::Creature(c)) = server
+            .area
+            .as_mut()
+            .and_then(|a| a.objects.get_mut(&ObjectId(pc_id)))
+        {
+            c.data.equipment.clear();
+            let mut heavy = Item::new(ObjectId(501));
+            heavy.base_item = 43;
+            c.data.equipment.push((0x02, heavy));
+        }
+        let snap2 = SimPartySnapshot::from_server(&server, &scene, None).expect("snapshot 2");
+        assert_eq!(
+            snap2.pc_armor_item_mask, 0x20,
+            "Heavy Armor (base_item 43) in slot 0x02 must report exact mask 0x20!"
         );
     }
 }

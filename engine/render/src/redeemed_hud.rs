@@ -2881,16 +2881,21 @@ fn build_combat_hud(
     }
 
     // --- B. WORLD-SPACE FLOATING DAMAGE NUMBERS (High-Luminance + 2px 8-Way Black Outline + Safe-Zone Stagger) ---
-    // Strictly cull popups whose 3D world anchor falls outside the visible viewport so off-screen enemies
-    // (e.g., HK-50 droid or distant Sith Marauder) NEVER clamp onto a different enemy at the screen edge!
+    // Suppress legacy numeric/callout popups unconditionally whenever `floating_damage_numbers_enabled`
+    // is false OR universal `damage_number_pool` is enabled (prevents double-draw and ghost pop-in
+    // flash after `damage_number_pool` entries expire!).
+    let show_legacy_popups = should_draw_legacy_floating_popups(
+        hud.floating_damage_numbers_enabled,
+        hud.damage_number_pool.is_enabled(),
+    );
     let popup_start = hud.popups.len().saturating_sub(7);
-    let mut projected_popups: Vec<(usize, f32, f32, f32, f32)> = if hud.floating_damage_numbers_enabled {
+    let mut projected_popups: Vec<(usize, f32, f32, f32, f32)> = if show_legacy_popups {
         Vec::with_capacity(hud.popups.len() - popup_start)
     } else {
         Vec::new()
     };
     for (idx, p) in hud.popups.iter().enumerate().skip(popup_start) {
-        if !hud.floating_damage_numbers_enabled {
+        if !show_legacy_popups {
             break;
         }
         let t = (p.age_s / p.lifetime_s.max(0.1)).clamp(0.0, 1.0);
@@ -3763,7 +3768,30 @@ fn draw_parry_evade_edge_flash(hud: &HudSnapshot, over: &mut Vec<UiVertex>) {
     }
 }
 
+/// Authoritative gate controlling whether legacy `HudSnapshot::popups` floating damage numbers
+/// should draw: strictly `false` when floating damage numbers are disabled OR when universal
+/// `damage_number_pool` is enabled (preventing both double-draw and post-expiry ghost pop-in).
+#[inline]
+pub(crate) const fn should_draw_legacy_floating_popups(
+    floating_enabled: bool,
+    damage_pool_enabled: bool,
+) -> bool {
+    floating_enabled && !damage_pool_enabled
+}
+
 /// Crisp minimal staggered world-space floating damage numbers (numeric popups with 8-way black outline).
+#[cfg(test)]
+pub(crate) fn minimal_floating_popup_vertex_counts(
+    hud: &HudSnapshot,
+    camera: &Camera,
+    aspect: f32,
+) -> (usize, usize) {
+    let mut overlay = Vec::new();
+    let mut text = Vec::new();
+    draw_minimal_floating_popups(hud, camera, aspect, None, &mut overlay, &mut text);
+    (overlay.len(), text.len())
+}
+
 fn draw_minimal_floating_popups(
     hud: &HudSnapshot,
     camera: &Camera,
@@ -3772,11 +3800,10 @@ fn draw_minimal_floating_popups(
     over: &mut Vec<UiVertex>,
     text: &mut Vec<UiVertex>,
 ) {
-    // Respect master `floating_damage_numbers_enabled` toggle, and when universal `damage_number_pool`
-    // is enabled and active, skip legacy minimal numeric popups to avoid double-drawing.
-    if !hud.floating_damage_numbers_enabled
-        || (hud.damage_number_pool.is_enabled() && !hud.damage_number_pool.is_empty())
-    {
+    if !should_draw_legacy_floating_popups(
+        hud.floating_damage_numbers_enabled,
+        hud.damage_number_pool.is_enabled(),
+    ) {
         return;
     }
     let mut projected_popups: Vec<(usize, f32, f32, f32, f32)> = Vec::new();
@@ -10388,5 +10415,25 @@ mod alignment_hud_tests {
         // Entry #136: confirm controller callouts use LT+B (zero stale LT+X grenade prompts).
         assert!(CALLOUTS.iter().any(|c| c.sub_label.contains("LT+B: GRENADE")));
         assert!(!CALLOUTS.iter().any(|c| c.sub_label.contains("LT+X")));
+    }
+
+    #[test]
+    fn entry135_blocker6_no_double_draw_or_ghost_popin_when_damage_number_pool_enabled_or_disabled() {
+        assert!(
+            !should_draw_legacy_floating_popups(true, true),
+            "Enabled damage_number_pool must unconditionally suppress legacy popups even when drained empty!"
+        );
+        assert!(
+            !should_draw_legacy_floating_popups(false, false),
+            "Disabled floating_damage_numbers_enabled must suppress legacy popups!"
+        );
+        assert!(
+            !should_draw_legacy_floating_popups(false, true),
+            "Disabled floating_damage_numbers_enabled must suppress legacy popups even if pool enabled!"
+        );
+        assert!(
+            should_draw_legacy_floating_popups(true, false),
+            "Legacy popups stay available only when floating numbers are enabled and damage_number_pool is off"
+        );
     }
 }
