@@ -1022,14 +1022,35 @@ impl Scene {
             let from = self.instances[s.attacker].base.w_axis.truncate();
             let me = self.instances[target].base.w_axis.truncate();
             self.spawn_hit_visual(target, &d, sub(from.to_array(), me.to_array()), "impact");
-        } else if d.hit() && self.instances[target].placed.kind == ObjectKind::Door {
-            let Some(at) = node_of(self, target, "lookathook").and_then(|a| node_world(self, a)) else {
-                self.combat_fx.note(format!("hit on door instance {target}: no lookathook node, nothing drawn"));
-                return;
-            };
+        } else if d.hit() && matches!(self.instances[target].placed.kind, ObjectKind::Door | ObjectKind::Placeable) {
+            let kind = self.instances[target].placed.kind;
+            let at = node_of(self, target, "lookathook")
+                .or_else(|| node_of(self, target, "impact"))
+                .and_then(|a| node_world(self, a))
+                .unwrap_or_else(|| {
+                    let base = self.instances[target].base.w_axis.truncate();
+                    let z_off = if kind == ObjectKind::Door { 1.1 } else { 0.55 };
+                    (base + Vec3::new(0.0, 0.0, z_off)).to_array()
+                });
             for visual in [0xfa3u16, 0xfab] {
                 self.fire_and_forget(visual, at);
             }
+            // `creature_sound.rs` currently leaves non-creature `Call::Hit` targets silent because
+            // door/placeable SoundAppType tables are not yet carried on `Scene`; emit a verified
+            // retail metal/saber impact clang here so door & container bashes always give crisp
+            // audiovisual feedback alongside impact sparks.
+            let saber = self
+                .instances
+                .get(s.attacker)
+                .and_then(|i| i.client.as_ref())
+                .is_some_and(|c| c.anim.set.saber);
+            let sound = if saber { "cb_ls_hithard1" } else { "cb_ht_blastmetal" };
+            crate::sound_calls::push(crate::sound_calls::Call::OneShot {
+                sound: sound.to_string(),
+                at,
+                group: 13,
+                pitch: 0.0,
+            });
         }
     }
 
@@ -3175,5 +3196,94 @@ mod tests {
         );
         assert!(near(scene.creature_muzzle_world(mktwo, 0), [50.52, 60.78, 1.25]));
         assert!(near(scene.creature_muzzle_world(mktwo, 1), [49.48, 60.78, 1.25]));
+    }
+
+    #[test]
+    fn door_and_placeable_bash_hits_always_emit_sparks_and_metal_sfx() {
+        use std::rc::Rc;
+
+        let make_box = |name: &str| {
+            let src = format!(
+                "newmodel {name}\nbeginmodelgeom {name}\nnode dummy {name}\n  parent NULL\nendnode\nendmodelgeom {name}\ndonemodel {name}\n"
+            );
+            Rc::new(
+                tsl_formats::mdl::parse_ascii(src.as_bytes(), tsl_formats::mdl::AsciiOptions::default())
+                    .expect("valid ascii mdl"),
+            )
+        };
+        let mut scene = Scene::blank();
+        let attacker = scene.add_instance_for_test(
+            make_box("p_exile"),
+            crate::area::Placed {
+                kind: ObjectKind::Creature,
+                object: Some(tsl_world::ObjectId(10)),
+                model: "p_exile".into(),
+                position: [0.0, 0.0, 0.0],
+                facing: 0.0,
+                head: None,
+                head_texture: None,
+                texture: None,
+                tweak_colour: None,
+                animation: None,
+                template: "p_exile".into(),
+                weapons: Vec::new(),
+                client: None,
+            },
+            None,
+            false,
+        );
+        let door = scene.add_instance_for_test(
+            make_box("dor_har01"),
+            crate::area::Placed {
+                kind: ObjectKind::Door,
+                object: Some(tsl_world::ObjectId(20)),
+                model: "dor_har01".into(),
+                position: [4.0, 5.0, 0.0],
+                facing: 0.0,
+                head: None,
+                head_texture: None,
+                texture: None,
+                tweak_colour: None,
+                animation: None,
+                template: "dor_har01".into(),
+                weapons: Vec::new(),
+                client: None,
+            },
+            None,
+            false,
+        );
+        scene.instances[door].base = glam::Mat4::from_translation(Vec3::new(4.0, 5.0, 0.0));
+        scene.update(0.016);
+
+        crate::sound_calls::enable();
+        let _ = crate::sound_calls::take();
+        let swing = Swing {
+            attacker,
+            target: Some(door),
+            animation: "g2a1".into(),
+            event: 0.3,
+            data: AttackData {
+                attacker: 10,
+                target: 20,
+                result: 1, // hit
+                damage: 8,
+                ranged: 0,
+                ..Default::default()
+            },
+            next: false,
+            seen: false,
+            abort_on_parry: false,
+            target_sized: false,
+        };
+        scene.hit_event(&swing);
+        let calls = crate::sound_calls::take();
+        assert!(
+            calls.iter().any(|c| matches!(
+                c,
+                crate::sound_calls::Call::OneShot { sound, at, .. }
+                    if sound == "cb_ht_blastmetal" && (at[0] - 4.0).abs() < 1e-3 && (at[2] - 1.1).abs() < 1e-3
+            )),
+            "door without lookathook must still emit metallic bash clang at fallback door center, got {calls:?}"
+        );
     }
 }

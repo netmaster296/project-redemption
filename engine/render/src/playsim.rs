@@ -4162,11 +4162,14 @@ impl PlaySim {
             let move_active = state.is_some_and(|s| s.motion.movement_state == 0);
             let server_is_stationary_idle = matches!(
                 server,
-                None | Some(0 | 0x2710 | 0x2711 | 0x272e..=0x273a | 0x276c | 0x27a4 | 0x27a5 | 0x27aa | 0x27ab)
+                None | Some(0 | 0x2710 | 0x2711 | 0x272c..=0x273c | 0x276c | 0x27a4 | 0x27a5 | 0x27aa | 0x27ab)
             );
             let server_is_locomotion = matches!(server, Some(0x2712 | 0x2713 | 0x2714 | 0x276d | 0x276e));
+            let server_is_out_of_place_stunt = server
+                .is_some_and(|a| tsl_render::client_anim::play_out_of_place(a as u16));
+            let in_dialog_moving_override = in_dialog && !is_death && !server_is_out_of_place_stunt;
             let (effective_server, effective_running) = if translating
-                && (server_is_stationary_idle || (in_dialog && server_is_locomotion))
+                && (server_is_stationary_idle || in_dialog_moving_override)
             {
                 // Whenever a living creature translates across the floor during a cutscene/dialogue
                 // (or while `requested` still holds a stationary pause/talk clip), drive authentic
@@ -4434,7 +4437,31 @@ impl PlaySim {
             && self.pc != INVALID
         {
             if self.client.is_none() {
-                scene.client_combat(instance, !self.redeemed_owns_live_combat() && tsl_sim::combat::in_combat(&self.runner, self.pc));
+                let pc_bashing_object = self.runner.server.area.as_ref().is_some_and(|area| {
+                    let is_obj = |tid: u32| {
+                        tid != INVALID
+                            && matches!(
+                                area.objects.get(&ObjectId(tid)),
+                                Some(Thing::Door(_) | Thing::Placeable(_))
+                            )
+                    };
+                    area.creature(ObjectId(self.pc))
+                        .is_some_and(|c| c.data.combat_round.actions.iter().any(|a| is_obj(a.target)))
+                        || self.runner.server.state(self.pc).is_some_and(|s| {
+                            s.actions.nodes.iter().any(|n| {
+                                matches!(
+                                    n.kind,
+                                    tsl_nwscript::commands::actions::kind::ATTACK
+                                        | tsl_nwscript::commands::actions::kind::COMBAT
+                                ) && is_obj(n.object(0))
+                            })
+                        })
+                });
+                scene.client_combat(
+                    instance,
+                    (!self.redeemed_owns_live_combat() || pc_bashing_object)
+                        && tsl_sim::combat::in_combat(&self.runner, self.pc),
+                );
             }
             scene.client_movement_state(instance, self.runner.server.state(self.pc).map(|s| s.motion.movement_state));
             self.player_animation(scene, instance);

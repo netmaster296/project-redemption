@@ -759,6 +759,9 @@ pub struct Scene {
     /// so `Scene::set_creature_hologram` can toggle vanilla MDL and PBR GLB actors into/out of
     /// the native `holotex` cyan hologram path with zero buffer leaks.
     creature_holo_clones: std::collections::HashMap<usize, HoloCloneSet>,
+    /// True when `plc_plstccrt` is actively overridden by `pr_env_plasteel_cyl.glb` (Entry #93 /
+    /// #112) so damaged plasteel cylinder spark emitters remap onto the GLB front `-Y` door seam.
+    pub plc_plstccrt_glb_active: bool,
 }
 
 #[derive(Default)]
@@ -950,6 +953,7 @@ impl Scene {
             skybox_instances: Vec::new(),
             door_energy_shields: std::collections::HashMap::new(),
             creature_holo_clones: std::collections::HashMap::new(),
+            plc_plstccrt_glb_active: false,
         }
     }
 
@@ -1132,6 +1136,7 @@ impl Scene {
             skybox_instances: Vec::new(),
             door_energy_shields: std::collections::HashMap::new(),
             creature_holo_clones: std::collections::HashMap::new(),
+            plc_plstccrt_glb_active: false,
         };
         scene.wind.set_power(area.lighting.wind_power);
         // The visual effects load through resources of their own, made at the first effect.
@@ -1297,6 +1302,8 @@ impl Scene {
         crate::nar_shaddaa::apply_nar_shaddaa(&mut scene, res, area);
         let env_keys = crate::env_overhaul::active_env_override_keys();
         crate::env_overhaul::guard_tweak_and_non_placeable_overrides(&mut scene, &env_keys);
+        scene.plc_plstccrt_glb_active = env_keys.contains("plc_plstccrt")
+            && !crate::texture_upgrade::is_r4_excluded_module(&scene.area_module);
         let t_after_overhaul = std::time::Instant::now();
 
         scene.add_grass(res, area);
@@ -3682,9 +3689,22 @@ impl Scene {
                 || (server.is_some() && matches!(c.anim.current, 1000..=0x6bf))
                 || t.fire_and_forget(c.anim.current, &c.anim.set);
             let in_cutscene_anim = in_cutscene_or_ff || !c.anim.queue.is_empty();
-            let stalled_in_pause = !in_cutscene_anim && t.stationary(c.anim.current, &c.anim.set) && !t.stationary(id, &c.anim.set);
-            let stalled_in_move = !in_cutscene_anim && !t.stationary(c.anim.current, &c.anim.set) && t.stationary(id, &c.anim.set);
-            if (!in_cutscene_anim || matches!(id, 0x2716 | 0x2718 | 0x27ac)) && (c.server != Some(id) || stalled_in_pause || stalled_in_move) {
+            // When a creature is actively translating across the floor with a walk/run target
+            // (outside out-of-place cutscene stunts and `dialog_gui && cutscene_lock`), do not let
+            // a leftover stationary turn/talk fire-and-forget clip freeze locomotion into skating.
+            let moving_interrupts_ff = seen.moving
+                && !t.stationary(id, &c.anim.set)
+                && !c.anim.out_of_place
+                && !(c.anim.dialog_gui && c.anim.cutscene_lock)
+                && !matches!(c.anim.current, 1000..=0x6bf);
+            let block_locomotion = in_cutscene_anim && !moving_interrupts_ff;
+            let stalled_in_pause = !block_locomotion && t.stationary(c.anim.current, &c.anim.set) && !t.stationary(id, &c.anim.set);
+            let stalled_in_move = !block_locomotion && !t.stationary(c.anim.current, &c.anim.set) && t.stationary(id, &c.anim.set);
+            if (!block_locomotion || matches!(id, 0x2716 | 0x2718 | 0x27ac)) && (c.server != Some(id) || stalled_in_pause || stalled_in_move) {
+                if moving_interrupts_ff && in_cutscene_anim {
+                    c.anim.remaining = 0;
+                    c.anim.queue.retain(|q| !t.stationary(q.id, &c.anim.set));
+                }
                 c.server = Some(id);
                 if matches!(id, 0x2716 | 0x2718 | 0x27ac) {
                     // The deaths come with the creature update, not the animation sync.
@@ -3697,7 +3717,7 @@ impl Scene {
             // is not stationary: a jump's (the server's animation
             // unchanged, a pause, a fire-and-forget, or a conversation's like `compuse` 10125) plays on at 1.0x.
             let update_moving = server.is_none() || !t.stationary(id, &c.anim.set);
-            let showing_locomotion = !in_cutscene_anim && !t.stationary(c.anim.current, &c.anim.set);
+            let showing_locomotion = !block_locomotion && !t.stationary(c.anim.current, &c.anim.set);
             if seen.moving && update_moving && showing_locomotion {
                 let length = base.length_ms(c.anim.current) / 1000.0;
                 c.anim.play_current(seen.animation.rate_for(length), base);
@@ -4470,7 +4490,36 @@ impl Scene {
             if inst.hidden {
                 continue;
             }
-            let e_pos = inst.world[e.node].w_axis.xyz();
+            let name = &inst.model.nodes[e.node].name;
+            let raw_local = inst
+                .skin_local
+                .get(e.node)
+                .or_else(|| inst.rest.local.get(e.node))
+                .map_or(Quat::IDENTITY, |&(_, q)| q);
+            // Entry #93 / #112: when `plc_plstccrt` has its `pr_env_plasteel_cyl.glb` override
+            // active, remap vanilla buried top-cap `spark44` (-0.006, +0.004, +0.815) -> upper -Y
+            // door header (0.00, -0.345, 0.66) and off-center `spark43` (+0.195, -0.278, +0.609)
+            // -> front -Y sliding door latch seam (0.00, -0.345, 0.42) oriented outward along -Y.
+            let (emitter_world, local) = if self.plc_plstccrt_glb_active
+                && inst.placed.kind == ObjectKind::Placeable
+                && inst.model.name.eq_ignore_ascii_case("plc_plstccrt")
+            {
+                if name.eq_ignore_ascii_case("spark44") {
+                    let mut w = inst.world[e.node];
+                    let p = inst.base.transform_point3(Vec3::new(0.00, -0.345, 0.66));
+                    w.w_axis = glam::Vec4::new(p.x, p.y, p.z, 1.0);
+                    (w, raw_local)
+                } else if name.eq_ignore_ascii_case("spark43") {
+                    let outward_neg_y = Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
+                    let w = inst.base * Mat4::from_rotation_translation(outward_neg_y, Vec3::new(0.00, -0.345, 0.42));
+                    (w, outward_neg_y)
+                } else {
+                    (inst.world[e.node], raw_local)
+                }
+            } else {
+                (inst.world[e.node], raw_local)
+            };
+            let e_pos = emitter_world.w_axis.xyz();
             // For distant off-camera emitters (> 30 m from camera) during real-time stepping
             // (dt < 0.04 s), step at 30 Hz staggered across even/odd frames with 2*dt so simulation
             // rate stays identical while halving CPU cost on far/unseen room emitters.
@@ -4482,7 +4531,6 @@ impl Scene {
             } else {
                 dt
             };
-            let name = &inst.model.nodes[e.node].name;
             e.emitter.values = e.emitter.base.clone();
             for anim_name in &inst.animations {
                 let Some((animation, _)) = inst.find_anim_scaled(anim_name) else { continue };
@@ -4516,14 +4564,6 @@ impl Scene {
                 let (_, q, p) = inst.world[t].to_scale_rotation_translation();
                 (p, q.normalize())
             });
-            // `parent.inverse() * inst.model_space[e.node]` equals the node's own local rotation
-            // already held in `inst.skin_local` / `inst.rest.local`, avoiding 161 `Mat4::inverse`
-            // + SVD decompositions per frame on emitter-dense modules like `203tel`!
-            let local = inst
-                .skin_local
-                .get(e.node)
-                .or_else(|| inst.rest.local.get(e.node))
-                .map_or(Quat::IDENTITY, |&(_, q)| q);
             // PartEmitter::CalculateRadius as the controllers' dispatch runs it (the visibility
             // pass's bounds; redemption doesn't cull emitters by them yet).
             let huge = emitter_gob(inst).is_some() && crate::gobhits::class_word(&inst.model) & 1 != 0;
@@ -4535,7 +4575,7 @@ impl Scene {
             let fast_surroundings = FastSurroundings { wind: &self.wind, grid: &self.occluder_grid, camera: eye.to_array() };
             let fallback_surroundings = particles::Surroundings { wind: &self.wind, rooms: &self.occluders, camera: eye.to_array() };
             let wind_scene: &dyn particles::MoveScene = if use_grid { &fast_surroundings } else { &fallback_surroundings };
-            let at = Placement { world: inst.world[e.node], gob: emitter_gob(inst), scale: inst.scale, target, local: local.normalize(), wind: Some(wind_scene), fade: None };
+            let at = Placement { world: emitter_world, gob: emitter_gob(inst), scale: inst.scale, target, local: local.normalize(), wind: Some(wind_scene), fade: None };
             e.emitter.step(&at, step_dt, &mut self.rand);
             // A detonation's blast_radius: AddPointSourceWind on the scene's WindManager.
             for b in std::mem::take(&mut e.emitter.blasts) {
@@ -6884,5 +6924,193 @@ donemodel s_female03
         assert_eq!(scene.items.len(), 4);
         assert!(scene.item_hidden(0) && scene.item_hidden(1));
         assert!(!scene.item_hidden(2) && !scene.item_hidden(3));
+    }
+
+    #[test]
+    fn plc_plstccrt_glb_override_remaps_spark44_and_spark43_to_front_door_seam() {
+        let src = "\
+newmodel plc_plstccrt
+beginmodelgeom plc_plstccrt
+node dummy plc_plstccrt
+  parent NULL
+endnode
+node dummy spark44
+  parent plc_plstccrt
+  position -0.006 0.004 0.815
+endnode
+node dummy spark43
+  parent plc_plstccrt
+  position 0.195 -0.278 0.609
+endnode
+endmodelgeom plc_plstccrt
+donemodel plc_plstccrt
+";
+        let mdl = Rc::new(
+            tsl_formats::mdl::parse_ascii(src.as_bytes(), tsl_formats::mdl::AsciiOptions::default())
+                .expect("valid plc_plstccrt ascii"),
+        );
+        let placed = Placed {
+            kind: ObjectKind::Placeable,
+            object: None,
+            model: "plc_plstccrt".to_string(),
+            position: [10.0, 20.0, 1.0],
+            facing: 0.0,
+            head: None,
+            head_texture: None,
+            texture: None,
+            tweak_colour: None,
+            animation: None,
+            template: "plc_plstccrt".to_string(),
+            weapons: Vec::new(),
+            client: None,
+        };
+        let mut scene = Scene::blank();
+        let inst = scene.add_instance_for_test(mdl.clone(), placed, None, false);
+        let base = Mat4::from_rotation_translation(
+            Quat::from_rotation_z(std::f32::consts::FRAC_PI_2),
+            Vec3::new(10.0, 20.0, 1.0),
+        );
+        scene.instances[inst].base = base;
+        let spark44_node = mdl.find("spark44").expect("spark44 node");
+        let spark43_node = mdl.find("spark43").expect("spark43 node");
+        let mk_emitter = || {
+            crate::particles::Emitter::new(
+                crate::particles::EmitterDef {
+                    update: crate::particles::Update::Fountain,
+                    render: crate::particles::Render::Normal,
+                    blend: crate::particles::ParticleBlend::Normal,
+                    spawn_type: 0,
+                    flags: 0,
+                    grid: (1, 1),
+                    texture: String::new(),
+                    chunk: None,
+                    two_sided: false,
+                    looping: true,
+                    render_order: 0,
+                    branch_count: 0,
+                    smoothing: false,
+                    frame_blending: false,
+                },
+                crate::particles::Values::default(),
+            )
+        };
+        scene.emitters.push(SceneEmitter {
+            instance: inst,
+            node: spark44_node,
+            emitter: mk_emitter(),
+            texture: None,
+            fogged: true,
+            anim_time: None,
+            target: None,
+        });
+        scene.emitters.push(SceneEmitter {
+            instance: inst,
+            node: spark43_node,
+            emitter: mk_emitter(),
+            texture: None,
+            fogged: true,
+            anim_time: None,
+            target: None,
+        });
+
+        // 1. Vanilla mode (`plc_plstccrt_glb_active == false`): keep exact vanilla MDL node coords.
+        scene.plc_plstccrt_glb_active = false;
+        scene.update(0.05);
+        let van44 = base.transform_point3(Vec3::new(-0.006, 0.004, 0.815));
+        let van43 = base.transform_point3(Vec3::new(0.195, -0.278, 0.609));
+        assert!((scene.emitters[0].emitter.pos - van44).length() < 1e-3);
+        assert!((scene.emitters[1].emitter.pos - van43).length() < 1e-3);
+
+        // 2. GLB override active: remap spark44 -> upper -Y door header (0.00, -0.345, 0.66)
+        //    and spark43 -> front -Y door latch seam (0.00, -0.345, 0.42) oriented outward -Y.
+        scene.plc_plstccrt_glb_active = true;
+        scene.update(0.10);
+        let glb44 = base.transform_point3(Vec3::new(0.00, -0.345, 0.66));
+        let glb43 = base.transform_point3(Vec3::new(0.00, -0.345, 0.42));
+        let expected_outward = base.transform_vector3(-Vec3::Y).normalize();
+        assert!(
+            (scene.emitters[0].emitter.pos - glb44).length() < 1e-3,
+            "spark44 must remap to upper -Y door header {glb44:?}, got {:?}",
+            scene.emitters[0].emitter.pos
+        );
+        assert!(
+            (scene.emitters[1].emitter.pos - glb43).length() < 1e-3,
+            "spark43 must remap to front -Y door latch seam {glb43:?}, got {:?}",
+            scene.emitters[1].emitter.pos
+        );
+        assert!(
+            scene.emitters[1].emitter.axes[2].dot(expected_outward) > 0.999,
+            "spark43 emission +Z axis must face outward -Y {expected_outward:?}, got {:?}",
+            scene.emitters[1].emitter.axes[2]
+        );
+    }
+
+    #[test]
+    fn moving_creature_interrupts_turn_or_talk_ff_instead_of_skating() {
+        let mut t = tsl_formats::twoda::TwoDA::new(
+            ["name", "stationary", "looping", "fireforget", "overlay", "hideequippeditems"]
+                .map(String::from)
+                .to_vec(),
+        );
+        for row in 0..420u16 {
+            let (name, stationary, looping, ff) = match row {
+                0 => ("walk", 0, 0, 0),
+                2 => ("run", 0, 0, 0),
+                6 => ("pause1", 1, 1, 0),
+                367 => ("turnleft", 1, 0, 1),
+                368 => ("turnright", 1, 0, 1),
+                _ => ("", 1, 0, 0),
+            };
+            t.push_row(
+                row.to_string(),
+                [name.to_string(), stationary.to_string(), looping.to_string(), ff.to_string(), "0".into(), "0".into()].to_vec(),
+            );
+        }
+        let mut scene = Scene::blank();
+        scene.anim_table = Rc::new(crate::client_anim::AnimTable::new(&t));
+        scene.animations = Some(Rc::new(t));
+        let mdl = ascii_model("p_kreia", &[("pause1", 1.0), ("walk", 0.8), ("run", 0.6), ("turnleft", 0.6)]);
+        let placed = Placed {
+            kind: ObjectKind::Creature,
+            object: Some(tsl_world::ObjectId(0x9001)),
+            model: "p_kreia".to_string(),
+            position: [0.0, 0.0, 0.0],
+            facing: 0.0,
+            head: None,
+            head_texture: None,
+            texture: None,
+            tweak_colour: None,
+            animation: None,
+            template: "p_kreia".to_string(),
+            weapons: Vec::new(),
+            client: None,
+        };
+        let inst = scene.add_instance_for_test(mdl, placed, None, false);
+        let set = crate::client_anim::ClientSet {
+            set: crate::client_anim::AnimSet { humanoid: true, ..Default::default() },
+            unpowered_item: false,
+            holds_saber: false,
+        };
+        let mut rng = crate::grass::MsvcRand::seed(1);
+        let mut cc = crate::client_anim::ClientCreature::new(set, &mut rng);
+        // Simulate Kreia mid-turnleft (fire-and-forget row 367) with a queued stationary clip when
+        // a cutscene starts walking her across the room.
+        cc.anim.current = 367;
+        cc.anim.remaining = 500;
+        cc.anim.queue.push(crate::client_anim::Queued { id: 368, due: 0, time: 400, speed: 1.0 });
+        cc.movement_state = Some(0);
+        scene.instances[inst].client = Some(cc);
+
+        let gait = crate::motion::Gait { walk_dist: 1.6, run_dist: 4.5, ..Default::default() };
+        scene.drive_creature(inst, &gait, Vec3::new(0.0, 0.0, 0.0), 0.0, Some(0x2710), Some(false), (1.6, 4.5), 0.05);
+        scene.drive_creature(inst, &gait, Vec3::new(0.0, 0.30, 0.0), 0.0, Some(0x2712), Some(false), (1.6, 4.5), 0.10);
+
+        let anim = &scene.instances[inst].client.as_ref().unwrap().anim;
+        assert_eq!(
+            anim.current,
+            crate::client_anim::ids::WALK,
+            "translating cutscene creature must interrupt turnleft FF and play WALK instead of skating"
+        );
+        assert!(anim.queue.is_empty(), "queued stationary turn FF must clear once locomotion starts");
     }
 }
