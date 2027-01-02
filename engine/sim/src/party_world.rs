@@ -511,15 +511,20 @@ pub const fn should_default_to_jedi_support(p: &ForceCasterAiProfile) -> bool {
         && p.known_force_powers >= 6
 }
 
-/// Pure Entry #107 state-transition core: initializes unconfigured (`0`) `AIState` to
+/// Pure Entry #107 state-transition core: initializes unconfigured (`0`) or un-overridden
+/// auto-default Aggressive (`9`, set by `CSWGuiScriptSelect`'s `ai_state_fix`) `AIState` to
 /// [`NPC_AISTYLE_JEDI_SUPPORT`] (`13`) for eligible Force-caster builds while strictly
-/// preserving any explicit player/script override or already-configured party AI style.
+/// preserving any explicit player/script override (`explicit_override == true`) or other
+/// non-default party AI styles (`11` Ranged, `12` Stationary, `13` Support, etc.).
 pub const fn resolve_default_jedi_support_ai_style(
     current_ai_style: u16,
     explicit_override: bool,
     profile: &ForceCasterAiProfile,
 ) -> Option<u16> {
-    if explicit_override || current_ai_style != NPC_AISTYLE_UNCONFIGURED {
+    if explicit_override
+        || (current_ai_style != NPC_AISTYLE_UNCONFIGURED
+            && current_ai_style != NPC_AISTYLE_PARTY_AGGRO)
+    {
         return None;
     }
     if should_default_to_jedi_support(profile) {
@@ -606,7 +611,7 @@ pub fn mark_explicit_ai_style_override(runner: &mut Runner, id: u32) {
     }
 }
 
-fn undivided_prestige_global(server: &Server) -> u8 {
+pub(crate) fn undivided_prestige_global(server: &Server) -> u8 {
     globals::get_value_number(
         &server.globals,
         crate::undivided_prestige::GLOBAL_UND_PRESTIGE.as_bytes(),
@@ -3614,9 +3619,21 @@ mod tests {
             assert!(!should_default_to_jedi_support(p), "martial hybrid case #{idx} must be skipped");
         }
 
-        // 6. Configured party styles and explicit overrides are NEVER overwritten.
+        // 6. Entry #155: un-overridden auto-default Aggressive (9, from CSWGuiScriptSelect
+        //    ai_state_fix on loaded saves or pre-Jedi portraits) upgrades cleanly to 13, while
+        //    explicit player overrides (including explicit Aggressive 9 or 0) and non-default
+        //    configured styles (Ranged 11, Stationary 12, Support 13) are NEVER overwritten.
+        assert_eq!(
+            resolve_default_jedi_support_ai_style(NPC_AISTYLE_PARTY_AGGRO, false, &kreia),
+            Some(NPC_AISTYLE_JEDI_SUPPORT),
+            "un-overridden auto-default 9 on Force-caster must upgrade to Jedi Support (13)"
+        );
+        assert_eq!(
+            resolve_default_jedi_support_ai_style(NPC_AISTYLE_PARTY_AGGRO, true, &kreia),
+            None,
+            "explicit player override to Aggressive (9) must NEVER be clobbered"
+        );
         for style in [
-            NPC_AISTYLE_PARTY_AGGRO,
             NPC_AISTYLE_PARTY_RANGED,
             NPC_AISTYLE_PARTY_STATIONARY,
             NPC_AISTYLE_PARTY_SUPPORT,
@@ -3688,20 +3705,40 @@ mod tests {
         assert_eq!(r.creature_of(kreia_id).unwrap().data.stats.ai_state, NPC_AISTYLE_JEDI_SUPPORT);
         assert_eq!(call_ai_style(&mut r, "GetNPCAIStyle", &[Value::Object(kreia_id)]), i32::from(NPC_AISTYLE_JEDI_SUPPORT));
 
-        // 2. Explicit player HUD override to Aggressive (9) survives remove-to-base, reload, re-join!
+        // 2. Entry #155: un-overridden auto-default Aggressive (9, LocalBool 159 == 0 -- e.g.
+        //    live hot-reloaded save where CSWGuiScriptSelect previously auto-fixed 0 -> 9)
+        //    upgrades cleanly to Jedi Support (13) on load_party/ensure_default_jedi_support_ai!
         if let Some(Thing::Creature(c)) = r.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(kreia_id)) {
             c.data.stats.ai_state = NPC_AISTYLE_PARTY_AGGRO;
         }
+        assert!(ensure_default_jedi_support_ai(&mut r, kreia_id));
+        assert_eq!(r.creature_of(kreia_id).unwrap().data.stats.ai_state, NPC_AISTYLE_JEDI_SUPPORT);
+
+        // 2b. Explicit player HUD dropdown override (`Effect::SetAiState(9)` -> sets ai_state=9 +
+        //     `mark_explicit_ai_style_override` latching LocalBool 159 = 1) survives remove-to-base,
+        //     reload, load_party, re-join, and frame-1 HUD without ever being clobbered back to 13!
+        if let Some(Thing::Creature(c)) = r.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(kreia_id)) {
+            c.data.stats.ai_state = NPC_AISTYLE_PARTY_AGGRO;
+        }
+        mark_explicit_ai_style_override(&mut r, kreia_id);
         assert!(r.remove_party_member(NPC_KREIA, true));
         assert_eq!(r.server.party.npc_saved.get(&NPC_KREIA).unwrap().0.stats.ai_state, NPC_AISTYLE_PARTY_AGGRO);
-        let (reloaded_k, reloaded_vars) = r.server.load_npc_creature(NPC_KREIA).unwrap();
+        let (mut reloaded_k, reloaded_vars) = r.server.load_npc_creature(NPC_KREIA).unwrap();
+        assert!(!apply_default_jedi_support_ai_to_creature(
+            &mut reloaded_k,
+            reloaded_vars.as_ref(),
+            Some(NPC_KREIA),
+            0,
+            false
+        ));
+        assert_eq!(reloaded_k.stats.ai_state, NPC_AISTYLE_PARTY_AGGRO);
         let kreia2_id = 0x200u32;
-        let mut k2 = reloaded_k;
-        k2.object.id = ObjectId(kreia2_id);
-        r.server.register_creature(k2, reloaded_vars);
+        reloaded_k.object.id = ObjectId(kreia2_id);
+        r.server.register_creature(reloaded_k, reloaded_vars);
         r.server.party.npc_objects.insert(NPC_KREIA, kreia2_id);
         assert!(r.add_party_member(NPC_KREIA, kreia2_id));
         assert_eq!(r.creature_of(kreia2_id).unwrap().data.stats.ai_state, NPC_AISTYLE_PARTY_AGGRO);
+        assert!(!ensure_default_jedi_support_ai(&mut r, kreia2_id));
         assert_eq!(call_ai_style(&mut r, "GetNPCAIStyle", &[Value::Object(kreia2_id)]), i32::from(NPC_AISTYLE_PARTY_AGGRO));
 
         // 3. Explicit SetNPCAIStyle(kreia, 0) override persists via SWVarTable across remove/reload/re-join!
@@ -3718,10 +3755,14 @@ mod tests {
         assert_eq!(r.creature_of(kreia3_id).unwrap().data.stats.ai_state, 0);
         assert_eq!(call_ai_style(&mut r, "GetNPCAIStyle", &[Value::Object(kreia3_id)]), 0);
 
-        // 4. Disciple joins as Soldier L6 -> stays 0; after retraining to Jedi Consular -> defaults to 13!
+        // 4. Disciple joins as Soldier L6 -> stays 0; even after CSWGuiScriptSelect auto-fixes
+        //    0 -> 9 without setting LocalBool 159, retraining into Jedi Consular upgrades 9 -> 13!
         assert!(r.add_party_member(11, disc_id));
         assert_eq!(r.creature_of(disc_id).unwrap().data.stats.ai_state, 0);
-        assert_eq!(call_ai_style(&mut r, "GetNPCAIStyle", &[Value::Object(disc_id)]), 0);
+        if let Some(Thing::Creature(c)) = r.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(disc_id)) {
+            c.data.stats.ai_state = NPC_AISTYLE_PARTY_AGGRO; // simulated frame-1 auto-fix while Soldier
+        }
+        assert_eq!(call_ai_style(&mut r, "GetNPCAIStyle", &[Value::Object(disc_id)]), i32::from(NPC_AISTYLE_PARTY_AGGRO));
         if let Some(Thing::Creature(c)) = r.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(disc_id)) {
             c.data.stats.rules.class_count = 2;
             c.data.stats.rules.classes[1].class = CLASS_JEDI_CONSULAR;
