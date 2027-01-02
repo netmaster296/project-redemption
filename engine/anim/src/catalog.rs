@@ -104,6 +104,33 @@ pub fn is_stagger_clip(name: &str) -> bool {
     lower == "rk_echo_stagger" || lower.ends_with("_stagger") || lower.starts_with("rk_stagger")
 }
 
+/// Teras Kasi unarmed strike clip names (`<= 16` lowercase ASCII ResRefs), ordered
+/// from fastest/lightest to heaviest commitment so damage scales monotonically with duration.
+pub const TERAS_KASI_SHIN_STRIKE_CLIP: &str = "rk_tk_shinkick";
+pub const TERAS_KASI_LOW_KNEE_CLIP: &str = "rk_tk_lowknee";
+pub const TERAS_KASI_LEG_KICK_CLIP: &str = "rk_tk_legkick";
+pub const TERAS_KASI_HIGH_KNEE_CLIP: &str = "rk_tk_highknee";
+pub const TERAS_KASI_HIGH_KICK_CLIP: &str = "rk_tk_highkick";
+pub const TERAS_KASI_JUMP_KNEE_CLIP: &str = "rk_tk_jumpknee";
+pub const TERAS_KASI_SUPERMAN_CLIP: &str = "rk_tk_superman";
+
+/// All 7 Teras Kasi unarmed moveset expansion clips in ascending damage/duration order.
+pub const TERAS_KASI_CLIPS: [&str; 7] = [
+    TERAS_KASI_SHIN_STRIKE_CLIP,
+    TERAS_KASI_LOW_KNEE_CLIP,
+    TERAS_KASI_LEG_KICK_CLIP,
+    TERAS_KASI_HIGH_KNEE_CLIP,
+    TERAS_KASI_HIGH_KICK_CLIP,
+    TERAS_KASI_JUMP_KNEE_CLIP,
+    TERAS_KASI_SUPERMAN_CLIP,
+];
+
+/// Whether `name` is one of the custom Teras Kasi unarmed moveset expansion clips (`rk_tk_*`).
+pub fn is_teras_kasi_clip(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower.starts_with("rk_tk_")
+}
+
 /// Jade Empire split active (`*`) + recovery (`*tran`) chaining configuration for a clip.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SplitClipChain {
@@ -1008,5 +1035,18 @@ cancel_combo = [0.64, 1.00]
         assert!(!meta.can_cancel(&CancelKind::Dodge, 0.40));
         assert!(meta.can_cancel(&CancelKind::Dodge, 0.60));
         assert!(meta.events.iter().any(|e| matches!(e.token, AnimEventToken::EchoStaggerOn)));
+    }
+
+    #[test]
+    fn teras_kasi_clip_constants_are_valid_16_char_resrefs() {
+        assert_eq!(TERAS_KASI_CLIPS.len(), 7);
+        let mut seen = std::collections::HashSet::new();
+        for clip in TERAS_KASI_CLIPS {
+            assert!(clip.len() <= 16, "{clip} exceeds 16-byte ResRef limit");
+            assert!(clip.is_ascii() && clip == clip.to_ascii_lowercase(), "{clip} not lowercase ASCII");
+            assert!(is_teras_kasi_clip(clip), "{clip} must satisfy is_teras_kasi_clip");
+            assert!(seen.insert(clip), "duplicate clip {clip}");
+        }
+        assert!(!is_teras_kasi_clip("rk_jab"));
     }
 }
