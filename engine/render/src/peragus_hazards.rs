@@ -111,6 +111,15 @@ fn dot_3d(a: [f32; 3], b: [f32; 3]) -> f32 {
 }
 
 #[inline]
+fn cross_3d(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+#[inline]
 fn point_to_segment_dist_3d(p: [f32; 3], a: [f32; 3], b: [f32; 3]) -> (f32, [f32; 3]) {
     let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
     let ab_sq = dot_3d(ab, ab);
@@ -176,10 +185,17 @@ pub fn is_fire_suppression_turret_ex(
                 || s.contains("extinguish")
                 || s.contains("fire suppression")
                 || s.contains("fire extinguisher")
+                || s.contains("freeze ray")
                 || s.contains("cryo_turret")
                 || s.contains("carbonite_turret")
         });
     if explicit_fire_supp {
+        return true;
+    }
+
+    // Retail `105per` `g_assassindrd007` ("Fire Suppression Droid Mark I{Freeze Ray}") uses a
+    // repurposed mining-droid template specifically in Peragus Dormitories (`105per`).
+    if area_resref.trim().eq_ignore_ascii_case("105per") && tpl == "g_assassindrd007" {
         return true;
     }
 
@@ -668,6 +684,9 @@ impl FireSuppressionTurretCtrl {
 }
 
 fn step_direction_towards(cur: [f32; 3], target: [f32; 3], max_angle_rad: f32) -> [f32; 3] {
+    if !max_angle_rad.is_finite() || max_angle_rad <= 0.0 {
+        return normalize_3d(cur);
+    }
     let a = normalize_3d(cur);
     let b = normalize_3d(target);
     let dot = dot_3d(a, b).clamp(-1.0, 1.0);
@@ -675,11 +694,28 @@ fn step_direction_towards(cur: [f32; 3], target: [f32; 3], max_angle_rad: f32) -
     if angle <= max_angle_rad || angle <= 1e-5 {
         return b;
     }
-    let t = (max_angle_rad / angle).clamp(0.0, 1.0);
+    let raw_axis = cross_3d(a, b);
+    let raw_len_sq = dot_3d(raw_axis, raw_axis);
+    let axis = if dot < -0.999 || raw_len_sq < 1e-8 {
+        // Antiparallel (180 deg behind turret): construct a unit axis strictly orthogonal to `a`
+        // that sweeps horizontally around the turret (falling back to +Y when pointing along Z)
+        // so even sloped 180-deg turns rotate at exact `max_angle_rad` without gimbal deadlock!
+        let side = cross_3d([0.0, 0.0, 1.0], a);
+        if dot_3d(side, side) > 1e-6 {
+            normalize_3d(cross_3d(a, normalize_3d(side)))
+        } else {
+            [0.0, 1.0, 0.0]
+        }
+    } else {
+        normalize_3d(raw_axis)
+    };
+    let (sin_t, cos_t) = max_angle_rad.sin_cos();
+    let k_cross_a = cross_3d(axis, a);
+    let k_dot_a = dot_3d(axis, a);
     normalize_3d([
-        a[0] + (b[0] - a[0]) * t,
-        a[1] + (b[1] - a[1]) * t,
-        a[2] + (b[2] - a[2]) * t,
+        a[0] * cos_t + k_cross_a[0] * sin_t + axis[0] * k_dot_a * (1.0 - cos_t),
+        a[1] * cos_t + k_cross_a[1] * sin_t + axis[1] * k_dot_a * (1.0 - cos_t),
+        a[2] * cos_t + k_cross_a[2] * sin_t + axis[2] * k_dot_a * (1.0 - cos_t),
     ])
 }
 
@@ -773,9 +809,8 @@ pub fn roll_double_frag_damage(mut seed: u32) -> i32 {
 }
 
 /// Resolves Floating Mine `2x Frag` blast damage at `dist_m` with smooth radial falloff
-/// (`100%` point-blank -> `50%` at rim) and KOTOR II Reflex save (`DC 15` half; `0` with Evasion).
-///
-/// Returns `(damage, reflex_saved)`.
+/// (`100%` point-blank -> `50%` at rim) and KOTOR II Reflex save (`DC 15` default, half on save;
+/// `0` with Evasion). Returns `(damage, reflex_saved)`.
 #[must_use]
 pub fn resolve_floating_mine_blast_damage(
     dist_m: f32,
@@ -785,15 +820,47 @@ pub fn resolve_floating_mine_blast_damage(
     d20_roll: u8,
     has_evasion: bool,
 ) -> (i32, bool) {
-    if blast_radius_m <= 0.0 || dist_m > blast_radius_m || base_damage <= 0 {
+    resolve_floating_mine_blast_damage_with_dc(
+        dist_m,
+        blast_radius_m,
+        base_damage,
+        RETAIL_FRAG_GRENADE_REFLEX_DC,
+        reflex_save_bonus,
+        d20_roll,
+        has_evasion,
+    )
+}
+
+/// Resolves Floating Mine blast damage honoring an explicit `reflex_dc` (e.g. from
+/// [`FloatingMineConfig::reflex_dc`] or [`FloatingMineBlastEvent::reflex_dc`]).
+///
+/// Non-finite or negative `dist_m` / `blast_radius_m` cleanly return `(0, false)`.
+#[must_use]
+pub fn resolve_floating_mine_blast_damage_with_dc(
+    dist_m: f32,
+    blast_radius_m: f32,
+    base_damage: i32,
+    reflex_dc: i32,
+    reflex_save_bonus: i32,
+    d20_roll: u8,
+    has_evasion: bool,
+) -> (i32, bool) {
+    if !dist_m.is_finite()
+        || !blast_radius_m.is_finite()
+        || blast_radius_m <= 0.0
+        || dist_m < 0.0
+        || dist_m > blast_radius_m
+        || base_damage <= 0
+    {
         return (0, false);
     }
-    let frac = (dist_m.max(0.0) / blast_radius_m).clamp(0.0, 1.0);
+    let frac = (dist_m / blast_radius_m).clamp(0.0, 1.0);
     let falloff = 1.0 - 0.50 * frac;
     let scaled = ((base_damage as f32) * falloff).round().max(1.0) as i32;
     let roll = d20_roll.clamp(1, 20);
+    let dc = reflex_dc.max(1);
     let total = i32::from(roll) + reflex_save_bonus;
-    let saved = roll == 20 || (roll != 1 && total >= RETAIL_FRAG_GRENADE_REFLEX_DC);
+    let saved = roll == 20 || (roll != 1 && total >= dc);
     let final_dmg = if saved {
         if has_evasion { 0 } else { (scaled / 2).max(1) }
     } else {
@@ -818,6 +885,28 @@ pub struct FloatingMineBlastEvent {
     /// True so shooting or Force-Pushing a mine into droids blasts enemies too!
     pub can_damage_enemies: bool,
     pub trigger_reason: MineDetonationReason,
+}
+
+impl FloatingMineBlastEvent {
+    /// Resolves blast damage for an actor at `dist_m` honoring this event's configured `reflex_dc`.
+    #[must_use]
+    pub fn resolve_damage_at(
+        &self,
+        dist_m: f32,
+        reflex_save_bonus: i32,
+        d20_roll: u8,
+        has_evasion: bool,
+    ) -> (i32, bool) {
+        resolve_floating_mine_blast_damage_with_dc(
+            dist_m,
+            self.blast_radius_m,
+            self.base_damage,
+            self.reflex_dc,
+            reflex_save_bonus,
+            d20_roll,
+            has_evasion,
+        )
+    }
 }
 
 /// Per-frame environment snapshot passed into [`FloatingMineCtrl::tick`].
@@ -927,9 +1016,14 @@ impl FloatingMineCtrl {
         if !mag_sq.is_finite() || mag_sq < 1e-4 {
             return false;
         }
+        let safe_duration = if duration_s.is_finite() {
+            duration_s.clamp(0.20, 1.50)
+        } else {
+            0.55
+        };
         self.state = FloatingMineState::PushedBack {
             velocity: impulse,
-            remaining_s: duration_s.clamp(0.20, 1.50),
+            remaining_s: safe_duration,
             friendly_fire_armed: true,
         };
         true
@@ -1409,5 +1503,82 @@ mod tests {
         assert!(!turret.on_frozen_target_damaged(5), "light chip must not shatter freeze");
         assert!(turret.on_frozen_target_damaged(15), "heavy hit >= 12 dmg must shatter freeze");
         assert_eq!(turret.frozen_s(), 0.0);
+    }
+
+    #[test]
+    fn fire_suppression_turret_180_degree_antiparallel_sweep_never_deadlocks_and_tracks_behind() {
+        let mut turret = FireSuppressionTurretCtrl::new(
+            504,
+            [0.0, 0.0, 1.5],
+            0.0, // Initially facing +X
+            FireSuppressionTurretConfig::default(),
+        );
+        // Acquire and spin up on a +X target so beam locks onto +X (`[1, 0, 0]`).
+        let front = [8.0, 0.0, 1.5];
+        let _ = turret.tick(0.05, &TurretTickInput::new(front, true, 0, 10));
+        let _ = turret.tick(0.85, &TurretTickInput::new(front, true, 0, 10));
+
+        // Player sprints directly behind the turret onto exact antiparallel -X (`[-8, 0, 1.5]`)!
+        let behind = [-8.0, 0.0, 1.5];
+        let first_turn = turret.tick(0.10, &TurretTickInput::new(behind, true, 0, 10));
+        assert!(
+            first_turn.sweep_angular_vel_rad_s > 0.90,
+            "180-deg antiparallel sweep must rotate at full angular speed, got {}",
+            first_turn.sweep_angular_vel_rad_s
+        );
+        assert!(
+            first_turn.beam_dir[0] < 0.998,
+            "beam must immediately leave +X instead of gimbal-deadlocking: {:?}",
+            first_turn.beam_dir
+        );
+
+        // Within ~3.2 s at 1.05 rad/s (> PI rad), beam must smoothly acquire the -X target!
+        let mut acquired_behind = false;
+        for _ in 0..40 {
+            let out = turret.tick(0.10, &TurretTickInput::new(behind, true, 0, 10));
+            if out.target_hit_by_beam && out.beam_dir[0] < -0.95 {
+                acquired_behind = true;
+                break;
+            }
+        }
+        assert!(acquired_behind, "turret must smoothly sweep 180 deg onto a player behind it");
+    }
+
+    #[test]
+    fn retail_105per_g_assassindrd007_nan_safety_and_custom_reflex_dc() {
+        // Retail 105per g_assassindrd007 ("Fire Suppression Droid Mark I{Freeze Ray}") -> turret true!
+        assert!(is_fire_suppression_turret("105per", "g_assassindrd01", "g_assassindrd007"));
+        assert!(!is_fire_suppression_turret("102per", "g_assassindrd01", "g_assassindrd007"));
+
+        // NaN duration_s in apply_force_push must never strand mine in PushedBack forever!
+        let mut mine = FloatingMineCtrl::new(605, [5.0, 0.0, 0.0], FloatingMineConfig::default());
+        assert!(mine.apply_force_push([10.0, 0.0, 0.0], f32::NAN));
+        for _ in 0..10 {
+            let _ = mine.tick(0.10, &FloatingMineTickInput::new([0.0, 0.0, 0.0], true, 0.0, 7));
+        }
+        assert!(
+            matches!(mine.state, FloatingMineState::Homing { .. }),
+            "NaN Force Push duration must recover cleanly to Homing, got {:?}",
+            mine.state
+        );
+
+        // NaN / negative dist_m returns (0, false) cleanly without panic or bogus blast damage.
+        assert_eq!(resolve_floating_mine_blast_damage(f32::NAN, 6.0, 40, 0, 1, false), (0, false));
+        assert_eq!(resolve_floating_mine_blast_damage(-1.0, 6.0, 40, 0, 1, false), (0, false));
+
+        // Custom config.reflex_dc is honored through FloatingMineBlastEvent::resolve_damage_at!
+        let mut cfg = FloatingMineConfig::default();
+        cfg.reflex_dc = 22;
+        let mut mine_dc = FloatingMineCtrl::new(606, [5.0, 0.0, 0.0], cfg);
+        let ev = mine_dc.detonate_by_weapon_hit(10, 99).unwrap();
+        assert_eq!(ev.reflex_dc, 22);
+        // Roll 10 + bonus 8 = 18: would save against default DC 15, MUST fail against custom DC 22!
+        let (dmg_fail, saved_fail) = ev.resolve_damage_at(0.0, 8, 10, false);
+        assert!(!saved_fail);
+        assert_eq!(dmg_fail, 40);
+        // Roll 14 + bonus 8 = 22: meets custom DC 22 -> saves for half!
+        let (dmg_ok, saved_ok) = ev.resolve_damage_at(0.0, 8, 14, false);
+        assert!(saved_ok);
+        assert_eq!(dmg_ok, 20);
     }
 }

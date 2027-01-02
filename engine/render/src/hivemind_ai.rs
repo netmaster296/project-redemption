@@ -75,6 +75,14 @@ pub const DEFAULT_PARRY_RECOIL_STAGGER_S: f32 = 0.34;
 /// Default counter-riposte window (seconds) opened for an enemy right after a successful parry.
 pub const DEFAULT_PARRY_COUNTER_WINDOW_S: f32 = 0.65;
 
+/// Maximum vertical elevation delta (meters) allowed for melee charge initiation and impact
+/// so multi-deck catwalk rushers cannot hit or stagger targets through steel decking.
+pub const MAX_CHARGE_VERTICAL_DELTA_M: f32 = 2.2;
+
+/// Minimum horizontal melee stand-off distance (meters) maintained on charge impact so rushing
+/// enemies never clip directly onto the player's capsule center (`dist == 0.0`).
+pub const CHARGE_IMPACT_STANDOFF_M: f32 = 0.90;
+
 const _: () = {
     assert!(DEFAULT_HIVEMIND_RELAY_RADIUS_M > 5.0);
     assert!(DEFAULT_HIVEMIND_GLOBAL_GRENADE_CD_S > 0.5);
@@ -705,8 +713,17 @@ impl EnemyChargeController {
         if enemy_incapacitated || !has_los || self.cooldown_s > 0.0 || self.is_active() {
             return false;
         }
+        if (target_pos[2] - enemy_pos[2]).abs() > MAX_CHARGE_VERTICAL_DELTA_M {
+            return false;
+        }
         let d = dist_2d(enemy_pos, target_pos);
         d >= self.profile.min_trigger_dist_m && d <= self.profile.max_trigger_dist_m
+    }
+
+    /// Resets any active charge state to `Idle` (e.g. when a hivemind droid rotates out of `Rusher`)
+    /// while preserving remaining cooldown.
+    pub fn reset(&mut self) {
+        self.state = EnemyChargeState::Idle;
     }
 
     /// Attempts to initiate a telegraphed charge toward `target_pos`.
@@ -739,8 +756,12 @@ impl EnemyChargeController {
     }
 
     /// Cancels an active telegraph or charge due to Force Push / stun / knockback / wall slam.
+    /// Does not overwrite an already-active `Recovery` or `Impact` window.
     pub fn interrupt_by_cc_or_wall(&mut self) {
-        if self.is_active() {
+        if matches!(
+            self.state,
+            EnemyChargeState::Telegraphing { .. } | EnemyChargeState::Charging { .. }
+        ) {
             self.state = EnemyChargeState::Recovery {
                 remaining_s: self.profile.recovery_s * 0.75,
             };
@@ -760,9 +781,13 @@ impl EnemyChargeController {
         if self.cooldown_s > 0.0 {
             self.cooldown_s = (self.cooldown_s - safe_dt).max(0.0);
         }
-        if enemy_incapacitated && self.is_active() {
-            self.state = EnemyChargeState::Idle;
-            self.cooldown_s = self.cooldown_s.max(self.profile.cooldown_s * 0.5);
+        if enemy_incapacitated
+            && matches!(
+                self.state,
+                EnemyChargeState::Telegraphing { .. } | EnemyChargeState::Charging { .. }
+            )
+        {
+            self.interrupt_by_cc_or_wall();
         }
 
         match self.state {
@@ -837,17 +862,38 @@ impl EnemyChargeController {
                 distance_traveled_m += step_m;
                 remaining_s -= safe_dt;
                 let yaw = dir[1].atan2(dir[0]);
-                // Swept segment test prevents high-speed charge tunneling past the target on frame hitches!
+                // Multi-deck 3D Z gate + swept segment check prevents both catwalk floor clipping
+                // and high-speed charge tunneling on frame hitches!
+                let z_ok = (target_pos[2] - enemy_pos[2]).abs() <= MAX_CHARGE_VERTICAL_DELTA_M;
                 let (dist_to_target, closest_pt) =
                     point_to_segment_dist_2d(target_pos, enemy_pos, next_pos);
-                if dist_to_target <= self.profile.impact_radius_m {
+                if z_ok && dist_to_target <= self.profile.impact_radius_m {
+                    // Clamp stop position to melee stand-off (~0.9 m) so charger never clips onto
+                    // the player's capsule center (`dist == 0.0`)!
+                    let stop_pos = if dist_2d(closest_pt, target_pos) < CHARGE_IMPACT_STANDOFF_M {
+                        if dist_2d(enemy_pos, target_pos) <= CHARGE_IMPACT_STANDOFF_M {
+                            enemy_pos
+                        } else {
+                            let away = normalize_2d(
+                                enemy_pos[0] - target_pos[0],
+                                enemy_pos[1] - target_pos[1],
+                            );
+                            [
+                                target_pos[0] + away[0] * CHARGE_IMPACT_STANDOFF_M,
+                                target_pos[1] + away[1] * CHARGE_IMPACT_STANDOFF_M,
+                                enemy_pos[2],
+                            ]
+                        }
+                    } else {
+                        closest_pt
+                    };
                     let impact_delta = [
-                        closest_pt[0] - enemy_pos[0],
-                        closest_pt[1] - enemy_pos[1],
+                        stop_pos[0] - enemy_pos[0],
+                        stop_pos[1] - enemy_pos[1],
                         0.0,
                     ];
                     let next = EnemyChargeState::Impact {
-                        impact_pos: closest_pt,
+                        impact_pos: stop_pos,
                         recovery_remaining_s: self.profile.recovery_s,
                     };
                     self.state = next;
@@ -954,11 +1000,49 @@ impl EnemyChargeController {
 /// Matches verified retail KOTOR II `101per`-`106per` templates (`g_assassindrd002`..`010`,
 /// `g_droid_mine_*`, `c_drdmine*`, `c_drdmkone*`, `c_drdmktwo*`, `c_mk1_drd*`, `c_mk2_drd*`,
 /// `c_drdspyder*`, `mk1droid*`, `mk2droid*`, `tdroid`, `106droid*`) while strictly excluding
-/// HK-50/HK-47, T3-M4/astromech allies, Fire Suppression Turrets, Floating Mines, and the
-/// Prototype Furnace Superboss (`pr_106_boss`).
+/// HK-50/HK-47, T3-M4/astromech allies, Fire Suppression Turrets, Floating Mines, Telos Military
+/// Droids (`232tel` `tdroid001`), Peragus holograms (`HoloDroid`, `Holo1..3`), and the Prototype
+/// Furnace Superboss (`pr_106_boss`).
+///
+/// When `area_resref` is known, prefer [`is_mining_droid_in_area`] so `105per`'s repurposed
+/// `g_assassindrd007` (`"Fire Suppression Droid Mark I{Freeze Ray}"`) is routed exclusively to
+/// [`crate::peragus_hazards::is_fire_suppression_turret`].
 #[must_use]
 pub fn is_mining_droid_template(tag: &str, template: &str) -> bool {
     is_mining_droid_creature(tag, template, "", "")
+}
+
+/// Area-aware mining-droid classifier enforcing strict mutual exclusion with Peragus Fire
+/// Suppression Turrets (`105per` `g_assassindrd007` `"Fire Suppression Droid Mark I{Freeze Ray}"`)
+/// and Peragus Floating Mines (`g_floatingmin*`), while excluding non-Peragus military droids
+/// (`232tel` `tdroid001`) and Peragus holograms (`HoloDroid`, `Holo1..3`).
+#[must_use]
+pub fn is_mining_droid_in_area(
+    area_resref: &str,
+    tag: &str,
+    template: &str,
+    display_name: &str,
+    model_name: &str,
+) -> bool {
+    if crate::peragus_hazards::is_fire_suppression_turret_ex(
+        area_resref,
+        tag,
+        template,
+        display_name,
+        model_name,
+    ) || crate::peragus_hazards::is_floating_mine_ex(
+        area_resref,
+        tag,
+        template,
+        display_name,
+        model_name,
+    ) {
+        return false;
+    }
+    if !area_resref.trim().is_empty() && !crate::peragus_hazards::is_peragus_module(area_resref) {
+        return false;
+    }
+    is_mining_droid_creature(tag, template, display_name, model_name)
 }
 
 /// Extended mining-droid classifier also checking optional display name and `.mdl` model name.
@@ -974,7 +1058,8 @@ pub fn is_mining_droid_creature(
     let nl = display_name.trim().to_ascii_lowercase();
     let ml = model_name.trim().to_ascii_lowercase();
 
-    // Explicit exclusions: bosses, HK-series, friendly astromechs, turrets, floating mines.
+    // Explicit exclusions: bosses, HK-series, friendly astromechs, turrets, floating mines,
+    // Telos military droids (`232tel` `tdroid001`), and Peragus holograms (`HoloDroid`, `Holo1..3`).
     let excluded = [tl.as_str(), tpl.as_str(), nl.as_str(), ml.as_str()]
         .into_iter()
         .any(|s| {
@@ -993,12 +1078,19 @@ pub fn is_mining_droid_creature(
                 || s.contains("firesupp")
                 || s.contains("fire suppression")
                 || s.contains("fire extinguisher")
+                || s.contains("freeze ray")
                 || s.contains("floatingmin")
                 || s.contains("floating_mine")
                 || s.contains("floating mine")
                 || s.contains("minefloating")
                 || s.contains("fltmine")
-        });
+                || s.contains("telos")
+                || s.contains("hologram")
+                || s.contains("{holo")
+        })
+        || tl.contains("holo")
+        || tpl.starts_with("holo")
+        || tpl.starts_with("tdroid0");
     if excluded {
         return false;
     }
@@ -1024,7 +1116,6 @@ pub fn is_mining_droid_creature(
         || tl.starts_with("mk2droid")
         || tl.starts_with("106droid")
         || tl == "drdspyder"
-        || tl == "tdroid"
         || tl == "droidopendoor"
         || tl.contains("mining_droid")
         || tl.contains("miningdroid")
@@ -1196,6 +1287,10 @@ pub struct MiningDroidHivemind {
     rebalance_timer_s: f32,
     grenade_type_toggle: bool,
     last_known_player_pos: Option<[f32; 3]>,
+    /// Stable squad flanking axis (unit 2D vector pointing away from `player_pos` toward the
+    /// engagement front) so Suppressors settle at fixed crossfire spots instead of orbiting.
+    squad_axis_dir: Option<[f32; 2]>,
+    squad_axis_player_anchor: Option<[f32; 3]>,
 }
 
 impl Default for MiningDroidHivemind {
@@ -1214,6 +1309,8 @@ impl MiningDroidHivemind {
             rebalance_timer_s: 0.0,
             grenade_type_toggle: false,
             last_known_player_pos: None,
+            squad_axis_dir: None,
+            squad_axis_player_anchor: None,
         }
     }
 
@@ -1223,6 +1320,8 @@ impl MiningDroidHivemind {
         self.global_grenade_cd_s = 0.0;
         self.rebalance_timer_s = 0.0;
         self.last_known_player_pos = None;
+        self.squad_axis_dir = None;
+        self.squad_axis_player_anchor = None;
     }
 
     /// Explicitly reports that `source_sim_id` detected or took damage from the player,
@@ -1382,7 +1481,54 @@ impl MiningDroidHivemind {
             self.rebalance_timer_s = self.config.role_rebalance_interval_s;
         }
 
-        // Count active Suppressor slots so suppressors fan out onto distinct flanking angles.
+        // Compute a stable squad reference axis for Suppressors (independent of each individual
+        // Suppressor's own live movement so they converge to fixed crossfire angles without
+        // orbiting forever). Prefer the Rusher/non-Suppressor engagement axis, falling back to
+        // a latched alert-centroid axis refreshed only when the player repositions > 2.0 m.
+        let mut non_supp_sum = [0.0f32; 2];
+        let mut non_supp_cnt = 0usize;
+        let mut alert_sum = [0.0f32; 2];
+        let mut alert_cnt = 0usize;
+        for inp in &sorted_inputs {
+            if !inp.alive {
+                continue;
+            }
+            if let Some(m) = self.members.get(&inp.sim_id)
+                && m.alerted
+            {
+                alert_sum[0] += inp.pos[0];
+                alert_sum[1] += inp.pos[1];
+                alert_cnt += 1;
+                if !inp.stunned_or_staggered && m.role != HivemindRole::Suppressor {
+                    non_supp_sum[0] += inp.pos[0];
+                    non_supp_sum[1] += inp.pos[1];
+                    non_supp_cnt += 1;
+                }
+            }
+        }
+        let player_repositioned = self
+            .squad_axis_player_anchor
+            .is_none_or(|p| dist_2d(p, player_pos) > 2.0);
+        let squad_axis = if non_supp_cnt > 0 {
+            let cx = non_supp_sum[0] / (non_supp_cnt as f32);
+            let cy = non_supp_sum[1] / (non_supp_cnt as f32);
+            let dir = normalize_2d(cx - player_pos[0], cy - player_pos[1]);
+            self.squad_axis_dir = Some(dir);
+            self.squad_axis_player_anchor = Some(player_pos);
+            dir
+        } else if alert_cnt > 0 && (self.squad_axis_dir.is_none() || player_repositioned) {
+            let cx = alert_sum[0] / (alert_cnt as f32);
+            let cy = alert_sum[1] / (alert_cnt as f32);
+            let dir = normalize_2d(cx - player_pos[0], cy - player_pos[1]);
+            self.squad_axis_dir = Some(dir);
+            self.squad_axis_player_anchor = Some(player_pos);
+            dir
+        } else {
+            self.squad_axis_dir.unwrap_or([1.0, 0.0])
+        };
+        let squad_base_angle = squad_axis[1].atan2(squad_axis[0]);
+
+        // Count active Suppressor slots so suppressors fan out symmetrically around `squad_base_angle`.
         let suppressor_ids: Vec<u32> = sorted_inputs
             .iter()
             .filter(|inp| {
@@ -1464,15 +1610,13 @@ impl MiningDroidHivemind {
                         .position(|&id| id == inp.sim_id)
                         .unwrap_or(0);
                     let slot_count = suppressor_ids.len().max(1);
-                    let base_dir = normalize_2d(inp.pos[0] - player_pos[0], inp.pos[1] - player_pos[1]);
-                    let base_angle = base_dir[1].atan2(base_dir[0]);
                     let flank_offset = if slot_count == 1 {
-                        0.55
+                        if non_supp_cnt > 0 { 0.62 } else { 0.0 }
                     } else {
-                        let frac = (slot_idx as f32) / (slot_count as f32);
-                        (frac - 0.5) * (TAU * 0.45)
+                        let frac = (slot_idx as f32) / ((slot_count - 1) as f32);
+                        (frac - 0.5) * (TAU * 0.42)
                     };
-                    let angle = base_angle + flank_offset;
+                    let angle = squad_base_angle + flank_offset;
                     desired_position = [
                         player_pos[0] + angle.cos() * self.config.suppress_ideal_range_m,
                         player_pos[1] + angle.sin() * self.config.suppress_ideal_range_m,
@@ -1572,6 +1716,12 @@ impl MiningDroidHivemind {
                 HivemindRole::Suppressor
             };
             if let Some(m) = self.members.get_mut(&only.sim_id) {
+                if m.role != role {
+                    m.pending_grenade = None;
+                    if m.role == HivemindRole::Rusher {
+                        m.charge.reset();
+                    }
+                }
                 m.role = role;
             }
             return;
@@ -1646,6 +1796,9 @@ impl MiningDroidHivemind {
             if let Some(m) = self.members.get_mut(&id) {
                 if m.role != role {
                     m.pending_grenade = None;
+                    if m.role == HivemindRole::Rusher {
+                        m.charge.reset();
+                    }
                 }
                 m.role = role;
             }
@@ -1958,5 +2111,217 @@ mod tests {
         let _ = charge.tick(0.60, [0.0, 0.0, 0.0], [5.0, 0.0, 0.0], false);
         let hitch = charge.tick(0.80, [0.0, 0.0, 0.0], [5.0, 0.0, 0.0], false);
         assert!(hitch.impact_triggered, "swept segment check must prevent tunneling on large dt");
+        let end_x = hitch.move_delta[0];
+        assert!(
+            (5.0 - end_x - CHARGE_IMPACT_STANDOFF_M).abs() < 1e-3,
+            "charge impact must stop at melee stand-off (~0.9 m), not capsule center: end_x={end_x}"
+        );
+    }
+
+    #[test]
+    fn retail_classifier_collisions_excluded_and_105per_freeze_droid_mutually_exclusive() {
+        // 1. 232tel Telos Military Droid (`tdroid001`, tag="TDROID") must NOT match mining droids!
+        assert!(!is_mining_droid_template("TDROID", "tdroid001"));
+        assert!(!is_mining_droid_creature(
+            "TDROID",
+            "tdroid001",
+            "Telos Military Droid{OFF}",
+            "c_drdwar"
+        ));
+        assert!(!is_mining_droid_in_area(
+            "232tel",
+            "TDROID",
+            "tdroid001",
+            "Telos Military Droid{OFF}",
+            ""
+        ));
+        // Peragus 102per `tdroid` ("Damaged Mining Droid") DOES still match!
+        assert!(is_mining_droid_in_area("102per", "TDROID", "tdroid", "Damaged Mining Droid", ""));
+
+        // 2. 105per `HoloDroid` & 106per `Holo1..3` holograms must NEVER join the hivemind!
+        assert!(!is_mining_droid_template("HoloDroid", "g_droid_mine_003"));
+        assert!(!is_mining_droid_creature(
+            "HoloDroid",
+            "g_droid_mine_003",
+            "Tank Droid{hologram}",
+            ""
+        ));
+        assert!(!is_mining_droid_creature(
+            "Holo1",
+            "holo1",
+            "Mining Droid Mark I{Holo 1}",
+            ""
+        ));
+
+        // 3. 105per `g_assassindrd007` ("Fire Suppression Droid Mark I{Freeze Ray}") -> STRICT
+        //    mutual exclusion: fire turret = true, mining droid = false!
+        assert!(crate::peragus_hazards::is_fire_suppression_turret(
+            "105per",
+            "g_assassindrd01",
+            "g_assassindrd007"
+        ));
+        assert!(!is_mining_droid_in_area(
+            "105per",
+            "g_assassindrd01",
+            "g_assassindrd007",
+            "",
+            ""
+        ));
+        // Meanwhile 102per `g_assassindrd007` ("Mining Droid Mark I") IS a mining droid and NOT a turret!
+        assert!(!crate::peragus_hazards::is_fire_suppression_turret(
+            "102per",
+            "g_assassindrd01",
+            "g_assassindrd007"
+        ));
+        assert!(is_mining_droid_in_area(
+            "102per",
+            "g_assassindrd01",
+            "g_assassindrd007",
+            "Mining Droid Mark I",
+            ""
+        ));
+    }
+
+    #[test]
+    fn suppressor_fan_converges_without_orbiting_and_splits_symmetrically() {
+        let mut hive = MiningDroidHivemind::default();
+        let player_pos = [0.0, 0.0, 0.0];
+
+        // 5 droids -> 2 Rushers + 1 Grenadier + 2 Suppressors (symmetric bilateral crossfire!).
+        let mut d1 = HivemindMemberInput::new(501, [5.0, 0.0, 0.0]);
+        d1.detected_player = true;
+        let d2 = HivemindMemberInput::new(502, [5.5, 0.0, 0.0]);
+        let mut d3 = HivemindMemberInput::new(503, [8.0, -3.0, 0.0]);
+        let mut d4 = HivemindMemberInput::new(504, [8.5, 3.0, 0.0]);
+        let d5 = HivemindMemberInput::new(505, [13.0, 0.0, 0.0]);
+
+        let out0 = hive.tick(0.05, player_pos, &[d1, d2, d3, d4, d5]);
+        let s3 = out0.orders.iter().find(|o| o.sim_id == 503).unwrap();
+        let s4 = out0.orders.iter().find(|o| o.sim_id == 504).unwrap();
+        assert_eq!(s3.role, HivemindRole::Suppressor);
+        assert_eq!(s4.role, HivemindRole::Suppressor);
+        // Bilateral symmetry: opposite Y signs of equal magnitude around the +X squad axis!
+        assert!(
+            (s3.desired_position[1] + s4.desired_position[1]).abs() < 1e-3,
+            "2 Suppressors must fan symmetrically: s3={:?}, s4={:?}",
+            s3.desired_position,
+            s4.desired_position
+        );
+        assert!(
+            (s3.desired_position[0] - s4.desired_position[0]).abs() < 1e-3,
+            "2 Suppressors must share symmetric X projection"
+        );
+
+        // Multi-tick convergence: stepping both Suppressors toward their desired_position MUST
+        // settle cleanly at fixed flanking spots (zero circular orbit drift!).
+        let target3 = s3.desired_position;
+        let target4 = s4.desired_position;
+        d1.detected_player = false;
+        for _ in 0..40 {
+            let out = hive.tick(0.10, player_pos, &[d1, d2, d3, d4, d5]);
+            let o3 = out.orders.iter().find(|o| o.sim_id == 503).unwrap();
+            let o4 = out.orders.iter().find(|o| o.sim_id == 504).unwrap();
+            for (d, goal) in [(&mut d3, o3.desired_position), (&mut d4, o4.desired_position)] {
+                let dir = normalize_2d(goal[0] - d.pos[0], goal[1] - d.pos[1]);
+                let step = dist_2d(d.pos, goal).min(0.45);
+                d.pos[0] += dir[0] * step;
+                d.pos[1] += dir[1] * step;
+            }
+        }
+        assert!(
+            dist_2d(d3.pos, target3) < 0.05 && dist_2d(d4.pos, target4) < 0.05,
+            "Suppressors must converge to fixed flanking spots without orbiting: d3={:?} vs {:?}, d4={:?} vs {:?}",
+            d3.pos,
+            target3,
+            d4.pos,
+            target4
+        );
+
+        // Also prove lone Suppressor (slot_count == 1 alongside Rusher) converges cleanly without orbiting!
+        let mut hive_lone = MiningDroidHivemind::default();
+        let mut r = HivemindMemberInput::new(601, [5.0, 0.0, 0.0]);
+        r.detected_player = true;
+        let mut s = HivemindMemberInput::new(602, [9.5, 0.0, 0.0]);
+        let lone0 = hive_lone.tick(0.05, player_pos, &[r, s]);
+        let lone_goal = lone0.orders.iter().find(|o| o.sim_id == 602).unwrap().desired_position;
+        r.detected_player = false;
+        for _ in 0..40 {
+            let out = hive_lone.tick(0.10, player_pos, &[r, s]);
+            let goal = out.orders.iter().find(|o| o.sim_id == 602).unwrap().desired_position;
+            let dir = normalize_2d(goal[0] - s.pos[0], goal[1] - s.pos[1]);
+            let step = dist_2d(s.pos, goal).min(0.45);
+            s.pos[0] += dir[0] * step;
+            s.pos[1] += dir[1] * step;
+        }
+        assert!(
+            dist_2d(s.pos, lone_goal) < 0.05,
+            "lone Suppressor must settle at fixed flank angle without orbiting: s={:?} vs {:?}",
+            s.pos,
+            lone_goal
+        );
+    }
+
+    #[test]
+    fn charge_respects_multideck_z_delta_preserves_cc_recovery_and_resets_on_role_change() {
+        // 1. Multi-deck catwalk Z-gate: 4 m vertical separation blocks BOTH start AND impact!
+        let mut ctrl = EnemyChargeController::new(EnemyChargeProfile::aggressive_melee());
+        assert!(
+            !ctrl.can_start_charge([0.0, 0.0, 4.0], [7.0, 0.0, 0.0], true, false),
+            "multi-deck Z delta > 2.2 m must block charge initiation"
+        );
+        // Start on level floor, then target drops 4 m to lower deck mid-charge -> no ghost impact!
+        assert!(ctrl.try_start_charge([0.0, 0.0, 0.0], [6.0, 0.0, 0.0], true, false));
+        let _ = ctrl.tick(0.60, [0.0, 0.0, 0.0], [6.0, 0.0, 0.0], false);
+        let miss_deck = ctrl.tick(0.70, [0.0, 0.0, 0.0], [6.0, 0.0, -4.0], false);
+        assert!(
+            !miss_deck.impact_triggered,
+            "charging over a target 4 m below on a lower deck must NOT trigger phantom impact"
+        );
+
+        // 2. CC stun during Rusher charge transitions into Recovery and preserves it (not erased to Idle)!
+        let mut hive = MiningDroidHivemind::default();
+        let player_pos = [0.0, 0.0, 0.0];
+        let mut r1 = HivemindMemberInput::new(701, [6.0, 0.0, 0.0]);
+        r1.detected_player = true;
+        let _ = hive.tick(0.05, player_pos, &[r1]);
+        r1.detected_player = false;
+        // Start charging, then apply stun/stagger across two ticks: must enter Recovery and tick
+        // down cleanly rather than erasing straight to Idle or resetting Recovery every tick!
+        let _ = hive.tick(0.65, player_pos, &[r1]);
+        r1.stunned_or_staggered = true;
+        let cc_tick_1 = hive.tick(0.05, player_pos, &[r1]);
+        let ord_1 = cc_tick_1.orders.iter().find(|o| o.sim_id == 701).unwrap();
+        let rem_1 = match ord_1.charge_step.unwrap().state {
+            EnemyChargeState::Recovery { remaining_s } => remaining_s,
+            other => panic!("stunned Rusher must enter Recovery, got {:?}", other),
+        };
+        assert!(rem_1 > 0.3, "expected Recovery > 0.3 s, got {rem_1}");
+        let cc_tick_2 = hive.tick(0.10, player_pos, &[r1]);
+        let ord_2 = cc_tick_2.orders.iter().find(|o| o.sim_id == 701).unwrap();
+        let rem_2 = match ord_2.charge_step.unwrap().state {
+            EnemyChargeState::Recovery { remaining_s } => remaining_s,
+            other => panic!("second stunned tick must stay in Recovery, got {:?}", other),
+        };
+        assert!(
+            rem_2 < rem_1 - 0.05,
+            "subsequent stunned ticks must decrement Recovery rather than resetting it: {rem_1} -> {rem_2}"
+        );
+
+        // 3. Rebalancing out of Rusher cleanly resets stale charge state!
+        let mut hive2 = MiningDroidHivemind::default();
+        let mut far = HivemindMemberInput::new(801, [5.5, 0.0, 0.0]);
+        far.detected_player = true;
+        let _ = hive2.tick(0.05, player_pos, &[far]);
+        assert_eq!(hive2.role_of(801), Some(HivemindRole::Rusher));
+        let _ = hive2.tick(0.65, player_pos, &[far]); // 801 now Charging as Rusher
+        assert!(hive2.members.get(&801).unwrap().charge.is_active());
+        // Closer droid 802 arrives -> 802 becomes Rusher, 801 rotates to Suppressor & charge resets!
+        far.detected_player = false;
+        far.pos = [10.0, 0.0, 0.0];
+        let mut closer = HivemindMemberInput::new(802, [4.5, 0.0, 0.0]);
+        closer.detected_player = true;
+        let _ = hive2.tick(0.05, player_pos, &[far, closer]);
+        assert_eq!(hive2.role_of(801), Some(HivemindRole::Suppressor));
+        assert_eq!(hive2.members.get(&801).unwrap().charge.state, EnemyChargeState::Idle);
     }
 }
