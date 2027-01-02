@@ -28,7 +28,7 @@
     {
       "wave": "6",
       "branch": "feat/w6-fight-dojo-relay",
-      "commit": "fb71cdf",
+      "commit": "f2806e9",
       "qa_status": "PASS",
       "files": [
         "engine/sim/src/phase_a.rs"
@@ -38,7 +38,7 @@
     {
       "wave": "6",
       "branch": "feat/w6-cut-the-threads",
-      "commit": "da562d6",
+      "commit": "e8c56d6",
       "qa_status": "PASS",
       "files": [
         "engine/sim/src/cut_the_threads.rs"
