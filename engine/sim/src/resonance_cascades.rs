@@ -1,39 +1,30 @@
 //! Project Redemption -- G0-T0 Shadow Network Command Console (`003ebo`, `pr_goto_net`)
 //! and Force Sight "Resonance of Events" Active Cascade Engine (`tsl-sim`).
 //!
-//! Connects early Peragus/Telos choices to midgame planetary mutations and the Phase 6 Telos
-//! Palindrome convergence without modifying any retail files or touching `echo_map.rs`:
-//!
-//! 1. **G0-T0 Shadow Network Command Console (`003ebo`, `pr_goto_net`):**
-//!    - Strictly locked until G0-T0 is recruited (`faction_bridge::is_goto_unlocked`),
-//!      preserving vanilla `003ebo` early-game parity and never spoiling G0-T0's identity.
-//!    - Exposes **6 covert cross-planet Shadow Directives (`PR_G0T0_DIR_MASK`)** steering all
-//!      11 other canonical factions + `FactionId::GotoShadowNetwork` + `PR_CIT_PROSP` +
-//!      `PR_REP_STAB` + `phase_d` Galactic Economy indices:
-//!      1) Hutt Fuel Redirect
-//!      2) Serocco Citadel Levy
-//!      3) Czerka Board Leverage
-//!      4) Exchange-to-TSF Intel Laundering
-//!      5) Onderon Covert Supply
-//!      6) Orbital Trade Hub Surge
-//! 2. **Force Sight "Resonance of Events" Active Cascade Engine (`PR_RES_EXEC_A/B`):**
-//!    - Consumes Force Sight whether awakened early via the `INT >= 16` Awakened Tank Golem
-//!      (`PR_TEL_GOLEM_FSIGHT`) OR learned via Visas Marr / Kreia (`PR_FORCE_SIGHT` /
-//!      `SPELL_FORCE_SIGHT`).
-//!    - Aligns 1:1 with the 12 canonical `ResonanceId` bits (`PR_RESONANCE_A` bits `0..=7`,
-//!      `PR_RESONANCE_B` bits `8..=11`) across the **5 Causal Fault Lines**:
-//!      - Syndicate Fault Line
-//!      - Ecological Precedent
-//!      - Machine Echo
-//!      - Displaced Tide
-//!      - Iziz Resonance
-//!    - Idempotently persists active cascade executions into `PR_RES_EXEC_A/B`, applies
-//!      midgame encounter mutations, and exports pure-Rust [`resonance_map_flashpoints`] for
-//!      zero-conflict `echo_map.rs` visualization wiring.
+//! Structured cleanly per Entry #107 along two decoupled boundaries:
+//! 1. [`core`] -- Pure, engine-portable cascade gate evaluator, Force Sight origin helper,
+//!    Macro-Echo & Oppose-the-Force commit predicates, and Wave 6/7 Planetary Resonance
+//!    Ripple solver (`TsfEmbargoNarShaddaa`, `TsfEmbargoOnderon`, `SeveredThreadsDantooine`,
+//!    `SeveredThreadsKorriban`, `OpposeForceCascadeReflection`) with zero KOTOR II ResRefs
+//!    or `tsl-sim` globals.
+//! 2. Simulation Adapter -- Wires [`core`] into `tsl-sim` without modifying retail files,
+//!    touching `echo_map.rs`, or allocating new `GLOBALVARS.res` slots:
+//!    - **G0-T0 Shadow Network Command Console (`003ebo`, `pr_goto_net`):** Strictly locked
+//!      until G0-T0 is recruited (`faction_bridge::is_goto_unlocked`), exposing 6 covert
+//!      cross-planet Shadow Directives (`PR_G0T0_DIR_MASK`), Wave 5 frozen Macro-Echo beats
+//!      (`E11`/`E12`), and Wave 7 Embargo, Severed-Threads, and alignment-orthogonal
+//!      `[Oppose the Force]` beats (`E13..E15`, `WAVE7_RESONANCE_VO_NOTES`).
+//!    - **Force Sight Active Cascade Engine (`PR_RES_EXEC_A/B`):** Consumes early Tank Golem
+//!      (`PR_TEL_GOLEM_FSIGHT`) or Visas/Kreia (`PR_FORCE_SIGHT`) sight, aligns 1:1 with the
+//!      12 canonical `ResonanceId` bits (`PR_RESONANCE_A` `0..=7`, `PR_RESONANCE_B` `0..=3`),
+//!      and tracks Wave 6/7 planetary ripples idempotently in the 4 spare upper bits of
+//!      `PR_RES_EXEC_B` (`bits 4..=7`, leaving `PR_RESONANCE_B` and `telos_palindrome`'s
+//!      `& 0x0F` count 100% untouched) while reading `PR_THREADS_CUT`, `PR_TSF_HEAT`,
+//!      `PR_TEL_DOCK_PORT`, and `PR_OPPOSE_FORCE` strictly read-only.
 //!
 //! All `GLOBALVARS.res` identifiers are compile-time verified `<= 21` ASCII bytes, all custom
-//! ResRefs/tags/scripts are compile-time verified `<= 16` lowercase ASCII bytes, and all prose
-//! is strictly pure ASCII.
+//! ResRefs/tags/scripts/VO notes are compile-time verified `<= 16` lowercase ASCII bytes, and
+//! all player-visible prose is strictly pure 7-bit ASCII (Rules 5, 8, 9, 10, 12 & 13).
 
 use std::f32::consts::FRAC_PI_2;
 
@@ -45,11 +36,11 @@ use tsl_world::object::ObjectId;
 
 use crate::area::Thing;
 use crate::barks::Said;
-use crate::citadel_orbital::{GLOBAL_CIT_PROSP, pc_credits, adjust_pc_credits};
+use crate::citadel_orbital::{GLOBAL_CIT_PROSP, adjust_pc_credits, pc_credits};
 use crate::disturbances::{
     EchoPolarity, GLOBAL_DISTURB_106PER, GLOBAL_FORCE_SIGHT, PLANET_CITADEL, PLANET_DANTOOINE,
-    PLANET_DXUN, PLANET_MALACHOR_V, PLANET_NAR_SHADDAA, PLANET_ONDERON, PLANET_PERAGUS,
-    PLANET_TELOS, STATE_COMBAT_DEFEATED, exile_pc, has_force_sight,
+    PLANET_DXUN, PLANET_KORRIBAN, PLANET_MALACHOR_V, PLANET_NAR_SHADDAA, PLANET_ONDERON,
+    PLANET_PERAGUS, PLANET_TELOS, STATE_COMBAT_DEFEATED, exile_pc, has_force_sight,
 };
 use crate::faction_bridge::{
     self, COURT_PENDING, FactionId, FactionStanding, GLOBAL_GOTO_UNLOCKED,
@@ -66,6 +57,410 @@ use crate::script::Runner;
 use crate::torment_philosophy::{exile_effective_intelligence, exile_effective_wisdom};
 
 // =================================================================================================
+// 0. Generic Engine-Portable Core (Entry #107 -- Zero KOTOR II ResRefs or Globals)
+// =================================================================================================
+
+pub mod core {
+    /// Signed standing at or below which Citadel TSF enforces a Docking Module 126 Embargo.
+    pub const TSF_EMBARGO_REP_THRESHOLD: i8 = -25;
+    /// Hub security heat threshold at or above which embargo fallout reaches off-world ports.
+    pub const TSF_HEAT_EMBARGO_MIN: u8 = 3;
+    /// Minimum Exchange standing for friendly syndicate cover under a Citadel docking ban.
+    pub const EMBARGO_EXCHANGE_COVER_MIN: i8 = 10;
+    /// Minimum Hutt standing for friendly cartel cover under a Citadel docking ban.
+    pub const EMBARGO_HUTT_COVER_MIN: i8 = 15;
+
+    /// Spare upper bits of `PR_RES_EXEC_B` (`0x10..=0x80`) owned exclusively by `resonance_cascades`.
+    /// Canonical `ResonanceId` 8..11 occupy `0x01..=0x08` (`& 0x0F`).
+    pub const WAVE7_BIT_EMBARGO_NAR: u8 = 1 << 4;
+    pub const WAVE7_BIT_EMBARGO_OND: u8 = 1 << 5;
+    pub const WAVE7_BIT_THREADS_WOUND: u8 = 1 << 6;
+    pub const WAVE7_BIT_OPPOSE_REFLECT: u8 = 1 << 7;
+
+    /// Severed-thread bit positions mirrored from `cut_the_threads::core::SeveredThreadId`.
+    pub const THREAD_BIT_DANTOOINE_KHOONDA: u8 = 1 << 6;
+    pub const THREAD_BIT_CITADEL_MASSACRE: u8 = 1 << 7;
+
+    /// How the player acquired Force Sight perception.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum ForceSightOrigin {
+        None,
+        /// Awakened early during the Telos Military Sublevel Awakened Tank Golem encounter (`INT >= 16`).
+        EarlyTankGolem,
+        /// Learned through Visas Marr or Kreia (`PR_FORCE_SIGHT` / `SPELL_FORCE_SIGHT = 176`).
+        VisasOrKreia,
+        /// Both early awakening and formal Force Sight mastery recorded.
+        Both,
+    }
+
+    impl ForceSightOrigin {
+        pub const fn from_flags(early_awakened: bool, standard_learned: bool) -> Self {
+            match (early_awakened, standard_learned) {
+                (false, false) => Self::None,
+                (true, false) => Self::EarlyTankGolem,
+                (false, true) => Self::VisasOrKreia,
+                (true, true) => Self::Both,
+            }
+        }
+
+        #[inline]
+        pub const fn is_active(self) -> bool {
+            !matches!(self, Self::None)
+        }
+    }
+
+    /// Activation state of a Resonance Cascade node or Wave 6/7 Planetary Ripple.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum ResonanceStatus {
+        /// Seed conditions are not yet met.
+        Dormant,
+        /// Seed met, but an unlock gate (Force Sight, shadow network, or cascade depth) remains pending.
+        Sensed,
+        /// Fully active and ready for simulation mutations & map visualization.
+        Active,
+    }
+
+    /// Pure gate inputs for evaluating one canonical Resonance Cascade node.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct CascadeGateInput {
+        pub base_seed: bool,
+        pub has_force_sight: bool,
+        pub requires_network: bool,
+        pub network_open: bool,
+        pub network_score: i8,
+        pub min_network_score: i8,
+        pub other_active: usize,
+        pub min_other_active: usize,
+        pub already_executed: bool,
+    }
+
+    /// Pure evaluation result for one canonical Resonance Cascade node.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct CascadeGateResult {
+        pub status: ResonanceStatus,
+        pub seed_met: bool,
+        pub blocked_by_force_sight: bool,
+        pub blocked_by_network: bool,
+        pub executed: bool,
+    }
+
+    /// Evaluates one canonical Resonance Cascade node deterministically without engine state.
+    pub const fn evaluate_cascade_gate(input: CascadeGateInput) -> CascadeGateResult {
+        let seed_met =
+            input.base_seed && (input.min_other_active == 0 || input.other_active >= 2);
+        let cascade_ok = input.other_active >= input.min_other_active;
+        let network_ok = !input.requires_network
+            || (input.network_open && input.network_score >= input.min_network_score);
+        let active = input.base_seed && cascade_ok && input.has_force_sight && network_ok;
+        let status = if active {
+            ResonanceStatus::Active
+        } else if seed_met && input.has_force_sight {
+            ResonanceStatus::Sensed
+        } else {
+            ResonanceStatus::Dormant
+        };
+        CascadeGateResult {
+            status,
+            seed_met,
+            blocked_by_force_sight: seed_met && !input.has_force_sight,
+            blocked_by_network: seed_met && input.requires_network && !network_ok,
+            executed: input.already_executed,
+        }
+    }
+
+    /// Pure predicate input for committing Macro-Echo Synthesis (`PR_CYCLE_MASK_A` bit 7).
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct MacroEchoGateInput {
+        pub exile_controlled: bool,
+        pub has_force_sight: bool,
+        pub already_synthesized: bool,
+        pub effective_stat: u8,
+        pub threshold: u8,
+    }
+
+    /// Returns `true` iff Macro-Echo Synthesis may be committed.
+    pub const fn can_commit_macro_echo(input: MacroEchoGateInput) -> bool {
+        input.exile_controlled
+            && input.has_force_sight
+            && !input.already_synthesized
+            && input.effective_stat >= input.threshold
+    }
+
+    /// Pure predicate input for committing the alignment-orthogonal `[Oppose the Force]`
+    /// cascade reflection (`PR_RES_EXEC_B` bit 7).
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct OpposeReflectionGateInput {
+        pub exile_controlled: bool,
+        pub opposes_force: bool,
+        pub already_reflected: bool,
+    }
+
+    /// Returns `true` iff the one-time alignment-orthogonal `[Oppose the Force]` reflection
+    /// may be committed (strictly independent of Light, Dark, or Undivided alignment).
+    pub const fn can_commit_oppose_reflection(input: OpposeReflectionGateInput) -> bool {
+        input.exile_controlled && input.opposes_force && !input.already_reflected
+    }
+
+    /// The five Wave 6/7 Planetary Resonance Ripples driven by TSF Docking Embargo,
+    /// Severed Threads (`PR_THREADS_CUT`), and alignment-orthogonal `PR_OPPOSE_FORCE`.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+    #[repr(u8)]
+    pub enum Wave7RippleId {
+        /// Citadel TSF Docking Embargo rippling into Nar Shaddaa Exchange/Hutt brokers.
+        TsfEmbargoNarShaddaa = 0,
+        /// Citadel TSF Docking Embargo rippling into Onderon Iziz customs & black-market brokers.
+        TsfEmbargoOnderon = 1,
+        /// Severed plot threads (`PR_THREADS_CUT`) rippling Force-wound fracture onto Dantooine.
+        SeveredThreadsDantooine = 2,
+        /// Severed plot threads (`PR_THREADS_CUT`) amplifying Valley tomb echoes on Korriban.
+        SeveredThreadsKorriban = 3,
+        /// Alignment-orthogonal `PR_OPPOSE_FORCE` refusal reading planetary cascades as leverage.
+        OpposeForceCascadeReflection = 4,
+    }
+
+    impl Wave7RippleId {
+        pub const fn exec_bit(self) -> u8 {
+            match self {
+                Self::TsfEmbargoNarShaddaa => WAVE7_BIT_EMBARGO_NAR,
+                Self::TsfEmbargoOnderon => WAVE7_BIT_EMBARGO_OND,
+                Self::SeveredThreadsDantooine | Self::SeveredThreadsKorriban => {
+                    WAVE7_BIT_THREADS_WOUND
+                }
+                Self::OpposeForceCascadeReflection => WAVE7_BIT_OPPOSE_REFLECT,
+            }
+        }
+    }
+
+    /// How Nar Shaddaa underworld brokers respond when a Citadel TSF Docking Embargo ripples out.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum EmbargoBrokerStance {
+        /// Exchange (`>= +10`) or Hutts (`>= +15`) extend cheap off-transponder salvage & cover.
+        SmugglerCover,
+        /// Unfriendly brokers exploit the Citadel lockout with surcharges and bounty scouts.
+        SurchargeAndHunters,
+    }
+
+    impl EmbargoBrokerStance {
+        pub const fn from_standings(exchange_rep: i8, hutt_rep: i8) -> Self {
+            if exchange_rep >= EMBARGO_EXCHANGE_COVER_MIN || hutt_rep >= EMBARGO_HUTT_COVER_MIN {
+                Self::SmugglerCover
+            } else {
+                Self::SurchargeAndHunters
+            }
+        }
+
+        pub const fn label(self) -> &'static str {
+            match self {
+                Self::SmugglerCover => "Smuggler Cover",
+                Self::SurchargeAndHunters => "Surcharge / Hunters",
+            }
+        }
+    }
+
+    /// Pure input snapshot for evaluating all 5 Wave 6/7 Planetary Resonance Ripples.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct Wave7RippleInput {
+        pub has_force_sight: bool,
+        pub network_open: bool,
+        pub tsf_rep: i8,
+        pub exchange_rep: i8,
+        pub hutt_rep: i8,
+        pub threads_cut_mask: u8,
+        pub tsf_heat: u8,
+        pub telos_dock_port: u8,
+        pub opposes_force: bool,
+        pub exec_b_mask: u8,
+        /// Player alignment (`0..=100`, strictly read-only telemetry; NEVER shifted by ripples).
+        pub good_evil: u16,
+    }
+
+    /// Pure evaluated status of one Wave 6/7 Planetary Resonance Ripple.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct Wave7RippleEval {
+        pub id: Wave7RippleId,
+        pub status: ResonanceStatus,
+        pub exec_bit: u8,
+        pub executed: bool,
+        /// Escalation weight (`0` dormant, `1..=3` active severity).
+        pub severity: u8,
+        pub broker_stance: EmbargoBrokerStance,
+        /// Hard alignment-orthogonality invariant: always `0` (zero LS/DS shift).
+        pub alignment_delta: i8,
+        /// Hard alignment-orthogonality invariant: always `0` (zero Purple center-pull).
+        pub undivided_delta: u8,
+    }
+
+    /// Returns `true` when Citadel TSF Docking Embargo is genuinely active (`PR_REP_TSF <= -25`
+    /// or off-grid alternate Telos docking port `PR_TEL_DOCK_PORT != 0`).
+    ///
+    /// Note: `PR_TSF_HEAT` is shared across all four hubs in `cut_the_threads.rs`, so hub heat
+    /// alone NEVER fabricates a Citadel docking ban when `tsf_rep > -25` and `telos_dock_port == 0`;
+    /// instead, `tsf_heat` scales embargo severity once an actual Citadel embargo is active.
+    pub const fn is_embargo_ripple_active(tsf_rep: i8, telos_dock_port: u8) -> bool {
+        tsf_rep <= TSF_EMBARGO_REP_THRESHOLD || telos_dock_port != 0
+    }
+
+    /// Counts distinct brutally severed plot threads in `PR_THREADS_CUT`.
+    pub const fn severed_thread_count(threads_cut_mask: u8) -> u32 {
+        threads_cut_mask.count_ones()
+    }
+
+    /// Evaluates all 5 Wave 6/7 Planetary Resonance Ripples deterministically.
+    ///
+    /// Guarantees:
+    /// - Embargo ripples activate on Nar Shaddaa & Onderon strictly when Citadel TSF enforces a
+    ///   docking ban (`tsf_rep <= -25` or alternate off-grid port `telos_dock_port != 0`), with
+    ///   `tsf_heat` scaling active severity (`1..=3`) without false-firing from off-world heat.
+    /// - Severed-thread Force-wound ripples activate on Dantooine & Korriban whenever
+    ///   `threads_cut_mask != 0`, scaling severity (`1..=3`) with cut count & massacre/Khoonda bits.
+    /// - `OpposeForceCascadeReflection` is strictly alignment-orthogonal (`alignment_delta == 0`,
+    ///   `undivided_delta == 0` regardless of `good_evil` `0..=100`).
+    pub const fn evaluate_wave7_ripples(input: Wave7RippleInput) -> [Wave7RippleEval; 5] {
+        let embargo = is_embargo_ripple_active(input.tsf_rep, input.telos_dock_port);
+        let broker_stance =
+            EmbargoBrokerStance::from_standings(input.exchange_rep, input.hutt_rep);
+        let embargo_sev: u8 = if !embargo {
+            0
+        } else if input.tsf_heat >= 5 || input.tsf_rep <= -60 {
+            3
+        } else if input.telos_dock_port != 0 || input.tsf_heat >= TSF_HEAT_EMBARGO_MIN {
+            2
+        } else {
+            1
+        };
+
+        let cut_n = severed_thread_count(input.threads_cut_mask);
+        let has_wound = cut_n > 0;
+        let dantooine_sev: u8 = if !has_wound {
+            0
+        } else if (input.threads_cut_mask & THREAD_BIT_DANTOOINE_KHOONDA) != 0 || cut_n >= 3 {
+            3
+        } else if cut_n >= 2 {
+            2
+        } else {
+            1
+        };
+        let korriban_sev: u8 = if !has_wound {
+            0
+        } else if (input.threads_cut_mask & THREAD_BIT_CITADEL_MASSACRE) != 0 || cut_n >= 3 {
+            3
+        } else if cut_n >= 2 {
+            2
+        } else {
+            1
+        };
+
+        let oppose_reflected = (input.exec_b_mask & WAVE7_BIT_OPPOSE_REFLECT) != 0;
+        let oppose_context =
+            input.has_force_sight || input.network_open || embargo || has_wound;
+        let oppose_status = if !input.opposes_force {
+            ResonanceStatus::Dormant
+        } else if oppose_reflected || oppose_context {
+            ResonanceStatus::Active
+        } else {
+            ResonanceStatus::Sensed
+        };
+        let oppose_sev: u8 = match oppose_status {
+            ResonanceStatus::Dormant => 0,
+            ResonanceStatus::Sensed => 1,
+            ResonanceStatus::Active => {
+                if oppose_reflected {
+                    3
+                } else {
+                    2
+                }
+            }
+        };
+
+        // Read `good_evil` strictly as non-mutating telemetry (verified 0-drift across 0..=100).
+        let _ = input.good_evil;
+
+        let b_nar = Wave7RippleId::TsfEmbargoNarShaddaa.exec_bit();
+        let b_ond = Wave7RippleId::TsfEmbargoOnderon.exec_bit();
+        let b_dan = Wave7RippleId::SeveredThreadsDantooine.exec_bit();
+        let b_kor = Wave7RippleId::SeveredThreadsKorriban.exec_bit();
+        let b_opp = Wave7RippleId::OpposeForceCascadeReflection.exec_bit();
+
+        [
+            Wave7RippleEval {
+                id: Wave7RippleId::TsfEmbargoNarShaddaa,
+                status: if embargo {
+                    ResonanceStatus::Active
+                } else {
+                    ResonanceStatus::Dormant
+                },
+                exec_bit: b_nar,
+                executed: (input.exec_b_mask & b_nar) != 0,
+                severity: embargo_sev,
+                broker_stance,
+                alignment_delta: 0,
+                undivided_delta: 0,
+            },
+            Wave7RippleEval {
+                id: Wave7RippleId::TsfEmbargoOnderon,
+                status: if embargo {
+                    ResonanceStatus::Active
+                } else {
+                    ResonanceStatus::Dormant
+                },
+                exec_bit: b_ond,
+                executed: (input.exec_b_mask & b_ond) != 0,
+                severity: embargo_sev,
+                broker_stance,
+                alignment_delta: 0,
+                undivided_delta: 0,
+            },
+            Wave7RippleEval {
+                id: Wave7RippleId::SeveredThreadsDantooine,
+                status: if has_wound {
+                    ResonanceStatus::Active
+                } else {
+                    ResonanceStatus::Dormant
+                },
+                exec_bit: b_dan,
+                executed: (input.exec_b_mask & b_dan) != 0,
+                severity: dantooine_sev,
+                broker_stance,
+                alignment_delta: 0,
+                undivided_delta: 0,
+            },
+            Wave7RippleEval {
+                id: Wave7RippleId::SeveredThreadsKorriban,
+                status: if has_wound {
+                    ResonanceStatus::Active
+                } else {
+                    ResonanceStatus::Dormant
+                },
+                exec_bit: b_kor,
+                executed: (input.exec_b_mask & b_kor) != 0,
+                severity: korriban_sev,
+                broker_stance,
+                alignment_delta: 0,
+                undivided_delta: 0,
+            },
+            Wave7RippleEval {
+                id: Wave7RippleId::OpposeForceCascadeReflection,
+                status: oppose_status,
+                exec_bit: b_opp,
+                executed: oppose_reflected,
+                severity: oppose_sev,
+                broker_stance,
+                alignment_delta: 0,
+                undivided_delta: 0,
+            },
+        ]
+    }
+}
+
+pub use core::{
+    CascadeGateInput, CascadeGateResult, EmbargoBrokerStance, ForceSightOrigin,
+    MacroEchoGateInput, OpposeReflectionGateInput, ResonanceStatus,
+    TSF_EMBARGO_REP_THRESHOLD, TSF_HEAT_EMBARGO_MIN, WAVE7_BIT_EMBARGO_NAR,
+    WAVE7_BIT_EMBARGO_OND, WAVE7_BIT_OPPOSE_REFLECT, WAVE7_BIT_THREADS_WOUND,
+    Wave7RippleEval, Wave7RippleId, Wave7RippleInput,
+};
+
+// =================================================================================================
 // Persistent Global Variable Keys (Strictly <= 21 ASCII Bytes for GLOBALVARS.res)
 // =================================================================================================
 
@@ -76,15 +471,24 @@ pub const MAX_RESREF_BYTES: usize = 16;
 pub const GLOBAL_GOTO_DIR_MASK: &str = "PR_G0T0_DIR_MASK";
 /// Bitmask (`u8`, bits `0..=7`) of executed Force Sight Resonance cascades (aligned 1:1 with `PR_RESONANCE_A`).
 pub const GLOBAL_RES_EXEC_A: &str = "PR_RES_EXEC_A";
-/// Bitmask (`u8`, bits `0..=3`) of executed Force Sight Resonance cascades (aligned 1:1 with `PR_RESONANCE_B`).
+/// Bitmask (`u8`, bits `0..=3` canonical `ResonanceId` 8..11; bits `4..=7` Wave 6/7 Planetary Ripples).
 pub const GLOBAL_RES_EXEC_B: &str = "PR_RES_EXEC_B";
 /// Early Force Sight grant from the Telos Military Base Awakened Tank Golem (`INT >= 16`).
 pub const GLOBAL_TEL_GOLEM_FSIGHT: &str = "PR_TEL_GOLEM_FSIGHT";
 /// Shared Cycles & Echoes bitmask A (`bits 0..=7`); bit 7 (`0x80`) = Macro-Echo Synthesis.
 pub const GLOBAL_CYCLE_MASK_A: &str = "PR_CYCLE_MASK_A";
 
+/// Read-only Sec 3.5 global (`cut_the_threads.rs`): `u8` bitmask of severed plot threads.
+pub const GLOBAL_THREADS_CUT: &str = "PR_THREADS_CUT";
+/// Read-only Sec 3.5 global (`cut_the_threads.rs`): `u8` hub security heat counter.
+pub const GLOBAL_TSF_HEAT: &str = "PR_TSF_HEAT";
+/// Read-only Sec 3.5 global (`cut_the_threads.rs`): `u8` active Telos docking port (`0..=3`).
+pub const GLOBAL_TEL_DOCK_PORT: &str = "PR_TEL_DOCK_PORT";
+/// Read-only Sec 3.5 global (`oppose_force.rs` / `torment_philosophy.rs`): Oppose-the-Force path flag.
+pub const GLOBAL_OPPOSE_FORCE: &str = "PR_OPPOSE_FORCE";
+
 /// `PR_CYCLE_MASK_A` bit 7 (`0x80`): Macro-Echo Synthesis at `pr_goto_net` (`WIS 16` or `INT 16` + Force Sight).
-/// Note: `PR_CYCLE_MASK_B` bit 5 (`0x20`, Clangorous Rapture Tier 4) is owned exclusively by `cycles_echoes.rs`.
+/// Note: `PR_CYCLE_MASK_B` bit 5 (`0x20`, Tier 4) is owned exclusively by `cycles_echoes.rs`.
 pub const CYCLE_A_MACRO_ECHO: u8 = 1 << 7;
 
 pub const ALL_RESONANCE_GLOBAL_KEYS: [&str; 13] = [
@@ -101,6 +505,14 @@ pub const ALL_RESONANCE_GLOBAL_KEYS: [&str; 13] = [
     GLOBAL_REP_STABILITY,
     GLOBAL_ECON_REPUBLIC,
     GLOBAL_ECON_EXCHANGE,
+];
+
+/// Read-only cross-swarm keys inspected without ever creating or mutating them in `ensure_globals`.
+pub const READ_ONLY_CROSS_SWARM_KEYS: [&str; 4] = [
+    GLOBAL_THREADS_CUT,
+    GLOBAL_TSF_HEAT,
+    GLOBAL_TEL_DOCK_PORT,
+    GLOBAL_OPPOSE_FORCE,
 ];
 
 // =================================================================================================
@@ -135,8 +547,12 @@ const S_CHK_MAC_WIS: &str = "pr_g0n_mw";
 const S_CHK_MAC_INT: &str = "pr_g0n_mi";
 const S_ACT_MAC_WIS: &str = "pr_g0n_amw";
 const S_ACT_MAC_INT: &str = "pr_g0n_ami";
+const S_CHK_OPP_REF: &str = "pr_g0n_opp";
+const S_ACT_OPP_REF: &str = "pr_g0n_aopp";
+const S_CHK_W7_EMB: &str = "pr_g0n_emb";
+const S_CHK_W7_THR: &str = "pr_g0n_thr";
 
-pub const ALL_RESONANCE_RESREFS: [&str; 23] = [
+pub const ALL_RESONANCE_RESREFS: [&str; 27] = [
     TAG_GOTO_CONSOLE,
     DLG_GOTO_CONSOLE,
     S_OBJ_GOTO_NET,
@@ -160,9 +576,62 @@ pub const ALL_RESONANCE_RESREFS: [&str; 23] = [
     S_CHK_MAC_INT,
     S_ACT_MAC_WIS,
     S_ACT_MAC_INT,
+    S_CHK_OPP_REF,
+    S_ACT_OPP_REF,
+    S_CHK_W7_EMB,
+    S_CHK_W7_THR,
 ];
 
-// Compile-time invariants: globals <= 21 ASCII bytes; ResRefs/tags/scripts <= 16 lowercase ASCII.
+/// Rule 10 / Entry #42 staged VO metadata for new Wave 7 `pr_goto_net` G0-T0 console nodes.
+/// Canonical companion G0-T0 is strictly `canonical_no_clone: true` (staged silent `sound = [0; 16]`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ResonanceVoNote {
+    pub dlg_resref: &'static str,
+    pub node_id: &'static str,
+    pub proposed_vo_resref: &'static str,
+    pub speaker_name: &'static str,
+    pub canonical_no_clone: bool,
+    pub dramatic_stakes: &'static str,
+    pub text: &'static str,
+    pub acting_direction: &'static str,
+}
+
+/// Verbatim source-of-truth spoken text & acting notes for Wave 7 `pr_goto_net` `E13..E15`.
+/// Consumed directly by [`build_goto_console_dlg`] so dialogue text and VO notes never drift.
+pub const WAVE7_RESONANCE_VO_NOTES: [ResonanceVoNote; 3] = [
+    ResonanceVoNote {
+        dlg_resref: DLG_GOTO_CONSOLE,
+        node_id: "E13::oppose_force_reflection",
+        proposed_vo_resref: "pr_w7_res01",
+        speaker_name: "G0-T0 (Shadow Network Console)",
+        canonical_no_clone: true,
+        dramatic_stakes: "routine",
+        text: "Refreshingly blunt. Credits, fuel, and dead weight explain ninety percent of this sector without blaming an invisible energy field.",
+        acting_direction: "Dry, clipped synthetic approval with crisp amusement on 'Refreshingly blunt.' and cool accountant certainty on 'invisible energy field.'",
+    },
+    ResonanceVoNote {
+        dlg_resref: DLG_GOTO_CONSOLE,
+        node_id: "E14::tsf_embargo_fallout",
+        proposed_vo_resref: "pr_w7_res02",
+        speaker_name: "G0-T0 (Shadow Network Console)",
+        canonical_no_clone: true,
+        dramatic_stakes: "tense",
+        text: "Your Citadel docking ban reached Nar Shaddaa and Iziz before your ship cleared orbit. Smugglers smell leverage; customs officers smell bribes.",
+        acting_direction: "Urbane, brisk operational briefing with slight exasperation on 'before your ship cleared orbit.' and razor-dry cynicism on 'smell bribes.'",
+    },
+    ResonanceVoNote {
+        dlg_resref: DLG_GOTO_CONSOLE,
+        node_id: "E15::severed_threads_fallout",
+        proposed_vo_resref: "pr_w7_res03",
+        speaker_name: "G0-T0 (Shadow Network Console)",
+        canonical_no_clone: true,
+        dramatic_stakes: "tense",
+        text: "Dead intermediaries leave gaps in my ledgers and static on Dantooine and Korriban relays. Efficient in the short term, expensive in the long run.",
+        acting_direction: "Cool, calculating displeasure with measured weight on 'gaps in my ledgers' and clipped pragmatic warning on 'expensive in the long run.'",
+    },
+];
+
+// Compile-time invariants: globals <= 21 ASCII bytes; ResRefs/tags/scripts/VO <= 16 lowercase ASCII.
 const _: () = {
     let mut i = 0;
     while i < ALL_RESONANCE_GLOBAL_KEYS.len() {
@@ -174,6 +643,18 @@ const _: () = {
             j += 1;
         }
         i += 1;
+    }
+
+    let mut ro = 0;
+    while ro < READ_ONLY_CROSS_SWARM_KEYS.len() {
+        let b = READ_ONLY_CROSS_SWARM_KEYS[ro].as_bytes();
+        assert!(!b.is_empty() && b.len() <= MAX_GLOBAL_KEY_BYTES);
+        let mut j = 0;
+        while j < b.len() {
+            assert!(b[j] >= 0x20 && b[j] <= 0x7E);
+            j += 1;
+        }
+        ro += 1;
     }
 
     let mut r = 0;
@@ -189,6 +670,22 @@ const _: () = {
         }
         r += 1;
     }
+
+    let mut v = 0;
+    while v < WAVE7_RESONANCE_VO_NOTES.len() {
+        let b = WAVE7_RESONANCE_VO_NOTES[v].proposed_vo_resref.as_bytes();
+        assert!(!b.is_empty() && b.len() <= MAX_RESREF_BYTES);
+        let mut k = 0;
+        while k < b.len() {
+            let c = b[k];
+            let ok = (c >= b'a' && c <= b'z') || (c >= b'0' && c <= b'9') || c == b'_';
+            assert!(ok);
+            k += 1;
+        }
+        assert!(WAVE7_RESONANCE_VO_NOTES[v].canonical_no_clone);
+        assert!(WAVE7_RESONANCE_VO_NOTES[v].acting_direction.len() >= 40);
+        v += 1;
+    }
 };
 
 /// Verified walkable position in the Ebon Hawk (`003ebo`) starboard alcove beside G0-T0's station
@@ -201,34 +698,22 @@ const PLC_APP_COMP_DARK: u32 = 347;
 // 1. Force Sight Unified Perception (Early Tank Golem INT >= 16 OR Visas/Kreia)
 // =================================================================================================
 
-/// How the Exile acquired Force Sight perception.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ForceSightOrigin {
-    None,
-    /// Awakened early during the Telos Military Sublevel Awakened Tank Golem encounter (`INT >= 16`).
-    EarlyTankGolem,
-    /// Learned through Visas Marr or Kreia (`PR_FORCE_SIGHT` / `SPELL_FORCE_SIGHT = 176`).
-    VisasOrKreia,
-    /// Both early awakening and formal Force Sight mastery recorded.
-    Both,
-}
-
 /// Returns how the Exile awakened Force Sight.
 pub fn force_sight_origin(runner: &Runner) -> ForceSightOrigin {
     let early = faction_bridge::read_raw_u8(runner, GLOBAL_TEL_GOLEM_FSIGHT) != 0;
     let standard = has_force_sight(runner);
-    match (early, standard) {
-        (false, false) => ForceSightOrigin::None,
-        (true, false) => ForceSightOrigin::EarlyTankGolem,
-        (false, true) => ForceSightOrigin::VisasOrKreia,
-        (true, true) => ForceSightOrigin::Both,
-    }
+    ForceSightOrigin::from_flags(early, standard)
 }
 
 /// Returns `true` whenever Force Sight is active -- works seamlessly whether awakened early
 /// via the `INT >= 16` Tank Golem path (`PR_TEL_GOLEM_FSIGHT`) OR learned via Visas/Kreia!
 pub fn has_active_force_sight(runner: &Runner) -> bool {
-    force_sight_origin(runner) != ForceSightOrigin::None
+    force_sight_origin(runner).is_active()
+}
+
+/// Read-only check returning `true` when `PR_OPPOSE_FORCE != 0` (alignment-orthogonal path).
+pub fn is_opposing_force(runner: &Runner) -> bool {
+    faction_bridge::read_raw_u8(runner, GLOBAL_OPPOSE_FORCE) != 0
 }
 
 // =================================================================================================
@@ -297,8 +782,8 @@ pub const SHADOW_DIRECTIVES: [ShadowDirectiveSpec; 6] = [
         prosperity_delta: 8,
         rep_stability_delta: 5,
         goto_rep_delta: 6,
-        briefing: "Vogga's fuel tankers idle in Nar Shaddaa customs queues while Citadel Station's orbital reactors ration reserves. For a modest brokerage fee, my shell accounts will clear his shipping tariffs straight into Telos orbit.",
-        execution_report: "Done. Three Hutt bulk tankers now carry forged Republic priority transponders bound for Citadel Station. The Hutts profit, TSF reserves stabilize, and the Exchange loses a tollbooth it did not deserve.",
+        briefing: "Vogga's tankers sit idle in Nar Shaddaa customs while Citadel reactors ration reserves. My shell accounts can clear his tariffs straight into Telos orbit.",
+        execution_report: "Done. Three Hutt bulk tankers now carry Republic priority transponders bound for Citadel Station.",
     },
     ShadowDirectiveSpec {
         id: ShadowDirective::SeroccoCitadelLevy,
@@ -308,8 +793,8 @@ pub const SHADOW_DIRECTIVES: [ShadowDirectiveSpec; 6] = [
         prosperity_delta: 4,
         rep_stability_delta: 4,
         goto_rep_delta: 6,
-        briefing: "Displaced refugees and unemployed Serocco veterans rot on Nar Shaddaa while Citadel Station remains chronically undermanned. Clean transit identities will move experienced fighters onto Telos without alerting the Exchange.",
-        execution_report: "Manifests rewritten and cleared. Refugee families and veteran Serocco squads have been quietly reassigned to Citadel auxiliary defense charters. Idealism is inefficient; survival incentives are reliable.",
+        briefing: "Nar Shaddaa refugees and idle Serocco veterans are wasting away while Citadel remains undermanned. Clean transit papers will move them onto Telos unseen.",
+        execution_report: "Manifests cleared. Refugee crews and Serocco veterans are booked onto Citadel auxiliary defense charters.",
     },
     ShadowDirectiveSpec {
         id: ShadowDirective::CzerkaBoardLeverage,
@@ -319,8 +804,8 @@ pub const SHADOW_DIRECTIVES: [ShadowDirectiveSpec; 6] = [
         prosperity_delta: 6,
         rep_stability_delta: 5,
         goto_rep_delta: 6,
-        briefing: "Czerka's Telos executives fear Coruscant contract audits far more than blasters. A selective leak paired with a quiet Republic freight waiver will compel their bulk haulers to carry restoration machinery on schedule.",
-        execution_report: "Audit pressure delivered to Czerka's regional factors. Corporate compliance jumped forty percent overnight, and Republic procurement accounts just recovered half a quarter's lost tonnage.",
+        briefing: "Czerka's Telos factors fear Coruscant audits more than blasters. One selective leak and a freight waiver will put their haulers back on schedule.",
+        execution_report: "Audit notices delivered. Czerka compliance rose overnight, and Republic procurement recovered its overdue tonnage.",
     },
     ShadowDirectiveSpec {
         id: ShadowDirective::ExchangeTsfIntelLaundering,
@@ -330,8 +815,8 @@ pub const SHADOW_DIRECTIVES: [ShadowDirectiveSpec; 6] = [
         prosperity_delta: 6,
         rep_stability_delta: 4,
         goto_rep_delta: 7,
-        briefing: "Unchecked violence between the Exchange and Telos Security wastes ships the Republic may soon need. By feeding sanitized smuggler schedules to TSF while steering obedient syndicates clear of patrols, both sides prosper under controlled equilibrium.",
-        execution_report: "Both ledgers balanced. TSF intercepts look sharp for Citadel Council review, Exchange bosses preserve their profitable lanes, and orbital piracy along the Telos spine has dropped to acceptable margins.",
+        briefing: "Open fighting between the Exchange and TSF wastes ships the Republic cannot replace. Feeding TSF selected smuggler routes keeps both sides predictable.",
+        execution_report: "Both ledgers balanced. TSF intercepts satisfy the Citadel Council, and Exchange lanes stay quiet enough to tax.",
     },
     ShadowDirectiveSpec {
         id: ShadowDirective::OnderonCovertSupply,
@@ -341,8 +826,8 @@ pub const SHADOW_DIRECTIVES: [ShadowDirectiveSpec; 6] = [
         prosperity_delta: 3,
         rep_stability_delta: 5,
         goto_rep_delta: 7,
-        briefing: "Onderon's civil deadlock threatens Republic sector cohesion and leaves Clan Ordo scavenging on Dxun. Routing unflagged medical and ordnance tenders through Dxun's magnetic blind spots secures leverage over both Iziz and the clans.",
-        execution_report: "Supply corridor active across the Japrael system. Clan Ordo received its cut of surplus munitions in exchange for escort cover, and Iziz fleet commanders now owe their readiness to my blind drops.",
+        briefing: "Onderon's deadlock bleeds Republic fleet strength while Clan Ordo scavenges Dxun. Unflagged medical and ordnance drops buy leverage over both.",
+        execution_report: "Corridor open across the Japrael system. Clan Ordo took its escort cut, and Iziz commanders now owe their supplies to my blind drops.",
     },
     ShadowDirectiveSpec {
         id: ShadowDirective::OrbitalTradeHubSurge,
@@ -352,8 +837,8 @@ pub const SHADOW_DIRECTIVES: [ShadowDirectiveSpec; 6] = [
         prosperity_delta: 14,
         rep_stability_delta: 7,
         goto_rep_delta: 8,
-        briefing: "Citadel Station's Outer Trade Concourse can anchor the entire Outer Rim hyperlane if Republic customs rebates, Hutt fuel escrows, and Exchange shipping underwriters clear through one ledger. Authorize the capital injection.",
-        execution_report: "Clearinghouse live. Commercial freight volume around Citadel Station is surging past pre-war projections. If the Sith strike Telos, they will no longer find a starving outpost -- they will hit a fortified hub.",
+        briefing: "Citadel's Outer Trade Concourse can anchor the Rim lanes if Republic rebates and cartel escrows clear through one ledger. Authorize the capital.",
+        execution_report: "Clearinghouse live. Commercial tonnage around Citadel Station is climbing past pre-war projections.",
     },
 ];
 
@@ -495,7 +980,7 @@ pub fn execute_shadow_directive(
 
     runner.server.barks.said.push(Said::Log {
         line: format!(
-            "G0-T0 Shadow Network: {} executed (Citadel Prosperity {}%, Republic Stability {}%).",
+            "Shadow Network: {} executed (Citadel {}%, Republic {}%).",
             spec.title, new_prosperity, new_rep_stability
         )
         .into_bytes(),
@@ -553,11 +1038,11 @@ impl CausalFaultLine {
 
     pub const fn summary(self) -> &'static str {
         match self {
-            Self::SyndicateFaultLine => "Criminal favors and blood feuds struck on Citadel Station travel faster than Republic couriers along the Hutt hyperlanes.",
-            Self::EcologicalPrecedent => "Whether Telos heals or is stripped bare sets the template for every restoration fuel line and orbital defense grid in the Outer Rim.",
-            Self::MachineEcho => "From Peragus mining droids to the Telos sublevel war-machine and G0-T0's covert relays, silent automata carry the war's sharpest echoes.",
-            Self::DisplacedTide => "Survivors pushed out of the Mandalorian Wars gather in Nar Shaddaa's pits; given transit and purpose, they return as Citadel's bulwark.",
-            Self::IzizResonance => "Customs charters and TSF smuggling logs signed over Telos determine which warships hold the line when Onderon burns.",
+            Self::SyndicateFaultLine => "Favors and grudges struck on Citadel Station reach Nar Shaddaa before Republic couriers do.",
+            Self::EcologicalPrecedent => "Telos sets the price of fuel, salvage, and orbital defense across the Outer Rim.",
+            Self::MachineEcho => "From Peragus mining droids to G0-T0's relays, machine networks keep records people forget.",
+            Self::DisplacedTide => "Mandalorian War survivors stranded on Nar Shaddaa will fight for whoever pays their passage.",
+            Self::IzizResonance => "Customs logs and arms intercepts over Telos decide which ships hold Onderon.",
         }
     }
 }
@@ -607,17 +1092,6 @@ impl ResonanceId {
     }
 }
 
-/// Activation state of a Force Sight Resonance Cascade node.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ResonanceStatus {
-    /// Early seed conditions are not yet met.
-    Dormant,
-    /// Seed met and Force Sight perceives the echo, but a gate (e.g. G0-T0 or cascade depth) remains pending.
-    Sensed,
-    /// Fully active: persisted in `PR_RESONANCE_A/B` and executed in `PR_RES_EXEC_A/B`.
-    Active,
-}
-
 /// Static specification of one Force Sight Resonance Cascade node and its midgame encounter mutation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ResonanceCascadeDef {
@@ -656,8 +1130,8 @@ pub const RESONANCE_CASCADES: [ResonanceCascadeDef; 12] = [
         requires_court_ruling: false,
         min_other_active: 0,
         polarity: EchoPolarity::UndividedAmethyst,
-        sense_vision: "A pale amber thread hums from Citadel Station toward Nar Shaddaa's landing docks; someone in the syndicate remembers your signature.",
-        mutation_effect: "Unlocks the Exchange Back-Channel Handler on Nar Shaddaa with early Visquis intelligence and yacht transponder telemetry.",
+        sense_vision: "Your transponder signature preceded you to Nar Shaddaa; an Exchange broker expects you at the docks.",
+        mutation_effect: "Exchange handler on Nar Shaddaa shares Visquis intel and yacht transponder logs.",
     },
     ResonanceCascadeDef {
         id: ResonanceId::ExchangeBloodFeud,
@@ -672,8 +1146,8 @@ pub const RESONANCE_CASCADES: [ResonanceCascadeDef; 12] = [
         requires_court_ruling: false,
         min_other_active: 0,
         polarity: EchoPolarity::CorruptedDark,
-        sense_vision: "A jagged crimson echo leaps ahead of your hull toward Hutt Space -- the Exchange is already buying killers at the docks.",
-        mutation_effect: "Arms Exchange Retaliation Hunters on Nar Shaddaa while revealing counter-ambush vantage points to Force Sight.",
+        sense_vision: "Word from Citadel Station reached Hutt Space ahead of you; the Exchange is hiring at the docks.",
+        mutation_effect: "Exchange hit squads deploy on Nar Shaddaa while Force Sight marks their ambush lanes.",
     },
     ResonanceCascadeDef {
         id: ResonanceId::TsfIntelCorridor,
@@ -688,8 +1162,8 @@ pub const RESONANCE_CASCADES: [ResonanceCascadeDef; 12] = [
         requires_court_ruling: false,
         min_other_active: 0,
         polarity: EchoPolarity::HarmonizedLight,
-        sense_vision: "TSF customs intercepts from Citadel Station align with encrypted cargo tags moving into Onderon's orbital blockade.",
-        mutation_effect: "Unlocks Grenn's arms-smuggling dossier on Onderon tying Czerka/Vaklu shipments and upgrades Citadel orbital defense telemetry.",
+        sense_vision: "TSF customs intercepts from Citadel match encrypted cargo manifests entering Onderon orbit.",
+        mutation_effect: "Grenn's arms-smuggling ledger links Czerka and Vaklu shipments over Onderon.",
     },
     ResonanceCascadeDef {
         id: ResonanceId::LandCourtShockwave,
@@ -704,8 +1178,8 @@ pub const RESONANCE_CASCADES: [ResonanceCascadeDef; 12] = [
         requires_court_ruling: true,
         min_other_active: 0,
         polarity: EchoPolarity::UndividedAmethyst,
-        sense_vision: "The verdict handed down on Telos is already redrawing orbital power conduits across Citadel Station's outer ring.",
-        mutation_effect: "Locks in Telos's planetary defense grid (Ithorian Shield Pylons, Czerka Turret Array, or Republic Dual Grid) and lifts orbital prosperity.",
+        sense_vision: "The Telos restoration verdict is already rerouting power and freight across Citadel's outer ring.",
+        mutation_effect: "Locks Telos orbital defense upgrades and lifts Citadel Station trade prosperity.",
     },
     ResonanceCascadeDef {
         id: ResonanceId::VoggaFuelLifeline,
@@ -720,8 +1194,8 @@ pub const RESONANCE_CASCADES: [ResonanceCascadeDef; 12] = [
         requires_court_ruling: false,
         min_other_active: 0,
         polarity: EchoPolarity::HarmonizedLight,
-        sense_vision: "Steady emerald currents pulse between Vogga's fuel docks and Telos's orbital reactors -- survival purchased in tibanna and credits.",
-        mutation_effect: "Stabilizes Citadel Station reserve reactors for sustained combat burn and opens preferred Hutt fuel brokerage on Nar Shaddaa.",
+        sense_vision: "Vogga's fuel docks and Citadel's reserve reactors now share one supply ledger.",
+        mutation_effect: "Stabilizes Citadel reserve reactors and opens preferred Hutt fuel brokerage on Nar Shaddaa.",
     },
     ResonanceCascadeDef {
         id: ResonanceId::RefugeeSerrocoAccord,
@@ -736,8 +1210,8 @@ pub const RESONANCE_CASCADES: [ResonanceCascadeDef; 12] = [
         requires_court_ruling: false,
         min_other_active: 0,
         polarity: EchoPolarity::HarmonizedLight,
-        sense_vision: "War survivors in Nar Shaddaa's refugee quad resonate with Citadel's empty barracks; G0-T0's covert manifests can move them unseen.",
-        mutation_effect: "G0-T0 launders transit papers in the Refugee Sector, mustering hardened Serocco veterans and militia volunteers for Telos.",
+        sense_vision: "Refugees and idle Serocco fighters on Nar Shaddaa match Citadel's militia shortfall; only transit papers are missing.",
+        mutation_effect: "Covert manifests move Serocco veterans and militia volunteers from Nar Shaddaa to Citadel.",
     },
     ResonanceCascadeDef {
         id: ResonanceId::ShadowExchangeLeverage,
@@ -752,8 +1226,8 @@ pub const RESONANCE_CASCADES: [ResonanceCascadeDef; 12] = [
         requires_court_ruling: false,
         min_other_active: 0,
         polarity: EchoPolarity::UndividedAmethyst,
-        sense_vision: "Exchange ordnance caches sit idle across Hutt Space; once G0-T0 holds the leash, syndicate warheads can point toward Sith hulls.",
-        mutation_effect: "Redirects Exchange proton mines and privateer interceptors to Citadel Station's outer perimeter lanes.",
+        sense_vision: "Exchange ordnance sits stockpiled across Hutt Space, waiting on a broker with leverage to redirect it.",
+        mutation_effect: "Redirects Exchange proton mines and privateers to Citadel Station's outer defense lanes.",
     },
     ResonanceCascadeDef {
         id: ResonanceId::HuttCartelBlockadeBreakers,
@@ -768,8 +1242,8 @@ pub const RESONANCE_CASCADES: [ResonanceCascadeDef; 12] = [
         requires_court_ruling: false,
         min_other_active: 0,
         polarity: EchoPolarity::UndividedAmethyst,
-        sense_vision: "Heavy Hutt bulk freighters trace armed arcs along the Perlemian rim; G0-T0's brokerage can turn cartel greed into a flak screen.",
-        mutation_effect: "Contracts armed Hutt cartel blockade runners to deliver emergency flak cover and reactor replenishment above Telos.",
+        sense_vision: "Armed Hutt freighters run the Perlemian lanes; the right escrow could turn them into escort cover.",
+        mutation_effect: "Contracts armed Hutt haulers to screen Citadel Station and replenish reserve fuel.",
     },
     ResonanceCascadeDef {
         id: ResonanceId::OnderonFleetAlignment,
@@ -784,8 +1258,8 @@ pub const RESONANCE_CASCADES: [ResonanceCascadeDef; 12] = [
         requires_court_ruling: false,
         min_other_active: 0,
         polarity: EchoPolarity::HarmonizedLight,
-        sense_vision: "Onderon's civil war reverberates across Admiral Onasi's jump charts; G0-T0's encrypted relays can pull Iziz cruisers into position.",
-        mutation_effect: "Aligns Queen Talia's Royalist frigates -- or Vaklu privateers bent by G0-T0 leverage -- onto the Telos hyperspace approach.",
+        sense_vision: "Onderon's naval stand-off leaves cruisers uncommitted along Admiral Onasi's jump corridor.",
+        mutation_effect: "Aligns Iziz fleet elements onto the Telos hyperspace approach.",
     },
     ResonanceCascadeDef {
         id: ResonanceId::MandalorianVanguardPact,
@@ -800,8 +1274,8 @@ pub const RESONANCE_CASCADES: [ResonanceCascadeDef; 12] = [
         requires_court_ruling: false,
         min_other_active: 0,
         polarity: EchoPolarity::UndividedAmethyst,
-        sense_vision: "Iron war-oaths beneath Dxun's canopy vibrate against Malachor's shadow; Clan Ordo's drop-pods await one rallying signal.",
-        mutation_effect: "Reinforces Mandalore's boarding wing on Dxun with veteran breacher teams and Basilisk war-droid fire support.",
+        sense_vision: "Clan Ordo's drop-ships on Dxun are staged and waiting for a single rallying signal.",
+        mutation_effect: "Reinforces Mandalore's boarding wing with veteran breachers and Basilisk fire support.",
     },
     ResonanceCascadeDef {
         id: ResonanceId::RepublicKhoondaBastion,
@@ -816,13 +1290,13 @@ pub const RESONANCE_CASCADES: [ResonanceCascadeDef; 12] = [
         requires_court_ruling: false,
         min_other_active: 0,
         polarity: EchoPolarity::HarmonizedLight,
-        sense_vision: "Khoonda's survival sends a clean Republic beacon across the Rim; G0-T0's HoloNet relays can halve Admiral Onasi's response delay.",
-        mutation_effect: "Synchronizes Khoonda militia relays with Republic Hammerhead squadrons, shortening fleet response time over Telos.",
+        sense_vision: "Khoonda's survival restores a clean Republic relay across the Rim, cutting fleet response lag.",
+        mutation_effect: "Links Khoonda relays to Republic Hammerhead squadrons, shortening response time over Telos.",
     },
     ResonanceCascadeDef {
         id: ResonanceId::ShadowHandOverTelos,
         code: "RES_PALINDROME",
-        title: "Shadow Hand Over Telos (The Palindrome)",
+        title: "Shadow Hand Over Telos",
         fault_line: CausalFaultLine::MachineEcho,
         origin_planet: PLANET_PERAGUS,
         target_planet: PLANET_TELOS,
@@ -832,8 +1306,8 @@ pub const RESONANCE_CASCADES: [ResonanceCascadeDef; 12] = [
         requires_court_ruling: false,
         min_other_active: 3,
         polarity: EchoPolarity::UndividedAmethyst,
-        sense_vision: "Every thread from Peragus, Telos, and the Outer Rim knots into a single cold geometry; reach Ascendant G0-T0 leverage (+35) with three active cascades to pull the master switch.",
-        mutation_effect: "Primes G0-T0's hidden fuel-line transponders across the Ravager approach vector, sabotaging Nihilus's dorsal batteries before boarding.",
+        sense_vision: "Peragus, Telos, and Rim supply lines cross at one point; reach Ascendant G0-T0 leverage (+35) with three active cascades.",
+        mutation_effect: "Primes G0-T0 fuel-line transponders along the Ravager vector to cripple its dorsal batteries.",
     },
 ];
 
@@ -1004,33 +1478,79 @@ fn eval_one(
     goto_score: i8,
     other_active: usize,
 ) -> CascadeEvaluation {
-    let base_seed = seed_conditions_met(runner, def.id);
-    let seed_met = base_seed && (def.min_other_active == 0 || other_active >= 2);
-    let cascade_ok = other_active >= def.min_other_active;
-    let goto_ok = !def.requires_goto_network || (goto_open && goto_score >= def.min_goto_score);
-
-    let active = base_seed && cascade_ok && fs_ok && goto_ok;
-    let status = if active {
-        ResonanceStatus::Active
-    } else if seed_met && fs_ok {
-        ResonanceStatus::Sensed
-    } else {
-        ResonanceStatus::Dormant
-    };
+    let gate = core::evaluate_cascade_gate(CascadeGateInput {
+        base_seed: seed_conditions_met(runner, def.id),
+        has_force_sight: fs_ok,
+        requires_network: def.requires_goto_network,
+        network_open: goto_open,
+        network_score: goto_score,
+        min_network_score: def.min_goto_score,
+        other_active,
+        min_other_active: def.min_other_active,
+        already_executed: is_cascade_executed(runner, def.id),
+    });
 
     CascadeEvaluation {
         def,
-        status,
-        seed_met,
-        blocked_by_force_sight: seed_met && !fs_ok,
-        blocked_by_goto: seed_met && def.requires_goto_network && !goto_ok,
-        executed_in_sim: is_cascade_executed(runner, def.id),
+        status: gate.status,
+        seed_met: gate.seed_met,
+        blocked_by_force_sight: gate.blocked_by_force_sight,
+        blocked_by_goto: gate.blocked_by_network,
+        executed_in_sim: gate.executed,
     }
 }
 
-/// Evaluates all 12 Force Sight Resonance Cascades, persists active bits into BOTH
-/// `PR_RESONANCE_A/B` (1:1 cross-swarm parity) and `PR_RES_EXEC_A/B`, applies idempotent
-/// cascade mutations/bonuses once per node, and returns the newly executed [`ResonanceId`]s.
+fn read_exile_good_evil(runner: &Runner) -> u16 {
+    let Some(exile) = exile_pc(runner) else {
+        return 50;
+    };
+    runner
+        .server
+        .area
+        .as_ref()
+        .and_then(|a| a.objects.get(&ObjectId(exile)))
+        .and_then(|t| match t {
+            Thing::Creature(c) => Some(c.data.stats.good_evil),
+            _ => None,
+        })
+        .unwrap_or(50)
+}
+
+fn read_wave7_input(runner: &Runner) -> Wave7RippleInput {
+    Wave7RippleInput {
+        has_force_sight: has_active_force_sight(runner),
+        network_open: faction_bridge::is_goto_unlocked(runner),
+        tsf_rep: faction_bridge::get_rep(runner, FactionId::Tsf),
+        exchange_rep: faction_bridge::get_rep(runner, FactionId::Exchange),
+        hutt_rep: faction_bridge::get_rep(runner, FactionId::Hutts),
+        threads_cut_mask: faction_bridge::read_raw_u8(runner, GLOBAL_THREADS_CUT),
+        tsf_heat: faction_bridge::read_raw_u8(runner, GLOBAL_TSF_HEAT),
+        telos_dock_port: faction_bridge::read_raw_u8(runner, GLOBAL_TEL_DOCK_PORT),
+        opposes_force: is_opposing_force(runner),
+        exec_b_mask: faction_bridge::read_raw_u8(runner, GLOBAL_RES_EXEC_B),
+        good_evil: read_exile_good_evil(runner),
+    }
+}
+
+/// Evaluates all 5 Wave 6/7 Planetary Resonance Ripples from live simulation state
+/// (reads `PR_THREADS_CUT`, `PR_TSF_HEAT`, `PR_TEL_DOCK_PORT`, and `PR_OPPOSE_FORCE` read-only).
+pub fn evaluate_wave7_ripples(runner: &Runner) -> [Wave7RippleEval; 5] {
+    core::evaluate_wave7_ripples(read_wave7_input(runner))
+}
+
+fn set_exec_b_flag(runner: &mut Runner, bit: u8) -> bool {
+    let cur = faction_bridge::read_raw_u8(runner, GLOBAL_RES_EXEC_B);
+    if (cur & bit) != 0 {
+        return false;
+    }
+    faction_bridge::write_raw_u8(runner, GLOBAL_RES_EXEC_B, cur | bit);
+    true
+}
+
+/// Evaluates all 12 canonical Force Sight Resonance Cascades AND all Wave 6/7 Planetary
+/// Ripples, persists active bits into `PR_RESONANCE_A/B` (canonical 0..11) and
+/// `PR_RES_EXEC_A/B` (canonical 0..11 + Wave 7 bits `4..=6`), applies idempotent bonuses
+/// strictly once, and returns newly executed canonical [`ResonanceId`]s.
 pub fn evaluate_and_execute_cascades(runner: &mut Runner) -> Vec<ResonanceId> {
     ensure_globals(runner);
     let evals = evaluate_cascades(runner);
@@ -1048,16 +1568,63 @@ pub fn evaluate_and_execute_cascades(runner: &mut Runner) -> Vec<ResonanceId> {
             apply_cascade_mutation_bonus(runner, id);
             runner.server.barks.said.push(Said::Log {
                 line: format!(
-                    "Force Sight Resonance [{}]: {} -- {}",
+                    "Resonance active [{}]: {}.",
                     ev.def.fault_line.label(),
-                    ev.def.title,
-                    ev.def.mutation_effect
+                    ev.def.title
                 )
                 .into_bytes(),
             });
             newly_executed.push(id);
         }
     }
+
+    // Wave 6/7 Planetary Resonance Ripples (persisted strictly in spare PR_RES_EXEC_B bits 4..=6;
+    // bit 7 Oppose-the-Force reflection stays strictly Escape-safe reply-only in `pr_goto_net`).
+    let w7 = evaluate_wave7_ripples(runner);
+    let cut_n = core::severed_thread_count(faction_bridge::read_raw_u8(runner, GLOBAL_THREADS_CUT));
+    for rip in w7 {
+        if rip.status != ResonanceStatus::Active {
+            continue;
+        }
+        match rip.id {
+            Wave7RippleId::TsfEmbargoNarShaddaa => {
+                if set_exec_b_flag(runner, rip.exec_bit) {
+                    let line = match rip.broker_stance {
+                        EmbargoBrokerStance::SmugglerCover => {
+                            "Embargo ripple (Nar Shaddaa): Exchange and Hutt brokers opened off-transponder cover."
+                        }
+                        EmbargoBrokerStance::SurchargeAndHunters => {
+                            "Embargo ripple (Nar Shaddaa): Citadel docking ban raised broker surcharges and bounty alerts."
+                        }
+                    };
+                    runner.server.barks.said.push(Said::Log {
+                        line: line.as_bytes().to_vec(),
+                    });
+                }
+            }
+            Wave7RippleId::TsfEmbargoOnderon => {
+                if set_exec_b_flag(runner, rip.exec_bit) {
+                    runner.server.barks.said.push(Said::Log {
+                        line: b"Embargo ripple (Onderon): Iziz starport customs logged your Citadel docking ban."
+                            .to_vec(),
+                    });
+                }
+            }
+            Wave7RippleId::SeveredThreadsDantooine | Wave7RippleId::SeveredThreadsKorriban => {
+                if set_exec_b_flag(runner, rip.exec_bit) {
+                    runner.server.barks.said.push(Said::Log {
+                        line: format!(
+                            "Wound ripple (Dantooine/Korriban): {} severed thread(s) left a cold fracture in the Force.",
+                            cut_n
+                        )
+                        .into_bytes(),
+                    });
+                }
+            }
+            Wave7RippleId::OpposeForceCascadeReflection => {}
+        }
+    }
+
     newly_executed
 }
 
@@ -1078,10 +1645,11 @@ fn apply_cascade_mutation_bonus(runner: &mut Runner, id: ResonanceId) {
 }
 
 /// Returns all currently active midgame encounter mutations targeting a given module ResRef
-/// (e.g. `"301nar"`, `"302nar"`, `"303nar"`, `"502ond"`, `"401dxn"`, `"601dan"`, `"201tel"`, `"851nih"`).
+/// (e.g. `"301nar"`, `"302nar"`, `"303nar"`, `"502ond"`, `"401dxn"`, `"601dan"`, `"701kor"`,
+/// `"201tel"`, `"003ebo"`, `"851nih"`), combining canonical cascades and Wave 6/7 ripples.
 pub fn active_mutations_for_module(runner: &Runner, module_resref: &str) -> Vec<EncounterMutation> {
     let target = module_resref.trim().to_ascii_lowercase();
-    evaluate_cascades(runner)
+    let mut out: Vec<EncounterMutation> = evaluate_cascades(runner)
         .into_iter()
         .filter(|e| e.status == ResonanceStatus::Active && e.def.target_module_hint == target)
         .map(|e| EncounterMutation {
@@ -1091,7 +1659,71 @@ pub fn active_mutations_for_module(runner: &Runner, module_resref: &str) -> Vec<
             title: e.def.title,
             effect: e.def.mutation_effect,
         })
-        .collect()
+        .collect();
+
+    for rip in evaluate_wave7_ripples(runner) {
+        if rip.status != ResonanceStatus::Active {
+            continue;
+        }
+        match rip.id {
+            Wave7RippleId::TsfEmbargoNarShaddaa if target == "301nar" => {
+                let effect = match rip.broker_stance {
+                    EmbargoBrokerStance::SmugglerCover => {
+                        "Exchange and Hutt brokers waive dock scrutiny and offer off-transponder salvage cover."
+                    }
+                    EmbargoBrokerStance::SurchargeAndHunters => {
+                        "Nar Shaddaa brokers leverage your Citadel docking ban with surcharges and bounty scouts."
+                    }
+                };
+                out.push(EncounterMutation {
+                    resonance: ResonanceId::ExchangeBloodFeud,
+                    fault_line: CausalFaultLine::SyndicateFaultLine,
+                    module_hint: "301nar",
+                    title: "TSF Embargo: Hutt Space Ripple",
+                    effect,
+                });
+            }
+            Wave7RippleId::TsfEmbargoOnderon if target == "502ond" => {
+                out.push(EncounterMutation {
+                    resonance: ResonanceId::TsfIntelCorridor,
+                    fault_line: CausalFaultLine::IzizResonance,
+                    module_hint: "502ond",
+                    title: "TSF Embargo: Iziz Customs Alert",
+                    effect: "Iziz port officers flag your Citadel ban while black-market brokers bid for off-ledger cargo.",
+                });
+            }
+            Wave7RippleId::SeveredThreadsDantooine if target == "601dan" => {
+                out.push(EncounterMutation {
+                    resonance: ResonanceId::RepublicKhoondaBastion,
+                    fault_line: CausalFaultLine::EcologicalPrecedent,
+                    module_hint: "601dan",
+                    title: "Severed Threads: Dantooine Fracture",
+                    effect: "Dead intermediaries leave a cold fracture around the Enclave ruins and Khoonda relays.",
+                });
+            }
+            Wave7RippleId::SeveredThreadsKorriban if target == "701kor" => {
+                out.push(EncounterMutation {
+                    resonance: ResonanceId::ExchangeBloodFeud,
+                    fault_line: CausalFaultLine::DisplacedTide,
+                    module_hint: "701kor",
+                    title: "Severed Threads: Korriban Echo",
+                    effect: "Severed bloodlines amplify tomb resonance across the Valley of the Dark Lords.",
+                });
+            }
+            Wave7RippleId::OpposeForceCascadeReflection if target == "003ebo" => {
+                out.push(EncounterMutation {
+                    resonance: ResonanceId::LandCourtShockwave,
+                    fault_line: CausalFaultLine::MachineEcho,
+                    module_hint: "003ebo",
+                    title: "Refusal of the Force: Cold Trace",
+                    effect: "Exile treats planetary fallout strictly as leverage and consequence, independent of Force alignment.",
+                });
+            }
+            _ => {}
+        }
+    }
+
+    out
 }
 
 /// Returns active or sensed Force Sight flashpoints across all tracked Galaxy Map planets
@@ -1130,7 +1762,7 @@ pub fn resonance_map_flashpoints(runner: &Runner) -> Vec<ResonanceMapFlashpoint>
                 intensity: (0.42 + early_bonus).clamp(0.0, 1.0),
                 requires_goto: true,
                 label: ev.def.fault_line.label(),
-                detail: "A covert logistical thread hums along this hyperlane, waiting for a shadow broker capable of moving assets unseen.",
+                detail: "Covert supply traffic clusters along this hyperlane, waiting on a broker who can move assets unseen.",
             });
             continue;
         }
@@ -1165,7 +1797,99 @@ pub fn resonance_map_flashpoints(runner: &Runner) -> Vec<ResonanceMapFlashpoint>
         });
     }
 
-    // Add a faint Peragus->Malachor historical anchor if Peragus disturbance resolved & no master yet
+    // Surface active Wave 6/7 Planetary Ripples cleanly on the Echo Galaxy Map (never using
+    // apex `ShadowHandOverTelos` so `echo_map::palindrome_active()` stays strictly accurate).
+    for rip in evaluate_wave7_ripples(runner) {
+        if rip.status != ResonanceStatus::Active {
+            continue;
+        }
+        let sev_boost = (rip.severity.min(3) as f32) * 0.05;
+        let intensity = (0.68 + sev_boost + early_bonus).clamp(0.0, 0.96);
+        match rip.id {
+            Wave7RippleId::TsfEmbargoNarShaddaa => {
+                let (polarity, detail) = match rip.broker_stance {
+                    EmbargoBrokerStance::SmugglerCover => (
+                        EchoPolarity::UndividedAmethyst,
+                        "Citadel docking ban reached Hutt Space; friendly brokers opened off-transponder salvage cover.",
+                    ),
+                    EmbargoBrokerStance::SurchargeAndHunters => (
+                        EchoPolarity::CorruptedDark,
+                        "Citadel docking ban reached Hutt Space; unfriendly brokers raised surcharges and bounty alerts.",
+                    ),
+                };
+                out.push(ResonanceMapFlashpoint {
+                    planet: PLANET_NAR_SHADDAA,
+                    origin_planet: PLANET_CITADEL,
+                    resonance: ResonanceId::ExchangeBloodFeud,
+                    fault_line: CausalFaultLine::SyndicateFaultLine,
+                    status: ResonanceStatus::Active,
+                    polarity,
+                    intensity,
+                    requires_goto: false,
+                    label: "TSF Embargo: Hutt Space Ripple",
+                    detail,
+                });
+            }
+            Wave7RippleId::TsfEmbargoOnderon => {
+                out.push(ResonanceMapFlashpoint {
+                    planet: PLANET_ONDERON,
+                    origin_planet: PLANET_CITADEL,
+                    resonance: ResonanceId::TsfIntelCorridor,
+                    fault_line: CausalFaultLine::IzizResonance,
+                    status: ResonanceStatus::Active,
+                    polarity: EchoPolarity::DissonantVoid,
+                    intensity,
+                    requires_goto: false,
+                    label: "TSF Embargo: Iziz Customs Alert",
+                    detail: "Iziz port authorities logged your Citadel docking ban while black-market brokers price the fallout.",
+                });
+            }
+            Wave7RippleId::SeveredThreadsDantooine => {
+                out.push(ResonanceMapFlashpoint {
+                    planet: PLANET_DANTOOINE,
+                    origin_planet: PLANET_CITADEL,
+                    resonance: ResonanceId::RepublicKhoondaBastion,
+                    fault_line: CausalFaultLine::EcologicalPrecedent,
+                    status: ResonanceStatus::Active,
+                    polarity: EchoPolarity::DissonantVoid,
+                    intensity,
+                    requires_goto: false,
+                    label: "Severed Threads: Dantooine Fracture",
+                    detail: "Slain keyholders left a cold shear across the Dantooine Enclave ruins and Khoonda relays.",
+                });
+            }
+            Wave7RippleId::SeveredThreadsKorriban => {
+                out.push(ResonanceMapFlashpoint {
+                    planet: PLANET_KORRIBAN,
+                    origin_planet: PLANET_CITADEL,
+                    resonance: ResonanceId::ExchangeBloodFeud,
+                    fault_line: CausalFaultLine::DisplacedTide,
+                    status: ResonanceStatus::Active,
+                    polarity: EchoPolarity::DarkNexus,
+                    intensity,
+                    requires_goto: false,
+                    label: "Severed Threads: Korriban Echo",
+                    detail: "Severed bloodlines resonate across Korriban's Valley tombs, sharpening every dark echo inside.",
+                });
+            }
+            Wave7RippleId::OpposeForceCascadeReflection => {
+                out.push(ResonanceMapFlashpoint {
+                    planet: PLANET_TELOS,
+                    origin_planet: PLANET_PERAGUS,
+                    resonance: ResonanceId::LandCourtShockwave,
+                    fault_line: CausalFaultLine::MachineEcho,
+                    status: ResonanceStatus::Active,
+                    polarity: EchoPolarity::DissonantVoid,
+                    intensity: (0.62 + early_bonus).clamp(0.0, 0.92),
+                    requires_goto: false,
+                    label: "Refusal of the Force: Cold Trace",
+                    detail: "You read these planetary links as fuel, debt, and dead weight -- never the Force's design.",
+                });
+            }
+        }
+    }
+
+    // Add a faint Peragus->Telos anchor if Peragus disturbance resolved & no flashpoints yet
     if out.is_empty()
         && faction_bridge::read_raw_u8(runner, GLOBAL_DISTURB_106PER) >= STATE_COMBAT_DEFEATED
     {
@@ -1179,23 +1903,26 @@ pub fn resonance_map_flashpoints(runner: &Runner) -> Vec<ResonanceMapFlashpoint>
             intensity: 0.38,
             requires_goto: false,
             label: "Peragus-Telos Fracture",
-            detail: "The mining facility's destruction still rings along Telos's fuel lines. Future choices here will carry across the Rim.",
+            detail: "Peragus's destruction still disrupts Telos fuel lines. Decisions made here carry across the Rim.",
         });
     }
 
-    // Keep ordering deterministic: highest intensity first, then ResonanceId.
+    // Keep ordering deterministic: highest intensity first, then ResonanceId, then planet.
     out.sort_by(|a, b| {
         b.intensity
             .total_cmp(&a.intensity)
             .then_with(|| a.resonance.cmp(&b.resonance))
+            .then_with(|| a.planet.cmp(&b.planet))
     });
     let _ = PLANET_MALACHOR_V;
     out
 }
 
-/// Formats a pure-ASCII summary of the 5 Causal Fault Lines, active cascades, and G0-T0 leverage.
+/// Formats a pure-ASCII summary of the 5 Causal Fault Lines, active cascades, Wave 6/7 ripples,
+/// and G0-T0 leverage.
 pub fn format_resonance_ledger(runner: &Runner) -> String {
     let evals = evaluate_cascades(runner);
+    let w7 = evaluate_wave7_ripples(runner);
     let fs_origin = force_sight_origin(runner);
     let goto_open = faction_bridge::is_goto_unlocked(runner);
     let goto_score = faction_bridge::get_rep(runner, FactionId::GotoShadowNetwork);
@@ -1203,13 +1930,13 @@ pub fn format_resonance_ledger(runner: &Runner) -> String {
 
     let fs_str = match fs_origin {
         ForceSightOrigin::None => "INACTIVE (Requires Force Sight)",
-        ForceSightOrigin::EarlyTankGolem => "ACTIVE (Awakened Early on Telos Surface)",
-        ForceSightOrigin::VisasOrKreia => "ACTIVE (Learned through Force Sight)",
+        ForceSightOrigin::EarlyTankGolem => "ACTIVE (Telos Sublevel Awakening)",
+        ForceSightOrigin::VisasOrKreia => "ACTIVE (Learned Force Sight)",
         ForceSightOrigin::Both => "ACTIVE (Early Awakening + Mastered Sight)",
     };
 
     let mut s = format!(
-        "FORCE SIGHT RESONANCE LEDGER\nPerception: {}\nShadow Network: {} ({:+}) | Directives Executed: {}/6\n",
+        "RESONANCE LEDGER\nSight: {}\nNetwork: {} ({:+}) | Directives: {}/6\n",
         fs_str,
         goto_standing.label(),
         goto_score,
@@ -1233,6 +1960,34 @@ pub fn format_resonance_ledger(runner: &Runner) -> String {
             fl.label(),
             active_n,
             sensed_n
+        ));
+    }
+
+    if w7[Wave7RippleId::TsfEmbargoNarShaddaa as usize].status == ResonanceStatus::Active {
+        let stance = w7[Wave7RippleId::TsfEmbargoNarShaddaa as usize]
+            .broker_stance
+            .label();
+        s.push_str(&format!(
+            "Embargo Ripples: Nar Shaddaa ({}) | Onderon (Iziz Customs Alert)\n",
+            stance
+        ));
+    }
+    let cut_n = core::severed_thread_count(faction_bridge::read_raw_u8(runner, GLOBAL_THREADS_CUT));
+    if cut_n > 0 {
+        s.push_str(&format!(
+            "Wound Ripples: {} severed thread(s) echoing on Dantooine & Korriban\n",
+            cut_n
+        ));
+    }
+    if is_opposing_force(runner) {
+        let ref_state = if w7[Wave7RippleId::OpposeForceCascadeReflection as usize].executed {
+            "Logged"
+        } else {
+            "Unlogged"
+        };
+        s.push_str(&format!(
+            "Refusal Vector: Active (Alignment-Neutral; {})\n",
+            ref_state
         ));
     }
     if (faction_bridge::read_raw_u8(runner, GLOBAL_CYCLE_MASK_A) & CYCLE_A_MACRO_ECHO) != 0 {
@@ -1379,8 +2134,7 @@ pub fn build_goto_console_dlg(runner: &Runner) -> Dlg {
     let ledger = format_resonance_ledger(runner);
 
     let root_text = format!(
-        "G0-T0 SHADOW NETWORK TERMINAL -- ACCESS VERIFIED.\n\
-         The Republic survives on supply lines, not speeches. Citadel Station Trade Prosperity stands at {}%, Republic Stability at {}%, and our covert leverage reads {:+}. Directives active: {}/6. Select a lever.",
+        "G0-T0 terminal online. Citadel trade stands at {}%, Republic stability at {}%, leverage at {:+} ({}/6 directives).",
         prosp, stab, goto_score, dir_count
     );
 
@@ -1390,16 +2144,19 @@ pub fn build_goto_console_dlg(runner: &Runner) -> Dlg {
             &root_text,
             S_ACT_SYNC_RES,
             vec![
-                rlink(0), // Directives menu
-                link(1, S_CHK_FS_ON),  // Force Sight Resonance Ledger (when active)
-                link(2, S_CHK_FS_OFF), // Resonance note when Force Sight not yet awakened
-                link(3, S_CHK_ASCEND), // Ascendant Palindrome telemetry check
-                rlink(4), // Exit
+                rlink(0),               // Directives menu
+                link(1, S_CHK_FS_ON),   // Force Sight Resonance Ledger (when active)
+                link(2, S_CHK_FS_OFF),  // Resonance note when Force Sight not yet awakened
+                link(3, S_CHK_ASCEND),  // Ascendant contingency telemetry check
+                link(14, S_CHK_OPP_REF), // Alignment-orthogonal [Oppose the Force] reflection
+                link(15, S_CHK_W7_EMB), // TSF Embargo fallout check
+                link(16, S_CHK_W7_THR), // Severed Threads fallout check
+                rlink(4),               // Exit
             ],
         ),
         // E1: Directives sub-menu
         entry_node(
-            "Six cross-sector operations remain queued in my encrypted ledger. Each moves credits, shipping manifests, or silence where conventional diplomacy stalls. Choose your instrument.",
+            "Six operations are queued in the ledger. Each moves credits, manifests, or silence where diplomacy fails.",
             "",
             vec![
                 link(5, S_DIR_AVAIL_0),
@@ -1418,19 +2175,20 @@ pub fn build_goto_console_dlg(runner: &Runner) -> Dlg {
             vec![
                 link(12, S_CHK_MAC_WIS),
                 link(13, S_CHK_MAC_INT),
+                link(14, S_CHK_OPP_REF),
                 rlink(11),
                 rlink(4),
             ],
         ),
         // E3: Force Sight inactive note
         entry_node(
-            "My statistical models detect clustering anomalies across Telos, Nar Shaddaa, and Onderon, yet my optical sensors cannot read whatever tremor binds them. Should you ever learn to see through the Force as you claim Jedi can, return here.",
+            "My models flag clustering anomalies across Telos, Nar Shaddaa, and Onderon, but sensors cannot read the link. Return if your Jedi sight recovers.",
             "",
             vec![rlink(11), rlink(4)],
         ),
-        // E4: Ascendant Palindrome briefing (`PR_REP_GOTO >= 35`)
+        // E4: Ascendant contingency briefing (`PR_REP_GOTO >= 35`)
         entry_node(
-            "Our shadow leverage has crossed the Ascendant threshold. Should Darth Nihilus turn his hunger back toward Telos, my hidden transponders along the fuel corridors are primed to cripple his warship before your boarding craft even clears the hangar.",
+            "Leverage passed the Ascendant threshold. If Nihilus moves on Telos, my fuel-line transponders will strip his dorsal guns before you board.",
             S_ACT_SYNC_RES,
             vec![rlink(11), rlink(4)],
         ),
@@ -1441,18 +2199,24 @@ pub fn build_goto_console_dlg(runner: &Runner) -> Dlg {
         entry_node(SHADOW_DIRECTIVES[3].execution_report, "", vec![rlink(11), rlink(4)]),
         entry_node(SHADOW_DIRECTIVES[4].execution_report, "", vec![rlink(11), rlink(4)]),
         entry_node(SHADOW_DIRECTIVES[5].execution_report, "", vec![rlink(11), rlink(4)]),
-        // E11: Macro-Echo Synthesis (WIS 16 + Force Sight -> PR_CYCLE_MASK_A bit 7)
+        // E11: Macro-Echo Synthesis (WIS 16 + Force Sight -> PR_CYCLE_MASK_A bit 7; Wave 5 pr_w5_res01 VERBATIM FROZEN)
         entry_node(
             "Intriguing. You describe an outward resonance pull beyond the Outer Rim, and my long-range HoloNet relays do register an unexplained harmonic drift past Republic border buoys. Whatever your Force Sight hears, the shocks from Peragus and Telos are not fading -- they are traveling outward toward an unseen receiver.",
             "",
             vec![rlink(11), rlink(4)],
         ),
-        // E12: Macro-Echo Synthesis (INT 16 + Force Sight -> PR_CYCLE_MASK_A bit 7)
+        // E12: Macro-Echo Synthesis (INT 16 + Force Sight -> PR_CYCLE_MASK_A bit 7; Wave 5 pr_w5_res02 VERBATIM FROZEN)
         entry_node(
             "Cross-correlating your vector projection against forty years of Republic trade collapses yields a troubling fit. The fault lines do not dissipate with distance; they converge on bearings beyond the Unknown Regions frontier. If an external actor is harvesting galactic instability, my stabilization projections will require revision.",
             "",
             vec![rlink(11), rlink(4)],
         ),
+        // E13: Wave 7 [Oppose the Force] alignment-orthogonal reflection (pr_w7_res01, canonical_no_clone=true)
+        entry_node(WAVE7_RESONANCE_VO_NOTES[0].text, "", vec![rlink(11), rlink(4)]),
+        // E14: Wave 7 TSF Docking Embargo fallout report (pr_w7_res02, canonical_no_clone=true)
+        entry_node(WAVE7_RESONANCE_VO_NOTES[1].text, "", vec![rlink(11), rlink(4)]),
+        // E15: Wave 7 Severed Threads fallout report (pr_w7_res03, canonical_no_clone=true)
+        entry_node(WAVE7_RESONANCE_VO_NOTES[2].text, "", vec![rlink(11), rlink(4)]),
     ];
 
     let cost_label = |d: ShadowDirective| -> String {
@@ -1473,11 +2237,11 @@ pub fn build_goto_console_dlg(runner: &Runner) -> Dlg {
     };
 
     let replies = vec![
-        reply_node("Open Covert Shadow Directives Ledger.", "", vec![rlink(1)]),
-        reply_node("[Force Sight] Trace the Resonance of Events across the Outer Rim.", "", vec![rlink(2)]),
-        reply_node("Query cross-planetary logistics anomalies.", "", vec![rlink(3)]),
+        reply_node("Open Covert Shadow Directives.", "", vec![rlink(1)]),
+        reply_node("[Force Sight] Check the Rim resonance ledger.", "", vec![rlink(2)]),
+        reply_node("Query cross-planet logistics anomalies.", "", vec![rlink(3)]),
         reply_node("[Ascendant Network] Review Telos contingency transponders.", "", vec![rlink(4)]),
-        reply_node("Log out of the Shadow Network terminal.", "", vec![]),
+        reply_node("Log out.", "", vec![]),
         reply_node(&cost_label(ShadowDirective::HuttFuelRedirect), S_DIR_EXEC_0, vec![rlink(5)]),
         reply_node(&cost_label(ShadowDirective::SeroccoCitadelLevy), S_DIR_EXEC_1, vec![rlink(6)]),
         reply_node(&cost_label(ShadowDirective::CzerkaBoardLeverage), S_DIR_EXEC_2, vec![rlink(7)]),
@@ -1486,14 +2250,29 @@ pub fn build_goto_console_dlg(runner: &Runner) -> Dlg {
         reply_node(&cost_label(ShadowDirective::OrbitalTradeHubSurge), S_DIR_EXEC_5, vec![rlink(10)]),
         reply_node("Return to main terminal menu.", "", vec![rlink(0)]),
         reply_node(
-            "[Wisdom 16 / Force Sight] Focus past the local nodes -- these echoes do not fade; they pull outward past the Rim.",
+            "[Wisdom 16 / Force Sight] Look past the Rim -- these shocks are not fading, they pull outward.",
             S_ACT_MAC_WIS,
             vec![rlink(11)],
         ),
         reply_node(
-            "[Intelligence 16 / Force Sight] Correlate the fault-line trajectories -- every crisis converges on one bearing beyond known space.",
+            "[Intelligence 16 / Force Sight] Plot the fault lines -- every crisis points past known space.",
             S_ACT_MAC_INT,
             vec![rlink(12)],
+        ),
+        reply_node(
+            "[Oppose the Force] Drop the Force talk. These chains are fuel, debt, and dead men -- not destiny.",
+            S_ACT_OPP_REF,
+            vec![rlink(13)],
+        ),
+        reply_node(
+            "Check how the TSF docking ban is playing on Nar Shaddaa and Onderon.",
+            "",
+            vec![rlink(14)],
+        ),
+        reply_node(
+            "Check the fallout from the contacts I cut down.",
+            "",
+            vec![rlink(15)],
         ),
     ];
 
@@ -1650,20 +2429,35 @@ pub fn can_synthesize_macro_echo(runner: &Runner, use_int: bool) -> bool {
     let Some(exile) = exile_pc(runner) else {
         return false;
     };
-    if runner.server.party.controlled_creature() != exile {
-        return false;
-    }
-    if !has_active_force_sight(runner) {
-        return false;
-    }
-    if (faction_bridge::read_raw_u8(runner, GLOBAL_CYCLE_MASK_A) & CYCLE_A_MACRO_ECHO) != 0 {
-        return false;
-    }
-    if use_int {
-        exile_effective_intelligence(runner) >= 16
+    let effective_stat = if use_int {
+        exile_effective_intelligence(runner)
     } else {
-        exile_effective_wisdom(runner) >= 16
-    }
+        exile_effective_wisdom(runner)
+    };
+    core::can_commit_macro_echo(MacroEchoGateInput {
+        exile_controlled: runner.server.party.controlled_creature() == exile,
+        has_force_sight: has_active_force_sight(runner),
+        already_synthesized: (faction_bridge::read_raw_u8(runner, GLOBAL_CYCLE_MASK_A)
+            & CYCLE_A_MACRO_ECHO)
+            != 0,
+        effective_stat,
+        threshold: 16,
+    })
+}
+
+/// Returns `true` if the one-time alignment-orthogonal `[Oppose the Force]` console reflection
+/// (`PR_RES_EXEC_B` bit 7 `0x80`) can be committed by the Exile.
+pub fn can_commit_oppose_force_reflection(runner: &Runner) -> bool {
+    let Some(exile) = exile_pc(runner) else {
+        return false;
+    };
+    core::can_commit_oppose_reflection(OpposeReflectionGateInput {
+        exile_controlled: runner.server.party.controlled_creature() == exile,
+        opposes_force: is_opposing_force(runner),
+        already_reflected: (faction_bridge::read_raw_u8(runner, GLOBAL_RES_EXEC_B)
+            & WAVE7_BIT_OPPOSE_REFLECT)
+            != 0,
+    })
 }
 
 fn commit_macro_echo_synthesis(runner: &mut Runner, owner: u32, use_int: bool) {
@@ -1683,9 +2477,23 @@ fn commit_macro_echo_synthesis(runner: &mut Runner, owner: u32, use_int: bool) {
         );
     }
     runner.server.barks.said.push(Said::Log {
-        line: b"Macro-Echo Synthesis: Galactic resonance vectors converge beyond the Outer Rim."
-            .to_vec(),
+        line: b"Macro-Echo logged: Rim anomalies converge past known space.".to_vec(),
     });
+}
+
+fn commit_oppose_force_reflection(runner: &mut Runner, owner: u32) {
+    ensure_globals(runner);
+    if !can_commit_oppose_force_reflection(runner) {
+        return;
+    }
+    if set_exec_b_flag(runner, WAVE7_BIT_OPPOSE_REFLECT) {
+        // Strictly alignment-orthogonal: ZERO good_evil shift, ZERO PR_UNDIVIDED_PTS shift!
+        award_xp_to_exile(runner, owner, 300);
+        runner.server.barks.said.push(Said::Log {
+            line: b"Reflection logged: You read the Rim's fallout as leverage and consequence, not the Force's will."
+                .to_vec(),
+        });
+    }
 }
 
 /// Dispatches G0-T0 Shadow Network Console conditionals and directive action scripts.
@@ -1709,6 +2517,19 @@ pub fn run_custom_dialogue_script(
         ))),
         S_CHK_MAC_WIS => Some(Some(i32::from(can_synthesize_macro_echo(runner, false)))),
         S_CHK_MAC_INT => Some(Some(i32::from(can_synthesize_macro_echo(runner, true)))),
+        S_CHK_OPP_REF => Some(Some(i32::from(can_commit_oppose_force_reflection(runner)))),
+        S_CHK_W7_EMB => {
+            let w7 = evaluate_wave7_ripples(runner);
+            let active = w7[Wave7RippleId::TsfEmbargoNarShaddaa as usize].status
+                == ResonanceStatus::Active;
+            Some(Some(i32::from(active)))
+        }
+        S_CHK_W7_THR => {
+            let w7 = evaluate_wave7_ripples(runner);
+            let active = w7[Wave7RippleId::SeveredThreadsDantooine as usize].status
+                == ResonanceStatus::Active;
+            Some(Some(i32::from(active)))
+        }
         S_DIR_EXEC_0 => {
             let _ = execute_shadow_directive(runner, ShadowDirective::HuttFuelRedirect);
             Some(None)
@@ -1743,6 +2564,10 @@ pub fn run_custom_dialogue_script(
         }
         S_ACT_MAC_INT => {
             commit_macro_echo_synthesis(runner, owner, true);
+            Some(None)
+        }
+        S_ACT_OPP_REF => {
+            commit_oppose_force_reflection(runner, owner);
             Some(None)
         }
         _ => None,
@@ -2145,6 +2970,364 @@ mod tests {
                     dxy >= 1.2,
                     "pr_goto_net too close ({dxy:.2} m) to vanilla 003ebo object `{tag}` at {op:?}"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn wave7_pure_core_evaluator_obeys_entry_107_without_engine_state() {
+        assert_eq!(ForceSightOrigin::from_flags(false, false), ForceSightOrigin::None);
+        assert!(!ForceSightOrigin::None.is_active());
+        assert!(ForceSightOrigin::from_flags(true, false).is_active());
+        assert_eq!(ForceSightOrigin::from_flags(true, true), ForceSightOrigin::Both);
+
+        // Canonical cascade gate: blocked by Force Sight vs blocked by network vs Active.
+        let blocked_fs = core::evaluate_cascade_gate(CascadeGateInput {
+            base_seed: true,
+            has_force_sight: false,
+            requires_network: false,
+            network_open: false,
+            network_score: 0,
+            min_network_score: 0,
+            other_active: 0,
+            min_other_active: 0,
+            already_executed: false,
+        });
+        assert_eq!(blocked_fs.status, ResonanceStatus::Dormant);
+        assert!(blocked_fs.blocked_by_force_sight && !blocked_fs.blocked_by_network);
+
+        let sensed_net = core::evaluate_cascade_gate(CascadeGateInput {
+            base_seed: true,
+            has_force_sight: true,
+            requires_network: true,
+            network_open: false,
+            network_score: 0,
+            min_network_score: 0,
+            other_active: 0,
+            min_other_active: 0,
+            already_executed: false,
+        });
+        assert_eq!(sensed_net.status, ResonanceStatus::Sensed);
+        assert!(sensed_net.blocked_by_network);
+
+        // Macro-Echo & Oppose-the-Force pure predicates.
+        assert!(core::can_commit_macro_echo(MacroEchoGateInput {
+            exile_controlled: true,
+            has_force_sight: true,
+            already_synthesized: false,
+            effective_stat: 16,
+            threshold: 16,
+        }));
+        assert!(!core::can_commit_macro_echo(MacroEchoGateInput {
+            exile_controlled: false,
+            has_force_sight: true,
+            already_synthesized: false,
+            effective_stat: 18,
+            threshold: 16,
+        }));
+        assert!(core::can_commit_oppose_reflection(OpposeReflectionGateInput {
+            exile_controlled: true,
+            opposes_force: true,
+            already_reflected: false,
+        }));
+        assert!(!core::can_commit_oppose_reflection(OpposeReflectionGateInput {
+            exile_controlled: true,
+            opposes_force: true,
+            already_reflected: true,
+        }));
+
+        // Wave 7 pure ripple solver across calm vs embargo + severed threads + oppose_force.
+        let calm = core::evaluate_wave7_ripples(Wave7RippleInput {
+            has_force_sight: false,
+            network_open: false,
+            tsf_rep: 0,
+            exchange_rep: 0,
+            hutt_rep: 0,
+            threads_cut_mask: 0,
+            tsf_heat: 0,
+            telos_dock_port: 0,
+            opposes_force: false,
+            exec_b_mask: 0,
+            good_evil: 50,
+        });
+        assert!(calm.iter().all(|e| e.status == ResonanceStatus::Dormant));
+        assert!(calm.iter().all(|e| e.alignment_delta == 0 && e.undivided_delta == 0));
+
+        // Off-world hub heat alone (e.g. Dantooine fight with TSF +20 & port 0) must NOT fabricate
+        // a Citadel TSF Docking Embargo!
+        let offworld_heat = core::evaluate_wave7_ripples(Wave7RippleInput {
+            has_force_sight: true,
+            network_open: true,
+            tsf_rep: 20,
+            exchange_rep: 0,
+            hutt_rep: 0,
+            threads_cut_mask: 0,
+            tsf_heat: 5,
+            telos_dock_port: 0,
+            opposes_force: false,
+            exec_b_mask: 0,
+            good_evil: 50,
+        });
+        assert_eq!(offworld_heat[Wave7RippleId::TsfEmbargoNarShaddaa as usize].status, ResonanceStatus::Dormant);
+        assert_eq!(offworld_heat[Wave7RippleId::TsfEmbargoOnderon as usize].status, ResonanceStatus::Dormant);
+
+        let storm = core::evaluate_wave7_ripples(Wave7RippleInput {
+            has_force_sight: true,
+            network_open: true,
+            tsf_rep: -30,
+            exchange_rep: 14,
+            hutt_rep: 0,
+            threads_cut_mask: core::THREAD_BIT_DANTOOINE_KHOONDA | core::THREAD_BIT_CITADEL_MASSACRE,
+            tsf_heat: 4,
+            telos_dock_port: 3,
+            opposes_force: true,
+            exec_b_mask: 0,
+            good_evil: 95,
+        });
+        for e in storm {
+            assert_eq!(e.status, ResonanceStatus::Active);
+            assert_eq!(e.alignment_delta, 0);
+            assert_eq!(e.undivided_delta, 0);
+            assert_eq!(e.broker_stance, EmbargoBrokerStance::SmugglerCover);
+        }
+        assert_eq!(storm[Wave7RippleId::SeveredThreadsDantooine as usize].severity, 3);
+        assert_eq!(storm[Wave7RippleId::SeveredThreadsKorriban as usize].severity, 3);
+        assert_eq!(Wave7RippleId::TsfEmbargoNarShaddaa.exec_bit(), WAVE7_BIT_EMBARGO_NAR);
+        assert_eq!(Wave7RippleId::TsfEmbargoOnderon.exec_bit(), WAVE7_BIT_EMBARGO_OND);
+        assert_eq!(Wave7RippleId::SeveredThreadsDantooine.exec_bit(), WAVE7_BIT_THREADS_WOUND);
+        assert_eq!(Wave7RippleId::SeveredThreadsKorriban.exec_bit(), WAVE7_BIT_THREADS_WOUND);
+        assert_eq!(Wave7RippleId::OpposeForceCascadeReflection.exec_bit(), WAVE7_BIT_OPPOSE_REFLECT);
+    }
+
+    #[test]
+    fn wave7_embargo_and_severed_threads_ripple_across_nar_shaddaa_onderon_dantooine_and_korriban() {
+        let mut r = make_runner("003ebo", 4000);
+        ensure_globals(&mut r);
+        unlock_goto(&mut r);
+
+        // Read-only cross-swarm keys must NOT be auto-created by ensure_globals!
+        for ro_key in READ_ONLY_CROSS_SWARM_KEYS {
+            assert_eq!(faction_bridge::read_raw_u8(&r, ro_key), 0);
+            let (found, _) = tsl_nwscript::commands::globals::get_value_number(
+                &r.server.globals,
+                ro_key.as_bytes(),
+            );
+            assert_eq!(
+                found,
+                tsl_nwscript::commands::globals::Found::Missing,
+                "ensure_globals must NEVER create read-only key `{ro_key}`"
+            );
+        }
+
+        // Before embargo or severed threads: dialogue conditionals closed & zero Wave 7 ripples.
+        assert_eq!(run_custom_dialogue_script(&mut r, S_CHK_W7_EMB, 0), Some(Some(0)));
+        assert_eq!(run_custom_dialogue_script(&mut r, S_CHK_W7_THR, 0), Some(Some(0)));
+        assert!(active_mutations_for_module(&r, "701kor").is_empty());
+
+        // Trigger TSF Docking Embargo (`PR_REP_TSF = -30`, `PR_TEL_DOCK_PORT = 3`, unfriendly brokers)
+        // + Severed Threads (`PR_THREADS_CUT = 0x81`, Citadel Ithorian + Civilian Massacre) + Force Sight.
+        let _ = faction_bridge::set_rep(&mut r, FactionId::Tsf, -30);
+        faction_bridge::write_raw_u8(&mut r, GLOBAL_TEL_DOCK_PORT, 3);
+        faction_bridge::write_raw_u8(&mut r, GLOBAL_THREADS_CUT, 0x81);
+        faction_bridge::write_raw_u8(&mut r, GLOBAL_FORCE_SIGHT, 1);
+
+        let before_logs = r.server.barks.said.len();
+        let _ = evaluate_and_execute_cascades(&mut r);
+        let after_first = r.server.barks.said.len();
+        assert!(after_first >= before_logs + 3, "Embargo Nar/Ond + Wound logs must fire once");
+
+        // Verify PR_RES_EXEC_B bits 4..=6 set, bit 7 NOT auto-set, PR_RESONANCE_B untouched!
+        let exec_b = faction_bridge::read_raw_u8(&r, GLOBAL_RES_EXEC_B);
+        assert_ne!(exec_b & WAVE7_BIT_EMBARGO_NAR, 0);
+        assert_ne!(exec_b & WAVE7_BIT_EMBARGO_OND, 0);
+        assert_ne!(exec_b & WAVE7_BIT_THREADS_WOUND, 0);
+        assert_eq!(exec_b & WAVE7_BIT_OPPOSE_REFLECT, 0, "bit 7 must stay reply-only");
+        assert_eq!(exec_b & 0x0F, 0, "canonical bits 0..=3 must stay untouched");
+        assert_eq!(
+            faction_bridge::read_raw_u8(&r, GLOBAL_RESONANCE_B) & 0xF0,
+            0,
+            "PR_RESONANCE_B upper nibble must stay 0"
+        );
+
+        // Second pass must be strictly idempotent (zero duplicate logs!).
+        let _ = evaluate_and_execute_cascades(&mut r);
+        assert_eq!(r.server.barks.said.len(), after_first);
+
+        // Dialogue conditionals open for Embargo & Severed Threads!
+        assert_eq!(run_custom_dialogue_script(&mut r, S_CHK_W7_EMB, 0), Some(Some(1)));
+        assert_eq!(run_custom_dialogue_script(&mut r, S_CHK_W7_THR, 0), Some(Some(1)));
+
+        // Module mutations surface across Nar Shaddaa (surcharge stance), Onderon, Dantooine, Korriban!
+        let nar = active_mutations_for_module(&r, "301nar");
+        assert!(nar.iter().any(|m| m.title == "TSF Embargo: Hutt Space Ripple" && m.effect.contains("surcharges")));
+        let ond = active_mutations_for_module(&r, "502ond");
+        assert!(ond.iter().any(|m| m.title == "TSF Embargo: Iziz Customs Alert"));
+        let dan = active_mutations_for_module(&r, "601dan");
+        assert!(dan.iter().any(|m| m.title == "Severed Threads: Dantooine Fracture"));
+        let kor = active_mutations_for_module(&r, "701kor");
+        assert!(kor.iter().any(|m| m.title == "Severed Threads: Korriban Echo"));
+
+        // Friendly Exchange standing flips Nar Shaddaa broker stance to SmugglerCover!
+        let _ = faction_bridge::set_rep(&mut r, FactionId::Exchange, 15);
+        let nar_cover = active_mutations_for_module(&r, "301nar");
+        assert!(nar_cover.iter().any(|m| m.effect.contains("off-transponder salvage cover")));
+
+        // Echo Galaxy Map flashpoints include Nar Shaddaa, Onderon, Dantooine, AND Korriban
+        // without falsely lighting apex ShadowHandOverTelos!
+        let fps = resonance_map_flashpoints(&r);
+        assert!(fps.iter().any(|fp| fp.planet == PLANET_NAR_SHADDAA && fp.label == "TSF Embargo: Hutt Space Ripple"));
+        assert!(fps.iter().any(|fp| fp.planet == PLANET_ONDERON && fp.label == "TSF Embargo: Iziz Customs Alert"));
+        assert!(fps.iter().any(|fp| fp.planet == PLANET_DANTOOINE && fp.label == "Severed Threads: Dantooine Fracture"));
+        assert!(fps.iter().any(|fp| fp.planet == PLANET_KORRIBAN && fp.label == "Severed Threads: Korriban Echo"));
+        assert!(
+            !fps.iter().any(|fp| fp.resonance == ResonanceId::ShadowHandOverTelos),
+            "Wave 7 ripples must never falsely trigger apex ShadowHandOverTelos"
+        );
+
+        let ledger = format_resonance_ledger(&r);
+        assert!(ledger.contains("Embargo Ripples: Nar Shaddaa (Smuggler Cover) | Onderon (Iziz Customs Alert)"));
+        assert!(ledger.contains("Wound Ripples: 2 severed thread(s) echoing on Dantooine & Korriban"));
+    }
+
+    #[test]
+    fn wave7_oppose_force_reflection_is_alignment_orthogonal_escape_safe_and_exile_only() {
+        for initial_ge in [95u16, 5u16, 50u16] {
+            let mut r = make_runner("003ebo", 2000);
+            ensure_globals(&mut r);
+            unlock_goto(&mut r);
+
+            let pc_id = exile_pc(&r).unwrap();
+            if let Some(Thing::Creature(c)) = r
+                .server
+                .area
+                .as_mut()
+                .unwrap()
+                .objects
+                .get_mut(&ObjectId(pc_id))
+            {
+                c.data.stats.good_evil = initial_ge;
+            }
+
+            // 1. Without PR_OPPOSE_FORCE: conditional 0 and raw action is a strict no-op.
+            assert_eq!(run_custom_dialogue_script(&mut r, S_CHK_OPP_REF, 0), Some(Some(0)));
+            assert_eq!(run_custom_dialogue_script(&mut r, S_ACT_OPP_REF, 0), Some(None));
+            assert_eq!(faction_bridge::read_raw_u8(&r, GLOBAL_RES_EXEC_B) & WAVE7_BIT_OPPOSE_REFLECT, 0);
+
+            // 2. Activate PR_OPPOSE_FORCE + Force Sight -> passive sync MUST NOT commit bit 7 (Escape-safe!).
+            faction_bridge::write_raw_u8(&mut r, GLOBAL_OPPOSE_FORCE, 1);
+            faction_bridge::write_raw_u8(&mut r, GLOBAL_FORCE_SIGHT, 1);
+            let _ = evaluate_and_execute_cascades(&mut r);
+            assert_eq!(
+                faction_bridge::read_raw_u8(&r, GLOBAL_RES_EXEC_B) & WAVE7_BIT_OPPOSE_REFLECT,
+                0,
+                "Passive sync / Escape must never commit Oppose-the-Force reflection"
+            );
+
+            // 3. Non-Exile companion leader cannot trigger or commit the Exile's reflection!
+            r.server.party.controlled = Some(pc_id + 99);
+            assert_eq!(run_custom_dialogue_script(&mut r, S_CHK_OPP_REF, 0), Some(Some(0)));
+            assert_eq!(run_custom_dialogue_script(&mut r, S_ACT_OPP_REF, 0), Some(None));
+            assert_eq!(faction_bridge::read_raw_u8(&r, GLOBAL_RES_EXEC_B) & WAVE7_BIT_OPPOSE_REFLECT, 0);
+
+            // 4. Restore Exile control -> conditional unlocks, reply action commits strictly once
+            //    with +300 XP, ZERO good_evil shift, and ZERO PR_UNDIVIDED_PTS center-pull!
+            r.server.party.controlled = Some(pc_id);
+            assert_eq!(run_custom_dialogue_script(&mut r, S_CHK_OPP_REF, 0), Some(Some(1)));
+            assert_eq!(run_custom_dialogue_script(&mut r, S_ACT_OPP_REF, 0), Some(None));
+            assert_ne!(faction_bridge::read_raw_u8(&r, GLOBAL_RES_EXEC_B) & WAVE7_BIT_OPPOSE_REFLECT, 0);
+            assert_eq!(run_custom_dialogue_script(&mut r, S_CHK_OPP_REF, 0), Some(Some(0)));
+
+            let (ge_after, xp_after) = match r.server.area.as_ref().unwrap().objects.get(&ObjectId(pc_id)) {
+                Some(Thing::Creature(c)) => (c.data.stats.good_evil, c.data.stats.experience),
+                _ => panic!("exile missing"),
+            };
+            assert_eq!(
+                ge_after, initial_ge,
+                "PR_OPPOSE_FORCE reflection must preserve good_evil={initial_ge} with ZERO drift"
+            );
+            assert_eq!(xp_after, 300, "one-time Oppose-the-Force reflection grants 300 XP");
+            assert_eq!(
+                faction_bridge::read_raw_u8(&r, crate::phase_a::GLOBAL_UNDIVIDED_PTS),
+                0,
+                "PR_OPPOSE_FORCE reflection must NEVER trigger Purple/Undivided center-pull"
+            );
+            // Repeat commit attempt grants 0 extra XP!
+            assert_eq!(run_custom_dialogue_script(&mut r, S_ACT_OPP_REF, 0), Some(None));
+            let xp_repeat = match r.server.area.as_ref().unwrap().objects.get(&ObjectId(pc_id)) {
+                Some(Thing::Creature(c)) => c.data.stats.experience,
+                _ => panic!("exile missing"),
+            };
+            assert_eq!(xp_repeat, 300);
+
+            let ledger = format_resonance_ledger(&r);
+            assert!(ledger.contains("Refusal Vector: Active (Alignment-Neutral; Logged)"));
+            let ebo_muts = active_mutations_for_module(&r, "003ebo");
+            assert!(ebo_muts.iter().any(|m| m.title == "Refusal of the Force: Cold Trace"));
+            let fps = resonance_map_flashpoints(&r);
+            assert!(fps.iter().any(|fp| fp.label == "Refusal of the Force: Cold Trace"));
+        }
+    }
+
+    #[test]
+    fn wave5_frozen_vo_lines_and_wave7_rules_9_10_12_13_invariants_hold() {
+        let mut r = make_runner("003ebo", 5000);
+        unlock_goto(&mut r);
+        let dlg = build_goto_console_dlg(&r);
+
+        // 1. Wave 5 VO manifest verbatim-freeze guard (#333): E11 & E12 MUST stay byte-for-byte exact!
+        let e11 = String::from_utf8_lossy(&dlg.entries[11].text.as_ref().unwrap().strings[0].1);
+        let e12 = String::from_utf8_lossy(&dlg.entries[12].text.as_ref().unwrap().strings[0].1);
+        assert_eq!(
+            e11,
+            "Intriguing. You describe an outward resonance pull beyond the Outer Rim, and my long-range HoloNet relays do register an unexplained harmonic drift past Republic border buoys. Whatever your Force Sight hears, the shocks from Peragus and Telos are not fading -- they are traveling outward toward an unseen receiver."
+        );
+        assert_eq!(
+            e12,
+            "Cross-correlating your vector projection against forty years of Republic trade collapses yields a troubling fit. The fault lines do not dissipate with distance; they converge on bearings beyond the Unknown Regions frontier. If an external actor is harvesting galactic instability, my stabilization projections will require revision."
+        );
+
+        // 2. Wave 7 VO acting notes: exact parity with E13..E15, canonical_no_clone=true, >= 40 char directions.
+        assert_eq!(WAVE7_RESONANCE_VO_NOTES.len(), 3);
+        let mut seen = std::collections::BTreeSet::new();
+        for (idx, note) in WAVE7_RESONANCE_VO_NOTES.iter().enumerate() {
+            assert!(seen.insert(note.proposed_vo_resref), "duplicate VO resref");
+            assert!(note.proposed_vo_resref.starts_with("pr_w7_res"));
+            assert!(note.canonical_no_clone);
+            assert!(note.text.is_ascii() && note.acting_direction.is_ascii());
+            assert!(note.acting_direction.len() >= 40);
+            let entry_txt = String::from_utf8_lossy(
+                &dlg.entries[13 + idx].text.as_ref().unwrap().strings[0].1,
+            );
+            assert_eq!(entry_txt, note.text, "E{} must stay verbatim with WAVE7_RESONANCE_VO_NOTES[{idx}]", 13 + idx);
+        }
+
+        // 3. Rule 12 anti-AI-slop & Rule 13 brevity check on all scrubbed non-frozen prose!
+        let banned = [
+            "pale amber thread",
+            "jagged crimson echo",
+            "steady emerald currents",
+            "iron war-oaths",
+            "single cold geometry",
+            "palindrome",
+            "clangorous rapture",
+            "symphony",
+        ];
+        for (i, e) in dlg.entries.iter().enumerate() {
+            if i == 2 || i == 11 || i == 12 {
+                continue; // E2 is dynamic ledger; E11/E12 are Wave 5 frozen verbatim
+            }
+            let txt = String::from_utf8_lossy(&e.text.as_ref().unwrap().strings[0].1);
+            let lower = txt.to_ascii_lowercase();
+            assert!(txt.len() <= 210, "E{i} exceeds Rule 13 chunk ceiling ({} chars)", txt.len());
+            for b in banned {
+                assert!(!lower.contains(b), "E{i} contains banned Rule 12 slop `{b}`");
+            }
+        }
+        for c in &RESONANCE_CASCADES {
+            let combined = format!("{} {} {}", c.title, c.sense_vision, c.mutation_effect)
+                .to_ascii_lowercase();
+            for b in banned {
+                assert!(!combined.contains(b), "cascade `{}` contains banned Rule 12 slop `{b}`", c.code);
             }
         }
     }
