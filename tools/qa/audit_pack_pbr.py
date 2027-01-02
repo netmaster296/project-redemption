@@ -710,10 +710,10 @@ def classify_material_exemption(mat: Dict[str, Any]) -> Optional[str]:
     ):
         return "glass_sky_or_fx"
 
-    # Actively glowing emissive indicator/exhaust/conduit strips (e.g. _em_amber, _ion_cyan, _conduit)
+    # Actively glowing emissive indicator/exhaust/conduit/signage strips
     em_factor = mat.get("emissiveFactor") or [0.0, 0.0, 0.0]
     max_em = max((float(x) for x in em_factor[:3]), default=0.0)
-    if max_em > 0.05 and has_any_token(norm, ("em", "ion", "conduit", "alert")):
+    if max_em > 0.05 and has_any_token(norm, ("em", "ion", "conduit", "alert", "datapad", "header", "placard")):
         return "indicator_light_or_screen"
 
     return None

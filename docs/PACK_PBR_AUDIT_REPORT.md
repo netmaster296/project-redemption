@@ -13,7 +13,7 @@
 | Zero-Blocker Clean GLBs | 73 | 36.1% | `64` zero-issue + `9` warn-only |
 | Flagged GLBs (Any BLOCKER) | 129 | 63.9% | Fails `--strict` gate |
 | **Class A** (Missing `BC` / Flat Untextured Primary Material) | 4 | 2.0% | CRITICAL BLOCKER |
-| **Class B** (Missing `MR` and/or `NM` on Primary Material) | 53 | 26.2% | HIGH BLOCKER (`+27` flat dummy map WARN) |
+| **Class B** (Missing `MR` and/or `NM` on Primary Material) | 52 | 25.7% | HIGH BLOCKER (`+27` flat dummy map WARN) |
 | **Class C** (Emissive Bloom: `emissiveFactor > 0.74` or `emissiveStrength > 1.0`) | 108 | 53.5% | BLOOM BLOCKER |
 | **Class D** (UV Winding / Non-POT / Oversized / Corrupt) | 61 | 30.2% | HYGIENE BLOCKER (`53` inverted UV, `17` non-POT) |
 
@@ -98,7 +98,7 @@
 ### Batch 5: Telos Surface, Atrium Flora & Polar Plateau (24 flagged GLBs | Classes: `A,B,C,D`)
 
 - **Builder Scripts:** `tools/assets/build_cantina_bar_props.py`, `tools/assets/build_env_tombs_props.py`, `tools/assets/build_polar_academy_262tel.py`, `tools/assets/build_telos_dxun_flora.py`, `tools/assets/build_telos_polar_door.py`, `tools/assets/build_telos_props.py`, `tools/assets/build_telos_surface_swoop.py`, `tools/build_telos_ring_models.py`
-- **Failure Breakdown:** Class A=1, Class B=15, Class C=17, Class D=1
+- **Failure Breakdown:** Class A=1, Class B=14, Class C=17, Class D=1
 
 | GLB | Tracked | Classes | Key Blockers | Builder |
 |---|---|---|---|---|
@@ -114,7 +114,7 @@
 | `pr_tel_double_bed.glb` | local | `C` | EMISSIVE_BLOOM_VIOLATION(1) | `tools/assets/build_telos_props.py` |
 | `pr_tel_force_cage.glb` | local | `B` | MISSING_MR_TEXTURE(2); MISSING_NM_TEXTURE(2) | `tools/assets/build_telos_props.py` |
 | `pr_tel_force_cage_bare.glb` | local | `B` | MISSING_MR_TEXTURE(2); MISSING_NM_TEXTURE(2) | `tools/assets/build_telos_props.py` |
-| `pr_tel_ith_bookcase.glb` | local | `B,C` | EMISSIVE_BLOOM_VIOLATION(2); MISSING_MR_TEXTURE(1); MISSING_NM_TEXTURE(1) | `tools/assets/build_telos_props.py` |
+| `pr_tel_ith_bookcase.glb` | local | `C` | EMISSIVE_BLOOM_VIOLATION(2) | `tools/assets/build_telos_props.py` |
 | `pr_tel_ith_chodo_sanctuary.glb` | local | `B,C` | EMISSIVE_BLOOM_VIOLATION(1); MISSING_NM_TEXTURE(1) | `tools/assets/build_telos_dxun_flora.py` |
 | `pr_tel_ith_court_gardens.glb` | local | `B,C` | EMISSIVE_BLOOM_VIOLATION(1); MISSING_NM_TEXTURE(1) | `tools/assets/build_telos_dxun_flora.py` |
 | `pr_tel_ith_reception_garden.glb` | local | `B,C` | EMISSIVE_BLOOM_VIOLATION(1); MISSING_NM_TEXTURE(1) | `tools/assets/build_telos_dxun_flora.py` |
@@ -238,7 +238,7 @@
 | 3 | `pr_cit_aegis4.glb` | git | FAIL (C) | 4/1 | 16 (512) | 1.00 / 1.45 | 0.0% | EMISSIVE_BLOOM_VIOLATIONx1; FLAT_MR_MAP[W]x1; FLAT_NORMAL_MAP[W]x1 |
 | 4 | `pr_cit_cx9.glb` | git | FAIL (C) | 4/2 | 19 (512) | 1.00 / 1.55 | 0.0% | EMISSIVE_BLOOM_VIOLATIONx1 |
 | 5 | `pr_cit_mod063.glb` | git | FAIL (C) | 6/3 | 31 (512) | 1.00 / 1.25 | 0.0% | EMISSIVE_BLOOM_VIOLATIONx4; FLAT_MR_MAP[W]x1; FLAT_NORMAL_MAP[W]x2 |
-| 6 | `pr_cit_mod099.glb` | git | FAIL (C) | 8/2 | 34 (512) | 1.00 / 1.25 | 0.0% | EMISSIVE_BLOOM_VIOLATIONx4; FLAT_MR_MAP[W]x2; FLAT_NORMAL_MAP[W]x4 |
+| 6 | `pr_cit_mod099.glb` | git | FAIL (C) | 7/3 | 34 (512) | 1.00 / 1.25 | 0.0% | EMISSIVE_BLOOM_VIOLATIONx4; FLAT_MR_MAP[W]x1; FLAT_NORMAL_MAP[W]x3 |
 | 7 | `pr_cit_mod118.glb` | git | FAIL (C) | 4/6 | 35 (512) | 1.00 / 1.25 | 0.0% | EMISSIVE_BLOOM_VIOLATIONx5; FLAT_NORMAL_MAP[W]x1 |
 | 8 | `pr_cit_mod132.glb` | git | FAIL (C) | 4/4 | 28 (512) | 1.00 / 1.25 | 0.0% | EMISSIVE_BLOOM_VIOLATIONx4; FLAT_NORMAL_MAP[W]x1 |
 | 9 | `pr_cit_ts40.glb` | git | FAIL (C) | 3/2 | 16 (512) | 1.00 / 1.35 | 0.0% | EMISSIVE_BLOOM_VIOLATIONx1 |
@@ -376,7 +376,7 @@
 | 141 | `pr_tel_force_cage.glb` | local | FAIL (B) | 5/1 | 15 (512) | 0.68 / 1.00 | 0.0% | MISSING_MR_TEXTUREx2; MISSING_NM_TEXTUREx2 |
 | 142 | `pr_tel_force_cage_bare.glb` | local | FAIL (B) | 3/1 | 9 (512) | 0.68 / 1.00 | 0.0% | MISSING_MR_TEXTUREx2; MISSING_NM_TEXTUREx2 |
 | 143 | `pr_tel_fountain.glb` | local | PASS | 7/5 | 29 (512) | 0.65 / 1.00 | 0.0% | clean |
-| 144 | `pr_tel_ith_bookcase.glb` | local | FAIL (B,C) | 4/3 | 17 (1024) | 1.00 / 1.05 | 0.0% | EMISSIVE_BLOOM_VIOLATIONx2; MISSING_MR_TEXTUREx1; MISSING_NM_TEXTUREx1 |
+| 144 | `pr_tel_ith_bookcase.glb` | local | FAIL (C) | 3/4 | 17 (1024) | 1.00 / 1.05 | 0.0% | EMISSIVE_BLOOM_VIOLATIONx2 |
 | 145 | `pr_tel_ith_chodo_sanctuary.glb` | local | FAIL (B,C) | 12/0 | 36 (1024) | 1.00 / 1.15 | 0.0% | EMISSIVE_BLOOM_VIOLATIONx1; FLAT_NORMAL_MAP[W]x2; MISSING_NM_TEXTUREx1 |
 | 146 | `pr_tel_ith_court_gardens.glb` | local | FAIL (B,C) | 12/0 | 36 (1024) | 1.00 / 1.15 | 0.0% | EMISSIVE_BLOOM_VIOLATIONx1; FLAT_NORMAL_MAP[W]x2; MISSING_NM_TEXTUREx1 |
 | 147 | `pr_tel_ith_lights_court.glb` | local | PASS | 0/3 | 9 (512) | 0.00 / 1.00 | 0.0% | clean |
