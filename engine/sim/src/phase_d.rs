@@ -30,6 +30,7 @@ use tsl_nwscript::vm::Value;
 use tsl_world::ObjectId;
 
 use crate::area::Thing;
+use crate::barks::Said;
 use crate::phase_a::{PhaseALight, active_module_lower};
 use crate::script::Runner;
 
@@ -71,6 +72,80 @@ pub const GLOBAL_SWOOP_BS_OND: &str = "PR_SWP_BS_OND";
 pub const GLOBAL_SWOOP_BM_OND: &str = "PR_SWP_BM_OND";
 pub const GLOBAL_SWOOP_BS_DAN: &str = "PR_SWP_BS_DAN";
 pub const GLOBAL_SWOOP_BM_DAN: &str = "PR_SWP_BM_DAN";
+
+/// Entry #69 Living Swoop Leaderboards -- Player Top-4 Run Slots #2..#4 per planet
+/// (Slot #1 reuses existing `PR_SWP_BS_*`/`PR_SWP_BM_*`; ALL `KIND_NUMBER` in `Image::extended`).
+pub const GLOBAL_SWOOP_S2_TEL: &str = "PR_SWP_S2_TEL";
+pub const GLOBAL_SWOOP_M2_TEL: &str = "PR_SWP_M2_TEL";
+pub const GLOBAL_SWOOP_S3_TEL: &str = "PR_SWP_S3_TEL";
+pub const GLOBAL_SWOOP_M3_TEL: &str = "PR_SWP_M3_TEL";
+pub const GLOBAL_SWOOP_S4_TEL: &str = "PR_SWP_S4_TEL";
+pub const GLOBAL_SWOOP_M4_TEL: &str = "PR_SWP_M4_TEL";
+
+pub const GLOBAL_SWOOP_S2_NAR: &str = "PR_SWP_S2_NAR";
+pub const GLOBAL_SWOOP_M2_NAR: &str = "PR_SWP_M2_NAR";
+pub const GLOBAL_SWOOP_S3_NAR: &str = "PR_SWP_S3_NAR";
+pub const GLOBAL_SWOOP_M3_NAR: &str = "PR_SWP_M3_NAR";
+pub const GLOBAL_SWOOP_S4_NAR: &str = "PR_SWP_S4_NAR";
+pub const GLOBAL_SWOOP_M4_NAR: &str = "PR_SWP_M4_NAR";
+
+pub const GLOBAL_SWOOP_S2_OND: &str = "PR_SWP_S2_OND";
+pub const GLOBAL_SWOOP_M2_OND: &str = "PR_SWP_M2_OND";
+pub const GLOBAL_SWOOP_S3_OND: &str = "PR_SWP_S3_OND";
+pub const GLOBAL_SWOOP_M3_OND: &str = "PR_SWP_M3_OND";
+pub const GLOBAL_SWOOP_S4_OND: &str = "PR_SWP_S4_OND";
+pub const GLOBAL_SWOOP_M4_OND: &str = "PR_SWP_M4_OND";
+
+pub const GLOBAL_SWOOP_S2_DAN: &str = "PR_SWP_S2_DAN";
+pub const GLOBAL_SWOOP_M2_DAN: &str = "PR_SWP_M2_DAN";
+pub const GLOBAL_SWOOP_S3_DAN: &str = "PR_SWP_S3_DAN";
+pub const GLOBAL_SWOOP_M3_DAN: &str = "PR_SWP_M3_DAN";
+pub const GLOBAL_SWOOP_S4_DAN: &str = "PR_SWP_S4_DAN";
+pub const GLOBAL_SWOOP_M4_DAN: &str = "PR_SWP_M4_DAN";
+
+/// Entry #69 Dynamic Rival Comeback tiers (`0..=3`), active upset flags (`0`/`1`), and posted
+/// rival comeback lap times `(sec, cs)` per track (`Image::extended`, `0` vanilla slots).
+pub const GLOBAL_SWOOP_CB_TEL: &str = "PR_SWP_CB_TEL";
+pub const GLOBAL_SWOOP_CB_NAR: &str = "PR_SWP_CB_NAR";
+pub const GLOBAL_SWOOP_CB_OND: &str = "PR_SWP_CB_OND";
+pub const GLOBAL_SWOOP_CB_DAN: &str = "PR_SWP_CB_DAN";
+
+pub const GLOBAL_SWOOP_CA_TEL: &str = "PR_SWP_CA_TEL";
+pub const GLOBAL_SWOOP_CA_NAR: &str = "PR_SWP_CA_NAR";
+pub const GLOBAL_SWOOP_CA_OND: &str = "PR_SWP_CA_OND";
+pub const GLOBAL_SWOOP_CA_DAN: &str = "PR_SWP_CA_DAN";
+
+pub const GLOBAL_SWOOP_RS_TEL: &str = "PR_SWP_RS_TEL";
+pub const GLOBAL_SWOOP_RM_TEL: &str = "PR_SWP_RM_TEL";
+pub const GLOBAL_SWOOP_RS_NAR: &str = "PR_SWP_RS_NAR";
+pub const GLOBAL_SWOOP_RM_NAR: &str = "PR_SWP_RM_NAR";
+pub const GLOBAL_SWOOP_RS_OND: &str = "PR_SWP_RS_OND";
+pub const GLOBAL_SWOOP_RM_OND: &str = "PR_SWP_RM_OND";
+pub const GLOBAL_SWOOP_RS_DAN: &str = "PR_SWP_RS_DAN";
+pub const GLOBAL_SWOOP_RM_DAN: &str = "PR_SWP_RM_DAN";
+
+/// Cross-planet / cross-track swoop rival progression counter (`u8`), last visited planet bucket
+/// (`0..=5`), and one-shot wire bark notification bitmask (`bits 0..=3`).
+pub const GLOBAL_SWOOP_PROGR: &str = "PR_SWP_PROGR";
+pub const GLOBAL_SWOOP_LAST_T: &str = "PR_SWP_LAST_T";
+pub const GLOBAL_SWOOP_NOTIF: &str = "PR_SWP_NOTIF";
+
+/// All 43 Entry #69 Living Swoop Leaderboard `Image::extended` globals (`<= 21` ASCII bytes).
+pub const ALL_LIVING_SWOOP_GLOBALS: [&str; 43] = [
+    GLOBAL_SWOOP_S2_TEL, GLOBAL_SWOOP_M2_TEL, GLOBAL_SWOOP_S3_TEL, GLOBAL_SWOOP_M3_TEL,
+    GLOBAL_SWOOP_S4_TEL, GLOBAL_SWOOP_M4_TEL,
+    GLOBAL_SWOOP_S2_NAR, GLOBAL_SWOOP_M2_NAR, GLOBAL_SWOOP_S3_NAR, GLOBAL_SWOOP_M3_NAR,
+    GLOBAL_SWOOP_S4_NAR, GLOBAL_SWOOP_M4_NAR,
+    GLOBAL_SWOOP_S2_OND, GLOBAL_SWOOP_M2_OND, GLOBAL_SWOOP_S3_OND, GLOBAL_SWOOP_M3_OND,
+    GLOBAL_SWOOP_S4_OND, GLOBAL_SWOOP_M4_OND,
+    GLOBAL_SWOOP_S2_DAN, GLOBAL_SWOOP_M2_DAN, GLOBAL_SWOOP_S3_DAN, GLOBAL_SWOOP_M3_DAN,
+    GLOBAL_SWOOP_S4_DAN, GLOBAL_SWOOP_M4_DAN,
+    GLOBAL_SWOOP_CB_TEL, GLOBAL_SWOOP_CB_NAR, GLOBAL_SWOOP_CB_OND, GLOBAL_SWOOP_CB_DAN,
+    GLOBAL_SWOOP_CA_TEL, GLOBAL_SWOOP_CA_NAR, GLOBAL_SWOOP_CA_OND, GLOBAL_SWOOP_CA_DAN,
+    GLOBAL_SWOOP_RS_TEL, GLOBAL_SWOOP_RM_TEL, GLOBAL_SWOOP_RS_NAR, GLOBAL_SWOOP_RM_NAR,
+    GLOBAL_SWOOP_RS_OND, GLOBAL_SWOOP_RM_OND, GLOBAL_SWOOP_RS_DAN, GLOBAL_SWOOP_RM_DAN,
+    GLOBAL_SWOOP_PROGR, GLOBAL_SWOOP_LAST_T, GLOBAL_SWOOP_NOTIF,
+];
 
 /// Bitmask of cleared Ebon Hawk Ace Combat space sorties (`bit0..=bit7` low byte, `bit8..=bit15` high byte).
 pub const GLOBAL_SPACE_MISSIONS: &str = "PR_SPACE_MISSIONS";
@@ -229,6 +304,8 @@ const S_SWP_GO_ATEL: &str = "pr_swp_goat";
 const S_SWP_GO_ADAN: &str = "pr_swp_goad";
 const S_SWP_GO_AOND: &str = "pr_swp_goao";
 const S_SWP_GO_ANAR: &str = "pr_swp_goan";
+const S_SWP_UP_ANY: &str = "pr_swp_upany";
+const S_SWP_UP_HERE: &str = "pr_swp_uphr";
 
 const S_SPC_GO_PER: &str = "pr_spc_goper";
 const S_SPC_GO_NAR: &str = "pr_spc_gonar";
@@ -259,8 +336,487 @@ const S_SPC_DISC_OND: &str = "pr_spc_dond";
 
 /// Exported HoloNet Breaking Bulletins for Phase D!
 pub const S_HN_SWP_CUP: &str = "pr_hn_swp_ok";
+pub const S_HN_SWP_UPSET: &str = "pr_hn_swp_up";
 pub const S_HN_SPC_ACE: &str = "pr_hn_spc_ok";
 pub const S_HN_SPC_ECON: &str = "pr_hn_spc_ec";
+
+// --- Entry #69 Living Swoop Leaderboards & Rival Reclaim Bounties (Portable Engine Core) ------------
+
+pub const MAX_PLAYER_LEADERBOARD_RUNS: usize = 4;
+pub const MAX_RIVAL_COMEBACK_TIERS: u8 = 3;
+/// Championship Reclaim Prize Purses across Rival Comebacks `1..=3` (Entry #69).
+pub const RECLAIM_PURSE_TIERS: [u32; 3] = [1000, 1750, 2500];
+/// Minimum and maximum fair rival comeback time shaves in centiseconds (`0.35..=0.85 s`).
+pub const MIN_COMEBACK_SHAVE_CS: u32 = 35;
+pub const MAX_COMEBACK_SHAVE_CS: u32 = 85;
+/// Modest one-time XP granted upon reclaiming a rival comeback record.
+const RECLAIM_BOUNTY_XP: i32 = 50;
+
+// Dry, grounded KOTOR II pit-crew VO lines staged silent (`sound = ""`, Rule 10) for Wave 6 Orpheus-3B.
+const RIXX_UPSET_SPOKEN: &str =
+    "Hold up, spacer -- the timing wire just lit up. Somebody beat your mark while you were off-station, and the circuit posted a reclaim purse.";
+const RIXX_BOARDS_SPOKEN: &str =
+    "Pick a circuit. I track the canon pros, your top four runs, and any live reclaim purse on the board.";
+const MARSHAL_TEL_UPSET_SPOKEN: &str =
+    "Bad news on the Citadel clock, pilot -- your #1 record just got beaten. Put a faster lap down and the reclaim purse is yours.";
+const MARSHAL_NAR_UPSET_SPOKEN: &str =
+    "Timing board just flipped on the neon strip, spacer. Your crown got taken, and the desk hung a reclaim purse on #1.";
+const MARSHAL_OND_UPSET_SPOKEN: &str =
+    "Iziz wire just posted a new #1 lap, offworlder. Beat the new mark on this skyway and you collect the reclaim purse.";
+
+/// Entry #42 / Rule 10 per-line emotional acting direction entry for Wave 6 Swoop Leaderboard VO.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SwoopVoDirection {
+    pub proposed_vo_resref: &'static str,
+    pub dlg_resref: &'static str,
+    pub node_id: &'static str,
+    pub module: &'static str,
+    pub speaker_name: &'static str,
+    pub canonical_no_clone: bool,
+    pub dramatic_stakes: &'static str,
+    pub acting_direction: &'static str,
+    pub line_text: &'static str,
+}
+
+pub const SWOOP_LEADERBOARD_VO_NOTES: [SwoopVoDirection; 5] = [
+    SwoopVoDirection {
+        proposed_vo_resref: "pr_w6_swp01",
+        dlg_resref: DLG_SWOOP_GARAGE,
+        node_id: "E8",
+        module: "211tel/301nar/502ond",
+        speaker_name: "Rixx 'Redline' Vorn",
+        canonical_no_clone: false,
+        dramatic_stakes: "tense",
+        acting_direction: "Brisk, raspy pit-chief urgency cutting straight to business; wry competitive grin on 'reclaim purse', zero melodrama.",
+        line_text: RIXX_UPSET_SPOKEN,
+    },
+    SwoopVoDirection {
+        proposed_vo_resref: "pr_w6_swp02",
+        dlg_resref: DLG_SWOOP_GARAGE,
+        node_id: "E9",
+        module: "211tel/301nar/502ond",
+        speaker_name: "Rixx 'Redline' Vorn",
+        canonical_no_clone: false,
+        dramatic_stakes: "routine",
+        acting_direction: "Casual, matter-of-fact pit-garage banter tapping a greasy datapad; grounded spacer cadence with zero hype.",
+        line_text: RIXX_BOARDS_SPOKEN,
+    },
+    SwoopVoDirection {
+        proposed_vo_resref: "pr_w6_swp03",
+        dlg_resref: DLG_MARS_TEL,
+        node_id: "E5",
+        module: "211tel",
+        speaker_name: "Reevo (Track Marshal)",
+        canonical_no_clone: false,
+        dramatic_stakes: "tense",
+        acting_direction: "Clipped, businesslike Citadel race-marshal callout over hangar engine hum; dry challenge daring the pilot back onto the line.",
+        line_text: MARSHAL_TEL_UPSET_SPOKEN,
+    },
+    SwoopVoDirection {
+        proposed_vo_resref: "pr_w6_swp04",
+        dlg_resref: DLG_MARS_NAR,
+        node_id: "E5",
+        module: "371nar",
+        speaker_name: "Borr-K (Circuit Marshal)",
+        canonical_no_clone: false,
+        dramatic_stakes: "tense",
+        acting_direction: "Gravelly, amused Nar Shaddaa track-boss delivery savoring fresh betting action; tough street cadence without shouting.",
+        line_text: MARSHAL_NAR_UPSET_SPOKEN,
+    },
+    SwoopVoDirection {
+        proposed_vo_resref: "pr_w6_swp05",
+        dlg_resref: DLG_MARS_OND,
+        node_id: "E5",
+        module: "510ond",
+        speaker_name: "Dax-Lo (Skyway Marshal)",
+        canonical_no_clone: false,
+        dramatic_stakes: "tense",
+        acting_direction: "Crisp, steady Iziz skyway official announcing a fresh track record with understated professional respect.",
+        line_text: MARSHAL_OND_UPSET_SPOKEN,
+    },
+];
+
+/// Exports all Wave 6 Living Swoop Leaderboard per-line VO acting notes for `@vo-director` & Lane C.
+pub fn swoop_leaderboard_vo_notes() -> &'static [SwoopVoDirection] {
+    &SWOOP_LEADERBOARD_VO_NOTES
+}
+
+const _: () = {
+    const fn assert_ascii(s: &str) {
+        let b = s.as_bytes();
+        let mut i = 0;
+        while i < b.len() {
+            assert!(b[i] >= 0x20 && b[i] <= 0x7E);
+            i += 1;
+        }
+    }
+    const fn assert_resref_lower(s: &str) {
+        let b = s.as_bytes();
+        assert!(!b.is_empty() && b.len() <= 16);
+        let mut i = 0;
+        while i < b.len() {
+            let c = b[i];
+            assert!((c >= b'a' && c <= b'z') || (c >= b'0' && c <= b'9') || c == b'_');
+            i += 1;
+        }
+    }
+    let mut g = 0;
+    while g < ALL_LIVING_SWOOP_GLOBALS.len() {
+        let s = ALL_LIVING_SWOOP_GLOBALS[g];
+        let b = s.as_bytes();
+        assert!(b.len() >= 4 && b.len() <= 21);
+        assert!(b[0] == b'P' && b[1] == b'R' && b[2] == b'_');
+        assert_ascii(s);
+        g += 1;
+    }
+    assert_resref_lower(S_SWP_UP_ANY);
+    assert_resref_lower(S_SWP_UP_HERE);
+    assert_resref_lower(S_HN_SWP_UPSET);
+    let mut v = 0;
+    while v < SWOOP_LEADERBOARD_VO_NOTES.len() {
+        let n = &SWOOP_LEADERBOARD_VO_NOTES[v];
+        assert_resref_lower(n.proposed_vo_resref);
+        assert_resref_lower(n.dlg_resref);
+        assert!(!n.canonical_no_clone);
+        assert!(n.acting_direction.len() >= 40);
+        assert_ascii(n.acting_direction);
+        assert_ascii(n.line_text);
+        v += 1;
+    }
+};
+
+/// Single row on a circuit's sorted Living Swoop Leaderboard (shared by sim & `phase_d_arcade`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SwoopBoardRow {
+    pub rank: u8,
+    pub name: String,
+    pub time_s: f32,
+    pub is_player: bool,
+    pub is_comeback_rival: bool,
+    /// `Some(1..=4)` for the player's Top-4 recorded runs; `None` for canon track racers.
+    pub run_slot: Option<u8>,
+}
+
+/// Immediate local result of applying a finished lap to a `SwoopLeaderboardSnapshot` (keeps
+/// `phase_d_arcade.rs` `[R]` rematches synchronized with `tsl-sim` persistence!).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct SwoopRunOutcome {
+    pub entered_top4: bool,
+    pub new_personal_best: bool,
+    pub beat_active_record: bool,
+    pub reclaimed_comeback_bounty: bool,
+    pub reclaim_credits_awarded: u32,
+    pub new_rank: Option<u8>,
+}
+
+/// Diegetic upset announcement emitted when an original canon rival reclaims `#1` on a track.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RivalComebackAlert {
+    pub track: SwoopTrack,
+    pub tier: u8,
+    pub rival_name: &'static str,
+    pub rival_time_s: f32,
+    pub reclaim_credits: u32,
+    pub headline: String,
+}
+
+/// Portable, pure-Rust snapshot of one circuit's Living Leaderboard & Rival Reclaim Bounty state.
+/// Passed to `phase_d_arcade.rs` via `set_pending_swoop_board` / `take_pending_swoop_board` so
+/// `ArcadeLaunch::Swoop` and `main.rs`/`window.rs` stay 0-diff!
+#[derive(Clone, Debug, PartialEq)]
+pub struct SwoopLeaderboardSnapshot {
+    pub track: SwoopTrack,
+    pub player_name: String,
+    /// Up to 4 fastest recorded player laps on this circuit, sorted ascending (seconds).
+    pub player_runs_s: Vec<f32>,
+    /// Highest rival comeback tier triggered on this circuit (`0..=3`).
+    pub comeback_tier: u8,
+    /// `true` while a rival comeback currently holds `#1` with an unclaimed Reclaim Purse.
+    pub rival_reclaim_active: bool,
+    /// Name of the rival who posted the comeback record (or baseline `#1` canon champ when `tier == 0`).
+    pub rival_reclaim_name: &'static str,
+    /// Posted rival comeback time (seconds), if `comeback_tier >= 1`.
+    pub rival_reclaim_time_s: Option<f32>,
+    /// Active Reclaim Prize Purse (`1000` / `1750` / `2500` cr) when `rival_reclaim_active`, else `0`.
+    pub reclaim_bounty_credits: u32,
+    /// Exact Entry #69 wire alert (`"[TRACK RECORD BROKEN] ..."`), when `rival_reclaim_active`.
+    pub upset_headline: Option<String>,
+}
+
+impl SwoopLeaderboardSnapshot {
+    /// Standalone/fallback constructor when launching outside campaign sim (e.g., CLI `--swoop`).
+    pub fn default_for_track(track: SwoopTrack, prev_best_s: Option<f32>) -> Self {
+        let mut runs = Vec::new();
+        if let Some(t) = prev_best_s.filter(|&x| x > 1.0 && x < 250.0) {
+            runs.push(t);
+        }
+        Self {
+            track,
+            player_name: "YOU (The Exile)".to_string(),
+            player_runs_s: runs,
+            comeback_tier: 0,
+            rival_reclaim_active: false,
+            rival_reclaim_name: track.canon_racer_names()[2],
+            rival_reclaim_time_s: None,
+            reclaim_bounty_credits: 0,
+            upset_headline: None,
+        }
+    }
+
+    /// Active `#1` target record time for `league`: in `Standard`, returns the rival's comeback
+    /// mark whenever an upset is active, otherwise the track's baseline record.
+    pub fn active_record_s(&self, league: SwoopLeague) -> f32 {
+        if league == SwoopLeague::Standard
+            && self.rival_reclaim_active
+            && let Some(rt) = self.rival_reclaim_time_s
+        {
+            return rt;
+        }
+        self.track.league_record_s(league)
+    }
+
+    /// Builds the full sorted Living Leaderboard combining the original canon KOTOR II track pros,
+    /// any active/posted rival comeback mark, and up to the player's Top 4 recorded runs.
+    pub fn rows(&self, player_name: &str) -> Vec<SwoopBoardRow> {
+        let display_player = if player_name.trim().is_empty() {
+            if self.player_name.trim().is_empty() {
+                "YOU (The Exile)"
+            } else {
+                self.player_name.as_str()
+            }
+        } else {
+            player_name
+        };
+
+        let times = self.track.racer_times_s();
+        let names = self.track.canon_racer_names();
+        let mut entries: Vec<(String, f32, bool, bool, Option<u8>)> = vec![
+            (names[2].to_string(), times[2], false, false, None),
+            (names[1].to_string(), times[1], false, false, None),
+            (names[0].to_string(), times[0], false, false, None),
+        ];
+
+        if self.comeback_tier >= 1
+            && let Some(rt) = self.rival_reclaim_time_s.filter(|&x| x > 1.0 && x < 250.0)
+        {
+            let mut upgraded = false;
+            for entry in &mut entries {
+                if entry.0.eq_ignore_ascii_case(self.rival_reclaim_name) {
+                    if rt < entry.1 {
+                        entry.1 = rt;
+                    }
+                    entry.3 = self.rival_reclaim_active;
+                    upgraded = true;
+                    break;
+                }
+            }
+            if !upgraded {
+                entries.push((
+                    self.rival_reclaim_name.to_string(),
+                    rt,
+                    false,
+                    self.rival_reclaim_active,
+                    None,
+                ));
+            }
+        }
+
+        let mut player_runs: Vec<f32> = self
+            .player_runs_s
+            .iter()
+            .copied()
+            .filter(|&t| t > 1.0 && t < 250.0)
+            .collect();
+        player_runs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        player_runs.truncate(MAX_PLAYER_LEADERBOARD_RUNS);
+
+        for (idx, pt) in player_runs.into_iter().enumerate() {
+            let slot = (idx + 1) as u8;
+            let label = if slot == 1 {
+                display_player.to_string()
+            } else {
+                format!("{display_player} [RUN #{slot}]")
+            };
+            entries.push((label, pt, true, false, Some(slot)));
+        }
+
+        entries.sort_by(|a, b| {
+            a.1.partial_cmp(&b.1)
+                .unwrap_or(std::cmp::Ordering::Equal)
+                .then_with(|| b.2.cmp(&a.2)) // Tie goes to player!
+                .then_with(|| a.4.cmp(&b.4))
+        });
+
+        entries
+            .into_iter()
+            .enumerate()
+            .map(|(idx, (name, time_s, is_player, is_comeback_rival, run_slot))| SwoopBoardRow {
+                rank: (idx + 1) as u8,
+                name,
+                time_s,
+                is_player,
+                is_comeback_rival,
+                run_slot,
+            })
+            .collect()
+    }
+
+    /// Applies a locally completed lap to this snapshot (used by `phase_d_arcade.rs` so immediate
+    /// post-race boards and `[R]` rematches stay 100% synced without double-displaying a bounty!).
+    /// Standard Top-4 runs and Standard Rival Record-Reclaim Bounties strictly apply only to
+    /// `SwoopLeague::Standard` so Gear-6 Master/Apex runs never pollute or cheese Standard boards.
+    pub fn apply_local_run(&mut self, lap_s: f32, league: SwoopLeague) -> SwoopRunOutcome {
+        if !(lap_s > 1.0 && lap_s < 250.0) {
+            return SwoopRunOutcome::default();
+        }
+        let lap_cs = seconds_to_cs(lap_s);
+        let target_cs = seconds_to_cs(self.active_record_s(league));
+        let beat_active_record = lap_cs <= target_cs;
+
+        if league != SwoopLeague::Standard {
+            return SwoopRunOutcome {
+                entered_top4: false,
+                new_personal_best: false,
+                beat_active_record,
+                reclaimed_comeback_bounty: false,
+                reclaim_credits_awarded: 0,
+                new_rank: None,
+            };
+        }
+
+        let prev_best_cs = self.player_runs_s.first().map(|&t| seconds_to_cs(t));
+        let new_personal_best = prev_best_cs.is_none_or(|p| lap_cs < p);
+
+        let prev_len = self.player_runs_s.len();
+        let prev_fourth_cs = self
+            .player_runs_s
+            .get(MAX_PLAYER_LEADERBOARD_RUNS - 1)
+            .map(|&t| seconds_to_cs(t));
+        let entered_top4 = prev_len < MAX_PLAYER_LEADERBOARD_RUNS
+            || prev_fourth_cs.is_none_or(|fourth| lap_cs < fourth);
+
+        if entered_top4 {
+            self.player_runs_s.push(cs_to_seconds(lap_cs));
+            self.player_runs_s
+                .sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            self.player_runs_s.truncate(MAX_PLAYER_LEADERBOARD_RUNS);
+        }
+
+        let mut reclaimed_comeback_bounty = false;
+        let mut reclaim_credits_awarded = 0u32;
+        if self.rival_reclaim_active
+            && let Some(rt) = self.rival_reclaim_time_s
+            && lap_cs <= seconds_to_cs(rt)
+        {
+            reclaimed_comeback_bounty = true;
+            reclaim_credits_awarded = self.reclaim_bounty_credits;
+            self.rival_reclaim_active = false;
+            self.reclaim_bounty_credits = 0;
+            self.upset_headline = None;
+        }
+
+        let rows = self.rows(&self.player_name);
+        let new_rank = rows
+            .iter()
+            .find(|r| r.is_player && (seconds_to_cs(r.time_s) == lap_cs))
+            .map(|r| r.rank);
+
+        SwoopRunOutcome {
+            entered_top4,
+            new_personal_best,
+            beat_active_record,
+            reclaimed_comeback_bounty,
+            reclaim_credits_awarded,
+            new_rank,
+        }
+    }
+}
+
+#[inline]
+fn seconds_to_cs(secs: f32) -> u32 {
+    (secs.clamp(0.0, 255.99) * 100.0).round() as u32
+}
+
+#[inline]
+fn cs_to_seconds(cs: u32) -> f32 {
+    (cs as f32) / 100.0
+}
+
+#[inline]
+fn split_cs_to_u8(cs: u32) -> (u8, u8) {
+    let clamped = cs.clamp(100, 25_000);
+    ((clamped / 100).min(255) as u8, (clamped % 100).min(99) as u8)
+}
+
+#[inline]
+fn join_u8_to_cs(sec: u8, cs: u8) -> Option<u32> {
+    if sec == 0 && cs == 0 {
+        None
+    } else {
+        Some((sec as u32) * 100 + (cs.min(99) as u32))
+    }
+}
+
+/// Computes the fair rival comeback target time (centiseconds) for `next_tier` (`1..=3`), shaving
+/// strictly `0.35..=0.85 s` off `player_best_cs` while clamping strictly at or above `track`'s
+/// verified physical Standard minimum lap time (`None` if the player's mark is already too close
+/// to the physical floor to shave a fair `>= 0.35 s`).
+pub fn compute_rival_comeback_target_cs(
+    track: SwoopTrack,
+    player_best_cs: u32,
+    next_tier: u8,
+) -> Option<u32> {
+    if !(1..=MAX_RIVAL_COMEBACK_TIERS).contains(&next_tier) {
+        return None;
+    }
+    let floor_cs = track.min_beatable_standard_cs();
+    if player_best_cs < floor_cs.saturating_add(MIN_COMEBACK_SHAVE_CS) {
+        return None;
+    }
+    let track_offset_cs: u32 = match track {
+        SwoopTrack::TelosOrbital => 0,
+        SwoopTrack::DantooineTriOval => 4,
+        SwoopTrack::OnderonColiseum => 8,
+        SwoopTrack::NarShaddaaGrandPrix => 12,
+    };
+    let tier_base_shave_cs: u32 = match next_tier {
+        1 => 42,
+        2 => 58,
+        _ => 72,
+    };
+    let desired_shave_cs = (tier_base_shave_cs + track_offset_cs)
+        .clamp(MIN_COMEBACK_SHAVE_CS, MAX_COMEBACK_SHAVE_CS);
+    let target_cs = player_best_cs.saturating_sub(desired_shave_cs).max(floor_cs);
+    let actual_shave = player_best_cs.saturating_sub(target_cs);
+    if (MIN_COMEBACK_SHAVE_CS..=MAX_COMEBACK_SHAVE_CS).contains(&actual_shave)
+        && target_cs >= floor_cs
+        && target_cs < player_best_cs
+    {
+        Some(target_cs)
+    } else {
+        None
+    }
+}
+
+/// Returns the Entry #69 Championship Reclaim Prize Purse (`1,000 / 1,750 / 2,500 cr`) for comeback
+/// tier `1..=3` (`0` otherwise).
+pub const fn reclaim_purse_credits(tier: u8) -> u32 {
+    match tier {
+        1 => RECLAIM_PURSE_TIERS[0],
+        2 => RECLAIM_PURSE_TIERS[1],
+        3 => RECLAIM_PURSE_TIERS[2],
+        _ => 0,
+    }
+}
+
+/// Formats the exact Entry #69 pure-ASCII wire announcement string for a broken track record.
+pub fn format_upset_headline(track: SwoopTrack, rival_name: &str, rival_time_s: f32, purse: u32) -> String {
+    format!(
+        "[TRACK RECORD BROKEN] {rival_name} reclaimed #1 on {} -- beat {} for {purse} cr!",
+        track.short_name(),
+        SwoopTrack::format_time(rival_time_s),
+    )
+}
 
 // --- Track, Bike & Mission Specs Shared With `tsl-render::phase_d_arcade` ---------------------------
 
@@ -316,6 +872,13 @@ pub enum SwoopTrack {
 }
 
 impl SwoopTrack {
+    pub const ALL: [SwoopTrack; 4] = [
+        Self::TelosOrbital,
+        Self::NarShaddaaGrandPrix,
+        Self::OnderonColiseum,
+        Self::DantooineTriOval,
+    ];
+
     pub fn from_name(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
             "telos" | "202tel" | "211tel" | "orbital" => Some(Self::TelosOrbital),
@@ -333,6 +896,64 @@ impl SwoopTrack {
             Self::OnderonColiseum => "ONDERON IZIZ SKYWAY CIRCUIT",
             Self::NarShaddaaGrandPrix => "NAR SHADDAA NEON GRAND PRIX",
         }
+    }
+
+    /// Compact human-readable circuit name for wire alerts & dialogues (pure ASCII).
+    pub fn short_name(self) -> &'static str {
+        match self {
+            Self::TelosOrbital => "Telos Citadel Skyway",
+            Self::DantooineTriOval => "Dantooine Khoonda Run",
+            Self::OnderonColiseum => "Onderon Iziz Skyway",
+            Self::NarShaddaaGrandPrix => "Nar Shaddaa Grand Prix",
+        }
+    }
+
+    /// Verified retail KOTOR II `dialog.tlk` original track racer ladder `[#3, #2, #1]`:
+    /// - Telos (`dialog.tlk` `102655..102657`): `Nikylitis`, `Requel Sorm`, `Ov Darum`
+    /// - Nar Shaddaa (`dialog.tlk` `19242`, `124856`, `25079`): `Queedle`, `Nodobo`, `Redros`
+    /// - Onderon (`dialog.tlk` `105812..105832`): `Panar`, `M'sadaar`, `Jonra Far`
+    /// - Dantooine (Khoonda circuit pros): `Verr-K`, `Doran`, `Kess`
+    pub fn canon_racer_names(self) -> [&'static str; 3] {
+        match self {
+            Self::TelosOrbital => ["Nikylitis", "Requel Sorm", "Ov Darum"],
+            Self::NarShaddaaGrandPrix => ["Queedle", "Nodobo", "Redros"],
+            Self::OnderonColiseum => ["Panar", "M'sadaar", "Jonra Far"],
+            Self::DantooineTriOval => ["Verr-K", "Doran", "Kess"],
+        }
+    }
+
+    /// Escalating canon comeback contender (`#3 -> #2 -> #1`) for tiers `1..=3` on `self`.
+    pub fn comeback_rival_name(self, tier: u8) -> &'static str {
+        match (self, tier) {
+            (Self::TelosOrbital, 1) => "Nikylitis",
+            (Self::TelosOrbital, 2) => "Requel Sorm",
+            (Self::TelosOrbital, _) => "Ov Darum",
+            (Self::NarShaddaaGrandPrix, 1) => "Queedle",
+            (Self::NarShaddaaGrandPrix, 2) => "Nodobo",
+            (Self::NarShaddaaGrandPrix, _) => "Redros",
+            (Self::OnderonColiseum, 1) => "Panar",
+            (Self::OnderonColiseum, 2) => "M'sadaar",
+            (Self::OnderonColiseum, _) => "Jonra Far",
+            (Self::DantooineTriOval, 1) => "Verr-K",
+            (Self::DantooineTriOval, 2) => "Doran",
+            (Self::DantooineTriOval, _) => "Kess",
+        }
+    }
+
+    /// Verified physical minimum Standard-league lap time (centiseconds) so rival comebacks are
+    /// always strictly beatable in Standard Gear-5 racing (never dipping into impossible speeds).
+    pub const fn min_beatable_standard_cs(self) -> u32 {
+        match self {
+            Self::TelosOrbital => 3250,        // 32.50 s
+            Self::DantooineTriOval => 3150,    // 31.50 s
+            Self::OnderonColiseum => 3025,     // 30.25 s
+            Self::NarShaddaaGrandPrix => 2900, // 29.00 s
+        }
+    }
+
+    /// Verified physical minimum Standard-league lap time (seconds).
+    pub fn min_beatable_standard_s(self) -> f32 {
+        cs_to_seconds(self.min_beatable_standard_cs())
     }
 
     /// 1-lap timed drag-strip + banked Podracer-style sweeping turn circuit!
@@ -1197,6 +1818,7 @@ pub enum ArcadeOutcome {
 }
 
 static PENDING_LAUNCH: Mutex<Option<ArcadeLaunch>> = Mutex::new(None);
+static PENDING_SWOOP_BOARD: Mutex<Option<SwoopLeaderboardSnapshot>> = Mutex::new(None);
 static PENDING_OUTCOME: Mutex<std::collections::VecDeque<ArcadeOutcome>> = Mutex::new(std::collections::VecDeque::new());
 /// One-shot handoff flag: once `421dxn` finishes its Onderon escape & Dxun landing movies
 /// (`OndScn03` + `OndMov03`) and loads `003ebo`, cleanly trigger canonical `ond_rece.dlg`!
@@ -1206,10 +1828,26 @@ pub fn clear_pending_handoffs() {
     if let Ok(mut g) = PENDING_LAUNCH.lock() {
         *g = None;
     }
+    if let Ok(mut g) = PENDING_SWOOP_BOARD.lock() {
+        *g = None;
+    }
     if let Ok(mut g) = PENDING_OUTCOME.lock() {
         g.clear();
     }
     PENDING_DXUN_POSTLAND_DLG.store(false, Ordering::SeqCst);
+}
+
+/// Side-channel handoff for `phase_d_arcade.rs` carrying the circuit's live Top-4 + Rival Comeback
+/// leaderboard snapshot without breaking `ArcadeLaunch::Swoop` callers in `main.rs`/`window.rs`.
+pub fn set_pending_swoop_board(snapshot: SwoopLeaderboardSnapshot) {
+    if let Ok(mut guard) = PENDING_SWOOP_BOARD.lock() {
+        *guard = Some(snapshot);
+    }
+}
+
+/// Consumes the pending `SwoopLeaderboardSnapshot` populated when a swoop race launches.
+pub fn take_pending_swoop_board() -> Option<SwoopLeaderboardSnapshot> {
+    PENDING_SWOOP_BOARD.lock().ok().and_then(|mut g| g.take())
 }
 
 pub fn queue_arcade_launch(req: ArcadeLaunch) {
@@ -1744,6 +2382,9 @@ pub fn ensure_globals(runner: &mut Runner) {
     ] {
         ensure_number_global(runner, g);
     }
+    for g in ALL_LIVING_SWOOP_GLOBALS {
+        ensure_number_global(runner, g);
+    }
     if get_global(runner, GLOBAL_SPACE_INIT) == 0 {
         set_global(runner, GLOBAL_SPACE_INIT, 1);
         set_global(runner, GLOBAL_SPACE_CMSL, MAX_CONCUSSION_MISSILES);
@@ -2216,6 +2857,320 @@ fn best_time_globals(track: SwoopTrack) -> (&'static str, &'static str) {
     }
 }
 
+fn top4_time_globals(track: SwoopTrack) -> [(&'static str, &'static str); MAX_PLAYER_LEADERBOARD_RUNS] {
+    match track {
+        SwoopTrack::TelosOrbital => [
+            (GLOBAL_SWOOP_BS_TEL, GLOBAL_SWOOP_BM_TEL),
+            (GLOBAL_SWOOP_S2_TEL, GLOBAL_SWOOP_M2_TEL),
+            (GLOBAL_SWOOP_S3_TEL, GLOBAL_SWOOP_M3_TEL),
+            (GLOBAL_SWOOP_S4_TEL, GLOBAL_SWOOP_M4_TEL),
+        ],
+        SwoopTrack::NarShaddaaGrandPrix => [
+            (GLOBAL_SWOOP_BS_NAR, GLOBAL_SWOOP_BM_NAR),
+            (GLOBAL_SWOOP_S2_NAR, GLOBAL_SWOOP_M2_NAR),
+            (GLOBAL_SWOOP_S3_NAR, GLOBAL_SWOOP_M3_NAR),
+            (GLOBAL_SWOOP_S4_NAR, GLOBAL_SWOOP_M4_NAR),
+        ],
+        SwoopTrack::OnderonColiseum => [
+            (GLOBAL_SWOOP_BS_OND, GLOBAL_SWOOP_BM_OND),
+            (GLOBAL_SWOOP_S2_OND, GLOBAL_SWOOP_M2_OND),
+            (GLOBAL_SWOOP_S3_OND, GLOBAL_SWOOP_M3_OND),
+            (GLOBAL_SWOOP_S4_OND, GLOBAL_SWOOP_M4_OND),
+        ],
+        SwoopTrack::DantooineTriOval => [
+            (GLOBAL_SWOOP_BS_DAN, GLOBAL_SWOOP_BM_DAN),
+            (GLOBAL_SWOOP_S2_DAN, GLOBAL_SWOOP_M2_DAN),
+            (GLOBAL_SWOOP_S3_DAN, GLOBAL_SWOOP_M3_DAN),
+            (GLOBAL_SWOOP_S4_DAN, GLOBAL_SWOOP_M4_DAN),
+        ],
+    }
+}
+
+fn comeback_globals(track: SwoopTrack) -> (&'static str, &'static str, &'static str, &'static str) {
+    match track {
+        SwoopTrack::TelosOrbital => (
+            GLOBAL_SWOOP_CB_TEL,
+            GLOBAL_SWOOP_CA_TEL,
+            GLOBAL_SWOOP_RS_TEL,
+            GLOBAL_SWOOP_RM_TEL,
+        ),
+        SwoopTrack::NarShaddaaGrandPrix => (
+            GLOBAL_SWOOP_CB_NAR,
+            GLOBAL_SWOOP_CA_NAR,
+            GLOBAL_SWOOP_RS_NAR,
+            GLOBAL_SWOOP_RM_NAR,
+        ),
+        SwoopTrack::OnderonColiseum => (
+            GLOBAL_SWOOP_CB_OND,
+            GLOBAL_SWOOP_CA_OND,
+            GLOBAL_SWOOP_RS_OND,
+            GLOBAL_SWOOP_RM_OND,
+        ),
+        SwoopTrack::DantooineTriOval => (
+            GLOBAL_SWOOP_CB_DAN,
+            GLOBAL_SWOOP_CA_DAN,
+            GLOBAL_SWOOP_RS_DAN,
+            GLOBAL_SWOOP_RM_DAN,
+        ),
+    }
+}
+
+fn planet_bucket_for_module(module: &str) -> u8 {
+    let m = module.trim().to_ascii_lowercase();
+    if m.ends_with("tel") {
+        1
+    } else if m.ends_with("nar") {
+        2
+    } else if m.ends_with("ond") || m.ends_with("dxn") {
+        3
+    } else if m.ends_with("dan") {
+        4
+    } else if m.is_empty() {
+        0
+    } else {
+        5
+    }
+}
+
+fn planet_bucket_for_track(track: SwoopTrack) -> u8 {
+    match track {
+        SwoopTrack::TelosOrbital => 1,
+        SwoopTrack::NarShaddaaGrandPrix => 2,
+        SwoopTrack::OnderonColiseum => 3,
+        SwoopTrack::DantooineTriOval => 4,
+    }
+}
+
+/// Returns the player's Top-4 fastest saved lap times (seconds, ascending) on `track`.
+pub fn player_top_runs_s(runner: &Runner, track: SwoopTrack) -> Vec<f32> {
+    let mut runs_cs = Vec::with_capacity(MAX_PLAYER_LEADERBOARD_RUNS);
+    for (g_sec, g_ms) in top4_time_globals(track) {
+        if let Some(cs) = join_u8_to_cs(get_global(runner, g_sec), get_global(runner, g_ms))
+            && (100..25_000).contains(&cs)
+        {
+            runs_cs.push(cs);
+        }
+    }
+    runs_cs.sort_unstable();
+    runs_cs.truncate(MAX_PLAYER_LEADERBOARD_RUNS);
+    runs_cs.into_iter().map(cs_to_seconds).collect()
+}
+
+/// Inserts a valid lap time into the player's persistent Top-4 runs for `track` (keeps the 4
+/// fastest laps sorted ascending; Slot #1 mirrors `PR_SWP_BS_*`/`PR_SWP_BM_*`).
+fn record_player_top4_run(runner: &mut Runner, track: SwoopTrack, best_lap_s: f32) {
+    let new_cs = seconds_to_cs(best_lap_s);
+    if !(100..25_000).contains(&new_cs) {
+        return;
+    }
+    let slots = top4_time_globals(track);
+    let mut runs_cs: Vec<u32> = slots
+        .iter()
+        .filter_map(|&(g_sec, g_ms)| join_u8_to_cs(get_global(runner, g_sec), get_global(runner, g_ms)))
+        .filter(|&cs| (100..25_000).contains(&cs))
+        .collect();
+    runs_cs.push(new_cs);
+    runs_cs.sort_unstable();
+    runs_cs.truncate(MAX_PLAYER_LEADERBOARD_RUNS);
+
+    for (idx, &(g_sec, g_ms)) in slots.iter().enumerate() {
+        if let Some(&cs) = runs_cs.get(idx) {
+            let (s, m) = split_cs_to_u8(cs);
+            set_global(runner, g_sec, s);
+            set_global(runner, g_ms, m);
+        } else {
+            set_global(runner, g_sec, 0);
+            set_global(runner, g_ms, 0);
+        }
+    }
+}
+
+/// Returns the active Rival Comeback alert on `track`, if a rival currently holds `#1`.
+pub fn active_rival_upset(runner: &Runner, track: SwoopTrack) -> Option<RivalComebackAlert> {
+    let (g_cb, g_ca, g_rs, g_rm) = comeback_globals(track);
+    if get_global(runner, g_ca) == 0 {
+        return None;
+    }
+    let tier = get_global(runner, g_cb).clamp(1, MAX_RIVAL_COMEBACK_TIERS);
+    let cs = join_u8_to_cs(get_global(runner, g_rs), get_global(runner, g_rm))?;
+    let rival_name = track.comeback_rival_name(tier);
+    let rival_time_s = cs_to_seconds(cs);
+    let reclaim_credits = reclaim_purse_credits(tier);
+    let headline = format_upset_headline(track, rival_name, rival_time_s, reclaim_credits);
+    Some(RivalComebackAlert {
+        track,
+        tier,
+        rival_name,
+        rival_time_s,
+        reclaim_credits,
+        headline,
+    })
+}
+
+/// Returns the first active Rival Comeback alert across all 4 circuits (if any).
+pub fn any_active_rival_upset(runner: &Runner) -> Option<RivalComebackAlert> {
+    SwoopTrack::ALL
+        .into_iter()
+        .find_map(|t| active_rival_upset(runner, t))
+}
+
+/// Returns the exact pure-ASCII HoloNet Wire bulletin for the active swoop record upset, if any.
+pub fn active_holonet_upset_bulletin(runner: &Runner) -> Option<String> {
+    any_active_rival_upset(runner).map(|a| a.headline)
+}
+
+/// Builds the full live `SwoopLeaderboardSnapshot` for `track` from `GLOBALVARS.res`.
+pub fn swoop_leaderboard_snapshot(runner: &Runner, track: SwoopTrack) -> SwoopLeaderboardSnapshot {
+    let (g_cb, g_ca, g_rs, g_rm) = comeback_globals(track);
+    let comeback_tier = get_global(runner, g_cb).min(MAX_RIVAL_COMEBACK_TIERS);
+    let rival_reclaim_active = get_global(runner, g_ca) != 0 && comeback_tier >= 1;
+    let rival_reclaim_time_s = if comeback_tier >= 1 {
+        join_u8_to_cs(get_global(runner, g_rs), get_global(runner, g_rm)).map(cs_to_seconds)
+    } else {
+        None
+    };
+    let rival_reclaim_name = if comeback_tier >= 1 {
+        track.comeback_rival_name(comeback_tier)
+    } else {
+        track.canon_racer_names()[2]
+    };
+    let reclaim_bounty_credits = if rival_reclaim_active {
+        reclaim_purse_credits(comeback_tier)
+    } else {
+        0
+    };
+    let upset_headline = if rival_reclaim_active {
+        rival_reclaim_time_s.map(|rt| {
+            format_upset_headline(track, rival_reclaim_name, rt, reclaim_bounty_credits)
+        })
+    } else {
+        None
+    };
+    SwoopLeaderboardSnapshot {
+        track,
+        player_name: exile_racer_name(runner),
+        player_runs_s: player_top_runs_s(runner, track),
+        comeback_tier,
+        rival_reclaim_active,
+        rival_reclaim_name,
+        rival_reclaim_time_s,
+        reclaim_bounty_credits,
+        upset_headline,
+    }
+}
+
+/// Attempts to trigger at most ONE fair Rival Comeback (`-0.35..-0.85 s`, clamped `>= physical min`,
+/// capped at 3 escalating tiers per track) on a won track outside `excluded_bucket`.
+fn try_trigger_one_rival_comeback(
+    runner: &mut Runner,
+    excluded_bucket: u8,
+) -> Option<RivalComebackAlert> {
+    let wins = get_global(runner, GLOBAL_SWOOP_WINS);
+    if wins == 0 {
+        return None;
+    }
+    let progr = get_global(runner, GLOBAL_SWOOP_PROGR) as usize;
+    for offset in 0..SwoopTrack::ALL.len() {
+        let track = SwoopTrack::ALL[(progr + offset) % SwoopTrack::ALL.len()];
+        if (wins & track.bit()) == 0 {
+            continue;
+        }
+        if planet_bucket_for_track(track) == excluded_bucket {
+            continue;
+        }
+        let (g_cb, g_ca, g_rs, g_rm) = comeback_globals(track);
+        if get_global(runner, g_ca) != 0 {
+            continue;
+        }
+        let cur_tier = get_global(runner, g_cb).min(MAX_RIVAL_COMEBACK_TIERS);
+        if cur_tier >= MAX_RIVAL_COMEBACK_TIERS {
+            continue;
+        }
+        let Some(pb_s) = player_best_time_s(runner, track) else {
+            continue;
+        };
+        let pb_cs = seconds_to_cs(pb_s);
+        let next_tier = cur_tier + 1;
+        let Some(target_cs) = compute_rival_comeback_target_cs(track, pb_cs, next_tier) else {
+            continue;
+        };
+
+        let (rs, rm) = split_cs_to_u8(target_cs);
+        set_global(runner, g_cb, next_tier);
+        set_global(runner, g_ca, 1);
+        set_global(runner, g_rs, rs);
+        set_global(runner, g_rm, rm);
+
+        let rival_name = track.comeback_rival_name(next_tier);
+        let rival_time_s = cs_to_seconds(target_cs);
+        let reclaim_credits = reclaim_purse_credits(next_tier);
+        let headline = format_upset_headline(track, rival_name, rival_time_s, reclaim_credits);
+
+        let notif = get_global(runner, GLOBAL_SWOOP_NOTIF);
+        if (notif & track.bit()) == 0 {
+            set_global(runner, GLOBAL_SWOOP_NOTIF, notif | track.bit());
+            runner.server.barks.said.push(Said::Log {
+                line: headline.as_bytes().to_vec(),
+            });
+        }
+        return Some(RivalComebackAlert {
+            track,
+            tier: next_tier,
+            rival_name,
+            rival_time_s,
+            reclaim_credits,
+            headline,
+        });
+    }
+    None
+}
+
+/// Advances living swoop rival progression when the Exile travels between distinct planets/hubs
+/// (wired live in `ensure_module_spawns`). Same-planet reloads never trigger instant comebacks.
+pub fn advance_swoop_rival_progression(
+    runner: &mut Runner,
+    current_module: &str,
+) -> Option<RivalComebackAlert> {
+    if get_global(runner, GLOBAL_SWOOP_WINS) == 0 {
+        return None;
+    }
+    let bucket = planet_bucket_for_module(current_module);
+    if bucket == 0 {
+        return None;
+    }
+    ensure_globals(runner);
+    let last_bucket = get_global(runner, GLOBAL_SWOOP_LAST_T);
+    if last_bucket == bucket {
+        return None;
+    }
+    set_global(runner, GLOBAL_SWOOP_LAST_T, bucket);
+    if last_bucket == 0 {
+        // First recorded planet after winning `#1` establishes baseline without instant ambush.
+        return None;
+    }
+    let next_progr = get_global(runner, GLOBAL_SWOOP_PROGR).wrapping_add(1);
+    set_global(runner, GLOBAL_SWOOP_PROGR, next_progr);
+    try_trigger_one_rival_comeback(runner, bucket)
+}
+
+/// Advances rival progression when the Exile finishes a valid race on a *different* circuit from
+/// one where they already hold `#1`.
+fn advance_swoop_rival_progression_after_race(
+    runner: &mut Runner,
+    raced_track: SwoopTrack,
+) -> Option<RivalComebackAlert> {
+    let wins = get_global(runner, GLOBAL_SWOOP_WINS);
+    let other_wins = wins & !raced_track.bit();
+    if other_wins == 0 {
+        return None;
+    }
+    let bucket = planet_bucket_for_track(raced_track);
+    set_global(runner, GLOBAL_SWOOP_LAST_T, bucket);
+    let next_progr = get_global(runner, GLOBAL_SWOOP_PROGR).wrapping_add(1);
+    set_global(runner, GLOBAL_SWOOP_PROGR, next_progr);
+    try_trigger_one_rival_comeback(runner, bucket)
+}
+
 /// Returns the player's best saved lap time (seconds) on `track`, if any valid run was completed.
 pub fn player_best_time_s(runner: &Runner, track: SwoopTrack) -> Option<f32> {
     let (g_sec, g_ms) = best_time_globals(track);
@@ -2244,13 +3199,37 @@ pub fn exile_racer_name(runner: &Runner) -> String {
 
 /// Formats a compact one-line planetary leaderboard summary for Track Marshal / Terminal dialogues.
 pub fn format_board_line(runner: &Runner, track: SwoopTrack) -> String {
-    let player_best = player_best_time_s(runner, track);
-    let player_name = exile_racer_name(runner);
-    let rows = track.standings(player_best, &player_name);
-    rows.into_iter()
-        .map(|(rank, name, t, _)| format!("#{rank} {name} ({})", SwoopTrack::format_time(t)))
+    let snap = swoop_leaderboard_snapshot(runner, track);
+    snap.rows(&snap.player_name)
+        .into_iter()
+        .take(5)
+        .map(|row| format!("#{} {} ({})", row.rank, row.name, SwoopTrack::format_time(row.time_s)))
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+/// Formats a single compact Rule 13 telemetry chunk for one circuit inside Rixx / Kiosk dialogues.
+pub fn format_living_board_chunk(snap: &SwoopLeaderboardSnapshot) -> String {
+    let rows = snap
+        .rows(&snap.player_name)
+        .into_iter()
+        .take(7)
+        .map(|r| {
+            let tag = if r.is_comeback_rival { " [BOUNTY]" } else { "" };
+            format!("#{} {} -- {}{tag}", r.rank, r.name, SwoopTrack::format_time(r.time_s))
+        })
+        .collect::<Vec<_>>()
+        .join(" | ");
+    if let Some(ref headline) = snap.upset_headline {
+        format!("{headline}\n\n{}: {rows}", snap.track.short_name())
+    } else {
+        format!(
+            "{} Board (Comebacks cleared: {}/{}): {rows}",
+            snap.track.short_name(),
+            snap.comeback_tier,
+            MAX_RIVAL_COMEBACK_TIERS,
+        )
+    }
 }
 
 pub fn is_master_unlocked(runner: &Runner, track: SwoopTrack) -> bool {
@@ -2440,6 +3419,32 @@ pub fn record_swoop_result_league(
                 xp = (swoop_tier_xp(beat_tier) - swoop_tier_xp(prev_tier)).max(0);
             }
             beat_record = beat_tier >= 3;
+
+            // Entry #69 Rival Record-Reclaim Bounty: strictly Standard league, strictly one-time
+            // per comeback tier (clears `PR_SWP_CA_* = 0` immediately so Master/Apex Gear-6 runs
+            // can never cheese Standard reclaim purses or deadlock future Standard comebacks!).
+            if valid_lap
+                && let Some(alert) = active_rival_upset(runner, track)
+                && seconds_to_cs(best_lap_s) <= seconds_to_cs(alert.rival_time_s)
+            {
+                let (_, g_ca, _, _) = comeback_globals(track);
+                set_global(runner, g_ca, 0);
+                let notif = get_global(runner, GLOBAL_SWOOP_NOTIF) & !track.bit();
+                set_global(runner, GLOBAL_SWOOP_NOTIF, notif);
+                payout = payout.saturating_add(alert.reclaim_credits);
+                xp = xp.saturating_add(RECLAIM_BOUNTY_XP);
+                beat_record = true;
+                runner.server.barks.said.push(Said::Log {
+                    line: format!(
+                        "[RECORD RECLAIMED] Beat {} on {} ({}) -- +{} cr Reclaim Purse!",
+                        alert.rival_name,
+                        track.short_name(),
+                        SwoopTrack::format_time(best_lap_s),
+                        alert.reclaim_credits,
+                    )
+                    .into_bytes(),
+                });
+            }
         }
         SwoopLeague::Master => {
             if valid_lap && best_lap_s <= track.league_record_s(SwoopLeague::Master) {
@@ -2471,16 +3476,14 @@ pub fn record_swoop_result_league(
     if xp > 0 {
         award_xp(runner, 0, xp);
     }
-    // Persist player's personal-best lap time per planet (ignoring early forfeits >= 250 s).
-    if valid_lap {
-        let (g_sec, g_ms) = best_time_globals(track);
-        let prev_best = player_best_time_s(runner, track);
-        if prev_best.is_none_or(|p| best_lap_s < p) {
-            let clamped_best = best_lap_s.clamp(1.0, 250.0);
-            let total_sec = clamped_best.floor() as u8;
-            let hundredths_best = ((clamped_best.fract() * 100.0).round() as u8).min(99);
-            set_global(runner, g_sec, total_sec);
-            set_global(runner, g_ms, hundredths_best);
+    // Persist player's Standard-league Top-4 fastest lap times per planet (ignoring early forfeits
+    // >= 250 s and Gear-6 Master/Apex runs so 26-30 s overdrive laps never pollute Standard boards
+    // or deadlock future Standard rival comebacks!). Slot #1 mirrors `PR_SWP_BS_*`/`PR_SWP_BM_*`.
+    if valid_lap && league == SwoopLeague::Standard {
+        record_player_top4_run(runner, track, best_lap_s);
+        let cur_bucket = planet_bucket_for_track(track);
+        if get_global(runner, GLOBAL_SWOOP_LAST_T) == 0 {
+            set_global(runner, GLOBAL_SWOOP_LAST_T, cur_bucket);
         }
     }
     // Sync vanilla KOTOR II swoop timing & champion globals across Telos, Nar Shaddaa, and Onderon
@@ -2586,6 +3589,10 @@ pub fn record_swoop_result_league(
                 "Claimed Nar Shaddaa Grand Prix Cup",
             );
         }
+    }
+    // Racing a different circuit can trigger a fair rival comeback on another won circuit.
+    if valid_lap {
+        let _ = advance_swoop_rival_progression_after_race(runner, track);
     }
     // Refresh live Track Marshal leaderboard dialogues & pit-bay rival rank labels immediately!
     register_dialogues(runner);
@@ -3067,6 +4074,7 @@ fn current_module_track(runner: &Runner) -> SwoopTrack {
 fn launch_swoop_for_runner(runner: &Runner, track: SwoopTrack, league: SwoopLeague) {
     let best_cs = player_best_time_s(runner, track)
         .map_or(0, |t| (t * 100.0).round() as u32);
+    set_pending_swoop_board(swoop_leaderboard_snapshot(runner, track));
     queue_arcade_launch(ArcadeLaunch::Swoop {
         track,
         league,
@@ -3475,7 +4483,13 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
             register_dialogues(runner);
             Some(None)
         }
+        S_SWP_UP_ANY => Some(Some(i32::from(any_active_rival_upset(runner).is_some()))),
+        S_SWP_UP_HERE => {
+            let track = current_module_track(runner);
+            Some(Some(i32::from(active_rival_upset(runner, track).is_some())))
+        }
         S_HN_SWP_CUP => Some(Some(i32::from(get_global(runner, GLOBAL_SWOOP_CUP) >= 1))),
+        S_HN_SWP_UPSET => Some(Some(i32::from(any_active_rival_upset(runner).is_some()))),
         S_HN_SPC_ACE => Some(Some(i32::from(get_global(runner, GLOBAL_SPACE_RANK) >= 1))),
         S_HN_SPC_ECON => Some(Some(i32::from(get_global(runner, GLOBAL_SPACE_RANK) >= 1))),
         _ => None,
@@ -3871,8 +4885,18 @@ fn spawn_rixx(runner: &mut Runner, pos: [f32; 3], yaw: f32) -> (u32, bool) {
 
 pub fn register_dialogues(runner: &mut Runner) {
     ensure_globals(runner);
+    let garage_dlg = build_swoop_garage_dlg_for(runner);
+    let tel_upset = active_rival_upset(runner, SwoopTrack::TelosOrbital)
+        .map(|a| format!("{MARSHAL_TEL_UPSET_SPOKEN}\n\n{}", a.headline))
+        .unwrap_or_else(|| MARSHAL_TEL_UPSET_SPOKEN.to_string());
+    let nar_upset = active_rival_upset(runner, SwoopTrack::NarShaddaaGrandPrix)
+        .map(|a| format!("{MARSHAL_NAR_UPSET_SPOKEN}\n\n{}", a.headline))
+        .unwrap_or_else(|| MARSHAL_NAR_UPSET_SPOKEN.to_string());
+    let ond_upset = active_rival_upset(runner, SwoopTrack::OnderonColiseum)
+        .map(|a| format!("{MARSHAL_OND_UPSET_SPOKEN}\n\n{}", a.headline))
+        .unwrap_or_else(|| MARSHAL_OND_UPSET_SPOKEN.to_string());
     let d = &mut runner.server.dialogue;
-    d.register_custom_dlg(DLG_SWOOP_GARAGE, build_swoop_garage_dlg());
+    d.register_custom_dlg(DLG_SWOOP_GARAGE, garage_dlg);
     d.register_custom_dlg(DLG_SWOOP_BIKE, build_swoop_bike_dlg());
     d.register_custom_dlg(DLG_MECH_TEL, build_mechanic_dlg(
         S_SWP_MET_TEL, S_SWP_SET_TEL,
@@ -3964,23 +4988,26 @@ pub fn register_dialogues(runner: &mut Runner) {
     let loadout = current_space_loadout(runner);
     let econ = galactic_economy(runner);
     let d = &mut runner.server.dialogue;
-    d.register_custom_dlg(DLG_MARS_TEL, build_marshal_dlg(
+    d.register_custom_dlg(DLG_MARS_TEL, build_marshal_dlg_with_upset(
         "avo_rodimgrets1", "avo_rodimcmntm1", "avo_rodimhapys1",
         &tel_hi,
         "Listen sharp: W/RT accelerates, E/RB/LMB shifts UP through Gears 1 to 5 in the green RPM sweet-spot -- MAINTAIN HIGH GEAR! Hold Shift/LT while steering to DRIFT the banked turn for an exit boost, Space/A to JUMP mines & ramps, and F/X/RMB for manual plasma BOOST!",
         "Grid is hot, lights are armed! Roll onto the checkered line -- GO!",
+        &tel_upset,
     ));
-    d.register_custom_dlg(DLG_MARS_NAR, build_marshal_dlg(
+    d.register_custom_dlg(DLG_MARS_NAR, build_marshal_dlg_with_upset(
         "avo_grancmnts1", "avo_grancmntm1", "avo_granquess1",
         &nar_hi,
         "Controls: Shift UP (E / RB / LMB) in the green RPM band to stay pinned in Gear 5! Hold Shift / LT + Steer to DRIFT the banked turn, Space / A to JUMP mines and kickers, and F / X / RMB for plasma BOOST without cooking the core!",
         "Engines screaming -- clear the launch truss! Hit the Nar Shaddaa strip!",
+        &nar_upset,
     ));
-    d.register_custom_dlg(DLG_MARS_OND, build_marshal_dlg(
+    d.register_custom_dlg(DLG_MARS_OND, build_marshal_dlg_with_upset(
         "avo_durogrets2", "avo_durocmntm2", "avo_durocmnts1",
         &ond_hi,
         "Keep her in Gear 5 (shift with E / RB / LMB in the green RPM bar), DRIFT (Shift / LT + Steer) through the wide banked curve for an exit surge, JUMP (Space / A) cleanly over hazard barriers, and fire BOOST (F / X / RMB) down the straights!",
         "Iziz wind shear is clear! Mount up and burn sky!",
+        &ond_upset,
     ));
     d.register_custom_dlg(DLG_SPEC_ACCEL, build_spectator_dlg(
         "avo_bithcmntm1",
@@ -4192,6 +5219,7 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
     let module = active_module_lower(runner);
     let _ = discover_missions_for_module(runner, &module);
     sync_vanilla_swoop_master_payout_guards(runner, &module);
+    let _ = advance_swoop_rival_progression(runner, &module);
     if !is_phase_d_module(&module) {
         return 0;
     }
@@ -4661,22 +5689,110 @@ fn wrap_dlg(starting: Vec<Link>, entries: Vec<Node>, replies: Vec<Node>) -> Dlg 
     }
 }
 
+struct SwoopGarageBoardContext {
+    upset_headline: Option<String>,
+    telos_board: String,
+    nar_board: String,
+    onderon_board: String,
+    dantooine_board: String,
+    telos_race_reply: String,
+    dantooine_race_reply: String,
+    onderon_race_reply: String,
+    nar_race_reply: String,
+}
+
+fn race_reply_label(snap: &SwoopLeaderboardSnapshot, default_label: &str) -> String {
+    if snap.rival_reclaim_active
+        && let Some(rt) = snap.rival_reclaim_time_s
+    {
+        format!(
+            "[RECLAIM #1] {} (Beat {} {} | {} cr Purse!)",
+            snap.track.short_name(),
+            snap.rival_reclaim_name,
+            SwoopTrack::format_time(rt),
+            snap.reclaim_bounty_credits,
+        )
+    } else {
+        default_label.to_string()
+    }
+}
+
+impl Default for SwoopGarageBoardContext {
+    fn default() -> Self {
+        let tel = SwoopLeaderboardSnapshot::default_for_track(SwoopTrack::TelosOrbital, None);
+        let nar = SwoopLeaderboardSnapshot::default_for_track(SwoopTrack::NarShaddaaGrandPrix, None);
+        let ond = SwoopLeaderboardSnapshot::default_for_track(SwoopTrack::OnderonColiseum, None);
+        let dan = SwoopLeaderboardSnapshot::default_for_track(SwoopTrack::DantooineTriOval, None);
+        Self {
+            upset_headline: None,
+            telos_board: format_living_board_chunk(&tel),
+            nar_board: format_living_board_chunk(&nar),
+            onderon_board: format_living_board_chunk(&ond),
+            dantooine_board: format_living_board_chunk(&dan),
+            telos_race_reply: "[RACE] Telos Citadel Skyway Circuit (1 Lap Timed | Beat 0:38.00 | 750 cr)".to_string(),
+            dantooine_race_reply: "[RACE] Dantooine Khoonda Canyon Run (1 Lap Timed | Beat 0:37.00 | 1,100 cr)".to_string(),
+            onderon_race_reply: "[RACE] Onderon Iziz Skyway Circuit (1 Lap Timed | Beat 0:35.50 | 1,600 cr)".to_string(),
+            nar_race_reply: "[GRAND PRIX] Nar Shaddaa Neon GP (1 Lap Timed | Beat 0:34.00 | 3,500 cr + Cup!)".to_string(),
+        }
+    }
+}
+
 /// 1. Galactic Swoop NASCAR Pit Garage & Race Dispatcher (`pr_swp_garage`).
 pub fn build_swoop_garage_dlg() -> Dlg {
+    build_swoop_garage_dlg_with_ctx(&SwoopGarageBoardContext::default())
+}
+
+/// Builds `pr_swp_garage` populated with live Top-4 Living Leaderboards & Rival Reclaim Bounties.
+pub fn build_swoop_garage_dlg_for(runner: &Runner) -> Dlg {
+    let tel = swoop_leaderboard_snapshot(runner, SwoopTrack::TelosOrbital);
+    let nar = swoop_leaderboard_snapshot(runner, SwoopTrack::NarShaddaaGrandPrix);
+    let ond = swoop_leaderboard_snapshot(runner, SwoopTrack::OnderonColiseum);
+    let dan = swoop_leaderboard_snapshot(runner, SwoopTrack::DantooineTriOval);
+    let ctx = SwoopGarageBoardContext {
+        upset_headline: active_holonet_upset_bulletin(runner),
+        telos_board: format_living_board_chunk(&tel),
+        nar_board: format_living_board_chunk(&nar),
+        onderon_board: format_living_board_chunk(&ond),
+        dantooine_board: format_living_board_chunk(&dan),
+        telos_race_reply: race_reply_label(
+            &tel,
+            "[RACE] Telos Citadel Skyway Circuit (1 Lap Timed | Beat 0:38.00 | 750 cr)",
+        ),
+        dantooine_race_reply: race_reply_label(
+            &dan,
+            "[RACE] Dantooine Khoonda Canyon Run (1 Lap Timed | Beat 0:37.00 | 1,100 cr)",
+        ),
+        onderon_race_reply: race_reply_label(
+            &ond,
+            "[RACE] Onderon Iziz Skyway Circuit (1 Lap Timed | Beat 0:35.50 | 1,600 cr)",
+        ),
+        nar_race_reply: race_reply_label(
+            &nar,
+            "[GRAND PRIX] Nar Shaddaa Neon GP (1 Lap Timed | Beat 0:34.00 | 3,500 cr + Cup!)",
+        ),
+    };
+    build_swoop_garage_dlg_with_ctx(&ctx)
+}
+
+fn build_swoop_garage_dlg_with_ctx(ctx: &SwoopGarageBoardContext) -> Dlg {
+    let upset_text = match &ctx.upset_headline {
+        Some(h) => format!("{RIXX_UPSET_SPOKEN}\n\n{h}"),
+        None => RIXX_UPSET_SPOKEN.to_string(),
+    };
     let entries = vec![
         // E0: Champion greeting
         voiced_entry(
             "Unbelievable! You just swept the Nar Shaddaa Neon Super-Speedway Grand Prix! You're the undisputed Galactic Swoop Champion!",
             "pr_swp_chmp",
             "",
-            vec![rlink(0), link(19, S_SWP_MSTR_ANY), link(20, S_SWP_APEX_OK), rlink(1), rlink(2), rlink(14)],
+            vec![rlink(0), rlink(30), link(19, S_SWP_MSTR_ANY), link(20, S_SWP_APEX_OK), rlink(1), rlink(2), rlink(14)],
         ),
         // E1: Standard Pit Chief greeting
         voiced_entry(
             "Easy on the repulsors, spacer! Rixx Vorn, chief tuner for the Galactic Swoop Grand Prix. Banked ovals, wheel-to-wheel drafting, and zero speed limiters--you ready to buy a chassis or hit the grid?",
             "pr_swp_hi",
             "",
-            vec![rlink(0), link(19, S_SWP_MSTR_ANY), link(20, S_SWP_APEX_OK), rlink(1), rlink(2), rlink(14)],
+            vec![rlink(0), rlink(30), link(19, S_SWP_MSTR_ANY), link(20, S_SWP_APEX_OK), rlink(1), rlink(2), rlink(14)],
         ),
         // E2: Standard Race Track Selector
         voiced_entry(
@@ -4734,16 +5850,35 @@ pub fn build_swoop_garage_dlg() -> Dlg {
             "",
             vec![rlink(25), rlink(26), rlink(27), rlink(28), rlink(13)],
         ),
+        // E8: Entry #69 Active Rival Upset Alert Greeting (Rule 10 staged silent; `pr_w6_swp01`)
+        voiced_entry(
+            &upset_text,
+            "",
+            "",
+            vec![rlink(30), rlink(0), link(19, S_SWP_MSTR_ANY), link(20, S_SWP_APEX_OK), rlink(1), rlink(2), rlink(14)],
+        ),
+        // E9: Entry #69 Living Leaderboards Directory (Rule 10 staged silent; `pr_w6_swp02`, Rule 13 1-chunk/track)
+        voiced_entry(
+            RIXX_BOARDS_SPOKEN,
+            "",
+            "",
+            vec![rlink(31), rlink(32), rlink(33), rlink(34), rlink(13), rlink(14)],
+        ),
+        // E10..E13: Per-track Living Board Telemetry Chunks (1 short chunk per circuit, Rule 13)
+        voiced_entry(&ctx.telos_board, "", "", vec![rlink(3), rlink(30), rlink(13), rlink(14)]),
+        voiced_entry(&ctx.nar_board, "", "", vec![rlink(6), rlink(30), rlink(13), rlink(14)]),
+        voiced_entry(&ctx.onderon_board, "", "", vec![rlink(5), rlink(30), rlink(13), rlink(14)]),
+        voiced_entry(&ctx.dantooine_board, "", "", vec![rlink(4), rlink(30), rlink(13), rlink(14)]),
     ];
 
     let replies = vec![
         reply_node("[Hit the Grid] Choose a Banked NASCAR Swoop Circuit & Race!", "", vec![rlink(2)]),
         reply_node("[Swoop Garage] Buy Bike Chassis & Upgrade Engines / Thrusters / Gyros / Vanes", "", vec![rlink(3)]),
         reply_node("[Paint Shop] Select 3D Racing Livery Paint Scheme (Free)", "", vec![rlink(4)]),
-        reply_node("[RACE] Telos Citadel Skyway Circuit (1 Lap Timed | Beat 0:38.00 | 750 cr)", S_SWP_GO_TEL, vec![]),
-        reply_node("[RACE] Dantooine Khoonda Canyon Run (1 Lap Timed | Beat 0:37.00 | 1,100 cr)", S_SWP_GO_DAN, vec![]),
-        reply_node("[RACE] Onderon Iziz Skyway Circuit (1 Lap Timed | Beat 0:35.50 | 1,600 cr)", S_SWP_GO_OND, vec![]),
-        reply_node("[GRAND PRIX] Nar Shaddaa Neon GP (1 Lap Timed | Beat 0:34.00 | 3,500 cr + Cup!)", S_SWP_GO_NAR, vec![]),
+        reply_node(&ctx.telos_race_reply, S_SWP_GO_TEL, vec![]),
+        reply_node(&ctx.dantooine_race_reply, S_SWP_GO_DAN, vec![]),
+        reply_node(&ctx.onderon_race_reply, S_SWP_GO_OND, vec![]),
+        reply_node(&ctx.nar_race_reply, S_SWP_GO_NAR, vec![]),
         reply_node("[Buy Chassis - 1,200 cr] Aratech 74-Z Interceptor (+38 km/h top speed & tighter grip)", S_SWP_BUY_B1, vec![rlink(5)]),
         reply_node("[Buy Chassis - 3,000 cr] Corellian Zephyr-G Grand Prix (+76 km/h & elite boost)", S_SWP_BUY_B2, vec![rlink(5)]),
         reply_node("[Upgrade Engine] Next Tier (+26 km/h top speed | 450-1,350 cr)", S_SWP_UP_ENG, vec![rlink(5)]),
@@ -4768,9 +5903,15 @@ pub fn build_swoop_garage_dlg() -> Dlg {
         reply_node("[APEX] Onderon No-Limits Legend (Beat 0:26.00 | 4,200 cr + 100 XP)", S_SWP_GO_AOND, vec![]),
         reply_node("[APEX] Nar Shaddaa No-Limits Legend (Beat 0:24.80 | 7,500 cr + 100 XP!)", S_SWP_GO_ANAR, vec![]),
         reply_node("[Livery] Apex Champion Obsidian & Gold (Master Unlock!)", S_SWP_PNT_4, vec![rlink(5)]),
+        // R30..R34: Entry #69 Living Leaderboards & Reclaim Bounties (1 chunk per circuit!)
+        reply_node("[Living Leaderboards & Reclaim Bounties] Check Top-4 Runs & Canon Standings", "", vec![rlink(9)]),
+        reply_node("[Telos Citadel Board] Ov Darum, Requel Sorm, Nikylitis & Your Top 4", "", vec![rlink(10)]),
+        reply_node("[Nar Shaddaa Board] Redros, Nodobo, Queedle & Your Top 4", "", vec![rlink(11)]),
+        reply_node("[Onderon Iziz Board] Jonra Far, M'sadaar, Panar & Your Top 4", "", vec![rlink(12)]),
+        reply_node("[Dantooine Khoonda Board] Kess, Doran, Verr-K & Your Top 4", "", vec![rlink(13)]),
     ];
 
-    wrap_dlg(vec![link(0, S_SWP_IS_CHMP), rlink(1)], entries, replies)
+    wrap_dlg(vec![link(8, S_SWP_UP_ANY), link(0, S_SWP_IS_CHMP), rlink(1)], entries, replies)
 }
 
 /// Parked Ebon Hawk Swoop Bike (`pr_swp_bike`) -- inspect the custom prototype accelerator or race!
@@ -4948,6 +6089,19 @@ pub fn build_marshal_dlg(
     rules: &str,
     go: &str,
 ) -> Dlg {
+    build_marshal_dlg_with_upset(vo_hi, vo_rules, vo_go, hi, rules, go, MARSHAL_TEL_UPSET_SPOKEN)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_marshal_dlg_with_upset(
+    vo_hi: &str,
+    vo_rules: &str,
+    vo_go: &str,
+    hi: &str,
+    rules: &str,
+    go: &str,
+    upset_line: &str,
+) -> Dlg {
     let entries = vec![
         voiced_entry(
             hi,
@@ -4974,6 +6128,13 @@ pub fn build_marshal_dlg(
             S_SWP_GO_AHERE,
             vec![rlink(3)],
         ),
+        // E5: Entry #69 Local Track Rival Upset Alert (Rule 10 staged silent; `pr_w6_swp03..05`)
+        voiced_entry(
+            upset_line,
+            "",
+            "",
+            vec![rlink(0), link(4, S_SWP_MSTR_HERE), link(5, S_SWP_APEX_OK), rlink(1), rlink(2), rlink(3)],
+        ),
     ];
     let replies = vec![
         reply_node("[START RACE] Roll Onto the Drag Strip (1 Lap, Timed!)", "", vec![rlink(2)]),
@@ -4983,7 +6144,7 @@ pub fn build_marshal_dlg(
         reply_node("[MASTER CLASS] Enter Overdrive Gauntlet! (Gear 6, Moving Plasma Gates!)", "", vec![rlink(3)]),
         reply_node("[APEX OVERDRIVE] No-Limits Galactic Legend Gauntlet! (900+ KM/H!)", "", vec![rlink(4)]),
     ];
-    wrap_dlg(vec![rlink(0)], entries, replies)
+    wrap_dlg(vec![link(5, S_SWP_UP_HERE), rlink(0)], entries, replies)
 }
 
 /// Alien Pit Spectator dialogue (`pr_spec_accel` / `pr_spec_turn` / `pr_spec_gear`).
@@ -5508,15 +6669,18 @@ mod tests {
         ] {
             assert!(dlg.ok && dlg.stage == Stage::Done, "{name}");
             for (i, e) in dlg.entries.iter().enumerate() {
-                let is_muted_canonical = matches!(
+                let is_muted_or_staged = matches!(
                     (name, i),
-                    ("pr_flight_deck", 13 | 14) | ("pr_g0t0_econ", 0 | 1) | ("pr_mndo_trl", 0)
+                    ("pr_swp_garage", 8..=13)
+                        | ("pr_flight_deck", 13 | 14)
+                        | ("pr_g0t0_econ", 0 | 1)
+                        | ("pr_mndo_trl", 0)
                 );
                 let vo = res_text(&e.sound);
-                if is_muted_canonical {
-                    assert_eq!(e.no_vo, 1, "{name} E{i} canonical NPC must be muted (no_vo = 1)");
-                    assert_eq!(e.sound_exists, 0, "{name} E{i} canonical NPC sound_exists = 0");
-                    assert!(vo.is_empty(), "{name} E{i} canonical NPC must have empty sound, got {vo}");
+                if is_muted_or_staged {
+                    assert_eq!(e.no_vo, 1, "{name} E{i} muted/staged node must have no_vo = 1");
+                    assert_eq!(e.sound_exists, 0, "{name} E{i} muted/staged node sound_exists = 0");
+                    assert!(vo.is_empty(), "{name} E{i} muted/staged node must have empty sound, got {vo}");
                 } else {
                     assert_eq!(e.no_vo, 0, "{name} E{i} voiced");
                     assert_eq!(e.sound_exists, 1, "{name} E{i} sound_exists");
@@ -6417,6 +7581,246 @@ mod tests {
                 .unwrap_or_else(|e| panic!("{label}: invalid LIP V1.0: {e}"));
             assert!(lip.length > 0.5 && lip.keys.len() >= 4, "{label}: degenerate LIP");
             assert!(lip.curve(0.0).is_some(), "{label}: Lip::curve(0.0) failed");
+        }
+    }
+
+    #[test]
+    fn living_swoop_leaderboards_persist_top4_runs_and_canon_racers_in_extended_globals() {
+        let mut r = make_runner("371nar", 1000);
+        ensure_globals(&mut r);
+
+        // Verify all 43 new PR_SWP_* globals reside strictly in Image::extended (0 vanilla slots!).
+        for key in ALL_LIVING_SWOOP_GLOBALS {
+            let slot = globals::find(&r.server.globals, key.as_bytes()).expect("extended slot registered");
+            assert!(
+                slot >= globals::EXTENDED_SLOT_BASE,
+                "{key} must live in Image::extended (slot={slot})"
+            );
+        }
+
+        // Record 5 valid laps + 1 forfeit on Nar Shaddaa: Top-4 retains strictly the 4 fastest!
+        for t in [39.50, 36.20, 999.0, 33.40, 35.10, 33.10] {
+            record_swoop_result(&mut r, SwoopTrack::NarShaddaaGrandPrix, 1, t);
+        }
+        let runs = player_top_runs_s(&r, SwoopTrack::NarShaddaaGrandPrix);
+        assert_eq!(runs.len(), 4);
+        assert!((runs[0] - 33.10).abs() < 0.02);
+        assert!((runs[1] - 33.40).abs() < 0.02);
+        assert!((runs[2] - 35.10).abs() < 0.02);
+        assert!((runs[3] - 36.20).abs() < 0.02);
+        assert!((player_best_time_s(&r, SwoopTrack::NarShaddaaGrandPrix).unwrap() - 33.10).abs() < 0.02);
+
+        // Living snapshot sorts BOTH original canon KOTOR II pros (Redros, Nodobo, Queedle) AND Top-4 runs!
+        let snap = swoop_leaderboard_snapshot(&r, SwoopTrack::NarShaddaaGrandPrix);
+        let rows = snap.rows(&snap.player_name);
+        assert_eq!(rows.len(), 7);
+        assert!(rows[0].is_player && rows[0].run_slot == Some(1));
+        assert!(rows[1].is_player && rows[1].run_slot == Some(2));
+        assert!(rows.iter().any(|row| row.name == "Redros" && !row.is_player));
+        assert!(rows.iter().any(|row| row.name == "Nodobo" && !row.is_player));
+        assert!(rows.iter().any(|row| row.name == "Queedle" && !row.is_player));
+
+        // Verify all 4 circuits expose authentic canon KOTOR II pros & valid physical minimums.
+        for track in SwoopTrack::ALL {
+            let s = swoop_leaderboard_snapshot(&r, track);
+            let rs = s.rows(&s.player_name);
+            for canon in track.canon_racer_names() {
+                assert!(rs.iter().any(|row| row.name == canon), "{track:?} missing canon {canon}");
+            }
+            assert!(track.min_beatable_standard_s() < track.target_record_s() - 4.0);
+        }
+    }
+
+    #[test]
+    fn rival_comebacks_enforce_shave_bounds_physical_floor_three_tier_cap_and_reclaim_purses() {
+        let mut r = make_runner("211tel", 1000);
+        ensure_globals(&mut r);
+
+        // Win #1 on Telos (37.50 s <= 38.00 s -> +750 cr -> 1750 cr).
+        record_swoop_result(&mut r, SwoopTrack::TelosOrbital, 1, 37.50);
+        assert_eq!(pc_gold(&r), 1750);
+        assert!(active_rival_upset(&r, SwoopTrack::TelosOrbital).is_none());
+
+        // Staying on Telos (`202tel` / `211tel` reload) MUST NOT trigger an instant comeback!
+        assert!(advance_swoop_rival_progression(&mut r, "202tel").is_none());
+        assert!(advance_swoop_rival_progression(&mut r, "211tel").is_none());
+
+        // Traveling across planets triggers Escalating Comebacks 1 -> 2 -> 3 with exact 1000/1750/2500 cr purses!
+        let expected_purses = [1000u32, 1750u32, 2500u32];
+        let travel_modules = ["301nar", "502ond", "601dan"];
+        let mut gold_expected = 1750u32;
+
+        for (idx, (&purse, &dest_mod)) in expected_purses.iter().zip(travel_modules.iter()).enumerate() {
+            let tier = (idx + 1) as u8;
+            let prev_best_s = player_best_time_s(&r, SwoopTrack::TelosOrbital).unwrap();
+            let alert = advance_swoop_rival_progression(&mut r, dest_mod)
+                .unwrap_or_else(|| panic!("tier {tier} comeback must fire upon traveling to {dest_mod}"));
+            assert_eq!(alert.track, SwoopTrack::TelosOrbital);
+            assert_eq!(alert.tier, tier);
+            assert_eq!(alert.reclaim_credits, purse);
+            assert!(alert.headline.starts_with("[TRACK RECORD BROKEN] "));
+            assert!(alert.headline.contains(&format!("{purse} cr!")));
+            assert!(alert.headline.is_ascii());
+
+            // Shave strictly in [0.35 s, 0.85 s] AND strictly >= verified physical minimum!
+            let shave_s = prev_best_s - alert.rival_time_s;
+            assert!(
+                (0.349..=0.851).contains(&shave_s),
+                "tier {tier} shave {shave_s:.3}s out of [0.35, 0.85] range"
+            );
+            assert!(
+                alert.rival_time_s >= SwoopTrack::TelosOrbital.min_beatable_standard_s(),
+                "tier {tier} rival time {:.2}s dipped below physical floor",
+                alert.rival_time_s
+            );
+
+            // Rixx / Kiosk / HoloNet / Marshal upset conditionals flip LIVE to 1!
+            assert_eq!(run_custom_dialogue_script(&mut r, S_HN_SWP_UPSET, 0), Some(Some(1)));
+            assert_eq!(run_custom_dialogue_script(&mut r, S_SWP_UP_ANY, 0), Some(Some(1)));
+            assert_eq!(active_holonet_upset_bulletin(&r), Some(alert.headline.clone()));
+
+            // Launching swoop populates side-channel snapshot with live upset & bounty!
+            launch_swoop_for_runner(&r, SwoopTrack::TelosOrbital, SwoopLeague::Standard);
+            let _ = take_pending_arcade_launch();
+            let mut local_snap = take_pending_swoop_board().expect("pending board populated");
+            assert!(local_snap.rival_reclaim_active);
+            assert_eq!(local_snap.reclaim_bounty_credits, purse);
+            assert!((local_snap.active_record_s(SwoopLeague::Standard) - alert.rival_time_s).abs() < 0.02);
+
+            // Slower Standard lap MUST NOT claim the Standard Reclaim Purse!
+            record_swoop_result(&mut r, SwoopTrack::TelosOrbital, 2, alert.rival_time_s + 0.50);
+            assert_eq!(pc_gold(&r), gold_expected, "slower run must not pay reclaim purse");
+            assert!(active_rival_upset(&r, SwoopTrack::TelosOrbital).is_some());
+
+            // On Tier 1, prove Gear-6 Master Class (30.80 s) MUST NOT claim the Standard Reclaim
+            // Purse, MUST NOT clear PR_SWP_CA_TEL, and MUST NOT pollute Standard Top-4 / best time!
+            if tier == 1 {
+                let runs_before = player_top_runs_s(&r, SwoopTrack::TelosOrbital);
+                let local_master = local_snap.apply_local_run(30.80, SwoopLeague::Master);
+                assert!(!local_master.reclaimed_comeback_bounty);
+                assert!(!local_master.entered_top4);
+                assert!(local_snap.rival_reclaim_active);
+
+                record_swoop_result_league(&mut r, SwoopTrack::TelosOrbital, SwoopLeague::Master, 1, 30.80);
+                // Master pays its own 1,800 cr Master prize once, NEVER the Standard 1,000 cr reclaim purse!
+                gold_expected += SwoopTrack::TelosOrbital.league_prize_credits(SwoopLeague::Master);
+                assert_eq!(pc_gold(&r), gold_expected, "Master run must NOT pay Standard reclaim purse");
+                assert!(
+                    active_rival_upset(&r, SwoopTrack::TelosOrbital).is_some(),
+                    "Master run must NOT clear active Standard comeback PR_SWP_CA_TEL"
+                );
+                assert_eq!(
+                    player_top_runs_s(&r, SwoopTrack::TelosOrbital),
+                    runs_before,
+                    "Master 30.80 s lap must NOT pollute Standard Top-4 leaderboard!"
+                );
+                assert!(
+                    (player_best_time_s(&r, SwoopTrack::TelosOrbital).unwrap() - prev_best_s).abs() < 0.02,
+                    "Master lap must NOT overwrite Standard personal best!"
+                );
+            }
+
+            // Verify consistent #3 -> #2 -> #1 canon comeback progression on Telos!
+            let expected_telos_rival = match tier {
+                1 => "Nikylitis",
+                2 => "Requel Sorm",
+                _ => "Ov Darum",
+            };
+            assert_eq!(alert.rival_name, expected_telos_rival);
+            assert_eq!(local_snap.rows(&local_snap.player_name).len(), 3 + local_snap.player_runs_s.len());
+
+            // Beating the comeback mark in Standard pays exact Reclaim Purse ONCE and clears upset!
+            let winning_lap = alert.rival_time_s - 0.15;
+            let local_out = local_snap.apply_local_run(winning_lap, SwoopLeague::Standard);
+            assert!(local_out.reclaimed_comeback_bounty);
+            assert_eq!(local_out.reclaim_credits_awarded, purse);
+            assert!(!local_snap.rival_reclaim_active, "[R] rematch snapshot must clear claimed bounty");
+            let rematch_out = local_snap.apply_local_run(winning_lap - 0.05, SwoopLeague::Standard);
+            assert!(!rematch_out.reclaimed_comeback_bounty);
+
+            record_swoop_result(&mut r, SwoopTrack::TelosOrbital, 1, winning_lap);
+            gold_expected += purse;
+            assert_eq!(pc_gold(&r), gold_expected, "tier {tier} reclaim purse mismatch");
+            assert!(active_rival_upset(&r, SwoopTrack::TelosOrbital).is_none());
+            assert_eq!(run_custom_dialogue_script(&mut r, S_HN_SWP_UPSET, 0), Some(Some(0)));
+
+            // Repeating another fast run immediately pays ZERO duplicate reclaim credits!
+            record_swoop_result(&mut r, SwoopTrack::TelosOrbital, 1, winning_lap - 0.05);
+            assert_eq!(pc_gold(&r), gold_expected, "repeat run must not double-pay reclaim purse");
+
+            // Return to Telos bucket before next cross-planet jump.
+            let _ = advance_swoop_rival_progression(&mut r, "202tel");
+        }
+
+        // After Tier 3 is cleared, a 4th comeback MUST NEVER trigger (hard 3-tier cap, zero farm)!
+        assert!(advance_swoop_rival_progression(&mut r, "301nar").is_none());
+        assert!(advance_swoop_rival_progression(&mut r, "502ond").is_none());
+        assert_eq!(get_global(&r, GLOBAL_SWOOP_CB_TEL), MAX_RIVAL_COMEBACK_TIERS);
+        assert_eq!(pc_gold(&r), gold_expected);
+
+        // Physical-floor safety check: if Exile already ran at the physical floor (e.g. 29.10 s on
+        // Nar Shaddaa whose floor is 29.00 s), compute_rival_comeback_target_cs returns None!
+        assert_eq!(
+            compute_rival_comeback_target_cs(SwoopTrack::NarShaddaaGrandPrix, 2910, 1),
+            None
+        );
+        // At 29.40 s (0.40 s above 29.00 s floor), Tier 1 clamps cleanly to exact 29.00 s!
+        assert_eq!(
+            compute_rival_comeback_target_cs(SwoopTrack::NarShaddaaGrandPrix, 2940, 1),
+            Some(2900)
+        );
+    }
+
+    #[test]
+    fn swoop_leaderboard_dialogues_and_vo_notes_obey_rules_10_12_and_13() {
+        let mut r = make_runner("211tel", 2000);
+        ensure_globals(&mut r);
+        record_swoop_result(&mut r, SwoopTrack::TelosOrbital, 1, 37.20);
+        let alert = advance_swoop_rival_progression(&mut r, "301nar").expect("telos upset");
+        register_dialogues(&mut r);
+
+        // Verify Rixx garage dialogue (`pr_swp_garage`) E8..E13 + Marshal E5 obey Rule 10 empty
+        // sound, pure ASCII, in-bounds links, and exact verbatim VO manifest parity!
+        let garage = build_swoop_garage_dlg_for(&r);
+        assert_eq!(garage.entries.len(), 14);
+        for (ei, e) in garage.entries.iter().enumerate() {
+            for lk in &e.links {
+                assert!((lk.index as usize) < garage.replies.len(), "garage E{ei} link OOB");
+            }
+            if ei >= 8 {
+                assert_eq!(e.sound, [0; 16], "garage E{ei} must keep sound empty per Rule 10");
+                assert_eq!(e.no_vo, 1);
+                let txt = String::from_utf8_lossy(&e.text.as_ref().unwrap().strings[0].1);
+                assert!(txt.is_ascii());
+            }
+        }
+        let e8_txt = String::from_utf8_lossy(&garage.entries[8].text.as_ref().unwrap().strings[0].1);
+        assert!(e8_txt.contains(RIXX_UPSET_SPOKEN));
+        assert!(e8_txt.contains(&alert.headline));
+        assert!(
+            garage.entries[8].links.iter().any(|lk| lk.index == 2),
+            "pr_swp_garage E8 upset greeting must keep [Paint Shop] reply R2 accessible"
+        );
+        let r3_txt = String::from_utf8_lossy(&garage.replies[3].text.as_ref().unwrap().strings[0].1);
+        assert!(r3_txt.contains("[RECLAIM #1]") && r3_txt.contains("1000 cr Purse!"));
+
+        // Verify Marshal upset hook (`S_SWP_UP_HERE`) activates on 211tel and stays 0 on 371nar!
+        assert_eq!(run_custom_dialogue_script(&mut r, S_SWP_UP_HERE, 0), Some(Some(1)));
+        r.server.module.name = "371nar".to_string();
+        assert_eq!(run_custom_dialogue_script(&mut r, S_SWP_UP_HERE, 0), Some(Some(0)));
+
+        // Verify all 5 Rule 10 VO acting notes have unique <=16 resrefs, >=40 char acting notes,
+        // and zero AI-slop aphorisms.
+        let notes = swoop_leaderboard_vo_notes();
+        assert_eq!(notes.len(), 5);
+        let mut seen = std::collections::HashSet::new();
+        for n in notes {
+            assert!(seen.insert(n.proposed_vo_resref));
+            assert!(n.proposed_vo_resref.len() <= 16);
+            assert!(!n.canonical_no_clone);
+            assert!(n.acting_direction.len() >= 40 && n.acting_direction.is_ascii());
+            assert!(n.line_text.is_ascii() && n.line_text.len() <= 180);
+            assert!(!n.line_text.contains("ask permission"));
         }
     }
 }
