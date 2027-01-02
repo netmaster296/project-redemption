@@ -59685,6 +59685,36 @@ difficulty = 1.00
                 > 0.0,
             "arena_energy_shield cooldown must surface in ForceWheelCastContext"
         );
+        // Opening the Training Arena wheel onto USEABLE ITEMS (which mixes UNLIMITED_ITEM_COUNT
+        // `arena_energy_shield` + consumable medpacs/stims/grenades) must draw cleanly with zero overflow!
+        pt.close_force_wheel_cleanly();
+        pt.arm_force_wheel_hold_open(&rb_pad);
+        assert!(pt.force_wheel.is_open());
+        let arena_ctx = pt.build_force_wheel_context();
+        // Cycle D-Pad Left (hat = 270 deg) from ForceAttack -> UseableItems
+        let mut dpad_l = rb_pad;
+        dpad_l.hat = Some(270);
+        let _ = pt.force_wheel.step_pad(&dpad_l, 0.05, &arena_ctx);
+        assert_eq!(pt.force_wheel.active_page(), ForceWheelPage::UseableItems);
+        let mut arena_bufs = tsl_render::force_wheel::WheelDrawBuffers::default();
+        tsl_render::force_wheel::draw_force_wheel_overlay(
+            &pt.force_wheel,
+            &arena_ctx,
+            None,
+            None,
+            &mut arena_bufs,
+        );
+        assert!(arena_bufs.total_vertices() > 1000);
+        for v in arena_bufs
+            .under
+            .iter()
+            .chain(&arena_bufs.icons)
+            .chain(&arena_bufs.over)
+            .chain(&arena_bufs.text)
+        {
+            assert!(v.pos[0].is_finite() && v.pos[1].is_finite());
+        }
+        pt.close_force_wheel_cleanly();
     }
 
     #[test]

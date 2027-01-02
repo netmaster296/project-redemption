@@ -3970,8 +3970,7 @@ pub fn draw_force_wheel_overlay(
             let fw = measure_text(font, &fp_txt, 9.2, 0.25);
             draw_text(&mut out.text, &mut out.over, font, &fp_txt, WHEEL_CX - fw * 0.5, WHEEL_CY + 8.0, 9.2, text_mid, 0.25);
         } else {
-            let total_charges: u32 = state.item_wedges.iter().map(|i| i.count).sum();
-            let stock_txt = format!("{} ITEMS | {} CHARGES", state.item_wedges.len(), total_charges);
+            let stock_txt = format_item_wheel_stock_summary(&state.item_wedges);
             let sw = measure_text(font, &stock_txt, 8.8, 0.20);
             draw_text(&mut out.text, &mut out.over, font, &stock_txt, WHEEL_CX - sw * 0.5, WHEEL_CY + 2.0, 8.8, emerald, 0.20);
         }
@@ -3991,6 +3990,43 @@ pub fn draw_force_wheel_overlay(
 
     // 5. Bottom 6-Button Mixed Prepared Loadout Strip (`[X] [A] [B] [LT] [RT] [Y]`) + Controls Footer
     draw_wheel_bottom_prepared_strip(state, ctx, alpha, font, icon_atlas, out);
+}
+
+/// Formats the neutral center-hub stock readout for the `UseableItems` page without ever
+/// summing `UNLIMITED_ITEM_COUNT` (`u32::MAX`) into finite consumable charges.
+fn format_item_wheel_stock_summary(item_wedges: &[UseableItemEntry]) -> String {
+    let mut unlimited_cnt: usize = 0;
+    let mut droid_tech_cnt: usize = 0;
+    let mut consumable_cnt: usize = 0;
+    let mut total_charges: u32 = 0;
+    for item in item_wedges {
+        if item.is_unlimited() {
+            if item.count > 0 {
+                unlimited_cnt += 1;
+                if item.kind == UseableItemKind::DroidTech {
+                    droid_tech_cnt += 1;
+                }
+            }
+        } else {
+            consumable_cnt += 1;
+            total_charges = total_charges.saturating_add(item.count);
+        }
+    }
+    if unlimited_cnt > 0 {
+        if droid_tech_cnt == unlimited_cnt {
+            if consumable_cnt > 0 {
+                format!("{unlimited_cnt} TECH | {total_charges} CHARGES")
+            } else {
+                format!("{unlimited_cnt} TECH READY")
+            }
+        } else if consumable_cnt > 0 {
+            format!("{unlimited_cnt} READY | {total_charges} CHARGES")
+        } else {
+            format!("{unlimited_cnt} RECHARGEABLE")
+        }
+    } else {
+        format!("{} ITEMS | {} CHARGES", item_wedges.len(), total_charges)
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -6043,10 +6079,36 @@ mod tests {
             remaining_after: UNLIMITED_ITEM_COUNT,
         }));
 
-        // Compact dock renders cleanly with `[RB] DROID / ITEMS` header & finite geometry!
+        // Neutral hub stock summary MUST exclude UNLIMITED_ITEM_COUNT (u32::MAX) and never panic/wrap!
+        assert_eq!(format_item_wheel_stock_summary(fw.item_wedges()), "4 TECH | 3 CHARGES");
+        assert_eq!(format_item_wheel_stock_summary(&droid_items[..4]), "4 TECH READY");
+        let arena_shield_only = [UseableItemEntry {
+            resref: "arena_energy_shield".to_string(),
+            name: "ENERGY SHIELD".to_string(),
+            short_name: "SHIELD".to_string(),
+            dock_short_name: "SHLD".to_string(),
+            icon_resref: "ii_frarmbnds_001".to_string(),
+            kind: UseableItemKind::EnergyShield,
+            count: UNLIMITED_ITEM_COUNT,
+        }];
+        assert_eq!(format_item_wheel_stock_summary(&arena_shield_only), "1 RECHARGEABLE");
+        let arena_mixed = [arena_shield_only[0].clone(), droid_items[4].clone()];
+        assert_eq!(format_item_wheel_stock_summary(&arena_mixed), "1 READY | 3 CHARGES");
+        assert_eq!(format_item_wheel_stock_summary(&droid_items[4..]), "1 ITEMS | 3 CHARGES");
+
+        // Compact dock AND open Radial Wheel overlay (neutral + highlighted) render cleanly without overflow!
         let mut bufs = WheelDrawBuffers::default();
         draw_compact_prepared_dock(&fw, &ctx, COMPACT_DOCK_DEFAULT_ORIGIN, None, None, &mut bufs);
-        assert!(bufs.total_vertices() > 500);
+        hold_rb_open(&mut fw, &ctx);
+        assert!(fw.is_open());
+        assert_eq!(fw.active_page(), ForceWheelPage::UseableItems);
+        draw_force_wheel_overlay(&fw, &ctx, None, None, &mut bufs);
+        let mut aim = pad_rb();
+        aim.right = (0.0, 0.9);
+        let _ = fw.step_pad(&aim, 0.05, &ctx);
+        assert!(fw.highlighted_item().is_some());
+        draw_force_wheel_overlay(&fw, &ctx, None, None, &mut bufs);
+        assert!(bufs.total_vertices() > 1500);
         for v in bufs.under.iter().chain(&bufs.icons).chain(&bufs.over).chain(&bufs.text) {
             assert!(v.pos[0].is_finite() && v.pos[1].is_finite());
         }
@@ -6430,16 +6492,7 @@ mod tests {
         for page in ForceWheelPage::ALL {
             assert!(page.title().is_ascii() && page.short_tag().is_ascii());
         }
-        for kind in [
-            UseableItemKind::Medpac,
-            UseableItemKind::RepairKit,
-            UseableItemKind::Antidote,
-            UseableItemKind::Stim,
-            UseableItemKind::EnergyShield,
-            UseableItemKind::Grenade,
-            UseableItemKind::WristRocket,
-            UseableItemKind::Mine,
-        ] {
+        for kind in UseableItemKind::ALL {
             assert!(kind.label().is_ascii() && kind.tagline().is_ascii() && kind.fallback_icon_resref().is_ascii());
         }
         for resref in [
