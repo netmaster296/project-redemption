@@ -189,6 +189,38 @@ const _: () = {
 };
 
 // =================================================================================================
+// 0. Entry #107 Engine-Portable Pure Core (Zero KOTOR II ResRefs or `Runner` Types)
+// =================================================================================================
+
+pub mod core {
+    /// Target ambient NPC traffic craft count patrolling the orbital ring by prosperity score.
+    pub const fn prosperity_traffic_count(prosperity: u8) -> usize {
+        match prosperity {
+            0..=29 => 10,
+            30..=59 => 18,
+            60..=84 => 28,
+            _ => 38,
+        }
+    }
+
+    /// Percentage yard discount (`0..=15`) granted by orbital trade volume (`0..=100`).
+    pub const fn prosperity_discount_pct(prosperity: u8) -> u32 {
+        match prosperity {
+            0..=29 => 0,
+            30..=59 => 5,
+            60..=84 => 10,
+            _ => 15,
+        }
+    }
+
+    /// Applies an integer percentage discount (`0..=100`) to a base credit price cleanly.
+    pub const fn effective_discounted_price(base_price: u32, discount_pct: u32) -> u32 {
+        let clamped = if discount_pct > 100 { 100 } else { discount_pct };
+        base_price - (base_price * clamped) / 100
+    }
+}
+
+// =================================================================================================
 // Minimal Pure-Rust 3D Vector Math Helpers (tsl-sim has no glam dependency)
 // =================================================================================================
 
@@ -562,7 +594,7 @@ pub const CITADEL_MODULES: [CitadelModuleSpec; 8] = [
             dock_radius_m: 52.0,
             max_dock_speed_mps: 56.0,
         },
-        summary: "Shadow-side underside salvage drydock beyond public transit. Exchange contraband drop-off and off-ledger ECM and manifold tuner slip.",
+        summary: "Underside salvage drydock outside public transit lanes. Exchange contraband drop-off and off-ledger ECM and manifold tuner bay.",
     },
     CitadelModuleSpec {
         id: CitadelModuleId::IthorianRelay118,
@@ -1211,7 +1243,7 @@ pub const VEHICLE_CATALOG: [VehicleSpec; 6] = [
             engine_nozzles: &[[-1.25, 0.14, 4.15], [1.25, 0.14, 4.15]],
             weapon_hardpoints: &[[-0.78, -0.34, -4.1], [0.78, -0.34, -4.1]],
         },
-        lore_blurb: "3951 BBY Corellian high-thrust interceptor built for aggressive orbital lane running: exposed twin ion-manifold cowls, swept bronze-crimson prow, and neck-snapping sublight burn.",
+        lore_blurb: "Corellian high-thrust runabout built for orbital lane running: exposed twin ion-manifold cowls, swept bronze-crimson prow, and hard sublight acceleration.",
     },
     VehicleSpec {
         id: OrbitalVehicleId::TsfAegisIv,
@@ -1251,7 +1283,7 @@ pub const VEHICLE_CATALOG: [VehicleSpec; 6] = [
     },
     VehicleSpec {
         id: OrbitalVehicleId::ExchangeViperK,
-        manufacturer: "Nar Shaddaa Shadow Yards",
+        manufacturer: "Nar Shaddaa Black-Market Yards",
         name: "Exchange Viper-K Smuggler Skiff",
         callsign_tag: "EXC-VIPERK",
         role: "Stealth-Baffled Contraband Runner",
@@ -1319,7 +1351,7 @@ pub const VEHICLE_CATALOG: [VehicleSpec; 6] = [
             engine_nozzles: &[[-2.20, 0.0, 4.9], [0.0, -0.20, 5.1], [2.20, 0.0, 4.9]],
             weapon_hardpoints: &[[-1.65, -0.25, -4.2], [1.65, -0.25, -4.2]],
         },
-        lore_blurb: "Graceful twin-hulled herdship tender engineered for Telos upper-atmosphere turbulence. Carries oversized deflector shields and silk-smooth repulsor trim.",
+        lore_blurb: "Twin-hulled herdship tender built for Telos upper-atmosphere turbulence. Carries oversized deflector shields and stabilized repulsor trim.",
     },
 ];
 
@@ -1515,20 +1547,20 @@ impl CitadelProsperityTier {
     /// Target ambient NPC traffic craft count patrolling the gridded Citadel highways.
     pub const fn traffic_density_count(self) -> usize {
         match self {
-            Self::AusterityReconstruction => 10,
-            Self::StabilizingPort => 18,
-            Self::BoomingTradeRing => 28,
-            Self::GalacticTradeHub => 38,
+            Self::AusterityReconstruction => core::prosperity_traffic_count(0),
+            Self::StabilizingPort => core::prosperity_traffic_count(30),
+            Self::BoomingTradeRing => core::prosperity_traffic_count(60),
+            Self::GalacticTradeHub => core::prosperity_traffic_count(85),
         }
     }
 
     /// Discount percentage applied at Module 074 Vehicle Yard as trade volume booms.
     pub const fn yard_discount_pct(self) -> u32 {
         match self {
-            Self::AusterityReconstruction => 0,
-            Self::StabilizingPort => 5,
-            Self::BoomingTradeRing => 10,
-            Self::GalacticTradeHub => 15,
+            Self::AusterityReconstruction => core::prosperity_discount_pct(0),
+            Self::StabilizingPort => core::prosperity_discount_pct(30),
+            Self::BoomingTradeRing => core::prosperity_discount_pct(60),
+            Self::GalacticTradeHub => core::prosperity_discount_pct(85),
         }
     }
 }
@@ -1788,9 +1820,10 @@ impl CitadelOrbitalState {
 
     /// Computes the prosperity-discounted credit price of `vehicle` at Module 074 Vehicle Yard.
     pub const fn effective_vehicle_price(&self, vehicle: OrbitalVehicleId) -> u32 {
-        let base = vehicle.spec().price_credits;
-        let disc = self.prosperity_tier().yard_discount_pct();
-        base - (base * disc) / 100
+        core::effective_discounted_price(
+            vehicle.spec().price_credits,
+            self.prosperity_tier().yard_discount_pct(),
+        )
     }
 
     /// Checks if `pos` is within sensor discovery range of any undiscovered outer module.
@@ -2334,7 +2367,7 @@ pub fn format_orbital_grid_report(state: &CitadelOrbitalState) -> String {
         ));
     }
     s.push_str(&format!(
-        "Cycle Assessment: {}\n",
+        "Orbital Supply Assessment: {}\n",
         orbital_cycle_chokepoint_brief(state.prosperity, state.tsf_ops_completed)
     ));
     s
@@ -2368,7 +2401,7 @@ pub fn format_vehicle_yard_catalog(state: &CitadelOrbitalState) -> String {
         ));
     }
     s.push_str(&format!(
-        "Market Cycle: {}\n",
+        "Yard Supply Note: {}\n",
         trade_cycle_pressure_brief(
             state.prosperity,
             state.republic_invest_tier,
@@ -3009,5 +3042,78 @@ mod tests {
         let catalog = format_vehicle_yard_catalog(&st);
         assert!(report.is_ascii() && report.contains(orbital_cycle_chokepoint_brief(75, 2)));
         assert!(catalog.is_ascii() && catalog.contains(trade_cycle_pressure_brief(75, 2, 0)));
+    }
+
+    #[test]
+    fn entry138_rule12_wave5_freeze_and_entry107_core_invariants() {
+        // 1. Entry #107 pure core pricing/traffic math.
+        assert_eq!(core::prosperity_traffic_count(24), 10);
+        assert_eq!(core::prosperity_traffic_count(90), 38);
+        assert_eq!(core::prosperity_discount_pct(65), 10);
+        assert_eq!(core::effective_discounted_price(4000, 15), 3400);
+
+        // 2. Wave 5 VO manifest frozen return arms (8/8 exact verbatim parity per #423).
+        assert_eq!(
+            orbital_cycle_chokepoint_brief(72, 2),
+            "High traffic and purged outer lanes turn Citadel into a thriving hub, yet concentrating every supply corridor on one ring repeats the pre-Mandalorian choke point that drew the last war."
+        );
+        assert_eq!(
+            orbital_cycle_chokepoint_brief(72, 0),
+            "Commercial volume is surging across the outer ring, concentrating credits and shipping on one station before TSF patrol strength has closed the blind spots."
+        );
+        assert_eq!(
+            orbital_cycle_chokepoint_brief(24, 1),
+            "Patrol sweeps have cleared the inner lanes, though rebuilding a single orbital bottleneck still hands the next Outer Rim fleet one clean target."
+        );
+        assert_eq!(
+            orbital_cycle_chokepoint_brief(24, 0),
+            "Rationed traffic keeps Citadel quiet for now, yet the Republic is already funneling Telos's recovery through one exposed orbital spine just as it did before the Mandalorians struck."
+        );
+        assert_eq!(
+            trade_cycle_pressure_brief(60, 0, 2),
+            "Syndicate capital has surged Module 074 ahead of schedule, repeating the Rim boom-and-crash cycle where black-market liquidity outruns the hulls and law meant to hold it."
+        );
+        assert_eq!(
+            trade_cycle_pressure_brief(60, 2, 0),
+            "Republic charters have steadied Module 074's trade lanes, yet every postwar freight boom still prices out local yards the moment the next Core crisis recalls the fleet."
+        );
+        assert_eq!(
+            trade_cycle_pressure_brief(70, 0, 0),
+            "Full docking boards mask the oldest Rim pattern: credits flood an orbital hub after a war, drive pilots to buy speed and armor, and vanish overnight when the next blockade hits."
+        );
+        assert_eq!(
+            trade_cycle_pressure_brief(24, 0, 0),
+            "Thin postwar margins keep Module 074 scraping by, waiting for the same cycle of frontier boom, syndicate siphon, and sudden collapse that emptied these bays after Malachor."
+        );
+
+        // 3. Entry #138 Hardened Rule 12 banned-slop lint across all module & vehicle specs.
+        let banned = [
+            "echo",
+            "wound",
+            "cold fracture",
+            "cold shear",
+            "hollow pull",
+            "unbroken chain",
+            "shadow-side",
+            "shadow yards",
+            "neck-snapping",
+            "silk-smooth",
+            "3951 bby",
+        ];
+        for m in CitadelModuleId::ALL {
+            let sp = m.spec();
+            let low = format!("{} {}", sp.name, sp.summary).to_ascii_lowercase();
+            for b in banned {
+                assert!(!low.contains(b), "module `{}` contains Entry #138 banned phrase `{b}`", sp.code);
+            }
+        }
+        for v in OrbitalVehicleId::PURCHASABLE {
+            let sp = v.spec();
+            let low = format!("{} {} {} {}", sp.manufacturer, sp.name, sp.role, sp.lore_blurb)
+                .to_ascii_lowercase();
+            for b in banned {
+                assert!(!low.contains(b), "vehicle `{}` contains Entry #138 banned phrase `{b}`", sp.name);
+            }
+        }
     }
 }

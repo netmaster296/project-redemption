@@ -323,80 +323,145 @@ pub const OFFICER_MEILIN_KORR_RIG_SPEC: TsfDispatcherRigSpec = TsfDispatcherRigS
     facial_and_hair_spec: "Clean realistic adult East Asian female proportions (zero caricature), sharp composed gaze, natural corneal specular + upper-lid shadow, disciplined dark hair in regulation low chignon with alpha-MASK hair cards and full jaw_g/eye/brow lip-sync rig under headhook.",
 };
 
-// --- Shared Exported Types & `@citadel-grid` Handoff Queue ------------------------------------------
+// --- Entry #107 Engine-Portable Core (Zero KOTOR II ResRefs or `Server`/`Runner` Types) -------------
 
-/// Which Telos Citadel faction the Exile backed for the Restoration Zone surface contract.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TelosSponsor {
-    /// Chodo Habat & the Ithorian Restoration Project (Docking Bay 2 surface shuttles).
-    Ithorians,
-    /// Jana Lorso & Czerka Corporation (Docking Bay 3 surface shuttles).
-    Czerka,
-}
+pub mod core {
+    /// Which Telos Citadel faction the Exile backed for the Restoration Zone surface contract.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum TelosSponsor {
+        /// Chodo Habat & the Ithorian Restoration Project (Docking Bay 2 surface shuttles).
+        Ithorians,
+        /// Jana Lorso & Czerka Corporation (Docking Bay 3 surface shuttles).
+        Czerka,
+    }
 
-impl TelosSponsor {
-    pub fn leader_name(self) -> &'static str {
-        match self {
-            Self::Ithorians => "Chodo Habat",
-            Self::Czerka => "Jana Lorso",
+    impl TelosSponsor {
+        pub fn leader_name(self) -> &'static str {
+            match self {
+                Self::Ithorians => "Chodo Habat",
+                Self::Czerka => "Jana Lorso",
+            }
+        }
+
+        pub fn shuttle_owner_phrase(self) -> &'static str {
+            match self {
+                Self::Ithorians => "the Ithorian",
+                Self::Czerka => "Czerka's",
+            }
+        }
+
+        pub fn docking_bay_label(self) -> &'static str {
+            match self {
+                Self::Ithorians => "Docking Module 126, Bay 2 (Ithorian Restoration)",
+                Self::Czerka => "Docking Module 126, Bay 3 (Czerka Corporation)",
+            }
         }
     }
 
-    pub fn shuttle_owner_phrase(self) -> &'static str {
-        match self {
-            Self::Ithorians => "the Ithorian",
-            Self::Czerka => "Czerka's",
+    /// TSF Anti-Smuggling Orbital Patrol warrant stage (`PR_TSF_PATROL_Q`).
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum TsfPatrolStage {
+        None = 0,
+        Warrant1Active = 1,
+        Warrant1Done = 2,
+        Warrant2Active = 3,
+        Warrant2Done = 4,
+    }
+
+    impl TsfPatrolStage {
+        pub fn from_u8(v: u8) -> Self {
+            match v {
+                1 => Self::Warrant1Active,
+                2 => Self::Warrant1Done,
+                3 => Self::Warrant2Active,
+                4.. => Self::Warrant2Done,
+                _ => Self::None,
+            }
         }
     }
 
-    pub fn shuttle_owner_sentence_start(self) -> &'static str {
-        match self {
-            Self::Ithorians => "The Ithorian",
-            Self::Czerka => "Czerka's",
+    /// Snapshot of TSF Dispatch & Hangar state exported for `@citadel-grid` & HUD/journal consumers.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct TsfDispatchStatus {
+        pub hail_done: bool,
+        pub tsf_hangar_open: bool,
+        pub sponsor: TelosSponsor,
+        pub patrol_stage: TsfPatrolStage,
+        pub tsf_rep: i8,
+        pub exch_rep: i8,
+        pub repub_rep: i8,
+    }
+
+    /// Pure signal bundle for resolving whether Ithorians or Czerka hold the Telos surface charter.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct SponsorSignals {
+        pub tel_control: u8,
+        pub czerka_exch: u8,
+        pub czerka_attack: u8,
+        pub mercs_dead: u8,
+        pub habat: u8,
+        pub moza: u8,
+        pub moza_call: bool,
+        pub shuttle_ready: u8,
+        pub rep_czerka: i8,
+        pub rep_ithorians: i8,
+    }
+
+    /// Resolves the Exile's Citadel Station surface-shuttle sponsor without touching engine state.
+    pub const fn resolve_sponsor_core(s: SponsorSignals) -> TelosSponsor {
+        if s.tel_control == 2 {
+            return TelosSponsor::Czerka;
+        }
+        if s.tel_control == 1 {
+            return TelosSponsor::Ithorians;
+        }
+        if s.czerka_exch >= 23 || (s.czerka_attack >= 1 && s.mercs_dead < 3) {
+            return TelosSponsor::Czerka;
+        }
+        if s.habat >= 8 || s.moza >= 3 || s.moza_call || s.mercs_dead >= 3 || s.shuttle_ready >= 1 {
+            return TelosSponsor::Ithorians;
+        }
+        if s.rep_czerka > s.rep_ithorians.saturating_add(10) {
+            TelosSponsor::Czerka
+        } else {
+            TelosSponsor::Ithorians
         }
     }
 
-    pub fn docking_bay_label(self) -> &'static str {
-        match self {
-            Self::Ithorians => "Docking Module 126, Bay 2 (Ithorian Restoration)",
-            Self::Czerka => "Docking Module 126, Bay 3 (Czerka Corporation)",
+    /// Pure eligibility snapshot for the Post-Polar TSF Orbital Dispatch Hail trigger.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct HailTriggerInput {
+        pub in_ebon_hawk: bool,
+        pub hail_done: bool,
+        pub atris_resolved: bool,
+        pub boarding_active: bool,
+        pub visas_arriving: bool,
+        pub escaped_telos: bool,
+        pub cnpc_freed: bool,
+        pub ebo_background: u8,
+    }
+
+    /// Evaluates whether the Post-Polar TSF stolen-vessel hail may fire right now.
+    pub const fn should_trigger_hail_core(i: HailTriggerInput) -> bool {
+        if i.hail_done || !i.in_ebon_hawk || i.atris_resolved || i.boarding_active || i.visas_arriving {
+            return false;
+        }
+        i.escaped_telos || (i.cnpc_freed && i.ebo_background >= 8)
+    }
+
+    /// Returns `true` when completed TSF orbital interdiction sorties satisfy `warrant` (`1` or `2`).
+    pub const fn is_warrant_sortie_done(completed_sorties: u8, warrant: u8) -> bool {
+        match warrant {
+            1 => completed_sorties >= 1,
+            2 => completed_sorties >= 2,
+            _ => false,
         }
     }
 }
 
-/// TSF Anti-Smuggling Orbital Patrol warrant stage (`PR_TSF_PATROL_Q`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum TsfPatrolStage {
-    None = 0,
-    Warrant1Active = 1,
-    Warrant1Done = 2,
-    Warrant2Active = 3,
-    Warrant2Done = 4,
-}
-
-impl TsfPatrolStage {
-    pub fn from_u8(v: u8) -> Self {
-        match v {
-            1 => Self::Warrant1Active,
-            2 => Self::Warrant1Done,
-            3 => Self::Warrant2Active,
-            4.. => Self::Warrant2Done,
-            _ => Self::None,
-        }
-    }
-}
-
-/// Snapshot of TSF Dispatch & Hangar state exported for `@citadel-grid` & HUD/journal consumers.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct TsfDispatchStatus {
-    pub hail_done: bool,
-    pub tsf_hangar_open: bool,
-    pub sponsor: TelosSponsor,
-    pub patrol_stage: TsfPatrolStage,
-    pub tsf_rep: i8,
-    pub exch_rep: i8,
-    pub repub_rep: i8,
-}
+pub use core::{
+    HailTriggerInput, SponsorSignals, TelosSponsor, TsfDispatchStatus, TsfPatrolStage,
+};
 
 /// Pending orbital launch handoff requested from the `202tel` TSF Back Offices or Shuttle Hangar:
 /// - `0`: none
@@ -456,11 +521,7 @@ pub fn ensure_globals_server(server: &mut Server) {
 /// Returns `true` only when an actual Citadel Orbital TSF Interdiction Patrol sortie has been
 /// completed and recorded in `PR_CIT_TSF_OPS` (`>= 1` for Warrant #1, `>= 2` for Warrant #2).
 pub fn is_patrol_warrant_sortie_completed(server: &Server, warrant: u8) -> bool {
-    match warrant {
-        1 => get_global_server(server, GLOBAL_CIT_TSF_OPS) >= 1,
-        2 => get_global_server(server, GLOBAL_CIT_TSF_OPS) >= 2,
-        _ => false,
-    }
+    core::is_warrant_sortie_done(get_global_server(server, GLOBAL_CIT_TSF_OPS), warrant)
 }
 
 pub fn get_global_server(server: &Server, name: &str) -> u8 {
@@ -521,33 +582,18 @@ pub fn is_tsf_hangar_unlocked(server: &Server) -> bool {
 /// on Telos Citadel Station using verified retail globals (`200TEL_Control` primary + supporting
 /// Telos flags, falling back to signed `PR_REP_CZERKA` vs `PR_REP_ITHOR`).
 pub fn detect_telos_sponsor(server: &Server) -> TelosSponsor {
-    let ctrl = get_global_server(server, RETAIL_TEL_CONTROL);
-    if ctrl == 2 {
-        return TelosSponsor::Czerka;
-    }
-    if ctrl == 1 {
-        return TelosSponsor::Ithorians;
-    }
-    let czerka_exch = get_global_server(server, RETAIL_CZERKA_EXCH);
-    let czerka_atk = get_global_server(server, RETAIL_CZERKA_ATK);
-    let mercs_dead = get_global_server(server, RETAIL_MERCS_DEAD);
-    if czerka_exch >= 23 || (czerka_atk >= 1 && mercs_dead < 3) {
-        return TelosSponsor::Czerka;
-    }
-    let habat = get_global_server(server, RETAIL_HABAT);
-    let moza = get_global_server(server, RETAIL_MOZA);
-    let moza_call = get_bool_server(server, RETAIL_MOZA_CALL);
-    let shuttle_rdy = get_global_server(server, RETAIL_SHUTTLE_RDY);
-    if habat >= 8 || moza >= 3 || moza_call || mercs_dead >= 3 || shuttle_rdy >= 1 {
-        return TelosSponsor::Ithorians;
-    }
-    let rep_cz = signed_rep_get(server, GLOBAL_REP_CZERKA);
-    let rep_ith = signed_rep_get(server, GLOBAL_REP_ITHOR);
-    if rep_cz > rep_ith.saturating_add(10) {
-        TelosSponsor::Czerka
-    } else {
-        TelosSponsor::Ithorians
-    }
+    core::resolve_sponsor_core(SponsorSignals {
+        tel_control: get_global_server(server, RETAIL_TEL_CONTROL),
+        czerka_exch: get_global_server(server, RETAIL_CZERKA_EXCH),
+        czerka_attack: get_global_server(server, RETAIL_CZERKA_ATK),
+        mercs_dead: get_global_server(server, RETAIL_MERCS_DEAD),
+        habat: get_global_server(server, RETAIL_HABAT),
+        moza: get_global_server(server, RETAIL_MOZA),
+        moza_call: get_bool_server(server, RETAIL_MOZA_CALL),
+        shuttle_ready: get_global_server(server, RETAIL_SHUTTLE_RDY),
+        rep_czerka: signed_rep_get(server, GLOBAL_REP_CZERKA),
+        rep_ithorians: signed_rep_get(server, GLOBAL_REP_ITHOR),
+    })
 }
 
 /// Returns a complete read-only snapshot of TSF Dispatch & Hangar state for `@citadel-grid` / UI.
@@ -585,27 +631,17 @@ fn active_module_lower_server(server: &Server) -> String {
 ///   (`262TEL_Atris_End > 0 || 262TEL_Atris_Dead > 0`), during active Exchange boarding
 ///   (`PR_TSF_BOARD == 1`), or while Visas's arrival cutscene (`003EBO_VISAS_ARRIVES == 1`) runs.
 pub fn should_trigger_tsf_hail(server: &Server) -> bool {
-    if get_global_server(server, GLOBAL_TSF_HAIL_DONE) != 0 {
-        return false;
-    }
-    if active_module_lower_server(server) != "003ebo" {
-        return false;
-    }
-    if get_global_server(server, RETAIL_ATRIS_END) > 0
-        || get_global_server(server, RETAIL_ATRIS_DEAD) > 0
-    {
-        return false;
-    }
-    if get_global_server(server, crate::telos_ambush::GLOBAL_TSF_BOARD) != 0 {
-        return false;
-    }
-    if get_bool_server(server, RETAIL_VISAS_ARRIVES) {
-        return false;
-    }
-    let escaped = get_global_server(server, RETAIL_ESCAPE_TELOS) >= 1;
-    let freed_and_space = get_global_server(server, RETAIL_CNPC_FREED) >= 1
-        && get_global_server(server, RETAIL_EBO_BG) >= 8;
-    escaped || freed_and_space
+    core::should_trigger_hail_core(HailTriggerInput {
+        in_ebon_hawk: active_module_lower_server(server) == "003ebo",
+        hail_done: get_global_server(server, GLOBAL_TSF_HAIL_DONE) != 0,
+        atris_resolved: get_global_server(server, RETAIL_ATRIS_END) > 0
+            || get_global_server(server, RETAIL_ATRIS_DEAD) > 0,
+        boarding_active: get_global_server(server, crate::telos_ambush::GLOBAL_TSF_BOARD) != 0,
+        visas_arriving: get_bool_server(server, RETAIL_VISAS_ARRIVES),
+        escaped_telos: get_global_server(server, RETAIL_ESCAPE_TELOS) >= 1,
+        cnpc_freed: get_global_server(server, RETAIL_CNPC_FREED) >= 1,
+        ebo_background: get_global_server(server, RETAIL_EBO_BG),
+    })
 }
 
 /// Returns `true` while the Post-Polar Telos takeoff TSF holocall cutscene (`pr_tsf_hail`,
@@ -2108,36 +2144,35 @@ pub fn build_tsf_hail_dlg(sponsor: TelosSponsor) -> Dlg {
 pub fn build_tsf_hail_dlg_with_speaker(sponsor: TelosSponsor, speaker_tag: &[u8]) -> Dlg {
     let leader = sponsor.leader_name();
     let owner_phrase = sponsor.shuttle_owner_phrase();
-    let owner_sentence = sponsor.shuttle_owner_sentence_start();
     let sponsor_aside = match sponsor {
         TelosSponsor::Ithorians => {
-            "Habat's aides are probably still composing a three-paragraph blessing for the docking terminal"
+            "Habat's aides are probably still drafting a formal voucher for the docking desk"
         }
         TelosSponsor::Czerka => {
-            "Lorso's legal office never misses a chance to remind someone whose credits pay for the fuel"
+            "Lorso's office never misses a chance to remind someone whose credits buy the fuel"
         }
     };
 
     let hub_links = vec![rlink(5), rlink(6), rlink(7), rlink(8), rlink(9)];
 
     let e1_text = format!(
-        "[A brief rhythm of console keystrokes, followed by a clean release chime] Well. That explains why a stolen transponder just climbed off the polar cap at full burn instead of limping toward Nar Shaddaa. Officer Mei-Lin Korr, Citadel Orbital Dispatch. I'm stripping the stolen-vessel lock and marking your vessel cleared to depart. Oh -- and while I have your comm open, {leader} already filed a standing surface-charter clearance under your code. You're authorized to use {owner_phrase} docking-bay shuttles down to the surface freely whenever you dock back at 126."
+        "That explains why a flagged hull climbed off the polar cap at full burn. Officer Mei-Lin Korr, Citadel Dispatch -- Warrant 126-B is cleared, and {leader} already logged a Module 126 shuttle pass for {owner_phrase} bay under your ID."
     );
     let e2_text = format!(
-        "[A quiet, sharp laugh over the carrier wave] Perceptive. Yes -- your impound biometrics matched three seconds after you cleared the ionosphere. Citadel regs still require a logged verbal challenge before I can purge Warrant 126-B off Lieutenant Grenn's board. Officer Mei-Lin Korr, Orbital Dispatch. Stolen-vessel flag stripped; I am marking your vessel cleared to depart. And since you pay attention to how paperwork moves around this ring: {leader} already registered a standing surface-charter authorization under your ID. You're cleared to use {owner_phrase} docking-bay shuttles to go to the surface freely."
+        "Your impound biometrics matched three seconds past the ionosphere, but regs require a logged verbal challenge to purge Warrant 126-B. Officer Mei-Lin Korr -- cleared to depart, and {leader} filed a Module 126 shuttle pass for {owner_phrase} bay."
     );
     let e3_text = format!(
-        "[Her voice stays steady, wholly unbothered by the threat] Save the posturing for the Exchange, pilot -- I keep forty orbital lanes from colliding and I don't trade threats over open telemetry. Officer Mei-Lin Korr, Orbital Dispatch. Your impound biometrics verify, so I'm stripping the stolen-vessel lock and marking your vessel cleared to depart. For what it's worth, {leader} also filed a standing surface-charter clearance under your name. {owner_sentence} docking-bay shuttles in Module 126 are open to you whenever you come back around."
+        "Save the threats for the Exchange; I track forty orbital lanes and don't bargain over open comms. Officer Mei-Lin Korr -- biometrics verify, Warrant 126-B is cleared, and {leader} opened {owner_phrase} Module 126 shuttles to your ID."
     );
     let e4_text = format!(
-        "[A measured pause, then an understated exhale] Spoken like someone who's tired of stations deciding where they're allowed to stand. Officer Mei-Lin Korr, Citadel Orbital Dispatch. I'm purging Warrant 126-B and marking your vessel cleared to depart. Before you jump, though -- {leader} already logged a standing surface-charter authorization under your code. Next time you dock at Module 126, you're cleared to take {owner_phrase} docking-bay shuttles down to the surface freely."
+        "Officer Mei-Lin Korr, Citadel Dispatch -- Warrant 126-B is purged and your departure corridor is green. {leader} also filed a standing Module 126 surface-shuttle pass for {owner_phrase} bay under your code."
     );
     let e6_text = format!(
-        "Oh, you will next time you dock -- {sponsor_aside}. It's just rare to see capable sentients cleared for the surface, and surface-charter clearances route straight through TSF Traffic Control the second they're signed. Figured you'd rather know while your engines are warm."
+        "Oh, you will next time you dock -- {sponsor_aside}; surface-charter clearances route straight through TSF Traffic Control the second they're signed."
     );
 
     let entries = vec![
-        // E0: Flagged stolen vessel hitting Citadel orbital sensor/transponder range
+        // E0: Flagged stolen vessel hitting Citadel orbital sensor/transponder range (FROZEN `pr_tel_vo_kor01`)
         entry_node_vo(
             "[Static breaks across the Ebon Hawk's comm array, sharpening into a crisp, composed voice] Unidentified freighter ascending from Telos polar vector -- hold course. Citadel Orbital Control has your hull transponder flagged under TSF Impound Warrant 126-B: stolen vessel, last logged departing Docking Module 126 without clearance. Identify yourself before I scramble patrol cutters.",
             "",
@@ -2158,7 +2193,7 @@ pub fn build_tsf_hail_dlg_with_speaker(sponsor: TelosSponsor, speaker_tag: &[u8]
         entry_node(&e3_text, S_ACT_HAIL_DS, hub_links.clone()),
         // E4: Undivided (Purple) reply -> sharp recognition + clears flag + sponsor authorization
         entry_node(&e4_text, S_ACT_HAIL_PURP, hub_links.clone()),
-        // E5: Reply to "Why is the TSF informing me about the decisions of its citizens?"
+        // E5: Reply to "Why is the TSF informing me about the decisions of its citizens?" (FROZEN `pr_tel_vo_kor02`)
         entry_node_vo(
             "Because nothing drops through Telos's atmospheric shield grid without crossing my console first. Private bargains belong to citizens; descent vectors, transponder unlocks, and docking-bay flight plans belong to TSF Traffic Control. The minute a sponsor authorizes a shuttle voucher, it hits orbital dispatch before the fuel clamps are even off. I'm just saving you a wasted argument with customs.",
             S_ACT_ASK_CIT,
@@ -2169,11 +2204,11 @@ pub fn build_tsf_hail_dlg_with_speaker(sponsor: TelosSponsor, speaker_tag: &[u8]
         entry_node(&e6_text, S_ACT_ASK_SPN, vec![rlink(5), rlink(7), rlink(8), rlink(9)]),
         // E7: Lore bridge to 202tel TSF HQ Back Offices & Shuttle Hangar
         entry_node(
-            "Entertainment Module 081 -- right behind Lieutenant Grenn's front desk, down the west service corridor past the stacked freight crates. Entertainment 081 is the only module on Citadel Station with bidirectional transit links to both Residential 082 and Docking 126, so our orbital ops wing and patrol shuttle hangar sit straight behind the precinct. Now that your transponder is clean, I've struck those crates off the security hold. Stop by the Back Offices next time you dock -- we've got smuggling corridors that could use capable hands.",
+            "Entertainment Module 081, behind Lieutenant Grenn's desk down the west service corridor. It's the only hub linking both Residential 082 and Docking 126, and I've cleared the staging crates off the security hold for your ID.",
             "",
             vec![rlink(5), rlink(6), rlink(8), rlink(9)],
         ),
-        // E8: Warm departure close -> sets PR_TSF_HAIL_DONE=1, PR_CIT_TSF_OPEN=1, +250 XP, +3 PR_REP_TSF
+        // E8: Warm departure close -> sets PR_TSF_HAIL_DONE=1, PR_CIT_TSF_OPEN=1, +250 XP, +3 PR_REP_TSF (FROZEN `pr_tel_vo_kor03`)
         entry_node_vo(
             "Transponder green, departure corridor clear. Keep your nose clean out there -- and if you want patrol work or shuttle hangar clearance, my desk is past the west service corridor in Entertainment 081. Citadel Dispatch out.",
             S_ACT_HAIL_WARM,
@@ -2182,7 +2217,7 @@ pub fn build_tsf_hail_dlg_with_speaker(sponsor: TelosSponsor, speaker_tag: &[u8]
         ),
         // E9: Curt departure close -> sets PR_TSF_HAIL_DONE=1, PR_CIT_TSF_OPEN=1, +250 XP
         entry_node(
-            "Vector is all yours. Warrant purged; our west service passage in Entertainment 081 is logged open to your ID if you decide TSF patrol bounties spend as well as anyone else's. Citadel Dispatch out.",
+            "Departure corridor is yours and Warrant 126-B is purged. Our west passage in Entertainment 081 stays logged open to your ID if you want patrol work.",
             S_ACT_HAIL_COLD,
             vec![],
         ),
@@ -2193,31 +2228,31 @@ pub fn build_tsf_hail_dlg_with_speaker(sponsor: TelosSponsor, speaker_tag: &[u8]
     let replies = vec![
         // R0: Standard recovery report
         reply_node(
-            "This is the Ebon Hawk's rightful owner. I tracked the ship down to the Restoration Zone and recovered it in the polar region.",
+            "This is the Ebon Hawk's rightful owner. I tracked the ship to the polar region and took it back.",
             "",
             vec![rlink(1)],
         ),
         // R1: Dry pragmatic recovery report
         reply_node(
-            "Call off your cutters, Control. Whoever stole my ship out of Docking 126 ran out of luck in the polar wastes. I'm taking it back.",
+            "Call off your cutters, Control. Whoever stole my ship out of Docking 126 lost it in the polar wastes.",
             "",
             vec![rlink(1)],
         ),
-        // R2: High-INT [Intelligence 15] analytical deduction
+        // R2: High-INT [Intelligence 15] analytical deduction grounded in Docking 126 impound telemetry
         reply_node(
-            "[Intelligence 15] If you picked up my transponder off the polar cap, you already cross-checked the biometric lock against Citadel impound records. You knew who was flying before you hailed me.",
+            "[Intelligence 15] Your sensor board matched my biometric lock against Docking 126 impound logs the second my transponder cleared the polar cap.",
             "",
             vec![rlink(2)],
         ),
         // R3: Brutal / Judgmental Dark Side reaction
         reply_node(
-            "[Dark Side] Scramble your cutters if you feel like drafting condolence notices. TSF lost my ship inside its own docking bay; I settled the debt without your permission.",
+            "[Dark Side] Scramble your cutters if you want to file salvage reports. TSF lost my ship inside its own bay; I settled it myself.",
             "",
             vec![rlink(3)],
         ),
         // R4: Undivided / Purple conviction reaction
         reply_node(
-            "[Undivided] Your warrant belonged to a version of events that is already over. People took this vessel thinking they owned my path, and I reclaimed it. Clear the flag or try to hold me -- either way, I leave this orbit.",
+            "[Undivided] That warrant expired when I took the ship back from the polar plateau. Clear the lock or try to hold me -- I'm leaving orbit either way.",
             "",
             vec![rlink(4)],
         ),
@@ -2265,13 +2300,13 @@ pub fn build_portal_dlg() -> Dlg {
     let entries = vec![
         // E0: Unlocked (PR_TSF_HAIL_DONE >= 1 / PR_CIT_TSF_OPEN >= 1)
         entry_node(
-            "[TSF Service Bulkhead -- Clearance Green] The freight staging crates that sealed Entertainment 081's far-west service passage have been cleared aside on Officer Mei-Lin Korr's dispatch order. Beyond the security arch lie the TSF Headquarters Back Offices and the adjoining TSF Orbital Patrol Shuttle Hangar.",
+            "[TSF Service Bulkhead -- Clearance Green] Freight crates along Entertainment 081's west passage are cleared under Officer Korr's order. Beyond lie the TSF Back Offices and Shuttle Hangar.",
             "",
             vec![rlink(0), rlink(1)],
         ),
         // E1: Sealed before Post-Polar orbital hail
         entry_node(
-            "[TSF Service Bulkhead -- Restricted Freight Staging] Heavy cargo crates and a TSF orbital-security bulkhead seal this west corridor behind Lieutenant Grenn's precinct. A diagnostic plaque reads: 'RESTRICTED -- TSF ORBITAL OPERATIONS & SHUTTLE HANGAR. CLEARANCE DENIED: ACTIVE IMPOUND / TRANSPONDER HOLD.'",
+            "[TSF Service Bulkhead -- Sealed] Cargo crates block the west corridor behind Grenn's precinct. Plaque reads: 'TSF ORBITAL OPS & SHUTTLE HANGAR -- CLEARANCE DENIED: TRANSPONDER HOLD.'",
             "",
             vec![rlink(2)],
         ),
@@ -2311,17 +2346,18 @@ pub fn build_korr_office_dlg_with_orbital(
     );
 
     let e0_text = format!(
-        "Look who finally walked past the staging crates. Welcome to the quiet half of TSF Headquarters -- Officer Mei-Lin Korr, live and without carrier static. Your transponder's still clean, and {leader}'s standing surface shuttle pass at {bay} is logged green. What brings you behind the curtain?"
+        "Officer Mei-Lin Korr -- live and without carrier static. Your transponder is green, and {leader}'s shuttle pass at {bay} is logged active; what do you need?"
     );
     let e1_dark = format!(
-        "You made it past the crates without threatening a single customs droid -- I'm impressed. Officer Mei-Lin Korr. Your transponder is clean and {leader}'s shuttle voucher at {bay} is still active. If you're here for patrol bounties rather than picking fights with traffic control, talk."
+        "You made it past the staging crates without threatening a customs droid. Officer Mei-Lin Korr -- your pass at {bay} is still active; talk if you want patrol work."
     );
     let e11_int = format!(
-        "Look who finally walked past the staging crates -- the one who caught my biometric cross-check before I even finished the hail. Welcome to the quiet half of TSF Headquarters. Officer Mei-Lin Korr, live and without carrier static. Your transponder's green, and {leader}'s standing shuttle pass at {bay} is logged on the board. What brings you behind the curtain?"
+        "The pilot who caught my biometric cross-check before I finished the hail. Officer Mei-Lin Korr -- your transponder and {leader}'s pass at {bay} are green; what brings you back here?"
     );
     let e12_purp = format!(
-        "Look who finally walked past the staging crates -- still refusing to let any station decide where you stand. Officer Mei-Lin Korr, live and without carrier static. Your transponder is clean and {leader}'s standing shuttle clearance at {bay} is still green. What brings you into the Back Offices?"
+        "Still refusing to let station rules set your course. Officer Mei-Lin Korr -- your transponder and {leader}'s shuttle pass at {bay} are active; what do you need?"
     );
+    // FROZEN WAVE 5 (`pr_w5_kor02..05`) -- DO NOT MODIFY!
     let e16_int_cycle = format!(
         "[She studies the orbital ring projection for a long beat, then gives a dry, impressed nod] That's the memo Lieutenant Grenn hates reading twice. {cycle_brief} I can't redraw the Republic's trade routes from a back office, Exile -- all I can do is make sure our cutters reach Docking 126 faster than the next syndicate or warship does. Still... it's rare to meet a pilot who sees the pattern before the alarms sound."
     );
@@ -2348,7 +2384,7 @@ pub fn build_korr_office_dlg_with_orbital(
         entry_node(&e1_dark, "", main_links.clone()),
         // E2: Canon Citadel Station urban/transit hub explanation (082 <-> 081 <-> 126)
         entry_node(
-            "Pure geometry. Look at how Citadel Station's rapid-transit ring actually runs: Residential Module 082 only connects to Entertainment Module 081 -- you cannot ride straight from Residential to the docks. Entertainment 081 is the station's sole bidirectional transfer hub, linking straight into Residential 082 on one arc and Docking Module 126 on the other. Putting TSF Headquarters and our patrol shuttle hangar right behind 081 cuts response time to every deck and docking lane in half. Grenn runs the public precinct out front; we run orbital traffic and rapid-scramble cutters back here.",
+            "Pure geometry: Residential 082 only connects to Entertainment 081, which is the sole hub linking both 082 and Docking 126. Putting our ops floor and patrol hangar behind 081 cuts cutter response time in half.",
             S_ACT_TOPO_READ,
             vec![
                 clink(13, S_CHK_KORR_WIS),
@@ -2359,11 +2395,11 @@ pub fn build_korr_office_dlg_with_orbital(
         ),
         // E3: Patrol Warrant #1 briefing
         entry_node(
-            "Good timing. Exchange courier skiffs have been ghosting commercial ore barges along the Docking 126 to Entertainment 081 orbital corridor -- cutting transponders inside the sensor shadow of the transfer pylons. I need a sharp pilot to run Warrant One: sweep the 126-to-081 corridor, log or disable the ghost runners, and report back here or file telemetry through the Operations Terminal. Pays six hundred Republic credits and buys you real weight with TSF command.",
+            "Exchange skiffs are tailgating ore barges along the 126-to-081 lane and dropping transponders inside the transfer pylon blind spots. Sweep the lane under Warrant One and disable the runners for six hundred credits.",
             "",
             vec![rlink(8), rlink(9)],
         ),
-        // E4: Warrant #1 accepted confirmation
+        // E4: Warrant #1 accepted confirmation (FROZEN `pr_tel_vo_kor04`)
         entry_node_vo(
             "Warrant One logged on your ID. Our Orbital Operations Terminal right across the deck has the transponder drift vectors, and the Shuttle Hangar through the north blast arch is cleared for your launch whenever you're ready.",
             S_ACT_PAT1_ACC,
@@ -2372,7 +2408,7 @@ pub fn build_korr_office_dlg_with_orbital(
         ),
         // E5: Warrant #1 completion debrief
         entry_node(
-            "Telemetry verified -- clean work. Two Exchange runners grounded and three commercial barges docked without losing a crate. Six hundred credits transferred, and I'm bumping your standing on Lieutenant Grenn's and Republic Logistics' rosters. Come back when you're ready for the outer-ring warrant.",
+            "Telemetry verified -- two Exchange runners grounded and three ore barges docked intact. Six hundred credits wired to your account, and your standing with TSF and Republic Logistics is updated.",
             S_ACT_PAT1_FIN,
             vec![
                 clink(13, S_CHK_KORR_WIS),
@@ -2382,17 +2418,17 @@ pub fn build_korr_office_dlg_with_orbital(
         ),
         // E6: Patrol Warrant #2 briefing
         entry_node(
-            "The Exchange didn't take kindly to losing the inner lane. Now they're running spoofed Republic diplomatic transponders outside the main ring -- trying to slip heavy contraband past Citadel customs before the Restoration cargo ships arrive. Warrant Two authorizes full interdiction along the outer orbital grid. A thousand credits on clearance, and it will put real teeth into TSF's hold on the station.",
+            "Now the Exchange is running spoofed Republic diplomatic transponders outside the main ring to slip heavy contraband past customs. Warrant Two authorizes full outer-ring interdiction for a thousand credits.",
             "",
             vec![rlink(10), rlink(9)],
         ),
         // E7: Warrant #2 accepted confirmation
         entry_node(
-            "Warrant Two is live. Watch your corners around the outer trade pylons -- those skiffs fly stripped-down engines and they won't surrender for a polite hail. Hangar Bay is open whenever you're strapped in.",
+            "Warrant Two is live. Watch the outer trade pylons -- those stripped-down skiffs won't stand down for a hail; Hangar Bay is open.",
             S_ACT_PAT2_ACC,
             vec![rlink(7)],
         ),
-        // E8: Warrant #2 completion debrief (verbatim bespoke VO `pr_tel_vo_kor06` preserved!)
+        // E8: Warrant #2 completion debrief (FROZEN `pr_tel_vo_kor06`)
         entry_node_vo(
             "Every spoofed transponder just went dark across the outer arc. That's the cleanest orbital grid Citadel has seen since the Mandalorian Wars ended. One thousand credits wired to your account, and Citadel Security owes you one. Whenever you fly out of this hangar, TSF lanes are yours.",
             S_ACT_PAT2_FIN,
@@ -2405,7 +2441,7 @@ pub fn build_korr_office_dlg_with_orbital(
         ),
         // E9: All patrol warrants complete status
         entry_node(
-            "The main smuggling lanes are running clean thanks to you. The Shuttle Hangar north of here stays open to your transponder -- fly free-roam patrols anytime or check the Operations Terminal for station traffic feeds.",
+            "The main smuggling lanes are clear thanks to your sweeps. The north Shuttle Hangar stays open to your transponder for free-roam launches.",
             "",
             vec![
                 clink(13, S_CHK_KORR_WIS),
@@ -2413,7 +2449,7 @@ pub fn build_korr_office_dlg_with_orbital(
                 rlink(7),
             ],
         ),
-        // E10: Shuttle Hangar overview
+        // E10: Shuttle Hangar overview (FROZEN `pr_tel_vo_kor05`)
         entry_node_vo(
             "Through the north pressurized arch. We keep three patrol craft fueled on deck -- including our Aegis-IV interceptor cutter. Once you're flying your own orbital craft around the Citadel grid, you can dock and scramble directly through Entertainment 081 without touching the public transit cars.",
             "",
@@ -2426,23 +2462,23 @@ pub fn build_korr_office_dlg_with_orbital(
         entry_node(&e12_purp, "", main_links),
         // E13: Warrant #1 still awaiting orbital sortie telemetry
         entry_node(
-            "My sensor board shows Warrant One still live on the 126-to-081 lane with zero confirmed interdictions yet. Head north through the blast vestibule to the Shuttle Hangar Launch Terminal and scramble a patrol cutter first -- once Orbital Control logs the disabled runners, come back for your payout.",
+            "Warrant One shows zero confirmed interdictions on the 126-to-081 lane. Scramble a patrol cutter from the north Shuttle Hangar first, then return once telemetry logs the disabled runners.",
             "",
             vec![rlink(7)],
         ),
         // E14: Warrant #2 still awaiting orbital sortie telemetry
         entry_node(
-            "Those spoofed diplomatic transponders are still running hot across the outer ring. Scramble out of the north Shuttle Hangar and break their flight first -- TSF Finance won't release a thousand-credit bounty without verified interdiction telemetry.",
+            "Those spoofed diplomatic transponders are still active on the outer ring. Scramble from the north Shuttle Hangar first -- Finance won't release a thousand credits without interdiction logs.",
             "",
             vec![rlink(7)],
         ),
-        // E15: [Wisdom 14] Exile Cycles empathy response (Rule 10: sound == [0; 16], Escape-safe via R13)
+        // E15: [Wisdom 14] Exile Cycles empathy response (FROZEN WAVE 5 `pr_w5_kor01`)
         entry_node(
             "[Mei-Lin's hand stills over the transponder board; the crisp dispatcher cadence softens by a degree] Most pilots only notice the fines and the red lights. You're right. Half the people riding those transit cars think the war ended when Malak fell, or when the Mandalorians broke. They don't sit in a dark room watching freight traffic thin out every time a Rim relay goes quiet. You keep the locks tight because once panic hits a ring station, there's nowhere for anyone to run.",
             "",
             vec![clink(14, S_CHK_KORR_INT), rlink(6), rlink(7)],
         ),
-        // E16: [Intelligence 15] Exile Cycles chokepoint synthesis (Rule 10: sound == [0; 16], Escape-safe via R14)
+        // E16: [Intelligence 15] Exile Cycles chokepoint synthesis (FROZEN WAVE 5 `pr_w5_kor02..05`)
         entry_node(
             &e16_int_cycle,
             "",
@@ -2465,7 +2501,7 @@ pub fn build_korr_office_dlg_with_orbital(
         ),
         // R2: Warrant #1 report complete (stage 1)
         reply_node(
-            "[Debrief Warrant #1] I've cleared the ghost-transponder Exchange couriers along the 126-to-081 lane.",
+            "[Debrief Warrant #1] I've cleared the unflagged-transponder Exchange couriers along the 126-to-081 lane.",
             "",
             vec![rlink(5)],
         ),
@@ -2497,15 +2533,15 @@ pub fn build_korr_office_dlg_with_orbital(
         reply_node("Remind me how to launch Warrant One against the 126-to-081 runners.", "", vec![rlink(13)]),
         // R12: Warrant #2 active, sortie not yet flown
         reply_node("Remind me where to scramble for Warrant Two on the outer ring.", "", vec![rlink(14)]),
-        // R13: [Wisdom 14] Paired WIS Cycles reflection (Escape-safe commit directly on reply node!)
+        // R13: [Wisdom 14] Grounded in freight-traffic & Rim-relay board evidence (Escape-safe commit!)
         reply_node(
-            "[Wisdom 14] You tighten every lane around Entertainment 081 because you feel how fragile this peace is. Behind the calm voice on the comm, you're listening for the next fleet.",
+            "[Wisdom 14] You lock down every Entertainment 081 lane because you watch freight counts drop whenever an Outer Rim relay goes dark. You're waiting for the next fleet.",
             S_ACT_KORR_WIS,
             vec![rlink(15)],
         ),
-        // R14: [Intelligence 15] Paired INT Cycles synthesis (Escape-safe commit directly on reply node!)
+        // R14: [Intelligence 15] Grounded in Module 081 supply choke-point logistics (Escape-safe commit!)
         reply_node(
-            "[Intelligence 15] Rebuilding Citadel's entire transit and supply grid through one central choke point repeats the pre-Mandalorian Republic's exact mistake. Every time the Republic centralizes an Outer Rim lifeline, the next war starts by cutting it.",
+            "[Intelligence 15] Funneling all Citadel transit and supply through Module 081 repeats the pre-Mandalorian choke point. Centralize one Rim hub, and the next fleet cuts it first.",
             S_ACT_KORR_INT,
             vec![rlink(16)],
         ),
@@ -2535,7 +2571,7 @@ pub fn build_ops_terminal_dlg(status: TsfDispatchStatus) -> Dlg {
 pub fn build_ops_terminal_dlg_with_dossier(status: TsfDispatchStatus, dossier_summary: &str) -> Dlg {
     let patrol_label = match status.patrol_stage {
         TsfPatrolStage::None => "NONE ASSIGNED (Warrant #1 Available)",
-        TsfPatrolStage::Warrant1Active => "ACTIVE -- Warrant #1: 126-to-081 Ghost Transponder Sweep",
+        TsfPatrolStage::Warrant1Active => "ACTIVE -- Warrant #1: 126-to-081 Unflagged Transponder Sweep",
         TsfPatrolStage::Warrant1Done => "CLEARED -- Warrant #1 Complete (Warrant #2 Available)",
         TsfPatrolStage::Warrant2Active => "ACTIVE -- Warrant #2: Outer-Ring Blockade Interdiction",
         TsfPatrolStage::Warrant2Done => "ALL PRIORITY WARRANTS CLEARED -- Sector Green",
@@ -2547,7 +2583,7 @@ pub fn build_ops_terminal_dlg_with_dossier(status: TsfDispatchStatus, dossier_su
         "CLEARED -- WARRANT 126-B PURGED"
     };
     let e0_text = format!(
-        "[TSF ORBITAL OPERATIONS TERMINAL -- ENTERTAINMENT MODULE 081] Transponder ID: EBON HAWK [{dock_banner}]. Surface Charter: {} ({}). TSF Standing: {:+} | Exchange Standing: {:+}. Active Patrol Status: {}.",
+        "[TSF OPS TERMINAL -- MOD 081] Hull: EBON HAWK [{dock_banner}]. Charter: {} ({}). TSF {:+} | Exchange {:+}. Patrol: {}.",
         status.sponsor.leader_name(),
         status.sponsor.docking_bay_label(),
         status.tsf_rep,
@@ -2576,55 +2612,55 @@ pub fn build_ops_terminal_dlg_with_dossier(status: TsfDispatchStatus, dossier_su
         ),
         // E1: Citadel Station Transit Hub & Scramble Doctrine readout
         entry_node(
-            "[CITADEL STATION RAPID-TRANSIT TOPOLOGY -- TSF SCRAMBLE DOCTRINE] Ring Layout: [Residential Module 082] <--> [Entertainment Module 081 -- TSF HQ & SHUTTLE HANGAR] <--> [Docking Module 126]. Residential 082 maintains ZERO direct public transit to Docking 126; every civilian transfer routes through Entertainment 081. Positioning TSF Orbital Operations and the rapid-scramble Shuttle Hangar behind Module 081 provides symmetric two-way response to both inner residential security and outer docking interdiction.",
+            "[TRANSIT TOPOLOGY -- MOD 081] Ring Spine: 082 <-> 081 (TSF HQ & Hangar) <-> 126. Residential 082 has no direct rail to Docking 126, giving Module 081 symmetric scramble coverage to both arcs.",
             S_ACT_TOPO_READ,
             vec![rlink(7)],
         ),
         // E2: [Computer Use 10] Smuggling corridor triangulation bonus
         entry_node(
-            "[COMPUTER USE SUCCESS -- SENSOR GRID RECALIBRATED] Cross-correlating freight manifest timestamps between Docking 126 and Entertainment 081 exposes three recurring transponder-drop blind spots behind the outer transfer pylons. Automated TSF beacon alerts uploaded to Officer Korr's board (+200 XP, +4 TSF Standing, -3 Exchange Standing).",
+            "[SENSOR GRID RECALIBRATED] Comparing 126-to-081 freight timestamps exposed three transponder-drop blind spots behind the transfer pylons. Alerts uploaded to Korr's board (+200 XP, +4 TSF, -3 Exchange).",
             S_ACT_OPS_CMP,
             vec![rlink(7)],
         ),
         // E3: Accept Warrant #1 via terminal
         entry_node(
-            "[PATROL DISPATCH] Warrant #1 (Docking-126 Ghost Transponder Sweep) assigned to your flight credentials. Proceed north into the TSF Shuttle Hangar to launch orbital interdiction, then return here once telemetry confirms the runners disabled.",
+            "[PATROL DISPATCH] Warrant #1 (126-to-081 Unflagged Transponder Sweep) logged to your ID. Launch from the north Shuttle Hangar and return once runners are disabled.",
             S_ACT_PAT1_ACC,
             vec![rlink(7)],
         ),
         // E4: Upload Warrant #1 telemetry
         entry_node(
-            "[TELEMETRY VERIFIED] Warrant #1 exchange-runner signatures confirmed disabled. TSF bounty (600 credits) disbursed and Republic orbital stability updated.",
+            "[TELEMETRY VERIFIED] Warrant #1 Exchange runners confirmed disabled. Bounty (600 cr) disbursed and orbital patrol logs updated.",
             S_ACT_PAT1_FIN,
             vec![rlink(7)],
         ),
         // E5: Accept Warrant #2 via terminal
         entry_node(
-            "[PATROL DISPATCH] Warrant #2 (Outer-Ring Blockade Interdiction) assigned to your flight credentials. Hangar Bay clearance is active for immediate orbital scramble.",
+            "[PATROL DISPATCH] Warrant #2 (Outer-Ring Blockade Interdiction) logged to your ID. North Hangar Bay clearance is active for immediate scramble.",
             S_ACT_PAT2_ACC,
             vec![rlink(7)],
         ),
         // E6: Upload Warrant #2 telemetry
         entry_node(
-            "[TELEMETRY VERIFIED] Warrant #2 spoofed diplomatic transponders neutralized across the outer Citadel ring. TSF bounty (1,000 credits) disbursed.",
+            "[TELEMETRY VERIFIED] Warrant #2 spoofed diplomatic transponders neutralized on the outer ring. Bounty (1,000 cr) disbursed.",
             S_ACT_PAT2_FIN,
             vec![rlink(7)],
         ),
         // E7: Orbital Grid & Hangar Link status
         entry_node(
-            "[TSF ORBITAL GRID INTERFACE] Entertainment 081 Shuttle Hangar Gate: OPEN -- CLEARANCE GREEN. Patrol berths 1-3 green for rapid scramble across the Citadel Orbital Grid (Residential 082, Entertainment 081, Docking 126, and outer orbital modules). Use the Shuttle Hangar Launch Terminal north of this bay to queue immediate flight departure.",
+            "[ORBITAL GRID INTERFACE] Mod 081 Shuttle Hangar: OPEN. Berths 1-3 are green for scramble across 082, 081, 126, and outer orbital modules via the north Launch Terminal.",
             "",
             vec![rlink(7)],
         ),
         // E8: Warrant #1 awaiting sortie completion
         entry_node(
-            "[PATROL TELEMETRY PENDING] Warrant #1 is active, but zero completed orbital interdiction sorties are logged under your transponder. Proceed north into the TSF Shuttle Hangar and launch the patrol cutter to intercept the Exchange runners.",
+            "[TELEMETRY PENDING] Warrant #1 shows zero completed interdiction sorties. Launch a patrol cutter from the north Shuttle Hangar first.",
             "",
             vec![rlink(7)],
         ),
         // E9: Warrant #2 awaiting sortie completion
         entry_node(
-            "[PATROL TELEMETRY PENDING] Warrant #2 is active, but outer-ring blockade telemetry has not yet cleared Orbital Control. Launch from the north Shuttle Hangar to neutralize the spoofed diplomatic runners first.",
+            "[TELEMETRY PENDING] Warrant #2 outer-ring telemetry has not cleared Orbital Control. Launch from the north Shuttle Hangar to break the spoofed runners first.",
             "",
             vec![rlink(7)],
         ),
@@ -2644,7 +2680,7 @@ pub fn build_ops_terminal_dlg_with_dossier(status: TsfDispatchStatus, dossier_su
             vec![rlink(2)],
         ),
         reply_node(
-            "[Accept Patrol Warrant #1] Docking-126 Ghost Transponder Sweep (600 cr)",
+            "[Accept Patrol Warrant #1] Docking-126 Unflagged Transponder Sweep (600 cr)",
             "",
             vec![rlink(3)],
         ),
@@ -2693,7 +2729,7 @@ pub fn build_ops_terminal_dlg_with_dossier(status: TsfDispatchStatus, dossier_su
 
 pub fn build_hangar_terminal_dlg(status: TsfDispatchStatus) -> Dlg {
     let e0_text = format!(
-        "[TSF SHUTTLE HANGAR BAY -- ENTERTAINMENT MODULE 081] Containment field: NOMINAL. TSF Standing: {:+} | Surface Charter: {}. Docked craft: (1) TSF Aegis-IV Patrol Cutter [Berth Center -- Scramble Ready], (2) TSF Rapid-Response Shuttle 'Citadel-Two' [West Pad], (3) TSF Rapid-Response Shuttle 'Citadel-Three' [East Pad]. Orbital launch corridors to Docking 126, Residential 082, and the Outer Citadel Grid are green.",
+        "[TSF HANGAR BAY -- MOD 081] Field: NOMINAL | TSF {:+} | Charter: {}. Deck craft: Aegis-IV Cutter [Center] + Shuttles Citadel-Two/Three; launch lanes green.",
         status.tsf_rep,
         status.sponsor.docking_bay_label(),
     );
@@ -2709,17 +2745,17 @@ pub fn build_hangar_terminal_dlg(status: TsfDispatchStatus) -> Dlg {
             ],
         ),
         entry_node(
-            "[LAUNCH QUEUED -- CITADEL ORBITAL GRID] Entertainment 081 TSF Shuttle Hangar departure vector locked. Magnetic containment field cycling for orbital free-roam egress.",
+            "[LAUNCH QUEUED -- ORBITAL GRID] Mod 081 departure vector locked. Containment field cycling for free-roam egress.",
             S_ACT_LAUNCH_FR,
             vec![],
         ),
         entry_node(
-            "[SCRAMBLE QUEUED -- WARRANT #1 INTERDICTION] Patrol Cutter flight path locked onto the Docking 126 to Entertainment 081 smuggling corridor. Launch beacon transmitted to Citadel Orbital Control.",
+            "[SCRAMBLE QUEUED -- WARRANT #1] Patrol Cutter locked onto the 126-to-081 smuggling corridor. Launch beacon transmitted to Orbital Control.",
             S_ACT_LAUNCH_P1,
             vec![],
         ),
         entry_node(
-            "[SCRAMBLE QUEUED -- WARRANT #2 INTERDICTION] Patrol Cutter flight path locked onto the outer Citadel orbital ring. Weapons hot; launch beacon transmitted to Citadel Orbital Control.",
+            "[SCRAMBLE QUEUED -- WARRANT #2] Patrol Cutter locked onto the outer Citadel orbital ring. Launch beacon transmitted to Orbital Control.",
             S_ACT_LAUNCH_P2,
             vec![],
         ),
@@ -2732,7 +2768,7 @@ pub fn build_hangar_terminal_dlg(status: TsfDispatchStatus) -> Dlg {
             vec![rlink(1)],
         ),
         reply_node(
-            "[Scramble Patrol Cutter -- Warrant #1] Sweep 126-to-081 Ghost Transponders",
+            "[Scramble Patrol Cutter -- Warrant #1] Sweep 126-to-081 Unflagged Transponders",
             "",
             vec![rlink(2)],
         ),
@@ -2751,17 +2787,17 @@ pub fn build_hangar_terminal_dlg(status: TsfDispatchStatus) -> Dlg {
 
 pub fn build_deck_officer_dlg(status: TsfDispatchStatus) -> Dlg {
     let rep_comment = if status.tsf_rep >= 15 {
-        "Word travels fast on a small flight deck -- Officer Korr says you fly cleaner than half our reservists. Cutters are topped off whenever you need a launch."
+        "Officer Korr says you fly cleaner than half our reservists. Cutters are fueled whenever you need a launch."
     } else if status.tsf_rep <= -10 {
-        "Officer Korr signed your hangar clearance, so I won't touch your pass. Just don't ding the paint on my Aegis-IV."
+        "Officer Korr signed your hangar clearance, so I won't touch your pass. Just don't ding the Aegis-IV."
     } else {
-        "Watch the yellow deck lines -- containment field runs hot when we're turning shuttles between Entertainment 081 and Docking 126."
+        "Watch the yellow deck lines -- containment runs hot when we're cycling shuttles between 081 and 126."
     };
 
     let entries = vec![
         entry_node(rep_comment, "", vec![rlink(0), rlink(1)]),
         entry_node(
-            "Three rapid-response berths right behind the busiest transit hub on Citadel Station. Residential 082 funnels straight through 081, Docking 126 links straight back to 081, and from this bay a patrol cutter hits either module's approach lane in forty seconds flat. Exchange runners hate this hangar more than Grenn's holding cells.",
+            "Three rapid-response berths straight behind the main transit hub. Residential 082 and Docking 126 both feed into 081, so a cutter reaches either approach lane in forty seconds flat.",
             "",
             vec![rlink(1)],
         ),
@@ -3927,5 +3963,146 @@ mod tests {
             !is_telos_takeoff_holocall_active(&r_bg.server),
             "skybox must drop back to false immediately after holocall teardown"
         );
+    }
+
+    #[test]
+    fn entry138_rule12_13_wave5_freeze_and_entry107_core_invariants() {
+        // 1. Entry #107 pure core predicates work cleanly without engine state.
+        assert_eq!(
+            core::resolve_sponsor_core(SponsorSignals {
+                tel_control: 2,
+                czerka_exch: 0,
+                czerka_attack: 0,
+                mercs_dead: 0,
+                habat: 9,
+                moza: 4,
+                moza_call: true,
+                shuttle_ready: 1,
+                rep_czerka: -10,
+                rep_ithorians: 40,
+            }),
+            TelosSponsor::Czerka
+        );
+        assert!(!core::should_trigger_hail_core(HailTriggerInput {
+            in_ebon_hawk: true,
+            hail_done: false,
+            atris_resolved: false,
+            boarding_active: true,
+            visas_arriving: false,
+            escaped_telos: true,
+            cnpc_freed: true,
+            ebo_background: 8,
+        }));
+        assert!(core::should_trigger_hail_core(HailTriggerInput {
+            in_ebon_hawk: true,
+            hail_done: false,
+            atris_resolved: false,
+            boarding_active: false,
+            visas_arriving: false,
+            escaped_telos: true,
+            cnpc_freed: false,
+            ebo_background: 0,
+        }));
+        assert!(!core::is_warrant_sortie_done(0, 1));
+        assert!(core::is_warrant_sortie_done(1, 1));
+        assert!(!core::is_warrant_sortie_done(1, 2));
+        assert!(core::is_warrant_sortie_done(2, 2));
+
+        // 2. Wave 5 & bespoke VO frozen verbatim checks (11/11 lines per #423).
+        let hail = build_tsf_hail_dlg(TelosSponsor::Ithorians);
+        let txt_of = |n: &Node| String::from_utf8_lossy(&n.text.as_ref().unwrap().strings[0].1).into_owned();
+        assert_eq!(
+            txt_of(&hail.entries[0]),
+            "[Static breaks across the Ebon Hawk's comm array, sharpening into a crisp, composed voice] Unidentified freighter ascending from Telos polar vector -- hold course. Citadel Orbital Control has your hull transponder flagged under TSF Impound Warrant 126-B: stolen vessel, last logged departing Docking Module 126 without clearance. Identify yourself before I scramble patrol cutters."
+        );
+        assert_eq!(
+            txt_of(&hail.entries[5]),
+            "Because nothing drops through Telos's atmospheric shield grid without crossing my console first. Private bargains belong to citizens; descent vectors, transponder unlocks, and docking-bay flight plans belong to TSF Traffic Control. The minute a sponsor authorizes a shuttle voucher, it hits orbital dispatch before the fuel clamps are even off. I'm just saving you a wasted argument with customs."
+        );
+        assert_eq!(
+            txt_of(&hail.entries[8]),
+            "Transponder green, departure corridor clear. Keep your nose clean out there -- and if you want patrol work or shuttle hangar clearance, my desk is past the west service corridor in Entertainment 081. Citadel Dispatch out."
+        );
+
+        let st = TsfDispatchStatus {
+            hail_done: true,
+            tsf_hangar_open: true,
+            sponsor: TelosSponsor::Ithorians,
+            patrol_stage: TsfPatrolStage::Warrant1Active,
+            tsf_rep: 12,
+            exch_rep: -6,
+            repub_rep: 8,
+        };
+        let korr = build_korr_office_dlg_with_orbital(st, 72, 2);
+        assert_eq!(
+            txt_of(&korr.entries[4]),
+            "Warrant One logged on your ID. Our Orbital Operations Terminal right across the deck has the transponder drift vectors, and the Shuttle Hangar through the north blast arch is cleared for your launch whenever you're ready."
+        );
+        assert_eq!(
+            txt_of(&korr.entries[8]),
+            "Every spoofed transponder just went dark across the outer arc. That's the cleanest orbital grid Citadel has seen since the Mandalorian Wars ended. One thousand credits wired to your account, and Citadel Security owes you one. Whenever you fly out of this hangar, TSF lanes are yours."
+        );
+        assert_eq!(
+            txt_of(&korr.entries[10]),
+            "Through the north pressurized arch. We keep three patrol craft fueled on deck -- including our Aegis-IV interceptor cutter. Once you're flying your own orbital craft around the Citadel grid, you can dock and scramble directly through Entertainment 081 without touching the public transit cars."
+        );
+        assert_eq!(
+            txt_of(&korr.entries[15]),
+            "[Mei-Lin's hand stills over the transponder board; the crisp dispatcher cadence softens by a degree] Most pilots only notice the fines and the red lights. You're right. Half the people riding those transit cars think the war ended when Malak fell, or when the Mandalorians broke. They don't sit in a dark room watching freight traffic thin out every time a Rim relay goes quiet. You keep the locks tight because once panic hits a ring station, there's nowhere for anyone to run."
+        );
+        assert!(txt_of(&korr.entries[16]).starts_with(
+            "[She studies the orbital ring projection for a long beat, then gives a dry, impressed nod] That's the memo Lieutenant Grenn hates reading twice."
+        ));
+
+        // 3. Entry #138 Hardened Rule 12 banned-slop & Rule 13 brevity lint on all non-frozen nodes!
+        let banned = [
+            "echo",
+            "wound",
+            "cold fracture",
+            "cold shear",
+            "hollow pull",
+            "unbroken chain",
+            "ghost-transponder",
+            "ghost transponder",
+            "ghosting",
+            "ghost runners",
+            "a brief rhythm of console",
+            "a quiet, sharp laugh",
+            "her voice stays steady",
+            "a measured pause",
+        ];
+        let dlgs: [(&str, Dlg, &[usize]); 6] = [
+            ("pr_tsf_hail", hail, &[0, 5, 8]),
+            ("pr_tsf_portal", build_portal_dlg(), &[]),
+            ("pr_tsf_korr", korr, &[4, 8, 10, 15, 16]),
+            ("pr_tsf_opsterm", build_ops_terminal_dlg(st), &[10]),
+            ("pr_tsf_hangar", build_hangar_terminal_dlg(st), &[]),
+            ("pr_tsf_deck", build_deck_officer_dlg(st), &[]),
+        ];
+        for (name, dlg, frozen) in dlgs {
+            for (i, e) in dlg.entries.iter().enumerate() {
+                if frozen.contains(&i) {
+                    continue;
+                }
+                let t = txt_of(e);
+                let low = t.to_ascii_lowercase();
+                assert!(
+                    t.len() <= 265,
+                    "{name} E{i} exceeds Rule 13 brevity ceiling ({} chars): {t}",
+                    t.len()
+                );
+                for b in banned {
+                    assert!(!low.contains(b), "{name} E{i} contains Entry #138 banned phrase `{b}`");
+                }
+            }
+            for (i, rep) in dlg.replies.iter().enumerate() {
+                let t = txt_of(rep);
+                let low = t.to_ascii_lowercase();
+                assert!(t.len() <= 210, "{name} R{i} too long ({} chars)", t.len());
+                for b in banned {
+                    assert!(!low.contains(b), "{name} R{i} contains Entry #138 banned phrase `{b}`");
+                }
+            }
+        }
     }
 }
