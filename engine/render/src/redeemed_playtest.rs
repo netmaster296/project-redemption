@@ -8806,6 +8806,10 @@ pub struct RedeemedPlaytest {
     /// Grace window (seconds) after pressing `[R]` Exit Combat before passive discovery can re-trigger.
     manual_disengage_grace_s: f32,
     locked_enemy: Option<usize>,
+    /// Latest vanilla HUD-selected target `ObjectId` captured from `play.follow.target` before
+    /// combat camera framing clears `follow.target` (used by Force Shock & single-target powers
+    /// when not `R3` hard-locked!).
+    hud_selected_sim_id: Option<u32>,
     /// Continuous seconds the currently locked enemy has been occluded behind a wall/door.
     locked_occluded_s: f32,
     /// Throttled countdown (seconds, 10 Hz) for live 3D wall/door LOS refresh across nearby enemies.
@@ -9897,6 +9901,47 @@ fn find_node_world_pos(scene: &Scene, instance: usize, names: &[&str]) -> Option
         }
     }
     None
+}
+
+/// Resolves an enemy droid / blaster shooter's live world-space weapon muzzle origin from retail
+/// KOTOR II droid/humanoid emitter nodes (`rbullet`, `lbullet`, `R_FCylndr_02`, `L_FCylndr_03`,
+/// `rhand`, `lhand`, `Rhand_g`, `Lhand_g` -- matching `combat_fx.rs` priority), falling back to
+/// the torso forward offset only when the model exposes no muzzle or hand bone (`#216`).
+pub(crate) fn resolve_enemy_blaster_muzzle(
+    scene: &Scene,
+    enemy_inst: usize,
+    enemy_pos: Vec3,
+    enemy_facing: f32,
+    alt_left: bool,
+) -> Vec3 {
+    let nodes: &[&str] = if alt_left {
+        &[
+            "lbullet",
+            "rbullet",
+            "L_FCylndr_03",
+            "R_FCylndr_02",
+            "lhand",
+            "rhand",
+            "Lhand_g",
+            "Rhand_g",
+        ]
+    } else {
+        &[
+            "rbullet",
+            "lbullet",
+            "R_FCylndr_02",
+            "L_FCylndr_03",
+            "rhand",
+            "lhand",
+            "Rhand_g",
+            "Lhand_g",
+        ]
+    };
+    if let Some(p) = find_node_world_pos(scene, enemy_inst, nodes) {
+        let fwd = Vec3::new(enemy_facing.cos(), enemy_facing.sin(), 0.0);
+        return p + fwd * 0.14;
+    }
+    enemy_pos + Vec3::new(enemy_facing.cos() * 0.65, enemy_facing.sin() * 0.65, 1.28)
 }
 
 /// Collects ALL live world-space blade segments `(hilt, tip, radius)` attached to `saber_inst`
@@ -11986,6 +12031,235 @@ pub(crate) fn enforce_stance_saber_body_clearance(skeleton: &Model, pose: &mut t
     }
 }
 
+/// Single-blaster playable droid (`T3-M4`, `HK-47`, `G0-T0`) light blaster fire cooldown (seconds).
+pub(crate) const DROID_SINGLE_BLASTER_CD_S: f32 = 0.62;
+/// Dual-wielding playable droid light blaster fire cooldown (2x fire rate, alternating R/L hands).
+pub(crate) const DROID_DUAL_BLASTER_CD_S: f32 = 0.31;
+/// Half lateral barrel separation (meters) when a non-humanoid droid (`T3-M4`) dual-wields blasters.
+pub(crate) const DROID_DUAL_MUZZLE_HALF_SPACING_M: f32 = 0.24;
+/// Vanilla KOTOR II Tier 1 Force Shock range (meters; raised from 10.0 m -> 15.0 m per Entry #99).
+pub(crate) const FORCE_SHOCK_RANGE_M: f32 = 15.0;
+
+#[inline]
+pub(crate) const fn droid_blaster_light_cooldown_s(dual_wield: bool) -> f32 {
+    if dual_wield {
+        DROID_DUAL_BLASTER_CD_S
+    } else {
+        DROID_SINGLE_BLASTER_CD_S
+    }
+}
+
+#[inline]
+pub(crate) const fn droid_dual_hand_pitch_offset(use_left_hand: bool) -> f32 {
+    if use_left_hand { 0.05 } else { -0.02 }
+}
+
+/// Returns `true` when `clip_name` is a native KOTOR II `tsl-sim` placeable / container / console /
+/// mine / medpac interaction animation that `RedeemedPlaytest` MUST NEVER overwrite with a combat
+/// pose, stiff hand grip, or hilt-lock IK (`Entry #87` Exile crate-open pose safety!).
+pub(crate) fn is_sim_interaction_anim_name(clip_name: &str) -> bool {
+    matches!(
+        clip_name.trim().to_ascii_lowercase().as_str(),
+        "opencntr"
+            | "unlockcntr"
+            | "unlockdr"
+            | "usecomp"
+            | "usecomplp"
+            | "handheld"
+            | "handheldlp"
+            | "getfromcntr"
+            | "getfromgnd"
+            | "getfromtbl"
+            | "opswitch"
+            | "disablemine"
+            | "setmine"
+            | "treatinj"
+            | "treatinjlp"
+            | "treatinjstand"
+            | "inject"
+            | "activate"
+    )
+}
+
+/// Returns `true` when an `animations.2da` client row belongs to a container/console/mine/medpac
+/// interaction (`34..=38` = `treatinj*`/`inject`/`activate`, `40..=52` = `getfrom*`/`usecomp*`/
+/// `handheld*`/`unlock*`/`opencntr`/`opswitch`/`disablemine`/`setmine`).
+#[inline]
+pub(crate) const fn is_sim_interaction_anim_row(row: u16) -> bool {
+    matches!(row, 34..=38 | 40..=52)
+}
+
+/// Returns `true` when `scene.instances[player_inst]` is actively running a `tsl-sim` crate-open,
+/// unlock, computer-console, mine, or medical interaction animation so `RedeemedPlaytest` yields
+/// `play.pose_override = false` cleanly instead of locking the Exile in a stiff hand grip.
+pub(crate) fn player_has_active_sim_interaction_anim(scene: &Scene, player_inst: usize) -> bool {
+    let Some(inst) = scene.instances.get(player_inst) else {
+        return false;
+    };
+    if inst.animations.iter().any(|a| is_sim_interaction_anim_name(a)) {
+        return true;
+    }
+    if inst
+        .overlay
+        .as_ref()
+        .is_some_and(|o| is_sim_interaction_anim_name(&o.name))
+    {
+        return true;
+    }
+    if let Some(client) = inst.client.as_ref() {
+        let cur = client.anim.current;
+        let row = tsl_render::client_anim::server_to_client(cur, &client.anim.set);
+        let is_interact_row = cur == 0x275b || is_sim_interaction_anim_row(row);
+        if is_interact_row
+            && (client.anim.remaining != 0 || matches!(row, 35 | 44 | 46 | 47 | 48 | 49 | 50 | 51 | 52))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Smoothly rotates `joint` in model space so the limb vector `joint -> child` aligns toward
+/// `desired_dir_world` by `blend` (`0.0..=1.0`), independent of skeleton local bone axes.
+fn aim_bone_direction_world(
+    skeleton: &Model,
+    pose: &mut tsl_render::anim::Pose,
+    joint: usize,
+    child: usize,
+    desired_dir_world: Vec3,
+    blend: f32,
+) {
+    let blend = blend.clamp(0.0, 1.0);
+    if blend <= 1e-4 {
+        return;
+    }
+    let desired = desired_dir_world.normalize_or_zero();
+    if desired.length_squared() < 0.5 {
+        return;
+    }
+    let world = pose.world(skeleton);
+    let p_joint = world[joint].w_axis.truncate();
+    let p_child = world[child].w_axis.truncate();
+    let cur = (p_child - p_joint).normalize_or_zero();
+    if cur.length_squared() < 0.5 {
+        return;
+    }
+    let target = cur.lerp(desired, blend).normalize_or_zero();
+    if target.length_squared() < 0.5 {
+        return;
+    }
+    let dq_world = Quat::from_rotation_arc(cur, target);
+    let q_joint = world[joint].to_scale_rotation_translation().1;
+    if !q_joint.is_finite() || q_joint.length_squared() < 1e-8 {
+        return;
+    }
+    let q_joint = q_joint.normalize();
+    let local_corr = q_joint.conjugate() * dq_world * q_joint;
+    pose.local[joint].1 = (pose.local[joint].1 * local_corr).normalize();
+}
+
+/// Entry #88 #7: Refines Dual-Wield combat run posture (`rk_dw_run` / `rk_dwm_run` / `runds`) so
+/// elbows and weapons tuck cleanly into a natural, grounded forward-swept athletic sprint instead
+/// of splaying sideways like bird wings!
+pub(crate) fn refine_dual_wield_combat_run_pose(skeleton: &Model, pose: &mut tsl_render::anim::Pose) {
+    let Some(torso) = skeleton.find("torsoUpr_g").or_else(|| skeleton.find("torso_g")) else {
+        return;
+    };
+    let arm_chains = [
+        (
+            skeleton.find("rbicep_g"),
+            skeleton.find("Rforearm_g"),
+            skeleton.find("Rhand_g"),
+        ),
+        (
+            skeleton.find("lbicep_g"),
+            skeleton.find("Lforearm_g"),
+            skeleton.find("Lhand_g"),
+        ),
+    ];
+    let world0 = pose.world(skeleton);
+    let torso_x = world0[torso].w_axis.x;
+
+    for (bicep_opt, forearm_opt, hand_opt) in arm_chains {
+        let (Some(bicep), Some(forearm), Some(hand)) = (bicep_opt, forearm_opt, hand_opt) else {
+            continue;
+        };
+        let side_x = if world0[bicep].w_axis.x >= torso_x { 1.0 } else { -1.0 };
+        // Tuck upper arm downward close to the ribs (modest 0.22 lateral clearance, slight rear sweep)
+        // instead of flaring straight sideways horizontally.
+        let desired_upper = Vec3::new(side_x * 0.22, -0.24, -0.945).normalize();
+        aim_bone_direction_world(skeleton, pose, bicep, forearm, desired_upper, 0.78);
+
+        // Ground forearms into a compact, forward-and-downward athletic combat carry while keeping
+        // 28% of the authored clip's stride pump so the sprint stays rhythmic and alive.
+        let desired_fore = Vec3::new(side_x * 0.16, 0.74, -0.65).normalize();
+        aim_bone_direction_world(skeleton, pose, forearm, hand, desired_fore, 0.72);
+    }
+}
+
+/// Entry #88 #8: Refines ground evade clips (`rk_evade_l`, `rk_evade_r`, `rk_evade_b`,
+/// `rk_evade_fwd`) from the awkward "left arm bent up, right arm bent down" silhouette into a
+/// tight, compact, symmetric defensive weaving stance with both elbows tucked and hands guarding
+/// the upper torso / chin.
+pub(crate) fn refine_defensive_weaving_dodge_pose(
+    skeleton: &Model,
+    pose: &mut tsl_render::anim::Pose,
+    clip_name: &str,
+    armed: bool,
+) {
+    let low = clip_name.trim().to_ascii_lowercase();
+    if !matches!(low.as_str(), "rk_evade_l" | "rk_evade_r" | "rk_evade_b" | "rk_evade_fwd") {
+        return;
+    }
+    let Some(torso) = skeleton.find("torsoUpr_g").or_else(|| skeleton.find("torso_g")) else {
+        return;
+    };
+    let world0 = pose.world(skeleton);
+    let torso_x = world0[torso].w_axis.x;
+
+    // Subtle athletic weave slip on upper torso (compact forward crunch + directional slip roll).
+    let (slip_roll_rad, crunch_pitch_rad) = match low.as_str() {
+        "rk_evade_l" => (0.14_f32, -0.14_f32),
+        "rk_evade_r" => (-0.14_f32, -0.14_f32),
+        "rk_evade_fwd" => (0.0_f32, -0.18_f32),
+        _ => (0.0_f32, -0.10_f32),
+    };
+    let q_torso = world0[torso].to_scale_rotation_translation().1;
+    if q_torso.is_finite() && q_torso.length_squared() > 1e-8 {
+        let q_torso = q_torso.normalize();
+        let weave_world = Quat::from_rotation_y(slip_roll_rad) * Quat::from_rotation_x(crunch_pitch_rad);
+        let local_weave = q_torso.conjugate() * weave_world * q_torso;
+        pose.local[torso].1 = (pose.local[torso].1 * local_weave).normalize();
+    }
+
+    let arm_chains = [
+        (
+            skeleton.find("rbicep_g"),
+            skeleton.find("Rforearm_g"),
+            skeleton.find("Rhand_g"),
+        ),
+        (
+            skeleton.find("lbicep_g"),
+            skeleton.find("Lforearm_g"),
+            skeleton.find("Lhand_g"),
+        ),
+    ];
+    let guard_z = if armed { 0.56 } else { 0.72 };
+    for (bicep_opt, forearm_opt, hand_opt) in arm_chains {
+        let (Some(bicep), Some(forearm), Some(hand)) = (bicep_opt, forearm_opt, hand_opt) else {
+            continue;
+        };
+        let side_x = if world0[bicep].w_axis.x >= torso_x { 1.0 } else { -1.0 };
+        // Compact elbows tucked tightly down and slightly forward against the ribcage.
+        let desired_upper = Vec3::new(side_x * 0.22, 0.44, -0.87).normalize();
+        aim_bone_direction_world(skeleton, pose, bicep, forearm, desired_upper, 0.86);
+
+        // Both forearms swept symmetrically forward & up into a tight defensive weaving guard.
+        let desired_fore = Vec3::new(-side_x * 0.26, 0.68, guard_z).normalize();
+        aim_bone_direction_world(skeleton, pose, forearm, hand, desired_fore, 0.86);
+    }
+}
+
 /// Returns whether the lightsaber blade visual should currently be ignited (`"powered"` vs `"off"`).
 #[inline]
 pub(crate) fn effective_saber_blade_on(
@@ -13416,6 +13690,7 @@ impl RedeemedPlaytest {
             manual_cam_grace_s: 0.0,
             manual_disengage_grace_s: 0.0,
             locked_enemy,
+            hud_selected_sim_id: None,
             locked_occluded_s: 0.0,
             los_refresh_timer_s: 0.0,
             last_hit_enemy: None,
@@ -13776,6 +14051,29 @@ impl RedeemedPlaytest {
                 self.controller.combo.wield(),
             );
         }
+        // Entry #88 #7 & #8: Refine dual-wield combat run posture (eliminate bird-wing sideways splay)
+        // and ground evade posture (compact symmetric defensive weaving stance) BEFORE hand grips & cloth!
+        let is_dual_wield_combat_run = !self.player_dead
+            && !self.calm_relaxed
+            && !self.is_in_combat_action()
+            && self.currently_moving
+            && matches!(self.controller.combo.wield(), WeaponWield::DualWield)
+            && matches!(lower_clip_for_ik.as_str(), "rk_dw_run" | "rk_dwm_run" | "runds");
+        if is_dual_wield_combat_run {
+            refine_dual_wield_combat_run_pose(skeleton, pose);
+        } else if !self.player_dead
+            && self.controller.combo.is_evading()
+            && matches!(
+                lower_clip_for_ik.as_str(),
+                "rk_evade_l" | "rk_evade_r" | "rk_evade_b" | "rk_evade_fwd"
+            )
+        {
+            let armed_evade = !matches!(
+                self.controller.combo.wield(),
+                WeaponWield::Unarmed | WeaponWield::UnarmedStyle
+            ) && (self.saber_ignited || self.weapon_kind.is_melee_weapon());
+            refine_defensive_weaving_dodge_pose(skeleton, pose, &lower_clip_for_ik, armed_evade);
+        }
         // V6 Runtime Anatomical 20-Finger Grip Solver: wraps all 4 fingers + opposed thumb tightly
         // around the 0.016 m lightsaber hilt on armed strikes/stances, locks both hands in SaberGrip
         // when dual-wielding or wielding a saberstaff, applies BlasterGrip to pistol/rifle triggers,
@@ -13910,6 +14208,10 @@ impl RedeemedPlaytest {
     fn apply_current_pose_immediate(&mut self, scene: &mut Scene, play: &mut Play) {
         let Some(player_inst) = play.instance else { return };
         if self.is_playable_droid()
+            || (!self.is_in_combat_action()
+                && !self.controller.combo.is_evading()
+                && self.blaster_anim_remaining_s <= 0.0
+                && player_has_active_sim_interaction_anim(scene, player_inst))
             || (!self.is_combat_mode_engaged()
                 && !self.is_in_combat_action()
                 && self.blaster_anim_remaining_s <= 0.0)
@@ -16372,6 +16674,20 @@ impl RedeemedPlaytest {
                     if h.attack_bonus > 0 {
                         existing.attack_bonus = h.attack_bonus.max(1);
                     }
+                    if !was_inactive && h.current_hp <= 0 && !existing.min_one_hp && !existing.is_plot {
+                        // Hostile died inside `tsl-sim` (e.g., slain by a console-activated Peragus
+                        // ally droid, mine, or script): honor its death cleanly instead of
+                        // resurrecting it to full `max_hp`!
+                        scene.set_external_control(existing.instance, false);
+                        clear_enemy_telegraph_vfx(scene, existing);
+                        existing.hp = 0;
+                        existing.last_sim_hp = 0;
+                        existing.active = false;
+                        existing.aggro = EnemyAggroState::Idle;
+                        existing.duel_attack = None;
+                        existing.blocking_s = 0.0;
+                        continue;
+                    }
                     let live_sim_hp = if h.current_hp > 0 { h.current_hp } else { h.max_hp.max(1) };
                     if was_inactive {
                         // Boss / sparring partner re-entered hostility (e.g. Darth Sion Phase 2-4,
@@ -16418,10 +16734,15 @@ impl RedeemedPlaytest {
                             existing.hp = live_sim_hp.clamp(1, existing.max_hp);
                             existing.last_sim_hp = live_sim_hp;
                         } else if live_sim_hp < existing.last_sim_hp && live_sim_hp < existing.hp {
-                            // External sim damage (vanilla mine, terminal overload, script damage)!
+                            // External sim damage (console-activated ally droid, vanilla mine,
+                            // terminal overload, script damage)! Keep `external_control = false`
+                            // while Idle so `RedeemedPlaytest` never hijacks a droid-vs-droid fight!
                             let floor = if existing.min_one_hp || existing.is_plot { 1 } else { 0 };
                             existing.hp = live_sim_hp.max(floor);
                             existing.last_sim_hp = live_sim_hp;
+                            if existing.aggro == EnemyAggroState::Idle {
+                                scene.set_external_control(existing.instance, false);
+                            }
                         } else {
                             existing.last_sim_hp = live_sim_hp;
                         }
@@ -16661,9 +16982,9 @@ impl RedeemedPlaytest {
                 newly_bound += 1;
             }
             // Deactivate & release external_control on any bound module hostile that yielded,
-            // turned neutral/friendly (e.g. Visas, Handmaiden, Atris, Sion cutscene, Traya Phase 1,
-            // Dxun Battle Circle, Torv/Vane), or was destroyed by a script!
-            for e in &mut self.enemies {
+            // turned neutral/friendly (e.g. console-activated Peragus ally droid, Visas, Handmaiden,
+            // Atris, Sion cutscene, Traya Phase 1, Dxun Battle Circle, Torv/Vane), or was destroyed!
+            for (e_idx, e) in self.enemies.iter_mut().enumerate() {
                 if e.is_module_hostile
                     && e.active
                     && let Some(sid) = e.sim_id
@@ -16677,6 +16998,19 @@ impl RedeemedPlaytest {
                     e.blocking_s = 0.0;
                     e.knockback_s = 0.0;
                     e.knockback_vel = Vec3::ZERO;
+                    e.lightning_beam_s = 0.0;
+                    e.stagger_s = 0.0;
+                    e.stun_s = 0.0;
+                    e.guard_broken_s = 0.0;
+                    e.shocked_s = 0.0;
+                    if self.last_hit_enemy == Some(e_idx) {
+                        self.last_hit_enemy = None;
+                    }
+                    for bolt in &mut self.active_bolts {
+                        if bolt.team == BoltTeam::Player && bolt.target_idx == Some(e_idx) {
+                            bolt.target_idx = None;
+                        }
+                    }
                 }
             }
             if self.locked_enemy.is_some_and(|li| self.enemies.get(li).is_none_or(|e| !e.is_alive())) {
@@ -20706,9 +21040,21 @@ impl RedeemedPlaytest {
         }
     }
 
+    /// True when the playable droid (`T3-M4`, `HK-47`, `G0-T0`) has TWO blasters equipped (main
+    /// hand + off hand, or `WeaponKind::BlasterDualPistols`) and therefore fires at 2x cadence
+    /// (`0.31 s` vs `0.62 s` single) alternating right/left blaster hands.
+    pub(crate) fn droid_dual_blasters_equipped(&self) -> bool {
+        self.weapon_kind == WeaponKind::BlasterDualPistols
+            || (self.has_sim_weapon_stats
+                && self.main_weapon_info.is_blaster
+                && self.off_weapon_info.as_ref().is_some_and(|w| w.is_blaster))
+    }
+
     /// Playable Droid `X` Light Attack: balanced KOTOR II Droid Mining Laser / Blaster Bolt with
-    /// realistic fire cadence (`0.62 s`), authentic d20 Attack Roll vs Enemy Defense (visible wide
-    /// miss / `"DODGED"` evasion window), fair projectile speed (`19 m/s`), and steady aim facing!
+    /// realistic fire cadence (`0.62 s` single blaster, `0.31 s` dual-wielding two blasters with
+    /// right/left hand alternation matching humanoid `BlasterDualPistols`), authentic d20 Attack
+    /// Roll vs Enemy Defense (visible wide miss / `"DODGED"` evasion window), fair projectile
+    /// speed (`19 m/s`), and steady aim facing!
     pub fn trigger_droid_blaster_light(
         &mut self,
         mut scene: Option<&mut Scene>,
@@ -20721,7 +21067,17 @@ impl RedeemedPlaytest {
         {
             return false;
         }
-        self.droid_light_cd_s = 0.62;
+        let dual = self.droid_dual_blasters_equipped();
+        // `dual_blaster_alt_hand` tracks which hand fires NEXT (`false` = Right/main, `true` = Left/off).
+        let use_left_hand = dual && self.dual_blaster_alt_hand;
+        let hand_weapon: SimWeaponInfo = if use_left_hand {
+            self.off_weapon_info
+                .clone()
+                .unwrap_or_else(|| self.main_weapon_info.clone())
+        } else {
+            self.main_weapon_info.clone()
+        };
+        self.droid_light_cd_s = droid_blaster_light_cooldown_s(dual);
         self.combat_exit_linger_s = COMBAT_EXIT_LINGER_S;
         self.stats.out_of_combat_s = 0.0;
         self.clear_guard_for_action();
@@ -20770,11 +21126,13 @@ impl RedeemedPlaytest {
         let droid_target_is_droid = target_idx
             .and_then(|i| self.enemies.get(i))
             .is_some_and(|e| e.is_droid);
-        let use_droid_weapon_dice = self.has_sim_weapon_stats && self.main_weapon_info.has_dice();
+        let use_droid_weapon_dice = self.has_sim_weapon_stats && hand_weapon.has_dice();
         let dmg = if use_droid_weapon_dice {
-            let seed = self.player_gun_shots_fired.wrapping_mul(2654435761) ^ self.vfx_seed_counter;
-            let (rolled, _, _) = self.main_weapon_info.roll_damage(seed, droid_target_is_droid);
-            let crit_m = if is_crit { f32::from(self.main_weapon_info.effective_crit_mult()) } else { 1.0 };
+            let seed = self.player_gun_shots_fired.wrapping_mul(2654435761)
+                ^ self.vfx_seed_counter
+                ^ if use_left_hand { 0x9e37_79b9 } else { 0 };
+            let (rolled, _, _) = hand_weapon.roll_damage(seed, droid_target_is_droid);
+            let crit_m = if is_crit { f32::from(hand_weapon.effective_crit_mult()) } else { 1.0 };
             ((rolled as f32) * crit_m).round().max(1.0) as i32
         } else {
             let base_dmg = (6 + (dex_mod.max(0) / 2) + (bab / 3).max(0) + (self.weapon_dmg_bonus / 2).clamp(0, 6))
@@ -20785,7 +21143,32 @@ impl RedeemedPlaytest {
         let right = Vec3::new(fwd.y, -fwd.x, 0.0);
         let emitter_z = if self.pc_non_humanoid_rig { 0.82 } else { 1.20 };
         let emitter_origin = player_pos + Vec3::Z * emitter_z;
-        let muzzle = emitter_origin + fwd * 0.55;
+        let hand_side = if !dual {
+            0.0
+        } else if use_left_hand {
+            -DROID_DUAL_MUZZLE_HALF_SPACING_M
+        } else {
+            DROID_DUAL_MUZZLE_HALF_SPACING_M
+        };
+        let bone_muzzle = if dual {
+            scene.as_deref().zip(player_inst).and_then(|(sc, pi)| {
+                let nodes: &[&str] = if self.pc_non_humanoid_rig {
+                    if use_left_hand {
+                        &["lbullet", "L_FCylndr_03"]
+                    } else {
+                        &["rbullet", "R_FCylndr_02"]
+                    }
+                } else if use_left_hand {
+                    &["lbullet", "lhand", "Lhand_g"]
+                } else {
+                    &["rbullet", "rhand", "Rhand_g"]
+                };
+                find_node_world_pos(sc, pi, nodes).map(|p| p + fwd * 0.20)
+            })
+        } else {
+            None
+        };
+        let muzzle = bone_muzzle.unwrap_or_else(|| emitter_origin + fwd * 0.55 + right * hand_side);
         let base_target_pt = target_idx
             .and_then(|i| self.enemies.get(i).filter(|e| e.is_alive()))
             .map(|e| e.pos + Vec3::Z * 1.05)
@@ -20825,7 +21208,7 @@ impl RedeemedPlaytest {
                 }
             }
             let droid_style = if self.has_sim_weapon_stats {
-                self.main_weapon_info.bolt_style
+                hand_weapon.bolt_style
             } else if self.pc_name.to_ascii_lowercase().contains("t3") {
                 WeaponBoltStyle::YellowMiningLaser
             } else {
@@ -20833,20 +21216,30 @@ impl RedeemedPlaytest {
             };
             let (def_d_sh, _, def_d_imp, def_d_pitch) = droid_style.default_sounds();
             let droid_shot_snd = if self.has_sim_weapon_stats {
-                canonical_blaster_sound(self.main_weapon_info.effective_shot_sound(false), def_d_sh)
+                canonical_blaster_sound(hand_weapon.effective_shot_sound(false), def_d_sh)
             } else {
                 def_d_sh
             };
             let droid_imp_snd = if self.has_sim_weapon_stats {
-                canonical_blaster_sound(self.main_weapon_info.effective_impact_sound(), def_d_imp)
+                canonical_blaster_sound(hand_weapon.effective_impact_sound(), def_d_imp)
             } else {
                 def_d_imp
             };
-            let droid_pitch = if self.has_sim_weapon_stats {
-                self.main_weapon_info.shot_pitch_offset()
+            let base_droid_pitch = if self.has_sim_weapon_stats {
+                hand_weapon.shot_pitch_offset()
             } else {
                 f32::from(def_d_pitch) * 0.01
             };
+            // Subtle right/left pitch alternation matching humanoid `BlasterDualPistols` (note that
+            // `spawn_friendly_blaster_bolt` already adds `+0.05`/`-0.02` when `weapon_kind == BlasterDualPistols`).
+            let droid_pitch = if dual && self.weapon_kind != WeaponKind::BlasterDualPistols {
+                base_droid_pitch + droid_dual_hand_pitch_offset(use_left_hand)
+            } else {
+                base_droid_pitch
+            };
+            if dual {
+                self.dual_blaster_alt_hand = use_left_hand;
+            }
             if !self.try_detonate_muzzle_wall_clip(
                 emitter_origin,
                 muzzle,
@@ -20888,10 +21281,20 @@ impl RedeemedPlaytest {
                 }
             }
         }
-        self.droid_last_move_label = if shot_hit {
-            "Droid Blaster Bolt".to_string()
+        if dual {
+            self.dual_blaster_alt_hand = !use_left_hand;
+        }
+        let hand_tag = if !dual {
+            ""
+        } else if use_left_hand {
+            " (L)"
         } else {
-            "Droid Bolt (Evaded)".to_string()
+            " (R)"
+        };
+        self.droid_last_move_label = if shot_hit {
+            format!("Droid Blaster Bolt{hand_tag}")
+        } else {
+            format!("Droid Bolt (Evaded){hand_tag}")
         };
         self.queue_rumble(0.18, 0.24, 35);
         true
@@ -21911,6 +22314,73 @@ impl RedeemedPlaytest {
         self.log_transition(&tr);
     }
 
+    /// Resolves the best Tier 1 Force Shock target within vanilla `FORCE_SHOCK_RANGE_M` (`15.0 m`):
+    /// 1. Active `R3` hard-locked target (`self.locked_enemy`) when lockable within `15.0 m`.
+    /// 2. Live or cached vanilla HUD-selected target (`live_hud_target_sim_id` / `self.hud_selected_sim_id`)
+    ///    when lockable within `15.0 m` (so Shock respects the target highlighted on the KOTOR II HUD
+    ///    even without pressing `R3`!).
+    /// 3. Camera/facing-aligned frontal fallback within `15.0 m` -- strongly prefers enemies in the
+    ///    forward hemisphere (`dot >= 0.0`) so Shock NEVER blindsides an enemy behind the player when
+    ///    a foe stands in front! Only falls back to an enemy directly behind at point-blank (`<= 4.0 m`)
+    ///    if zero frontal targets exist.
+    pub(crate) fn resolve_shock_target_idx(
+        &self,
+        player_pos: Vec3,
+        player_facing: f32,
+        camera_yaw_deg: Option<f32>,
+        live_hud_target_sim_id: Option<u32>,
+    ) -> Option<usize> {
+        if let Some(idx) = self
+            .locked_enemy
+            .filter(|&i| self.is_enemy_lockable(player_pos, i, FORCE_SHOCK_RANGE_M))
+        {
+            return Some(idx);
+        }
+        if let Some(hud_sid) = live_hud_target_sim_id.or(self.hud_selected_sim_id)
+            && let Some(idx) = self
+                .enemies
+                .iter()
+                .position(|e| e.sim_id == Some(hud_sid))
+            && self.is_enemy_lockable(player_pos, idx, FORCE_SHOCK_RANGE_M)
+        {
+            return Some(idx);
+        }
+        let face_fwd = Vec2::new(player_facing.cos(), player_facing.sin());
+        let aim_fwd = camera_yaw_deg
+            .filter(|y| y.is_finite())
+            .map(|y| {
+                let cam_f = tsl_render::follow::direction_of(y).normalize_or_zero();
+                let blended = cam_f * 0.65 + face_fwd * 0.35;
+                blended.normalize_or_zero()
+            })
+            .filter(|v| v.length_squared() > 0.25)
+            .unwrap_or(face_fwd);
+
+        let mut best_front: Option<(usize, f32)> = None;
+        let mut best_close_rear: Option<(usize, f32)> = None;
+        for i in 0..self.enemies.len() {
+            if !self.is_enemy_lockable(player_pos, i, FORCE_SHOCK_RANGE_M) {
+                continue;
+            }
+            let d_xy = (self.enemies[i].pos - player_pos).truncate();
+            let dist = d_xy.length();
+            let dot = if dist > 1e-3 {
+                (d_xy / dist).dot(aim_fwd)
+            } else {
+                1.0
+            };
+            if dot >= 0.0 {
+                let score = dist * (1.45 - 0.85 * dot);
+                if best_front.is_none_or(|(_, bs)| score < bs) {
+                    best_front = Some((i, score));
+                }
+            } else if dist <= 4.0 && best_close_rear.is_none_or(|(_, bd)| dist < bd) {
+                best_close_rear = Some((i, dist));
+            }
+        }
+        best_front.or(best_close_rear).map(|(i, _)| i)
+    }
+
     /// Casts one of the 5 tiered Force Power lines (`Push/Whirlwind/Wave`, `Shock/Lightning/Force Storm`,
     /// `Burst/Knight/Master Speed`, `Force/Knight/Master Valor`, `Cure/Heal/Master Heal`) with
     /// Force Form scaling, anti-spam cooldowns, and interruptible cast commitment on heavy AoE powers!
@@ -21991,10 +22461,40 @@ impl RedeemedPlaytest {
         self.clear_guard_for_action();
         self.pending_force_cast = None;
 
-        let (player_pos, player_facing, player_inst) = match play.as_deref() {
+        let (player_pos, mut player_facing, player_inst) = match play.as_deref() {
             Some(p) => (p.player.pos, p.player.facing, p.instance),
             None => (self.controller.position(), 0.0, None),
         };
+        // Entry #99: Cache live vanilla HUD-selected target before wind-up frames can clear
+        // `play.follow.target`, and immediately turn Tier 1 Shock toward its resolved target so
+        // the cast wind-up animation already aims straight at the target!
+        if let Some(hud_tid) = play.as_deref().and_then(|p| p.follow.target) {
+            self.hud_selected_sim_id = Some(hud_tid);
+        }
+        if power == ForcePower::Lightning && tier == 1 {
+            let cam_yaw = play.as_deref().map(|p| p.follow.yaw);
+            let live_hud = play.as_deref().and_then(|p| p.follow.target);
+            if let Some(idx) =
+                self.resolve_shock_target_idx(player_pos, player_facing, cam_yaw, live_hud)
+            {
+                let d_xy = (self.enemies[idx].pos - player_pos).truncate();
+                if d_xy.length_squared() > 1e-4 {
+                    player_facing = d_xy.y.atan2(d_xy.x);
+                    if let Some(p) = play.as_deref_mut() {
+                        p.player.facing = player_facing;
+                        self.controller
+                            .set_facing_yaw(player_facing - std::f32::consts::FRAC_PI_2);
+                        if let Some(pi) = p.instance {
+                            scene.set_transform(
+                                pi,
+                                p.player.pos,
+                                player_facing - std::f32::consts::FRAC_PI_2,
+                            );
+                        }
+                    }
+                }
+            }
+        }
 
         let clip = power
             .clip_candidates_for_tier(tier)
@@ -22914,22 +23414,37 @@ impl RedeemedPlaytest {
                     }
                     self.queue_rumble(0.85, 0.90, 160);
                 } else {
-                    // TIER 1: SHOCK — single-target 2066 arc from lhand (`source_flag = 3`)!
+                    // TIER 1: SHOCK -- single-target 2066 arc from lhand (`source_flag = 3`),
+                    // honoring `locked_enemy` + vanilla HUD-selected target, full 15.0 m range,
+                    // camera/facing-aligned frontal fallback, and turning the caster toward target!
                     self.player_cloth.add_radial_blast(12.0, 6.0, 0.26);
-                    let target_idx = self
-                        .locked_enemy
-                        .filter(|&i| self.is_enemy_lockable(player_pos, i, 10.0))
-                        .or_else(|| {
-                            (0..self.enemies.len())
-                                .filter(|&i| self.is_enemy_lockable(player_pos, i, 10.0))
-                                .min_by(|&a, &b| {
-                                    self.enemies[a]
-                                        .pos
-                                        .distance_squared(player_pos)
-                                        .total_cmp(&self.enemies[b].pos.distance_squared(player_pos))
-                                })
-                        });
+                    let cam_yaw = play.as_deref().map(|p| p.follow.yaw);
+                    let live_hud_target = play.as_deref().and_then(|p| p.follow.target);
+                    let target_idx = self.resolve_shock_target_idx(
+                        player_pos,
+                        player_facing,
+                        cam_yaw,
+                        live_hud_target,
+                    );
                     if let Some(idx) = target_idx {
+                        let target_pos = self.enemies[idx].pos;
+                        let mut shock_facing = player_facing;
+                        let d_xy = (target_pos - player_pos).truncate();
+                        if d_xy.length_squared() > 1e-4 {
+                            shock_facing = d_xy.y.atan2(d_xy.x);
+                            if let Some(p) = play.as_deref_mut() {
+                                p.player.facing = shock_facing;
+                                self.controller
+                                    .set_facing_yaw(shock_facing - std::f32::consts::FRAC_PI_2);
+                                if let Some(pi) = p.instance {
+                                    scene.set_transform(
+                                        pi,
+                                        p.player.pos,
+                                        shock_facing - std::f32::consts::FRAC_PI_2,
+                                    );
+                                }
+                            }
+                        }
                         let target_inst = self.enemies[idx].instance;
                         let _ = scene.add_visual_effect(&VfxRequest {
                             visual: 2066,
@@ -22985,7 +23500,7 @@ impl RedeemedPlaytest {
                             if is_campaign_e { DamageScaleMode::AuthenticForce } else { DamageScaleMode::ArenaDefault },
                             scene,
                             player_pos,
-                            player_facing,
+                            shock_facing,
                         );
                         self.show_banner(format!("SHOCK  (-{sh_dmg})"), 1.4);
                     } else {
@@ -32468,6 +32983,35 @@ impl RedeemedPlaytest {
         // Reconcile ALL live module hostiles (`snap.hostiles`) & party companions (`snap.companions`)!
         self.reconcile_sim_hostiles_and_companions(scene, play);
 
+        // Snapshot vanilla HUD-selected target BEFORE combat camera framing clears `follow.target`
+        // so single-target Force powers (Entry #99 Shock) always honor the HUD-highlighted target!
+        if let Some(hud_tid) = play.follow.target {
+            self.hud_selected_sim_id = Some(hud_tid);
+        } else if let Some(cached) = self.hud_selected_sim_id
+            && !self
+                .enemies
+                .iter()
+                .any(|e| e.sim_id == Some(cached) && e.is_alive())
+        {
+            self.hud_selected_sim_id = None;
+        }
+
+        // Entry #87 Exile crate-open / unlock / console-use pose safety: whenever `tsl-sim` is
+        // running a placeable/container/console interaction animation and the player is not mid-swing,
+        // release `play.pose_override = false` BEFORE `Play::frame` runs `scene.client_frame(dt)` so
+        // `window.rs` never strips `inst.client` or overwrites the animation with a stiff hand grip!
+        let sim_interact_yield = !self.is_playable_droid()
+            && !self.is_in_combat_action()
+            && !self.controller.combo.is_evading()
+            && self.blaster_anim_remaining_s <= 0.0
+            && player_has_active_sim_interaction_anim(scene, player_inst);
+        if sim_interact_yield {
+            self.clear_guard_for_action();
+            self.pending_player_pose = None;
+            play.pose_override = false;
+            play.shake_offset = Vec3::ZERO;
+        }
+
         // Phase 1 — Dialogue Stance Yield (P1): while a KOTOR II conversation is active, release
         // `play.pose_override = false` so `PlaySim` / `ingame_dialog_scene` plays authentic `tlknorm`/`pause1`,
         // retract the lightsaber blade cleanly, and pause enemy combat & aggro!
@@ -34133,17 +34677,24 @@ impl RedeemedPlaytest {
 
         // Write evaluated smoothstep PoseGraph pose ONLY when Redeemed Combat Mode is engaged (or an
         // active combat clip is finishing), and NEVER on Playable Droids (`T3-M4`, `HK-47`, `G0-T0`,
-        // `Remote`, `race == 5`) or during KOTOR II dialogs! Out of combat (`!wants_combat_hud()`),
+        // `Remote`, `race == 5`), during KOTOR II dialogs, or while `tsl-sim` is running a player
+        // crate-open / unlock / console interaction animation! Out of combat (`!wants_combat_hud()`),
         // `play.pose_override = false` ALWAYS so 100% native KOTOR II exploration animations (`pause1`,
-        // `walk`, `run`, native droid anims) play with zero interference!
+        // `walk`, `run`, `opencntr`, `unlockcntr`, native droid anims) play with zero interference!
+        let yield_for_sim_interaction = !combat_active
+            && !self.controller.combo.is_evading()
+            && self.blaster_anim_remaining_s <= 0.0
+            && player_has_active_sim_interaction_anim(scene, player_inst);
         if self.is_playable_droid()
             || self.overlay_in_dialog
+            || yield_for_sim_interaction
             || (!self.is_combat_mode_engaged() && !combat_active)
         {
             play.pose_override = false;
             play.shake_offset = Vec3::ZERO;
             self.pending_player_pose = None;
             if !self.is_playable_droid()
+                && !yield_for_sim_interaction
                 && scene.instances.get(player_inst).is_some_and(|i| i.animations.is_empty())
             {
                 scene.set_animation(player_inst, &["pause1", "cpause1"]);
@@ -38327,9 +38878,14 @@ impl RedeemedPlaytest {
                             }
                         }
                         DuelAttackKind::RapidShotBurst => {
-                            // Mandalorian Gunslinger (crisp faster 2-bolt cadence) vs HK-50 (deadly 3-bolt precision volley!)
-                            let muzzle = e.pos
-                                + Vec3::new(e.facing.cos() * 0.65, e.facing.sin() * 0.65, 1.28);
+                            // Mandalorian Gunslinger (crisp faster 2-bolt cadence) vs HK-50 / Mining Droids!
+                            let muzzle = resolve_enemy_blaster_muzzle(
+                                scene,
+                                e.instance,
+                                e.pos,
+                                e.facing,
+                                atk.hits_fired % 2 == 1,
+                            );
                             let aim_target = player_pos + Vec3::Z * 1.15;
                             let is_mando = e.archetype == EnemyArchetype::MandalorianGunslinger;
                             let fire_times: &[f32] = if is_mando { &[0.24, 0.48] } else { &[0.28, 0.56, 0.84] };
@@ -38383,8 +38939,13 @@ impl RedeemedPlaytest {
                             if atk.hits_fired == 0 && atk.elapsed_s >= 0.78 {
                                 atk.hits_fired = 1;
                                 clear_enemy_telegraph_vfx(scene, e);
-                                let muzzle = e.pos
-                                    + Vec3::new(e.facing.cos() * 0.65, e.facing.sin() * 0.65, 1.28);
+                                let muzzle = resolve_enemy_blaster_muzzle(
+                                    scene,
+                                    e.instance,
+                                    e.pos,
+                                    e.facing,
+                                    false,
+                                );
                                 pending_bolts.push(PendingBoltSpawn {
                                     shooter_idx: idx,
                                     from: muzzle,
@@ -40951,7 +41512,7 @@ impl RedeemedPlaytest {
         let combo_depth = self.controller.combo.combo_depth();
         let is_neutral_heavy = self.controller.combo.is_neutral_heavy() || (combo_depth == 0 && heavy);
         let is_deep_finisher = self.controller.combo.is_deep_finisher();
-        let (combo_dmg_mult, combo_crit_bonus) = combo_depth_scaling(combo_depth, is_neutral_heavy);
+        let (combo_dmg_mult, _combo_crit_bonus) = combo_depth_scaling(combo_depth, is_neutral_heavy);
         let move_display_name = self.controller.combo.current_move_display_name();
         let flank_buff_active = self.flank_advantage_s > 0.0;
         let is_geom_flank = is_flanking_attack(play.player.pos, target_pos, target_facing);
@@ -41456,33 +42017,15 @@ impl RedeemedPlaytest {
             return;
         }
 
-        // Smooth diminishing Crit Euphoria blended cleanly with d20 Natural 20 / Threat Range!
-        let crit_roll = (scene.rand.rand() % 100) as f32 / 100.0;
+        // Single-source-of-truth authentic d20 Critical Hit resolution (Entry #96 #4):
+        // removed the redundant `|| crit_roll < eff_crit_chance` double-roll OR that inflated Lv 1-3
+        // unarmed crits from ~5-10% to ~25-40%! Authentic d20 threat range (`threat_min_d20`) is
+        // now the sole roll governing melee/unarmed crits alongside guaranteed counter crits.
         let crit_feat_tier = self
             .stats
             .feat_critical_strike_tier
             .max(passives.critical_strike_tier);
-        let mandalore_crit_bonus = if self.player_is_mandalore && self.mandalore_active_implant == 2 {
-            0.12
-        } else {
-            0.0
-        };
-        let eff_crit_chance = (smooth_crit_chance(
-            eff_dex,
-            self.weapon_kind.base_crit_threat(),
-            self.build_profile.weapon_is_keen,
-            style_desc.crit_threat_delta,
-            rules_zone,
-            false,
-            is_flank,
-            crit_feat_tier,
-            combo_depth.min(4) as u8,
-        ) + int_crit_chance_bonus(eff_int)
-            + self.enemies[e_idx].cryo_crit_vuln
-            + combo_crit_bonus * 0.25
-            + mandalore_crit_bonus)
-            .clamp(0.02, 0.95);
-        let is_crit = forced_crit || d20_outcome.is_crit() || crit_roll < eff_crit_chance;
+        let is_crit = forced_crit || d20_outcome.is_crit();
 
         // State-Driven Force Combo: Stasis / Insanity + Melee Strike -> SHATTER FLANK (+25% dmg & Sneak Attack)!
         let force_combo = detect_force_combo(
@@ -41540,7 +42083,9 @@ impl RedeemedPlaytest {
             str_score: eff_str,
             int_score: eff_int,
             is_crit,
-            is_heavy_or_power_attack: heavy || is_power_style,
+            // Entry #97 #3: Only genuine Heavy / Power attacks earn the +1.0x Heavy crit multiplier
+            // (never grant free +1.0x Heavy crit multiplier on light punches in Teras Kasi / VanguardPower!).
+            is_heavy_or_power_attack: heavy,
             is_flank,
             is_target_debilitated: is_target_debilitated || force_combo_sneak,
             is_attacker_stealthed: attacker_was_stealthed,
@@ -42072,8 +42617,14 @@ impl RedeemedPlaytest {
             let style_crit_mult = self.active_style.descriptor().crit_mult.max(1.5);
             let echo_scale = if is_campaign_target { 0.35 } else { 0.72 };
             for echo_i in 1..=extra_speed_hits {
-                let echo_roll = (scene.rand.rand() % 100) as f32 / 100.0;
-                let echo_crit = echo_roll < eff_crit_chance;
+                let echo_d20 = ((scene.rand.rand().unsigned_abs() % 20) as i32) + 1;
+                let echo_crit = resolve_redeemed_d20_attack(RedeemedD20AttackInput {
+                    d20_roll: echo_d20,
+                    attack_bonus: player_attack_bonus,
+                    target_ac: target_eff_ac,
+                    threat_min_d20,
+                })
+                .is_crit();
                 let echo_crit_m = if echo_crit { style_crit_mult } else { 1.0 };
                 let echo_dmg = (base_echo_dmg * echo_scale * echo_crit_m).round().max(1.0) as i32;
                 self.pending_speed_echoes.push(PendingSpeedEcho {
@@ -42534,6 +43085,7 @@ impl RedeemedPlaytest {
         self.manual_cam_grace_s = 0.0;
         self.manual_disengage_grace_s = 0.0;
         self.locked_enemy = None;
+        self.hud_selected_sim_id = None;
         self.last_hit_enemy = None;
         self.popups.clear();
         self.camera_hidden_instances.clear();
@@ -58878,5 +59430,512 @@ difficulty = 1.00
         };
         pt.apply_sim_snapshot_inner(&comp_snap);
         assert_eq!((pt.stats.int_base, pt.stats.wis_base, pt.stats.cha_base), (14, 14, 12));
+    }
+
+    fn make_test_droid_enemy(instance: usize, sim_id: Option<u32>, pos: Vec3, hp: i32) -> SparringEnemy {
+        SparringEnemy {
+            name: "Peragus Mining Droid".to_string(),
+            sim_id,
+            archetype: EnemyArchetype::MandalorianGunslinger,
+            is_boss: false,
+            is_droid: true,
+            is_beast: false,
+            is_turret: false,
+            is_floating_saber: false,
+            externally_piloted: false,
+            min_one_hp: false,
+            is_plot: false,
+            last_sim_hp: hp,
+            active: true,
+            instance,
+            head_instance: None,
+            saber_instance: None,
+            armed: true,
+            hand_grip: HandGripPoseSolver::default(),
+            spawn_pos: pos,
+            pos,
+            facing: std::f32::consts::PI,
+            hp,
+            max_hp: hp,
+            guard: 80.0,
+            max_guard: 80.0,
+            enemy_saves: default_enemy_saves(EnemyArchetype::MandalorianGunslinger, false),
+            ac: 14,
+            attack_bonus: 4,
+            sim_level: 2,
+            has_los: true,
+            world_los_clear: true,
+            boss_cc_dr: BossCcDiminishingReturns::new(),
+            shocked_s: 0.0,
+            cryo_slow_s: 0.0,
+            cryo_crit_vuln: 0.0,
+            suppressive_slow_s: 0.0,
+            suppressive_slow_frac: 0.0,
+            has_active_buffs: false,
+            idle_clip: "cpause1",
+            flinch_clip: "cdamages",
+            attack_clip: "b0a1",
+            stagger_s: 0.0,
+            stun_s: 0.0,
+            insanity_s: 0.0,
+            plague_s: 0.0,
+            plague_tick_s: 0.0,
+            mind_tricked_s: 0.0,
+            scorch_marks: Vec::new(),
+            trauma: CreatureTrauma::default(),
+            severed_arm: false,
+            detached_saber_attach: None,
+            blocking_s: 0.0,
+            guard_broken_s: 0.0,
+            light_hits_taken_streak: 0,
+            blocked_light_streak: 0,
+            time_since_hit_s: 10.0,
+            knockback_vel: Vec3::ZERO,
+            knockback_s: 0.0,
+            knockback_flinch_s: 0.0,
+            backpedal_lock_s: 0.0,
+            dead_respawn_s: None,
+            lightning_beam_s: 0.0,
+            telegraph_vfx_active: false,
+            getup_s: 0.0,
+            duel_attack: None,
+            duel_cooldown_s: 1.0,
+            evade_cd_s: 0.0,
+            evade_anim_s: 0.0,
+            strafe_dir: 1.0,
+            strafe_timer_s: 1.5,
+            attack_counter: 0,
+            is_module_hostile: true,
+            aggro: EnemyAggroState::Aggro,
+            reaggro_grace_s: 0.0,
+            return_stuck_s: 0.0,
+            memory: EnemyEncounterMemory::default(),
+            remembered_banner_shown: false,
+            cage_fighter_tier: 0,
+            live_torso_anchor: pos + Vec3::Z * 1.1,
+            dark_fury_active: false,
+            dark_fury_triggered: false,
+            furnace_droid: None,
+            weapon_bolt_style: WeaponBoltStyle::YellowMiningLaser,
+            energy_shield_hp: 0,
+            energy_shield_max_hp: 0,
+            mocap_flinch_cd_s: 0.0,
+            is_exploding_droid: false,
+            death_exploded: false,
+            footstep_accum_m: 0.0,
+            footstep_parity: 0,
+        }
+    }
+
+    #[test]
+    fn t3_dual_wield_droid_blasters_fire_2x_faster_alternating_hands_and_weapon_styles() {
+        let Some((mut scene, mut play, mut pt)) = build_minimal_test_playtest("pfbam") else { return };
+        let p_pos = play.player.pos;
+        pt.pc_is_droid = true;
+        pt.pc_non_humanoid_rig = true;
+        pt.pc_name = "T3-M4".to_string();
+        pt.combat_mode = true;
+        pt.has_sim_weapon_stats = true;
+
+        play.player.facing = 0.0;
+        let target_pos = p_pos + Vec3::new(8.0, 0.0, 0.0);
+        pt.enemies.clear();
+        pt.enemies.push(make_test_droid_enemy(play.instance.unwrap_or(0), Some(401), target_pos, 100));
+
+        // 1. Single blaster equipped -> 0.62 s cooldown, no dual alternation!
+        let main_mining = SimWeaponInfo {
+            base_item: 12,
+            tag: "g_w_blstrpstl020".to_string(),
+            is_blaster: true,
+            bolt_style: WeaponBoltStyle::YellowMiningLaser,
+            num_dice: 1,
+            die_to_roll: 6,
+            crit_mult: 2,
+            ..SimWeaponInfo::default()
+        };
+        let off_ion = SimWeaponInfo {
+            base_item: 15,
+            tag: "g_w_ionblstr01".to_string(),
+            is_blaster: true,
+            bolt_style: WeaponBoltStyle::BlueIon,
+            num_dice: 1,
+            die_to_roll: 6,
+            crit_mult: 2,
+            ..SimWeaponInfo::default()
+        };
+        pt.weapon_kind = WeaponKind::BlasterPistol;
+        pt.main_weapon_info = main_mining.clone();
+        pt.off_weapon_info = None;
+        pt.droid_light_cd_s = 0.0;
+        pt.dual_blaster_alt_hand = false;
+        assert!(!pt.droid_dual_blasters_equipped());
+        assert!(pt.trigger_droid_blaster_light(Some(&mut scene), Some(&mut play)));
+        assert!(
+            (pt.droid_light_cd_s - 0.62).abs() < 1e-4,
+            "Single-blaster T3 cooldown must stay 0.62s (got {})",
+            pt.droid_light_cd_s
+        );
+
+        // 2. Dual blasters equipped (Right = YellowMiningLaser, Left = BlueIon) ->
+        //    2x fire rate (0.31 s), alternating R -> L -> R -> L, distinct per-hand bolt styles & muzzle offset!
+        pt.weapon_kind = WeaponKind::BlasterDualPistols;
+        pt.main_weapon_info = main_mining;
+        pt.off_weapon_info = Some(off_ion);
+        pt.dual_blaster_alt_hand = false;
+        assert!(pt.droid_dual_blasters_equipped());
+
+        let mut styles = Vec::new();
+        let mut muzzle_ys = Vec::new();
+        for shot in 0..4 {
+            pt.droid_light_cd_s = 0.0;
+            let before = pt.active_bolts.len();
+            assert!(pt.trigger_droid_blaster_light(Some(&mut scene), Some(&mut play)));
+            assert!(
+                (pt.droid_light_cd_s - 0.31).abs() < 1e-4,
+                "Dual-blaster T3 shot {shot} cooldown must be 0.31s (got {})",
+                pt.droid_light_cd_s
+            );
+            let expect_next_left = shot % 2 == 0;
+            assert_eq!(
+                pt.dual_blaster_alt_hand, expect_next_left,
+                "Shot {shot} must flip dual_blaster_alt_hand cleanly"
+            );
+            let b = &pt.active_bolts[before];
+            styles.push(b.bolt_style);
+            muzzle_ys.push(b.pos.y);
+        }
+        assert_eq!(
+            styles,
+            vec![
+                WeaponBoltStyle::YellowMiningLaser,
+                WeaponBoltStyle::BlueIon,
+                WeaponBoltStyle::YellowMiningLaser,
+                WeaponBoltStyle::BlueIon,
+            ],
+            "Dual-wield T3 must alternate right/left equipped blaster bolt styles"
+        );
+        // Facing +X -> right vector is (0, -1, 0), so Right barrel has lower Y than Left barrel!
+        assert!(
+            muzzle_ys[0] < muzzle_ys[1] - 0.12,
+            "Dual-wield T3 right/left muzzles must alternate laterally (R={}, L={})",
+            muzzle_ys[0],
+            muzzle_ys[1]
+        );
+    }
+
+    #[test]
+    fn force_shock_entry99_honors_hud_target_15m_range_frontal_alignment_and_facing() {
+        let Some((mut scene, mut play, mut pt)) = build_minimal_test_playtest("pfbam") else { return };
+        let origin = play.player.pos;
+        play.player.facing = 0.0; // Facing +X
+        play.follow.yaw = -90.0; // direction_of(-90) = (+1, 0) = +X
+        pt.combat_mode = true;
+        pt.locked_enemy = None;
+        pt.stats.max_fp = 100.0;
+        pt.stats.fp = 100.0;
+        pt.stats.force_tiers.set_tier(ForcePower::Lightning, 1);
+        pt.campaign_powers_synced = false;
+        pt.force_gcd_s = 0.0;
+        pt.force_cooldowns = [0.0; 16];
+
+        // Enemy 0 (sim_id=501): 4.5 m directly BEHIND player (-X)
+        // Enemy 1 (sim_id=502): 13.5 m in FRONT (+X, beyond old 10 m cap, within vanilla 15 m!)
+        let inst = play.instance.unwrap_or(0);
+        pt.enemies.clear();
+        pt.enemies.push(make_test_droid_enemy(inst, Some(501), origin + Vec3::new(-4.5, 0.0, 0.0), 80));
+        pt.enemies.push(make_test_droid_enemy(inst, Some(502), origin + Vec3::new(13.5, 2.0, 0.0), 80));
+
+        // 1. Without lock or HUD selection, Shock MUST choose frontal enemy 1 (13.5m ahead)
+        //    over rear enemy 0 (4.5m behind)!
+        let picked = pt.resolve_shock_target_idx(origin, 0.0, Some(-90.0), None);
+        assert_eq!(
+            picked,
+            Some(1),
+            "Shock fallback must prefer 13.5 m frontal enemy over 4.5 m enemy behind player"
+        );
+
+        // 2. When HUD selects enemy 0 (even behind at 4.5 m) via `play.follow.target`, Shock MUST
+        //    honor the HUD-selected target, cache it across wind-up even if `follow.target` clears,
+        //    turn `play.player.facing` toward it, and deal Shock damage on payload resolution!
+        play.follow.set_target(Some(501));
+        let hp0_before = pt.enemies[0].hp;
+        let hp1_before = pt.enemies[1].hp;
+        assert!(pt.cast_force_power(ForcePower::Lightning, &mut scene, Some(&mut play)));
+        assert_eq!(pt.hud_selected_sim_id, Some(501));
+        // Simulate combat camera clearing `play.follow.target` during the 0.24s cast wind-up!
+        play.follow.clear_target();
+        let faced_dir = Vec2::new(play.player.facing.cos(), play.player.facing.sin());
+        assert!(
+            faced_dir.x < -0.9,
+            "Casting Shock must turn player facing toward shocked target (faced_dir={faced_dir:?})"
+        );
+        let shock_facing = play.player.facing;
+        let shock_p_inst = play.instance;
+        pt.execute_force_payload(
+            ForcePower::Lightning,
+            1,
+            &mut scene,
+            Some(&mut play),
+            origin,
+            shock_facing,
+            shock_p_inst,
+        );
+        assert!(pt.enemies[0].hp < hp0_before, "HUD-selected target 501 must take Shock damage");
+        assert_eq!(pt.enemies[1].hp, hp1_before, "Non-selected enemy 502 must stay unhit");
+
+        // 3. Target past 15.0 m (16.5 m) MUST NOT be hit!
+        pt.enemies[0].pos = origin + Vec3::new(16.5, 0.0, 0.0);
+        pt.enemies[1].pos = origin + Vec3::new(17.5, 0.0, 0.0);
+        play.follow.set_target(Some(501));
+        assert_eq!(
+            pt.resolve_shock_target_idx(origin, 0.0, Some(-90.0), Some(501)),
+            None,
+            "Shock must reject targets beyond 15.0 m vanilla range"
+        );
+    }
+
+    #[test]
+    fn exile_crate_open_pose_yield_and_activated_droid_sync_safety() {
+        let Some((mut scene, mut play, mut pt)) = build_minimal_test_playtest("pfbam") else { return };
+        let player_inst = play.instance.expect("player instance");
+
+        // 1. Crate-open / unlock interaction animations MUST yield `play.pose_override = false`
+        //    even during active `combat_exit_linger_s` / `sim_in_combat`!
+        pt.combat_mode = true;
+        pt.sim_in_combat = true;
+        pt.combat_exit_linger_s = 2.5;
+        play.pose_override = true;
+        scene.instances[player_inst].animations = vec!["opencntr".to_string()];
+        assert!(player_has_active_sim_interaction_anim(&scene, player_inst));
+        pt.apply_current_pose_immediate(&mut scene, &mut play);
+        assert!(
+            !play.pose_override,
+            "RedeemedPlaytest MUST yield play.pose_override during opencntr crate animation!"
+        );
+        assert!(is_sim_interaction_anim_name("unlockcntr"));
+        assert!(is_sim_interaction_anim_name("usecomplp"));
+        assert!(is_sim_interaction_anim_row(49));
+        assert!(!is_sim_interaction_anim_name("pause1"));
+
+        // 2. Activated Peragus droid dropping out of `snap.hostiles` releases external_control,
+        //    clears `last_hit_enemy`, and unlinks player homing bolts cleanly; sim-killed hostile
+        //    (`current_hp == 0`) stays dead instead of resurrecting to `max_hp`!
+        let origin = play.player.pos;
+        let Some(game) = std::env::var_os("TSL_GAME_DIR")
+            .map(PathBuf::from)
+            .or_else(tsl_render::steam_install)
+        else {
+            return;
+        };
+        let Ok(mut res) = Resources::new(&game, None, DEFAULT_TEXTURE_PACK) else { return };
+        let spawn_dummy = |sc: &mut Scene, r: &mut Resources, x: f32| -> Option<usize> {
+            sc.add(
+                r,
+                Placed {
+                    object: None,
+                    kind: ObjectKind::Creature,
+                    model: "pfbam".to_string(),
+                    position: [x, 0.0, 0.0],
+                    facing: 0.0,
+                    head: None,
+                    head_texture: None,
+                    texture: None,
+                    tweak_colour: None,
+                    animation: Some("pause1".to_string()),
+                    template: "pfbam".to_string(),
+                    weapons: Vec::new(),
+                    client: None,
+                },
+                None,
+            )
+        };
+        let Some(inst0) = spawn_dummy(&mut scene, &mut res, 5.0) else { return };
+        let Some(inst1) = spawn_dummy(&mut scene, &mut res, 7.0) else { return };
+
+        pt.enemies.clear();
+        pt.enemies.push(make_test_droid_enemy(inst0, Some(901), origin + Vec3::new(5.0, 0.0, 0.0), 18));
+        pt.enemies.push(make_test_droid_enemy(inst1, Some(902), origin + Vec3::new(7.0, 0.0, 0.0), 18));
+        pt.last_hit_enemy = Some(0);
+        scene.set_external_control(inst0, true);
+        scene.set_external_control(inst1, true);
+
+        // Droid 901 turned ally (dropped from hostiles); Droid 902 slain by ally in sim (`current_hp = 0`)!
+        pt.pending_sim_hostiles = Some(vec![tsl_render::window::SimHostileRef {
+            sim_id: 902,
+            scene_inst: Some(inst1),
+            tag: "mining_droid".to_string(),
+            name: "Mining Droid Mk I".to_string(),
+            max_hp: 18,
+            current_hp: 0,
+            is_droid: true,
+            ..tsl_render::window::SimHostileRef::default()
+        }]);
+        pt.reconcile_sim_hostiles_and_companions(&mut scene, &play);
+        assert!(!pt.enemies[0].active, "Console-activated ally droid must deactivate from hostile roster");
+        assert!(!scene.instances[inst0].external_control, "Activated ally droid must release external_control");
+        assert_eq!(pt.last_hit_enemy, None, "Activated ally droid must clear stale last_hit_enemy");
+        assert!(!pt.enemies[1].active && pt.enemies[1].hp == 0, "Sim-slain droid must NOT resurrect to max_hp");
+        assert!(!scene.instances[inst1].external_control, "Sim-slain droid must release external_control");
+    }
+
+    #[test]
+    fn dual_wield_combat_run_tucks_bird_wings_and_dodge_forms_symmetric_weaving_guard() {
+        let Some((scene, play, pt)) = build_minimal_test_playtest("pmbim") else { return };
+        let Some(p_inst) = play.instance else { return };
+        let skel = &scene.instances[p_inst].model;
+        let chain = &scene.instances[p_inst].chain;
+
+        let r_bicep = skel.find("rbicep_g").expect("rbicep_g");
+        let r_fore = skel.find("Rforearm_g").expect("Rforearm_g");
+        let r_hand = skel.find("Rhand_g").expect("Rhand_g");
+        let l_bicep = skel.find("lbicep_g").expect("lbicep_g");
+        let l_fore = skel.find("Lforearm_g").expect("Lforearm_g");
+        let l_hand = skel.find("Lhand_g").expect("Lhand_g");
+        let chest = skel.find("torsoUpr_g").expect("torsoUpr_g");
+
+        // 1. Dual-wield combat run (`rk_dw_run`): refined pose tucks elbows close to torso
+        //    (lateral upper-arm splay strictly < 0.48) and grounds upper arms downward!
+        let rest_pose = tsl_render::anim::Pose::rest(skel);
+        if let Some(anim) = tsl_render::anim::find_animation(chain, "rk_dw_run") {
+            let mut pose = rest_pose.clone();
+            pose.animate(&rest_pose, skel, anim, 0.25, skel.animation_scale);
+            refine_dual_wield_combat_run_pose(skel, &mut pose);
+            let w = pose.world(skel);
+            let r_u = (w[r_fore].w_axis.truncate() - w[r_bicep].w_axis.truncate()).normalize();
+            let l_u = (w[l_fore].w_axis.truncate() - w[l_bicep].w_axis.truncate()).normalize();
+            assert!(
+                r_u.x.abs() < 0.48 && l_u.x.abs() < 0.48,
+                "Refined dual-wield run must tuck arms cleanly instead of bird-wing splay (r_u={r_u:?}, l_u={l_u:?})"
+            );
+            assert!(
+                r_u.z < -0.55 && l_u.z < -0.55,
+                "Refined dual-wield run upper arms must angle downward/grounded (r_u={r_u:?}, l_u={l_u:?})"
+            );
+        }
+
+        // 2. Evade clips (`rk_evade_l`, `rk_evade_r`, `rk_evade_b`, `rk_evade_fwd`):
+        //    refined weaving dodge keeps left & right hands symmetric in height (`|dz| < 0.18 m`)
+        //    and forward in front of the chest (`hand.y > chest.y`), eliminating the awkward
+        //    left-up / right-down silhouette!
+        for clip in ["rk_evade_l", "rk_evade_r", "rk_evade_b", "rk_evade_fwd"] {
+            if let Some(anim) = tsl_render::anim::find_animation(chain, clip) {
+                let mut pose = rest_pose.clone();
+                pose.animate(&rest_pose, skel, anim, 0.25, skel.animation_scale);
+                refine_defensive_weaving_dodge_pose(skel, &mut pose, clip, false);
+                let w = pose.world(skel);
+                let lh = w[l_hand].w_axis.truncate();
+                let rh = w[r_hand].w_axis.truncate();
+                let ch = w[chest].w_axis.truncate();
+                assert!(
+                    (lh.z - rh.z).abs() < 0.18,
+                    "{clip} weaving guard must keep both hands compact & symmetric (lh.z={:.3}, rh.z={:.3})",
+                    lh.z,
+                    rh.z
+                );
+                assert!(
+                    lh.y > ch.y && rh.y > ch.y,
+                    "{clip} weaving guard hands must frame forward in front of chest (lh.y={:.3}, rh.y={:.3}, ch.y={:.3})",
+                    lh.y,
+                    rh.y,
+                    ch.y
+                );
+            }
+        }
+        let _ = pt;
+    }
+
+    #[test]
+    fn entry96_97_single_d20_unarmed_crit_rate_and_teras_kasi_light_strike_no_free_heavy_mult() {
+        // 1. Verify Lv 1-3 Peragus Exile unarmed single-d20 crit rate (INT 10 -> 5%, INT 12 -> 10%)
+        //    with ZERO double-roll OR inflation!
+        let mut crits_int10 = 0usize;
+        let mut crits_int12 = 0usize;
+        for roll in 1..=20 {
+            let out10 = resolve_redeemed_d20_attack(RedeemedD20AttackInput {
+                d20_roll: roll,
+                attack_bonus: 4, // Lv 1-2 Exile BAB + STR mod vs Mk I Droid AC 12
+                target_ac: 12,
+                threat_min_d20: 20, // Unarmed 20/x2, INT 10 (+0 threat steps)
+            });
+            if out10.is_crit() {
+                crits_int10 += 1;
+            }
+            let out12 = resolve_redeemed_d20_attack(RedeemedD20AttackInput {
+                d20_roll: roll,
+                attack_bonus: 4,
+                target_ac: 12,
+                threat_min_d20: 19, // Unarmed 20/x2 + INT 12 (+1 threat step)
+            });
+            if out12.is_crit() {
+                crits_int12 += 1;
+            }
+        }
+        assert_eq!(crits_int10, 1, "Lv 1 INT 10 unarmed must crit strictly on nat 20 (5%)");
+        assert_eq!(crits_int12, 2, "Lv 1 INT 12 unarmed must crit strictly on 19-20 (10%)");
+
+        // 2. Verify Teras Kasi light punch (`is_heavy_or_power_attack = false`) does NOT receive
+        //    the +1.0x Heavy/Power Attack crit multiplier, preventing Lv 1-3 one-shots on Mk II droid!
+        let make_strike = |heavy: bool, is_crit: bool| {
+            compute_balanced_strike(&BalancedStrikeInput {
+                base_damage: 2.5 * 1.32, // 1d4 avg * Teras Kasi 1.32x raw scale
+                flat_bonuses: 2.0,       // STR 14 (+2)
+                combo_delta: 0.0,
+                guard_break_bonus: 0.0,
+                flank_bonus: 0.0,
+                hit_zone: RulesHitZone::Torso,
+                style: ActiveStyle::Unarmed(UnarmedDiscipline::TerasKasiEightLimbs),
+                damage_kind: DamageKind::PhysicalMelee,
+                str_score: 14,
+                int_score: 10,
+                is_crit,
+                is_heavy_or_power_attack: heavy,
+                is_flank: false,
+                is_target_debilitated: false,
+                is_attacker_stealthed: false,
+                sneak_attack_dice: 0,
+                sneak_attack_roll_override: None,
+                critical_strike_tier: 0,
+                attacker_level: 2,
+                base_posture_damage: 14.0,
+                is_blocked_by_target: false,
+                target_dr_pct: 0.0,
+                target_energy_res_tier: 0,
+            })
+        };
+        let light_crit = make_strike(false, true);
+        let heavy_crit = make_strike(true, true);
+        assert!(
+            heavy_crit.effective_crit_mult > light_crit.effective_crit_mult + 0.9,
+            "Heavy strike must earn +1.0x crit mult over light strike (light={:.2}x, heavy={:.2}x)",
+            light_crit.effective_crit_mult,
+            heavy_crit.effective_crit_mult
+        );
+        assert!(
+            light_crit.final_damage < 18.0,
+            "Lv 2 Teras Kasi light crit must NOT one-shot a Mining Droid Mk II (~18-24 HP), got {:.1}",
+            light_crit.final_damage
+        );
+    }
+
+    #[test]
+    fn enemy_blaster_muzzle_uses_droid_gun_and_hand_nodes_instead_of_center() {
+        let Some((mut scene, play, _pt)) = build_minimal_test_playtest("pmbim") else { return };
+        let Some(p_inst) = play.instance else { return };
+        scene.set_transform(p_inst, Vec3::new(3.0, 4.0, 0.0), 0.0);
+        scene.update(0.0);
+        let fallback = Vec3::new(3.0, 4.0, 0.0) + Vec3::new(0.65, 0.0, 1.28);
+        let m_right = resolve_enemy_blaster_muzzle(&scene, p_inst, Vec3::new(3.0, 4.0, 0.0), 0.0, false);
+        let m_left = resolve_enemy_blaster_muzzle(&scene, p_inst, Vec3::new(3.0, 4.0, 0.0), 0.0, true);
+        assert!(
+            m_right.distance(fallback) > 0.10,
+            "Muzzle must resolve from rhand/rbullet node rather than hardcoded center fallback (m_right={m_right:?})"
+        );
+        assert!(
+            m_right.distance(m_left) > 0.15,
+            "Alternating burst shots must resolve distinct right/left weapon nodes (R={m_right:?}, L={m_left:?})"
+        );
+        // Invalid instance index falls back cleanly to torso forward offset.
+        let m_fb = resolve_enemy_blaster_muzzle(&scene, usize::MAX, Vec3::new(3.0, 4.0, 0.0), 0.0, false);
+        assert!(m_fb.distance(fallback) < 1e-4);
     }
 }

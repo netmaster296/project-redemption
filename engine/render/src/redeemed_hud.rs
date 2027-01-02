@@ -1582,6 +1582,11 @@ fn load_png_rgba(path: &Path) -> Option<(u32, u32, Vec<u8>)> {
     Some((info.width, info.height, rgba))
 }
 
+/// Entry #88 #11: Alignment notification cleanup (3 -> 2). Keep ONLY the vanilla top-left
+/// notification + pop-up when alignment points are gained; suppress the redundant top-right
+/// alignment banner/toast icon completely while still draining the bridge queue each frame.
+pub const TOP_RIGHT_ALIGNMENT_TOASTS_ENABLED: bool = false;
+
 /// Shared pure-`wgpu` renderer for the Combat HUD, Radial Style Wheel, and 4-Tab Overlay.
 pub struct RedeemedUiRenderer {
     pipeline: wgpu::RenderPipeline,
@@ -1795,10 +1800,12 @@ impl RedeemedUiRenderer {
         };
         self.last_hud_clock_s = Some(hud.hud_clock_s);
         let bridged = crate::feedback_play::take_hud_alignment_toasts();
-        if !bridged.is_empty() {
+        if TOP_RIGHT_ALIGNMENT_TOASTS_ENABLED && !bridged.is_empty() {
             self.sync_alignment_toasts(bridged);
         }
-        self.alignment_toasts.step(dt);
+        if TOP_RIGHT_ALIGNMENT_TOASTS_ENABLED {
+            self.alignment_toasts.step(dt);
+        }
 
         let has_world_vfx = !hud.fireballs.is_empty()
             || !hud.fire_pools.is_empty()
@@ -1822,7 +1829,8 @@ impl RedeemedUiRenderer {
                 .is_some_and(|t| t.parry_window_open)
             || hud.telos_live.speeder_mounted)
             && !has_surrender;
-        let has_alignment_toasts = !self.alignment_toasts.is_empty();
+        let has_alignment_toasts =
+            TOP_RIGHT_ALIGNMENT_TOASTS_ENABLED && !self.alignment_toasts.is_empty();
         if !hud.visible
             && !show_action_bar
             && !show_force_dock
@@ -9918,5 +9926,13 @@ mod alignment_hud_tests {
         assert!(buckets[AlignmentGainKind::Light.index()].is_empty());
         assert!(buckets[AlignmentGainKind::Dark.index()].is_empty());
         assert_eq!(buckets[AlignmentGainKind::Purple.index()].len(), 6);
+    }
+
+    #[test]
+    fn top_right_alignment_banner_is_suppressed_keeping_only_top_left_and_popup() {
+        assert!(
+            !TOP_RIGHT_ALIGNMENT_TOASTS_ENABLED,
+            "Entry #88 #11: redundant top-right alignment banner icon must stay disabled (3 -> 2)"
+        );
     }
 }
