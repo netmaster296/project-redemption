@@ -398,6 +398,250 @@ pub fn with_world<R>(runner: &mut Runner, f: impl FnOnce(&mut PartyWorld<'_>) ->
 /// Vanilla KOTOR II `PARTYTABLE.res` slot index for Kreia (`NPC_KREIA = 6`).
 pub const NPC_KREIA: i32 = 6;
 
+/// Unconfigured `.utc` creature default (`NPC_AISTYLE_DEFAULT_ATTACK = 0`, deprecated in TSL).
+pub const NPC_AISTYLE_UNCONFIGURED: u16 = 0;
+/// `aiscripts.2da` row 0: Aggressive (`NPC_AISTYLE_PARTY_AGGRO = 9`).
+pub const NPC_AISTYLE_PARTY_AGGRO: u16 = 9;
+/// `aiscripts.2da` row 2: Ranged (`NPC_AISTYLE_PARTY_RANGED = 11`).
+pub const NPC_AISTYLE_PARTY_RANGED: u16 = 11;
+/// `aiscripts.2da` row 3: Stationary (`NPC_AISTYLE_PARTY_STATIONARY = 12`).
+pub const NPC_AISTYLE_PARTY_STATIONARY: u16 = 12;
+/// `aiscripts.2da` row 4: Support (`NPC_AISTYLE_PARTY_SUPPORT = 13` / `0x0d` -- `"Jedi Support"`
+/// for Jedi / `"Grenadier"` for non-Jedi, the ONLY live support `AIState` preserved by
+/// `CSWGuiScriptSelect` / `hud_callbacks::ai_state_fix` and retail `k_ai_master`).
+pub const NPC_AISTYLE_PARTY_SUPPORT: u16 = 13;
+/// Live KOTOR II `"Jedi Support"` party AI style (`13` / `0x0d`, `aiscripts.2da` row 4).
+/// Note: NOT deprecated raw `4` (`GRENADE_THROWER`) or `5` (KOTOR I `JEDI_SUPPORT`), both of
+/// which `CSWGuiScriptSelect` resets back to `9` (Aggressive).
+pub const NPC_AISTYLE_JEDI_SUPPORT: u16 = NPC_AISTYLE_PARTY_SUPPORT;
+/// Per-creature `SWVarTable` boolean (`0..160`, unused top slot; `0` `GLOBALVARS.res` slots)
+/// latched to `1` when `SetNPCAIStyle` explicitly configures a creature's AI style, ensuring
+/// even an explicit override back to `0` (`Default Attack`) is never clobbered on reload/join.
+pub const LOCAL_BOOL_AI_STYLE_OVERRIDE: i32 = 159;
+
+/// Retail `classes.2da` IDs used by the Entry #132 Force-caster default AI classifier.
+pub const CLASS_JEDI_GUARDIAN: u8 = 3;
+pub const CLASS_JEDI_CONSULAR: u8 = 4;
+pub const CLASS_JEDI_SENTINEL: u8 = 5;
+pub const CLASS_JEDI_WEAPONMASTER: u8 = 11;
+pub const CLASS_JEDI_MASTER: u8 = 12;
+pub const CLASS_JEDI_WATCHMAN: u8 = 13;
+pub const CLASS_SITH_MARAUDER: u8 = 14;
+pub const CLASS_SITH_LORD: u8 = 15;
+pub const CLASS_SITH_ASSASSIN: u8 = 16;
+
+/// Pure, engine-agnostic build snapshot for evaluating default Force-caster support AI
+/// (Entry #132 / Entry #107 portable core, zero KOTOR II ResRefs or server borrows).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ForceCasterAiProfile {
+    /// True for canonical Consular mentors (e.g. Kreia).
+    pub is_canonical_consular: bool,
+    /// `(class_id, class_level)` pairs across class slots (`(0xff, 0)` for empty).
+    pub classes: [(u8, u8); 2],
+    /// True when Undivided `Echo Manipulator` Force-caster archetype is active (`PR_UND_PRESTIGE == 3`).
+    pub is_echo_manipulator: bool,
+    /// True when Undivided `Echo Duelist` martial archetype is active (`PR_UND_PRESTIGE == 1`).
+    pub is_echo_duelist: bool,
+    /// Creature base attributes (`Str`, `Dex`, `Wis`, `Cha`).
+    pub str_score: u8,
+    pub dex_score: u8,
+    pub wis_score: u8,
+    pub cha_score: u8,
+    /// Total known Force powers across all class slots.
+    pub known_force_powers: u8,
+}
+
+/// Pure Entry #107 decision core: returns `true` when a companion/character build favors Force
+/// casting and should default to `Jedi Support` (`NPC_AISTYLE_JEDI_SUPPORT = 13`) unless built
+/// into a martial hybrid.
+pub const fn should_default_to_jedi_support(p: &ForceCasterAiProfile) -> bool {
+    if p.is_echo_duelist {
+        return false;
+    }
+    let mut force_fav_levels: u16 = 0;
+    let mut guardian_levels: u16 = 0;
+    let mut has_martial_prestige = false;
+    let mut has_hybrid_jedi = false;
+    let mut i = 0;
+    while i < p.classes.len() {
+        let (cid, lvl) = p.classes[i];
+        if lvl > 0 {
+            match cid {
+                CLASS_JEDI_CONSULAR | CLASS_JEDI_MASTER | CLASS_SITH_LORD => {
+                    force_fav_levels += lvl as u16;
+                }
+                CLASS_JEDI_GUARDIAN => {
+                    guardian_levels += lvl as u16;
+                }
+                CLASS_JEDI_WEAPONMASTER | CLASS_SITH_MARAUDER => {
+                    has_martial_prestige = true;
+                }
+                CLASS_JEDI_SENTINEL | CLASS_JEDI_WATCHMAN | CLASS_SITH_ASSASSIN => {
+                    has_hybrid_jedi = true;
+                }
+                _ => {}
+            }
+        }
+        i += 1;
+    }
+    if has_martial_prestige {
+        return false;
+    }
+    let martial_peak = if p.str_score >= p.dex_score { p.str_score } else { p.dex_score };
+    let caster_peak = if p.wis_score >= p.cha_score { p.wis_score } else { p.cha_score };
+
+    // Skip heavily martial STR/DEX weapon builds without Force-caster priority (preserves retail
+    // Kreia STR 10 / DEX 16 / WIS 16 / CHA 12 and Consular-trained Disciple STR 14 / DEX 16 / CHA 14).
+    if martial_peak >= 18 && martial_peak >= caster_peak.saturating_add(4) {
+        return false;
+    }
+    // Skip Guardian-primary martial hybrids unless clearly pivoted into caster stats.
+    if guardian_levels > 0
+        && guardian_levels >= force_fav_levels
+        && caster_peak < martial_peak.saturating_add(2)
+    {
+        return false;
+    }
+    if p.is_canonical_consular || force_fav_levels > 0 || p.is_echo_manipulator {
+        return true;
+    }
+    has_hybrid_jedi
+        && caster_peak >= 16
+        && caster_peak >= martial_peak.saturating_add(4)
+        && p.known_force_powers >= 6
+}
+
+/// Pure Entry #107 state-transition core: initializes unconfigured (`0`) `AIState` to
+/// [`NPC_AISTYLE_JEDI_SUPPORT`] (`13`) for eligible Force-caster builds while strictly
+/// preserving any explicit player/script override or already-configured party AI style.
+pub const fn resolve_default_jedi_support_ai_style(
+    current_ai_style: u16,
+    explicit_override: bool,
+    profile: &ForceCasterAiProfile,
+) -> Option<u16> {
+    if explicit_override || current_ai_style != NPC_AISTYLE_UNCONFIGURED {
+        return None;
+    }
+    if should_default_to_jedi_support(profile) {
+        Some(NPC_AISTYLE_JEDI_SUPPORT)
+    } else {
+        None
+    }
+}
+
+fn is_kreia_creature(c: &tsl_world::Creature, npc_slot: Option<i32>) -> bool {
+    if npc_slot == Some(NPC_KREIA) {
+        return true;
+    }
+    let tag = &c.object.tag;
+    tag.eq_ignore_ascii_case(b"kreia")
+        || tag.eq_ignore_ascii_case(b"p_kreia")
+        || tag.len() >= 7 && tag[..7].eq_ignore_ascii_case(b"p_kreia")
+}
+
+/// Thin KOTOR II adapter building a [`ForceCasterAiProfile`] from a `tsl_world::Creature`.
+pub fn force_caster_ai_profile_of(
+    c: &tsl_world::Creature,
+    npc_slot: Option<i32>,
+    pr_und_prestige: u8,
+) -> ForceCasterAiProfile {
+    let rules = &c.stats.rules;
+    let slots = (rules.class_count as usize).min(rules.classes.len());
+    let mut classes = [(0xffu8, 0u8); 2];
+    let mut known_force_powers: u8 = 0;
+    for i in 0..slots {
+        classes[i] = (rules.classes[i].class, rules.classes[i].level);
+        known_force_powers = known_force_powers.saturating_add(rules.classes[i].known[0].len().min(u8::MAX as usize) as u8);
+    }
+    // `PR_UND_PRESTIGE` applies strictly to the Exile PC (`is_pc != 0`), never companions.
+    let is_pc = c.stats.is_pc != 0;
+    ForceCasterAiProfile {
+        is_canonical_consular: is_kreia_creature(c, npc_slot),
+        classes,
+        is_echo_manipulator: is_pc && pr_und_prestige == 3,
+        is_echo_duelist: is_pc && pr_und_prestige == 1,
+        // `tsl_world::creature::ABILITIES` order: [Str=0, Dex=1, Int=2, Wis=3, Con=4, Cha=5].
+        str_score: c.stats.abilities[0],
+        dex_score: c.stats.abilities[1],
+        wis_score: c.stats.abilities[3],
+        cha_score: c.stats.abilities[5],
+        known_force_powers,
+    }
+}
+
+/// Applies the Entry #132 default `Jedi Support` (`13`) AI style to `c` when unconfigured (`0`),
+/// non-overridden, and Redeemed mode is active. Returns `true` if `c.stats.ai_state` changed.
+pub fn apply_default_jedi_support_ai_to_creature(
+    c: &mut tsl_world::Creature,
+    vars: Option<&locals::Image>,
+    npc_slot: Option<i32>,
+    pr_und_prestige: u8,
+    classic_vanilla_only: bool,
+) -> bool {
+    if classic_vanilla_only {
+        return false;
+    }
+    let explicit_override = vars.is_some_and(|img| {
+        locals::value(img, LOCAL_BOOL_AI_STYLE_OVERRIDE, globals::Kind::Boolean) != 0
+    });
+    let profile = force_caster_ai_profile_of(c, npc_slot, pr_und_prestige);
+    if let Some(style) = resolve_default_jedi_support_ai_style(c.stats.ai_state, explicit_override, &profile) {
+        c.stats.ai_state = style;
+        true
+    } else {
+        false
+    }
+}
+
+/// Latches per-creature `LOCAL_BOOL_AI_STYLE_OVERRIDE` (`159`, persisted in `SWVarTable` with `0`
+/// `GLOBALVARS.res` slots) when `SetNPCAIStyle` explicitly sets a creature's AI style.
+pub fn mark_explicit_ai_style_override(runner: &mut Runner, id: u32) {
+    if runner.creature_of(id).is_some() {
+        locals::set(
+            &mut runner.server.state_mut(id).locals,
+            LOCAL_BOOL_AI_STYLE_OVERRIDE,
+            1,
+            globals::Kind::Boolean,
+        );
+    }
+}
+
+fn undivided_prestige_global(server: &Server) -> u8 {
+    globals::get_value_number(
+        &server.globals,
+        crate::undivided_prestige::GLOBAL_UND_PRESTIGE.as_bytes(),
+    )
+    .1
+}
+
+/// Live runner adapter: initializes unconfigured (`0`) `AIState` to `Jedi Support` (`13`) for a
+/// party member or available companion (e.g. Kreia, Consular-trained Disciple, Jedi Master / Sith
+/// Lord / Echo Manipulator), strictly skipping non-party NPCs, martial hybrids, classic vanilla
+/// mode, and any explicit player/script override.
+pub fn ensure_default_jedi_support_ai(runner: &mut Runner, id: u32) -> bool {
+    if runner.server.classic_vanilla_only {
+        return false;
+    }
+    let npc_slot = runner.server.party.npc_of_creature(id);
+    let in_party = npc_slot.is_some()
+        || runner.server.party.creatures.contains(&id)
+        || runner.creature_of(id).is_some_and(|c| c.data.party_member != 0);
+    if !in_party {
+        return false;
+    }
+    let pr_und = undivided_prestige_global(&runner.server);
+    let vars = runner.server.state(id).map(|s| s.locals);
+    let Some(Thing::Creature(c)) = runner
+        .server
+        .area
+        .as_mut()
+        .and_then(|a| a.objects.get_mut(&ObjectId(id)))
+    else {
+        return false;
+    };
+    apply_default_jedi_support_ai_to_creature(&mut c.data, vars.as_ref(), npc_slot, pr_und, false)
+}
+
 /// Persistent `GLOBALVARS.res` number global (`<= 21` ASCII bytes) storing Kreia's cumulative
 /// `sum(|delta|)` influence engagement (`0..=250`) so balanced/neutral players who both gain and
 /// lose influence with Kreia still unlock her deeper connection dialogues.
@@ -662,6 +906,42 @@ impl PartyWorld<'_> {
         Some((c.data.clone(), self.runner.server.state(id).map(|s| s.locals)))
     }
 
+    /// Applies Entry #132 default `Jedi Support` (`13`) AI style to a loose or in-area companion
+    /// when its `AIState` is still unconfigured (`0`) and not explicitly overridden.
+    fn apply_default_jedi_support_to_id(&mut self, id: u32, npc_slot: Option<i32>) {
+        let classic = self.runner.server.classic_vanilla_only;
+        if classic {
+            return;
+        }
+        let pr_und = undivided_prestige_global(&self.runner.server);
+        if let Some(l) = self.loose.get_mut(&id) {
+            let _ = apply_default_jedi_support_ai_to_creature(
+                &mut l.data,
+                l.vars.as_ref(),
+                npc_slot,
+                pr_und,
+                false,
+            );
+            return;
+        }
+        let vars = self.runner.server.state(id).map(|s| s.locals);
+        if let Some(Thing::Creature(c)) = self
+            .runner
+            .server
+            .area
+            .as_mut()
+            .and_then(|a| a.objects.get_mut(&ObjectId(id)))
+        {
+            let _ = apply_default_jedi_support_ai_to_creature(
+                &mut c.data,
+                vars.as_ref(),
+                npc_slot,
+                pr_und,
+                false,
+            );
+        }
+    }
+
     /// A new creature: held aside until it is put into the area; its id.
     fn hold(&mut self, c: tsl_world::Creature, vars: Option<locals::Image>) -> u32 {
         let id = c.object.id.0;
@@ -805,6 +1085,13 @@ impl World for PartyWorld<'_> {
         if let Some(c) = self.data_mut(id) {
             c.party_member = flag;
         }
+        if flag != 0 {
+            let npc_slot = match ptable::npc_of(&self.table, id) {
+                n if n >= 0 => Some(n),
+                _ => self.runner.server.party.npc_of_creature(id),
+            };
+            self.apply_default_jedi_support_to_id(id, npc_slot);
+        }
         self.runner.steered_gen = self.runner.steered_gen.wrapping_add(1);
         let level = if flag != 0 { 4 } else { 2 };
         if self.ai_level(id) != Some(level) && (flag != 0 || self.ai_level(id).is_some()) {
@@ -869,6 +1156,7 @@ impl World for PartyWorld<'_> {
     }
 
     fn save_npc_file(&mut self, npc: i32, id: u32) -> Answer<u32> {
+        self.apply_default_jedi_support_to_id(id, Some(npc));
         let file = self.written(id).ok_or(Left)?;
         self.runner.server.party.npc_saved.insert(npc, file);
         Ok(1)
@@ -881,7 +1169,18 @@ impl World for PartyWorld<'_> {
     }
 
     fn load_npc_creature(&mut self, npc: i32) -> Answer<Option<u32>> {
-        Ok(self.runner.server.load_npc_creature(npc).map(|(c, vars)| self.hold(c, vars)))
+        let pr_und = undivided_prestige_global(&self.runner.server);
+        let classic = self.runner.server.classic_vanilla_only;
+        Ok(self.runner.server.load_npc_creature(npc).map(|(mut c, vars)| {
+            let _ = apply_default_jedi_support_ai_to_creature(
+                &mut c,
+                vars.as_ref(),
+                Some(npc),
+                pr_und,
+                classic,
+            );
+            self.hold(c, vars)
+        }))
     }
 
     fn load_puppet_creature(&mut self, puppet: i32) -> Answer<Option<u32>> {
@@ -3084,5 +3383,371 @@ mod tests {
         }
         assert_eq!(r_other.server.party.table.as_ref().unwrap().influence[0], 50);
         assert_eq!(call_get_influence(&mut r_other, 0), 50);
+    }
+
+    fn make_test_creature(
+        id: u32,
+        tag: &[u8],
+        classes: &[(u8, u8)],
+        abilities: [u8; 6],
+        known_powers: usize,
+        is_pc: u32,
+    ) -> tsl_world::Creature {
+        let mut c = tsl_world::Creature::new(ObjectId(id));
+        c.object.tag = tag.to_vec();
+        c.assigned_pup = u32::MAX;
+        c.stats.is_pc = is_pc;
+        c.stats.abilities = abilities;
+        c.stats.rules.class_count = classes.len().min(2) as u8;
+        for (i, &(cid, lvl)) in classes.iter().take(2).enumerate() {
+            c.stats.rules.classes[i].class = cid;
+            c.stats.rules.classes[i].level = lvl;
+            if i == 0 {
+                c.stats.rules.classes[i].known[0] = (0..known_powers as i32).collect();
+            }
+        }
+        c
+    }
+
+    fn call_ai_style(r: &mut Runner, routine: &str, args: &[Value]) -> i32 {
+        let mut obs = crate::script::Lenient::new(&r.scripts.defs);
+        match crate::script_ai::answer(r, &mut obs, 0, routine, args) {
+            Some(crate::script::Answer::Push(vals)) => match vals.first() {
+                Some(Value::Int(v)) => *v,
+                None => 0,
+                other => panic!("unexpected {routine} push value: {other:?}"),
+            },
+            other => panic!("unexpected {routine} answer: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn force_caster_jedi_support_default_classifier_matrix() {
+        // Retail KOTOR II `aiscripts.2da` row 4 (`Support` / `"Jedi Support"`) is `13` (`0x0d`).
+        assert_eq!(NPC_AISTYLE_JEDI_SUPPORT, 13);
+        assert_eq!(NPC_AISTYLE_PARTY_SUPPORT, 13);
+
+        // 1. Retail Kreia (`p_kreia`: Jedi Consular L3, STR 10 DEX 16 WIS 16 CHA 12) -> Jedi Support.
+        let kreia = ForceCasterAiProfile {
+            is_canonical_consular: true,
+            classes: [(CLASS_JEDI_CONSULAR, 3), (0xff, 0)],
+            is_echo_manipulator: false,
+            is_echo_duelist: false,
+            str_score: 10,
+            dex_score: 16,
+            wis_score: 16,
+            cha_score: 12,
+            known_force_powers: 5,
+        };
+        assert!(should_default_to_jedi_support(&kreia));
+        assert_eq!(
+            resolve_default_jedi_support_ai_style(NPC_AISTYLE_UNCONFIGURED, false, &kreia),
+            Some(NPC_AISTYLE_JEDI_SUPPORT)
+        );
+
+        // 2. Retail Disciple pre-Jedi (Soldier L6) -> false; Consular-trained Disciple -> true.
+        let disciple_soldier = ForceCasterAiProfile {
+            is_canonical_consular: false,
+            classes: [(0, 6), (0xff, 0)],
+            is_echo_manipulator: false,
+            is_echo_duelist: false,
+            str_score: 14,
+            dex_score: 16,
+            wis_score: 10,
+            cha_score: 14,
+            known_force_powers: 0,
+        };
+        assert!(!should_default_to_jedi_support(&disciple_soldier));
+
+        let disciple_consular = ForceCasterAiProfile {
+            classes: [(0, 6), (CLASS_JEDI_CONSULAR, 1)],
+            known_force_powers: 2,
+            ..disciple_soldier
+        };
+        assert!(should_default_to_jedi_support(&disciple_consular));
+
+        // 3. Jedi Master, Sith Lord, and Undivided Echo Manipulator -> Jedi Support.
+        for (classes, is_em) in [
+            ([(CLASS_JEDI_CONSULAR, 15), (CLASS_JEDI_MASTER, 1)], false),
+            ([(CLASS_JEDI_CONSULAR, 15), (CLASS_SITH_LORD, 1)], false),
+            ([(CLASS_JEDI_SENTINEL, 15), (CLASS_JEDI_MASTER, 1)], true),
+        ] {
+            let p = ForceCasterAiProfile {
+                is_canonical_consular: false,
+                classes,
+                is_echo_manipulator: is_em,
+                is_echo_duelist: false,
+                str_score: 12,
+                dex_score: 14,
+                wis_score: 16,
+                cha_score: 16,
+                known_force_powers: 10,
+            };
+            assert!(should_default_to_jedi_support(&p), "expected Jedi Support for {classes:?}");
+        }
+
+        // 4. Dedicated Force-caster Sentinel -> true; retail DEX-melee Visas Marr -> false.
+        let visas_retail = ForceCasterAiProfile {
+            is_canonical_consular: false,
+            classes: [(CLASS_JEDI_SENTINEL, 6), (0xff, 0)],
+            is_echo_manipulator: false,
+            is_echo_duelist: false,
+            str_score: 12,
+            dex_score: 18,
+            wis_score: 12,
+            cha_score: 15,
+            known_force_powers: 5,
+        };
+        assert!(!should_default_to_jedi_support(&visas_retail));
+
+        let caster_sentinel = ForceCasterAiProfile {
+            str_score: 10,
+            dex_score: 14,
+            wis_score: 20,
+            cha_score: 16,
+            known_force_powers: 8,
+            ..visas_retail
+        };
+        assert!(should_default_to_jedi_support(&caster_sentinel));
+
+        // 5. Martial hybrids MUST be skipped (Guardian, Weapon Master, Marauder, Echo Duelist,
+        //    and heavily martial STR/DEX weapon Consular builds).
+        let martial_cases = [
+            // Guardian (Handmaiden / Bao-Dur Jedi)
+            ForceCasterAiProfile {
+                is_canonical_consular: false,
+                classes: [(0, 6), (CLASS_JEDI_GUARDIAN, 4)],
+                is_echo_manipulator: false,
+                is_echo_duelist: false,
+                str_score: 16,
+                dex_score: 16,
+                wis_score: 12,
+                cha_score: 12,
+                known_force_powers: 3,
+            },
+            // Consular -> Jedi Weapon Master
+            ForceCasterAiProfile {
+                is_canonical_consular: false,
+                classes: [(CLASS_JEDI_CONSULAR, 15), (CLASS_JEDI_WEAPONMASTER, 3)],
+                is_echo_manipulator: false,
+                is_echo_duelist: false,
+                str_score: 14,
+                dex_score: 14,
+                wis_score: 16,
+                cha_score: 14,
+                known_force_powers: 12,
+            },
+            // Consular -> Sith Marauder
+            ForceCasterAiProfile {
+                is_canonical_consular: false,
+                classes: [(CLASS_JEDI_CONSULAR, 15), (CLASS_SITH_MARAUDER, 3)],
+                is_echo_manipulator: false,
+                is_echo_duelist: false,
+                str_score: 14,
+                dex_score: 14,
+                wis_score: 16,
+                cha_score: 14,
+                known_force_powers: 12,
+            },
+            // Consular -> Echo Duelist
+            ForceCasterAiProfile {
+                is_canonical_consular: false,
+                classes: [(CLASS_JEDI_CONSULAR, 15), (CLASS_JEDI_WEAPONMASTER, 2)],
+                is_echo_manipulator: false,
+                is_echo_duelist: true,
+                str_score: 14,
+                dex_score: 16,
+                wis_score: 16,
+                cha_score: 14,
+                known_force_powers: 10,
+            },
+            // Guardian-primary -> Jedi Master melee hybrid
+            ForceCasterAiProfile {
+                is_canonical_consular: false,
+                classes: [(CLASS_JEDI_GUARDIAN, 15), (CLASS_JEDI_MASTER, 2)],
+                is_echo_manipulator: false,
+                is_echo_duelist: false,
+                str_score: 18,
+                dex_score: 14,
+                wis_score: 14,
+                cha_score: 14,
+                known_force_powers: 6,
+            },
+            // Heavily martial STR weapon Consular hybrid
+            ForceCasterAiProfile {
+                is_canonical_consular: false,
+                classes: [(CLASS_JEDI_CONSULAR, 10), (0xff, 0)],
+                is_echo_manipulator: false,
+                is_echo_duelist: false,
+                str_score: 20,
+                dex_score: 14,
+                wis_score: 12,
+                cha_score: 12,
+                known_force_powers: 6,
+            },
+            // Heavily martial DEX saber/blaster Consular hybrid
+            ForceCasterAiProfile {
+                is_canonical_consular: false,
+                classes: [(CLASS_JEDI_CONSULAR, 10), (0xff, 0)],
+                is_echo_manipulator: false,
+                is_echo_duelist: false,
+                str_score: 10,
+                dex_score: 20,
+                wis_score: 14,
+                cha_score: 12,
+                known_force_powers: 6,
+            },
+            // Heavily martial STR-pumped Soldier/Consular Disciple
+            ForceCasterAiProfile {
+                is_canonical_consular: false,
+                classes: [(0, 6), (CLASS_JEDI_CONSULAR, 2)],
+                is_echo_manipulator: false,
+                is_echo_duelist: false,
+                str_score: 20,
+                dex_score: 16,
+                wis_score: 10,
+                cha_score: 14,
+                known_force_powers: 3,
+            },
+        ];
+        for (idx, p) in martial_cases.iter().enumerate() {
+            assert!(!should_default_to_jedi_support(p), "martial hybrid case #{idx} must be skipped");
+        }
+
+        // 6. Configured party styles and explicit overrides are NEVER overwritten.
+        for style in [
+            NPC_AISTYLE_PARTY_AGGRO,
+            NPC_AISTYLE_PARTY_RANGED,
+            NPC_AISTYLE_PARTY_STATIONARY,
+            NPC_AISTYLE_PARTY_SUPPORT,
+        ] {
+            assert_eq!(resolve_default_jedi_support_ai_style(style, false, &kreia), None);
+        }
+        assert_eq!(
+            resolve_default_jedi_support_ai_style(NPC_AISTYLE_UNCONFIGURED, true, &kreia),
+            None,
+            "explicit override to 0 must never be overwritten"
+        );
+    }
+
+    #[test]
+    fn kreia_and_consular_party_lifecycle_defaults_and_preserves_overrides() {
+        use tsl_formats::save::party::Availability;
+
+        let mut r = runner_with_party_table(50, 50);
+        let masks = tsl_walkmesh::MaterialMasks { walkable: 0, walk_check: 0, line_of_sight: 0, all: 0 };
+        let walkmesh = tsl_walkmesh::Area::new(
+            &tsl_formats::lyt::Layout::default(),
+            tsl_walkmesh::SurfaceMaterials::from_masks(masks),
+            |_| Ok(None),
+        )
+        .unwrap();
+        let mut area = crate::area::Area::new(tsl_world::Area::new(ObjectId(1)), walkmesh);
+        let baseitems = b"2DA V2.0\n\n   ModelType BodyVar Container ItemType Stacking BaseAC\n0  0         A       0         0        1        0\n";
+        r.server.rules = tsl_world::rules::TableSet::load(1, |name| (name == "baseitems").then(|| baseitems.to_vec()));
+
+        let pc_id = 0x7fff_ffffu32;
+        let pc = make_test_creature(pc_id, b"exile", &[(CLASS_JEDI_GUARDIAN, 6)], [16, 14, 12, 12, 14, 10], 2, 1);
+        let kreia_id = 0x100u32;
+        // Retail p_kreia stats: Str=10, Dex=16, Int=14, Wis=16, Con=12, Cha=12, AIState=0 (unconfigured).
+        let kreia = make_test_creature(kreia_id, b"Kreia", &[(CLASS_JEDI_CONSULAR, 3)], [10, 16, 14, 16, 12, 12], 5, 0);
+        let disc_id = 0x101u32;
+        // Retail p_disciple stats: Soldier L6, Str=14, Dex=16, Int=12, Wis=10, Con=14, Cha=14.
+        let disc = make_test_creature(disc_id, b"Disciple", &[(0, 6)], [14, 16, 12, 10, 14, 14], 0, 0);
+        let enemy_id = 0x102u32;
+        // Hostile non-party Sith Consular in area must NEVER be mutated by party default AI.
+        let mut enemy = make_test_creature(enemy_id, b"sith_cons", &[(CLASS_JEDI_CONSULAR, 10)], [10, 14, 14, 18, 12, 16], 8, 0);
+        enemy.stats.faction = 1;
+
+        for c in [pc, kreia, disc, enemy] {
+            let cid = c.object.id;
+            area.objects.insert(cid, Thing::Creature(Box::new(crate::area::Creature {
+                data: c,
+                pathfind: tsl_walkmesh::Walker::new(cid.0, 0.4, 0.4, 1.8),
+            })));
+            area.list.push(cid);
+        }
+        r.server.area = Some(area);
+        let table = r.server.party.table.as_mut().unwrap();
+        table.npcs = vec![Availability { available: false, selectable: true }; 12];
+        table.npcs[NPC_KREIA as usize].available = true;
+        table.npcs[11].available = true; // Disciple
+        r.server.party.creatures = vec![pc_id];
+        r.server.party.npcs = vec![-1];
+        r.server.party.client_slots = vec![pc_id];
+        r.server.party.npc_objects.insert(NPC_KREIA, kreia_id);
+        r.server.party.npc_objects.insert(11, disc_id);
+
+        let globals_before = (
+            globals::count(&r.server.globals, globals::KIND_NUMBER),
+            r.server.globals.extended.len(),
+        );
+
+        // 1. Kreia joins party unconfigured (0) -> immediately defaults to Jedi Support (13)!
+        assert!(r.add_party_member(NPC_KREIA, kreia_id));
+        assert_eq!(r.creature_of(kreia_id).unwrap().data.stats.ai_state, NPC_AISTYLE_JEDI_SUPPORT);
+        assert_eq!(call_ai_style(&mut r, "GetNPCAIStyle", &[Value::Object(kreia_id)]), i32::from(NPC_AISTYLE_JEDI_SUPPORT));
+
+        // 2. Explicit player HUD override to Aggressive (9) survives remove-to-base, reload, re-join!
+        if let Some(Thing::Creature(c)) = r.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(kreia_id)) {
+            c.data.stats.ai_state = NPC_AISTYLE_PARTY_AGGRO;
+        }
+        assert!(r.remove_party_member(NPC_KREIA, true));
+        assert_eq!(r.server.party.npc_saved.get(&NPC_KREIA).unwrap().0.stats.ai_state, NPC_AISTYLE_PARTY_AGGRO);
+        let (reloaded_k, reloaded_vars) = r.server.load_npc_creature(NPC_KREIA).unwrap();
+        let kreia2_id = 0x200u32;
+        let mut k2 = reloaded_k;
+        k2.object.id = ObjectId(kreia2_id);
+        r.server.register_creature(k2, reloaded_vars);
+        r.server.party.npc_objects.insert(NPC_KREIA, kreia2_id);
+        assert!(r.add_party_member(NPC_KREIA, kreia2_id));
+        assert_eq!(r.creature_of(kreia2_id).unwrap().data.stats.ai_state, NPC_AISTYLE_PARTY_AGGRO);
+        assert_eq!(call_ai_style(&mut r, "GetNPCAIStyle", &[Value::Object(kreia2_id)]), i32::from(NPC_AISTYLE_PARTY_AGGRO));
+
+        // 3. Explicit SetNPCAIStyle(kreia, 0) override persists via SWVarTable across remove/reload/re-join!
+        let _ = call_ai_style(&mut r, "SetNPCAIStyle", &[Value::Object(kreia2_id), Value::Int(0)]);
+        assert_eq!(call_ai_style(&mut r, "GetNPCAIStyle", &[Value::Object(kreia2_id)]), 0);
+        assert!(r.remove_party_member(NPC_KREIA, true));
+        let (reloaded_k3, vars_k3) = r.server.load_npc_creature(NPC_KREIA).unwrap();
+        let kreia3_id = 0x201u32;
+        let mut k3 = reloaded_k3;
+        k3.object.id = ObjectId(kreia3_id);
+        r.server.register_creature(k3, vars_k3);
+        r.server.party.npc_objects.insert(NPC_KREIA, kreia3_id);
+        assert!(r.add_party_member(NPC_KREIA, kreia3_id));
+        assert_eq!(r.creature_of(kreia3_id).unwrap().data.stats.ai_state, 0);
+        assert_eq!(call_ai_style(&mut r, "GetNPCAIStyle", &[Value::Object(kreia3_id)]), 0);
+
+        // 4. Disciple joins as Soldier L6 -> stays 0; after retraining to Jedi Consular -> defaults to 13!
+        assert!(r.add_party_member(11, disc_id));
+        assert_eq!(r.creature_of(disc_id).unwrap().data.stats.ai_state, 0);
+        assert_eq!(call_ai_style(&mut r, "GetNPCAIStyle", &[Value::Object(disc_id)]), 0);
+        if let Some(Thing::Creature(c)) = r.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(disc_id)) {
+            c.data.stats.rules.class_count = 2;
+            c.data.stats.rules.classes[1].class = CLASS_JEDI_CONSULAR;
+            c.data.stats.rules.classes[1].level = 1;
+        }
+        assert_eq!(call_ai_style(&mut r, "GetNPCAIStyle", &[Value::Object(disc_id)]), i32::from(NPC_AISTYLE_JEDI_SUPPORT));
+        assert_eq!(r.creature_of(disc_id).unwrap().data.stats.ai_state, NPC_AISTYLE_JEDI_SUPPORT);
+
+        // 5. Non-party hostile Consular NPC in area is NEVER mutated!
+        assert_eq!(call_ai_style(&mut r, "GetNPCAIStyle", &[Value::Object(enemy_id)]), 0);
+        assert_eq!(r.creature_of(enemy_id).unwrap().data.stats.ai_state, 0);
+
+        // 6. Classic vanilla mode leaves Kreia untouched (0) on fresh join.
+        let mut r_van = runner_with_party_table(50, 50);
+        r_van.server.classic_vanilla_only = true;
+        let mut c_van = make_test_creature(0x300, b"Kreia", &[(CLASS_JEDI_CONSULAR, 3)], [10, 16, 14, 16, 12, 12], 5, 0);
+        assert!(!apply_default_jedi_support_ai_to_creature(&mut c_van, None, Some(NPC_KREIA), 0, true));
+        assert_eq!(c_van.stats.ai_state, 0);
+
+        // 7. Zero new GLOBALVARS.res slots consumed (neither vanilla nor extended)!
+        assert_eq!(
+            (
+                globals::count(&r.server.globals, globals::KIND_NUMBER),
+                r.server.globals.extended.len(),
+            ),
+            globals_before
+        );
     }
 }

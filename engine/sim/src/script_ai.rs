@@ -138,8 +138,14 @@ pub(crate) fn effect(runner: &Runner, args: &[Value], i: usize) -> Option<GameEf
 pub fn answer(runner: &mut Runner, observer: &mut dyn Observer, me: u32, routine: &str, args: &[Value]) -> Option<HostAnswer> {
     Some(match routine {
         // --- the AI's styles and the combat round's fields -------------------------------------
-        // GetNPCAIStyle; anything but a creature 0.
-        "GetNPCAIStyle" => push_int(creature(runner, object(args, 0)?).map_or(0, |c| c.stats.ai_state as i32)),
+        // GetNPCAIStyle; anything but a creature 0. For unconfigured party Force-casters (Kreia,
+        // Jedi Consular, Jedi Master, Sith Lord, Echo Manipulator), initializes to Jedi Support
+        // (`13` / `0x0d`) once without clobbering explicit player/script overrides (Entry #132).
+        "GetNPCAIStyle" => {
+            let id = object(args, 0)?;
+            crate::party_world::ensure_default_jedi_support_ai(runner, id);
+            push_int(creature(runner, id).map_or(0, |c| c.stats.ai_state as i32))
+        }
         "GetCreatureMovmentType" => {
             let id = object(args, 0)?;
             match runner.creature_of(id) {
@@ -182,10 +188,13 @@ pub fn answer(runner: &mut Runner, observer: &mut dyn Observer, me: u32, routine
         }
         // --- setters the scripts that run beside the AI call ------------------------------------
         // SetNPCAIStyle: a creature's stats' AI style (a short); nothing for another object.
+        // Latches per-creature `LOCAL_BOOL_AI_STYLE_OVERRIDE` so explicit choices (including 0)
+        // are never overwritten by default Force-caster initialization (Entry #132).
         "SetNPCAIStyle" => {
             let (id, style) = (object(args, 0)?, int(args, 1)?);
             if let Some(Thing::Creature(c)) = runner.server.area.as_mut().and_then(|a| a.objects.get_mut(&ObjectId(id))) {
                 c.data.stats.ai_state = style as u16;
+                crate::party_world::mark_explicit_ai_style_override(runner, id);
             }
             HostAnswer::Push(Vec::new())
         }
@@ -812,4 +821,90 @@ fn cancel_combat(runner: &mut Runner, observer: &mut dyn Observer, id: u32) -> H
 /// the other modules that make effects (script_routines.rs: GetReflexAdjustedDamage's).
 pub(crate) fn creator_and_spell(runner: &mut Runner, id: u32, spell: i32) -> tsl_rules::Answer<(u32, i32)> {
     SimEnv { runner }.creator_and_spell(id, spell)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::party_world::{
+        CLASS_JEDI_CONSULAR, CLASS_JEDI_MASTER, CLASS_JEDI_SENTINEL, CLASS_JEDI_WEAPONMASTER,
+        NPC_AISTYLE_JEDI_SUPPORT, NPC_AISTYLE_PARTY_RANGED,
+    };
+    use crate::server::Server;
+    use tsl_nwscript::commands::globals;
+    use tsl_nwscript::nss::Definitions;
+
+    fn ask_int(r: &mut Runner, routine: &str, args: &[Value]) -> i32 {
+        let mut obs = crate::script::Lenient::new(&r.scripts.defs);
+        match answer(r, &mut obs, 0, routine, args) {
+            Some(HostAnswer::Push(vals)) => match vals.first() {
+                Some(Value::Int(v)) => *v,
+                None => 0,
+                other => panic!("unexpected {routine} push: {other:?}"),
+            },
+            other => panic!("unexpected {routine} answer: {other:?}"),
+        }
+    }
+
+    fn setup_runner_with_pc(classes: &[(u8, u8)], abilities: [u8; 6], pr_und_prestige: u8) -> (Runner, u32) {
+        let mut server = Server::blank_for_test();
+        let masks = tsl_walkmesh::MaterialMasks { walkable: 0, walk_check: 0, line_of_sight: 0, all: 0 };
+        let walkmesh = tsl_walkmesh::Area::new(
+            &tsl_formats::lyt::Layout::default(),
+            tsl_walkmesh::SurfaceMaterials::from_masks(masks),
+            |_| Ok(None),
+        )
+        .unwrap();
+        let mut area = crate::area::Area::new(tsl_world::Area::new(ObjectId(1)), walkmesh);
+        let pc_id = 0x7fff_ffffu32;
+        let mut pc = tsl_world::Creature::new(ObjectId(pc_id));
+        pc.object.tag = b"exile".to_vec();
+        pc.stats.is_pc = 1;
+        pc.party_member = 1;
+        pc.stats.abilities = abilities;
+        pc.stats.rules.class_count = classes.len().min(2) as u8;
+        for (i, &(cid, lvl)) in classes.iter().take(2).enumerate() {
+            pc.stats.rules.classes[i].class = cid;
+            pc.stats.rules.classes[i].level = lvl;
+        }
+        area.objects.insert(ObjectId(pc_id), Thing::Creature(Box::new(crate::area::Creature {
+            data: pc,
+            pathfind: tsl_walkmesh::Walker::new(pc_id, 0.4, 0.4, 1.8),
+        })));
+        area.list.push(ObjectId(pc_id));
+        server.area = Some(area);
+        server.party.creatures = vec![pc_id];
+        server.party.npcs = vec![-1];
+        if pr_und_prestige != 0 {
+            let key = crate::undivided_prestige::GLOBAL_UND_PRESTIGE.as_bytes();
+            let _ = globals::add(&mut server.globals, key, globals::KIND_NUMBER);
+            globals::set_value_number(&mut server.globals, key, pr_und_prestige);
+        }
+        (Runner::new(server, Definitions::parse("").unwrap()), pc_id)
+    }
+
+    #[test]
+    fn get_and_set_npc_ai_style_entry132_defaults_and_overrides() {
+        // 1. Echo Manipulator Exile (`PR_UND_PRESTIGE == 3`) defaults to Jedi Support (13).
+        let (mut r_em, pc_em) = setup_runner_with_pc(
+            &[(CLASS_JEDI_SENTINEL, 15), (CLASS_JEDI_MASTER, 1)],
+            [12, 14, 14, 16, 12, 16],
+            3,
+        );
+        assert_eq!(ask_int(&mut r_em, "GetNPCAIStyle", &[Value::Object(pc_em)]), i32::from(NPC_AISTYLE_JEDI_SUPPORT));
+
+        // 2. Explicit SetNPCAIStyle to Ranged (11) or 0 is preserved on subsequent GetNPCAIStyle reads.
+        ask_int(&mut r_em, "SetNPCAIStyle", &[Value::Object(pc_em), Value::Int(i32::from(NPC_AISTYLE_PARTY_RANGED))]);
+        assert_eq!(ask_int(&mut r_em, "GetNPCAIStyle", &[Value::Object(pc_em)]), i32::from(NPC_AISTYLE_PARTY_RANGED));
+        ask_int(&mut r_em, "SetNPCAIStyle", &[Value::Object(pc_em), Value::Int(0)]);
+        assert_eq!(ask_int(&mut r_em, "GetNPCAIStyle", &[Value::Object(pc_em)]), 0);
+
+        // 3. Echo Duelist Exile (`PR_UND_PRESTIGE == 1`) is skipped as martial hybrid (stays 0).
+        let (mut r_ed, pc_ed) = setup_runner_with_pc(
+            &[(CLASS_JEDI_CONSULAR, 15), (CLASS_JEDI_WEAPONMASTER, 1)],
+            [14, 16, 12, 16, 14, 14],
+            1,
+        );
+        assert_eq!(ask_int(&mut r_ed, "GetNPCAIStyle", &[Value::Object(pc_ed)]), 0);
+    }
 }
