@@ -157,11 +157,198 @@ const EFFECT_ABILITY_DECREASE: u16 = 37;
 const ITEM_PROP_ABILITY_BONUS: u16 = 0;
 
 // =================================================================================================
-// 1b. Generic Chiasmic Ring & Forged Belief System Core (Entries #89-#91, Entry #107 Portable Core)
+// 1b. Engine-Agnostic Portable Dialectic Core (Entry #181 Tier 2 Core -- Zero Engine / Setting Deps)
 // =================================================================================================
 
+/// Pure engine-agnostic narrative ring, belief stance, and progression math.
+/// Zero engine crate imports, zero setting-specific literals, and 100% live-called by the host adapter.
+pub mod core {
+    /// Canonical 7-beat symmetrical narrative ring (`A - B - C - D - C' - B' - A'`).
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+    pub enum RingPosition {
+        OutwardA,
+        OutwardB,
+        OutwardC,
+        FulcrumD,
+        InwardCPrime,
+        InwardBPrime,
+        InwardAPrime,
+    }
+
+    impl RingPosition {
+        /// Returns the paired mirror beat across the central fulcrum (`A <-> A'`, `B <-> B'`,
+        /// `C <-> C'`, `D <-> D`).
+        pub const fn mirror_pair(self) -> Self {
+            match self {
+                Self::OutwardA => Self::InwardAPrime,
+                Self::OutwardB => Self::InwardBPrime,
+                Self::OutwardC => Self::InwardCPrime,
+                Self::FulcrumD => Self::FulcrumD,
+                Self::InwardCPrime => Self::OutwardC,
+                Self::InwardBPrime => Self::OutwardB,
+                Self::InwardAPrime => Self::OutwardA,
+            }
+        }
+
+        /// Short structural ring code (`"A"`, `"B"`, `"C"`, `"D"`, `"C'"`, `"B'"`, `"A'"`).
+        pub const fn code(self) -> &'static str {
+            match self {
+                Self::OutwardA => "A",
+                Self::OutwardB => "B",
+                Self::OutwardC => "C",
+                Self::FulcrumD => "D",
+                Self::InwardCPrime => "C'",
+                Self::InwardBPrime => "B'",
+                Self::InwardAPrime => "A'",
+            }
+        }
+
+        pub const fn is_inward(self) -> bool {
+            matches!(
+                self,
+                Self::InwardCPrime | Self::InwardBPrime | Self::InwardAPrime
+            )
+        }
+
+        pub const fn is_outward(self) -> bool {
+            matches!(self, Self::OutwardA | Self::OutwardB | Self::OutwardC)
+        }
+    }
+
+    /// Engine-agnostic forged philosophical stance derived from alignment axis, independent
+    /// refusal flags, and accumulated dialectic milestones.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum StanceAxis {
+        Unformed,
+        Altruistic,
+        Ruthless,
+        Balanced,
+        IndependentRefusal,
+    }
+
+    /// Engine-agnostic snapshot of a character's forged stance and conviction tier.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct StanceProfile {
+        pub axis: StanceAxis,
+        pub fulcrum_reached: bool,
+        pub independent_refusal: bool,
+        pub insight_count: u8,
+        pub mastery_tier: u8,
+        pub clue_count: u8,
+        pub conviction_strength: u8,
+    }
+
+    /// Pure stance evaluator computing conviction strength (`0..=4`) and forged axis.
+    pub const fn evaluate_stance_profile(
+        axis_score: u16,
+        balanced_pts: u8,
+        refusal_mask: u8,
+        insight_count: u8,
+        mastery_tier: u8,
+        clue_count: u8,
+        fulcrum_reached: bool,
+    ) -> StanceProfile {
+        let independent_refusal = refusal_mask != 0;
+        let mut strength: u8 = 0;
+        if insight_count >= 2 || clue_count >= 2 {
+            strength += 1;
+        }
+        if mastery_tier >= 2 || clue_count >= 4 {
+            strength += 1;
+        }
+        if fulcrum_reached {
+            strength += 1;
+        }
+        if mastery_tier >= 3 || (independent_refusal && clue_count >= 4) || balanced_pts >= 4 {
+            strength += 1;
+        }
+
+        let axis = if independent_refusal {
+            StanceAxis::IndependentRefusal
+        } else if strength == 0
+            && !fulcrum_reached
+            && balanced_pts < 2
+            && axis_score > 34
+            && axis_score < 66
+        {
+            StanceAxis::Unformed
+        } else if axis_score >= 66 {
+            StanceAxis::Altruistic
+        } else if axis_score <= 34 {
+            StanceAxis::Ruthless
+        } else if balanced_pts >= 2 || mastery_tier >= 1 || fulcrum_reached {
+            StanceAxis::Balanced
+        } else {
+            StanceAxis::Unformed
+        };
+
+        StanceProfile {
+            axis,
+            fulcrum_reached,
+            independent_refusal,
+            insight_count,
+            mastery_tier,
+            clue_count,
+            conviction_strength: strength,
+        }
+    }
+
+    /// Computes monotonic mastery tier (`0..=3`) from completed insight count and tier thresholds.
+    pub const fn mastery_tier_from_count(
+        current_tier: u8,
+        count: u8,
+        t1: u8,
+        t2: u8,
+        t3: u8,
+    ) -> u8 {
+        let mut tier = current_tier;
+        if count >= t1 && tier < 1 {
+            tier = 1;
+        }
+        if count >= t2 && tier < 2 {
+            tier = 2;
+        }
+        if count >= t3 && tier < 3 {
+            tier = 3;
+        }
+        tier
+    }
+
+    /// Sums unique unlocked milestones across three 8-bit persistence masks (`0..=24`).
+    pub const fn total_unlocked_from_masks(mask_lo: u8, mask_hi: u8, mask_alt: u8) -> u8 {
+        let lo = mask_lo.count_ones() as u8;
+        let hi = mask_hi.count_ones() as u8;
+        let alt = mask_alt.count_ones() as u8;
+        lo.saturating_add(hi).saturating_add(alt)
+    }
+
+    /// Decodes a raw `u8` storage byte as a clamped signed standing (`-100..=+100`, `0 = Neutral`).
+    pub const fn clamp_signed_rep_raw(raw: u8) -> i8 {
+        let signed = raw as i8;
+        if signed < -100 {
+            -100
+        } else if signed > 100 {
+            100
+        } else {
+            signed
+        }
+    }
+
+    /// Combines base attribute score with signed active effect and gear deltas (`3..=99`).
+    pub const fn effective_stat_score(base: u8, effect_delta: i32, item_delta: i32) -> u8 {
+        let sum = (base as i32) + effect_delta + item_delta;
+        if sum < 3 {
+            3
+        } else if sum > 99 {
+            99
+        } else {
+            sum as u8
+        }
+    }
+}
+
 /// Canonical 7-beat chiastic ring (`A - B - C - D - C' - B' - A'`) structuring the Exile's
-/// campaign arc (Entry #89). Pure engine-agnostic core decoupled from KOTOR II ResRefs.
+/// campaign arc (Entry #89). Delegates pure ring symmetry to [`core::RingPosition`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ChiasmicRingArc {
     /// `A`: First encounter with the Sith Lords' silence (Peragus / Harbinger).
@@ -181,45 +368,47 @@ pub enum ChiasmicRingArc {
 }
 
 impl ChiasmicRingArc {
+    const fn to_core(self) -> core::RingPosition {
+        match self {
+            Self::OutwardThresholdA => core::RingPosition::OutwardA,
+            Self::OutwardTelosB => core::RingPosition::OutwardB,
+            Self::OutwardWorldsC => core::RingPosition::OutwardC,
+            Self::FulcrumEnclaveD => core::RingPosition::FulcrumD,
+            Self::InwardEchoesCPrime => core::RingPosition::InwardCPrime,
+            Self::InwardTelosBPrime => core::RingPosition::InwardBPrime,
+            Self::InwardCoreAPrime => core::RingPosition::InwardAPrime,
+        }
+    }
+
+    const fn from_core(pos: core::RingPosition) -> Self {
+        match pos {
+            core::RingPosition::OutwardA => Self::OutwardThresholdA,
+            core::RingPosition::OutwardB => Self::OutwardTelosB,
+            core::RingPosition::OutwardC => Self::OutwardWorldsC,
+            core::RingPosition::FulcrumD => Self::FulcrumEnclaveD,
+            core::RingPosition::InwardCPrime => Self::InwardEchoesCPrime,
+            core::RingPosition::InwardBPrime => Self::InwardTelosBPrime,
+            core::RingPosition::InwardAPrime => Self::InwardCoreAPrime,
+        }
+    }
+
     /// Returns the paired mirror beat across the chiastic fulcrum (`A <-> A'`, `B <-> B'`,
     /// `C <-> C'`, `D <-> D`).
     pub const fn mirror_pair(self) -> Self {
-        match self {
-            Self::OutwardThresholdA => Self::InwardCoreAPrime,
-            Self::OutwardTelosB => Self::InwardTelosBPrime,
-            Self::OutwardWorldsC => Self::InwardEchoesCPrime,
-            Self::FulcrumEnclaveD => Self::FulcrumEnclaveD,
-            Self::InwardEchoesCPrime => Self::OutwardWorldsC,
-            Self::InwardTelosBPrime => Self::OutwardTelosB,
-            Self::InwardCoreAPrime => Self::OutwardThresholdA,
-        }
+        Self::from_core(self.to_core().mirror_pair())
     }
 
     /// Short structural code (`"A"`, `"B"`, `"C"`, `"D"`, `"C'"`, `"B'"`, `"A'"`).
     pub const fn code(self) -> &'static str {
-        match self {
-            Self::OutwardThresholdA => "A",
-            Self::OutwardTelosB => "B",
-            Self::OutwardWorldsC => "C",
-            Self::FulcrumEnclaveD => "D",
-            Self::InwardEchoesCPrime => "C'",
-            Self::InwardTelosBPrime => "B'",
-            Self::InwardCoreAPrime => "A'",
-        }
+        self.to_core().code()
     }
 
     pub const fn is_inward(self) -> bool {
-        matches!(
-            self,
-            Self::InwardEchoesCPrime | Self::InwardTelosBPrime | Self::InwardCoreAPrime
-        )
+        self.to_core().is_inward()
     }
 
     pub const fn is_outward(self) -> bool {
-        matches!(
-            self,
-            Self::OutwardThresholdA | Self::OutwardTelosB | Self::OutwardWorldsC
-        )
+        self.to_core().is_outward()
     }
 }
 
@@ -241,6 +430,16 @@ pub enum BeliefCreed {
 }
 
 impl BeliefCreed {
+    const fn from_core(axis: core::StanceAxis) -> Self {
+        match axis {
+            core::StanceAxis::Unformed => Self::Unforged,
+            core::StanceAxis::Altruistic => Self::LightConviction,
+            core::StanceAxis::Ruthless => Self::DarkDominion,
+            core::StanceAxis::Balanced => Self::UndividedBalance,
+            core::StanceAxis::IndependentRefusal => Self::OpposeTheForce,
+        }
+    }
+
     pub const fn label(self) -> &'static str {
         match self {
             Self::Unforged => "Unforged",
@@ -269,7 +468,7 @@ pub struct ForgedBeliefProfile {
     pub conviction_strength: u8,
 }
 
-/// Pure, KOTOR-decoupled belief evaluator for future-game portability (Entry #107).
+/// Pure, KOTOR-decoupled belief evaluator delegating to [`core::evaluate_stance_profile`].
 pub const fn evaluate_belief_profile_core(
     good_evil: u16,
     undivided_pts: u8,
@@ -279,43 +478,23 @@ pub const fn evaluate_belief_profile_core(
     cycle_clues: u8,
     fulcrum_reached: bool,
 ) -> ForgedBeliefProfile {
-    let opposes_force = oppose_force_mask != 0;
-    let mut strength: u8 = 0;
-    if epiphany_count >= 2 || cycle_clues >= 2 {
-        strength += 1;
-    }
-    if philosophy_tier >= 2 || cycle_clues >= 4 {
-        strength += 1;
-    }
-    if fulcrum_reached {
-        strength += 1;
-    }
-    if philosophy_tier >= 3 || (opposes_force && cycle_clues >= 4) || undivided_pts >= 4 {
-        strength += 1;
-    }
-
-    let creed = if opposes_force {
-        BeliefCreed::OpposeTheForce
-    } else if strength == 0 && !fulcrum_reached && undivided_pts < 2 && good_evil > 34 && good_evil < 66 {
-        BeliefCreed::Unforged
-    } else if good_evil >= 66 {
-        BeliefCreed::LightConviction
-    } else if good_evil <= 34 {
-        BeliefCreed::DarkDominion
-    } else if undivided_pts >= 2 || philosophy_tier >= 1 || fulcrum_reached {
-        BeliefCreed::UndividedBalance
-    } else {
-        BeliefCreed::Unforged
-    };
-
-    ForgedBeliefProfile {
-        creed,
-        fulcrum_reached,
-        opposes_force,
+    let p = core::evaluate_stance_profile(
+        good_evil,
+        undivided_pts,
+        oppose_force_mask,
         epiphany_count,
         philosophy_tier,
         cycle_clues,
-        conviction_strength: strength,
+        fulcrum_reached,
+    );
+    ForgedBeliefProfile {
+        creed: BeliefCreed::from_core(p.axis),
+        fulcrum_reached: p.fulcrum_reached,
+        opposes_force: p.independent_refusal,
+        epiphany_count: p.insight_count,
+        philosophy_tier: p.mastery_tier,
+        cycle_clues: p.clue_count,
+        conviction_strength: p.conviction_strength,
     }
 }
 
@@ -694,7 +873,7 @@ pub const PHILOSOPHICAL_EPIPHANIES: &[EpiphanySpec] = &[
         kreia_influence: 0,
         exile_opening: "[Intelligence 16] Listen to yourself, Alek. Every tyrant starts with the same line -- the suffering is real, so any weapon is allowed.",
         npc_speaker_1: "",
-        npc_counter_1: "Easy words from a ghost. Worlds were burning while the Council sat on Coruscant -- would you have let them march to the Core?",
+        npc_counter_1: "Easy words from a deserter. Worlds were burning while the Council sat on Coruscant -- would you have let them march to the Core?",
         exile_press: "No -- I fought beside you to stop them. The lie was thinking Malachor would leave anything clean enough to call peace.",
         npc_speaker_2: "",
         npc_concession_2: "Peace is just the story told by whoever hit last. Even here, you know mercy never ended a war.",
@@ -737,7 +916,7 @@ pub const WISDOM_CYCLE_EPIPHANIES: &[EpiphanySpec] = &[
     EpiphanySpec {
         slot: 0,
         id: "wis_atris_repeating_crusades",
-        title: "The Echo of Repeating Crusades",
+        title: "Repeating Crusades",
         module: "262tel",
         dlg_resref: "atris",
         target_entries: &[49],
@@ -750,7 +929,7 @@ pub const WISDOM_CYCLE_EPIPHANIES: &[EpiphanySpec] = &[
         xp_reward: 350,
         undivided_pts: 1,
         kreia_influence: 0,
-        exile_opening: "[Wisdom 14] Stop reciting the Council's charges and listen to your own voice, Atris. Something behind these walls is whispering to you -- the same fear that broke Exar Kun's era and ours.",
+        exile_opening: "[Wisdom 14] Stop reciting the Council's charges and hear yourself, Atris. Those holocrons behind these walls are feeding you the same fear that broke Exar Kun's Order.",
         npc_speaker_1: "",
         npc_counter_1: "You dare read me in my own hall? I guard the record of every fall so it can never happen again.",
         exile_press: "Every schism starts with a Jedi hiding fear in the dark. You are not stopping the fall, Atris -- you are repeating it.",
@@ -758,7 +937,7 @@ pub const WISDOM_CYCLE_EPIPHANIES: &[EpiphanySpec] = &[
         npc_concession_2: "Enough. Answer my questions, Exile, and leave the vaults beneath this floor alone.",
         thesis_summary: "Fear locked away in secrecy reproduces the exact fall it claims to guard against.",
     },
-    // WIS Slot 1: 301nar / kreiatch.dlg (E008, E021) -- Echo of Mass Suffering (`0x08`)
+    // WIS Slot 1: 301nar / kreiatch.dlg (E008, E021) -- Mass Suffering (`0x08`)
     EpiphanySpec {
         slot: 1,
         id: "wis_nar_choir_of_suffering",
@@ -777,17 +956,17 @@ pub const WISDOM_CYCLE_EPIPHANIES: &[EpiphanySpec] = &[
         kreia_influence: 6,
         exile_opening: "[Wisdom 14] Look past the street corner you are pointing at, Kreia. Every refugee deck on this moon carries the same quiet despair, and it does not stay inside the slums.",
         npc_speaker_1: "",
-        npc_counter_1: "So you do feel the wider weight here. Wounds do not belong only to battlefields -- a starving moon draws predators from far away.",
+        npc_counter_1: "So you do feel the wider weight here. Ruin is not kept to battlefields -- a starving moon draws predators from across the Rim.",
         exile_press: "Then your lesson about small acts is only half of it. Misery on this scale feeds the next war before the last one cools.",
         npc_speaker_2: "",
         npc_concession_2: "Remember that. Few Jedi ever look past the beggar in front of them.",
         thesis_summary: "Mass despair across the Outer Rim feeds the next war before the last one ends.",
     },
-    // WIS Slot 2: 605dan / 605kreia.dlg (E003, E004) -- Historical Collapse Cadence (`0x20`)
+    // WIS Slot 2: 605dan / 605kreia.dlg (E003, E004) -- Historical Collapse Pattern (`0x20`)
     EpiphanySpec {
         slot: 2,
         id: "wis_dan_cadence_of_ruin",
-        title: "The Rhythm Beneath the Ruins",
+        title: "The Pattern Beneath the Ruins",
         module: "605dan",
         dlg_resref: "605kreia",
         target_entries: &[3, 4],
@@ -806,7 +985,7 @@ pub const WISDOM_CYCLE_EPIPHANIES: &[EpiphanySpec] = &[
         exile_press: "Things do not break on schedule by accident. Tell me what you feel waiting past the Rim.",
         npc_speaker_2: "",
         npc_concession_2: "Not here. Walk the ruins first, then ask who gains every time the Republic splits in two.",
-        thesis_summary: "Dantooine's repeated sackings follow an external rhythm pointing beyond known space.",
+        thesis_summary: "Dantooine's repeated sackings follow an external pattern pointing beyond known space.",
     },
     // WIS Slot 3: 650dan / 650jedi.dlg (E041, E042) -- Reading the Masters' Dread (`0x20`)
     EpiphanySpec {
@@ -827,7 +1006,7 @@ pub const WISDOM_CYCLE_EPIPHANIES: &[EpiphanySpec] = &[
         kreia_influence: 0,
         exile_opening: "[Wisdom 16] All three of you are afraid, and it is older than Malachor. You feel the same cold weight beyond the Rim that pushed Revan to turn on the Republic.",
         npc_speaker_1: "Zezkaiell",
-        npc_counter_1: "Quiet. Do not speak of what we cannot see -- the wound in this room is real, and it grows louder everywhere you go.",
+        npc_counter_1: "Quiet. Do not speak of what we cannot see -- the silence you brought from Malachor is real, and it spreads everywhere you go.",
         exile_press: "Cutting me off will not silence what is out there. Every time the Council closes its ears, the next war hits closer to the Core.",
         npc_speaker_2: "Vrook",
         npc_concession_2: "Hearing a storm does not make you fit to command it. Whatever waits past the charts, we will not let you carry its void.",
@@ -855,14 +1034,14 @@ pub const WISDOM_CYCLE_EPIPHANIES: &[EpiphanySpec] = &[
         npc_counter_1: "You read too much through a visor, Jedi. Revan knew the Republic would go soft, and the clans would bleed out as thugs if nobody rallied them.",
         exile_press: "Then we are both living inside the same warning. Whoever pushed the Mandalorians into the Republic is still out there.",
         npc_speaker_2: "Mand",
-        npc_concession_2: "You remember who whispered to Mandalore the Ultimate. Good -- then you know why I am not letting the clans die in cantinas.",
+        npc_concession_2: "You remember who pushed Mandalore the Ultimate into war. Good -- then you know why I am not letting the clans die in cantinas.",
         thesis_summary: "Canderous rebuilds Clan Ordo because an unseen enemy provoked the Mandalorian Wars.",
     },
-    // WIS Slot 5: 506ond / kavar.dlg (E059, E062) -- Onderon Border Fracture Echo (`0x10`)
+    // WIS Slot 5: 506ond / kavar.dlg (E059, E062) -- Onderon Border Split (`0x10`)
     EpiphanySpec {
         slot: 5,
         id: "wis_kavar_border_fracture",
-        title: "The Ghost of the Border War",
+        title: "The Unfinished Border War",
         module: "506ond",
         dlg_resref: "kavar",
         target_entries: &[59, 62],
@@ -887,7 +1066,7 @@ pub const WISDOM_CYCLE_EPIPHANIES: &[EpiphanySpec] = &[
     EpiphanySpec {
         slot: 6,
         id: "wis_kor_revans_necessary_shadow",
-        title: "Revan's Necessary Shadow",
+        title: "Revan's Hardening War",
         module: "711kor",
         dlg_resref: "malak",
         target_entries: &[38],
@@ -900,7 +1079,7 @@ pub const WISDOM_CYCLE_EPIPHANIES: &[EpiphanySpec] = &[
         xp_reward: 450,
         undivided_pts: 1,
         kreia_influence: 0,
-        exile_opening: "[Wisdom 16] You are just an echo wearing Alek's rage, and even here I can feel why Revan left you behind. He saw an older empire past the Rim and tried to beat the Republic into iron before it arrived.",
+        exile_opening: "[Wisdom 16] You are a tomb memory wearing Alek's rage, and I see why Revan left you behind. He saw an empire past the Rim and tried to hammer the Republic hard before it hit.",
         npc_speaker_1: "",
         npc_counter_1: "Watch how you speak of Revan here! You never saw what waited past the Mandalorian lines -- you never had the stomach for what survival costs.",
         exile_press: "I paid for it at Malachor, and Revan's cure became the same disease. Trying to out-bleed the dark only taught the galaxy to kneel.",
@@ -1026,7 +1205,7 @@ pub fn record_cycle_mask_b_bit(runner: &mut Runner, bit: u8) {
 /// Reads a locked cross-swarm faction reputation global (`PR_REP_*`) using the canonical signed `i8`
 /// encoding (`0 = Neutral`, `-100..=+100`, NEVER biased-100).
 pub fn read_signed_faction_rep(server: &Server, key: &str) -> i8 {
-    (get_global(server, key) as i8).clamp(-100, 100)
+    core::clamp_signed_rep_raw(get_global(server, key))
 }
 
 /// Returns `true` if High-INT philosophical epiphany `slot` (`0..16`) has already been completed.
@@ -1047,10 +1226,11 @@ pub fn is_wisdom_epiphany_unlocked(server: &Server, slot: u8) -> bool {
 
 /// Total number of High-INT and paired High-WIS philosophical epiphanies unlocked (`0..=24`).
 pub fn unlocked_epiphany_count(server: &Server) -> u8 {
-    let lo = get_global(server, GLOBAL_PHIL_EPIPH).count_ones() as u8;
-    let hi = get_global(server, GLOBAL_PHIL_EPIPH2).count_ones() as u8;
-    let wis = get_global(server, GLOBAL_PHIL_WIS_M).count_ones() as u8;
-    lo.saturating_add(hi).saturating_add(wis)
+    core::total_unlocked_from_masks(
+        get_global(server, GLOBAL_PHIL_EPIPH),
+        get_global(server, GLOBAL_PHIL_EPIPH2),
+        get_global(server, GLOBAL_PHIL_WIS_M),
+    )
 }
 
 /// Philosophical mastery tier title for `PR_PHIL_TIER`.
@@ -1058,7 +1238,7 @@ pub const fn epiphany_tier_title(tier: u8) -> &'static str {
     match tier {
         0 => "Unawakened",
         1 => "Awakened Dialectician",
-        2 => "Architect of Echoes",
+        2 => "Master Dialectician",
         _ => "Unchained Witness",
     }
 }
@@ -1120,7 +1300,7 @@ fn effective_ability_score(runner: &Runner, creature_id: u32, gff_idx: usize, nw
             }
         }
     }
-    (i32::from(base) + effect_delta + item_delta).clamp(3, 99) as u8
+    core::effective_stat_score(base, effect_delta, item_delta)
 }
 
 /// Evaluates the Exile's live effective Intelligence (base + active buffs + equipped implants/gear).
@@ -1274,45 +1454,42 @@ fn grant_permanent_max_fp(runner: &mut Runner, bonus_fp: u16) -> bool {
 
 /// Synchronizes `PR_PHIL_TIER` and idempotently awards permanent mastery tier bonuses:
 /// - Tier 1 (`>= 2` epiphanies): *Awakened Dialectician* (`+1` permanent INT once, `+250 XP`)
-/// - Tier 2 (`>= 4` epiphanies): *Architect of Echoes* (`+1` permanent WIS once, `+1` Purple, `+500 XP`)
+/// - Tier 2 (`>= 4` epiphanies): *Master Dialectician* (`+1` permanent WIS once, `+1` Purple, `+500 XP`)
 /// - Tier 3 (`>= 6` epiphanies): *Unchained Witness* (`+10` permanent Max FP once, `+2` Purple, `+750 XP`)
 pub fn sync_epiphany_tiers(runner: &mut Runner, owner: u32) -> u8 {
     ensure_globals(runner);
     let count = unlocked_epiphany_count(&runner.server);
     let mut bonus_mask = get_global(&runner.server, GLOBAL_PHIL_BONUS);
-    let mut tier = get_global(&runner.server, GLOBAL_PHIL_TIER);
+    let tier = core::mastery_tier_from_count(
+        get_global(&runner.server, GLOBAL_PHIL_TIER),
+        count,
+        TIER_1_THRESHOLD,
+        TIER_2_THRESHOLD,
+        TIER_3_THRESHOLD,
+    );
 
-    if count >= TIER_1_THRESHOLD {
-        tier = tier.max(1);
-        if (bonus_mask & BONUS_BIT_TIER1_INT) == 0 {
-            let _ = grant_permanent_ability_point(runner, GFF_ABILITY_INT, NW_ABILITY_INT as usize);
-            award_xp_to_exile(runner, owner, 250);
-            bonus_mask |= BONUS_BIT_TIER1_INT;
-            set_global(runner, GLOBAL_PHIL_BONUS, bonus_mask);
-            println!("torment_philosophy: Tier 1 Awakened Dialectician reached (+1 INT, +250 XP)");
-        }
+    if count >= TIER_1_THRESHOLD && (bonus_mask & BONUS_BIT_TIER1_INT) == 0 {
+        let _ = grant_permanent_ability_point(runner, GFF_ABILITY_INT, NW_ABILITY_INT as usize);
+        award_xp_to_exile(runner, owner, 250);
+        bonus_mask |= BONUS_BIT_TIER1_INT;
+        set_global(runner, GLOBAL_PHIL_BONUS, bonus_mask);
+        println!("torment_philosophy: Tier 1 Awakened Dialectician reached (+1 INT, +250 XP)");
     }
-    if count >= TIER_2_THRESHOLD {
-        tier = tier.max(2);
-        if (bonus_mask & BONUS_BIT_TIER2_WIS) == 0 {
-            let _ = grant_permanent_ability_point(runner, GFF_ABILITY_WIS, NW_ABILITY_WIS as usize);
-            award_undivided_alignment(runner, 1);
-            award_xp_to_exile(runner, owner, 500);
-            bonus_mask |= BONUS_BIT_TIER2_WIS;
-            set_global(runner, GLOBAL_PHIL_BONUS, bonus_mask);
-            println!("torment_philosophy: Tier 2 Architect of Echoes reached (+1 WIS, +1 Purple, +500 XP)");
-        }
+    if count >= TIER_2_THRESHOLD && (bonus_mask & BONUS_BIT_TIER2_WIS) == 0 {
+        let _ = grant_permanent_ability_point(runner, GFF_ABILITY_WIS, NW_ABILITY_WIS as usize);
+        award_undivided_alignment(runner, 1);
+        award_xp_to_exile(runner, owner, 500);
+        bonus_mask |= BONUS_BIT_TIER2_WIS;
+        set_global(runner, GLOBAL_PHIL_BONUS, bonus_mask);
+        println!("torment_philosophy: Tier 2 Master Dialectician reached (+1 WIS, +1 Purple, +500 XP)");
     }
-    if count >= TIER_3_THRESHOLD {
-        tier = tier.max(3);
-        if (bonus_mask & BONUS_BIT_TIER3_MAX_FP) == 0 {
-            let _ = grant_permanent_max_fp(runner, TIER_3_MAX_FP_BONUS);
-            award_undivided_alignment(runner, 2);
-            award_xp_to_exile(runner, owner, 750);
-            bonus_mask |= BONUS_BIT_TIER3_MAX_FP;
-            set_global(runner, GLOBAL_PHIL_BONUS, bonus_mask);
-            println!("torment_philosophy: Tier 3 Unchained Witness reached (+10 Max FP, +2 Purple, +750 XP)");
-        }
+    if count >= TIER_3_THRESHOLD && (bonus_mask & BONUS_BIT_TIER3_MAX_FP) == 0 {
+        let _ = grant_permanent_max_fp(runner, TIER_3_MAX_FP_BONUS);
+        award_undivided_alignment(runner, 2);
+        award_xp_to_exile(runner, owner, 750);
+        bonus_mask |= BONUS_BIT_TIER3_MAX_FP;
+        set_global(runner, GLOBAL_PHIL_BONUS, bonus_mask);
+        println!("torment_philosophy: Tier 3 Unchained Witness reached (+10 Max FP, +2 Purple, +750 XP)");
     }
     set_global(runner, GLOBAL_PHIL_TIER, tier);
     if tier >= 3 {
@@ -1330,7 +1507,7 @@ pub fn epiphany_dossier_summary(server: &Server) -> String {
     let telos_int_bits = get_global(server, GLOBAL_TEL_INT_EPIPH) & 0x07;
     let cycle_a_bits = get_global(server, GLOBAL_CYCLE_MASK_A).count_ones();
     let mut lines = vec![format!(
-        "PHILOSOPHICAL EPIPHANIES: {}/{} | TIER {} ({}) | UNDIVIDED PTS: {} | TELOS INT CLUES: {} | CYCLE ECHOES: {}",
+        "PHILOSOPHICAL EPIPHANIES: {}/{} | TIER {} ({}) | UNDIVIDED PTS: {} | TELOS INT CLUES: {} | CYCLE CLUES: {}",
         count,
         total,
         tier,
@@ -2456,12 +2633,27 @@ mod tests {
         assert_eq!(run_custom_dialogue_script(&mut runner, "pr_pw_c0", pc_id), Some(Some(0)));
         let dossier = epiphany_dossier_summary(&runner.server);
         assert!(dossier.is_ascii());
-        assert!(dossier.contains("The Echo of Repeating Crusades"));
+        assert!(dossier.contains("Repeating Crusades"));
         assert!(dossier.contains("What Waits Beyond the Rim"));
     }
 
     #[test]
     fn chiasmic_ring_forged_belief_and_rules_12_13_invariants() {
+        // 0. Portable Tier-2 core sanity (Entry #181)
+        assert_eq!(core::RingPosition::OutwardA.mirror_pair(), core::RingPosition::InwardAPrime);
+        assert_eq!(core::mastery_tier_from_count(0, 2, 2, 4, 6), 1);
+        assert_eq!(core::mastery_tier_from_count(2, 1, 2, 4, 6), 2);
+        assert_eq!(core::mastery_tier_from_count(1, 6, 2, 4, 6), 3);
+        assert_eq!(core::total_unlocked_from_masks(0b11, 0b1, 0b101), 5);
+        assert_eq!(core::clamp_signed_rep_raw((-120i8) as u8), -100);
+        assert_eq!(core::clamp_signed_rep_raw(120u8), 100);
+        assert_eq!(core::effective_stat_score(14, 2, 0), 16);
+        assert_eq!(core::effective_stat_score(4, -5, 0), 3);
+        assert_eq!(
+            core::evaluate_stance_profile(50, 3, 0, 4, 2, 4, true).axis,
+            core::StanceAxis::Balanced
+        );
+
         // 1. Chiasmic Ring 7-beat mirror symmetry (Entry #89)
         use ChiasmicRingArc::*;
         for (a, b) in [
@@ -2508,36 +2700,52 @@ mod tests {
             BeliefCreed::OpposeTheForce
         );
 
-        // 3. Rule 12 (Anti-AI-Slop) & Rule 13 (1-2 sentence chunking) enforced mechanically!
+        // 3. Hardened Rule 12 (Entry #138 Anti-AI-Slop) & Rule 13 (<= 190 chars, <= 2 sentences)
+        // enforced mechanically across ALL non-frozen lines; frozen Wave 6 VO lines stay verbatim!
+        let frozen_w6_texts: Vec<&str> = vo_acting_notes().iter().map(|n| n.text).collect();
         let banned_slop = [
-            "cosmic ledger",
-            "vibrating along the strands",
-            "clangorous rapture",
-            "symphony",
+            "echo",
+            "wound",
+            "fractur",
+            "hollow",
+            "cadence",
             "pendulum",
-            "choir",
+            "ghost",
+            "whisper",
+            "shadow",
+            "rhythm",
+            "shattering",
+            "veil",
             "tapestry",
+            "symphony",
+            "choir",
             "embalmed",
             "palindrome",
             "chiasmus",
+            "cosmic ledger",
+            "vibrating along the strands",
+            "clangorous rapture",
             "ringing together like one struck bell",
             "lip of an abyss",
         ];
         let check_rule_12_13 = |label: &str, text: &str| {
-            let lower = text.to_ascii_lowercase();
-            for bad in banned_slop {
-                assert!(
-                    !lower.contains(bad),
-                    "Rule 12 slop `{bad}` found in {label}: {text}"
-                );
+            let is_frozen_w6 = frozen_w6_texts.contains(&text);
+            if !is_frozen_w6 {
+                let lower = text.to_ascii_lowercase();
+                for bad in banned_slop {
+                    assert!(
+                        !lower.contains(bad),
+                        "Entry #138 Rule 12 slop `{bad}` found in {label}: {text}"
+                    );
+                }
             }
             assert!(
                 !text.contains("\n\n"),
                 "Rule 13 multi-paragraph wall found in {label}: {text}"
             );
             assert!(
-                text.len() <= 230,
-                "Rule 13 chunk length ({}) > 230 in {label}: {text}",
+                text.len() <= 190,
+                "Rule 13 chunk length ({}) > 190 in {label}: {text}",
                 text.len()
             );
             let sentences = text
@@ -2574,14 +2782,18 @@ mod tests {
             }
         }
 
-        // 4. Rule 10 Wave 6 VO acting notes verified pure ASCII & canonical_no_clone safe!
-        assert!(!vo_acting_notes().is_empty());
+        // 4. Rule 10 Wave 6 VO acting notes verified pure ASCII, frozen verbatim, & canonical_no_clone!
+        assert_eq!(vo_acting_notes().len(), 5);
         for note in vo_acting_notes() {
             assert!(note.resref.len() <= 16 && note.resref.is_ascii());
             assert!(note.canonical_no_clone, "retail KOTOR II NPC {} must be canonical_no_clone", note.speaker_name);
             assert!(note.acting_direction.len() >= 40 && note.acting_direction.is_ascii());
-            assert!(note.text.is_ascii());
+            assert!(note.text.is_ascii() && note.text.len() <= 190);
         }
+        assert_eq!(PHILOSOPHICAL_EPIPHANIES[0].npc_counter_1, vo_acting_notes()[0].text);
+        assert_eq!(PHILOSOPHICAL_EPIPHANIES[2].npc_concession_2, vo_acting_notes()[1].text);
+        assert_eq!(PHILOSOPHICAL_EPIPHANIES[6].npc_concession_2, vo_acting_notes()[2].text);
+        assert_eq!(PHILOSOPHICAL_EPIPHANIES[7].npc_concession_2, vo_acting_notes()[3].text);
     }
 
     #[test]
