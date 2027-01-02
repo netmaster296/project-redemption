@@ -10,6 +10,7 @@
 //! is `Err(Left)` where an implementation can't be sure of an answer; the caller then leaves
 //! the call to whoever can answer it (the game, in the runtime).
 
+pub mod jedi_support;
 pub mod state;
 pub mod talent;
 pub mod target;
