@@ -13,7 +13,6 @@
 
 use std::f32::consts::{PI, TAU};
 use std::path::{Path, PathBuf};
-use std::time::Instant;
 
 use bytemuck::{Pod, Zeroable};
 use glam::{Mat4, Vec3, Vec4};
@@ -31,7 +30,6 @@ use winit::keyboard::KeyCode;
 
 use crate::gamepad::{self, PadFrame, button as pad_btn};
 use crate::gui_colours;
-use crate::overlay::Takeover;
 use crate::redeemed_glb::GlbAsset;
 use crate::resources::Resources;
 use crate::space_models::{self, OrbitalShipModelRef};
@@ -413,8 +411,8 @@ pub const PREVIEW_PITCH_MAX_RAD: f32 = 0.72;
 pub const PREVIEW_ZOOM_MIN: f32 = 0.72;
 /// Maximum zoom distance multiplier (widest silhouette overview).
 pub const PREVIEW_ZOOM_MAX: f32 = 1.55;
-/// Default heroic 3/4 front-starboard turntable azimuth (radians).
-pub const PREVIEW_DEFAULT_YAW_RAD: f32 = 0.62;
+/// Default heroic 3/4 front-starboard turntable azimuth (radians), facing the `-Z` ship nose.
+pub const PREVIEW_DEFAULT_YAW_RAD: f32 = PI - 0.62;
 /// Default elevated inspection pitch (radians).
 pub const PREVIEW_DEFAULT_PITCH_RAD: f32 = 0.26;
 /// Smooth auto-orbit angular velocity (rad/s) when idle.
@@ -446,7 +444,7 @@ impl Default for ShipPreviewRig {
 
 impl ShipPreviewRig {
     /// Resets turntable pitch and zoom to hero framing when cycling to a new ship while
-    /// preserving a pleasant starting 3/4 azimuth.
+    /// preserving a pleasant starting 3/4 front-starboard azimuth.
     pub fn reset_for_ship(&mut self) {
         self.preview_yaw_rad = PREVIEW_DEFAULT_YAW_RAD;
         self.preview_pitch_rad = PREVIEW_DEFAULT_PITCH_RAD;
@@ -456,7 +454,10 @@ impl ShipPreviewRig {
 
     /// Advances smooth auto-orbit and cools down the post-manual-spin pause timer.
     pub fn step(&mut self, dt: f32) {
-        let dt = dt.clamp(0.0, 0.25);
+        if !dt.is_finite() || dt <= 0.0 {
+            return;
+        }
+        let dt = dt.min(0.25);
         if self.manual_spin_cooldown_s > 0.0 {
             self.manual_spin_cooldown_s = (self.manual_spin_cooldown_s - dt).max(0.0);
         } else if self.auto_orbit_enabled {
@@ -466,7 +467,10 @@ impl ShipPreviewRig {
 
     /// Applies manual right-stick spin (`rx`, `ry` in `-1..=1`) with deadzone filtering.
     pub fn apply_right_stick(&mut self, rx: f32, ry: f32, dt: f32) -> bool {
-        let dt = dt.clamp(0.0, 0.25);
+        if !dt.is_finite() || dt <= 0.0 || !rx.is_finite() || !ry.is_finite() {
+            return false;
+        }
+        let dt = dt.min(0.25);
         let mut moved = false;
         if rx.abs() > 0.01 {
             self.preview_yaw_rad = wrap_angle_tau(self.preview_yaw_rad + rx * 2.25 * dt);
@@ -485,6 +489,9 @@ impl ShipPreviewRig {
 
     /// Applies manual mouse-drag deltas in pixels inside the 3D viewport.
     pub fn apply_mouse_drag(&mut self, dx_px: f32, dy_px: f32, viewport_w: f32, viewport_h: f32) {
+        if !dx_px.is_finite() || !dy_px.is_finite() || !viewport_w.is_finite() || !viewport_h.is_finite() {
+            return;
+        }
         let scale_x = TAU / viewport_w.max(120.0);
         let scale_y = PI * 0.75 / viewport_h.max(120.0);
         self.preview_yaw_rad = wrap_angle_tau(self.preview_yaw_rad + dx_px * scale_x);
@@ -495,6 +502,9 @@ impl ShipPreviewRig {
 
     /// Adjusts camera zoom multiplier (positive zooms out, negative zooms in) within clamped bounds.
     pub fn apply_zoom_delta(&mut self, delta: f32) {
+        if !delta.is_finite() {
+            return;
+        }
         self.preview_zoom = (self.preview_zoom + delta).clamp(PREVIEW_ZOOM_MIN, PREVIEW_ZOOM_MAX);
         self.manual_spin_cooldown_s = PREVIEW_MANUAL_PAUSE_S;
     }
@@ -502,6 +512,9 @@ impl ShipPreviewRig {
 
 #[inline]
 fn wrap_angle_tau(a: f32) -> f32 {
+    if !a.is_finite() {
+        return PREVIEW_DEFAULT_YAW_RAD;
+    }
     let r = a % TAU;
     if r < 0.0 { r + TAU } else { r }
 }
@@ -520,11 +533,12 @@ pub struct ShipLightingRig {
 }
 
 impl ShipLightingRig {
-    /// Canonical Module 074 Vehicle Yard holographic bay 3-point lighting rig.
+    /// Canonical Module 074 Vehicle Yard holographic bay 3-point lighting rig
+    /// (front-starboard `-Z` key light on nose/cockpit, rear-port `+Z` warm rim light on stern).
     pub fn module_074_bay() -> Self {
-        let key = Vec3::new(0.58, 0.72, 0.38).normalize();
-        let rim = Vec3::new(-0.74, 0.32, -0.58).normalize();
-        let up = Vec3::new(0.0, -1.0, 0.15).normalize();
+        let key = Vec3::new(0.58, 0.72, -0.38).normalize();
+        let rim = Vec3::new(-0.74, 0.32, 0.58).normalize();
+        let up = Vec3::new(0.0, -1.0, -0.15).normalize();
         Self {
             key_dir: key.to_array(),
             key_rgb: [0.84, 0.96, 1.00],
@@ -558,17 +572,26 @@ impl ShipPreviewCamera {
     /// Builds a perspective turntable camera guaranteed to frame a bounding sphere of radius
     /// `model_radius` centered at the origin with clean margin at `zoom = 1.0`.
     pub fn from_rig(rig: &ShipPreviewRig, model_radius: f32, aspect: f32) -> Self {
-        let aspect = aspect.clamp(0.45, 3.0);
+        let aspect = if aspect.is_finite() { aspect.clamp(0.45, 3.0) } else { 1.0 };
         let fov_y_rad: f32 = 38.0f32.to_radians();
         let half_v = (fov_y_rad * 0.5).sin().max(0.1);
         let half_h = ((fov_y_rad * 0.5).tan() * aspect).atan().sin().max(0.1);
         let limiting_sin = half_v.min(half_h);
-        let r = model_radius.max(1.5);
+        let r = if model_radius.is_finite() { model_radius.max(1.5) } else { 4.5 };
+        let zoom = if rig.preview_zoom.is_finite() {
+            rig.preview_zoom.clamp(PREVIEW_ZOOM_MIN, PREVIEW_ZOOM_MAX)
+        } else {
+            1.0
+        };
         // 1.18x padding keeps wingtips & nose comfortably clear of the viewport border chevrons.
-        let distance = (r / limiting_sin) * 1.18 * rig.preview_zoom;
+        let distance = (r / limiting_sin) * 1.18 * zoom;
 
-        let pitch = rig.preview_pitch_rad.clamp(PREVIEW_PITCH_MIN_RAD, PREVIEW_PITCH_MAX_RAD);
-        let yaw = rig.preview_yaw_rad;
+        let pitch = if rig.preview_pitch_rad.is_finite() {
+            rig.preview_pitch_rad.clamp(PREVIEW_PITCH_MIN_RAD, PREVIEW_PITCH_MAX_RAD)
+        } else {
+            PREVIEW_DEFAULT_PITCH_RAD
+        };
+        let yaw = wrap_angle_tau(rig.preview_yaw_rad);
         let cp = pitch.cos();
         let eye = Vec3::new(distance * cp * yaw.sin(), distance * pitch.sin(), distance * cp * yaw.cos());
         let target = Vec3::new(0.0, -r * 0.04, 0.0);
@@ -886,6 +909,27 @@ impl ShipSelectorLayout {
             btn_exit,
         }
     }
+
+    /// Maps a logical layout rectangle into clamped physical framebuffer pixels `(vx, vy, vw, vh)`
+    /// for `size`, scaling uniformly when `size` is smaller than the `640x480` logical floor.
+    pub fn to_physical_viewport(&self, rect: UiRect, size: (u32, u32)) -> (f32, f32, f32, f32) {
+        let fw = size.0.max(1) as f32;
+        let fh = size.1.max(1) as f32;
+        let sx = fw / self.screen.w.max(1.0);
+        let sy = fh / self.screen.h.max(1.0);
+        let vx = (rect.x * sx).clamp(0.0, (fw - 1.0).max(0.0));
+        let vy = (rect.y * sy).clamp(0.0, (fh - 1.0).max(0.0));
+        let vw = (rect.w * sx).min(fw - vx).max(1.0);
+        let vh = (rect.h * sy).min(fh - vy).max(1.0);
+        (vx, vy, vw, vh)
+    }
+
+    /// Maps a physical window cursor coordinate `(px, py)` into logical layout coordinates.
+    pub fn to_logical_point(&self, px: f32, py: f32, size: (u32, u32)) -> (f32, f32) {
+        let fw = size.0.max(1) as f32;
+        let fh = size.1.max(1) as f32;
+        (px * (self.screen.w / fw), py * (self.screen.h / fh))
+    }
 }
 
 // =================================================================================================
@@ -1009,12 +1053,13 @@ impl ShipSelectorUi {
                 + mesh.wingspan_m * mesh.wingspan_m
                 + mesh.height_m * mesh.height_m)
                 .sqrt();
-        let aspect = (layout.viewport_3d.w / layout.viewport_3d.h.max(1.0)).max(0.5);
+        let (vx, vy, vw, vh) = layout.to_physical_viewport(layout.viewport_3d, size);
+        let aspect = (vw / vh.max(1.0)).clamp(0.45, 3.0);
         let camera = ShipPreviewCamera::from_rig(&self.rig, nominal_radius, aspect);
         ShipPreviewDescriptor {
             vehicle,
             model_ref: self.current_model_ref(),
-            viewport_rect: layout.viewport_3d,
+            viewport_rect: UiRect::new(vx, vy, vw, vh),
             rig: self.rig,
             camera,
             lighting: ShipLightingRig::module_074_bay(),
@@ -1204,7 +1249,10 @@ impl ShipSelectorUi {
 
     /// Advances turntable auto-orbit, held Q/E keyboard spin, pulse clock, and feedback fade.
     pub fn step(&mut self, dt: f32) {
-        let dt = dt.clamp(0.0, 0.25);
+        if !dt.is_finite() || dt <= 0.0 {
+            return;
+        }
+        let dt = dt.min(0.25);
         self.clock_s += dt;
         if self.key_spin_dir.abs() > 0.01 {
             self.rig.apply_right_stick(self.key_spin_dir * 0.85, 0.0, dt);
@@ -1294,15 +1342,19 @@ impl ShipSelectorUi {
         if !self.open {
             return ShipSelectorAction::None;
         }
-        // Continuous Right-Stick 3D model orbit & pitch
-        let (rx, ry) = gamepad::look_input(now);
-        let _ = self.rig.apply_right_stick(rx, ry, dt);
+        let safe_dt = if dt.is_finite() && dt > 0.0 { dt.min(0.25) } else { 0.0 };
+
+        // Continuous Right-Stick 3D model orbit & pitch (reject non-finite hardware axis glitches)
+        if safe_dt > 0.0 && now.right.0.is_finite() && now.right.1.is_finite() {
+            let (rx, ry) = gamepad::look_input(now);
+            let _ = self.rig.apply_right_stick(rx, ry, safe_dt);
+        }
 
         // Triggers adjust turntable zoom cleanly
-        let zoom_in = if now.triggers.1 > 0.2 { now.triggers.1 } else { 0.0 };
-        let zoom_out = if now.triggers.0 > 0.2 { now.triggers.0 } else { 0.0 };
-        if (zoom_in - zoom_out).abs() > 0.05 {
-            self.rig.apply_zoom_delta((zoom_out - zoom_in) * 0.9 * dt.clamp(0.0, 0.25));
+        let trig_r = if now.triggers.1.is_finite() && now.triggers.1 > 0.2 { now.triggers.1.min(1.0) } else { 0.0 };
+        let trig_l = if now.triggers.0.is_finite() && now.triggers.0 > 0.2 { now.triggers.0.min(1.0) } else { 0.0 };
+        if safe_dt > 0.0 && (trig_r - trig_l).abs() > 0.05 {
+            self.rig.apply_zoom_delta((trig_l - trig_r) * 0.9 * safe_dt);
         }
 
         // Edge-triggered D-Pad Left (270 deg) / Right (90 deg)
@@ -1323,15 +1375,17 @@ impl ShipSelectorUi {
         }
 
         // Left-Stick discrete cycle with deadzone re-arm latch
-        let (lx, _) = gamepad::drive_input(now);
-        if lx <= -0.55 && self.stick_cycle_latch != -1 {
-            self.stick_cycle_latch = -1;
-            self.cycle_ship(-1);
-        } else if lx >= 0.55 && self.stick_cycle_latch != 1 {
-            self.stick_cycle_latch = 1;
-            self.cycle_ship(1);
-        } else if lx.abs() < 0.25 {
-            self.stick_cycle_latch = 0;
+        if now.left.0.is_finite() && now.left.1.is_finite() {
+            let (lx, _) = gamepad::drive_input(now);
+            if lx <= -0.55 && self.stick_cycle_latch != -1 {
+                self.stick_cycle_latch = -1;
+                self.cycle_ship(-1);
+            } else if lx >= 0.55 && self.stick_cycle_latch != 1 {
+                self.stick_cycle_latch = 1;
+                self.cycle_ship(1);
+            } else if lx.abs() < 0.25 {
+                self.stick_cycle_latch = 0;
+            }
         }
 
         // R3 resets turntable framing
@@ -1378,17 +1432,18 @@ impl ShipSelectorUi {
 
     /// Updates hover state and applies smooth turntable spin when dragging inside `viewport_3d`.
     pub fn handle_mouse_move(&mut self, x: f32, y: f32, size: (u32, u32)) {
-        if !self.open {
+        if !self.open || !x.is_finite() || !y.is_finite() {
             return;
         }
         let layout = ShipSelectorLayout::compute(size.0, size.1);
+        let (lx, ly) = layout.to_logical_point(x, y, size);
         if self.dragging_viewport {
-            let dx = x - self.last_mouse.0;
-            let dy = y - self.last_mouse.1;
+            let dx = lx - self.last_mouse.0;
+            let dy = ly - self.last_mouse.1;
             self.rig.apply_mouse_drag(dx, dy, layout.viewport_3d.w, layout.viewport_3d.h);
         }
-        self.last_mouse = (x, y);
-        self.hovered = Self::hit_test(&layout, x, y);
+        self.last_mouse = (lx, ly);
+        self.hovered = Self::hit_test(&layout, lx, ly);
     }
 
     /// Handles left mouse press/release on chevrons, ship pills, action/exit buttons, and 3D drag.
@@ -1970,7 +2025,7 @@ pub fn build_terminal_background_verts(
 ) -> Vec<TerminalVert2D> {
     let layout = ShipSelectorLayout::compute(size.0, size.1);
     let s = layout.scale;
-    let mut c = TerminalCanvas::new(size.0, size.1, font);
+    let mut c = TerminalCanvas::new(layout.screen.w.round() as u32, layout.screen.h.round() as u32, font);
 
     let entry = ui.current_entry();
     let spec = entry.vehicle.spec();
@@ -2392,7 +2447,7 @@ pub fn build_terminal_foreground_verts(
 ) -> Vec<TerminalVert2D> {
     let layout = ShipSelectorLayout::compute(size.0, size.1);
     let s = layout.scale;
-    let mut c = TerminalCanvas::new(size.0, size.1, font);
+    let mut c = TerminalCanvas::new(layout.screen.w.round() as u32, layout.screen.h.round() as u32, font);
 
     let col_cyan = rgba3(gui_colours::CYAN, 0.96);
     let col_teal = rgba3(gui_colours::NORMAL, 0.90);
@@ -2728,10 +2783,10 @@ impl BakedShipPreviewMesh {
 
         match m.style {
             VehicleBodyStyle::CorellianMuscleRunabout => {
-                push_ship_box(&mut verts, Vec3::new(0.0, 0.0, 0.3), Vec3::new(1.55, 0.58, 3.8), hull, 0.0);
-                push_ship_box(&mut verts, Vec3::new(0.0, 0.58, 0.2), Vec3::new(0.9, 0.34, 1.5), glass, 0.0);
+                push_ship_box(&mut verts, Vec3::new(0.0, 0.0, -0.1), Vec3::new(1.55, 0.58, 3.8), hull, 0.0);
+                push_ship_box(&mut verts, Vec3::new(0.0, 0.58, -0.35), Vec3::new(0.9, 0.34, 1.5), glass, 0.0);
                 for sx in [-1.35f32, 1.35] {
-                    push_ship_box(&mut verts, Vec3::new(sx, 0.10, 0.2), Vec3::new(0.45, 0.42, 3.1), trim, 0.0);
+                    push_ship_box(&mut verts, Vec3::new(sx, 0.10, 0.15), Vec3::new(0.45, 0.42, 3.1), trim, 0.0);
                 }
             }
             VehicleBodyStyle::TsfPatrolCutter => {
@@ -3210,13 +3265,18 @@ impl ShipSelectorGpu {
         });
 
         let mesh = &self.ship_meshes[ui.selected_idx % self.ship_meshes.len()];
-        let vp = layout.viewport_3d;
-        let aspect = (vp.w / vp.h.max(1.0)).max(0.5);
+        let (vx, vy, vw, vh) = layout.to_physical_viewport(layout.viewport_3d, size);
+        let sx = (vx.floor() as u32).min(size.0.saturating_sub(1));
+        let sy = (vy.floor() as u32).min(size.1.saturating_sub(1));
+        let sw = (vw.floor() as u32).max(1).min(size.0.saturating_sub(sx));
+        let sh = (vh.floor() as u32).max(1).min(size.1.saturating_sub(sy));
+        let aspect = (vw / vh.max(1.0)).clamp(0.45, 3.0);
         let cam = ShipPreviewCamera::from_rig(&ui.rig, mesh.bounding_radius, aspect);
         let light = ShipLightingRig::module_074_bay();
 
         // Subtle live hover bob on the holographic pedestal
-        let bob_y = (ui.clock_s * 1.8).sin() * mesh.bounding_radius * 0.015;
+        let clock = if ui.clock_s.is_finite() { ui.clock_s } else { 0.0 };
+        let bob_y = (clock * 1.8).sin() * mesh.bounding_radius * 0.015;
         let ship_u = ShipPreviewUniforms {
             view_proj: cam.view_proj.to_cols_array_2d(),
             model: Mat4::from_translation(Vec3::new(0.0, bob_y, 0.0)).to_cols_array_2d(),
@@ -3230,7 +3290,7 @@ impl ShipSelectorGpu {
         };
         let ped_r = mesh.bounding_radius * 1.06;
         let ped_model = Mat4::from_translation(Vec3::new(0.0, mesh.deck_y - 0.14, 0.0))
-            * Mat4::from_rotation_y(-ui.clock_s * 0.22)
+            * Mat4::from_rotation_y(-clock * 0.22)
             * Mat4::from_scale(Vec3::splat(ped_r));
         let ped_u = ShipPreviewUniforms {
             model: ped_model.to_cols_array_2d(),
@@ -3263,16 +3323,7 @@ impl ShipSelectorGpu {
             rpass.draw(0..bg_verts.len() as u32, 0..1);
         }
 
-        // Pass 2a & 2b: Live 3D Holographic Pedestal + Spinning Ship GLB inside `layout.viewport_3d`
-        let vx = vp.x.max(0.0).min((size.0 - 1) as f32);
-        let vy = vp.y.max(0.0).min((size.1 - 1) as f32);
-        let vw = vp.w.min(size.0 as f32 - vx).max(1.0);
-        let vh = vp.h.min(size.1 as f32 - vy).max(1.0);
-        let sx = vx.floor() as u32;
-        let sy = vy.floor() as u32;
-        let sw = (vw.floor() as u32).min(size.0.saturating_sub(sx)).max(1);
-        let sh = (vh.floor() as u32).min(size.1.saturating_sub(sy)).max(1);
-
+        // Pass 2a & 2b: Live 3D Holographic Pedestal + Spinning Ship GLB inside physical viewport
         // Upload pedestal uniform and submit pass 2a, then ship uniform for pass 2b cleanly
         queue.write_buffer(&self.uniform_buf, 0, bytemuck::bytes_of(&ped_u));
         {
@@ -3385,100 +3436,8 @@ fn create_depth_view(device: &wgpu::Device, size: (u32, u32)) -> wgpu::TextureVi
 }
 
 // =================================================================================================
-// 8. Standalone `Takeover` Adapter (Optional Drop-In Modal Host)
+// 8. Module 074 Terminal Integration Helpers
 // =================================================================================================
-
-/// Optional standalone [`Takeover`] wrapper hosting [`ShipSelectorUi`] + [`ShipSelectorGpu`].
-pub struct ShipSelectorTakeover {
-    pub ui: ShipSelectorUi,
-    pub last_action: ShipSelectorAction,
-    gpu: Option<ShipSelectorGpu>,
-    pack_dir: Option<PathBuf>,
-    font_atlas: Option<TerminalFontAtlas>,
-    started: Instant,
-    last_step: Instant,
-}
-
-impl ShipSelectorTakeover {
-    pub fn new(
-        snapshot: ShipSelectorSnapshot,
-        font_atlas: Option<TerminalFontAtlas>,
-        pack_dir: Option<PathBuf>,
-    ) -> Self {
-        let now = Instant::now();
-        Self {
-            ui: ShipSelectorUi::open(snapshot),
-            last_action: ShipSelectorAction::None,
-            gpu: None,
-            pack_dir,
-            font_atlas,
-            started: now,
-            last_step: now,
-        }
-    }
-}
-
-impl Takeover for ShipSelectorTakeover {
-    fn step(&mut self) -> bool {
-        let now = Instant::now();
-        let dt = now.duration_since(self.last_step).as_secs_f32().clamp(0.0, 0.1);
-        self.last_step = now;
-        self.ui.step(dt);
-        self.ui.open
-    }
-
-    fn cancel(&mut self, _why: &'static str) {
-        self.ui.open = false;
-        self.last_action = ShipSelectorAction::Close;
-    }
-
-    fn input_event(&mut self, event: u32) {
-        match event {
-            0x2f => self.ui.cycle_ship(-1),
-            0x30 => self.ui.cycle_ship(1),
-            0x27 => {
-                self.last_action = self.ui.trigger_primary_action();
-            }
-            0x28 | 0x2e => {
-                self.ui.open = false;
-                self.last_action = ShipSelectorAction::Close;
-            }
-            _ => {}
-        }
-    }
-
-    fn cancel_all(&mut self, why: &'static str) {
-        self.cancel(why);
-    }
-
-    fn focus(&mut self, _gained: bool) {}
-
-    fn draw(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        target: &wgpu::TextureView,
-        format: wgpu::TextureFormat,
-        size: (u32, u32),
-    ) {
-        if self.gpu.as_ref().is_none_or(|g| g.format() != format) {
-            self.gpu = Some(ShipSelectorGpu::new(
-                device,
-                queue,
-                format,
-                self.font_atlas.clone(),
-                self.pack_dir.as_deref(),
-            ));
-        }
-        if let Some(gpu) = self.gpu.as_mut() {
-            gpu.draw(device, queue, target, size, &self.ui);
-        }
-    }
-
-    fn finish(self: Box<Self>) -> f64 {
-        self.started.elapsed().as_secs_f64()
-    }
-}
 
 /// Returns the Module 074 vehicle yard terminal placeable tag (`pr_m074_term`) for clean
 /// `< 15`-line integration from `play_ui.rs` / `window.rs`.
@@ -3793,6 +3752,26 @@ mod tests {
         }
         assert!((ui.rig.preview_zoom - PREVIEW_ZOOM_MAX).abs() < 1e-4);
 
+        // Verify hero camera faces the `-Z` ship nose (NOT rear tailpipes) and key light hits the bow!
+        let hero_rig = ShipPreviewRig::default();
+        let hero_cam = ShipPreviewCamera::from_rig(&hero_rig, 5.0, 1.4);
+        assert!(
+            hero_cam.eye.normalize().dot(Vec3::NEG_Z) > 0.5,
+            "hero camera must face front -Z nose, got eye={:?}",
+            hero_cam.eye
+        );
+        let light = ShipLightingRig::module_074_bay();
+        assert!(
+            Vec3::from_array(light.key_dir).dot(Vec3::NEG_Z) > 0.25,
+            "key light must illuminate front -Z nose hemisphere, got {:?}",
+            light.key_dir
+        );
+        assert!(
+            Vec3::from_array(light.rim_dir).dot(Vec3::Z) > 0.25,
+            "rim light must backlight rear +Z stern silhouette, got {:?}",
+            light.rim_dir
+        );
+
         // Reset to hero zoom=1.0 and prove ALL 8 AABB corners of ALL 5 real GLBs project strictly
         // inside NDC [-1, 1] x [-1, 1] x [0, 1] at both 1280x720 and 2560x1440!
         for &(w, h) in &[(1280u32, 720u32), (2560u32, 1440u32)] {
@@ -4099,5 +4078,182 @@ mod tests {
         assert_eq!(act_close, ShipSelectorAction::Close);
         assert!(!ui.apply_action_to_runner(&mut runner, act_close));
         assert!(!ui.open);
+    }
+
+    #[test]
+    fn non_finite_dt_and_inputs_never_poison_rig_or_ui_state() {
+        let mut ui = ShipSelectorUi::open(test_snapshot(0, OrbitalVehicleId::PublicRapidTransit, 4000, 0, false));
+        ui.set_feedback("TEST TOAST", FeedbackTone::Info, 2.5);
+        let snap_rig = ui.rig;
+        let snap_clock = ui.clock_s;
+
+        for bad_dt in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -1.0, 0.0] {
+            ui.step(bad_dt);
+            assert_eq!(ui.clock_s, snap_clock);
+            assert_eq!(ui.rig, snap_rig);
+            assert!(ui.feedback.as_ref().is_some_and(|f| f.remaining_s == 2.5));
+
+            assert!(!ui.rig.apply_right_stick(0.8, 0.5, bad_dt));
+            assert_eq!(ui.rig, snap_rig);
+        }
+
+        for bad_val in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            assert!(!ui.rig.apply_right_stick(bad_val, 0.2, 1.0 / 60.0));
+            assert!(!ui.rig.apply_right_stick(0.2, bad_val, 1.0 / 60.0));
+            ui.rig.apply_mouse_drag(bad_val, 10.0, 400.0, 300.0);
+            ui.rig.apply_mouse_drag(10.0, bad_val, 400.0, 300.0);
+            ui.rig.apply_mouse_drag(10.0, 10.0, bad_val, 300.0);
+            ui.rig.apply_zoom_delta(bad_val);
+            ui.handle_mouse_move(bad_val, 100.0, (1280, 720));
+            ui.handle_mouse_move(100.0, bad_val, (1280, 720));
+
+            let idle = PadFrame::default();
+            let poisoned = PadFrame {
+                left: (bad_val, bad_val),
+                right: (bad_val, bad_val),
+                triggers: (bad_val, bad_val),
+                ..PadFrame::default()
+            };
+            assert_eq!(ui.handle_pad(&idle, &poisoned, bad_val), ShipSelectorAction::None);
+            assert_eq!(ui.handle_pad(&idle, &poisoned, 1.0 / 60.0), ShipSelectorAction::None);
+        }
+
+        assert!(ui.clock_s.is_finite());
+        assert!(ui.rig.preview_yaw_rad.is_finite());
+        assert!(ui.rig.preview_pitch_rad.is_finite());
+        assert!(ui.rig.preview_zoom.is_finite());
+        assert!(ui.rig.manual_spin_cooldown_s.is_finite());
+        assert_eq!(ui.rig, snap_rig);
+    }
+
+    #[test]
+    fn gpu_offscreen_handles_small_windows_320x200_and_1x1_without_clipping_or_panic() {
+        let instance = wgpu::Instance::default();
+        let Some(adapter) = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            compatible_surface: None,
+            force_fallback_adapter: false,
+        }))
+        .ok()
+        else {
+            return;
+        };
+        let Ok((device, queue)) =
+            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default()))
+        else {
+            return;
+        };
+
+        let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+        let mut gpu = ShipSelectorGpu::new(&device, &queue, format, None, None);
+        let ui = ShipSelectorUi::open(test_snapshot(0, OrbitalVehicleId::PublicRapidTransit, 5000, 25, true));
+
+        // 1. Tiny (1, 1) minimized window must never panic or produce invalid viewport/scissor
+        let tex_1 = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("ship_selector_1x1"),
+            size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let view_1 = tex_1.create_view(&wgpu::TextureViewDescriptor::default());
+        gpu.draw(&device, &queue, &view_1, (1, 1), &ui);
+        let desc_1 = ui.preview_descriptor((1, 1));
+        assert!(desc_1.camera.aspect.is_finite() && desc_1.camera.view_proj.to_cols_array().iter().all(|v| v.is_finite()));
+
+        // 2. Small (320, 200) window (< 640x480 logical floor) scales uniformly into full screen without clipping right half!
+        let (w, h) = (320u32, 200u32);
+        let tex_sm = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("ship_selector_320x200"),
+            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let view_sm = tex_sm.create_view(&wgpu::TextureViewDescriptor::default());
+        {
+            let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+            let _ = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("clear_320x200"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view_sm,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            queue.submit(Some(enc.finish()));
+        }
+        gpu.draw(&device, &queue, &view_sm, (w, h), &ui);
+
+        // Verify all 2D clip-space vertices stay inside [-1.01, 1.01] NDC at 320x200 (zero right-half clipping!)
+        let bg = build_terminal_background_verts(&ui, (w, h), None);
+        let fg = build_terminal_foreground_verts(&ui, (w, h), None);
+        assert!(
+            bg.iter().chain(fg.iter()).all(|v| v.pos[0].abs() <= 1.01 && v.pos[1].abs() <= 1.01),
+            "2D vertices escaped NDC [-1, 1] at 320x200"
+        );
+
+        // Read back 320x200 framebuffer and confirm right half (x >= 165) contains rendered KOTOR II cyan stat card pixels!
+        let bytes_per_row = w * 4; // 1280 == 5 * 256
+        let readback = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("ship_selector_320x200_rb"),
+            size: (bytes_per_row * h) as u64,
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        enc.copy_texture_to_buffer(
+            wgpu::TexelCopyTextureInfo {
+                texture: &tex_sm,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &readback,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(bytes_per_row),
+                    rows_per_image: Some(h),
+                },
+            },
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        );
+        queue.submit(Some(enc.finish()));
+        let slice = readback.slice(..);
+        let (tx, rx) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |r| {
+            let _ = tx.send(r);
+        });
+        let _ = device.poll(wgpu::PollType::Wait);
+        rx.recv().unwrap().unwrap();
+        let data = slice.get_mapped_range();
+
+        let mut right_half_cyan = 0u32;
+        for y in 20..(h - 20) {
+            for x in (w / 2 + 5)..(w - 6) {
+                let off = ((y * w + x) * 4) as usize;
+                let (r, g, b) = (data[off], data[off + 1], data[off + 2]);
+                if g > 120 && b > 120 && g > r.saturating_add(30) {
+                    right_half_cyan += 1;
+                }
+            }
+        }
+        assert!(
+            right_half_cyan > 200,
+            "right-half stat card clipped off-screen at 320x200: cyan pixels={right_half_cyan}"
+        );
     }
 }
