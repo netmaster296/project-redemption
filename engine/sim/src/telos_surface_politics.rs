@@ -426,32 +426,46 @@ pub struct SurfaceDisputeStatus {
     pub pattern: SurfaceRecordPattern,
 }
 
-/// Engine-portable pure-core classifier for the 3 Telos Surface Disputes (`PR_TEL_DISPUTE_Q1..3`).
-pub const fn classify_surface_record_pattern(q1: u8, q2: u8, q3: u8) -> (u8, SurfaceRecordPattern) {
-    let resolved_count = (q1 != DISPUTE_UNRESOLVED) as u8
-        + (q2 != DISPUTE_UNRESOLVED) as u8
-        + (q3 != DISPUTE_UNRESOLVED) as u8;
-    let pattern = if resolved_count < 3 {
-        SurfaceRecordPattern::Incomplete
-    } else if q1 == DISPUTE_ITHORIAN && q2 == DISPUTE_ITHORIAN && q3 == DISPUTE_ITHORIAN {
-        SurfaceRecordPattern::AllIthorian
-    } else if q1 == DISPUTE_CZERKA && q2 == DISPUTE_CZERKA && q3 == DISPUTE_CZERKA {
-        SurfaceRecordPattern::AllCzerka
-    } else if q1 == DISPUTE_BALANCED_COMPROMISE
-        && q2 == DISPUTE_BALANCED_COMPROMISE
-        && q3 == DISPUTE_BALANCED_COMPROMISE
-    {
-        SurfaceRecordPattern::AllBalanced
-    } else {
-        SurfaceRecordPattern::SplitContradictory
+/// Engine-portable pure decision core for Telos Surface Disputes (zero `Runner` / KOTOR coupling).
+pub mod core {
+    use super::{
+        COURT_THIRD_WAY_INT_DC, COURT_THIRD_WAY_PERSUADE_DC, DISPUTE_BALANCED_COMPROMISE,
+        DISPUTE_CZERKA, DISPUTE_ITHORIAN, DISPUTE_UNRESOLVED, SurfaceRecordPattern,
     };
-    (resolved_count, pattern)
+
+    /// Pure classifier for the 3 Telos Surface Disputes (`PR_TEL_DISPUTE_Q1..3`).
+    pub const fn classify_surface_record_pattern(
+        q1: u8,
+        q2: u8,
+        q3: u8,
+    ) -> (u8, SurfaceRecordPattern) {
+        let resolved_count = (q1 != DISPUTE_UNRESOLVED) as u8
+            + (q2 != DISPUTE_UNRESOLVED) as u8
+            + (q3 != DISPUTE_UNRESOLVED) as u8;
+        let pattern = if resolved_count < 3 {
+            SurfaceRecordPattern::Incomplete
+        } else if q1 == DISPUTE_ITHORIAN && q2 == DISPUTE_ITHORIAN && q3 == DISPUTE_ITHORIAN {
+            SurfaceRecordPattern::AllIthorian
+        } else if q1 == DISPUTE_CZERKA && q2 == DISPUTE_CZERKA && q3 == DISPUTE_CZERKA {
+            SurfaceRecordPattern::AllCzerka
+        } else if q1 == DISPUTE_BALANCED_COMPROMISE
+            && q2 == DISPUTE_BALANCED_COMPROMISE
+            && q3 == DISPUTE_BALANCED_COMPROMISE
+        {
+            SurfaceRecordPattern::AllBalanced
+        } else {
+            SurfaceRecordPattern::SplitContradictory
+        };
+        (resolved_count, pattern)
+    }
+
+    /// Pure check for the razor-edge Land Court Third-Way receivership thresholds.
+    pub const fn passes_third_way_thresholds(eff_int: i32, eff_persuade: i32) -> bool {
+        eff_int >= COURT_THIRD_WAY_INT_DC && eff_persuade >= COURT_THIRD_WAY_PERSUADE_DC
+    }
 }
 
-/// Engine-portable pure-core check for the razor-edge Land Court Third-Way receivership thresholds.
-pub const fn passes_third_way_thresholds(eff_int: i32, eff_persuade: i32) -> bool {
-    eff_int >= COURT_THIRD_WAY_INT_DC && eff_persuade >= COURT_THIRD_WAY_PERSUADE_DC
-}
+pub use core::{classify_surface_record_pattern, passes_third_way_thresholds};
 
 pub fn surface_dispute_status(runner: &Runner) -> SurfaceDisputeStatus {
     let q1 = faction_bridge::read_raw_u8(runner, GLOBAL_TEL_DISPUTE_Q1);
@@ -952,9 +966,9 @@ pub fn build_ithorian_liaison_dlg() -> Dlg {
         ),
         // E1: All 3 disputes resolved, awaiting Court Mediation
         entry_node(
-            "All three surface ledgers have uploaded to Citadel Station, and Czerka filed an \
-             injunction within the hour. Magistrate Vaelen Rusk on Dock Module 126 -- or our \
-             ridge arbitration relay -- awaits your verdict.",
+            "All three surface ledgers are uploaded, and Czerka filed an injunction within the \
+             hour. Magistrate Vaelen Rusk on Dock Module 126 -- or our ridge relay -- awaits your \
+             verdict.",
             "",
             vec![link(5, S_W5_ECO_WIS), link(6, S_W5_ECO_INT), rlink(4)],
         ),
@@ -975,11 +989,9 @@ pub fn build_ithorian_liaison_dlg() -> Dlg {
         ),
         // E3: Detailed breakdown of Q1, Q2, Q3
         entry_node(
-            "Three instruments decide whether this shelf holds or slides into slag. South along \
-             the ridge sits the Shield Pylon Aquifer Manifold, where Czerka tapped our meltwater \
-             basin to sluice bombardment alloy. Across the canyon are the Boundary Transponders \
-             shifted forty meters into seeded root-beds overnight, and deep below their dig lies \
-             the pre-war Military Sublevel Terminal holding the crustal geo-stabilizers.",
+            "Three sites decide this shelf: the Shield Aquifer Manifold Czerka tapped south of \
+             here, the Boundary Beacons shifted 40 m in the canyon, and the Military Sublevel \
+             geo-stabilizer charter.",
             "",
             vec![
                 rlink(1),
@@ -991,17 +1003,17 @@ pub fn build_ithorian_liaison_dlg() -> Dlg {
         ),
         // E4: Harsh / unsentimental response acknowledging dark/pragmatic motives
         entry_node(
-            "Good. We do not ask you to love the soil, only to weigh the hardware. Settle all \
-             three sites by your own measure; once the third ledger locks, Republic Arbitration \
-             summons you to pass final title.",
+            "Good. Weigh the hardware, not our gratitude. Settle all three sites by your own \
+             measure; once the third ledger locks, Republic Arbitration summons you to pass final \
+             title.",
             "",
             vec![rlink(4)],
         ),
         // E5: Reaction when player took both briefings
         entry_node(
-            "Factor Korin quotes tidy quarterly budgets while omitting one fact: a station \
-             orbiting a dead rock fails the month its fuel lanes close. Judge the pump pressures \
-             and boundary logs yourself at the terminals.",
+            "Factor Korin cites tidy quarterly budgets while ignoring one fact: an orbital \
+             station above dead rock fails once fuel lanes close. Check the pump and boundary logs \
+             yourself.",
             "",
             vec![rlink(0), rlink(4)],
         ),
@@ -1045,12 +1057,12 @@ pub fn build_ithorian_liaison_dlg() -> Dlg {
         ),
         reply_node("I have heard enough for now.", "", Vec::new()),
         reply_node(
-            "[Wisdom 14] Your soil monitors are calibrated for fifty-year root growth, Maelo, yet your crews pack emergency evac kits beside every shuttle pad. You are planting this coast while expecting another orbital bombardment before the canopy matures.",
+            "[Wisdom 14] Your sensors track fifty-year root growth, Maelo, yet your crews stage evac kits at every pad. You are planting this coast while expecting another bombardment.",
             S_A_W5_ECW,
             vec![rlink(6)],
         ),
         reply_node(
-            "[Intelligence 14] Check the station's life-support and shield-grid coupling: Citadel cannot sustain oxygen and food loads without a living surface, and the surface fails the hour orbital shield generators lose power. Starve either half and both fail together.",
+            "[Intelligence 14] Check the life-support and shield-grid coupling: Citadel fails without a living crust, and the crust fails without orbital shields. Starve either half and both fail.",
             S_A_W5_ECI,
             vec![rlink(7)],
         ),
@@ -1075,9 +1087,9 @@ pub fn build_czerka_liaison_dlg() -> Dlg {
         ),
         // E1: All 3 disputes resolved, awaiting Court
         entry_node(
-            "All three field entries just hit the Citadel register, and Legal slapped an injunction \
-             on the Ithorians. Head to Magistrate Rusk on Dock Module 126 -- or patch through our \
-             ridge relay -- and sign who owns the surface.",
+            "All three entries hit the Citadel register, and Legal slapped an injunction on the \
+             Ithorians. Head to Magistrate Rusk on Dock Module 126 -- or our ridge relay -- and \
+             rule.",
             "",
             vec![link(5, S_W5_ECO_WIS), link(6, S_W5_ECO_INT), rlink(4)],
         ),
@@ -1097,11 +1109,9 @@ pub fn build_czerka_liaison_dlg() -> Dlg {
         ),
         // E3: Czerka's unsentimental case for Q1, Q2, Q3
         entry_node(
-            "Three sites, simple math. Down this ridge sits the Shield Aquifer Manifold -- divert \
-             that head-pressure to our sluice lines and we pull enough pre-war alloy to keep \
-             Citadel's freight slips solvent. Across the canyon are the Boundary Transponders for \
-             our salvage claim, and deep inside the Military Sublevel sits the Charter Terminal \
-             holding the ordnance deeds.",
+            "Three sites, simple math: the Shield Aquifer south of here for our sluices, the \
+             canyon Boundary Transponders for our salvage line, and the Military Sublevel ordnance \
+             deeds.",
             "",
             vec![
                 rlink(1),
@@ -1120,9 +1130,9 @@ pub fn build_czerka_liaison_dlg() -> Dlg {
         ),
         // E5: Countering Maelo's argument
         entry_node(
-            "The Ithorians want to grow a garden over fifty years while the Sith are still hunting \
-             in the dark. If another fleet hits Citadel Station tomorrow, tell me which stops \
-             turbolasers faster: topsoil, or Czerka heavy dock turrets funded by military salvage?",
+            "The Ithorians want fifty years to grow a garden while Sith fleets prowl the dark. \
+             Tell me what stops turbolasers faster: topsoil, or Czerka dock turrets paid for by \
+             salvage?",
             "",
             vec![rlink(0), rlink(4)],
         ),
@@ -1165,12 +1175,12 @@ pub fn build_czerka_liaison_dlg() -> Dlg {
         ),
         reply_node("Enough talk.", "", Vec::new()),
         reply_node(
-            "[Wisdom 14] Look at your lease terms, Korin -- ninety-day salvage quotas and zero long-term maintenance bonds. You mock the Ithorians' fifty-year schedule because Czerka's board already expects the Outer Rim to burn before a single forest matures.",
+            "[Wisdom 14] Look at your leases, Korin -- ninety-day salvage quotas, zero maintenance bonds. You mock a fifty-year plan because Czerka expects the Rim to burn first.",
             S_A_W5_KOW,
             vec![rlink(6)],
         ),
         reply_node(
-            "[Intelligence 14] Audit Czerka's ledger: Saul Karath's raid made the scrap you mine, stripping the stabilizers causes fresh subsidence, and Coruscant bills the Senate again for evacuations. Your profit runs on scheduled failure.",
+            "[Intelligence 14] Audit Czerka's books: Karath's raid made the scrap you mine, pulling stabilizers causes subsidence, and Coruscant bills again for evacuations. Profit on failure.",
             S_A_W5_KOI,
             vec![rlink(7)],
         ),
@@ -1195,9 +1205,9 @@ pub fn build_q1_manifold_dlg() -> Dlg {
         ),
         // E1: Active console inspection
         entry_node(
-            "[SHIELD PYLON AQUIFER MANIFOLD -- ACTIVE DISPUTE 1 OF 3]\n\
-             Geothermal condensate feeds the shield header at 420 kPa. An Ithorian aquifer line \
-             and an unpermitted Czerka sluice tap compete on the bus. Select one routing seal.",
+            "[SHIELD AQUIFER MANIFOLD -- DISPUTE 1 OF 3]\n\
+             Condensate feeds the shield header at 420 kPa. An Ithorian aquifer line and an \
+             unpermitted Czerka sluice tap compete. Select one seal.",
             "",
             vec![
                 rlink(0),
@@ -1266,10 +1276,9 @@ pub fn build_q2_beacon_dlg() -> Dlg {
         ),
         // E1: Active console inspection
         entry_node(
-            "[ECO-ZONE BOUNDARY TRANSPONDER ARRAY -- ACTIVE DISPUTE 2 OF 3]\n\
-             Orbital survey logs reveal forty meters of deliberate coordinate drift: Czerka claim \
-             beacons were walked overnight across the Ithorian biosphere line to reclassify a \
-             seeded ravine as open salvage ground. Select which survey authority to broadcast.",
+            "[BOUNDARY TRANSPONDERS -- DISPUTE 2 OF 3]\n\
+             Survey logs show 40 m of overnight drift: Czerka beacons were shifted across the \
+             Ithorian line to claim seeded ground. Pick broadcast.",
             "",
             vec![
                 rlink(0),
@@ -1338,11 +1347,9 @@ pub fn build_q3_charter_dlg() -> Dlg {
         ),
         // E1: Active console inspection
         entry_node(
-            "[MILITARY SUBLEVEL RECLAMATION TERMINAL -- ACTIVE DISPUTE 3 OF 3]\n\
-             This pre-bombardment Republic registry binds two assets to a single cryptographic \
-             deed: deep-crust geo-stabilizer anchors holding the coastal restoration shelf intact, \
-             and sealed military ordnance vaults Czerka intends to strip. Choose who inherits the \
-             sublevel charter.",
+            "[SUBLEVEL CHARTER -- DISPUTE 3 OF 3]\n\
+             One pre-war Republic deed binds deep-crust geo-stabilizer anchors holding the coastal \
+             shelf and sealed ordnance vaults Czerka wants. Assign deed.",
             "",
             vec![
                 rlink(0),
@@ -1450,10 +1457,9 @@ pub fn build_land_court_dlg_with_dossier(dossier_summary: &str) -> Dlg {
         ),
         // E1: Disputes still pending (< 3 resolved)
         entry_node(
-            "I am Magistrate Vaelen Rusk, Citadel Arbitration Clerk. Both Czerka and the Ithorians \
-             petitioned for emergency surface title, but Republic charter law bars a verdict until \
-             all three sites log field dispositions: the Shield Aquifer on the Landing Ridge, the \
-             Canyon Eco-Markers in the Czerka Outskirts, and the Military Sublevel Charter.",
+            "Magistrate Vaelen Rusk, Citadel Arbitration. Republic law bars a verdict until all \
+             three sites log dispositions: the Landing Ridge Aquifer, Canyon Eco-Markers, and \
+             Sublevel Charter.",
             "",
             vec![
                 link(16, S_W5_LAW_WIS),
@@ -1464,9 +1470,8 @@ pub fn build_land_court_dlg_with_dossier(dossier_summary: &str) -> Dlg {
         ),
         // E2: Court Ready -- Opening Header (branches immediately to exact 3-quest history audit!)
         entry_node(
-            "Citadel Arbitration is in session. All three Telos IV field dispositions are verified \
-             on record, and TSF Legal has sworn you as deciding Mediator -- hear both counsels \
-             before entering binding title.",
+            "Citadel Arbitration is in session. All three Telos field records are verified, and \
+             TSF Legal has sworn you as Mediator. Hear both counsels before entering binding title.",
             "",
             vec![
                 link(0, S_REC_ALL_ITH),
@@ -1477,10 +1482,9 @@ pub fn build_land_court_dlg_with_dossier(dossier_summary: &str) -> Dlg {
         ),
         // E3: Record Audit A -- 3-0 All Ithorian
         entry_node(
-            "Czerka's counsel steps forward: 'Every valve, survey beacon, and military deed went \
-             straight to the Ithorians -- this is an eviction dressed in robes.' Ithorian counsel \
-             answers evenly: 'Three times the hardware was weighed against short-term salvage, and \
-             three times survival answered.' Magistrate Rusk nods to you: 'Enter your final ruling.'",
+            "Czerka counsel objects: 'All three deeds to Ithorians -- an eviction in robes.' \
+             Ithorian counsel replies: 'Survival beat salvage.' Rusk nods: 'Enter your final \
+             ruling, Mediator.'",
             "",
             vec![
                 rlink(4),
@@ -1496,10 +1500,9 @@ pub fn build_land_court_dlg_with_dossier(dossier_summary: &str) -> Dlg {
         ),
         // E4: Record Audit B -- 3-0 All Czerka
         entry_node(
-            "Ithorian counsel lowers his head: 'Aquifer, boundary grid, and bedrock anchors -- \
-             three times you signed Telos over to strip-miners.' Czerka's counsel taps the docket: \
-             'Then seal the charter and skip the sermon.' Magistrate Rusk meets your eyes: 'Your \
-             decree strips one petitioner of every asset on Telos. Speak it.'",
+            "Ithorian counsel bows: 'Aquifer, boundary, and bedrock -- three times to \
+             strip-miners.' Czerka counsel taps the docket: 'Seal it.' Rusk says evenly: 'Name \
+             your binding decree.'",
             "",
             vec![
                 rlink(4),
@@ -1515,10 +1518,9 @@ pub fn build_land_court_dlg_with_dossier(dossier_summary: &str) -> Dlg {
         ),
         // E5: Record Audit C -- Split / Contradictory (played both sides!)
         entry_node(
-            "Czerka's counsel taps the audit sheet: 'You drew our credits on one ridge and cut our \
-             lines on the next.' Ithorian counsel counters: 'You signed for stewardship at one \
-             console and traded our perimeter at another.' Magistrate Rusk raps the desk once: 'No \
-             more splitting the ledger -- name the binding title.'",
+            "Czerka counsel cites your split ledger: 'Our credits on one ridge, cut lines on the \
+             next.' Ithorian counsel challenges the double-deal. Rusk raps the bench: 'Name \
+             binding title.'",
             "",
             vec![
                 rlink(4),
@@ -1534,10 +1536,9 @@ pub fn build_land_court_dlg_with_dossier(dossier_summary: &str) -> Dlg {
         ),
         // E6: Record Audit D -- All 3 Balanced Republic/TSF Audits
         entry_node(
-            "Neither side holds a majority -- every site sits locked under Republic utility meters \
-             and TSF custody seals. Czerka's counsel calls it gridlock; the Ithorian envoy warns \
-             that split authority still invites collapse. Magistrate Rusk leans in: 'You held both \
-             petitioners in check so far. Deliver your final decree.'",
+            "Every site sits under Republic meters and TSF custody seals. Czerka calls it \
+             gridlock; the Ithorians warn split custody fails. Rusk leans in: 'Deliver your final \
+             decree.'",
             "",
             vec![
                 rlink(4),
@@ -1553,29 +1554,25 @@ pub fn build_land_court_dlg_with_dossier(dossier_summary: &str) -> Dlg {
         ),
         // E7: Verdict -- Exclusive Ithorian Mandate
         entry_node(
-            "The arbitration seal strikes, voiding Czerka's surface leases and vesting exclusive \
-             stewardship in the Ithorian Restoration Project. Czerka's counsel snaps his case shut \
-             and walks out -- you have earned a regional corporate enemy while securing Ithorian \
-             shield engineers for Citadel Station.",
+            "The seal strikes: Czerka's leases are voided and exclusive stewardship vests in the \
+             Ithorians. Czerka's counsel walks out -- you made a corporate enemy and won shield \
+             engineers.",
             "",
             vec![rlink(8)],
         ),
         // E8: Verdict -- Czerka Corporate Reclamation Charter
         entry_node(
-            "The arbitration seal strikes, terminating Ithorian stewardship and passing full \
-             reclamation title to Czerka Corporation. The Ithorian delegation withdraws in silence \
-             while Czerka immediately mobilizes salvage crews and automated dock batteries under \
-             your signature.",
+            "The seal strikes: Ithorian stewardship ends and full reclamation passes to Czerka. \
+             The Ithorians withdraw in silence while Czerka mobilizes salvage crews and dock \
+             batteries.",
             "",
             vec![rlink(8)],
         ),
         // E9: Verdict -- Razor-Edge Third-Way Receivership (INT 16 + Persuade 14)
         entry_node(
-            "Silence drops across the bench as you dismantle both claims: Czerka's pre-war salvage \
-             deed lapsed under orbital bombardment, and the Ithorians lack the turret tonnage to \
-             hold the sky alone. Magistrate Rusk logs Joint Republic and TSF Statutory Receivership, \
-             binding Ithorian shield pylons and Czerka dock cranes under mutual audit while a \
-             quiet compliance rider routes Exchange-tracking telemetry to off-book observers.",
+            "Both claims fold: Czerka's pre-war title lapsed in bombardment, and Ithorians lack \
+             orbital guns. Rusk logs Joint Republic/TSF Receivership, routing compliance data to \
+             off-book observers.",
             "",
             vec![rlink(8)],
         ),
@@ -1600,10 +1597,9 @@ pub fn build_land_court_dlg_with_dossier(dossier_summary: &str) -> Dlg {
         ),
         // E13: Explanation if player lacks INT 16 + Persuade 14 for Third Way
         entry_node(
-            "Both counsels immediately shred the proposed partition under cross-examination -- \
-             without airtight constitutional synthesis and commanding persuasion (Intelligence 16 and \
-             Persuade 14), neither faction will submit to Republic receivership. You must issue a \
-             decisive verdict for one petitioner, or withdraw until you can force the third way.",
+            "Both counsels shred your partition -- without airtight synthesis and authority \
+             (Intelligence 16 and Persuade 14), neither submits to receivership. Rule for one side \
+             or withdraw.",
             "",
             vec![rlink(4), rlink(5), rlink(6), rlink(7), rlink(12), rlink(8)],
         ),
@@ -1675,7 +1671,7 @@ pub fn build_land_court_dlg_with_dossier(dossier_summary: &str) -> Dlg {
         ),
         // R13: Third-Way Receivership (INT 16 + Persuade 14)
         reply_node(
-            "[Intelligence 16] [Persuade 14] Void BOTH monopolies. Czerka's pre-war title died in the bombardment, and Ithorian charters cannot defend an orbit alone -- place the tract under Joint Republic/TSF Statutory Receivership.",
+            "[Intelligence 16] [Persuade 14] Void BOTH monopolies. Czerka's title died in bombardment and Ithorians lack orbital guns -- place the tract under Joint Republic/TSF Receivership.",
             S_ACT_CRT_3WAY,
             vec![rlink(9)],
         ),
@@ -1693,13 +1689,13 @@ pub fn build_land_court_dlg_with_dossier(dossier_summary: &str) -> Dlg {
         ),
         // R16: Wave 5 WIS 15 legal forensic deduction
         reply_node(
-            "[Wisdom 15] Read both emergency injunctions, Magistrate. Neither petitioner trusts the Republic to hold Telos if another fleet arrives -- both are using this court to hoard salvage and shield power before the next siege starts.",
+            "[Wisdom 15] Read both emergency injunctions, Magistrate. Neither petitioner trusts the Republic to hold Telos -- both are using this court to hoard salvage and power before a siege.",
             S_A_W5_LWW,
             vec![rlink(15)],
         ),
         // R17: Wave 5 INT 15 legal historical deduction
         reply_node(
-            "[Intelligence 15] Check Senate charters from the Great Hyperspace War through Malachor. Whenever Coruscant outsources frontier rebuilding to rival monopolies, local rule breaks down from infighting before an enemy fleet even arrives.",
+            "[Intelligence 15] Check Senate charters from the Great Hyperspace War to Malachor. Outsourcing frontier rebuilding to rival monopolies always breaks local rule before enemy fleets hit.",
             S_A_W5_LWI,
             vec![rlink(16)],
         ),
@@ -2998,21 +2994,29 @@ mod tests {
 
     #[test]
     fn rule12_non_frozen_prose_pure_core_and_rule10_frozen_vo_parity() {
-        // 1. Entry #107 pure-core helpers behave deterministically with zero Runner/KOTOR coupling.
+        // 1. Entry #107 pure-core helpers in `pub mod core` behave deterministically with zero Runner coupling.
         assert_eq!(
-            classify_surface_record_pattern(DISPUTE_ITHORIAN, DISPUTE_UNRESOLVED, DISPUTE_ITHORIAN),
+            core::classify_surface_record_pattern(
+                DISPUTE_ITHORIAN,
+                DISPUTE_UNRESOLVED,
+                DISPUTE_ITHORIAN
+            ),
             (2, SurfaceRecordPattern::Incomplete)
         );
         assert_eq!(
-            classify_surface_record_pattern(DISPUTE_ITHORIAN, DISPUTE_ITHORIAN, DISPUTE_ITHORIAN),
+            core::classify_surface_record_pattern(
+                DISPUTE_ITHORIAN,
+                DISPUTE_ITHORIAN,
+                DISPUTE_ITHORIAN
+            ),
             (3, SurfaceRecordPattern::AllIthorian)
         );
         assert_eq!(
-            classify_surface_record_pattern(DISPUTE_CZERKA, DISPUTE_CZERKA, DISPUTE_CZERKA),
+            core::classify_surface_record_pattern(DISPUTE_CZERKA, DISPUTE_CZERKA, DISPUTE_CZERKA),
             (3, SurfaceRecordPattern::AllCzerka)
         );
         assert_eq!(
-            classify_surface_record_pattern(
+            core::classify_surface_record_pattern(
                 DISPUTE_BALANCED_COMPROMISE,
                 DISPUTE_BALANCED_COMPROMISE,
                 DISPUTE_BALANCED_COMPROMISE
@@ -3020,16 +3024,16 @@ mod tests {
             (3, SurfaceRecordPattern::AllBalanced)
         );
         assert_eq!(
-            classify_surface_record_pattern(
+            core::classify_surface_record_pattern(
                 DISPUTE_ITHORIAN,
                 DISPUTE_CZERKA,
                 DISPUTE_BALANCED_COMPROMISE
             ),
             (3, SurfaceRecordPattern::SplitContradictory)
         );
-        assert!(!passes_third_way_thresholds(15, 14));
-        assert!(!passes_third_way_thresholds(16, 13));
-        assert!(passes_third_way_thresholds(16, 14));
+        assert!(!core::passes_third_way_thresholds(15, 14));
+        assert!(!core::passes_third_way_thresholds(16, 13));
+        assert!(core::passes_third_way_thresholds(16, 14));
 
         // 2. Entry #138 Hardened Rule 12 banned-slop mechanical lint across ALL non-frozen entries,
         //    ALL player replies, ALL custom journal entries, and ALL Wave 5 Rule 9 notices.
@@ -3093,6 +3097,11 @@ mod tests {
                     frozen_checked += 1;
                     continue;
                 }
+                assert!(
+                    txt.len() <= 190,
+                    "Rule 13 violation in non-frozen {name} E{i}: {} chars > 190: {txt}",
+                    txt.len()
+                );
                 let low = txt.to_ascii_lowercase();
                 for ban in BANNED_SUBSTRINGS {
                     assert!(
@@ -3103,6 +3112,11 @@ mod tests {
             }
             for (i, r) in dlg.replies.iter().enumerate() {
                 let txt = String::from_utf8_lossy(&r.text.as_ref().unwrap().strings[0].1);
+                assert!(
+                    txt.len() <= 190,
+                    "Rule 13 violation in {name} R{i}: {} chars > 190: {txt}",
+                    txt.len()
+                );
                 let low = txt.to_ascii_lowercase();
                 for ban in BANNED_SUBSTRINGS {
                     assert!(
