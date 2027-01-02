@@ -532,33 +532,65 @@ impl RepDelta {
 }
 
 // ====================================================================================================
+// Entry #107 Engine-Portable Pure Core (Zero KOTOR II ResRefs or `Runner` Types)
+// ====================================================================================================
+
+pub mod core {
+    /// Clamps a signed reputation value strictly to `[-100, +100]`.
+    #[inline]
+    pub const fn clamp_rep_score(val: i16) -> i8 {
+        if val < -100 {
+            -100
+        } else if val > 100 {
+            100
+        } else {
+            val as i8
+        }
+    }
+
+    /// Applies a signed reputation delta to `current`, returning `(new_score, actual_delta)`.
+    #[inline]
+    pub const fn apply_rep_delta(current: i8, delta: i8) -> (i8, i8) {
+        let next = clamp_rep_score((current as i16) + (delta as i16));
+        (next, next - current)
+    }
+
+    /// Returns `true` for pre-Telos locked module codes (`001ebo`, `*per`, `*har`).
+    pub fn is_pre_telos_module_code(module_lower: &str) -> bool {
+        module_lower == "001ebo"
+            || module_lower.ends_with("per")
+            || module_lower.ends_with("har")
+    }
+
+    /// Returns `true` for post-Citadel planetary module codes.
+    pub fn is_post_citadel_module_code(module_lower: &str) -> bool {
+        matches!(
+            module_lower,
+            "220tel" | "221tel" | "222tel" | "231tel" | "232tel" | "233tel" | "261tel" | "262tel"
+        ) || module_lower.ends_with("nar")
+            || module_lower.ends_with("dxn")
+            || module_lower.ends_with("ond")
+            || module_lower.ends_with("dan")
+            || module_lower.ends_with("kor")
+            || module_lower.ends_with("nih")
+            || module_lower.ends_with("mal")
+    }
+}
+
+// ====================================================================================================
 // Low-Level Signed-i8 Persistence Helpers (`GLOBALVARS.res`)
 // ====================================================================================================
 
 /// Encodes a signed reputation score (`-100..=+100`) into its raw `GLOBALVARS.res` `KIND_NUMBER` byte.
 #[inline]
 pub const fn encode_rep_score(score: i8) -> u8 {
-    let clamped = if score < REP_MIN {
-        REP_MIN
-    } else if score > REP_MAX {
-        REP_MAX
-    } else {
-        score
-    };
-    clamped as u8
+    core::clamp_rep_score(score as i16) as u8
 }
 
 /// Decodes a raw `GLOBALVARS.res` `KIND_NUMBER` byte into a clamped signed `i8` (`-100..=+100`).
 #[inline]
 pub const fn decode_rep_score(raw: u8) -> i8 {
-    let signed = raw as i8;
-    if signed < REP_MIN {
-        REP_MIN
-    } else if signed > REP_MAX {
-        REP_MAX
-    } else {
-        signed
-    }
+    core::clamp_rep_score((raw as i8) as i16)
 }
 
 fn ensure_number_global_img(img: &mut Image, name: &str) {
@@ -672,25 +704,14 @@ pub fn content_unlock_tier(runner: &Runner, faction: FactionId) -> ContentUnlock
 /// (`151har..154har`), where the Galactic Faction Reputation system MUST have ZERO impact and
 /// emit ZERO popups.
 pub fn is_pre_telos_locked_module(module_lower: &str) -> bool {
-    module_lower == "001ebo"
-        || module_lower.ends_with("per")
-        || module_lower.ends_with("har")
+    core::is_pre_telos_module_code(module_lower)
 }
 
 /// Returns `true` for campaign modules strictly past Citadel Station Act 1 (Telos Surface,
 /// Polar Academy, Ravager Siege, Nar Shaddaa, Dxun, Onderon, Dantooine, Korriban, Ravager,
 /// Malachor V), where the Citadel droid rescue has already occurred in any real playthrough.
 pub fn is_post_citadel_module(module_lower: &str) -> bool {
-    matches!(
-        module_lower,
-        "220tel" | "221tel" | "222tel" | "231tel" | "232tel" | "233tel" | "261tel" | "262tel"
-    ) || module_lower.ends_with("nar")
-        || module_lower.ends_with("dxn")
-        || module_lower.ends_with("ond")
-        || module_lower.ends_with("dan")
-        || module_lower.ends_with("kor")
-        || module_lower.ends_with("nih")
-        || module_lower.ends_with("mal")
+    core::is_post_citadel_module_code(module_lower)
 }
 
 /// Returns `true` once the Exile has completed Citadel Station's Replacement Restoration Droid
@@ -821,9 +842,7 @@ fn adjust_rep_inner(
             summary_line: String::new(),
         };
     }
-    let new_score = (i16::from(old_score) + i16::from(delta))
-        .clamp(i16::from(REP_MIN), i16::from(REP_MAX)) as i8;
-    let actual_delta = new_score - old_score;
+    let (new_score, actual_delta) = core::apply_rep_delta(old_score, delta);
     if actual_delta != 0 {
         set_rep(runner, faction, new_score);
     }
@@ -1171,7 +1190,7 @@ pub fn apply_court_ruling(runner: &mut Runner, ruling: u8) -> Vec<RepDelta> {
                 runner,
                 FactionId::GotoShadowNetwork,
                 10,
-                "Land Court Compromise: Shadow Charter Leverage",
+                "Land Court Compromise: Covert Charter Brokerage",
             ),
         ],
         _ => Vec::new(),
@@ -1335,7 +1354,7 @@ pub fn sync_phase_d_economy_to_factions(runner: &mut Runner) -> Vec<RepDelta> {
             runner,
             FactionId::GotoShadowNetwork,
             8,
-            "Shadow Stabilization Apex",
+            "G0-T0 Sector Stabilization Tier 2",
         ));
     }
     for (tier, bit, label) in [
@@ -2362,7 +2381,7 @@ pub fn sync_custom_quests_rep(runner: &mut Runner) -> Vec<RepDelta> {
                 }
                 6 => {
                     // ExchangeShadowFleet (Vision raid)
-                    out.push(adjust_rep_no_econ_echo(runner, FactionId::Exchange, -12, "Struck Exchange Shadow Fleet in Nar Shaddaa Orbit"));
+                    out.push(adjust_rep_no_econ_echo(runner, FactionId::Exchange, -12, "Struck Unflagged Exchange Fleet in Nar Shaddaa Orbit"));
                     out.push(adjust_rep_no_econ_echo(runner, FactionId::Republic, 8, "Weakened Outer Rim Syndicate Fleet"));
                     out.push(adjust_rep_no_econ_echo(runner, FactionId::GotoShadowNetwork, 6, "Tested G0-T0's Orbital Defenses"));
                 }
@@ -2767,11 +2786,11 @@ pub fn build_faction_dossier_dlg(runner: &Runner) -> Dlg {
         let score = get_rep(runner, FactionId::GotoShadowNetwork);
         let tier = get_standing(runner, FactionId::GotoShadowNetwork).label();
         format!(
-            "[ENCRYPTED SHADOW LEDGER] G0-T0's Shadow Network stands at {score:+} ({tier}). \
-             Covert channels across Telos, Nar Shaddaa, Onderon, and Dantooine respond to your leverage."
+            "[COVERT LEDGER] G0-T0's Shadow Network: {score:+} ({tier}). \
+             Active freight and intel relays span Telos, Nar Shaddaa, Onderon, and Dantooine."
         )
     } else {
-        "[ENCRYPTED SHADOW LEDGER] No covert network telemetry linked to this terminal.".to_string()
+        "[COVERT LEDGER] No off-ledger relay traffic linked to this terminal.".to_string()
     };
     let entries = vec![
         dlg_node(
@@ -3687,5 +3706,60 @@ mod tests {
         assert_eq!(get_rep(&r_cust, FactionId::NarShaddaaRefugees), 6);
         assert_eq!(get_rep(&r_cust, FactionId::Mandalorians), 12);
         assert!(poll_and_sync(&mut r_cust).is_empty(), "custom quest sync must be strictly idempotent");
+    }
+
+    #[test]
+    fn entry138_rule12_rule9_and_entry107_core_invariants() {
+        // 1. Entry #107 pure core helpers work without Runner/Server state.
+        assert_eq!(core::clamp_rep_score(140), 100);
+        assert_eq!(core::clamp_rep_score(-150), -100);
+        assert_eq!(core::apply_rep_delta(92, 20), (100, 8));
+        assert_eq!(core::apply_rep_delta(-95, -20), (-100, -5));
+        assert!(core::is_pre_telos_module_code("105per"));
+        assert!(core::is_pre_telos_module_code("152har"));
+        assert!(!core::is_pre_telos_module_code("202tel"));
+        assert!(core::is_post_citadel_module_code("301nar"));
+        assert!(core::is_post_citadel_module_code("262tel"));
+        assert!(!core::is_post_citadel_module_code("201tel"));
+
+        // 2. Entry #138 Hardened Rule 12 & Rule 9 brevity check on dossier, notices & intro dlg.
+        let banned = [
+            "echo",
+            "wound",
+            "cold fracture",
+            "cold shear",
+            "hollow pull",
+            "unbroken chain",
+            "encrypted shadow ledger",
+            "shadow stabilization apex",
+            "exchange shadow fleet",
+        ];
+        let mut r = bare_runner("202tel");
+        write_raw_u8(&mut r, GLOBAL_REP_UNLOCKED, 1);
+        write_raw_u8(&mut r, GLOBAL_GOTO_UNLOCKED, 1);
+        let _ = set_rep(&mut r, FactionId::Tsf, 20);
+        let _ = set_rep(&mut r, FactionId::GotoShadowNetwork, 15);
+
+        let intro = build_reputation_intro_dlg(&r);
+        let intro_txt = String::from_utf8_lossy(&intro.entries[0].text.as_ref().unwrap().strings[0].1);
+        assert!(intro_txt.len() <= 120 && intro_txt.is_ascii());
+
+        let doss = build_faction_dossier_dlg(&r);
+        for (i, e) in doss.entries.iter().enumerate() {
+            let t = String::from_utf8_lossy(&e.text.as_ref().unwrap().strings[0].1);
+            assert!(t.is_ascii(), "dossier E{i} non-ASCII");
+            let low = t.to_ascii_lowercase();
+            for b in banned {
+                assert!(!low.contains(b), "dossier E{i} contains Entry #138 banned phrase `{b}`");
+            }
+        }
+        let notice = format_rep_notice(
+            FactionId::Tsf,
+            6,
+            26,
+            FactionStanding::Trusted,
+            "Land Court Compromise: Covert Charter Brokerage",
+        );
+        assert!(notice.is_ascii() && notice.len() <= 160);
     }
 }

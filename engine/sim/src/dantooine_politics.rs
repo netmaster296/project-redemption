@@ -47,6 +47,82 @@ use crate::script::Runner;
 use crate::torment_philosophy::{exile_effective_intelligence, exile_effective_wisdom};
 
 // ====================================================================================================
+// Entry #107 Engine-Portable Pure Core (Zero KOTOR II ResRefs or Engine Globals)
+// ====================================================================================================
+
+pub mod core {
+    /// Land-charter resolution outcome decoded purely from a generic bitmask.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum DantooineLandOutcome {
+        Pending,
+        SettlerTrustOrMartial,
+        SyndicateForeclosed,
+        SovereignFrontierCharter,
+        SyndicateEscrowExtorted,
+    }
+
+    /// Pure-Rust arbitration snapshot decoupled from KOTOR II `GLOBALVARS.res` storage.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct DantooineCharterState {
+        pub land_outcome: DantooineLandOutcome,
+        pub ruin_resolved: bool,
+        pub ruin_exploited: bool,
+        pub cycles_wis_done: bool,
+        pub cycles_int_done: bool,
+        pub goto_telemetry_mirrored: bool,
+    }
+
+    impl DantooineCharterState {
+        pub const fn from_mask(mask: u8) -> Self {
+            let land_resolved = (mask & super::DAN_POL_LAND_RESOLVED) != 0;
+            let land_code = mask & super::DAN_POL_LAND_OUTCOME_MASK;
+            let land_outcome = if !land_resolved {
+                DantooineLandOutcome::Pending
+            } else if land_code == super::DAN_POL_LAND_EXTORTED {
+                DantooineLandOutcome::SyndicateEscrowExtorted
+            } else if land_code == super::DAN_POL_LAND_SYNDICATE {
+                DantooineLandOutcome::SyndicateForeclosed
+            } else if land_code == super::DAN_POL_LAND_UNDIVIDED {
+                DantooineLandOutcome::SovereignFrontierCharter
+            } else {
+                DantooineLandOutcome::SettlerTrustOrMartial
+            };
+            Self {
+                land_outcome,
+                ruin_resolved: (mask & super::DAN_POL_RUIN_RESOLVED) != 0,
+                ruin_exploited: (mask & super::DAN_POL_RUIN_EXPLOITED) != 0,
+                cycles_wis_done: (mask & super::DAN_POL_CYCLES_WIS15) != 0,
+                cycles_int_done: (mask & super::DAN_POL_CYCLES_INT16) != 0,
+                goto_telemetry_mirrored: (mask & super::DAN_POL_GOTO_CHANNEL) != 0,
+            }
+        }
+
+        pub const fn land_resolved(self) -> bool {
+            !matches!(self.land_outcome, DantooineLandOutcome::Pending)
+        }
+
+        /// Returns `(journal_stage, complete)` for the two-part Dantooine charter arc.
+        pub const fn journal_progress(self) -> Option<(i32, bool)> {
+            match (self.land_resolved(), self.ruin_resolved) {
+                (true, true) => Some((30, true)),
+                (true, false) | (false, true) => Some((20, false)),
+                (false, false) => None,
+            }
+        }
+
+        pub const fn can_run_wis_audit(self, eff_wis: u8) -> bool {
+            !self.cycles_wis_done && eff_wis >= super::DAN_CYCLES_WIS_DC
+        }
+
+        pub const fn can_run_int_audit(self, eff_int: u8) -> bool {
+            !self.cycles_int_done && eff_int >= super::DAN_CYCLES_INT_DC
+        }
+    }
+}
+
+pub use core::{DantooineCharterState, DantooineLandOutcome};
+
+// ====================================================================================================
 // Persistent Globals (Strictly <= 21 ASCII Bytes, Image::extended, 0 Vanilla Slots)
 // ====================================================================================================
 
@@ -738,13 +814,9 @@ fn set_journal_state(runner: &mut Runner, state: i32, done: bool) {
 }
 
 fn sync_journal(runner: &mut Runner) {
-    let mask = read_dan_pol_mask(runner);
-    let land_done = (mask & DAN_POL_LAND_RESOLVED) != 0;
-    let ruin_done = (mask & DAN_POL_RUIN_RESOLVED) != 0;
-    if land_done && ruin_done {
-        set_journal_state(runner, 30, true);
-    } else if land_done || ruin_done {
-        set_journal_state(runner, 20, false);
+    let state = DantooineCharterState::from_mask(read_dan_pol_mask(runner));
+    if let Some((stage, done)) = state.journal_progress() {
+        set_journal_state(runner, stage, done);
     }
 }
 
@@ -1048,13 +1120,13 @@ pub fn build_trust_dlg() -> Dlg {
         ),
         // R5: [Wisdom 15] Cycles perception commit
         node(
-            "[Wisdom 15] Listen to the silence under these fields. Exar Kun's shadow from Ossus, the Mandalorian Wars, Malak's fire over the Enclave, now mercenaries circling Khoonda -- Dantooine is not cursed by chance. Something bleeds this frontier on a deliberate rhythm before it can ever heal.",
+            "[Wisdom 15] These families outlasted Ossus, the Mandalorians, and Malak's strike. You brace for another siege because the Republic keeps abandoning this plain.",
             S_ACT_CYCLES_WIS15,
             vec![rlink(8)],
         ),
         // R6: [Intelligence 16] Cycles analytical audit commit
         node(
-            "[Intelligence 16] Compare your foreclosure notices against the Republic's frontier supply cuts. Credit freezes, militia shortages, and salvage syndicates arrive on the exact same interval after every war. Someone is engineering the collapse of Republic border worlds on a schedule.",
+            "[Intelligence 16] Match these foreclosures to Republic garrison cuts: credit freezes and mercenary raids hit on the same schedule after every war.",
             S_ACT_CYCLES_INT16,
             vec![rlink(9)],
         ),
@@ -1196,10 +1268,9 @@ pub fn build_enclave_term_dlg() -> Dlg {
     let entries = vec![
         // E0: Terminal overview when Enclave Charter is already settled
         node(
-            "[DANTOOINE ENCLAVE REGISTRY TERMINAL -- CUSTODY SEAL COMMITTED]\n\
-             The Jedi Enclave ruin and sublevel salvage charter has already been written to the \
-             planetary ledger. Archival telemetry and historical collapse-interval records remain \
-             readable.",
+            "[ENCLAVE REGISTRY -- CHARTER SEALED]\n\
+             The sublevel custody charter is logged on the planetary ledger. Archived tax rolls \
+             and war-damage timestamps remain readable.",
             "",
             vec![
                 link(3, S_CHK_WIS15),
@@ -1208,14 +1279,11 @@ pub fn build_enclave_term_dlg() -> Dlg {
                 rlink(6),
             ],
         ),
-        // E1: Active Enclave Ruin & Sublevel Salvage Arbitration terminal (Escape-safe!)
+        // E1: Active Enclave Ruin & Sublevel Salvage Arbitration terminal (Escape-safe, <= 190c Rule 13)
         node(
-            "[DANTOOINE ENCLAVE REGISTRY TERMINAL -- CUSTODY CHARTER PENDING]\n\
-             Two competing custody writs await counter-signature for the ruined Jedi Enclave \
-             sublevel vaults beyond the courtyard doors: a Khoonda Municipal Protection Seal and \
-             a Czerka-Exchange Strip-Salvage Liquidation Permit. Historical frontier-collapse \
-             telemetry from Exar Kun's Sith War forty years ago through Darth Malak's orbital \
-             strike five years ago is also queued in memory.",
+            "[ENCLAVE REGISTRY -- CHARTER PENDING]\n\
+             Two writs await signature: a Khoonda Protection Seal and a Czerka Strip-Salvage \
+             Permit. Forty years of tax and strike logs are queued.",
             "",
             vec![
                 link(0, S_RUIN_OPEN),
@@ -1240,14 +1308,11 @@ pub fn build_enclave_term_dlg() -> Dlg {
                 rlink(6),
             ],
         ),
-        // E3: [Wisdom 15] Republic Collapse Cadence intuitive perception readout
+        // E3: [Wisdom 15] Concrete frontier-collapse archive readout (Entry #138, <= 190c Rule 13)
         node(
-            "[ARCHIVAL ECHO -- REPUBLIC COLLAPSE CADENCE]\n\
-             Even stripped to cold stone and broken circuits, the Enclave holds the memory of \
-             repeated fracture. Exar Kun's war that shattered Ossus and drove the Order here, \
-             the Mandalorian Wars, Malak's bombardment, and now the slow strangulation of \
-             Khoonda's supply lanes vibrate on the same grim tempo -- a frontier kept forever \
-             one push from breaking.",
+            "[ENCLAVE AUDIT -- COLLAPSE PATTERN]\n\
+             Four layers sit in one vault: 3996 BBY Ossus grants, 3963 BBY war levies, 3956 BBY \
+             strike logs, and new foreclosures. Each rebuild stalled.",
             "",
             vec![
                 link(0, S_RUIN_OPEN),
@@ -1258,13 +1323,11 @@ pub fn build_enclave_term_dlg() -> Dlg {
                 rlink(6),
             ],
         ),
-        // E4: [Intelligence 16] Republic Collapse Cadence mathematical audit readout
+        // E4: [Intelligence 16] Concrete ledger correlation audit readout (Entry #138, <= 190c Rule 13)
         node(
-            "[ANALYTICAL CROSS-CHECK -- REPUBLIC COLLAPSE CADENCE VERIFIED]\n\
-             Overlaying forty years of Dantooine tax receipts, hyperlane insurance spikes, and \
-             frontier war timestamps since Ossus fell exposes a stark statistical anomaly: \
-             Republic stabilization budgets stall on a repeating cycle directly preceding every \
-             Outer Rim military shock. Dantooine's vulnerability is structural, not accidental.",
+            "[LEDGER AUDIT -- SUPPLY COLLAPSE]\n\
+             Forty years of tax rolls, freight surcharges, and garrison cuts show an 18-to-30-month \
+             lag: border funding dies right before each Rim attack.",
             "",
             vec![
                 link(0, S_RUIN_OPEN),
@@ -1311,15 +1374,15 @@ pub fn build_enclave_term_dlg() -> Dlg {
             S_ACT_RUIN_PURPLE,
             vec![rlink(2)],
         ),
-        // R3: [Wisdom 15] Cycles intuitive perception commit
+        // R3: [Wisdom 15] Cycles concrete forensic commit (Entry #138)
         node(
-            "[Wisdom 15] Steady your hand against the console and listen past the static -- trace the recurring shockwave binding Ossus's fall, Malak's bombardment of this Enclave, and Khoonda's slow strangulation.",
+            "[Wisdom 15] Pull the 3996 BBY Ossus refugee filings beside Malak's strike logs and this year's foreclosures -- read why Dantooine never gets ten quiet years to rebuild.",
             S_ACT_CYCLES_WIS15,
             vec![rlink(3)],
         ),
-        // R4: [Intelligence 16] Cycles analytical ledger audit commit
+        // R4: [Intelligence 16] Cycles analytical ledger audit commit (Entry #138)
         node(
-            "[Intelligence 16] Cross-index forty years of Dantooine land ledgers, Republic supply cuts, and Enclave sacking intervals to test whether frontier collapse follows an engineered cadence.",
+            "[Intelligence 16] Cross-index forty years of Dantooine tax rolls, garrison drawdowns, and war-damage timestamps to test whether Republic border collapse repeats on a schedule.",
             S_ACT_CYCLES_INT16,
             vec![rlink(4)],
         ),
@@ -1678,15 +1741,14 @@ pub fn run_custom_dialogue_script(
         S_ACT_CYCLES_WIS15 => {
             // Action-side DC re-verification prevents direct script bypass.
             // Purely factual Cycles perception stays alignment-neutral (no center-pull on pure LS/DS).
-            if (mask & DAN_POL_CYCLES_WIS15) == 0
-                && exile_effective_wisdom(runner) >= DAN_CYCLES_WIS_DC
-            {
+            let state = DantooineCharterState::from_mask(mask);
+            if state.can_run_wis_audit(exile_effective_wisdom(runner)) {
                 set_dan_pol_bits(runner, DAN_POL_CYCLES_WIS15);
                 let _ = record_dantooine_cadence_bit(runner);
                 award_xp(runner, owner, 350);
                 push_system_notice(
                     runner,
-                    "Cycles Insight Recorded: Republic Collapse Cadence sensed across Dantooine.",
+                    "Cycles Insight Recorded: Dantooine frontier-collapse pattern logged across four decades.",
                 );
             }
             Some(None)
@@ -1694,15 +1756,14 @@ pub fn run_custom_dialogue_script(
         S_ACT_CYCLES_INT16 => {
             // Action-side DC re-verification prevents direct script bypass.
             // Purely factual Cycles audit stays alignment-neutral (no center-pull on pure LS/DS).
-            if (mask & DAN_POL_CYCLES_INT16) == 0
-                && exile_effective_intelligence(runner) >= DAN_CYCLES_INT_DC
-            {
+            let state = DantooineCharterState::from_mask(mask);
+            if state.can_run_int_audit(exile_effective_intelligence(runner)) {
                 set_dan_pol_bits(runner, DAN_POL_CYCLES_INT16);
                 let _ = record_dantooine_cadence_bit(runner);
                 award_xp(runner, owner, 400);
                 push_system_notice(
                     runner,
-                    "Cycles Audit Recorded: Republic Collapse Cadence verified in Dantooine ledgers.",
+                    "Cycles Audit Recorded: Dantooine tax-roll and garrison drawdown intervals verified.",
                 );
             }
             Some(None)
@@ -2592,5 +2653,105 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn entry138_hardened_rule12_non_frozen_lint_core_state_and_live_vo_assets() {
+        const BANNED_NON_FROZEN_SLOP: &[&str] = &[
+            "archival echo",
+            "hollow pull",
+            "unbroken chain",
+            "listen to the silence",
+            "listen past",
+            "memory of repeated fracture",
+            "vibrate on",
+            "ask permission",
+            "symphony",
+            "tapestry",
+            "pendulum",
+        ];
+
+        let dlgs = [
+            ("pr_dp_trust", build_trust_dlg(), false),
+            ("pr_dp_salv", build_salv_dlg(), false),
+            ("pr_dp_audit", build_auditor_dlg(), false),
+            ("pr_dp_enclv", build_enclave_term_dlg(), true),
+        ];
+        let override_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("pack")
+            .join("override");
+
+        for (name, dlg, check_entries_for_slop) in dlgs {
+            for (idx, e) in dlg.entries.iter().enumerate() {
+                let text = e
+                    .text
+                    .as_ref()
+                    .and_then(|t| t.strings.first())
+                    .map(|(_, b)| std::str::from_utf8(b).expect("ascii"))
+                    .unwrap_or("");
+                assert!(text.is_ascii(), "{name} E{idx} must be pure ASCII");
+                let snd = tsl_dialogue::model::res_text(&e.sound);
+                if !snd.is_empty() {
+                    assert!(
+                        override_dir.join(format!("{snd}.wav")).exists()
+                            && override_dir.join(format!("{snd}.lip")).exists(),
+                        "{name} E{idx} live VO {snd} missing .wav/.lip in pack/override"
+                    );
+                }
+                if check_entries_for_slop {
+                    let low = text.to_ascii_lowercase();
+                    for banned in BANNED_NON_FROZEN_SLOP {
+                        assert!(
+                            !low.contains(banned),
+                            "{name} E{idx} violates Entry #138 banned phrase '{banned}': {text}"
+                        );
+                    }
+                }
+            }
+            for (idx, rep) in dlg.replies.iter().enumerate() {
+                let text = rep
+                    .text
+                    .as_ref()
+                    .and_then(|t| t.strings.first())
+                    .map(|(_, b)| std::str::from_utf8(b).expect("ascii"))
+                    .unwrap_or("");
+                assert!(text.is_ascii(), "{name} R{idx} must be pure ASCII");
+                assert!(
+                    text.len() <= 190,
+                    "{name} R{idx} exceeds Rule 13 reply ceiling ({} > 190): {text}",
+                    text.len()
+                );
+                let low = text.to_ascii_lowercase();
+                for banned in BANNED_NON_FROZEN_SLOP {
+                    assert!(
+                        !low.contains(banned),
+                        "{name} R{idx} violates Entry #138 banned phrase '{banned}': {text}"
+                    );
+                }
+            }
+        }
+
+        for stage in [10i64, 20, 30] {
+            let (_, body, _, _) = custom_journal_entry(JRL_DAN_POLITICS, stage).expect("journal");
+            assert!(body.is_ascii());
+            let low = body.to_ascii_lowercase();
+            for banned in BANNED_NON_FROZEN_SLOP {
+                assert!(!low.contains(banned), "journal {stage} hit banned '{banned}'");
+            }
+        }
+
+        // Entry #107 pure-core verification
+        let init = DantooineCharterState::from_mask(0);
+        assert_eq!(init.land_outcome, DantooineLandOutcome::Pending);
+        assert_eq!(init.journal_progress(), None);
+        assert!(init.can_run_wis_audit(15) && !init.can_run_wis_audit(14));
+        assert!(init.can_run_int_audit(16) && !init.can_run_int_audit(15));
+        let done = DantooineCharterState::from_mask(
+            DAN_POL_LAND_RESOLVED | DAN_POL_LAND_EXTORTED | DAN_POL_RUIN_RESOLVED,
+        );
+        assert_eq!(done.land_outcome, DantooineLandOutcome::SyndicateEscrowExtorted);
+        assert_eq!(done.journal_progress(), Some((30, true)));
     }
 }

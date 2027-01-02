@@ -48,7 +48,7 @@ use tsl_world::ObjectId;
 
 use crate::area::Thing;
 use crate::faction_bridge::{
-    self, FactionId, FactionStanding, TIER_HOSTILE_MAX, TIER_REVERED_MIN, TIER_TRUSTED_MIN,
+    self, FactionId, TIER_HOSTILE_MAX, TIER_REVERED_MIN, TIER_TRUSTED_MIN,
     UNLOCK_TIER_TRUSTED_CONTENT, adjust_rep_with_notice, get_rep, read_global_any, read_raw_u8,
     write_raw_u8,
 };
@@ -667,26 +667,52 @@ impl MidgameFactionSummary {
     }
 }
 
-pub fn midgame_faction_summary(runner: &Runner) -> MidgameFactionSummary {
-    let a = read_raw_u8(runner, GLOBAL_MID_FAC_A);
-    let b = read_raw_u8(runner, GLOBAL_MID_FAC_B);
-    MidgameFactionSummary {
-        exchange_summit_done: (a & MID_A_EXCH_SUMMIT_DONE) != 0,
-        exchange_revenge_resolved: (a & MID_A_EXCH_REVENGE_BEAT) != 0,
-        exchange_revered_assets: (a & MID_A_EXCH_CONTRACT_HI) != 0,
-        refugees_network_unlocked: (a & MID_A_REF_BROKER_DONE) != 0,
-        refugees_evac_corridor: (a & MID_A_REF_EVAC_CORRIDOR) != 0,
-        serocco_muster_signed: (a & MID_A_SER_MUSTER_DONE) != 0,
-        serocco_surplus_arms_claimed: (a & MID_A_SER_SURPLUS_ARMS) != 0,
-        hutt_fuel_pact_sealed: (a & MID_A_HUTT_FUEL_PACT) != 0,
-        onderon_royalists_backed: (b & MID_B_OND_ROY_BACKED) != 0,
-        onderon_separatists_backed: (b & MID_B_OND_SEP_BACKED) != 0,
-        onderon_charter_acknowledged: (b & MID_B_OND_CHARTER_ACK) != 0,
-        mandalorian_ravager_muster: (b & MID_B_MANDO_MUSTER) != 0,
-        mandalorian_beskar_claimed: (b & MID_B_MANDO_BESKAR) != 0,
-        republic_khoonda_logistics: (b & MID_B_DAN_KHOONDA_LOG) != 0,
-        republic_onasi_cipher: (b & MID_B_DAN_REPUB_APEX) != 0,
+/// Engine-portable pure decision core for midgame faction hubs (zero `Runner` / KOTOR coupling).
+pub mod core {
+    use super::{
+        MID_A_EXCH_CONTRACT_HI, MID_A_EXCH_REVENGE_BEAT, MID_A_EXCH_SUMMIT_DONE,
+        MID_A_HUTT_FUEL_PACT, MID_A_REF_BROKER_DONE, MID_A_REF_EVAC_CORRIDOR,
+        MID_A_SER_MUSTER_DONE, MID_A_SER_SURPLUS_ARMS, MID_B_DAN_KHOONDA_LOG,
+        MID_B_DAN_REPUB_APEX, MID_B_MANDO_BESKAR, MID_B_MANDO_MUSTER, MID_B_OND_CHARTER_ACK,
+        MID_B_OND_ROY_BACKED, MID_B_OND_SEP_BACKED, MidgameFactionSummary, TIER_REVERED_MIN,
+        UNLOCK_TIER_TRUSTED_CONTENT,
+    };
+
+    /// Pure decoder turning `(PR_MID_FAC_A, PR_MID_FAC_B)` bitmasks into a
+    /// [`MidgameFactionSummary`] snapshot.
+    pub const fn summary_from_masks(a: u8, b: u8) -> MidgameFactionSummary {
+        MidgameFactionSummary {
+            exchange_summit_done: (a & MID_A_EXCH_SUMMIT_DONE) != 0,
+            exchange_revenge_resolved: (a & MID_A_EXCH_REVENGE_BEAT) != 0,
+            exchange_revered_assets: (a & MID_A_EXCH_CONTRACT_HI) != 0,
+            refugees_network_unlocked: (a & MID_A_REF_BROKER_DONE) != 0,
+            refugees_evac_corridor: (a & MID_A_REF_EVAC_CORRIDOR) != 0,
+            serocco_muster_signed: (a & MID_A_SER_MUSTER_DONE) != 0,
+            serocco_surplus_arms_claimed: (a & MID_A_SER_SURPLUS_ARMS) != 0,
+            hutt_fuel_pact_sealed: (a & MID_A_HUTT_FUEL_PACT) != 0,
+            onderon_royalists_backed: (b & MID_B_OND_ROY_BACKED) != 0,
+            onderon_separatists_backed: (b & MID_B_OND_SEP_BACKED) != 0,
+            onderon_charter_acknowledged: (b & MID_B_OND_CHARTER_ACK) != 0,
+            mandalorian_ravager_muster: (b & MID_B_MANDO_MUSTER) != 0,
+            mandalorian_beskar_claimed: (b & MID_B_MANDO_BESKAR) != 0,
+            republic_khoonda_logistics: (b & MID_B_DAN_KHOONDA_LOG) != 0,
+            republic_onasi_cipher: (b & MID_B_DAN_REPUB_APEX) != 0,
+        }
     }
+
+    /// Pure eligibility predicate for unlocking Citadel refugee evacuation routes.
+    pub const fn refugee_evac_eligible(rep: i8, favor: i32) -> bool {
+        rep >= TIER_REVERED_MIN || (rep >= UNLOCK_TIER_TRUSTED_CONTENT && favor >= 2)
+    }
+}
+
+pub use core::{refugee_evac_eligible, summary_from_masks};
+
+pub fn midgame_faction_summary(runner: &Runner) -> MidgameFactionSummary {
+    summary_from_masks(
+        read_raw_u8(runner, GLOBAL_MID_FAC_A),
+        read_raw_u8(runner, GLOBAL_MID_FAC_B),
+    )
 }
 
 // ====================================================================================================
@@ -1234,10 +1260,8 @@ pub fn build_exchange_summit_dlg() -> Dlg {
         ),
         // E1: Trusted (+25+) opening -- Summit available or Revered dock compact available
         node(
-            "Walk slower, Exile. Vossk Dal, Exchange regional ledger-keeper. Your work on Citadel \
-             Station bought you a seat at the real table before Visquis even finishes counting his \
-             bounties. Two mid-level cells on this moon are bleeding credits over the Telos shipping \
-             vacuum -- and the Overseer wants to know whose mark closes the ledger.",
+            "Vossk Dal, Exchange ledger-keeper. Citadel bought you a seat before Visquis finishes \
+             pricing bounties. Two cells are bleeding credits over Telos freight; close the books.",
             "",
             vec![
                 link(0, S_EX_SUM_OPEN),
@@ -1251,10 +1275,9 @@ pub fn build_exchange_summit_dlg() -> Dlg {
         ),
         // E2: Below Trusted (< +25) -- cold assessment, one earned audit favor
         node(
-            "You carry the scent of Citadel Station, not Exchange credit. I am Vossk Dal. Until \
-             your standing with the syndicate climbs to Trusted, the real power-vacuum summit stays \
-             behind blast doors. Prove you understand how Nar Shaddaa runs first -- an outer-ring \
-             freighter defaulted on dock tariffs, and I need a sharp tongue to settle their debt.",
+            "Vossk Dal. Until your syndicate standing reaches Trusted, the summit stays sealed. \
+             Prove your value first -- collect a defaulting outer-ring freighter's overdue dock \
+             bond.",
             "",
             vec![
                 link(4, S_EX_H_PERS),
@@ -1274,9 +1297,8 @@ pub fn build_exchange_summit_dlg() -> Dlg {
         ),
         // E4: Double-cross / leak to Refugees confirmation
         node(
-            "Dal's eyes narrow as his datapad chimes with a broadcast breach across the Refugee \
-             Quad. 'You just burned a bridge made of beskar and spice credits for starving ghosts. \
-             Walk quickly, Exile -- the Exchange does not misplace a debt twice.'",
+            "Dal's datapad chimes with a Refugee Quad broadcast breach. 'You burned syndicate \
+             credit for starving squatters. Move fast -- the Exchange never forgets a debt.'",
             "",
             vec![rlink(6)],
         ),
@@ -1350,12 +1372,12 @@ pub fn build_exchange_summit_dlg() -> Dlg {
         ),
         node("[End conversation]", "", Vec::new()),
         node(
-            "[Wisdom 14] Listen past your ledgers, Dal. The fear pulsing out of every tariffed dock on this moon is not profit -- it is an echo waiting for something hungrier than the Exchange to feed on it.",
+            "[Wisdom 14] Watch your Overseers, Dal. Outer Rim refugee manifests tripled this quarter, and your bosses are hiking extortion out of panic over what drives those ships inward.",
             S_A_W5_EXW,
             vec![rlink(7)],
         ),
         node(
-            "[Intelligence 15] Your warring cells are not a quirk of business. Every war dumps survivors here, the Exchange squeezes their despair into credits, and that ruin breeds the next Cycle of collapse.",
+            "[Intelligence 15] Check ten years of port manifests: Rim wars dump cheap labor onto Nar Shaddaa, your debt tariffs strip them dry, and their ruined homes fuel the next war.",
             S_A_W5_EXI,
             vec![rlink(8)],
         ),
@@ -1386,17 +1408,15 @@ pub fn build_exchange_revenge_dlg() -> Dlg {
     let entries = vec![
         // E0: Already resolved peacefully / intimidated
         node(
-            "Varro keeps his hand well clear of his disruptor, jaw locked. 'The Citadel writ is \
-             closed. Take your shadow somewhere else before the rest of the moon notices you.'",
+            "Varro keeps his hand clear of his disruptor. 'The Citadel writ is closed. Move on \
+             before the rest of the landing slips take an interest.'",
             "",
             vec![rlink(4)],
         ),
         // E1: Citadel-Revenge Ambush opening (`Exchange <= -25`)
         node(
-            "Stop right there, Exile. Krel Varro -- collecting on an open Citadel Station blood \
-             writ. Did you think you could gut Exchange operations above Telos, break our people in \
-             the residential ring, and walk down the Ebon Hawk ramp onto Nar Shaddaa like a tourist? \
-             The syndicate pays double for a Jedi who forgets how long our memory runs.",
+            "Stop, Exile. Krel Varro -- collecting on an open Citadel blood writ. You broke our \
+             Telos crews and walked off the Ebon Hawk expecting short memories; Jedi pay double.",
             "",
             vec![
                 rlink(0),
@@ -1417,9 +1437,9 @@ pub fn build_exchange_revenge_dlg() -> Dlg {
         ),
         // E3: Purple / Undivided High-INT outcome
         node(
-            "For three long seconds Varro stares down his sights, weighing your stillness against \
-             the bounty price. Slowly he lowers the barrel. 'Telos was not luck, was it? Keep your \
-             head on your shoulders, Exile -- the next hunter they send will not talk first.'",
+            "Varro lowers his sights after checking the bounty readout a second time. 'Telos was \
+             not luck, was it? Keep your guard up, Exile -- the next hunter they send will shoot \
+             first.'",
             "",
             vec![rlink(4)],
         ),
@@ -1446,7 +1466,7 @@ pub fn build_exchange_revenge_dlg() -> Dlg {
             vec![rlink(2)],
         ),
         node(
-            "[Intelligence 14 -- Undivided] Look at the payout math. The Exchange spent more clearing Telos wreckage than your writ is worth -- one debt feeding the next Cycle of ruin. Walk away and spend your credits.",
+            "[Intelligence 14 -- Undivided] Check your handler's payout ledger. Replacing the Citadel crew cost triple your bounty, and dead hunters collect zero tariffs. Take your advance.",
             S_ACT_EXK_PR,
             vec![rlink(3)],
         ),
@@ -1457,7 +1477,7 @@ pub fn build_exchange_revenge_dlg() -> Dlg {
         ),
         node("[Leave him to his thoughts]", "", Vec::new()),
         node(
-            "[Wisdom 14 -- Undivided] Feel how still this landing pad just grew, Varro. You are not hunting me for Citadel credits -- you are echoing the same endless violence that keeps this entire moon bleeding.",
+            "[Wisdom 14 -- Undivided] Watch your trigger hand, Varro -- you doubt your Citadel handler will live to pay the second half. Do not die for a dead ledger on this moon.",
             S_A_W5_EKW,
             vec![rlink(4)],
         ),
@@ -1494,11 +1514,9 @@ pub fn build_refugee_broker_dlg() -> Dlg {
         ),
         // E2: Trusted (`>= +25`) opening -- Underground Broker + Evac Corridor
         node(
-            "Step inside the shadow of the bulkhead, Exile. I am Sera-Lin -- I move messages, \
-             forged transit chits, and frightened families past Saquesh's guards. Word reached the \
-             quad that you actually bleed for the displaced instead of stepping over them. My \
-             couriers have two things credits cannot buy: eyes inside every dock bay, and quiet \
-             evacuation lanes back toward Telos.",
+            "Step inside the bulkhead, Exile -- Sera-Lin. Word reached the quad that you defend \
+             displaced families. My couriers have eyes in every dock bay and quiet evac routes to \
+             Telos.",
             "",
             vec![
                 link(2, S_REF_NET_OP),
@@ -1510,10 +1528,8 @@ pub fn build_refugee_broker_dlg() -> Dlg {
         ),
         // E3: Below Trusted (`< +25`) -- earn trust via genuine credits or Awareness
         node(
-            "Another spacer walking the Refugee Quad with a weapon on their hip. I am Sera-Lin. \
-             Names keep people alive here, so I do not trade mine to strangers. Earn the quad's \
-             trust -- fund a clean med-ration crate or catch the Exchange informant watching our \
-             water pipes -- and the underground will open its ears for you.",
+            "Sera-Lin. Names keep people alive here. Fund a clean med-ration crate or pull the \
+             Exchange tap off our water pipes, and the underground will open its channels.",
             "",
             vec![
                 link(0, S_REF_CRED),
@@ -1525,17 +1541,16 @@ pub fn build_refugee_broker_dlg() -> Dlg {
         ),
         // E4: Confirmation
         node(
-            "Sera-Lin tucks the encoded datachip behind her collar with quiet precision. 'Every \
-             whisper in the docks reaches the Refugee Quad before sunrise. When you need eyes on \
-             the Outer Rim -- or bodies pulled out of burning bulkheads -- we will be listening.'",
+            "Sera-Lin tucks the datachip behind her collar. 'Every dock rumor hits the quad before \
+             sunrise. When you need Rim eyes -- or families pulled from bulkheads -- call us.'",
             "",
             vec![link(3, S_REF_EVAC_OK), rlink(6)],
         ),
         // E5: Brutal DS extortion outcome on Hostile path
         node(
-            "She flinches and slides a tin of hidden transit chits across the grate. 'Take it. \
-             Every war leaves monsters wearing different banners -- at least you do not pretend to \
-             be a savior.'",
+            "Sera-Lin slides a tin of forged transit chits across the grate. 'Take it. Every war \
+             leaves scavengers under different banners -- at least you do not pretend to be a \
+             savior.'",
             "",
             vec![rlink(6)],
         ),
@@ -1589,12 +1604,12 @@ pub fn build_refugee_broker_dlg() -> Dlg {
         ),
         node("[Step back into the quad]", "", Vec::new()),
         node(
-            "[Wisdom 14] Close your eyes and feel the quad around us, Sera-Lin. A million displaced lives compressed into one dark deck -- their despair does not stay trapped here. It echoes outward through the Force like a beacon.",
+            "[Wisdom 14] Walk these halls after curfew, Sera-Lin -- fifty dead worlds packed onto one unlit deck waiting for raids. Misery this dense draws predators already tracking us.",
             S_A_W5_RFW,
             vec![rlink(6)],
         ),
         node(
-            "[Intelligence 15] Trace the transit manifests from the last forty years: every Core conflict dumps its survivors into this exact sector until syndicates harvest them for the next war. This quad is the crucible of a repeating Cycle.",
+            "[Intelligence 15] Compare forty years of Nar Shaddaa dock stamps since Exar Kun: every bombardment drives survivors into this exact sector, where debt contracts harvest them.",
             S_A_W5_RFI,
             vec![rlink(7)],
         ),
@@ -1746,12 +1761,12 @@ pub fn build_serocco_muster_dlg() -> Dlg {
         ),
         node("[Leave the quartermaster]", "", Vec::new()),
         node(
-            "[Wisdom 14] You still flinch at the hum of heavy orbital thrusters, Tor. Serocco burned years ago, yet your squad keeps replaying that sky in these dark corridors -- carrying a wound that refuses to close.",
+            "[Wisdom 14] Whenever a freighter throttles overhead, your sentries check the ceiling instead of the stairwell, Tor. Serocco burned years ago, yet your unit still drills for fire.",
             S_A_W5_SRW,
             vec![rlink(6)],
         ),
         node(
-            "[Intelligence 15] Look at the arithmetic of how the galaxy discards its veterans: Mandalorians glassed Serocco, the Republic abandoned you here, and Nar Shaddaa arms you to bleed the displaced. Every war manufactures the garrison for the next Cycle.",
+            "[Intelligence 15] Check Republic demobilization rolls: Mandalorians glassed Serocco, the Senate erased your serials, and syndicates armed you here. Abandoned garrisons spark wars.",
             S_A_W5_SRI,
             vec![rlink(7)],
         ),
@@ -1833,9 +1848,8 @@ pub fn build_hutt_factor_dlg() -> Dlg {
         ),
         // E4: Confirmation
         node(
-            "Voss stamps the Cartel transit seal into his datapad with oily satisfaction. 'Armed \
-             Hutt freighters will screen the Telos fuel corridor and undercut Exchange tariffs at \
-             the same stroke. Profit and survival rarely share the same berth, Exile.'",
+            "Voss stamps the Cartel seal. 'Armed Hutt freighters will screen the Telos fuel lane \
+             and undercut Exchange tariffs. Profit and survival rarely share one berth, Exile.'",
             "",
             vec![rlink(5)],
         ),
@@ -1888,12 +1902,12 @@ pub fn build_hutt_factor_dlg() -> Dlg {
         ),
         node("[Leave the docks factor]", "", Vec::new()),
         node(
-            "[Wisdom 14] Beneath the swagger of Vogga's docks, I sense cold panic in every shipping factor here. You hoard fuel because you feel the hyperspace lanes going dark before the Senate even notices.",
+            "[Wisdom 14] Vogga's factors talk profit, yet you tripled escort rosters and hoarded reserve fuel past demand. Your Rim scouts stopped checking in, and the Hutts know it.",
             S_A_W5_HTW,
             vec![rlink(5)],
         ),
         node(
-            "[Intelligence 15] Peragus dies, Telos starves, and Vogga corners the shortage -- the exact scarcity Cycle that hollowed out the Rim after Exar Kun and the Mandalorian Wars. You are profiting off the rust before the hull buckles.",
+            "[Intelligence 15] Check fuel ledgers after Exar Kun and the Mandalorian Wars: Peragus burns, Telos starves, and Vogga corners the shortage until the trade corridor dies.",
             S_A_W5_HTI,
             vec![rlink(6)],
         ),
@@ -2030,12 +2044,12 @@ pub fn build_onderon_royalist_dlg() -> Dlg {
         ),
         node("[Move on through the square]", "", Vec::new()),
         node(
-            "[Wisdom 15] Listen to the dread beneath your patrols, Captain. Queen Talia fears losing Onderon's soul while Vaklu fears being abandoned again -- both sides are fighting ghosts of the Beast Wars and Mandalorians instead of the hand behind the curtain.",
+            "[Wisdom 15] Citizens check the sky before answering your badge, Captain. Talia fears losing Republic aid while Vaklu exploits drop-pod dread -- neither sees who arms the riots.",
             S_A_W5_RYW,
             vec![rlink(5)],
         ),
         node(
-            "[Intelligence 15] Trace Onderon's century-long ledger: Freedon Nadd, Exar Kun, the Mandalorian invasion, and now Vaklu's coup. Every time the Republic weakens on the Rim, the same border fracture opens inside Iziz -- and an outside shadow steps through it.",
+            "[Intelligence 15] Check Iziz defense logs from Freedon Nadd through Exar Kun and the Neo-Crusaders: whenever Republic patrols thin, an outside power funds an internal coup first.",
             S_A_W5_RYI,
             vec![rlink(6)],
         ),
@@ -2169,12 +2183,12 @@ pub fn build_onderon_separatist_dlg() -> Dlg {
         ),
         node("[Leave the checkpoint]", "", Vec::new()),
         node(
-            "[Wisdom 15] You speak of sovereignty, Major, yet there is a cold borrowed hunger moving behind Vaklu's slogans. Secession did not start in these streets -- someone is feeding your grievance to keep the Rim fractured.",
+            "[Wisdom 15] You preach sovereignty, Major, yet unbadged off-world advisors walk your posts with no clearance codes. Someone outside Iziz funds Vaklu to sever Republic orbit aid.",
             S_A_W5_SPW,
             vec![rlink(5)],
         ),
         node(
-            "[Intelligence 15] Break from the Republic now and you replay the exact geopolitical Cycle that exposed Onderon to Exar Kun and the Neo-Crusaders. A border world that burns its treaties mid-war only trades a distant Senate for a closer master.",
+            "[Intelligence 15] Check Onderon logs from Exar Kun and the Mandalorian Wars: voiding Republic treaties mid-crisis lets hostile fleets take orbit before your drydocks refuel.",
             S_A_W5_SPI,
             vec![rlink(6)],
         ),
@@ -2260,9 +2274,8 @@ pub fn build_mando_muster_dlg() -> Dlg {
         ),
         // E4: Confirmation
         node(
-            "Keldar strikes his iron chestplate once -- a hollow ring through the jungle canopy. \
-             'The oath is logged. When the sky burns over Telos and the Sith flagship drops cloak, \
-             Clan Ordo's boarding pods will be right on your wing.'",
+            "Keldar strikes his iron chestplate -- a sharp clang in the rain. 'Oath logged. When \
+             the Sith flagship decloaks over Telos, Clan Ordo boarding pods drop on your wing.'",
             "",
             vec![link(4, S_MND_REV), rlink(5)],
         ),
@@ -2323,12 +2336,12 @@ pub fn build_mando_muster_dlg() -> Dlg {
         ),
         node("[Return to the jungle trail]", "", Vec::new()),
         node(
-            "[Wisdom 15] Your clans keep camp among old landing craters for a reason, Marshal. Mandalore's oath is not nostalgia -- he senses a colder war gathering beyond the Rim that dwarfs the crusade we fought.",
+            "[Wisdom 15] Look at Mandalore's drills -- heavy boarding rigs, zero plunder runs, scouts pushed past the Rim. He is not refighting old wars; he expects a bigger one coming.",
             S_A_W5_MNW,
             vec![rlink(6)],
         ),
         node(
-            "[Intelligence 15] Trace the Mandalorian War Cycle back to its first shot: your clans were pointed at the Republic, broken at Malachor, and scattered while the Republic bled out winning. Neither side won -- an unseen third power harvested the aftermath.",
+            "[Intelligence 15] Trace your war dispatches to the first raid: clans were steered into attrition against the Republic and broken at Malachor so a third Rim power cleared both.",
             S_A_W5_MNI,
             vec![rlink(7)],
         ),
@@ -2484,12 +2497,12 @@ pub fn build_dantooine_logistics_dlg() -> Dlg {
         ),
         node("[Leave the logistics post]", "", Vec::new()),
         node(
-            "[Wisdom 15] Look past the turret schematics, Lieutenant. You are not afraid of Azkul's raiders -- you feel the same hollow dread that lingered in the ruined Enclave, as if every frontier world is surrendering before the next blow lands.",
+            "[Wisdom 15] Check your enlistment rosters, Lieutenant -- Azkul is not breaking Khoonda. Since Malak burned the Enclave, settlers treat the Republic as finished before shots fire.",
             S_A_W5_DNW,
             vec![rlink(6)],
         ),
         node(
-            "[Intelligence 16] Plot Dantooine's supply collapses against Republic war archives -- Great Hyperspace, Exar Kun, the Mandalorians, Malak's bombardment, and now Khoonda. The interval between crises is shortening on a measurable cadence; something beyond known space is pushing the pendulum.",
+            "[Intelligence 16] Plot Dantooine collapses against war logs: Great Hyperspace, Exar Kun, Mandalorians, Malak, Khoonda. Recovery gaps shrink each generation; someone paces them.",
             S_A_W5_DNI,
             vec![rlink(7)],
         ),
@@ -2621,6 +2634,25 @@ pub fn run_custom_object_script(runner: &mut Runner, name: &str, self_object: u3
     true
 }
 
+// Concrete forensic Rule 9 reputation notices for Wave 5 WIS/INT deductions (Entry #138 clean).
+const NOTICE_W5_EKW: &str = "Discredited Citadel Bounty Ledger to Varro";
+const NOTICE_W5_EXW: &str = "Flagged Rim Refugee Spike in Exchange Ledgers";
+const NOTICE_W5_EXI: &str = "Audited Exchange War-Labor Tariff Spiral";
+const NOTICE_W5_RFW: &str = "Warned Refugee Quad of Outer Rim Predators";
+const NOTICE_W5_RFI: &str = "Cross-Checked 40-Year Refugee Port Manifests";
+const NOTICE_W5_SRW: &str = "Diagnosed Serocco Garrison Bombardment Stress";
+const NOTICE_W5_SRI: &str = "Audited Abandoned Serocco Demobilization Rolls";
+const NOTICE_W5_HTW: &str = "Flagged Missing Hutt Rim-Scout Telemetry";
+const NOTICE_W5_HTI: &str = "Exposed Cartel Fuel-Shortage Insolvency Risk";
+const NOTICE_W5_RYW: &str = "Flagged Unverified Riot Backers to Capt. Hal";
+const NOTICE_W5_RYI: &str = "Cited Iziz External-Coup Defense Archives";
+const NOTICE_W5_SPW: &str = "Flagged Unbadged Off-World Advisors to Vex";
+const NOTICE_W5_SPI: &str = "Audited Onderon Treaty-Gap Fleet Risks";
+const NOTICE_W5_MNW: &str = "Identified Clan Ordo Uncharted-Space Prep";
+const NOTICE_W5_MNI: &str = "Mapped Third-Party Attrition Behind Malachor";
+const NOTICE_W5_DNW: &str = "Diagnosed Post-Enclave Khoonda Morale Collapse";
+const NOTICE_W5_DNI: &str = "Plotted Shortening Rim War Intervals at Khoonda";
+
 pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -> Option<Option<i32>> {
     match name {
         // --- Exchange Conditionals ---
@@ -2671,10 +2703,9 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
         S_REF_EVAC_OK => {
             let rep = get_rep(runner, FactionId::NarShaddaaRefugees);
             let favor = read_global_any(runner, "302NAR_Refugee_Favor");
-            let eligible = rep >= TIER_REVERED_MIN
-                || (rep >= UNLOCK_TIER_TRUSTED_CONTENT && favor >= 2);
             Some(Some(i32::from(
-                eligible && (mask_a(runner) & MID_A_REF_EVAC_CORRIDOR) == 0,
+                refugee_evac_eligible(rep, favor)
+                    && (mask_a(runner) & MID_A_REF_EVAC_CORRIDOR) == 0,
             )))
         }
         S_REF_DONE => Some(Some(i32::from(
@@ -3004,12 +3035,7 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
                 if set_w5_bit(runner, W5_BIT_NAR_EXCH) {
                     set_cycle_a_bit(runner, CYCLE_A_NAR_SUFFERING);
                 }
-                adjust_rep_with_notice(
-                    runner,
-                    FactionId::Exchange,
-                    6,
-                    "Exposed Nar Shaddaa's Violence Echo to Varro",
-                );
+                adjust_rep_with_notice(runner, FactionId::Exchange, 6, NOTICE_W5_EKW);
                 crate::disturbances::award_undivided_alignment(runner, 2);
                 award_xp(runner, owner, 400);
                 set_journal_state(runner, JRL_MID_NAR, 20, false);
@@ -3094,9 +3120,7 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
         S_ACT_REF_EV => {
             let rep = get_rep(runner, FactionId::NarShaddaaRefugees);
             let favor = read_global_any(runner, "302NAR_Refugee_Favor");
-            if (rep >= TIER_REVERED_MIN || (rep >= UNLOCK_TIER_TRUSTED_CONTENT && favor >= 2))
-                && set_bit_a(runner, MID_A_REF_EVAC_CORRIDOR)
-            {
+            if refugee_evac_eligible(rep, favor) && set_bit_a(runner, MID_A_REF_EVAC_CORRIDOR) {
                 adjust_rep_with_notice(
                     runner,
                     FactionId::Tsf,
@@ -3820,7 +3844,7 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
             (w5_mask(runner) & W5_BIT_DAN_REP) == 0 && speaker_effective_int(runner) >= 16,
         ))),
 
-        // --- Wave 5 Escape-Safe WIS/INT Socratic Cycle Commit Actions ---
+        // --- Wave 5 Escape-Safe WIS/INT Forensic Deduction Commit Actions ---
         S_A_W5_EXW => {
             commit_w5_cycle_deduction(
                 runner,
@@ -3831,7 +3855,7 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
                 14,
                 FactionId::Exchange,
                 4,
-                "Exposed Dread Beneath Nar Shaddaa Ledgers",
+                NOTICE_W5_EXW,
                 300,
             );
             Some(None)
@@ -3846,7 +3870,7 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
                 15,
                 FactionId::Exchange,
                 4,
-                "Mapped Nar Shaddaa's Despair Feedback Cycle",
+                NOTICE_W5_EXI,
                 300,
             );
             Some(None)
@@ -3861,7 +3885,7 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
                 14,
                 FactionId::NarShaddaaRefugees,
                 4,
-                "Perceived Refugee Quad's Echo of Suffering",
+                NOTICE_W5_RFW,
                 300,
             );
             Some(None)
@@ -3876,7 +3900,7 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
                 15,
                 FactionId::NarShaddaaRefugees,
                 4,
-                "Traced Forty-Year Refugee Displacement Cycle",
+                NOTICE_W5_RFI,
                 300,
             );
             Some(None)
@@ -3891,7 +3915,7 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
                 14,
                 FactionId::Serroco,
                 4,
-                "Read Serocco's Unclosed Bombardment Echo",
+                NOTICE_W5_SRW,
                 300,
             );
             Some(None)
@@ -3906,7 +3930,7 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
                 15,
                 FactionId::Serroco,
                 4,
-                "Exposed Repeating Post-War Veteran Cycle",
+                NOTICE_W5_SRI,
                 300,
             );
             Some(None)
@@ -3921,7 +3945,7 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
                 14,
                 FactionId::Hutts,
                 4,
-                "Sensed Cold Dread Beneath Cartel Docks",
+                NOTICE_W5_HTW,
                 300,
             );
             Some(None)
@@ -3936,7 +3960,7 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
                 15,
                 FactionId::Hutts,
                 4,
-                "Mapped Rim Fuel Scarcity Cycle With Voss",
+                NOTICE_W5_HTI,
                 300,
             );
             Some(None)
@@ -3951,7 +3975,7 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
                 15,
                 FactionId::OnderonRoyalists,
                 4,
-                "Read Old War Trauma Beneath Iziz Patrols",
+                NOTICE_W5_RYW,
                 350,
             );
             Some(None)
@@ -3966,7 +3990,7 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
                 15,
                 FactionId::OnderonRoyalists,
                 4,
-                "Traced Onderon's Century Border-Fracture Cycle",
+                NOTICE_W5_RYI,
                 350,
             );
             Some(None)
@@ -3981,7 +4005,7 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
                 15,
                 FactionId::OnderonSeparatists,
                 4,
-                "Exposed Hidden Hunger Behind Vaklu's Coup",
+                NOTICE_W5_SPW,
                 350,
             );
             Some(None)
@@ -3996,7 +4020,7 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
                 15,
                 FactionId::OnderonSeparatists,
                 4,
-                "Warned Vex of Onderon's Secession Cycle",
+                NOTICE_W5_SPI,
                 350,
             );
             Some(None)
@@ -4011,7 +4035,7 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
                 15,
                 FactionId::Mandalorians,
                 4,
-                "Perceived Mandalore's Dread Beyond the Rim",
+                NOTICE_W5_MNW,
                 350,
             );
             Some(None)
@@ -4026,7 +4050,7 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
                 15,
                 FactionId::Mandalorians,
                 4,
-                "Dissected Mandalorian War Cycle on Dxun",
+                NOTICE_W5_MNI,
                 350,
             );
             Some(None)
@@ -4041,7 +4065,7 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
                 15,
                 FactionId::Republic,
                 4,
-                "Sensed Frontier Exhaustion Across Khoonda",
+                NOTICE_W5_DNW,
                 350,
             );
             Some(None)
@@ -4056,7 +4080,7 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
                 16,
                 FactionId::Republic,
                 4,
-                "Proved Republic Collapse Cadence at Khoonda",
+                NOTICE_W5_DNI,
                 350,
             );
             Some(None)
@@ -4336,7 +4360,6 @@ pub fn ensure_module_hooks(runner: &mut Runner) -> usize {
         }
         _ => {}
     }
-    let _ = FactionStanding::Neutral;
     added
 }
 
@@ -4918,6 +4941,171 @@ mod tests {
             globals::find(&r.server.globals, GLOBAL_W5_WISINT_M.as_bytes()).unwrap()
                 >= globals::EXTENDED_SLOT_BASE
         );
+    }
+
+    #[test]
+    fn rule12_non_frozen_prose_pure_core_and_rule10_frozen_vo_parity() {
+        // 1. Entry #107 pure-core helpers in `pub mod core` behave deterministically with zero Runner coupling.
+        assert_eq!(core::summary_from_masks(0, 0).palindrome_asset_count(), 0);
+        let full = core::summary_from_masks(
+            MID_A_EXCH_CONTRACT_HI
+                | MID_A_REF_EVAC_CORRIDOR
+                | MID_A_SER_MUSTER_DONE
+                | MID_A_HUTT_FUEL_PACT,
+            MID_B_OND_ROY_BACKED
+                | MID_B_OND_SEP_BACKED
+                | MID_B_MANDO_MUSTER
+                | MID_B_DAN_KHOONDA_LOG
+                | MID_B_DAN_REPUB_APEX,
+        );
+        assert_eq!(full.palindrome_asset_count(), 9);
+        assert!(!core::refugee_evac_eligible(UNLOCK_TIER_TRUSTED_CONTENT - 1, 2));
+        assert!(!core::refugee_evac_eligible(UNLOCK_TIER_TRUSTED_CONTENT, 1));
+        assert!(core::refugee_evac_eligible(UNLOCK_TIER_TRUSTED_CONTENT, 2));
+        assert!(core::refugee_evac_eligible(TIER_REVERED_MIN, 0));
+
+        // 2. Entry #138 Hardened Rule 12 banned-slop mechanical lint across ALL non-frozen entries,
+        //    ALL player replies, ALL custom journal entries, and ALL Wave 5 Rule 9 notices.
+        const BANNED_SUBSTRINGS: [&str; 26] = [
+            "echo",
+            "wound",
+            "fractur",
+            "hollow",
+            "unbroken",
+            "pendulum",
+            "cadence",
+            "haunt",
+            "ghost",
+            "repeating cycle",
+            "cycle of",
+            "scarcity cycle",
+            "geopolitical cycle",
+            "war cycle",
+            "feedback cycle",
+            "displacement cycle",
+            "veteran cycle",
+            "secession cycle",
+            "liturgy",
+            "crucible",
+            "borrowed hunger",
+            "jaw tight",
+            "jaw lock",
+            "eyes narrow",
+            "oily satisfaction",
+            "cold dread",
+        ];
+        let dlgs = [
+            (DLG_EXCH_SUMMIT, build_exchange_summit_dlg()),
+            (DLG_EXCH_REVENGE, build_exchange_revenge_dlg()),
+            (DLG_REF_BROKER, build_refugee_broker_dlg()),
+            (DLG_SER_MUSTER, build_serocco_muster_dlg()),
+            (DLG_HUTT_PACT, build_hutt_factor_dlg()),
+            (DLG_OND_ROYAL, build_onderon_royalist_dlg()),
+            (DLG_OND_SEPAR, build_onderon_separatist_dlg()),
+            (DLG_MANDO_MUSTER, build_mando_muster_dlg()),
+            (DLG_DAN_LOGISTICS, build_dantooine_logistics_dlg()),
+        ];
+
+        // 3. Rule 10 frozen-VO byte-for-byte parity check against wave5_laneb_vo_manifest.json.
+        let manifest_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("tools")
+            .join("assets")
+            .join("wave5_laneb_vo_manifest.json");
+        let manifest = std::fs::read_to_string(&manifest_path)
+            .unwrap_or_else(|e| panic!("failed to read {}: {e}", manifest_path.display()));
+        let mut frozen_checked = 0usize;
+
+        for (name, dlg) in &dlgs {
+            for (i, e) in dlg.entries.iter().enumerate() {
+                let txt = String::from_utf8_lossy(&e.text.as_ref().unwrap().strings[0].1);
+                let vo = res_text(&e.sound);
+                if !vo.is_empty() {
+                    let needle = format!(
+                        "\"text\": \"{}\"",
+                        txt.replace('"', "\\\"").replace('\n', "\\n")
+                    );
+                    assert!(
+                        manifest.contains(&format!("\"proposed_vo_resref\": \"{vo}\""))
+                            && manifest.contains(&needle),
+                        "Rule 10 violation: frozen VO {name} E{i} ({vo}) drifted from wave5_laneb_vo_manifest.json!"
+                    );
+                    frozen_checked += 1;
+                    continue;
+                }
+                let low = txt.to_ascii_lowercase();
+                for ban in BANNED_SUBSTRINGS {
+                    assert!(
+                        !low.contains(ban),
+                        "Rule 12 violation in non-frozen {name} E{i}: banned '{ban}' in: {txt}"
+                    );
+                }
+            }
+            for (i, r) in dlg.replies.iter().enumerate() {
+                let txt = String::from_utf8_lossy(&r.text.as_ref().unwrap().strings[0].1);
+                assert!(
+                    txt.len() <= 190,
+                    "Rule 13 violation in {name} R{i}: {} chars > 190: {txt}",
+                    txt.len()
+                );
+                let low = txt.to_ascii_lowercase();
+                for ban in BANNED_SUBSTRINGS {
+                    assert!(
+                        !low.contains(ban),
+                        "Rule 12 violation in {name} R{i}: banned '{ban}' in: {txt}"
+                    );
+                }
+            }
+        }
+        assert_eq!(frozen_checked, 17, "expected all 17 frozen pr_w5_mid01..17 lines verified");
+
+        for notice in [
+            NOTICE_W5_EKW,
+            NOTICE_W5_EXW,
+            NOTICE_W5_EXI,
+            NOTICE_W5_RFW,
+            NOTICE_W5_RFI,
+            NOTICE_W5_SRW,
+            NOTICE_W5_SRI,
+            NOTICE_W5_HTW,
+            NOTICE_W5_HTI,
+            NOTICE_W5_RYW,
+            NOTICE_W5_RYI,
+            NOTICE_W5_SPW,
+            NOTICE_W5_SPI,
+            NOTICE_W5_MNW,
+            NOTICE_W5_MNI,
+            NOTICE_W5_DNW,
+            NOTICE_W5_DNI,
+        ] {
+            assert!(notice.is_ascii(), "Rule 5 non-ASCII notice: {notice}");
+            let low = notice.to_ascii_lowercase();
+            for ban in BANNED_SUBSTRINGS {
+                assert!(
+                    !low.contains(ban),
+                    "Rule 12 violation in Rule 9 notice '{notice}': banned '{ban}'"
+                );
+            }
+        }
+        for (plot, st) in [
+            (JRL_MID_NAR, 10),
+            (JRL_MID_NAR, 20),
+            (JRL_MID_NAR, 30),
+            (JRL_MID_OND, 10),
+            (JRL_MID_OND, 30),
+            (JRL_MID_DAN, 10),
+            (JRL_MID_DAN, 30),
+        ] {
+            let (title, body, _, _) = custom_journal_entry(plot, st).unwrap();
+            let low = format!("{title} {body}").to_ascii_lowercase();
+            for ban in BANNED_SUBSTRINGS {
+                assert!(
+                    !low.contains(ban),
+                    "Rule 12 violation in journal {plot}/{st}: banned '{ban}'"
+                );
+            }
+        }
     }
 
     #[test]

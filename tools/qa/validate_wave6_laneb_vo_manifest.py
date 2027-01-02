@@ -570,15 +570,16 @@ def validate(repo_root: Path, verify_worktrees: Path | None = None) -> int:
                 f"{tag} ({resref}): missing from docs/VO_MANIFEST_WAVE6_LANEB.md"
             )
 
-        # Optional verbatim source verification (against wt-w6-* OR unified repo_root when `--verify-worktrees` points to scratch)
+        # Optional verbatim source verification (against wt-w6-* if present, else merged repo_root)
         if verify_worktrees is not None and isinstance(branch, str) and isinstance(source_file, str):
             wt_name = WORKTREE_BY_BRANCH.get(branch)
             if wt_name is None:
                 errors.append(f"{tag}: unknown branch {branch!r} for --verify-worktrees")
             else:
-                src_path = verify_worktrees / wt_name / source_file
+                wt_src_path = verify_worktrees / wt_name / source_file
+                src_path = wt_src_path if wt_src_path.is_file() else (repo_root / source_file)
                 if not src_path.is_file():
-                    errors.append(f"{tag}: worktree source file missing: {src_path}")
+                    errors.append(f"{tag}: source file missing in worktree and repo: {src_path}")
                 else:
                     if src_path not in source_cache:
                         source_cache[src_path] = normalize_rust_source_for_match(
@@ -586,7 +587,8 @@ def validate(repo_root: Path, verify_worktrees: Path | None = None) -> int:
                         )
                     src_blobs = [source_cache[src_path]]
                     for extra_rel in entry.get("extra_source_files", []):
-                        extra_path = verify_worktrees / wt_name / extra_rel
+                        wt_extra = verify_worktrees / wt_name / extra_rel
+                        extra_path = wt_extra if wt_extra.is_file() else (repo_root / extra_rel)
                         if extra_path.is_file():
                             if extra_path not in source_cache:
                                 source_cache[extra_path] = normalize_rust_source_for_match(

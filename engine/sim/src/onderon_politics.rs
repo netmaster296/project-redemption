@@ -46,6 +46,74 @@ use crate::faction_bridge::{
 use crate::script::Runner;
 
 // ====================================================================================================
+// Entry #107 Engine-Portable Pure Core (Zero KOTOR II ResRefs or Engine Globals)
+// ====================================================================================================
+
+pub mod core {
+    /// Resolution outcome for the Iziz Blockade & Dxun Arms Embargo decoded from a raw bitmask.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum OnderonEmbargoOutcome {
+        Pending,
+        LightCorridor,
+        SeparatistBreak,
+        DarkSeizure,
+        UndividedCharter,
+    }
+
+    impl OnderonEmbargoOutcome {
+        pub const fn raw_code(self) -> Option<u8> {
+            match self {
+                Self::Pending => None,
+                Self::LightCorridor => Some(super::OUTCOME_LIGHT_CORRIDOR),
+                Self::SeparatistBreak => Some(super::OUTCOME_SEPARATIST_BREAK),
+                Self::DarkSeizure => Some(super::OUTCOME_DARK_SEIZURE),
+                Self::UndividedCharter => Some(super::OUTCOME_UNDIVIDED_CHARTER),
+            }
+        }
+    }
+
+    /// Pure-Rust embargo state snapshot decoupled from KOTOR II `GLOBALVARS.res`.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct OnderonEmbargoState {
+        pub sadek_briefed: bool,
+        pub vesh_briefed: bool,
+        pub warheads_traced: bool,
+        pub outcome: OnderonEmbargoOutcome,
+        pub wis_cycle_done: bool,
+        pub int_cycle_done: bool,
+    }
+
+    impl OnderonEmbargoState {
+        pub const fn from_mask(mask: u8) -> Self {
+            let outcome = if (mask & super::POL_RESOLVED) == 0 {
+                OnderonEmbargoOutcome::Pending
+            } else {
+                match (mask & super::POL_OUTCOME_MASK) >> super::POL_OUTCOME_SHIFT {
+                    super::OUTCOME_LIGHT_CORRIDOR => OnderonEmbargoOutcome::LightCorridor,
+                    super::OUTCOME_SEPARATIST_BREAK => OnderonEmbargoOutcome::SeparatistBreak,
+                    super::OUTCOME_DARK_SEIZURE => OnderonEmbargoOutcome::DarkSeizure,
+                    _ => OnderonEmbargoOutcome::UndividedCharter,
+                }
+            };
+            Self {
+                sadek_briefed: (mask & super::POL_SADEK_BRIEFED) != 0,
+                vesh_briefed: (mask & super::POL_VESH_BRIEFED) != 0,
+                warheads_traced: (mask & super::POL_WARHEADS_TRACED) != 0,
+                outcome,
+                wis_cycle_done: (mask & super::POL_CYCLE_WIS_DONE) != 0,
+                int_cycle_done: (mask & super::POL_CYCLE_INT_DONE) != 0,
+            }
+        }
+
+        pub const fn is_resolved(self) -> bool {
+            !matches!(self.outcome, OnderonEmbargoOutcome::Pending)
+        }
+    }
+}
+
+pub use core::{OnderonEmbargoOutcome, OnderonEmbargoState};
+
+// ====================================================================================================
 // Persistent Globals (Strictly <= 21 ASCII Bytes, Image::extended) & Custom ResRefs (<= 16 Lowercase)
 // ====================================================================================================
 
@@ -555,17 +623,16 @@ pub struct OnderonPoliticsSummary {
 
 pub fn onderon_politics_summary(runner: &Runner) -> OnderonPoliticsSummary {
     let m = read_raw_u8(runner, GLOBAL_OND_POL_M);
-    let resolved = (m & POL_RESOLVED) != 0;
-    let outcome = resolved.then_some((m & POL_OUTCOME_MASK) >> POL_OUTCOME_SHIFT);
+    let state = OnderonEmbargoState::from_mask(m);
     let cycle_a = read_raw_u8(runner, GLOBAL_CYCLE_MASK_A);
     OnderonPoliticsSummary {
-        sadek_briefed: (m & POL_SADEK_BRIEFED) != 0,
-        vesh_briefed: (m & POL_VESH_BRIEFED) != 0,
-        warheads_traced: (m & POL_WARHEADS_TRACED) != 0,
-        resolved,
-        outcome,
-        cycle_wis_done: (m & POL_CYCLE_WIS_DONE) != 0,
-        cycle_int_done: (m & POL_CYCLE_INT_DONE) != 0,
+        sadek_briefed: state.sadek_briefed,
+        vesh_briefed: state.vesh_briefed,
+        warheads_traced: state.warheads_traced,
+        resolved: state.is_resolved(),
+        outcome: state.outcome.raw_code(),
+        cycle_wis_done: state.wis_cycle_done,
+        cycle_int_done: state.int_cycle_done,
         cycle_mask_bit4_set: (cycle_a & CYCLE_A_BIT_ONDERON_DXUN) != 0,
     }
 }
@@ -1216,7 +1283,7 @@ pub fn build_sadek_dlg() -> Dlg {
         ),
         // R2: Direct INT 14 / Awareness 12 / Computer Use 12 audit
         node(
-            "[Intelligence 14 / Awareness 12 / Computer Use 12] These Royalist tariff stamps are duplicated to the microsecond, and the hull tonnage is twenty tons over grain mass -- Vaklu's runners hid Mandalorian breaching warheads inside your relief barges.",
+            "[INT 14 / Awareness 12 / Computer Use 12] These Royalist tariff stamps duplicate to the microsecond, twenty tons over grain weight. Vaklu hid Beskar warheads in your barges.",
             S_ACT_AUDIT,
             vec![rlink(8)],
         ),
@@ -1238,39 +1305,39 @@ pub fn build_sadek_dlg() -> Dlg {
             S_ACT_RES_SEP,
             vec![rlink(9)],
         ),
-        // R6: Brutal / Judgmental Dark Side arbitration (zero cartoon villainy!)
+        // R6: Brutal / Judgmental Dark Side arbitration (Rule 13 <= 190c)
         node(
-            "[Dark Side] Talia starves her own people for a dying Senate, Vaklu hides stolen warheads behind grain like a gutter thief, and your Guild begs while skimming both sides. Seize the shipment under martial forfeit, turn Clan Ordo loose on the smugglers, and pay punitive war-indemnity levies straight into the shadow accounts.",
+            "[Dark Side] Talia starves her docks, Vaklu hides warheads in grain, and you skim both. Seize the cargo under martial forfeit, loose Clan Ordo, and pay my war-indemnity levy.",
             S_ACT_RES_DS,
             vec![rlink(9)],
         ),
         // R7: Fierce Undivided / Purple arbitration
         node(
-            "[Undivided Conviction] Lock every warhead back under Mandalore's audit, tear down BOTH Talia's punitive tariffs and Vaklu's gun-running off civilian barges, and bind every dock seal to an enforceable mutual-deterrence charter.",
+            "[Undivided] Return the warheads to Mandalore's audit and clear both Talia's tariffs and Vaklu's smugglers off civilian barges. Bind every dock seal to mutual deterrence.",
             S_ACT_RES_UND,
             vec![rlink(9)],
         ),
         // R8: WIS 15 Cycle cross-examination Beat 1 (NO script -- Escape-safe!)
         node(
-            "[Wisdom 15] Listen to the anger in this square, Factor. This is not about grain tariffs -- Iziz never healed from the Mandalorian siege, and both factions are replaying that exact terror as loyalty.",
+            "[Wisdom 15] Watch the dockhands and palace guards across this square, Factor. This is not grain tariffs -- Iziz is still fighting the Mandalorian siege panic.",
             "",
             vec![rlink(10)],
         ),
         // R9: WIS 15 Beat 2 commit reply (re-verifies WIS >= 15, sets PR_CYCLE_MASK_A bit 4!)
         node(
-            "[Press the Cycle] War does not end when the guns cool, Sadek. Every time a border world turns old grief into a fresh blockade, the wound screams louder across the Rim -- and something out in the dark listens to that echo.",
+            "[Press the Cycle] The war did not end when the guns cooled, Sadek. Every border world turning siege panic into a blockade bleeds the Republic for what waits past the Rim.",
             S_ACT_WIS_SAD,
             vec![rlink(11)],
         ),
         // R10: INT 16 Cycle cross-examination Beat 1 (NO script -- Escape-safe!)
         node(
-            "[Intelligence 16] Look at your ledger dates, Factor. Republic restoration levies starve the port, Vaklu weaponizes the pinch with covert Beskar smuggling, and Talia seals the gates -- the exact three-stage border collapse from ten years ago.",
+            "[Intelligence 16] Check your ledger dates: Republic levies starve the port, Vaklu smuggles Beskar into the pinch, and Talia seals the gates -- the same collapse from ten years ago.",
             "",
             vec![rlink(12)],
         ),
         // R11: INT 16 Beat 2 commit reply (re-verifies INT >= 16, sets PR_CYCLE_MASK_A bit 4!)
         node(
-            "[Press the Cycle] It is not incompetence -- it is a repeating Cycle. Strip an Outer Rim world of stability, let local warlords arm the fracture, and the same war turns again on schedule.",
+            "[Press the Cycle] That is not incompetence -- it is a repeating pattern. Starve a border port, let factions smuggle siege arms into the gap, and the same war erupts on schedule.",
             S_ACT_INT_SAD,
             vec![rlink(13)],
         ),
@@ -1484,7 +1551,7 @@ pub fn build_vesh_dlg() -> Dlg {
         ),
         // R2: Direct INT 14 / Awareness 12 / Computer Use 12 audit
         node(
-            "[Intelligence 14 / Awareness 12 / Computer Use 12] Look at the doppler bounce on your transponder log -- the burst came off an Iziz Merchant Quarter grain barge, not a gunship. Vaklu's runners hid your Beskar inside civilian relief freight.",
+            "[INT 14 / Awareness 12 / Computer Use 12] Check the doppler bounce on your transponder log -- it came off an Iziz grain barge, not a gunship. Vaklu hid your Beskar in relief freight.",
             S_ACT_AUDIT,
             vec![rlink(8)],
         ),
@@ -1506,33 +1573,33 @@ pub fn build_vesh_dlg() -> Dlg {
             S_ACT_RES_SEP,
             vec![rlink(9)],
         ),
-        // R6: Brutal / Judgmental Dark Side arbitration (zero cartoon villainy!)
+        // R6: Brutal / Judgmental Dark Side arbitration (Rule 13 <= 190c)
         node(
-            "[Dark Side] Declare martial forfeit over the diverted shipment. Loose Clan Ordo's hunters on Vaklu's smugglers without quarter, and I will wring Iziz's merchant guild dry in war-indemnity tribute to keep this sector obedient.",
+            "[Dark Side] Declare martial forfeit and loose Clan Ordo's hunters on Vaklu's smugglers. I will bleed Iziz's merchant guild for war-indemnity tribute until this sector obeys.",
             S_ACT_RES_DS,
             vec![rlink(9)],
         ),
         // R7: Fierce Undivided / Purple arbitration
         node(
-            "[Undivided Conviction] Reclaim every warhead under Mandalore's iron audit and enforce a mutual-deterrence charter -- strip BOTH Vaklu's gun-runners and Talia's strangling tariffs off civilian lanes.",
+            "[Undivided] Reclaim every warhead under Mandalore's audit and bind a mutual-deterrence charter -- strip both Vaklu's gun-runners and Talia's tariffs off civilian lanes.",
             S_ACT_RES_UND,
             vec![rlink(9)],
         ),
         // R8: WIS 15 Cycle cross-examination Beat 1 (NO script -- Escape-safe!)
         node(
-            "[Wisdom 15] Your anger over these crates is not an armorer's pride, Vesh Kal. You feel the old Mandalorian Wars waking up through Iziz's streets -- warriors and civilians bleeding again for a shadow neither side sees.",
+            "[Wisdom 15] Your grip on that rack is not an armorer's pride, Vesh Kal. You saw the Mandalorian Wars burn Iziz once, and you spot the same buildup behind this blockade.",
             "",
             vec![rlink(10)],
         ),
         // R9: WIS 15 Beat 2 commit reply (re-verifies WIS >= 15, sets PR_CYCLE_MASK_A bit 4!)
         node(
-            "[Press the Cycle] The war at Onderon and Malachor never ended -- it folded into a Cycle. As long as border worlds answer old scars with fresh blood, the echo keeps carrying past the Rim.",
+            "[Press the Cycle] The war at Onderon and Malachor never ended -- it just changed banners. While border worlds fight over stolen Beskar, something past the Rim counts Republic losses.",
             S_ACT_WIS_VSH,
             vec![rlink(11)],
         ),
         // R10: INT 16 Cycle cross-examination Beat 1 (NO script -- Escape-safe!)
         node(
-            "[Intelligence 16] Beskar breaching warheads have no use against street riots, Armorer. They only make tactical sense if an outside broker wants Iziz's secession to escalate fast enough to pin down a Republic sector fleet -- repeating the Mandalorian Wars distraction pattern.",
+            "[Intelligence 16] Beskar breaching warheads are useless against street crowds, Armorer. They only fit a broker trying to escalate Iziz's coup and pin down a Republic sector fleet.",
             "",
             vec![rlink(12)],
         ),
@@ -1631,7 +1698,7 @@ fn commit_arbitration(runner: &mut Runner, owner: u32, outcome: u8) {
                 runner,
                 FactionId::GotoShadowNetwork,
                 5,
-                "Iziz Blockade: Profited From Fractured Rim Tariffs",
+                "Iziz Blockade: Profited From Divided Rim Tariffs",
             );
             adjust_rep_with_notice(
                 runner,
@@ -1745,7 +1812,7 @@ fn commit_cycle_wis15(runner: &mut Runner, owner: u32, from_dxun: bool) {
                 runner,
                 FactionId::Mandalorians,
                 2,
-                "Dxun Cycle Insight: Named the Unhealed Mandalorian War Echo",
+                "Dxun Cycle Insight: Linked Iziz Blockade to Mandalorian Siege Trauma",
             );
         } else {
             adjust_rep_with_notice(
@@ -1772,7 +1839,7 @@ fn commit_cycle_int16(runner: &mut Runner, owner: u32, from_dxun: bool) {
                 runner,
                 FactionId::Mandalorians,
                 2,
-                "Dxun Cycle Deduction: Proved the Border Fleet-Pinning Cadence",
+                "Dxun Cycle Deduction: Proved Border Fleet-Pinning Pattern",
             );
         } else {
             adjust_rep_with_notice(
@@ -3032,5 +3099,87 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn entry138_hardened_rule12_non_frozen_lint_core_state_and_live_vo_assets() {
+        const BANNED_NON_FROZEN_SLOP: &[&str] = &[
+            "wound screams",
+            "listens to that echo",
+            "echo keeps carrying",
+            "arm the fracture",
+            "listen to the anger",
+            "hollow pull",
+            "unbroken chain",
+            "ask permission",
+            "symphony",
+            "tapestry",
+            "pendulum",
+        ];
+
+        let override_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("pack")
+            .join("override");
+
+        for (name, dlg) in [("pr_ond_sadek", build_sadek_dlg()), ("pr_dxn_vesh", build_vesh_dlg())] {
+            for (idx, e) in dlg.entries.iter().enumerate() {
+                let text = e
+                    .text
+                    .as_ref()
+                    .and_then(|t| t.strings.first())
+                    .map(|(_, b)| std::str::from_utf8(b).expect("ascii"))
+                    .unwrap_or("");
+                assert!(text.is_ascii(), "{name} E{idx} must be pure ASCII");
+                let snd = tsl_dialogue::model::res_text(&e.sound);
+                assert!(
+                    !snd.is_empty()
+                        && override_dir.join(format!("{snd}.wav")).exists()
+                        && override_dir.join(format!("{snd}.lip")).exists(),
+                    "{name} E{idx} live VO {snd} missing .wav/.lip in pack/override"
+                );
+            }
+            for (idx, rep) in dlg.replies.iter().enumerate() {
+                let text = rep
+                    .text
+                    .as_ref()
+                    .and_then(|t| t.strings.first())
+                    .map(|(_, b)| std::str::from_utf8(b).expect("ascii"))
+                    .unwrap_or("");
+                assert!(text.is_ascii(), "{name} R{idx} must be pure ASCII");
+                assert!(
+                    text.len() <= 190,
+                    "{name} R{idx} exceeds Rule 13 reply ceiling ({} > 190): {text}",
+                    text.len()
+                );
+                let low = text.to_ascii_lowercase();
+                for banned in BANNED_NON_FROZEN_SLOP {
+                    assert!(
+                        !low.contains(banned),
+                        "{name} R{idx} violates Entry #138 banned phrase '{banned}': {text}"
+                    );
+                }
+            }
+        }
+
+        for stage in [10i64, 20, 30, 40, 50, 60, 70] {
+            let (_, body, _, _) = custom_journal_entry(JRL_OND_POL, stage).expect("journal");
+            assert!(body.is_ascii());
+            let low = body.to_ascii_lowercase();
+            for banned in BANNED_NON_FROZEN_SLOP {
+                assert!(!low.contains(banned), "journal {stage} hit banned '{banned}'");
+            }
+        }
+
+        // Entry #107 pure-core verification
+        let pending = OnderonEmbargoState::from_mask(POL_SADEK_BRIEFED | POL_WARHEADS_TRACED);
+        assert_eq!(pending.outcome, OnderonEmbargoOutcome::Pending);
+        assert!(!pending.is_resolved());
+        let resolved = OnderonEmbargoState::from_mask(
+            POL_RESOLVED | (OUTCOME_UNDIVIDED_CHARTER << POL_OUTCOME_SHIFT),
+        );
+        assert_eq!(resolved.outcome, OnderonEmbargoOutcome::UndividedCharter);
+        assert_eq!(resolved.outcome.raw_code(), Some(OUTCOME_UNDIVIDED_CHARTER));
     }
 }

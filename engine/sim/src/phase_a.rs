@@ -61,7 +61,7 @@ pub const GLOBAL_UFC_RANK: &str = "PR_UFC_RANK";
 /// - `bits 3..=4` (`0x18`, `>> 3`): active relay fighter slot (`0..=2`)
 /// - `bit 5` (`0x20`): secret bookcase door trigger revealed/toggled
 /// - `bit 6` (`0x40`): live `207tel` Party Relay cage bout flag
-/// - `bit 7` (`0x80`): one-shot `AnnouncerCue::MidBoutHype` (`pr_w6_ufc_08`) fired for current bout
+/// - `bit 7` (`0x80`): one-shot `AnnouncerCue::MidBoutHype` (`pr_ufc_ann_10`) fired for current bout
 pub const GLOBAL_UFC_RLY_MASK: &str = "PR_UFC_RLY_MASK";
 /// Last emitted `207tel` off-duty Fight Dojo ambient banter cadence bucket (`u8` in `Image::extended`, `0` vanilla slots).
 pub const GLOBAL_UFC_DOJO_IDX: &str = "PR_UFC_DOJO_IDX";
@@ -354,47 +354,72 @@ pub fn decide_party_relay_on_ko(
 /// Campy Taris-dueling-ring-style announcer callout cue identifiers (`207tel` Fight Dojo).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AnnouncerCue {
+    LobbyWelcome,
+    CrowdWarmup,
+    BoutOpening,
+    RelayTeaser,
+    NextContestant,
     IntroTorv,
     IntroVexx,
     IntroTala,
     IntroKorr,
-    NextContestant,
-    SquadDown,
-    ChallengerWins,
     MidBoutHype,
+    ChallengerWins,
+    ChampionCrown,
+    SquadDown,
 }
 
 impl AnnouncerCue {
-    pub const fn proposed_resref(self) -> &'static str {
+    /// Live bespoke Orpheus-3B + `LIP V1.0` ResRef in `pack/override/`, or `""` for still-staged
+    /// Rule 10 lines (`SquadDown` -> `pr_w6_ufc_06`) awaiting synthesis.
+    pub const fn live_vo_resref(self) -> &'static str {
         match self {
-            Self::IntroTorv => "pr_w6_ufc_01",
-            Self::IntroVexx => "pr_w6_ufc_02",
-            Self::IntroTala => "pr_w6_ufc_03",
-            Self::IntroKorr => "pr_w6_ufc_04",
-            // Text matches Lane C Entry #112's `pr_ufc_ann_05` verbatim for post-merge binding
-            // once `pack/override/pr_ufc_ann_05.{wav,lip}` lands on `main`.
-            Self::NextContestant => "pr_w6_ufc_05",
-            Self::SquadDown => "pr_w6_ufc_06",
-            Self::ChallengerWins => "pr_w6_ufc_07",
-            Self::MidBoutHype => "pr_w6_ufc_08",
+            Self::LobbyWelcome => "pr_ufc_ann_01",
+            Self::CrowdWarmup => "pr_ufc_ann_02",
+            Self::BoutOpening => "pr_ufc_ann_03",
+            Self::RelayTeaser => "pr_ufc_ann_04",
+            Self::NextContestant => "pr_ufc_ann_05",
+            Self::IntroTorv => "pr_ufc_ann_06",
+            Self::IntroVexx => "pr_ufc_ann_07",
+            Self::IntroTala => "pr_ufc_ann_08",
+            Self::IntroKorr => "pr_ufc_ann_09",
+            Self::MidBoutHype => "pr_ufc_ann_10",
+            Self::ChallengerWins => "pr_ufc_ann_11",
+            Self::ChampionCrown => "pr_ufc_ann_12",
+            Self::SquadDown => "",
         }
     }
 
+    /// Canonical VO ResRef tracked across `wave7_ufc_dojo_vo_manifest.json` & `wave6_laneb_vo_manifest.json`.
+    pub const fn proposed_resref(self) -> &'static str {
+        match self {
+            Self::SquadDown => "pr_w6_ufc_06",
+            _ => self.live_vo_resref(),
+        }
+    }
+
+    /// Exact verbatim subtitle matching `pack/override/pr_ufc_ann_01..12.{wav,lip}` (Rule 10c).
     pub const fn line(self) -> &'static str {
         match self {
-            Self::IntroTorv => "LADIES, GENTLEMEN, AND SMUGGLERS OF CITADEL STATION! IN THIS CORNER, FRESH MEAT -- AND ACROSS THE MAT, IRON-KNUCKLE TORV! LET THE BATTLE BEGIN!!",
-            Self::IntroVexx => "THE CROWD IS ROARING AND THE ODDS ARE SLIPPING! STEPPING INTO THE CAGE -- THE DOCKS SCRAPPER HIMSELF, VEXX THE BRUISER!!",
-            Self::IntroTala => "TWO STRAIGHT WINS AND NOBODY IS BLINKING! CLEAR THE RAILS FOR FORMER CZERKA SHOCK-BOXER -- TALA REN!!",
-            Self::IntroKorr => "THIS IS THE MAIN EVENT, CITADEL STATION! THE BELT IS ON THE LINE AGAINST REIGNING CHAMPION -- KORR THE ANVIL!!",
+            Self::LobbyWelcome => "Welcome to Citadel's best-kept secret, folks -- behind the shelves and beneath the law!",
+            Self::CrowdWarmup => "Step up to the steel! Credits on the rail and blood on the canvas!",
+            Self::BoutOpening => "Fighters to your corners! No blasters, no excuses -- give these spacers a show!",
+            Self::RelayTeaser => "Think one brawler isn't enough? Sign the relay slate and bring your whole crew!",
             Self::NextContestant => "AND NOW -- THE NEXT CONTESTANT!!",
+            Self::IntroTorv => "In the near corner -- heavy iron and bad intentions -- 'Iron-Jaw' Torv!",
+            Self::IntroVexx => "Fast hands, faster footwork, straight off the docks -- 'Switchblade' Vexx!",
+            Self::IntroTala => "Trained on Echani mats and spoiling for a brawl -- Tala the Viper!",
+            Self::IntroKorr => "Undefeated under the lights, the Citadel Cage King -- 'Crusher' Korr!",
+            Self::MidBoutHype => "OOOH! That rattled the deckplates! Let's see if they get back up!",
+            Self::ChallengerWins => "UNBELIEVABLE! We have a brand-new sensation tearing up the underground!",
+            Self::ChampionCrown => "Hands in the air! Bow to the new sovereign of the Citadel Octagon!",
             Self::SquadDown => "DOWN GOES THE ENTIRE SQUAD! CLEAR THE MAT, FOLKS -- THE HOUSE KEEPS THE PURSE TONIGHT!!",
-            Self::ChallengerWins => "UNBELIEVABLE! HANDS UP FOR THE WINNER -- CITADEL STATION HAS A NEW CAGE LEGEND!!",
-            Self::MidBoutHype => "OH, WHAT A CRACK! YOU CAN HEAR THAT JAB ALL THE WAY BACK AT THE CANTINA BAR!!",
         }
     }
 }
 
-/// Off-duty Fight Dojo gym banter cue (`Torv`, `Vexx`, `Tala`, `Korr` -- dry, grounded Rule 12 voice).
+/// Off-duty Fight Dojo gym banter & lobby PA hype cue (`Torv`, `Vexx`, `Tala`, `Korr`, `Jax Vorn`),
+/// bound 1:1 to live Orpheus-3B `pack/override/pr_ufc_{ftr_01..08,ann_02..04}.{wav,lip}`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DojoBanterLine {
     pub fighter_tag: &'static [u8],
@@ -403,77 +428,114 @@ pub struct DojoBanterLine {
     pub text: &'static str,
     pub shadow_pos: [f32; 3],
     pub home_pos: [f32; 3],
+    pub min_telos_tier: u8,
 }
 
 pub const DOJO_FIGHTER_BANTER: &[DojoBanterLine] = &[
     DojoBanterLine {
         fighter_tag: TAG_TORV,
-        speaker_name: "Iron-Knuckle Torv",
-        proposed_vo_resref: "pr_ufc_bn_trv1",
-        text: "Keep your elbows tucked, Vexx. One sloppy jab and I am taking your docking fee too.",
+        speaker_name: "Iron-Jaw Torv",
+        proposed_vo_resref: "pr_ufc_ftr_01",
+        text: "Wrap your knuckles tight, rookie. Once that cage door locks, my left hook does all the talking.",
         shadow_pos: TEL_RING_TORV_SHADOW,
         home_pos: TEL_RING_TORV_HOME,
+        min_telos_tier: 0,
     },
     DojoBanterLine {
         fighter_tag: TAG_TEL_VEXX,
-        speaker_name: "Vexx the Bruiser",
-        proposed_vo_resref: "pr_ufc_bn_vex1",
-        text: "You swing like a rusted loader crane, Torv. Half the cantina saw that hook coming.",
+        speaker_name: "Switchblade Vexx",
+        proposed_vo_resref: "pr_ufc_ftr_03",
+        text: "Don't blink when the bell rings, spacer. I've dropped bigger heavies than you before they cleared their guard.",
         shadow_pos: TEL_RING_VEXX_SHADOW,
         home_pos: TEL_RING_VEXX_HOME,
+        min_telos_tier: 0,
     },
     DojoBanterLine {
         fighter_tag: TAG_TEL_TALA,
-        speaker_name: "Tala Ren",
-        proposed_vo_resref: "pr_ufc_bn_tal1",
-        text: "Czerka taught me to break guards in three seconds. You boys waste too much breath talking.",
+        speaker_name: "Tala the Viper",
+        proposed_vo_resref: "pr_ufc_ftr_05",
+        text: "Your stance is balanced, I'll give you that. Most cantina brawlers telegraph every swing from three paces out.",
         shadow_pos: TEL_RING_TALA_SHADOW,
         home_pos: TEL_RING_TALA_HOME,
+        min_telos_tier: 0,
     },
     DojoBanterLine {
         fighter_tag: TAG_TEL_KORR,
-        speaker_name: "Korr The Anvil",
-        proposed_vo_resref: "pr_ufc_bn_kor1",
-        text: "Three rookies broke their hands on my ribs last week. Line up whenever you feel lucky.",
+        speaker_name: "Crusher Korr",
+        proposed_vo_resref: "pr_ufc_ftr_07",
+        text: "Everyone talks loud in the gym. Step inside the octagon and let's see if you still stand tall under the lights.",
         shadow_pos: TEL_RING_KORR_SHADOW,
         home_pos: TEL_RING_KORR_HOME,
+        min_telos_tier: 0,
+    },
+    DojoBanterLine {
+        fighter_tag: TAG_TEL_ANN,
+        speaker_name: "Jax Vorn",
+        proposed_vo_resref: "pr_ufc_ann_02",
+        text: AnnouncerCue::CrowdWarmup.line(),
+        shadow_pos: TEL_RING_ANN,
+        home_pos: TEL_RING_ANN,
+        min_telos_tier: 0,
+    },
+    DojoBanterLine {
+        fighter_tag: TAG_TEL_TALA,
+        speaker_name: "Tala the Viper",
+        proposed_vo_resref: "pr_ufc_ftr_06",
+        text: "Step onto the mat whenever you're ready. I want to see how your footwork holds up under real Echani pressure.",
+        shadow_pos: TEL_RING_TALA_SHADOW,
+        home_pos: TEL_RING_TALA_HOME,
+        min_telos_tier: 0,
+    },
+    DojoBanterLine {
+        fighter_tag: TAG_TEL_ANN,
+        speaker_name: "Jax Vorn",
+        proposed_vo_resref: "pr_ufc_ann_03",
+        text: AnnouncerCue::BoutOpening.line(),
+        shadow_pos: TEL_RING_ANN,
+        home_pos: TEL_RING_ANN,
+        min_telos_tier: 0,
+    },
+    DojoBanterLine {
+        fighter_tag: TAG_TEL_ANN,
+        speaker_name: "Jax Vorn",
+        proposed_vo_resref: "pr_ufc_ann_04",
+        text: AnnouncerCue::RelayTeaser.line(),
+        shadow_pos: TEL_RING_ANN,
+        home_pos: TEL_RING_ANN,
+        min_telos_tier: 0,
     },
     DojoBanterLine {
         fighter_tag: TAG_TORV,
-        speaker_name: "Iron-Knuckle Torv",
-        proposed_vo_resref: "pr_ufc_bn_trv2",
-        text: "My knuckles still ache from the Onderon freighter shift. Good -- means I am awake.",
+        speaker_name: "Iron-Jaw Torv",
+        proposed_vo_resref: "pr_ufc_ftr_02",
+        text: "Hah... alright, you hit harder than you look. Next round's on me at the cantina bar.",
         shadow_pos: TEL_RING_TORV_SHADOW,
         home_pos: TEL_RING_TORV_HOME,
+        min_telos_tier: 1,
     },
     DojoBanterLine {
         fighter_tag: TAG_TEL_VEXX,
-        speaker_name: "Vexx the Bruiser",
-        proposed_vo_resref: "pr_ufc_bn_vex2",
-        text: "Tape is cheap, ribs are not. Stay off the mesh if you want to walk back to the bar.",
+        speaker_name: "Switchblade Vexx",
+        proposed_vo_resref: "pr_ufc_ftr_04",
+        text: "Okay, okay, you've got fast hands. Keep fighting like that and the bookies are gonna lose their shirts.",
         shadow_pos: TEL_RING_VEXX_SHADOW,
         home_pos: TEL_RING_VEXX_HOME,
-    },
-    DojoBanterLine {
-        fighter_tag: TAG_TEL_TALA,
-        speaker_name: "Tala Ren",
-        proposed_vo_resref: "pr_ufc_bn_tal2",
-        text: "Watch the footwork, rookie. The cage corner ends more fights than a heavy right hand.",
-        shadow_pos: TEL_RING_TALA_SHADOW,
-        home_pos: TEL_RING_TALA_HOME,
+        min_telos_tier: 2,
     },
     DojoBanterLine {
         fighter_tag: TAG_TEL_KORR,
-        speaker_name: "Korr The Anvil",
-        proposed_vo_resref: "pr_ufc_bn_kor2",
-        text: "Belt stays on my shoulder until somebody earns it bare-handed. No blasters, no excuses.",
+        speaker_name: "Crusher Korr",
+        proposed_vo_resref: "pr_ufc_ftr_08",
+        text: "Clean fight, no cheap tricks. You earned that belt -- wear it like a champion.",
         shadow_pos: TEL_RING_KORR_SHADOW,
         home_pos: TEL_RING_KORR_HOME,
+        min_telos_tier: 4,
     },
 ];
 
-/// Entry #42 / Rule 10 bespoke VO acting direction metadata for Wave 6 `207tel` Fight Dojo
-/// (`@vo-director` + Lane C Orpheus-3B + `LIP V1.0`, zero canonical voice cloning).
+/// Entry #42 / Rule 10 bespoke VO acting direction metadata for `207tel` Fight Dojo:
+/// 20 live Orpheus-3B + `LIP V1.0` clips (`pr_ufc_ann_01..12` & `pr_ufc_ftr_01..08`) plus
+/// 2 staged clips (`pr_w6_ufc_06`, `pr_w6_ufc_09`, zero canonical voice cloning).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct DojoVoActingNote {
     pub module: &'static str,
@@ -493,66 +555,141 @@ pub const DOJO_VO_ACTING_NOTES: &[DojoVoActingNote] = &[
     DojoVoActingNote {
         module: "207tel",
         dlg_resref: DLG_TEL_ANN,
-        node_id: "BARK_ANN_01",
-        proposed_vo_resref: "pr_w6_ufc_01",
-        speaker_name: "Jax Vorn (Ring Announcer)",
+        node_id: "E1",
+        proposed_vo_resref: "pr_ufc_ann_01",
+        speaker_name: "Jax Vorn (Citadel Ring Announcer)",
         canonical_no_clone: false,
-        dramatic_stakes: "high_stakes",
-        acting_direction: "Wildly campy, swaggering Taris-dueling-ring PA announcer; booming showman vibrato through a gritty cantina mic, stretching IRON-KNUCKLE TORV for maximum crowd pop.",
-        line_text: AnnouncerCue::IntroTorv.line(),
+        dramatic_stakes: "routine",
+        acting_direction: "Campy, booming Taris-dueling-ring showman welcoming spacers behind the bookcase into the secret fight dojo -- theatrical grin in the voice, lively cantina PA punch.",
+        line_text: AnnouncerCue::LobbyWelcome.line(),
     },
     DojoVoActingNote {
         module: "207tel",
         dlg_resref: DLG_TEL_ANN,
         node_id: "BARK_ANN_02",
-        proposed_vo_resref: "pr_w6_ufc_02",
-        speaker_name: "Jax Vorn (Ring Announcer)",
+        proposed_vo_resref: "pr_ufc_ann_02",
+        speaker_name: "Jax Vorn (Citadel Ring Announcer)",
         canonical_no_clone: false,
-        dramatic_stakes: "high_stakes",
-        acting_direction: "Over-the-top Taris pit promoter cadence over cantina PA distortion; fast carnival hype climbing into a punchy gravel roar on VEXX THE BRUISER.",
-        line_text: AnnouncerCue::IntroVexx.line(),
+        dramatic_stakes: "tense",
+        acting_direction: "Swaggering crowd warm-up bark over the cage PA -- crisp rhythmic hype building excitement for the next bout.",
+        line_text: AnnouncerCue::CrowdWarmup.line(),
     },
     DojoVoActingNote {
         module: "207tel",
         dlg_resref: DLG_TEL_ANN,
         node_id: "BARK_ANN_03",
-        proposed_vo_resref: "pr_w6_ufc_03",
-        speaker_name: "Jax Vorn (Ring Announcer)",
+        proposed_vo_resref: "pr_ufc_ann_03",
+        speaker_name: "Jax Vorn (Citadel Ring Announcer)",
         canonical_no_clone: false,
         dramatic_stakes: "high_stakes",
-        acting_direction: "Theatrical ringside announcer cranking the tension; sharp electric delivery through PA reverb as he builds up former Czerka shock-boxer TALA REN.",
+        acting_direction: "Commanding bout-opening call -- big Taris-style projection, playful swagger on 'give these spacers a show!'.",
+        line_text: AnnouncerCue::BoutOpening.line(),
+    },
+    DojoVoActingNote {
+        module: "207tel",
+        dlg_resref: DLG_TEL_ANN,
+        node_id: "E7",
+        proposed_vo_resref: "pr_ufc_ann_04",
+        speaker_name: "Jax Vorn (Citadel Ring Announcer)",
+        canonical_no_clone: false,
+        dramatic_stakes: "routine",
+        acting_direction: "Winking showman pitch teasing the party relay slate -- sly, upbeat invitation addressing the whole room.",
+        line_text: AnnouncerCue::RelayTeaser.line(),
+    },
+    DojoVoActingNote {
+        module: "207tel",
+        dlg_resref: DLG_TEL_ANN,
+        node_id: "BARK_ANN_05",
+        proposed_vo_resref: "pr_ufc_ann_05",
+        speaker_name: "Jax Vorn (Citadel Ring Announcer)",
+        canonical_no_clone: false,
+        dramatic_stakes: "climactic",
+        acting_direction: "Mandatory party relay cage-match signature call -- big, booming, theatrical Taris-announcer drumroll pause before belting out 'the next contestant!'.",
+        line_text: AnnouncerCue::NextContestant.line(),
+    },
+    DojoVoActingNote {
+        module: "207tel",
+        dlg_resref: DLG_TEL_ANN,
+        node_id: "E2",
+        proposed_vo_resref: "pr_ufc_ann_06",
+        speaker_name: "Jax Vorn (Citadel Ring Announcer)",
+        canonical_no_clone: false,
+        dramatic_stakes: "high_stakes",
+        acting_direction: "Prizefight ring introduction for heavy brawler Iron-Jaw Torv -- rolling showman build-up punching the fighter's nickname.",
+        line_text: AnnouncerCue::IntroTorv.line(),
+    },
+    DojoVoActingNote {
+        module: "207tel",
+        dlg_resref: DLG_TEL_ANN,
+        node_id: "E3",
+        proposed_vo_resref: "pr_ufc_ann_07",
+        speaker_name: "Jax Vorn (Citadel Ring Announcer)",
+        canonical_no_clone: false,
+        dramatic_stakes: "high_stakes",
+        acting_direction: "Snappy, fast-talking ring intro for quick brawler Switchblade Vexx -- agile tempo matching a street-smart striker.",
+        line_text: AnnouncerCue::IntroVexx.line(),
+    },
+    DojoVoActingNote {
+        module: "207tel",
+        dlg_resref: DLG_TEL_ANN,
+        node_id: "E4",
+        proposed_vo_resref: "pr_ufc_ann_08",
+        speaker_name: "Jax Vorn (Citadel Ring Announcer)",
+        canonical_no_clone: false,
+        dramatic_stakes: "high_stakes",
+        acting_direction: "Sharp, electric ring intro for Echani-trained Tala the Viper -- crisp reverence for her martial pedigree turning into cage-fight hype.",
         line_text: AnnouncerCue::IntroTala.line(),
     },
     DojoVoActingNote {
         module: "207tel",
         dlg_resref: DLG_TEL_ANN,
-        node_id: "BARK_ANN_04",
-        proposed_vo_resref: "pr_w6_ufc_04",
-        speaker_name: "Jax Vorn (Ring Announcer)",
+        node_id: "E5",
+        proposed_vo_resref: "pr_ufc_ann_09",
+        speaker_name: "Jax Vorn (Citadel Ring Announcer)",
         canonical_no_clone: false,
         dramatic_stakes: "climactic",
-        acting_direction: "Peak campy championship main-event howl over cantina PA mic; dramatic pause before slamming down KORR THE ANVIL like a heavyweight bell.",
+        acting_direction: "Main-event champion introduction for Crusher Korr -- theatrical spotlight gravity exploding onto the title 'Crusher Korr!'.",
         line_text: AnnouncerCue::IntroKorr.line(),
     },
-    // Note: text `"AND NOW -- THE NEXT CONTESTANT!!"` matches Lane C Entry #112's `pr_ufc_ann_05`
-    // verbatim for post-merge binding once `pack/override/pr_ufc_ann_05.{wav,lip}` lands on `main`.
     DojoVoActingNote {
         module: "207tel",
         dlg_resref: DLG_TEL_ANN,
-        node_id: "BARK_ANN_05",
-        proposed_vo_resref: "pr_w6_ufc_05",
-        speaker_name: "Jax Vorn (Ring Announcer)",
+        node_id: "BARK_ANN_10",
+        proposed_vo_resref: "pr_ufc_ann_10",
+        speaker_name: "Jax Vorn (Citadel Ring Announcer)",
+        canonical_no_clone: false,
+        dramatic_stakes: "high_stakes",
+        acting_direction: "Ringside color-commentary reaction to a heavy knockdown -- big wincing exclamation followed by breathless showman anticipation.",
+        line_text: AnnouncerCue::MidBoutHype.line(),
+    },
+    DojoVoActingNote {
+        module: "207tel",
+        dlg_resref: DLG_TEL_ANN,
+        node_id: "BARK_ANN_11",
+        proposed_vo_resref: "pr_ufc_ann_11",
+        speaker_name: "Jax Vorn (Citadel Ring Announcer)",
         canonical_no_clone: false,
         dramatic_stakes: "climactic",
-        acting_direction: "Explosive, gleeful Taris-style relay roar over a hot cantina PA mic; big dramatic beat on AND NOW before belting THE NEXT CONTESTANT with infectious swagger.",
-        line_text: AnnouncerCue::NextContestant.line(),
+        acting_direction: "Thrilled ringside upset call -- astonished jubilation selling a brand-new contender tearing through the underground circuit.",
+        line_text: AnnouncerCue::ChallengerWins.line(),
+    },
+    DojoVoActingNote {
+        module: "207tel",
+        dlg_resref: DLG_TEL_ANN,
+        node_id: "E0",
+        proposed_vo_resref: "pr_ufc_ann_12",
+        speaker_name: "Jax Vorn (Citadel Ring Announcer)",
+        canonical_no_clone: false,
+        dramatic_stakes: "climactic",
+        acting_direction: "Grand championship coronation over the cantina PA -- soaring triumph crowning the new sovereign of the Citadel Octagon.",
+        line_text: AnnouncerCue::ChampionCrown.line(),
     },
     DojoVoActingNote {
         module: "207tel",
         dlg_resref: DLG_TEL_ANN,
         node_id: "BARK_ANN_06",
         proposed_vo_resref: "pr_w6_ufc_06",
-        speaker_name: "Jax Vorn (Ring Announcer)",
+        speaker_name: "Jax Vorn (Citadel Ring Announcer)",
         canonical_no_clone: false,
         dramatic_stakes: "high_stakes",
         acting_direction: "Gleeful, cheeky cantina announcer calling a total wipeout over PA speakers; theatrical pity flipping straight into a swaggering brag for the house.",
@@ -561,123 +698,101 @@ pub const DOJO_VO_ACTING_NOTES: &[DojoVoActingNote] = &[
     DojoVoActingNote {
         module: "207tel",
         dlg_resref: DLG_TEL_ANN,
-        node_id: "BARK_ANN_07",
-        proposed_vo_resref: "pr_w6_ufc_07",
-        speaker_name: "Jax Vorn (Ring Announcer)",
-        canonical_no_clone: false,
-        dramatic_stakes: "climactic",
-        acting_direction: "Ecstatic Taris-arena victory shriek riding over crowd noise and PA crackle; pure campy showmanship crowning a fresh cage legend.",
-        line_text: AnnouncerCue::ChallengerWins.line(),
-    },
-    DojoVoActingNote {
-        module: "207tel",
-        dlg_resref: DLG_TEL_ANN,
-        node_id: "BARK_ANN_08",
-        proposed_vo_resref: "pr_w6_ufc_08",
-        speaker_name: "Jax Vorn (Ring Announcer)",
-        canonical_no_clone: false,
-        dramatic_stakes: "tense",
-        acting_direction: "Wincing, delighted ringside color commentary over cantina PA mic; crisp laugh-gasp selling the crunch of a heavy bare-knuckle shot.",
-        line_text: AnnouncerCue::MidBoutHype.line(),
-    },
-    DojoVoActingNote {
-        module: "207tel",
-        dlg_resref: DLG_TEL_ANN,
         node_id: "E6",
         proposed_vo_resref: "pr_w6_ufc_09",
-        speaker_name: "Jax Vorn (Ring Announcer)",
+        speaker_name: "Jax Vorn (Citadel Ring Announcer)",
         canonical_no_clone: false,
         dramatic_stakes: "routine",
-        acting_direction: "Brisk, matter-of-fact promoter rundown with a dry smirk; clipped ringside cadence explaining the Party Relay rules with zero wasted words.",
+        acting_direction: "Brisk, matter-of-fact promoter rundown with a dry smirk; clipped ringside cadence explaining the Party Relay rules with zero wasted words or melodrama.",
         line_text: DOJO_RELAY_RULES_LINE,
     },
     DojoVoActingNote {
         module: "207tel",
         dlg_resref: DLG_TORV,
         node_id: "BARK_TORV_1",
-        proposed_vo_resref: "pr_ufc_bn_trv1",
-        speaker_name: "Iron-Knuckle Torv",
-        canonical_no_clone: false,
-        dramatic_stakes: "routine",
-        acting_direction: "Gruff, winded dockworker brawler ribbing a sparring partner between shadowboxing reps; dry rasp, grounded street-gym swagger.",
-        line_text: DOJO_FIGHTER_BANTER[0].text,
-    },
-    DojoVoActingNote {
-        module: "207tel",
-        dlg_resref: DLG_TEL_VEXX,
-        node_id: "BARK_VEXX_1",
-        proposed_vo_resref: "pr_ufc_bn_vex1",
-        speaker_name: "Vexx the Bruiser",
-        canonical_no_clone: false,
-        dramatic_stakes: "routine",
-        acting_direction: "Cocky, fast-talking Rodian-cadence dock scrapper throwing dry gym trash-talk; sharp nasal smirk while bouncing on the balls of his feet.",
-        line_text: DOJO_FIGHTER_BANTER[1].text,
-    },
-    DojoVoActingNote {
-        module: "207tel",
-        dlg_resref: DLG_TEL_TALA,
-        node_id: "BARK_TALA_1",
-        proposed_vo_resref: "pr_ufc_bn_tal1",
-        speaker_name: "Tala Ren",
-        canonical_no_clone: false,
-        dramatic_stakes: "routine",
-        acting_direction: "Cool, clipped ex-Czerka security boxer cutting through locker-room bravado; crisp, bored contempt from a disciplined striker.",
-        line_text: DOJO_FIGHTER_BANTER[2].text,
-    },
-    DojoVoActingNote {
-        module: "207tel",
-        dlg_resref: DLG_TEL_KORR,
-        node_id: "BARK_KORR_1",
-        proposed_vo_resref: "pr_ufc_bn_kor1",
-        speaker_name: "Korr The Anvil",
+        proposed_vo_resref: "pr_ufc_ftr_01",
+        speaker_name: "Iron-Jaw Torv",
         canonical_no_clone: false,
         dramatic_stakes: "tense",
-        acting_direction: "Deep, gravel-throated heavyweight champion growling a casual warning across the mat; unhurried weight behind every syllable.",
-        line_text: DOJO_FIGHTER_BANTER[3].text,
+        acting_direction: "Gruff heavyweight brawler wrapping his hands in the gym -- low, gravel-steady confidence, plainspoken backroom grit.",
+        line_text: DOJO_FIGHTER_BANTER[0].text,
     },
     DojoVoActingNote {
         module: "207tel",
         dlg_resref: DLG_TORV,
         node_id: "BARK_TORV_2",
-        proposed_vo_resref: "pr_ufc_bn_trv2",
-        speaker_name: "Iron-Knuckle Torv",
+        proposed_vo_resref: "pr_ufc_ftr_02",
+        speaker_name: "Iron-Jaw Torv",
         canonical_no_clone: false,
         dramatic_stakes: "routine",
-        acting_direction: "Quiet, gravelly self-talk rolling sore taped wrists between bouts; blue-collar toughness with zero theatrical posturing.",
-        line_text: DOJO_FIGHTER_BANTER[4].text,
+        acting_direction: "Bruised but grinning heavyweight offering honest post-bout respect -- short dry chuckle, relaxed cantina-brawler camaraderie.",
+        line_text: DOJO_FIGHTER_BANTER[8].text,
+    },
+    DojoVoActingNote {
+        module: "207tel",
+        dlg_resref: DLG_TEL_VEXX,
+        node_id: "BARK_VEXX_1",
+        proposed_vo_resref: "pr_ufc_ftr_03",
+        speaker_name: "Switchblade Vexx",
+        canonical_no_clone: false,
+        dramatic_stakes: "tense",
+        acting_direction: "Cocky dock-rat striker shadowboxing in the backroom -- quick, sharp street trash-talk with wiry energy.",
+        line_text: DOJO_FIGHTER_BANTER[1].text,
     },
     DojoVoActingNote {
         module: "207tel",
         dlg_resref: DLG_TEL_VEXX,
         node_id: "BARK_VEXX_2",
-        proposed_vo_resref: "pr_ufc_bn_vex2",
-        speaker_name: "Vexx the Bruiser",
+        proposed_vo_resref: "pr_ufc_ftr_04",
+        speaker_name: "Switchblade Vexx",
         canonical_no_clone: false,
         dramatic_stakes: "routine",
-        acting_direction: "Sardonic, offhand pit-fighter advice tossed over a shoulder while tightening knuckle wraps; gritty practical edge.",
-        line_text: DOJO_FIGHTER_BANTER[5].text,
+        acting_direction: "Grudging post-bout respect from a cocky dock-rat -- shaking out his sore hand with a wry smirk about the bookies.",
+        line_text: DOJO_FIGHTER_BANTER[9].text,
+    },
+    DojoVoActingNote {
+        module: "207tel",
+        dlg_resref: DLG_TEL_TALA,
+        node_id: "BARK_TALA_1",
+        proposed_vo_resref: "pr_ufc_ftr_05",
+        speaker_name: "Tala the Viper",
+        canonical_no_clone: false,
+        dramatic_stakes: "routine",
+        acting_direction: "Sharp, disciplined Echani-trained martial artist sizing up a contender -- calm, analytical focus with zero wasted syllables.",
+        line_text: DOJO_FIGHTER_BANTER[2].text,
     },
     DojoVoActingNote {
         module: "207tel",
         dlg_resref: DLG_TEL_TALA,
         node_id: "BARK_TALA_2",
-        proposed_vo_resref: "pr_ufc_bn_tal2",
-        speaker_name: "Tala Ren",
+        proposed_vo_resref: "pr_ufc_ftr_06",
+        speaker_name: "Tala the Viper",
         canonical_no_clone: false,
-        dramatic_stakes: "routine",
-        acting_direction: "Terse, professional corner advice delivered mid-pivot; calm fighter precision warning a newcomer off the cage mesh.",
-        line_text: DOJO_FIGHTER_BANTER[6].text,
+        dramatic_stakes: "tense",
+        acting_direction: "Cool, razor-edged martial challenge -- steady pride in her Echani training, quiet confidence inviting a real sparring test.",
+        line_text: DOJO_FIGHTER_BANTER[5].text,
+    },
+    DojoVoActingNote {
+        module: "207tel",
+        dlg_resref: DLG_TEL_KORR,
+        node_id: "BARK_KORR_1",
+        proposed_vo_resref: "pr_ufc_ftr_07",
+        speaker_name: "Crusher Korr",
+        canonical_no_clone: false,
+        dramatic_stakes: "high_stakes",
+        acting_direction: "Veteran cage champion delivering calm, grounded intimidation -- zero bluster, unhurried certainty of a fighter who has defended the belt a hundred times.",
+        line_text: DOJO_FIGHTER_BANTER[3].text,
     },
     DojoVoActingNote {
         module: "207tel",
         dlg_resref: DLG_TEL_KORR,
         node_id: "BARK_KORR_2",
-        proposed_vo_resref: "pr_ufc_bn_kor2",
-        speaker_name: "Korr The Anvil",
+        proposed_vo_resref: "pr_ufc_ftr_08",
+        speaker_name: "Crusher Korr",
         canonical_no_clone: false,
-        dramatic_stakes: "tense",
-        acting_direction: "Low, immovable heavyweight finality; flat, ironclad conviction defending the Citadel Belt with zero bluster.",
-        line_text: DOJO_FIGHTER_BANTER[7].text,
+        dramatic_stakes: "routine",
+        acting_direction: "Veteran champion's clean post-bout salute -- dignified, grounded warrior respect handing over the belt without bitterness.",
+        line_text: DOJO_FIGHTER_BANTER[10].text,
     },
 ];
 
@@ -697,14 +812,6 @@ const _: () = {
         i += 1;
     }
 };
-
-/// Authentic KOTOR II retail Duros alien speech (`StreamVoice/avo/_Duro*`) for Jax Vorn.
-const VO_DUROS_GREET_1: &str = "avo_durogrets1";
-const VO_DUROS_GREET_2: &str = "avo_durogrets2";
-const VO_DUROS_CMNT_L1: &str = "avo_durocmntl1";
-const VO_DUROS_CMNT_M1: &str = "avo_durocmntm1";
-const VO_DUROS_CMNT_L2: &str = "avo_durocmntl2";
-const VO_DUROS_CMNT_L3: &str = "avo_durocmntl3";
 
 /// Verified `placeables.2da` rows (`23 = PLC_CompPnl`, `25 = PLC_Crate`, `283 = PLC_armoire`).
 /// Used as guaranteed valid vanilla fallbacks and seamlessly substituted 1:1 with
@@ -1292,26 +1399,50 @@ fn set_telos_relay_state(runner: &mut Runner, active_slot: u8, ko_mask: u8, acti
     set_global(runner, GLOBAL_UFC_RLY_MASK, next);
 }
 
-/// Broadcasts a Rule 10 clean-staged (`sound = ""`) campy Taris-style Fight Dojo announcer cue
-/// through `server.barks.said` (`OneLiner` + `Bark` + `Log`).
+/// Broadcasts a Fight Dojo PA announcer cue through `server.barks.said` (`OneLiner` + 2D PA
+/// `Bubble` + `Log`) with its live Orpheus-3B `pack/override/pr_ufc_ann_01..12.{wav,lip}` ResRef
+/// (`""` only for still-staged `AnnouncerCue::SquadDown`). Uses `Said::Bubble` so PA calls remain
+/// audible across the full Chamber 2 East Octagon (`7.3 m` east of Jax Vorn's podium).
 pub fn emit_ufc_announcer_cue(runner: &mut Runner, cue: AnnouncerCue) {
     let speaker = find_creature_by_tag(runner, TAG_TEL_ANN)
         .or_else(|| crate::disturbances::exile_pc(runner))
         .unwrap_or(0);
     let text = cue.line();
+    let sound = cue.live_vo_resref().to_string();
     let bytes = text.as_bytes().to_vec();
     let log_line = format!("Jax Vorn: {text}").into_bytes();
     runner.server.barks.said.push(crate::barks::Said::OneLiner {
         speaker,
         text: bytes.clone(),
-        sound: String::new(),
+        sound: sound.clone(),
+        target: 0,
+        language: 0,
+    });
+    runner.server.barks.said.push(crate::barks::Said::Bubble {
+        text: bytes,
+        sound,
+    });
+    runner
+        .server
+        .barks
+        .said
+        .push(crate::barks::Said::Log { line: log_line });
+}
+
+fn emit_dojo_bark(runner: &mut Runner, over: u32, speaker_label: &str, text: &str, sound: &str) {
+    let bytes = text.as_bytes().to_vec();
+    let log_line = format!("{speaker_label}: {text}").into_bytes();
+    runner.server.barks.said.push(crate::barks::Said::OneLiner {
+        speaker: over,
+        text: bytes.clone(),
+        sound: sound.to_string(),
         target: 0,
         language: 0,
     });
     runner.server.barks.said.push(crate::barks::Said::Bark {
-        over: speaker,
+        over,
         text: bytes,
-        sound: String::new(),
+        sound: sound.to_string(),
     });
     runner
         .server
@@ -1321,25 +1452,7 @@ pub fn emit_ufc_announcer_cue(runner: &mut Runner, cue: AnnouncerCue) {
 }
 
 fn emit_dojo_system_bark(runner: &mut Runner, over: u32, speaker_label: &str, text: &str) {
-    let bytes = text.as_bytes().to_vec();
-    let log_line = format!("{speaker_label}: {text}").into_bytes();
-    runner.server.barks.said.push(crate::barks::Said::OneLiner {
-        speaker: over,
-        text: bytes.clone(),
-        sound: String::new(),
-        target: 0,
-        language: 0,
-    });
-    runner.server.barks.said.push(crate::barks::Said::Bark {
-        over,
-        text: bytes,
-        sound: String::new(),
-    });
-    runner
-        .server
-        .barks
-        .said
-        .push(crate::barks::Said::Log { line: log_line });
+    emit_dojo_bark(runner, over, speaker_label, text, "");
 }
 
 /// Triggers KOTOR II's native fade-to-black-and-fade-back-in recovery transition (`SetGlobalFadeIn`
@@ -1384,6 +1497,7 @@ pub fn toggle_telos_dojo_bookcase(runner: &mut Runner, self_object: u32) -> bool
         .and_then(|a| a.get(ObjectId(door_id)))
         .is_some_and(|t| matches!(t, Thing::Door(d) if d.open_state != crate::door::CLOSED));
     let cur = get_global(runner, GLOBAL_UFC_RLY_MASK);
+    let first_reveal = (cur & RLY_BOOKCASE_OPEN) == 0;
     set_global(runner, GLOBAL_UFC_RLY_MASK, cur | RLY_BOOKCASE_OPEN);
     if is_currently_open {
         set_telos_ring_door_locked(runner, false, Some(false));
@@ -1401,14 +1515,19 @@ pub fn toggle_telos_dojo_bookcase(runner: &mut Runner, self_object: u32) -> bool
             "Archive Bookcase",
             "A concealed latch clicks behind the archive shelf -- the Fight Dojo bulkhead slides open.",
         );
+        if first_reveal {
+            emit_ufc_announcer_cue(runner, AnnouncerCue::LobbyWelcome);
+        }
     }
     true
 }
 
-/// Advances off-duty Fight Dojo fighter lounging/shadowboxing and dry ambient inter-fighter
-/// trash-talk barks (`Torv`, `Vexx`, `Tala`, `Korr`) on a clean `12.0 s` cadence (deduplicated
-/// per-`Server` via `PR_UFC_DOJO_IDX`, strictly Rule 10 `sound == ""`, strictly silent during
-/// active bouts or conversations).
+/// Advances off-duty Fight Dojo fighter lounging/shadowboxing and live-voiced gym banter / lobby
+/// PA warm-up barks (`Torv`, `Vexx`, `Tala`, `Korr`, `Jax Vorn` via `pr_ufc_ftr_01..08` and
+/// `pr_ufc_ann_02..04`) on a clean `12.0 s` cadence (deduplicated per-`Server` via
+/// `PR_UFC_DOJO_IDX`, strictly gated on the player standing inside the 2-chamber Fight Dojo so
+/// zero WAVs/bubbles/logs ever leak into the public Cantina, tier-gated so post-bout respect lines
+/// unlock after defeating each fighter, and strictly silent during active bouts or conversations).
 pub fn tick_telos_dojo_ambient(runner: &mut Runner, time_secs: f32) -> Option<&'static DojoBanterLine> {
     if !active_module_lower(runner).eq_ignore_ascii_case("207tel")
         || is_unarmed_ring_bout(runner)
@@ -1420,6 +1539,19 @@ pub fn tick_telos_dojo_ambient(runner: &mut Runner, time_secs: f32) -> Option<&'
     if in_dialog {
         return None;
     }
+    // Strictly gate ALL Fight Dojo ambient barks & logs on the controlled leader (or Exile) being
+    // inside the 2-chamber Fight Dojo (`is_inside_telos_ring_octagon`) so voices/logs never leak
+    // across the solid Cantina bulkhead before or after discovering the secret bookcase!
+    let listener_pos = runner
+        .server
+        .party
+        .controlled
+        .or_else(|| crate::disturbances::exile_pc(runner))
+        .and_then(|id| runner.creature_of(id))
+        .map(|c| c.data.object.position())?;
+    if !is_inside_telos_ring_octagon(listener_pos) {
+        return None;
+    }
     let bucket_raw = ((time_secs / 12.0) as u32) + 1;
     let bucket_u8 = (((bucket_raw - 1) % 255) + 1) as u8;
     let last_bucket = get_global(runner, GLOBAL_UFC_DOJO_IDX);
@@ -1428,7 +1560,15 @@ pub fn tick_telos_dojo_ambient(runner: &mut Runner, time_secs: f32) -> Option<&'
     }
     set_global(runner, GLOBAL_UFC_DOJO_IDX, bucket_u8);
 
-    let line = &DOJO_FIGHTER_BANTER[((bucket_raw - 1) as usize) % DOJO_FIGHTER_BANTER.len()];
+    let tier = telos_ladder_tier(runner);
+    let eligible: Vec<&'static DojoBanterLine> = DOJO_FIGHTER_BANTER
+        .iter()
+        .filter(|b| b.min_telos_tier <= tier)
+        .collect();
+    if eligible.is_empty() {
+        return None;
+    }
+    let line = eligible[((bucket_raw - 1) as usize) % eligible.len()];
     let speaker_id = find_creature_by_tag(runner, line.fighter_tag)?;
     let is_idle_neutral = runner.creature_of(speaker_id).is_some_and(|c| {
         c.data.stats.faction != FACTION_HOSTILE_1 && c.data.object.current_hp > 0
@@ -1436,10 +1576,25 @@ pub fn tick_telos_dojo_ambient(runner: &mut Runner, time_secs: f32) -> Option<&'
     if !is_idle_neutral {
         return None;
     }
-    emit_dojo_system_bark(runner, speaker_id, line.speaker_name, line.text);
+    if line.fighter_tag == TAG_TEL_ANN {
+        let pa_cue = match line.proposed_vo_resref {
+            "pr_ufc_ann_02" => Some(AnnouncerCue::CrowdWarmup),
+            "pr_ufc_ann_03" => Some(AnnouncerCue::BoutOpening),
+            "pr_ufc_ann_04" => Some(AnnouncerCue::RelayTeaser),
+            _ => None,
+        };
+        if let Some(cue) = pa_cue {
+            emit_ufc_announcer_cue(runner, cue);
+        } else {
+            emit_dojo_bark(runner, speaker_id, line.speaker_name, line.text, line.proposed_vo_resref);
+        }
+    } else {
+        emit_dojo_bark(runner, speaker_id, line.speaker_name, line.text, line.proposed_vo_resref);
+    }
 
-    // Gentle shadowboxing step strictly inside Chamber 1 Lobby/Gym when idle!
-    if runner.queue_mut(speaker_id).nodes.is_empty() {
+    // Gentle shadowboxing step strictly inside Chamber 1 Lobby/Gym when idle (announcer holds podium)!
+    let moves_in_gym = (line.shadow_pos[0] - line.home_pos[0]).hypot(line.shadow_pos[1] - line.home_pos[1]) > 0.05;
+    if moves_in_gym && runner.queue_mut(speaker_id).nodes.is_empty() {
         let cur = runner
             .creature_of(speaker_id)
             .map(|c| c.data.object.position())
@@ -1641,7 +1796,7 @@ pub fn is_unarmed_ring_bout(runner: &Runner) -> bool {
 ///   this bout: clamps the fallen fighter to `1 HP`, parks them in the Dojo lounge, resets the
 ///   opponent cleanly to **`100%` FULL HP**, teleports BOTH fighters to fresh corner starting
 ///   spots inside the `~9-10 m` UFC Octagon, stows the next fighter's weapons, shifts active
-///   control cleanly to them, and broadcasts `"AND NOW -- THE NEXT CONTESTANT!!"` (`sound = ""`).
+///   control cleanly to them, and broadcasts `"AND NOW -- THE NEXT CONTESTANT!!"` (`pr_ufc_ann_05`).
 /// - If ALL party members are KO'd (1/1 solo, 2/2 duo, or 3/3 full party): triggers fade-to-black
 ///   recovery, restores ALL stowed weapons across the party, unlocks & opens `pr_tel_ring_dr`,
 ///   neutralizes the opponent, and spawns every party member back together in the Underground
@@ -1958,23 +2113,23 @@ pub fn custom_journal_entry(plot_id: &str, state: i64) -> Option<(&'static str, 
     if plot_id.eq_ignore_ascii_case(JRL_UFC_CIRCUIT) {
         let (text, done) = match state {
             5 => (
-                "You defeated Iron-Knuckle Torv inside the Citadel Station Cantina Dueling Ring on Telos!\n\n\
+                "You defeated Iron-Jaw Torv inside the Citadel Station Cantina Dueling Ring on Telos!\n\n\
                  Next up on the Telos Cantina Dueling Ladder:\n\
-                 - Bout 2: Vexx the Bruiser (Rodian Docks Scrapper)\n\
-                 - Bout 3: Tala Ren (Ex-Czerka Shock-Boxer)\n\
-                 - Bout 4: Korr \"The Anvil\" (Telos Cantina Ring Champion)\n\n\
+                 - Bout 2: Switchblade Vexx (Rodian Docks Scrapper)\n\
+                 - Bout 3: Tala the Viper (Echani-Trained Striker)\n\
+                 - Bout 4: Crusher Korr (Telos Cantina Ring Champion)\n\n\
                  Speak with Ring Announcer Jax Vorn or the challengers by the Cantina viewscreens to step back into the ring.",
                 false,
             ),
             6 => (
-                "You dropped Vexx the Bruiser in the Telos Cantina Dueling Ring! Two fighters remain before you hold the Telos Belt:\n\
-                 - Bout 3: Tala Ren (Ex-Czerka Shock-Boxer)\n\
-                 - Bout 4: Korr \"The Anvil\" (Telos Cantina Ring Champion)",
+                "You dropped Switchblade Vexx in the Telos Cantina Dueling Ring! Two fighters remain before you hold the Telos Belt:\n\
+                 - Bout 3: Tala the Viper (Echani-Trained Striker)\n\
+                 - Bout 4: Crusher Korr (Telos Cantina Ring Champion)",
                 false,
             ),
             7 => (
-                "You outlasted former Czerka shock-boxer Tala Ren in the Telos Cantina Dueling Ring! \
-                 Only reigning Telos Ring Champion Korr \"The Anvil\" stands between you and the Citadel Belt.",
+                "You outlasted Tala the Viper in the Telos Cantina Dueling Ring! \
+                 Only reigning Telos Ring Champion Crusher Korr stands between you and the Citadel Belt.",
                 false,
             ),
             10 => (
@@ -2005,7 +2160,7 @@ pub fn custom_journal_entry(plot_id: &str, state: i64) -> Option<(&'static str, 
             ),
             _ => (
                 "An underground bare-knuckle dueling ring operates inside the Citadel Station Cantina on Telos. \
-                 Speak with Iron-Knuckle Torv or Ring Announcer Jax Vorn by the Cantina viewscreens to enter.",
+                 Speak with Iron-Jaw Torv or Ring Announcer Jax Vorn by the Cantina viewscreens to enter.",
                 false,
             ),
         };
@@ -2138,9 +2293,14 @@ pub fn try_yield_unarmed_fighter(runner: &mut Runner, id: u32) -> bool {
     // clear active Party Relay bout state, unlock/open the Telos cage door, and celebrate!
     clear_telos_relay_bout_flags(runner);
     restore_all_stowed_party_weapons(runner);
-    if tel_tier_opt.is_some() {
+    if let Some(tel_tier) = tel_tier_opt {
         set_telos_ring_door_locked(runner, false, Some(true));
-        emit_ufc_announcer_cue(runner, AnnouncerCue::ChallengerWins);
+        let win_cue = if tel_tier >= 4 {
+            AnnouncerCue::ChampionCrown
+        } else {
+            AnnouncerCue::ChallengerWins
+        };
+        emit_ufc_announcer_cue(runner, win_cue);
         if let Some(exile) = crate::disturbances::exile_pc(runner) {
             let _ = set_controlled_party_fighter(runner, exile);
         }
@@ -2333,28 +2493,61 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
             stage_telos_dueling_ring_bout(runner, TAG_TEL_KORR, owner);
             Some(None)
         }
-        S_UFC_FIGHT1 | S_UFC_GO_TEL => {
+        // Jax Vorn (`pr_tel_ann` E2..E5) & `DLG_ANN_INTRO1..4` already spoke `pr_ufc_ann_06..09`,
+        // so `[Raise Fists - FIGHT!]` (`S_UFC_FIGHT1..4`) fires `BoutOpening` (`pr_ufc_ann_03`)
+        // instead of replaying the fighter intro back-to-back!
+        S_UFC_FIGHT1 => {
+            stage_telos_dueling_ring_bout(runner, TAG_TORV, owner);
+            let _ = begin_unarmed_bout(runner, TAG_TORV, owner);
+            set_telos_relay_state(runner, 0, 0, true);
+            emit_ufc_announcer_cue(runner, AnnouncerCue::BoutOpening);
+            Some(None)
+        }
+        S_UFC_FIGHT2 => {
+            stage_telos_dueling_ring_bout(runner, TAG_TEL_VEXX, owner);
+            let _ = begin_unarmed_bout(runner, TAG_TEL_VEXX, owner);
+            set_telos_relay_state(runner, 0, 0, true);
+            emit_ufc_announcer_cue(runner, AnnouncerCue::BoutOpening);
+            Some(None)
+        }
+        S_UFC_FIGHT3 => {
+            stage_telos_dueling_ring_bout(runner, TAG_TEL_TALA, owner);
+            let _ = begin_unarmed_bout(runner, TAG_TEL_TALA, owner);
+            set_telos_relay_state(runner, 0, 0, true);
+            emit_ufc_announcer_cue(runner, AnnouncerCue::BoutOpening);
+            Some(None)
+        }
+        S_UFC_FIGHT4 => {
+            stage_telos_dueling_ring_bout(runner, TAG_TEL_KORR, owner);
+            let _ = begin_unarmed_bout(runner, TAG_TEL_KORR, owner);
+            set_telos_relay_state(runner, 0, 0, true);
+            emit_ufc_announcer_cue(runner, AnnouncerCue::BoutOpening);
+            Some(None)
+        }
+        // Direct fighter-NPC challenges (`Torv`, `Vexx`, `Tala`, `Korr`) skip Jax Vorn's E2..E5
+        // dialogue, so `S_UFC_GO_TEL/T2..T4` fires Jax Vorn's `pr_ufc_ann_06..09` intro ONCE!
+        S_UFC_GO_TEL => {
             stage_telos_dueling_ring_bout(runner, TAG_TORV, owner);
             let _ = begin_unarmed_bout(runner, TAG_TORV, owner);
             set_telos_relay_state(runner, 0, 0, true);
             emit_ufc_announcer_cue(runner, AnnouncerCue::IntroTorv);
             Some(None)
         }
-        S_UFC_FIGHT2 | S_UFC_GO_T2 => {
+        S_UFC_GO_T2 => {
             stage_telos_dueling_ring_bout(runner, TAG_TEL_VEXX, owner);
             let _ = begin_unarmed_bout(runner, TAG_TEL_VEXX, owner);
             set_telos_relay_state(runner, 0, 0, true);
             emit_ufc_announcer_cue(runner, AnnouncerCue::IntroVexx);
             Some(None)
         }
-        S_UFC_FIGHT3 | S_UFC_GO_T3 => {
+        S_UFC_GO_T3 => {
             stage_telos_dueling_ring_bout(runner, TAG_TEL_TALA, owner);
             let _ = begin_unarmed_bout(runner, TAG_TEL_TALA, owner);
             set_telos_relay_state(runner, 0, 0, true);
             emit_ufc_announcer_cue(runner, AnnouncerCue::IntroTala);
             Some(None)
         }
-        S_UFC_FIGHT4 | S_UFC_GO_T4 => {
+        S_UFC_GO_T4 => {
             stage_telos_dueling_ring_bout(runner, TAG_TEL_KORR, owner);
             let _ = begin_unarmed_bout(runner, TAG_TEL_KORR, owner);
             set_telos_relay_state(runner, 0, 0, true);
@@ -3589,6 +3782,9 @@ pub fn walk_into_telos_dueling_ring(runner: &mut Runner) {
     if let Some(exile) = crate::disturbances::exile_pc(runner) {
         teleport_creature(runner, exile, TEL_RING_ENTRY_LAND, FRAC_PI_2);
     }
+    if is_unarmed_ring_bout(runner) {
+        emit_ufc_announcer_cue(runner, AnnouncerCue::BoutOpening);
+    }
 }
 
 /// Stages ONLY the Exile + the active Telos challenger onto the central octagonal fighting marks
@@ -3953,10 +4149,10 @@ pub fn register_dialogues(runner: &mut Runner) {
     d.register_custom_dlg(DLG_TEL_VEXX, build_telos_vexx_dlg());
     d.register_custom_dlg(DLG_TEL_TALA, build_telos_tala_dlg());
     d.register_custom_dlg(DLG_TEL_KORR, build_telos_korr_dlg());
-    d.register_custom_dlg(DLG_ANN_INTRO1, build_announcer_intro_dlg(VO_DUROS_CMNT_L1, "IN THIS CORNER, A NEWCOMER TO THE FIGHTING SCENE! AND IN THE OTHER, A SEASONED FIGHTER -- IRON-KNUCKLE TORV! LET THE BATTLE BEGIN!", S_UFC_FIGHT1));
-    d.register_custom_dlg(DLG_ANN_INTRO2, build_announcer_intro_dlg(VO_DUROS_CMNT_M1, "OUR CHALLENGER IS BACK! STEPPING INTO THE RING TONIGHT, THE FAST-FISTED DOCKS SCRAPPER -- VEXX THE BRUISER! LET THE BATTLE BEGIN!", S_UFC_FIGHT2));
-    d.register_custom_dlg(DLG_ANN_INTRO3, build_announcer_intro_dlg(VO_DUROS_CMNT_L2, "TWO WINS STRAIGHT AND THE ODDS BOARDS ARE ON FIRE! NEXT IN THE CIRCLE, FORMER CZERKA SHOCK-BOXER -- TALA REN! LET THE BATTLE BEGIN!", S_UFC_FIGHT3));
-    d.register_custom_dlg(DLG_ANN_INTRO4, build_announcer_intro_dlg(VO_DUROS_CMNT_L3, "THIS IS IT, CITADEL STATION -- THE TELOS CHAMPIONSHIP BOUT! IN THIS CORNER, THE UPSTART! AND DEFENDING THE BELT, KORR THE ANVIL! LET THE BATTLE BEGIN!", S_UFC_FIGHT4));
+    d.register_custom_dlg(DLG_ANN_INTRO1, build_announcer_intro_dlg("pr_ufc_ann_06", "In the near corner -- heavy iron and bad intentions -- 'Iron-Jaw' Torv!", S_UFC_FIGHT1));
+    d.register_custom_dlg(DLG_ANN_INTRO2, build_announcer_intro_dlg("pr_ufc_ann_07", "Fast hands, faster footwork, straight off the docks -- 'Switchblade' Vexx!", S_UFC_FIGHT2));
+    d.register_custom_dlg(DLG_ANN_INTRO3, build_announcer_intro_dlg("pr_ufc_ann_08", "Trained on Echani mats and spoiling for a brawl -- Tala the Viper!", S_UFC_FIGHT3));
+    d.register_custom_dlg(DLG_ANN_INTRO4, build_announcer_intro_dlg("pr_ufc_ann_09", "Undefeated under the lights, the Citadel Cage King -- 'Crusher' Korr!", S_UFC_FIGHT4));
     d.register_custom_dlg(DLG_SERA, build_sera_dlg());
     d.register_custom_dlg(DLG_KRAG, build_krag_dlg());
     d.register_custom_dlg(DLG_BRAXO, build_braxo_dlg());
@@ -3986,6 +4182,7 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
     let cyc_added = crate::cycles_echoes::ensure_module_hooks(runner);
     let dual_comp_added = crate::dual_companions::ensure_module_hooks(runner);
     let whisp_added = crate::planetary_whispers::ensure_module_hooks(runner);
+    let per_caf_added = crate::peragus_cafeteria::ensure_module_spawns(runner);
     crate::citadel_orbital::ensure_globals(runner);
     crate::torment_philosophy::ensure_globals(runner);
     let ext_added = ond_dip_added
@@ -4003,7 +4200,8 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
         + pal_added
         + cyc_added
         + dual_comp_added
-        + whisp_added;
+        + whisp_added
+        + per_caf_added;
     let module = active_module_lower(runner);
     if !is_phase_a_module(&module) {
         return ext_added;
@@ -4093,7 +4291,7 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
             spawn_npc(
                 runner,
                 TAG_TORV,
-                "Iron-Knuckle Torv",
+                "Iron-Jaw Torv",
                 APP_THUG_TORV,
                 DLG_TORV,
                 TEL_RING_TORV_HOME,
@@ -4107,7 +4305,7 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
             spawn_npc(
                 runner,
                 TAG_TEL_VEXX,
-                "Vexx the Bruiser",
+                "Switchblade Vexx",
                 APP_RODIAN_BRAXO,
                 DLG_TEL_VEXX,
                 TEL_RING_VEXX_HOME,
@@ -4121,7 +4319,7 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
             spawn_npc(
                 runner,
                 TAG_TEL_TALA,
-                "Tala Ren (Shock-Boxer)",
+                "Tala the Viper",
                 APP_TWILEK_FEMALE_VEXXA,
                 DLG_TEL_TALA,
                 TEL_RING_TALA_HOME,
@@ -4135,7 +4333,7 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
             spawn_npc(
                 runner,
                 TAG_TEL_KORR,
-                "Korr \"The Anvil\"",
+                "Crusher Korr",
                 APP_TRANDOSHAN_KRAG,
                 DLG_TEL_KORR,
                 TEL_RING_KORR_HOME,
@@ -4816,12 +5014,12 @@ pub fn build_pickpocket_dlg() -> Dlg {
     )
 }
 
-/// 6. Qualifier #1 — *Iron-Knuckle Torv* (`pr_ufc_torv`, Telos Cantina `207tel`).
+/// 6. Qualifier #1 -- *Iron-Jaw Torv* (`pr_ufc_torv`, Telos Cantina `207tel`).
 pub fn build_torv_dlg() -> Dlg {
     let entries = vec![
         voiced_entry(
-            "Ugh... heavy hands, spacer. You earned the win and the purse. If you want the Citadel belt, step back into the ring with Vexx the Bruiser, Tala Ren, and Korr the Anvil--then take on Dantooine, Onderon, and Nar Shaddaa.",
-            "pr_ufc_tel_win",
+            "Hah... alright, you hit harder than you look. Next round's on me at the cantina bar.",
+            "pr_ufc_ftr_02",
             "",
             vec![rlink(3), rlink(2), rlink(0)],
         ),
@@ -4844,7 +5042,7 @@ pub fn build_torv_dlg() -> Dlg {
         reply_node("Not right now.", "", vec![]),
         reply_node("Good bout, Torv. Let's head back out to the cantina.", S_UFC_RING_RET, vec![]),
         reply_node("Good bout, Torv. I'm staying in the ring hall for the next challenger.", "", vec![]),
-        reply_node("[Raise Fists - FIGHT!]", S_UFC_FIGHT1, vec![]),
+        reply_node("[Raise Fists - FIGHT!]", S_UFC_GO_TEL, vec![]),
     ];
     let mut dlg = wrap_dlg(vec![link(0, S_UFC_IS_TEL), rlink(1)], entries, replies);
     dlg.end_conversation = res(S_UFC_ABORT);
@@ -4852,58 +5050,59 @@ pub fn build_torv_dlg() -> Dlg {
     dlg
 }
 
-/// 6b. Telos Cantina Duros Ring Announcer & Promoter — *Jax Vorn* (`pr_tel_ann`, `207tel`).
-/// Speaks authentic KOTOR II Duros speech (`avo_duro*`) with in-dialogue Bout 1..4 callouts
-/// (zero dropped nested conversations!).
+/// 6b. Telos Cantina Ring Announcer & Promoter -- *Jax Vorn* (`pr_tel_ann`, `207tel`).
+/// Wired 1:1 to live Orpheus-3B + `LIP V1.0` clips (`pr_ufc_ann_01, 04, 06..09, 12`) with exact
+/// verbatim subtitles (E6 Party Relay mechanical rules stays cleanly staged `sound = ""` for `pr_w6_ufc_09`).
 pub fn build_telos_announcer_dlg() -> Dlg {
     let entries = vec![
-        // E0: Reigning Telos Champion celebration! (Duros speech)
+        // E0: Reigning Telos Champion celebration (live Orpheus-3B pr_ufc_ann_12)
         voiced_entry(
-            "WHAT A KNOCKOUT! WE HAVE A NEW TELOS CANTINA CHAMPION! Take that title off-world to Dantooine, Onderon, and Nar Shaddaa--or pick any rematch on the Telos slate!",
-            VO_DUROS_GREET_2,
+            "Hands in the air! Bow to the new sovereign of the Citadel Octagon!",
+            "pr_ufc_ann_12",
             "",
-            vec![rlink(0), rlink(1), rlink(2), rlink(3), rlink(10), rlink(9), rlink(4)],
+            vec![rlink(0), rlink(1), rlink(2), rlink(3), rlink(11), rlink(10), rlink(9), rlink(4)],
         ),
-        // E1: Welcome & Live Telos Ladder Slate (Duros speech)
+        // E1: Welcome & Live Telos Ladder Slate (live Orpheus-3B pr_ufc_ann_01)
         voiced_entry(
-            "Welcome to the Citadel Station Dueling Ring! Watch the viewscreens, place your bets, or sign the slate if you think you can last in the circle bare-handed!",
-            VO_DUROS_GREET_1,
+            "Welcome to Citadel's best-kept secret, folks -- behind the shelves and beneath the law!",
+            "pr_ufc_ann_01",
             "",
             vec![
                 rlink(0),
                 link(1, S_UFC_CAN_T2),
                 link(2, S_UFC_CAN_T3),
                 link(3, S_UFC_CAN_T4),
+                rlink(11),
                 rlink(10),
                 rlink(9),
                 rlink(4),
             ],
         ),
-        // E2: Bout 1 Callout — Iron-Knuckle Torv (stages on ring marks -> [Raise Fists — FIGHT!])
+        // E2: Bout 1 Callout -- Iron-Jaw Torv (live Orpheus-3B pr_ufc_ann_06)
         voiced_entry(
-            "IN THIS CORNER, A NEWCOMER TO THE FIGHTING SCENE! AND IN THE OTHER, A SEASONED FIGHTER -- IRON-KNUCKLE TORV! LET THE BATTLE BEGIN!",
-            VO_DUROS_CMNT_L1,
+            "In the near corner -- heavy iron and bad intentions -- 'Iron-Jaw' Torv!",
+            "pr_ufc_ann_06",
             S_UFC_STAGE1,
             vec![rlink(5)],
         ),
-        // E3: Bout 2 Callout — Vexx the Bruiser
+        // E3: Bout 2 Callout -- Switchblade Vexx (live Orpheus-3B pr_ufc_ann_07)
         voiced_entry(
-            "OUR CHALLENGER IS BACK! STEPPING INTO THE RING TONIGHT, THE FAST-FISTED DOCKS SCRAPPER -- VEXX THE BRUISER! LET THE BATTLE BEGIN!",
-            VO_DUROS_CMNT_M1,
+            "Fast hands, faster footwork, straight off the docks -- 'Switchblade' Vexx!",
+            "pr_ufc_ann_07",
             S_UFC_STAGE2,
             vec![rlink(6)],
         ),
-        // E4: Bout 3 Callout — Tala Ren
+        // E4: Bout 3 Callout -- Tala the Viper (live Orpheus-3B pr_ufc_ann_08)
         voiced_entry(
-            "TWO WINS STRAIGHT AND THE ODDS BOARDS ARE ON FIRE! NEXT IN THE CIRCLE, FORMER CZERKA SHOCK-BOXER -- TALA REN! LET THE BATTLE BEGIN!",
-            VO_DUROS_CMNT_L2,
+            "Trained on Echani mats and spoiling for a brawl -- Tala the Viper!",
+            "pr_ufc_ann_08",
             S_UFC_STAGE3,
             vec![rlink(7)],
         ),
-        // E5: Bout 4 Callout — Korr "The Anvil" (Telos Championship!)
+        // E5: Bout 4 Callout -- Crusher Korr (live Orpheus-3B pr_ufc_ann_09)
         voiced_entry(
-            "THIS IS IT, CITADEL STATION -- THE TELOS CHAMPIONSHIP BOUT! IN THIS CORNER, THE UPSTART! AND DEFENDING THE BELT, KORR THE ANVIL! LET THE BATTLE BEGIN!",
-            VO_DUROS_CMNT_L3,
+            "Undefeated under the lights, the Citadel Cage King -- 'Crusher' Korr!",
+            "pr_ufc_ann_09",
             S_UFC_STAGE4,
             vec![rlink(8)],
         ),
@@ -4921,12 +5120,27 @@ pub fn build_telos_announcer_dlg() -> Dlg {
                 rlink(4),
             ],
         ),
+        // E7: Party Relay Slate Pitch (live Orpheus-3B pr_ufc_ann_04)
+        voiced_entry(
+            "Think one brawler isn't enough? Sign the relay slate and bring your whole crew!",
+            "pr_ufc_ann_04",
+            "",
+            vec![
+                rlink(10),
+                rlink(0),
+                link(1, S_UFC_CAN_T2),
+                link(2, S_UFC_CAN_T3),
+                link(3, S_UFC_CAN_T4),
+                rlink(9),
+                rlink(4),
+            ],
+        ),
     ];
     let replies = vec![
-        reply_node("[Bout 1 - Bare-Handed] Sign me up against Iron-Knuckle Torv!", "", vec![rlink(2)]),
-        reply_node("[Bout 2 - Bare-Handed] Put me in the ring with Vexx the Bruiser!", "", vec![rlink(3)]),
-        reply_node("[Bout 3 - Bare-Handed] Call out former Czerka shock-boxer Tala Ren!", "", vec![rlink(4)]),
-        reply_node("[Bout 4 - TELOS BELT] I'm challenging Korr \"The Anvil\" for the Citadel Belt!", "", vec![rlink(5)]),
+        reply_node("[Bout 1 - Bare-Handed] Sign me up against Iron-Jaw Torv!", "", vec![rlink(2)]),
+        reply_node("[Bout 2 - Bare-Handed] Put me in the ring with Switchblade Vexx!", "", vec![rlink(3)]),
+        reply_node("[Bout 3 - Bare-Handed] Call out Echani-trained Tala the Viper!", "", vec![rlink(4)]),
+        reply_node("[Bout 4 - TELOS BELT] I'm challenging Crusher Korr for the Citadel Belt!", "", vec![rlink(5)]),
         reply_node("Just watching the viewscreens for now.", "", vec![]),
         reply_node("[Raise Fists - FIGHT!]", S_UFC_FIGHT1, vec![]),
         reply_node("[Raise Fists - FIGHT!]", S_UFC_FIGHT2, vec![]),
@@ -4934,6 +5148,7 @@ pub fn build_telos_announcer_dlg() -> Dlg {
         reply_node("[Raise Fists - FIGHT!]", S_UFC_FIGHT4, vec![]),
         reply_node("I'm stepping back out to the Cantina.", S_UFC_RING_RET, vec![]),
         reply_node("How do the Party Relay rules work?", "", vec![rlink(6)]),
+        reply_node("What is the crew relay slate?", "", vec![rlink(7)]),
     ];
     let mut dlg = wrap_dlg(vec![link(0, S_UFC_IS_T4), rlink(1)], entries, replies);
     dlg.end_conversation = res(S_UFC_ABORT);
@@ -4941,7 +5156,7 @@ pub fn build_telos_announcer_dlg() -> Dlg {
     dlg
 }
 
-/// 6c. Booming In-Ring Announcer Intro (`pr_ann_in1`..`pr_ann_in4`) — Duros VO.
+/// 6c. Booming In-Ring Announcer Intro (`pr_ann_in1`..`pr_ann_in4`) -- live Orpheus-3B VO.
 pub fn build_announcer_intro_dlg(vo: &str, callout: &str, start_fight_script: &str) -> Dlg {
     let entries = vec![voiced_entry(callout, vo, "", vec![rlink(0)])];
     let replies = vec![reply_node("[Raise Fists - FIGHT!]", start_fight_script, vec![])];
@@ -4951,12 +5166,12 @@ pub fn build_announcer_intro_dlg(vo: &str, callout: &str, start_fight_script: &s
     dlg
 }
 
-/// 6d. Telos Ladder Bout 2 — *Vexx the Bruiser* (`pr_tel_vexx`, `207tel`).
+/// 6d. Telos Ladder Bout 2 -- *Switchblade Vexx* (`pr_tel_vexx`, `207tel`).
 pub fn build_telos_vexx_dlg() -> Dlg {
     let entries = vec![
         voiced_entry(
-            "Alright, alright--yield! You read my footwork cold. Tala Ren is up next on the slate, and she hits twice as hard as I do.",
-            "pr_tel_vex_win",
+            "Okay, okay, you've got fast hands. Keep fighting like that and the bookies are gonna lose their shirts.",
+            "pr_ufc_ftr_04",
             "",
             vec![rlink(3), rlink(2), rlink(0)],
         ),
@@ -4977,8 +5192,8 @@ pub fn build_telos_vexx_dlg() -> Dlg {
         reply_node("[Enter Dueling Ring - Bare-Handed] Step inside the circle, Vexx.", "", vec![rlink(2)]),
         reply_node("Maybe after I beat Torv first.", "", vec![]),
         reply_node("Good fight, Vexx. Back to the cantina.", S_UFC_RING_RET, vec![]),
-        reply_node("Good fight, Vexx. I'm ready for Tala Ren next.", "", vec![]),
-        reply_node("[Raise Fists - FIGHT!]", S_UFC_FIGHT2, vec![]),
+        reply_node("Good fight, Vexx. I'm ready for Tala the Viper next.", "", vec![]),
+        reply_node("[Raise Fists - FIGHT!]", S_UFC_GO_T2, vec![]),
     ];
     let mut dlg = wrap_dlg(vec![link(0, S_UFC_IS_T2), rlink(1)], entries, replies);
     dlg.end_conversation = res(S_UFC_ABORT);
@@ -4986,12 +5201,14 @@ pub fn build_telos_vexx_dlg() -> Dlg {
     dlg
 }
 
-/// 6e. Telos Ladder Bout 3 — *Tala Ren* (`pr_tel_tala`, `207tel`).
+/// 6e. Telos Ladder Bout 3 -- *Tala the Viper* (`pr_tel_tala`, `207tel`).
 pub fn build_telos_tala_dlg() -> Dlg {
     let entries = vec![
+        // Synced to live spoken moniker "Crusher Korr" (Entry #178 Major #1); kept empty-sound per
+        // Rule 10 rather than referencing untracked legacy `pr_tel_tal_win` (spoke old moniker).
         voiced_entry(
-            "Clean strike... you earned that decision. Only Korr the Anvil stands between you and the Telos belt now. Don't let him corner you.",
-            "pr_tel_tal_win",
+            "Clean strike... you earned that decision. Only Crusher Korr stands between you and the Telos belt now. Don't let him corner you.",
+            "",
             "",
             vec![rlink(3), rlink(2), rlink(0)],
         ),
@@ -5013,7 +5230,7 @@ pub fn build_telos_tala_dlg() -> Dlg {
         reply_node("I'll climb the ladder first.", "", vec![]),
         reply_node("Respect, Tala. Let's return to the cantina.", S_UFC_RING_RET, vec![]),
         reply_node("Respect, Tala. Korr is next.", "", vec![]),
-        reply_node("[Raise Fists - FIGHT!]", S_UFC_FIGHT3, vec![]),
+        reply_node("[Raise Fists - FIGHT!]", S_UFC_GO_T3, vec![]),
     ];
     let mut dlg = wrap_dlg(vec![link(0, S_UFC_IS_T3), rlink(1)], entries, replies);
     dlg.end_conversation = res(S_UFC_ABORT);
@@ -5021,7 +5238,7 @@ pub fn build_telos_tala_dlg() -> Dlg {
     dlg
 }
 
-/// 6f. Telos Ladder Bout 4 (Telos Cantina Championship) — *Korr "The Anvil"* (`pr_tel_korr`, `207tel`).
+/// 6f. Telos Ladder Bout 4 (Telos Cantina Championship) -- *Crusher Korr* (`pr_tel_korr`, `207tel`).
 pub fn build_telos_korr_dlg() -> Dlg {
     let entries = vec![
         voiced_entry(
@@ -5048,7 +5265,7 @@ pub fn build_telos_korr_dlg() -> Dlg {
         reply_node("I'll clear the other challengers first.", "", vec![]),
         reply_node("Honor fighting you, Korr. Back to the cantina!", S_UFC_RING_RET, vec![]),
         reply_node("Honor fighting you, Korr.", "", vec![]),
-        reply_node("[Raise Fists - FIGHT!]", S_UFC_FIGHT4, vec![]),
+        reply_node("[Raise Fists - FIGHT!]", S_UFC_GO_T4, vec![]),
     ];
     let mut dlg = wrap_dlg(vec![link(0, S_UFC_IS_T4), rlink(1)], entries, replies);
     dlg.end_conversation = res(S_UFC_ABORT);
@@ -5221,10 +5438,10 @@ mod tests {
             let vo = String::from_utf8_lossy(&e.sound);
             let vo = vo.trim_end_matches('\0');
             assert!(vo.len() <= 16, "{name} E{ei}: VO resref >16 bytes: {vo}");
-            // Wave 6 Rule 10 staged entry (Jax Vorn E6 Party Relay rules) stays strictly empty-sound
-            // until Lane C synthesizes pr_w6_ufc_09.{wav,lip}; all legacy Phase A entries stay voiced.
-            if name == DLG_TEL_ANN && ei == 6 {
-                assert!(vo.is_empty(), "{name} E{ei}: Wave 6 Rule 10 entry must have empty sound");
+            // Rule 10 clean empty-sound staged entries: Jax Vorn E6 (Party Relay rules -> pr_w6_ufc_09)
+            // and Tala E0 (synced to "Crusher Korr" per Entry #178 Major #1; no untracked legacy mismatch).
+            if (name == DLG_TEL_ANN && ei == 6) || (name == DLG_TEL_TALA && ei == 0) {
+                assert!(vo.is_empty(), "{name} E{ei}: Rule 10 staged entry must have empty sound");
                 assert_eq!(e.no_vo, 1, "{name} E{ei}: Rule 10 staged entry must have no_vo == 1");
                 assert_eq!(e.sound_exists, 0, "{name} E{ei}: Rule 10 staged entry must have sound_exists == 0");
             } else {
@@ -5258,10 +5475,10 @@ mod tests {
             (DLG_TEL_VEXX, build_telos_vexx_dlg()),
             (DLG_TEL_TALA, build_telos_tala_dlg()),
             (DLG_TEL_KORR, build_telos_korr_dlg()),
-            (DLG_ANN_INTRO1, build_announcer_intro_dlg(VO_DUROS_CMNT_L1, "Torv!", S_UFC_FIGHT1)),
-            (DLG_ANN_INTRO2, build_announcer_intro_dlg(VO_DUROS_CMNT_M1, "Vexx!", S_UFC_FIGHT2)),
-            (DLG_ANN_INTRO3, build_announcer_intro_dlg(VO_DUROS_CMNT_L2, "Tala!", S_UFC_FIGHT3)),
-            (DLG_ANN_INTRO4, build_announcer_intro_dlg(VO_DUROS_CMNT_L3, "Korr!", S_UFC_FIGHT4)),
+            (DLG_ANN_INTRO1, build_announcer_intro_dlg("pr_ufc_ann_06", AnnouncerCue::IntroTorv.line(), S_UFC_FIGHT1)),
+            (DLG_ANN_INTRO2, build_announcer_intro_dlg("pr_ufc_ann_07", AnnouncerCue::IntroVexx.line(), S_UFC_FIGHT2)),
+            (DLG_ANN_INTRO3, build_announcer_intro_dlg("pr_ufc_ann_08", AnnouncerCue::IntroTala.line(), S_UFC_FIGHT3)),
+            (DLG_ANN_INTRO4, build_announcer_intro_dlg("pr_ufc_ann_09", AnnouncerCue::IntroKorr.line(), S_UFC_FIGHT4)),
             (DLG_SERA, build_sera_dlg()),
             (DLG_KRAG, build_krag_dlg()),
             (DLG_BRAXO, build_braxo_dlg()),
@@ -5283,18 +5500,48 @@ mod tests {
         ] {
             assert!(g.len() <= 21, "Global {g} exceeds 21-byte GLOBALVARS.res limit");
         }
-        // Verify Jax Vorn (Duros) E0..=E5 speak strictly authentic KOTOR II Duros speech (`avo_duro*`),
-        // and Wave 6 E6 (Party Relay rules) obeys Rule 10 empty-sound staging!
+        // Verify Jax Vorn E0..=E5 & E7 bind live Orpheus-3B `pr_ufc_ann_*` clips with exact
+        // verbatim subtitles, while E6 (Party Relay rules) stays staged Rule 10 empty-sound!
         let ann_dlg = build_telos_announcer_dlg();
-        for (ei, e) in ann_dlg.entries.iter().enumerate() {
+        let expected_ann: [(&str, &str); 8] = [
+            ("pr_ufc_ann_12", AnnouncerCue::ChampionCrown.line()),
+            ("pr_ufc_ann_01", AnnouncerCue::LobbyWelcome.line()),
+            ("pr_ufc_ann_06", AnnouncerCue::IntroTorv.line()),
+            ("pr_ufc_ann_07", AnnouncerCue::IntroVexx.line()),
+            ("pr_ufc_ann_08", AnnouncerCue::IntroTala.line()),
+            ("pr_ufc_ann_09", AnnouncerCue::IntroKorr.line()),
+            ("", DOJO_RELAY_RULES_LINE),
+            ("pr_ufc_ann_04", AnnouncerCue::RelayTeaser.line()),
+        ];
+        assert_eq!(ann_dlg.entries.len(), expected_ann.len());
+        for (ei, (e, &(exp_vo, exp_text))) in ann_dlg.entries.iter().zip(expected_ann.iter()).enumerate() {
             let vo = String::from_utf8_lossy(&e.sound);
             let vo = vo.trim_end_matches('\0');
-            if ei == 6 {
-                assert!(vo.is_empty(), "Jax Vorn E6 must keep Rule 10 empty sound, got {vo}");
-            } else {
-                assert!(vo.starts_with("avo_duro"), "Jax Vorn E{ei} must speak Duros VO, got {vo}");
-            }
+            assert_eq!(vo, exp_vo, "Jax Vorn E{ei} VO mismatch");
+            let entry_txt = e
+                .text
+                .as_ref()
+                .and_then(|lt| lt.strings.first())
+                .map(|s| String::from_utf8_lossy(&s.1).into_owned())
+                .unwrap_or_default();
+            assert_eq!(entry_txt, exp_text, "Jax Vorn E{ei} verbatim subtitle mismatch");
         }
+        // Verify direct fighter-NPC `[Raise Fists - FIGHT!]` replies invoke `S_UFC_GO_TEL/T2..T4`
+        // (playing `pr_ufc_ann_06..09` once) while Jax Vorn R5..R8 invoke `S_UFC_FIGHT1..4`
+        // (playing `pr_ufc_ann_03` BoutOpening with zero double-play after E2..E5)!
+        let reply_script = |dlg: &Dlg, ri: usize| -> String {
+            String::from_utf8_lossy(&dlg.replies[ri].script)
+                .trim_end_matches('\0')
+                .to_string()
+        };
+        assert_eq!(reply_script(&build_torv_dlg(), 4), S_UFC_GO_TEL);
+        assert_eq!(reply_script(&build_telos_vexx_dlg(), 4), S_UFC_GO_T2);
+        assert_eq!(reply_script(&build_telos_tala_dlg(), 4), S_UFC_GO_T3);
+        assert_eq!(reply_script(&build_telos_korr_dlg(), 4), S_UFC_GO_T4);
+        assert_eq!(reply_script(&ann_dlg, 5), S_UFC_FIGHT1);
+        assert_eq!(reply_script(&ann_dlg, 6), S_UFC_FIGHT2);
+        assert_eq!(reply_script(&ann_dlg, 7), S_UFC_FIGHT3);
+        assert_eq!(reply_script(&ann_dlg, 8), S_UFC_FIGHT4);
     }
 
     #[test]
@@ -6575,9 +6822,9 @@ mod tests {
         let at_oh = equip_weapon(atton, SLOT_LEFTWEAPON, b"at_blast_l");
         let kr_mh = equip_weapon(kreia, SLOT_RIGHTWEAPON, b"kr_saber_r");
 
-        // Start Bout 1 (Torv) -> IntroTorv campy announcer cue (Rule 10 empty sound) & Exile leads!
+        // Start Bout 1 directly via Torv (`S_UFC_GO_TEL`) -> IntroTorv (`pr_ufc_ann_06`) plays ONCE & Exile leads!
         r.server.barks.said.clear();
-        run_custom_dialogue_script(&mut r, S_UFC_FIGHT1, torv);
+        run_custom_dialogue_script(&mut r, S_UFC_GO_TEL, torv);
         assert!(is_unarmed_ring_bout(&r));
         assert_eq!(r.server.party.controlled_creature(), exile);
         assert_eq!(r.server.party.client_slots[0], exile);
@@ -6586,7 +6833,12 @@ mod tests {
         assert!(r.server.barks.said.iter().any(|s| matches!(
             s,
             crate::barks::Said::OneLiner { text, sound, .. }
-                if String::from_utf8_lossy(text) == AnnouncerCue::IntroTorv.line() && sound.is_empty()
+                if String::from_utf8_lossy(text) == AnnouncerCue::IntroTorv.line() && sound == "pr_ufc_ann_06"
+        )));
+        assert!(r.server.barks.said.iter().any(|s| matches!(
+            s,
+            crate::barks::Said::Bubble { text, sound }
+                if String::from_utf8_lossy(text) == AnnouncerCue::IntroTorv.line() && sound == "pr_ufc_ann_06"
         )));
 
         // MidBoutHype MUST NOT fire while Torv is >= 55% HP.
@@ -6599,7 +6851,7 @@ mod tests {
         )));
         assert_eq!(get_global(&r, GLOBAL_UFC_RLY_MASK) & RLY_HYPE_FIRED, 0);
 
-        // Chip Torv down to 35 HP (< 55% max HP) -> MidBoutHype fires STRICTLY ONCE via bit 7 (0x80)!
+        // Chip Torv down to 35 HP (< 55% max HP) -> MidBoutHype (`pr_ufc_ann_10`) fires STRICTLY ONCE via bit 7 (0x80)!
         let torv_max = r.creature_of(torv).unwrap().data.object.max_hp;
         if let Some(Thing::Creature(c)) = r.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(torv)) {
             c.data.object.current_hp = 35;
@@ -6611,7 +6863,12 @@ mod tests {
         assert!(r.server.barks.said.iter().any(|s| matches!(
             s,
             crate::barks::Said::OneLiner { text, sound, .. }
-                if String::from_utf8_lossy(text) == AnnouncerCue::MidBoutHype.line() && sound.is_empty()
+                if String::from_utf8_lossy(text) == AnnouncerCue::MidBoutHype.line() && sound == "pr_ufc_ann_10"
+        )));
+        assert!(r.server.barks.said.iter().any(|s| matches!(
+            s,
+            crate::barks::Said::Bubble { text, sound }
+                if String::from_utf8_lossy(text) == AnnouncerCue::MidBoutHype.line() && sound == "pr_ufc_ann_10"
         )));
         assert_ne!(get_global(&r, GLOBAL_UFC_RLY_MASK) & RLY_HYPE_FIRED, 0);
         r.server.barks.said.clear();
@@ -6669,7 +6926,12 @@ mod tests {
         assert!(r.server.barks.said.iter().any(|s| matches!(
             s,
             crate::barks::Said::OneLiner { text, sound, .. }
-                if String::from_utf8_lossy(text) == "AND NOW -- THE NEXT CONTESTANT!!" && sound.is_empty()
+                if String::from_utf8_lossy(text) == "AND NOW -- THE NEXT CONTESTANT!!" && sound == "pr_ufc_ann_05"
+        )));
+        assert!(r.server.barks.said.iter().any(|s| matches!(
+            s,
+            crate::barks::Said::Bubble { text, sound }
+                if String::from_utf8_lossy(text) == "AND NOW -- THE NEXT CONTESTANT!!" && sound == "pr_ufc_ann_05"
         )));
 
         // tick_bazaar_patrol MUST keep Atton in control (NEVER yank control back to 1-HP Exile)!
@@ -6702,7 +6964,7 @@ mod tests {
         assert!(r.server.barks.said.iter().any(|s| matches!(
             s,
             crate::barks::Said::OneLiner { text, sound, .. }
-                if String::from_utf8_lossy(text) == "AND NOW -- THE NEXT CONTESTANT!!" && sound.is_empty()
+                if String::from_utf8_lossy(text) == "AND NOW -- THE NEXT CONTESTANT!!" && sound == "pr_ufc_ann_05"
         )));
 
         // --- ROUND 3 KO: ALL THREE KO'd -> Fade to black, restore ALL 5 weapons, unlock door, spawn ALL 3 in lounge AT 1 HP! ---
@@ -6736,6 +6998,7 @@ mod tests {
         assert!(r.creature_of(atton).unwrap().data.equipment.iter().any(|(s, it)| *s == SLOT_RIGHTWEAPON && it.object.id == at_mh));
         assert!(r.creature_of(atton).unwrap().data.equipment.iter().any(|(s, it)| *s == SLOT_LEFTWEAPON && it.object.id == at_oh));
         assert!(r.creature_of(kreia).unwrap().data.equipment.iter().any(|(s, it)| *s == SLOT_RIGHTWEAPON && it.object.id == kr_mh));
+        // SquadDown stays cleanly staged (`sound == ""`, queued as `pr_w6_ufc_06`).
         assert!(r.server.barks.said.iter().any(|s| matches!(
             s,
             crate::barks::Said::OneLiner { text, sound, .. }
@@ -6760,7 +7023,63 @@ mod tests {
         assert!(r.server.barks.said.iter().any(|s| matches!(
             s,
             crate::barks::Said::OneLiner { text, sound, .. }
-                if String::from_utf8_lossy(text) == AnnouncerCue::ChallengerWins.line() && sound.is_empty()
+                if String::from_utf8_lossy(text) == AnnouncerCue::ChallengerWins.line() && sound == "pr_ufc_ann_11"
+        )));
+        assert!(r.server.barks.said.iter().any(|s| matches!(
+            s,
+            crate::barks::Said::Bubble { text, sound }
+                if String::from_utf8_lossy(text) == AnnouncerCue::ChallengerWins.line() && sound == "pr_ufc_ann_11"
+        )));
+
+        // 4. Verify split between Jax Vorn `S_UFC_FIGHT1..4` (`pr_ufc_ann_03` BoutOpening, zero
+        //    intro double-play) and direct fighter `S_UFC_GO_TEL/T2..T4` (`pr_ufc_ann_06..09`) +
+        //    Tier 4 Championship Victory (Korr) live `pr_ufc_ann_12` ChampionCrown!
+        let vexx = find_creature_by_tag(&r, TAG_TEL_VEXX).expect("Vexx");
+        let tala = find_creature_by_tag(&r, TAG_TEL_TALA).expect("Tala");
+        let korr = find_creature_by_tag(&r, TAG_TEL_KORR).expect("Korr");
+        for (script, fid, exp_cue, exp_vo) in [
+            (S_UFC_FIGHT1, torv, AnnouncerCue::BoutOpening, "pr_ufc_ann_03"),
+            (S_UFC_FIGHT2, vexx, AnnouncerCue::BoutOpening, "pr_ufc_ann_03"),
+            (S_UFC_FIGHT3, tala, AnnouncerCue::BoutOpening, "pr_ufc_ann_03"),
+            (S_UFC_FIGHT4, korr, AnnouncerCue::BoutOpening, "pr_ufc_ann_03"),
+            (S_UFC_GO_T2, vexx, AnnouncerCue::IntroVexx, "pr_ufc_ann_07"),
+            (S_UFC_GO_T3, tala, AnnouncerCue::IntroTala, "pr_ufc_ann_08"),
+            (S_UFC_GO_T4, korr, AnnouncerCue::IntroKorr, "pr_ufc_ann_09"),
+        ] {
+            r.server.barks.said.clear();
+            run_custom_dialogue_script(&mut r, script, fid);
+            assert!(
+                r.server.barks.said.iter().any(|s| matches!(
+                    s,
+                    crate::barks::Said::Bubble { text, sound }
+                        if String::from_utf8_lossy(text) == exp_cue.line() && sound == exp_vo
+                )),
+                "script {script} must emit {exp_vo}"
+            );
+            if script == S_UFC_FIGHT1 || script == S_UFC_FIGHT2 || script == S_UFC_FIGHT3 || script == S_UFC_FIGHT4 {
+                assert!(
+                    !r.server.barks.said.iter().any(|s| matches!(
+                        s,
+                        crate::barks::Said::Bubble { sound, .. }
+                            if matches!(sound.as_str(), "pr_ufc_ann_06" | "pr_ufc_ann_07" | "pr_ufc_ann_08" | "pr_ufc_ann_09")
+                    )),
+                    "{script} must NEVER double-play fighter intro pr_ufc_ann_06..09"
+                );
+            }
+            if script != S_UFC_GO_T4 {
+                let _ = recover_stale_locked_telos_ring(&mut r);
+                if let Some(Thing::Creature(c)) = r.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(fid)) {
+                    c.data.stats.faction = FACTION_STANDARD_NEUTRAL;
+                }
+            }
+        }
+        r.server.barks.said.clear();
+        assert!(try_yield_unarmed_fighter(&mut r, korr), "Defeating Korr must award Telos Belt");
+        assert_eq!(telos_ladder_tier(&r), 4);
+        assert!(r.server.barks.said.iter().any(|s| matches!(
+            s,
+            crate::barks::Said::Bubble { text, sound }
+                if String::from_utf8_lossy(text) == AnnouncerCue::ChampionCrown.line() && sound == "pr_ufc_ann_12"
         )));
     }
 
@@ -6786,8 +7105,15 @@ mod tests {
         assert!((p0[0] - TEL_DOJO_BOOKCASE_POS[0]).abs() < 0.02 && (p0[1] - TEL_DOJO_BOOKCASE_POS[1]).abs() < 0.02);
 
         set_telos_ring_door_locked(&mut r, false, Some(false));
+        r.server.barks.said.clear();
         assert!(run_custom_object_script(&mut r, S_OBJ_DOJO_BOOKCASE, bcase));
         assert_ne!(get_global(&r, GLOBAL_UFC_RLY_MASK) & RLY_BOOKCASE_OPEN, 0);
+        // First bookcase reveal triggers live Orpheus-3B LobbyWelcome (`pr_ufc_ann_01`)!
+        assert!(r.server.barks.said.iter().any(|s| matches!(
+            s,
+            crate::barks::Said::Bubble { text, sound }
+                if String::from_utf8_lossy(text) == AnnouncerCue::LobbyWelcome.line() && sound == "pr_ufc_ann_01"
+        )));
         if let Some(Thing::Door(d)) = r.server.area.as_ref().unwrap().get(ObjectId(door_id)) {
             assert_ne!(d.open_state, crate::door::CLOSED, "bookcase trigger must open Fight Dojo door");
         }
@@ -6833,7 +7159,9 @@ mod tests {
         assert!(try_yield_unarmed_fighter(&mut r, torv));
 
         // 3. Off-duty fighter ambient lounging/banter stays silent during Torv's active concession
-        //    conversation, then fires once per 12s bucket with Rule 10 empty sound once idle!
+        //    conversation AND strictly silent when the player is outside in the public Cantina
+        //    (`TEL_CANTINA_RETURN` `[28.80, -21.30]`), then fires once per 12s bucket with live
+        //    `pr_ufc_ftr_*` / PA `pr_ufc_ann_*` WAVs once standing inside the Fight Dojo!
         assert!(
             tick_telos_dojo_ambient(&mut r, 12.0).is_none(),
             "ambient banter must stay silent while Torv's concession dialogue is active"
@@ -6842,18 +7170,84 @@ mod tests {
         r.server.dialogue.gui_state = 0;
         r.server.dialogue.dialogs.clear();
 
+        let exile = crate::disturbances::exile_pc(&r).expect("Exile");
+        // Outside in public Cantina (`TEL_CANTINA_RETURN`): ZERO barks, ZERO logs, ZERO bucket burn!
+        teleport_creature(&mut r, exile, TEL_CANTINA_RETURN, FRAC_PI_2);
         r.server.barks.said.clear();
-        let b1 = tick_telos_dojo_ambient(&mut r, 12.0).expect("first banter bucket fires");
+        assert!(
+            tick_telos_dojo_ambient(&mut r, 12.0).is_none(),
+            "ambient Dojo banter MUST NOT leak out to TEL_CANTINA_RETURN"
+        );
+        assert!(r.server.barks.said.is_empty(), "public Cantina must receive 0 Dojo barks/logs");
+        assert_eq!(get_global(&r, GLOBAL_UFC_DOJO_IDX), 0, "outside Cantina must not advance Dojo cadence");
+
+        // Inside the Fight Dojo (`TEL_RING_ENTRY_LAND` `[28.80, -15.80]`): fires live voiced banter!
+        teleport_creature(&mut r, exile, TEL_RING_ENTRY_LAND, FRAC_PI_2);
+        r.server.barks.said.clear();
+        let b1 = tick_telos_dojo_ambient(&mut r, 12.0).expect("first banter bucket fires inside Dojo");
         assert!(tick_telos_dojo_ambient(&mut r, 14.0).is_none(), "same 12s bucket must not spam");
-        let b2 = tick_telos_dojo_ambient(&mut r, 24.5).expect("next 12s bucket fires");
+        let b2 = tick_telos_dojo_ambient(&mut r, 24.5).expect("next 12s bucket fires inside Dojo");
         assert_ne!(b1.proposed_vo_resref, b2.proposed_vo_resref);
+        assert!(b1.proposed_vo_resref.starts_with("pr_ufc_ftr_") || b1.proposed_vo_resref.starts_with("pr_ufc_ann_"));
+        assert!(b2.proposed_vo_resref.starts_with("pr_ufc_ftr_") || b2.proposed_vo_resref.starts_with("pr_ufc_ann_"));
         assert!(r.server.barks.said.iter().all(|s| match s {
             crate::barks::Said::OneLiner { sound, text, .. }
-            | crate::barks::Said::Bark { sound, text, .. } => {
-                sound.is_empty() && text.is_ascii()
+            | crate::barks::Said::Bark { sound, text, .. }
+            | crate::barks::Said::Bubble { sound, text } => {
+                (sound.starts_with("pr_ufc_ftr_") || sound.starts_with("pr_ufc_ann_")) && text.is_ascii()
             }
             _ => true,
         }));
+        // Standing in Chamber 2 East Octagon (`TEL_OCTAGON_CENTER`), Jax Vorn PA bucket (idx 4 -> 48.5 s)
+        // broadcasts via `Said::Bubble` (`pr_ufc_ann_02`) so PA hype stays audible across the cage!
+        teleport_creature(&mut r, exile, TEL_OCTAGON_CENTER, FRAC_PI_2);
+        r.server.barks.said.clear();
+        let b_pa = tick_telos_dojo_ambient(&mut r, 48.5).expect("PA bucket fires inside East Octagon");
+        assert_eq!(b_pa.proposed_vo_resref, "pr_ufc_ann_02");
+        assert!(r.server.barks.said.iter().any(|s| matches!(
+            s,
+            crate::barks::Said::Bubble { text, sound }
+                if String::from_utf8_lossy(text) == AnnouncerCue::CrowdWarmup.line() && sound == "pr_ufc_ann_02"
+        )));
+        // Stepping into the ring hall via legacy `walk_into_telos_dueling_ring` when NO bout is
+        // scheduled MUST skip `AnnouncerCue::BoutOpening` (Entry #178 Minor #2)!
+        r.server.barks.said.clear();
+        assert!(!is_unarmed_ring_bout(&r));
+        walk_into_telos_dueling_ring(&mut r);
+        assert!(
+            r.server.barks.said.is_empty(),
+            "walk_into_telos_dueling_ring must skip BoutOpening when no bout is scheduled"
+        );
+
+        // Verify all 4 Fight Dojo fighters & journal states match Jax Vorn's live VO monikers
+        // while keeping creature tags (`pr_ufc_torv`/`pr_tel_vexx`/`pr_tel_tala`/`pr_tel_korr`) intact!
+        for (tag, exp_name) in [
+            (TAG_TORV, "Iron-Jaw Torv"),
+            (TAG_TEL_VEXX, "Switchblade Vexx"),
+            (TAG_TEL_TALA, "Tala the Viper"),
+            (TAG_TEL_KORR, "Crusher Korr"),
+        ] {
+            let fid = find_creature_by_tag(&r, tag).expect("fighter spawned");
+            let name = r
+                .creature_of(fid)
+                .unwrap()
+                .data
+                .stats
+                .first_name
+                .strings
+                .first()
+                .map(|s| String::from_utf8_lossy(&s.1).into_owned())
+                .unwrap_or_default();
+            assert_eq!(name, exp_name, "fighter {:?} display name mismatch", String::from_utf8_lossy(tag));
+        }
+        let (_, j5, _, _) = custom_journal_entry(JRL_UFC_CIRCUIT, 5).unwrap();
+        assert!(j5.contains("Iron-Jaw Torv") && j5.contains("Switchblade Vexx") && j5.contains("Tala the Viper") && j5.contains("Crusher Korr"));
+        let (_, j6, _, _) = custom_journal_entry(JRL_UFC_CIRCUIT, 6).unwrap();
+        assert!(j6.contains("Switchblade Vexx") && j6.contains("Tala the Viper") && j6.contains("Crusher Korr"));
+        let (_, j7, _, _) = custom_journal_entry(JRL_UFC_CIRCUIT, 7).unwrap();
+        assert!(j7.contains("Tala the Viper") && j7.contains("Crusher Korr"));
+        let (_, j0, _, _) = custom_journal_entry(JRL_UFC_CIRCUIT, 0).unwrap();
+        assert!(j0.contains("Iron-Jaw Torv"));
     }
 
     #[test]
@@ -6883,32 +7277,54 @@ mod tests {
         );
         assert_eq!(globals::get_value_number(&reloaded, GLOBAL_UFC_DOJO_IDX.as_bytes()).1, 7);
 
-        // 2. Validate all 17 DOJO_VO_ACTING_NOTES: pure ASCII, unique <=16 lowercase resrefs,
-        //    canonical_no_clone=false, >= 40-char stakes-matched directions, 0 pack/override collisions!
-        assert_eq!(DOJO_VO_ACTING_NOTES.len(), 17);
+        // 2. Validate all 22 DOJO_VO_ACTING_NOTES: 20 live Orpheus-3B clips (`pr_ufc_ann_01..12` +
+        //    `pr_ufc_ftr_01..08`, verified on disk `.wav`+`.lip` + verbatim transcript match!) and
+        //    2 cleanly staged clips (`pr_w6_ufc_06`, `pr_w6_ufc_09`, 0 pack/override collisions!).
+        assert_eq!(DOJO_VO_ACTING_NOTES.len(), 22);
         let mut seen = std::collections::HashSet::new();
+        let mut live_count = 0usize;
+        let mut staged_count = 0usize;
+        let repo_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .and_then(|p| p.parent())
+            .expect("repo root");
+        let ov_dir = repo_root.join("pack").join("override");
+        let w7_manifest = std::fs::read_to_string(
+            repo_root.join("tools").join("assets").join("wave7_ufc_dojo_vo_manifest.json"),
+        )
+        .expect("wave7_ufc_dojo_vo_manifest.json must exist on disk");
         for note in DOJO_VO_ACTING_NOTES {
             assert!(!note.canonical_no_clone);
             assert!(seen.insert(note.proposed_vo_resref), "duplicate {}", note.proposed_vo_resref);
-            assert!(note.proposed_vo_resref.starts_with("pr_w6_ufc_") || note.proposed_vo_resref.starts_with("pr_ufc_bn_"));
-            assert!(
-                !note.proposed_vo_resref.starts_with("pr_ufc_ann_")
-                    && !note.proposed_vo_resref.starts_with("pr_ufc_ftr_"),
-                "must stay disjoint from Lane C Entry #112 reserved pr_ufc_ann_01..12 / pr_ufc_ftr_01..08"
-            );
             assert!(matches!(note.dramatic_stakes, "routine" | "tense" | "high_stakes" | "climactic"));
             assert!(note.acting_direction.is_ascii() && note.acting_direction.len() >= 40);
             assert!(note.line_text.is_ascii() && !note.line_text.trim().is_empty());
             assert!(!note.line_text.contains('*') && !note.line_text.contains('{'));
-        }
-        let ov_dir = std::path::Path::new(r"C:\Users\Jack\project-redemption\pack\override");
-        if ov_dir.exists() {
-            for ent in std::fs::read_dir(ov_dir).unwrap() {
-                if let Some(stem) = ent.unwrap().path().file_stem().and_then(|s| s.to_str()) {
-                    assert!(!seen.contains(stem.to_ascii_lowercase().as_str()), "override collision {stem}");
-                }
+            if note.proposed_vo_resref.starts_with("pr_ufc_ann_")
+                || note.proposed_vo_resref.starts_with("pr_ufc_ftr_")
+            {
+                live_count += 1;
+                let wav = ov_dir.join(format!("{}.wav", note.proposed_vo_resref));
+                let lip = ov_dir.join(format!("{}.lip", note.proposed_vo_resref));
+                assert!(wav.is_file(), "missing live WAV: {}", wav.display());
+                assert!(lip.is_file(), "missing live LIP: {}", lip.display());
+                let expected_json_line = format!("\"text\": \"{}\"", note.line_text);
+                assert!(
+                    w7_manifest.contains(&expected_json_line),
+                    "{} subtitle must match wave7_ufc_dojo_vo_manifest.json verbatim: {}",
+                    note.proposed_vo_resref,
+                    note.line_text
+                );
+            } else {
+                staged_count += 1;
+                assert!(matches!(note.proposed_vo_resref, "pr_w6_ufc_06" | "pr_w6_ufc_09"));
+                let wav = ov_dir.join(format!("{}.wav", note.proposed_vo_resref));
+                let lip = ov_dir.join(format!("{}.lip", note.proposed_vo_resref));
+                assert!(!wav.is_file() && !lip.is_file(), "staged {} collides with override", note.proposed_vo_resref);
             }
         }
+        assert_eq!(live_count, 20, "all 20 pr_ufc_ann_01..12 + pr_ufc_ftr_01..08 clips must be wired live");
+        assert_eq!(staged_count, 2, "only pr_w6_ufc_06 & pr_w6_ufc_09 remain staged");
         // Verify UFC-sized Octagon diameter constant (`10.0 m`, walkable `9.30 m`).
         assert!((TEL_RING_DIAMETER_M - 10.0).abs() < 1e-4);
         assert!(TEL_RING_WALK_APOTHEM * 2.0 >= 9.0);

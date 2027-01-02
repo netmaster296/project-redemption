@@ -84,6 +84,123 @@ pub const EMP_DONE_LS: u8 = 3;
 pub const EMP_DONE_DS: u8 = 4;
 pub const EMP_DONE_UNDIVIDED: u8 = 5;
 
+/// Engine-portable Phase C progression, nexus-blessing, and endgame-interception core
+/// (Entry #107: zero KOTOR II `Runner`/`Server`/`ObjectId` coupling).
+pub mod core {
+    use super::{
+        ALIGN_DARK, ALIGN_LIGHT, DIST_RESOLVED_COMBAT, DIST_RESOLVED_DS, DIST_RESOLVED_LS,
+        DIST_RESOLVED_UNDIVIDED, EMP_DONE_DS, EMP_DONE_LS, EMP_DONE_UNDIVIDED,
+        STATE_COMBAT_DEFEATED, TOTAL_DISTURBANCES,
+    };
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct NarNexusBonus {
+        pub extra_align_const: Option<i32>,
+        pub extra_align_amount: i32,
+        pub str_delta: i32,
+        pub cha_delta: i32,
+        pub wis_delta: i32,
+        pub con_delta: i32,
+        pub max_fp_delta: u16,
+    }
+
+    pub const fn nar_nexus_bonus(code: u8) -> Option<NarNexusBonus> {
+        match code {
+            DIST_RESOLVED_DS => Some(NarNexusBonus {
+                extra_align_const: Some(ALIGN_DARK),
+                extra_align_amount: 10,
+                str_delta: 1,
+                cha_delta: 1,
+                wis_delta: 0,
+                con_delta: 0,
+                max_fp_delta: 20,
+            }),
+            DIST_RESOLVED_LS => Some(NarNexusBonus {
+                extra_align_const: Some(ALIGN_LIGHT),
+                extra_align_amount: 10,
+                str_delta: 0,
+                cha_delta: 0,
+                wis_delta: 2,
+                con_delta: 0,
+                max_fp_delta: 20,
+            }),
+            DIST_RESOLVED_UNDIVIDED => Some(NarNexusBonus {
+                extra_align_const: None,
+                extra_align_amount: 0,
+                str_delta: 0,
+                cha_delta: 0,
+                wis_delta: 1,
+                con_delta: 1,
+                max_fp_delta: 15,
+            }),
+            _ => None,
+        }
+    }
+
+    /// Computes `(closed_count, all_closed)` across all 5 Disturbances monotonically.
+    pub const fn disturbance_progress(
+        peragus_state: u8,
+        dan: u8,
+        nar: u8,
+        dxn: u8,
+        kor: u8,
+        prev_count: u8,
+    ) -> (u8, bool) {
+        let closed = (peragus_state >= STATE_COMBAT_DEFEATED) as u8
+            + (dan >= DIST_RESOLVED_COMBAT) as u8
+            + (nar >= DIST_RESOLVED_COMBAT) as u8
+            + (dxn >= DIST_RESOLVED_COMBAT) as u8
+            + (kor >= DIST_RESOLVED_COMBAT) as u8;
+        let max_prev = if closed > prev_count { closed } else { prev_count };
+        let count = if max_prev > TOTAL_DISTURBANCES {
+            TOTAL_DISTURBANCES
+        } else {
+            max_prev
+        };
+        (count, count >= TOTAL_DISTURBANCES)
+    }
+
+    pub const fn should_intercept_endgame_core(disturb_all: u8, emperor_state: u8) -> bool {
+        disturb_all >= 1 && emperor_state < EMP_DONE_LS
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct EmperorOutcomeSpec {
+        pub next_state: u8,
+        pub xp: i32,
+        pub align_const: Option<i32>,
+        pub align_amount: i32,
+        pub undivided_delta: u8,
+    }
+
+    pub const fn emperor_outcome_spec(target_state: u8) -> Option<EmperorOutcomeSpec> {
+        match target_state {
+            EMP_DONE_LS => Some(EmperorOutcomeSpec {
+                next_state: EMP_DONE_LS,
+                xp: 1000,
+                align_const: Some(ALIGN_LIGHT),
+                align_amount: 25,
+                undivided_delta: 0,
+            }),
+            EMP_DONE_DS => Some(EmperorOutcomeSpec {
+                next_state: EMP_DONE_DS,
+                xp: 1000,
+                align_const: Some(ALIGN_DARK),
+                align_amount: 25,
+                undivided_delta: 0,
+            }),
+            EMP_DONE_UNDIVIDED => Some(EmperorOutcomeSpec {
+                next_state: EMP_DONE_UNDIVIDED,
+                xp: 1000,
+                align_const: None,
+                align_amount: 0,
+                undivided_delta: 3,
+            }),
+            _ => None,
+        }
+    }
+}
+
 // --- Templates, Tags & Dialogues (all <= 16 ASCII bytes) --------------------------------------------
 
 pub const DLG_TACT_HOLO: &str = "pr_tact_holo";
@@ -289,15 +406,16 @@ pub fn is_revan_dark_side(runner: &Runner) -> bool {
 /// once all 5 Disturbances are closed (`106per`, `605dan`, `301nar`, `401dxn`, `701kor`).
 pub fn sync_disturbance_totals(runner: &mut Runner) -> u8 {
     ensure_globals(runner);
-    let closed = u8::from(get_global(runner, GLOBAL_DISTURB_106PER) >= STATE_COMBAT_DEFEATED)
-        + u8::from(get_global(runner, GLOBAL_DISTURB_605DAN) >= DIST_RESOLVED_COMBAT)
-        + u8::from(get_global(runner, GLOBAL_DISTURB_301NAR) >= DIST_RESOLVED_COMBAT)
-        + u8::from(get_global(runner, GLOBAL_DISTURB_401DXN) >= DIST_RESOLVED_COMBAT)
-        + u8::from(get_global(runner, GLOBAL_DISTURB_701KOR) >= DIST_RESOLVED_COMBAT);
-    let prev = get_global(runner, GLOBAL_DISTURB_COUNT);
-    let count = closed.max(prev).min(TOTAL_DISTURBANCES);
+    let (count, all_closed) = core::disturbance_progress(
+        get_global(runner, GLOBAL_DISTURB_106PER),
+        get_global(runner, GLOBAL_DISTURB_605DAN),
+        get_global(runner, GLOBAL_DISTURB_301NAR),
+        get_global(runner, GLOBAL_DISTURB_401DXN),
+        get_global(runner, GLOBAL_DISTURB_701KOR),
+        get_global(runner, GLOBAL_DISTURB_COUNT),
+    );
     set_global(runner, GLOBAL_DISTURB_COUNT, count);
-    if count >= TOTAL_DISTURBANCES {
+    if all_closed {
         set_global(runner, GLOBAL_DISTURB_ALL, 1);
     }
     count
@@ -402,28 +520,29 @@ fn apply_nar_nexus_trial_reward(runner: &mut Runner, owner: u32, code: u8) {
     let Some(exile) = crate::disturbances::exile_pc(runner) else {
         return;
     };
-    match code {
-        DIST_RESOLVED_DS => {
-            shift_alignment(runner, owner, ALIGN_DARK, 10);
-            grant_ability_delta(runner, exile, 0, 1); // STR +1
-            grant_ability_delta(runner, exile, 5, 1); // CHA +1
-            grant_bonus_force_points(runner, exile, 20);
-            println!("phase_c: Dromund Kaas Force Nexus (Bask in the Dark Side): +20 DS, +1 STR, +1 CHA, +20 Max FP");
-        }
-        DIST_RESOLVED_LS => {
-            shift_alignment(runner, owner, ALIGN_LIGHT, 10);
-            grant_ability_delta(runner, exile, 4, 2); // WIS +2
-            grant_bonus_force_points(runner, exile, 20);
-            println!("phase_c: Dromund Kaas Force Nexus (Rise Above It): +20 LS, +2 WIS, +20 Max FP");
-        }
-        DIST_RESOLVED_UNDIVIDED => {
-            grant_ability_delta(runner, exile, 4, 1); // WIS +1
-            grant_ability_delta(runner, exile, 2, 1); // CON +1
-            grant_bonus_force_points(runner, exile, 15);
-            println!("phase_c: Dromund Kaas Force Nexus (Undivided): +1 WIS, +1 CON, +15 Max FP");
-        }
-        _ => {}
+    let Some(bonus) = core::nar_nexus_bonus(code) else {
+        return;
+    };
+    if let Some(align_const) = bonus.extra_align_const {
+        shift_alignment(runner, owner, align_const, bonus.extra_align_amount);
     }
+    if bonus.str_delta != 0 {
+        grant_ability_delta(runner, exile, 0, bonus.str_delta);
+    }
+    if bonus.con_delta != 0 {
+        grant_ability_delta(runner, exile, 2, bonus.con_delta);
+    }
+    if bonus.wis_delta != 0 {
+        grant_ability_delta(runner, exile, 4, bonus.wis_delta);
+    }
+    if bonus.cha_delta != 0 {
+        grant_ability_delta(runner, exile, 5, bonus.cha_delta);
+    }
+    grant_bonus_force_points(runner, exile, bonus.max_fp_delta);
+    println!(
+        "phase_c: Dromund Kaas Force Nexus (code={code}): +{} STR, +{} CON, +{} WIS, +{} CHA, +{} Max FP",
+        bonus.str_delta, bonus.con_delta, bonus.wis_delta, bonus.cha_delta, bonus.max_fp_delta
+    );
 }
 
 fn set_creature_faction(runner: &mut Runner, id: u32, faction: u32) {
@@ -506,7 +625,30 @@ pub fn resolve_planetary_disturbance(
 // --- Post-Kreia True Sith Emperor Interception & Combat Defeat Hooks --------------------------------
 
 fn should_intercept_endgame(runner: &Runner) -> bool {
-    get_global(runner, GLOBAL_DISTURB_ALL) >= 1 && get_global(runner, GLOBAL_EMPEROR_STATE) < EMP_DONE_LS
+    core::should_intercept_endgame_core(
+        get_global(runner, GLOBAL_DISTURB_ALL),
+        get_global(runner, GLOBAL_EMPEROR_STATE),
+    )
+}
+
+fn apply_emperor_resolution(runner: &mut Runner, owner: u32, target_state: u8) {
+    ensure_globals(runner);
+    if get_global(runner, GLOBAL_EMPEROR_STATE) >= EMP_DONE_LS {
+        return;
+    }
+    let Some(spec) = core::emperor_outcome_spec(target_state) else {
+        return;
+    };
+    set_global(runner, GLOBAL_EMPEROR_STATE, spec.next_state);
+    if let Some(align_const) = spec.align_const {
+        shift_alignment(runner, owner, align_const, spec.align_amount);
+    }
+    if spec.undivided_delta > 0 {
+        add_undivided(runner, spec.undivided_delta);
+    }
+    award_xp(runner, owner, spec.xp);
+    pacify_guardian(runner, TAG_EMP_BOSS);
+    println!("phase_c: True Sith Emperor resolved -> PR_EMPEROR_STATE = {}", spec.next_state);
 }
 
 fn trigger_post_kreia_emperor(runner: &mut Runner, _owner: u32) {
@@ -828,36 +970,15 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
             Some(None)
         }
         S_EMP_RES_LS => {
-            ensure_globals(runner);
-            if get_global(runner, GLOBAL_EMPEROR_STATE) < EMP_DONE_LS {
-                set_global(runner, GLOBAL_EMPEROR_STATE, EMP_DONE_LS);
-                shift_alignment(runner, owner, ALIGN_LIGHT, 25);
-                award_xp(runner, owner, 1000);
-                pacify_guardian(runner, TAG_EMP_BOSS);
-                println!("phase_c: True Sith Emperor resolved -> Light Side (PR_EMPEROR_STATE = 3)");
-            }
+            apply_emperor_resolution(runner, owner, EMP_DONE_LS);
             Some(None)
         }
         S_EMP_RES_DS => {
-            ensure_globals(runner);
-            if get_global(runner, GLOBAL_EMPEROR_STATE) < EMP_DONE_LS {
-                set_global(runner, GLOBAL_EMPEROR_STATE, EMP_DONE_DS);
-                shift_alignment(runner, owner, ALIGN_DARK, 25);
-                award_xp(runner, owner, 1000);
-                pacify_guardian(runner, TAG_EMP_BOSS);
-                println!("phase_c: True Sith Emperor resolved -> Dark Side (PR_EMPEROR_STATE = 4)");
-            }
+            apply_emperor_resolution(runner, owner, EMP_DONE_DS);
             Some(None)
         }
         S_EMP_RES_UND => {
-            ensure_globals(runner);
-            if get_global(runner, GLOBAL_EMPEROR_STATE) < EMP_DONE_LS {
-                set_global(runner, GLOBAL_EMPEROR_STATE, EMP_DONE_UNDIVIDED);
-                add_undivided(runner, 3);
-                award_xp(runner, owner, 1000);
-                pacify_guardian(runner, TAG_EMP_BOSS);
-                println!("phase_c: True Sith Emperor resolved -> Undivided (PR_EMPEROR_STATE = 5)");
-            }
+            apply_emperor_resolution(runner, owner, EMP_DONE_UNDIVIDED);
             Some(None)
         }
         S_EMP_TO_EBO => {
@@ -1191,7 +1312,7 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
                 runner,
                 TAG_RIFT_DAN,
                 TPL_DIST_RIFT,
-                "Force Disturbance Rift: Dantooine Echo",
+                "Force Disturbance Rift: Dantooine Enclave",
                 DLG_RIFT_DAN,
                 S_OBJ_RIFT_DAN,
                 [168.0, 70.0, DAN_RIFT_Z],
@@ -1202,7 +1323,7 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
                 let (_, b) = spawn_echo_creature(
                     runner,
                     TAG_GUARD_DAN,
-                    "Echo of Malak's Ambition",
+                    "Vision of Malak's Ambition",
                     APP_DARTH_MALAK,
                     DLG_GUARD_DAN,
                     [170.0, 76.0, DAN_GUARD_Z],
@@ -1221,7 +1342,7 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
                 runner,
                 TAG_RIFT_NAR,
                 TPL_DIST_RIFT,
-                "Force Disturbance Rift: Dromund Kaas Echo",
+                "Force Disturbance Rift: Dromund Kaas",
                 DLG_RIFT_NAR,
                 S_OBJ_RIFT_NAR,
                 [14.0, -25.0, NAR_RIFT_Z],
@@ -1251,7 +1372,7 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
                 runner,
                 TAG_RIFT_DXN,
                 TPL_DIST_RIFT,
-                "Force Disturbance Rift: Mind-Flay Echo",
+                "Force Disturbance Rift: Dxun Compulsion",
                 DLG_RIFT_DXN,
                 S_OBJ_RIFT_DXN,
                 [-102.0, -133.0, DXN_RIFT_Z],
@@ -1291,7 +1412,7 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
                 let (_, b) = spawn_echo_creature(
                     runner,
                     TAG_GUARD_KOR,
-                    "Echo of Darth Revan",
+                    "Apparition of Darth Revan",
                     APP_DARTH_REVAN,
                     DLG_GUARD_KOR,
                     [69.0, 215.0, KOR_RIFT_Z],
@@ -1312,7 +1433,6 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
         }
         _ => {}
     }
-    let _ = PI;
     added
 }
 
@@ -1524,14 +1644,14 @@ pub fn build_tactical_holo_dlg() -> Dlg {
         ),
     ];
     let replies = vec![
-        reply_node("[Unseal the Malachor V tactical memory echo]", "", vec![rlink(2)]),
+        reply_node("[Unseal the Malachor V tactical command log]", "", vec![rlink(2)]),
         reply_node(
-            "[Intelligence 12+] Read the Mandalorian Wars tactical geometry and bind intellect directly to your combat stance.",
+            "[Intelligence 12+] Read the Malachor V engagement logs and bind tactical geometry to your stance.",
             "",
             vec![rlink(3)],
         ),
         reply_node(
-            "[Meditation] Reconstruct Revan's tactical cadence and channel Intelligence into your strikes and defense.",
+            "[Meditation] Reconstruct Revan's combat drills and apply tactical reads to your stance.",
             "",
             vec![rlink(4)],
         ),
@@ -1584,9 +1704,9 @@ pub fn build_dan_rift_dlg() -> Dlg {
     ];
     let replies = vec![
         reply_node("[Light Side] Soothe the Enclave scar and preserve Revan's coordinates without anger.", "", vec![rlink(2)]),
-        reply_node("[Dark Side] Tear the Star Map echo from the ruin and claim its ambition.", "", vec![rlink(3)]),
+        reply_node("[Dark Side] Pull the Star Map heading from the Enclave ruin and claim Revan's trail.", "", vec![rlink(3)]),
         reply_node("[Undivided] Witness Revan and Malak's departure with clear, unclouded eyes.", "", vec![rlink(4)]),
-        reply_node("[Challenge] Face the Echo of Malak's Ambition in combat!", "", vec![rlink(5)]),
+        reply_node("[Challenge] Face the Vision of Malak's Ambition in combat!", "", vec![rlink(5)]),
         reply_node("[Step back from the Force Disturbance Rift]", "", vec![]),
     ];
     wrap_dlg(vec![link(0, S_DAN_DONE), rlink(1)], entries, replies)
@@ -1794,9 +1914,9 @@ pub fn build_dxn_rift_dlg() -> Dlg {
         ),
     ];
     let replies = vec![
-        reply_node("[Light Side] Shatter the Emperor's psychic resonance with compassion for the minds he broke.", "", vec![rlink(2)]),
+        reply_node("[Light Side] Break the Emperor's psychic compulsion and steady the minds he twisted.", "", vec![rlink(2)]),
         reply_node("[Dark Side] Crush the psychic leash under your own iron will--no Emperor commands you.", "", vec![rlink(3)]),
-        reply_node("[Undivided] Meet the mind-flaying echo with Malachor's silence until the chain dissolves.", "", vec![rlink(4)]),
+        reply_node("[Undivided] Hold Malachor's quiet discipline until the Emperor's compulsion breaks.", "", vec![rlink(4)]),
         reply_node("[Challenge] Break the Dominated Sith Vanguard by force of arms!", "", vec![rlink(5)]),
         reply_node("[Step back from the Force Disturbance Rift]", "", vec![]),
     ];
@@ -1882,8 +2002,8 @@ pub fn build_kor_rift_dlg() -> Dlg {
     let replies = vec![
         reply_node("[Light Side] Honor the sacrifice at the edge of the galaxy and vow to stand against the Emperor.", "", vec![rlink(3)]),
         reply_node("[Dark Side] Accept Revan's trail as a challenge--the True Sith throne belongs to the strongest.", "", vec![rlink(4)]),
-        reply_node("[Undivided] Carry the whole truth of Revan's path beyond the veil without idolizing Light or Dark.", "", vec![rlink(5)]),
-        reply_node("[Challenge] Duel the Echo of Darth Revan in the Valley of the Dark Lords!", "", vec![rlink(6)]),
+        reply_node("[Undivided] Carry the whole record of Revan's march past the Rim without idolizing Light or Dark.", "", vec![rlink(5)]),
+        reply_node("[Challenge] Duel the Apparition of Darth Revan in the Valley of the Dark Lords!", "", vec![rlink(6)]),
         reply_node("[Step back from the Force Disturbance Rift]", "", vec![]),
     ];
     wrap_dlg(
@@ -2020,9 +2140,9 @@ pub fn build_emperor_boss_dlg() -> Dlg {
         // R3 -> Light Side Resolution (E8)
         reply_node("[Light Side] Burn out the Nathema tether with living bonds and chart course to stand beside Revan.", "", vec![rlink(8)]),
         // R4 -> Dark Side Resolution (E9)
-        reply_node("[Dark Side] Turn the Wound upon the Master of the Hunger and devour his manifested power.", "", vec![rlink(9)]),
+        reply_node("[Dark Side] Turn the Nathema ritual back on its author and seize his manifested power.", "", vec![rlink(9)]),
         // R5 -> Undivided Resolution (E10)
-        reply_node("[Undivided] Anchor the Wound in sovereign stillness--neither Jedi servant nor slave to your Hunger.", "", vec![rlink(10)]),
+        reply_node("[Undivided] Cut the Nathema tether cold--neither Jedi servant nor slave to your Hunger.", "", vec![rlink(10)]),
         // R6 -> End / Fight / Step to Throne
         reply_node("[End]", "", vec![]),
         // R7 -> Ignite blade -> E7
@@ -2045,7 +2165,7 @@ pub fn build_emperor_boss_dlg() -> Dlg {
 pub fn build_emperor_throne_dlg() -> Dlg {
     let entries = vec![
         voiced_entry(
-            "[Ancient Sith runes carved into the Nathema obsidian pulse faintly above the Trayus abyss. The tether to Dromund Kaas hangs silent before you.]",
+            "[Nathema obsidian runes sit cold above the Trayus abyss. The transit tether to Dromund Kaas is quiet.]",
             "",
             "",
             vec![link(0, S_EMP_IS_DONE), link(1, S_EMP_IS_DONE), rlink(2)],
@@ -2406,6 +2526,153 @@ mod tests {
                 .unwrap_or_else(|e| panic!("{label}: invalid LIP V1.0: {e}"));
             assert!(lip.length > 0.5 && lip.keys.len() >= 4, "{label}: degenerate LIP");
             assert!(lip.curve(0.0).is_some(), "{label}: Lip::curve(0.0) failed");
+        }
+    }
+
+    #[test]
+    fn phase_c_core_and_entry138_rule13_lints_pass_with_frozen_vo_intact() {
+        // 1. Entry #107 pure-core verification (zero Runner/Server dependency)
+        let ds_b = core::nar_nexus_bonus(DIST_RESOLVED_DS).expect("DS nexus bonus");
+        assert_eq!((ds_b.str_delta, ds_b.cha_delta, ds_b.max_fp_delta), (1, 1, 20));
+        let ls_b = core::nar_nexus_bonus(DIST_RESOLVED_LS).expect("LS nexus bonus");
+        assert_eq!((ls_b.wis_delta, ls_b.max_fp_delta), (2, 20));
+        let un_b = core::nar_nexus_bonus(DIST_RESOLVED_UNDIVIDED).expect("Undivided nexus bonus");
+        assert_eq!((un_b.wis_delta, un_b.con_delta, un_b.max_fp_delta), (1, 1, 15));
+        assert!(core::nar_nexus_bonus(DIST_RESOLVED_COMBAT).is_none());
+
+        assert_eq!(core::disturbance_progress(2, 2, 3, 4, 0, 0), (4, false));
+        assert_eq!(core::disturbance_progress(2, 2, 3, 4, 5, 0), (5, true));
+        assert_eq!(core::disturbance_progress(0, 0, 0, 0, 0, 3), (3, false));
+        assert!(core::should_intercept_endgame_core(1, EMP_DORMANT));
+        assert!(core::should_intercept_endgame_core(1, EMP_SHATTERED));
+        assert!(!core::should_intercept_endgame_core(0, EMP_DORMANT));
+        assert!(!core::should_intercept_endgame_core(1, EMP_DONE_LS));
+        assert_eq!(core::emperor_outcome_spec(EMP_DONE_LS).unwrap().align_amount, 25);
+        assert_eq!(core::emperor_outcome_spec(EMP_DONE_UNDIVIDED).unwrap().undivided_delta, 3);
+        assert!(core::emperor_outcome_spec(EMP_DORMANT).is_none());
+
+        // 2. Entry #138 Hardened Rule 12 + Rule 13 lints on ALL 48 non-frozen replies, unvoiced
+        //    pr_emp_throne::E0, and spawned display names + 55/55 frozen live WAV parity!
+        let banned = [
+            "echo",
+            "wound",
+            "hollow pull",
+            "unbroken chain",
+            "cold fracture",
+            "cold shear",
+            "symphony",
+            "pendulum",
+            "palindrome",
+            "chiasm",
+            "tapestry",
+            "whisper",
+            "harmonic",
+            "resonance",
+            "crucible",
+            "rapture",
+            "stillness",
+            "beyond the veil",
+            "asks permission",
+            "ghosts do not",
+        ];
+        let override_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("pack")
+            .join("override");
+        let dlgs = [
+            ("pr_tact_holo", build_tactical_holo_dlg()),
+            ("pr_rift_dan", build_dan_rift_dlg()),
+            ("pr_dist_dan_g", build_dan_guard_dlg()),
+            ("pr_rift_nar", build_nar_rift_dlg()),
+            ("pr_dist_nar_g", build_nar_guard_dlg()),
+            ("pr_rift_dxn", build_dxn_rift_dlg()),
+            ("pr_dist_dxn_g", build_dxn_guard_dlg()),
+            ("pr_rift_kor", build_kor_rift_dlg()),
+            ("pr_dist_kor_g", build_kor_guard_dlg()),
+            ("pr_emp_boss", build_emperor_boss_dlg()),
+            ("pr_emp_throne", build_emperor_throne_dlg()),
+        ];
+        let mut total_voiced = 0usize;
+        let mut tracked_bespoke_vo = 0usize;
+        let mut total_unvoiced = 0usize;
+        let mut total_replies = 0usize;
+        for (name, dlg) in dlgs {
+            for (ei, e) in dlg.entries.iter().enumerate() {
+                let vo = res_text(&e.sound);
+                let txt = String::from_utf8_lossy(&e.text.as_ref().unwrap().strings[0].1);
+                if vo.is_empty() {
+                    total_unvoiced += 1;
+                    assert_eq!(e.no_vo, 1, "{name} E{ei}: unvoiced must have no_vo=1");
+                    assert_eq!(e.sound_exists, 0, "{name} E{ei}: unvoiced must have sound_exists=0");
+                    assert!(txt.is_ascii() && !txt.contains("\n\n") && txt.len() <= 160);
+                    let low = txt.to_ascii_lowercase();
+                    for pat in banned {
+                        assert!(!low.contains(pat), "{name} E{ei} hit Entry #138 banned `{pat}`: {txt}");
+                    }
+                } else {
+                    total_voiced += 1;
+                    assert!(
+                        vo.len() <= 16
+                            && vo.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'),
+                        "{name} E{ei}: invalid frozen VO resref `{vo}`"
+                    );
+                    assert_eq!(e.no_vo, 0, "{name} E{ei}: frozen voiced entry must have no_vo=0");
+                    assert_eq!(e.sound_exists, 1, "{name} E{ei}: frozen voiced entry must have sound_exists=1");
+                    assert_eq!(e.wait_flags, 2, "{name} E{ei}: frozen voiced entry must have wait_flags=2");
+                    if vo.starts_with("pr_pc_vo_") {
+                        tracked_bespoke_vo += 1;
+                        assert!(
+                            override_dir.join(format!("{vo}.wav")).is_file()
+                                && override_dir.join(format!("{vo}.lip")).is_file(),
+                            "{name} E{ei}: tracked bespoke VO missing in pack/override: {vo}"
+                        );
+                    }
+                }
+            }
+            for (ri, r) in dlg.replies.iter().enumerate() {
+                total_replies += 1;
+                let txt = String::from_utf8_lossy(&r.text.as_ref().unwrap().strings[0].1);
+                assert!(txt.is_ascii(), "{name} R{ri}: non-ASCII");
+                assert!(!txt.contains("\n\n"), "{name} R{ri}: paragraph wall");
+                assert!(txt.len() <= 160, "{name} R{ri} exceeds 160c ({}): {txt}", txt.len());
+                let low = txt.to_ascii_lowercase();
+                for pat in banned {
+                    assert!(!low.contains(pat), "{name} R{ri} hit Entry #138 banned `{pat}`: {txt}");
+                }
+            }
+        }
+        assert_eq!(total_voiced, 55);
+        assert_eq!(tracked_bespoke_vo, 7);
+        assert_eq!(total_unvoiced, 1);
+        assert_eq!(total_replies, 48);
+
+        // Verify spawned Phase C entity display names obey Entry #138 (zero lazy "echo"/"wound")
+        for module in ["605dan", "301nar", "401dxn", "701kor", "904mal"] {
+            let mut r = make_runner(module, 14);
+            if module == "904mal" {
+                set_global(&mut r, GLOBAL_KREIA_DEFEATED, 1);
+            }
+            ensure_module_spawns(&mut r);
+            let area = r.server.area.as_ref().unwrap();
+            for &oid in &area.list {
+                let name_opt = match area.get(oid) {
+                    Some(Thing::Placeable(p)) if p.object.tag.starts_with(b"pr_") => {
+                        p.loc_name.strings.first().map(|s| String::from_utf8_lossy(&s.1).into_owned())
+                    }
+                    Some(Thing::Creature(c)) if c.data.object.tag.starts_with(b"pr_") => {
+                        c.data.stats.first_name.strings.first().map(|s| String::from_utf8_lossy(&s.1).into_owned())
+                    }
+                    _ => None,
+                };
+                if let Some(dname) = name_opt {
+                    assert!(dname.is_ascii(), "{module}: non-ASCII name `{dname}`");
+                    let low = dname.to_ascii_lowercase();
+                    for pat in banned {
+                        assert!(!low.contains(pat), "{module} entity `{dname}` hit banned `{pat}`");
+                    }
+                }
+            }
         }
     }
 }
