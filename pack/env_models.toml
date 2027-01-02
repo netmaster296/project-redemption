@@ -80,6 +80,7 @@ plc_czsign = "models/pr_tel_czerka_sign.glb"
 plc_bed2 = "models/pr_tel_double_bed.glb"
 plc_statue1 = "models/pr_cz_bowing_statue.glb"
 pr_tel_dojo_bookcase = "models/pr_tel_dojo_bookcase.glb"
+pr_dojo_bcase = "models/pr_tel_dojo_bookcase.glb"
 
 [nar_models]
 # Nar Shaddaa revamp clean-room architectural & environmental props (`odyssey_z_up = true`)

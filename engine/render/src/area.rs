@@ -798,8 +798,14 @@ fn is_custom_room_carrier_placeable(p: &Placeable) -> bool {
     let tag = p.object.tag.as_slice();
     let tpl = p.template.split(|&b| b == 0).next().unwrap_or(&[]);
 
-    // 207tel Fight Dojo room shell
-    if tag.eq_ignore_ascii_case(b"pr_tel_ring_rm") || tpl.eq_ignore_ascii_case(b"pr_tel_ring_room") {
+    // 207tel Fight Dojo room shell and sliding bookcase doorway carrier
+    if tag.eq_ignore_ascii_case(b"pr_tel_ring_rm")
+        || tpl.eq_ignore_ascii_case(b"pr_tel_ring_room")
+        || tag.eq_ignore_ascii_case(b"pr_tel_dojo_bookcase")
+        || tpl.eq_ignore_ascii_case(b"pr_tel_dojo_bookcase")
+        || tag.eq_ignore_ascii_case(b"pr_dojo_bcase")
+        || tpl.eq_ignore_ascii_case(b"pr_dojo_bcase")
+    {
         return true;
     }
     // Module 074 Outer Trade Concourse / Vehicle Yard shell + 5 parked showcase craft
@@ -1100,6 +1106,8 @@ mod custom_room_walkmesh_tests {
             make_plc(0x8001_000b, b"pr_cit_132_shl", b"pr_cit_mod132"),
             make_plc(0x8001_000c, b"pr_cit_063_shl", b"pr_cit_mod063"),
             make_plc(0x8001_000d, b"pr_mod132_shell", b"plc_comppnl"),
+            make_plc(0x8001_000e, b"pr_dojo_bcase", b"pr_dojo_bcase"),
+            make_plc(0x8001_000f, b"pr_tel_dojo_bookcase", b"pr_tel_dojo_bookcase"),
         ];
         let should_keep = vec![
             make_plc(0x8001_0101, b"pr_m074_term", b"plc_comppnl"),
