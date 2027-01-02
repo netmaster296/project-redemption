@@ -91,9 +91,7 @@ impl PlayInput {
                 }
                 Effect::Tutorial(id) => lines.push(queue_tutorial(&mut sim.runner, id)),
                 Effect::SetAiState(state) => {
-                    if let Some(c) = creature_mut(sim, creature) {
-                        c.stats.ai_state = state;
-                    }
+                    apply_explicit_hud_ai_state(&mut sim.runner, creature, state);
                     lines.push(format!("ui: AI state {state} on {}", describe(sim, creature)));
                 }
                 Effect::SetForm(form) => {
@@ -342,11 +340,83 @@ impl PlayInput {
     }
 }
 
+/// Entry #132 / #155: applies an explicit player HUD dropdown `Effect::SetAiState(state)`
+/// selection and latches `LOCAL_BOOL_AI_STYLE_OVERRIDE` (`159`) so explicit picks (including
+/// Aggressive `9`) persist across save-loads, transitions, and frame-1 HUD updates.
+fn apply_explicit_hud_ai_state(runner: &mut tsl_sim::script::Runner, creature: u32, state: u16) {
+    if let Some(tsl_sim::area::Thing::Creature(c)) = runner
+        .server
+        .area
+        .as_mut()
+        .and_then(|a| a.objects.get_mut(&tsl_world::ObjectId(creature)))
+    {
+        c.data.stats.ai_state = state;
+        tsl_sim::party_world::mark_explicit_ai_style_override(runner, creature);
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::queue_tutorial;
+    use super::{apply_explicit_hud_ai_state, queue_tutorial};
     use crate::tutorial_window::{self as tw, Act, Table, TutorialWindow};
     use tsl_render::hud_callbacks::{self as cb, Effect};
+
+    #[test]
+    fn explicit_hud_set_ai_state_latches_override_and_survives_jedi_support_recheck() {
+        use tsl_nwscript::commands::{globals, locals};
+        use tsl_sim::party_world::{
+            CLASS_JEDI_CONSULAR, LOCAL_BOOL_AI_STYLE_OVERRIDE, NPC_AISTYLE_JEDI_SUPPORT,
+            NPC_AISTYLE_PARTY_AGGRO, NPC_KREIA, apply_default_jedi_support_ai_to_creature,
+            ensure_default_jedi_support_ai,
+        };
+
+        let mut server = tsl_sim::server::Server::blank_for_test();
+        let masks = tsl_walkmesh::MaterialMasks { walkable: 0, walk_check: 0, line_of_sight: 0, all: 0 };
+        let walkmesh = tsl_walkmesh::Area::new(
+            &tsl_formats::lyt::Layout::default(),
+            tsl_walkmesh::SurfaceMaterials::from_masks(masks),
+            |_| Ok(None),
+        )
+        .unwrap();
+        let mut area = tsl_sim::area::Area::new(tsl_world::Area::new(tsl_world::ObjectId(1)), walkmesh);
+        let kreia_id = 0x100u32;
+        let mut kreia = tsl_world::Creature::new(tsl_world::ObjectId(kreia_id));
+        kreia.object.tag = b"Kreia".to_vec();
+        kreia.party_member = 1;
+        kreia.stats.ai_state = NPC_AISTYLE_JEDI_SUPPORT;
+        kreia.stats.abilities = [10, 16, 14, 16, 12, 12];
+        kreia.stats.rules.class_count = 1;
+        kreia.stats.rules.classes[0].class = CLASS_JEDI_CONSULAR;
+        kreia.stats.rules.classes[0].level = 6;
+        area.objects.insert(tsl_world::ObjectId(kreia_id), tsl_sim::area::Thing::Creature(Box::new(tsl_sim::area::Creature {
+            data: kreia,
+            pathfind: tsl_walkmesh::Walker::new(kreia_id, 0.4, 0.4, 1.8),
+        })));
+        area.list.push(tsl_world::ObjectId(kreia_id));
+        server.area = Some(area);
+        server.party.creatures = vec![kreia_id];
+        server.party.npcs = vec![NPC_KREIA];
+        let mut runner = tsl_sim::script::Runner::new(server, tsl_nwscript::nss::Definitions::parse("").unwrap());
+
+        // Player clicks Aggressive (9) in HUD dropdown -> writes 9 + latches LocalBool 159 = 1.
+        apply_explicit_hud_ai_state(&mut runner, kreia_id, NPC_AISTYLE_PARTY_AGGRO);
+        assert_eq!(runner.creature_of(kreia_id).unwrap().data.stats.ai_state, NPC_AISTYLE_PARTY_AGGRO);
+        let vars = runner.server.state(kreia_id).unwrap().locals;
+        assert_ne!(locals::value(&vars, LOCAL_BOOL_AI_STYLE_OVERRIDE, globals::Kind::Boolean), 0);
+
+        // Subsequent ensure_default_jedi_support_ai AND simulated save-load must preserve 9!
+        assert!(!ensure_default_jedi_support_ai(&mut runner, kreia_id));
+        assert_eq!(runner.creature_of(kreia_id).unwrap().data.stats.ai_state, NPC_AISTYLE_PARTY_AGGRO);
+        let mut saved_clone = runner.creature_of(kreia_id).unwrap().data.clone();
+        assert!(!apply_default_jedi_support_ai_to_creature(
+            &mut saved_clone,
+            Some(&vars),
+            Some(NPC_KREIA),
+            0,
+            false
+        ));
+        assert_eq!(saved_clone.stats.ai_state, NPC_AISTYLE_PARTY_AGGRO);
+    }
 
     #[test]
     fn the_huds_queued_tutorial_opens_the_box() {

@@ -77,9 +77,17 @@ fn resref(bytes: &[u8]) -> String {
     String::from_utf8_lossy(&bytes[..end]).to_ascii_lowercase()
 }
 
+/// Entry #132 / #155: upgrades unconfigured (`0`) or un-overridden auto-default Aggressive (`9`)
+/// Force-caster party leaders (Kreia, Consular/Master/Sith Lord/Echo Manipulator) to `Jedi Support`
+/// (`13` / `0x0d`) BEFORE reading `ai_state` and BEFORE `ai_state_fix` can reset `0 -> 9`.
+fn prepare_leader_ai_state(runner: &mut tsl_sim::script::Runner, id: u32) {
+    tsl_sim::party_world::ensure_default_jedi_support_ai(runner, id);
+}
+
 /// The leader's lists, or None without a leader in the area.
 pub fn leader(sim: &mut PlaySim, hostile: Option<HostileAsk>, host: &crate::gui::ResHost) -> Option<Leader> {
     let id = crate::menu_data::party(&sim.runner).first().copied()?;
+    prepare_leader_ai_state(&mut sim.runner, id);
     let o = ObjectId(id);
     // The creature's reads (the client stats mirror the server's: the known powers class by
     // class, the alignment).
@@ -372,7 +380,83 @@ pub(crate) fn usable_kind(sim: &PlaySim, leader: u32, it: &tsl_world::Item, kind
 
 #[cfg(test)]
 mod tests {
-    use super::medical_slot_allowed;
+    use super::{medical_slot_allowed, prepare_leader_ai_state};
+    use tsl_sim::party_world::{
+        CLASS_JEDI_CONSULAR, NPC_AISTYLE_JEDI_SUPPORT, NPC_AISTYLE_PARTY_AGGRO, NPC_KREIA,
+        mark_explicit_ai_style_override,
+    };
+    use tsl_sim::script::Runner;
+    use tsl_sim::server::Server;
+    use tsl_world::ObjectId;
+
+    #[test]
+    fn prepare_leader_ai_state_upgrades_consulars_before_ai_state_fix_and_respects_override() {
+        let mut server = Server::blank_for_test();
+        let masks = tsl_walkmesh::MaterialMasks { walkable: 0, walk_check: 0, line_of_sight: 0, all: 0 };
+        let walkmesh = tsl_walkmesh::Area::new(
+            &tsl_formats::lyt::Layout::default(),
+            tsl_walkmesh::SurfaceMaterials::from_masks(masks),
+            |_| Ok(None),
+        )
+        .unwrap();
+        let mut area = tsl_sim::area::Area::new(tsl_world::Area::new(ObjectId(1)), walkmesh);
+
+        // 1. Fresh Consular Exile PC at ai_state == 0: must upgrade to 13 BEFORE ai_state_fix!
+        let pc_id = 0x7fff_ffffu32;
+        let mut pc = tsl_world::Creature::new(ObjectId(pc_id));
+        pc.stats.is_pc = 1;
+        pc.party_member = 1;
+        pc.stats.abilities = [10, 14, 14, 16, 12, 16];
+        pc.stats.rules.class_count = 1;
+        pc.stats.rules.classes[0].class = CLASS_JEDI_CONSULAR;
+        pc.stats.rules.classes[0].level = 4;
+        area.objects.insert(ObjectId(pc_id), tsl_sim::area::Thing::Creature(Box::new(tsl_sim::area::Creature {
+            data: pc,
+            pathfind: tsl_walkmesh::Walker::new(pc_id, 0.4, 0.4, 1.8),
+        })));
+        area.list.push(ObjectId(pc_id));
+
+        // 2. Loaded save Kreia at un-overridden auto-default ai_state == 9: must upgrade to 13!
+        let kreia_id = 0x100u32;
+        let mut kreia = tsl_world::Creature::new(ObjectId(kreia_id));
+        kreia.object.tag = b"Kreia".to_vec();
+        kreia.party_member = 1;
+        kreia.stats.ai_state = NPC_AISTYLE_PARTY_AGGRO;
+        kreia.stats.abilities = [10, 16, 14, 16, 12, 12];
+        kreia.stats.rules.class_count = 1;
+        kreia.stats.rules.classes[0].class = CLASS_JEDI_CONSULAR;
+        kreia.stats.rules.classes[0].level = 6;
+        area.objects.insert(ObjectId(kreia_id), tsl_sim::area::Thing::Creature(Box::new(tsl_sim::area::Creature {
+            data: kreia,
+            pathfind: tsl_walkmesh::Walker::new(kreia_id, 0.4, 0.4, 1.8),
+        })));
+        area.list.push(ObjectId(kreia_id));
+
+        server.area = Some(area);
+        server.party.creatures = vec![pc_id, kreia_id];
+        server.party.npcs = vec![-1, NPC_KREIA];
+        let mut runner = Runner::new(server, tsl_nwscript::nss::Definitions::parse("").unwrap());
+
+        prepare_leader_ai_state(&mut runner, pc_id);
+        let pc_ai = runner.creature_of(pc_id).unwrap().data.stats.ai_state;
+        assert_eq!(pc_ai, NPC_AISTYLE_JEDI_SUPPORT);
+        assert_eq!(tsl_render::hud_callbacks::ai_state_fix(pc_ai), None);
+
+        prepare_leader_ai_state(&mut runner, kreia_id);
+        let kreia_ai = runner.creature_of(kreia_id).unwrap().data.stats.ai_state;
+        assert_eq!(kreia_ai, NPC_AISTYLE_JEDI_SUPPORT);
+        assert_eq!(tsl_render::hud_callbacks::ai_state_fix(kreia_ai), None);
+
+        // 3. Explicit player override to Aggressive (9) stays 9 across frame-1 prepare!
+        if let Some(tsl_sim::area::Thing::Creature(c)) =
+            runner.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(kreia_id))
+        {
+            c.data.stats.ai_state = NPC_AISTYLE_PARTY_AGGRO;
+        }
+        mark_explicit_ai_style_override(&mut runner, kreia_id);
+        prepare_leader_ai_state(&mut runner, kreia_id);
+        assert_eq!(runner.creature_of(kreia_id).unwrap().data.stats.ai_state, NPC_AISTYLE_PARTY_AGGRO);
+    }
 
     #[test]
     fn repair_kits_are_restricted_to_droid_leaders_and_medpacs_to_human_leaders() {

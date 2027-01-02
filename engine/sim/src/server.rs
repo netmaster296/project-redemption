@@ -1056,6 +1056,7 @@ impl Server {
         server.return_strref = [1, 0x7db3, 0xa488];
         server.party.creatures.push(id);
         server.party.npcs.push(-1);
+        server.apply_party_load_ai_default(&mut c, None, -1);
         server.register_creature(c, None);
         Ok(server)
     }
@@ -1386,7 +1387,8 @@ impl Server {
         }
         log.push(format!("{how}: CreateParty's INVENTORY.res: {} party items made anew, possessed by the player {:#x}", self.party.items.len(), player.0));
         self.sync_effect_counter();
-        for (i, (c, npc, vars)) in creatures.into_iter().enumerate() {
+        for (i, (mut c, npc, vars)) in creatures.into_iter().enumerate() {
+            self.apply_party_load_ai_default(&mut c, vars.as_ref(), npc);
             let id = c.object.id.0;
             // Only a member has a spot of CreateParty's; the player, first, is not made by it.
             if npc >= 0 && i > 0 {
@@ -1916,7 +1918,8 @@ impl Server {
             }
         }
         self.sync_effect_counter();
-        for (c, is_player, npc, vars) in creatures {
+        for (mut c, is_player, npc, vars) in creatures {
+            self.apply_party_load_ai_default(&mut c, vars.as_ref(), npc);
             let id = c.object.id.0;
             // Only a member has a spot of CreateParty's, the player not.
             if npc >= 0 && !is_player && self.load != LoadKind::Save {
@@ -1930,6 +1933,28 @@ impl Server {
         let mut note = |id: ObjectId, _: u8, tag: &[u8]| self.module.tags.add(tag, id.0);
         note_items(&mut note, &items);
         Ok(())
+    }
+
+    /// Entry #132 / #155: applies default `Jedi Support` (`13` / `0x0d`) AI to newly created,
+    /// loaded, or carried party members (Kreia, Consular-trained Disciple/Mikal, and Force-caster
+    /// Exile PCs) when `ai_state` is unconfigured (`0`) or un-overridden auto-default Aggressive
+    /// (`9`), strictly honoring explicit overrides (`LOCAL_BOOL_AI_STYLE_OVERRIDE = 159`) and
+    /// `classic_vanilla_only`.
+    pub(crate) fn apply_party_load_ai_default(
+        &self,
+        c: &mut tsl_world::Creature,
+        vars: Option<&locals::Image>,
+        npc: i32,
+    ) -> bool {
+        let pr_und = crate::party_world::undivided_prestige_global(self);
+        let npc_slot = (npc >= 0).then_some(npc);
+        crate::party_world::apply_default_jedi_support_ai_to_creature(
+            c,
+            vars,
+            npc_slot,
+            pr_und,
+            self.classic_vanilla_only,
+        )
     }
 
     /// The creature an availnpcN.utc holds, made anew as the game makes a party member: it
@@ -2437,5 +2462,57 @@ mod stacking_tests {
         assert!(!classic_wm.position_walkable([tsf_p[0], tsf_p[1], tsf_p[2] + 0.3]).unwrap_or(false));
         let yard_p = crate::citadel_hangar_shop::YARD_ENTRY_POS;
         assert!(!classic_wm.position_walkable([yard_p[0], yard_p[1], yard_p[2] + 0.3]).unwrap_or(false));
+    }
+
+    #[test]
+    fn party_load_ai_defaults_upgrade_kreia_and_respect_explicit_override() {
+        use crate::party_world::{
+            CLASS_JEDI_CONSULAR, CLASS_JEDI_MASTER, CLASS_JEDI_SENTINEL,
+            LOCAL_BOOL_AI_STYLE_OVERRIDE, NPC_AISTYLE_JEDI_SUPPORT, NPC_AISTYLE_PARTY_AGGRO,
+            NPC_KREIA,
+        };
+
+        let mut s = Server::blank_for_test();
+        let key = crate::undivided_prestige::GLOBAL_UND_PRESTIGE.as_bytes();
+        let _ = globals::add(&mut s.globals, key, globals::KIND_NUMBER);
+        globals::set_value_number(&mut s.globals, key, 3); // Echo Manipulator Exile
+
+        // 1. Loaded Kreia save where CSWGuiScriptSelect previously auto-fixed 0 -> 9 (LocalBool 159 == 0)
+        let mut kreia = tsl_world::Creature::new(ObjectId(0x10));
+        kreia.object.tag = b"Kreia".to_vec();
+        kreia.stats.ai_state = NPC_AISTYLE_PARTY_AGGRO;
+        kreia.stats.abilities = [10, 16, 14, 16, 12, 12];
+        kreia.stats.rules.class_count = 1;
+        kreia.stats.rules.classes[0].class = CLASS_JEDI_CONSULAR;
+        kreia.stats.rules.classes[0].level = 8;
+        let fresh_vars = [0u8; locals::SIZE];
+        assert!(s.apply_party_load_ai_default(&mut kreia, Some(&fresh_vars), NPC_KREIA));
+        assert_eq!(kreia.stats.ai_state, NPC_AISTYLE_JEDI_SUPPORT);
+
+        // 2. Loaded Kreia save with explicit player Aggressive override (LocalBool 159 == 1) -> stays 9!
+        kreia.stats.ai_state = NPC_AISTYLE_PARTY_AGGRO;
+        let mut overridden = [0u8; locals::SIZE];
+        locals::set(&mut overridden, LOCAL_BOOL_AI_STYLE_OVERRIDE, 1, globals::Kind::Boolean);
+        assert!(!s.apply_party_load_ai_default(&mut kreia, Some(&overridden), NPC_KREIA));
+        assert_eq!(kreia.stats.ai_state, NPC_AISTYLE_PARTY_AGGRO);
+
+        // 3. Loaded Echo Manipulator Exile PC at unconfigured 0 -> upgrades to 13!
+        let mut pc = tsl_world::Creature::new(ObjectId(0x20));
+        pc.stats.is_pc = 1;
+        pc.stats.ai_state = 0;
+        pc.stats.abilities = [12, 14, 14, 16, 12, 16];
+        pc.stats.rules.class_count = 2;
+        pc.stats.rules.classes[0].class = CLASS_JEDI_SENTINEL;
+        pc.stats.rules.classes[0].level = 15;
+        pc.stats.rules.classes[1].class = CLASS_JEDI_MASTER;
+        pc.stats.rules.classes[1].level = 1;
+        assert!(s.apply_party_load_ai_default(&mut pc, None, -1));
+        assert_eq!(pc.stats.ai_state, NPC_AISTYLE_JEDI_SUPPORT);
+
+        // 4. Classic vanilla mode leaves loaded Kreia at 9 untouched!
+        s.classic_vanilla_only = true;
+        kreia.stats.ai_state = NPC_AISTYLE_PARTY_AGGRO;
+        assert!(!s.apply_party_load_ai_default(&mut kreia, Some(&fresh_vars), NPC_KREIA));
+        assert_eq!(kreia.stats.ai_state, NPC_AISTYLE_PARTY_AGGRO);
     }
 }
