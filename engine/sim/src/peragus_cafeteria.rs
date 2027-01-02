@@ -70,6 +70,7 @@ pub mod core {
         pub facing_rad: f32,
         pub base_hp: i16,
         pub natural_ac: u8,
+        pub droid_level: u8,
         pub challenge_rating: f32,
         pub strength: u8,
         pub dexterity: u8,
@@ -111,6 +112,7 @@ pub mod core {
             facing_rad: -2.45,
             base_hp: 46,
             natural_ac: 4,
+            droid_level: 4,
             challenge_rating: 3.0,
             strength: 14,
             dexterity: 12,
@@ -124,6 +126,7 @@ pub mod core {
             facing_rad: 2.35,
             base_hp: 34,
             natural_ac: 3,
+            droid_level: 3,
             challenge_rating: 2.5,
             strength: 12,
             dexterity: 14,
@@ -137,6 +140,7 @@ pub mod core {
             facing_rad: -1.45,
             base_hp: 38,
             natural_ac: 3,
+            droid_level: 3,
             challenge_rating: 2.5,
             strength: 12,
             dexterity: 14,
@@ -350,6 +354,10 @@ const APP_MINING_DROID_MK1: u16 = 460;
 const APP_MINING_DROID_MK2: u16 = 583;
 const SOUNDSET_MINING_DROID: u16 = 23;
 const RACE_DROID: u16 = 5;
+/// `classes.2da` row `6`: `CombatDroid` (required so save-reload never rejects with `NO_CLASSES`).
+const CLASS_COMBAT_DROID: u8 = 6;
+const GENDER_NONE: u8 = 2;
+const ALIGNMENT_NEUTRAL: u16 = 50;
 const BODY_BAG_DROID_REMAINS: u8 = 4;
 const FACTION_HOSTILE_1: u32 = 1;
 const FACTION_STANDARD_NEUTRAL: u32 = 5;
@@ -893,6 +901,9 @@ fn spawn_hardened_droid(runner: &mut Runner, spec: &HardenedDroidSpec) -> bool {
     c.stats.appearance_type = appearance;
     c.appearance.appearance_type = appearance;
     c.stats.race = RACE_DROID;
+    c.stats.gender = GENDER_NONE;
+    c.stats.good_evil = ALIGNMENT_NEUTRAL;
+    c.stats.base_alignment = ALIGNMENT_NEUTRAL;
     c.stats.faction = FACTION_HOSTILE_1;
     c.sound_set = SOUNDSET_MINING_DROID;
     c.body_bag = BODY_BAG_DROID_REMAINS;
@@ -902,7 +913,14 @@ fn spawn_hardened_droid(runner: &mut Runner, spec: &HardenedDroidSpec) -> bool {
     c.current_hit_points_read = spec.base_hp;
     c.stats.natural_ac = spec.natural_ac;
     c.stats.challenge_rating = spec.challenge_rating.to_bits();
-    c.stats.abilities = [spec.strength, spec.dexterity, spec.constitution, 10, 10, 8];
+    // Populate `CombatDroid` class so saved creatures write a non-empty `ClassList` (never
+    // rejected with `NO_CLASSES = 0x5f6` on reload) and compute real BAB / saving throws.
+    c.stats.rules.class_count = 1;
+    c.stats.rules.classes[0].class = CLASS_COMBAT_DROID;
+    c.stats.rules.classes[0].level = spec.droid_level;
+    // GFF ability order (`tsl_world::creature::ABILITIES`): [Str, Dex, Int, Wis, Con, Cha].
+    c.stats.abilities = [spec.strength, spec.dexterity, 10, 10, spec.constitution, 8];
+    // RulesStats modifier order (`tsl_rules::Ability`): [Str, Dex, Con, Int, Wis, Cha].
     c.stats.rules.ability_modifiers = [
         ability_mod(spec.strength),
         ability_mod(spec.dexterity),
@@ -1285,6 +1303,64 @@ mod tests {
     }
 
     #[test]
+    fn hardened_droids_survive_save_reload_gff_roundtrip_without_no_classes() {
+        let mut r = synthetic_runner_for("105per");
+        assert_eq!(ensure_module_spawns(&mut r), 4);
+
+        let pos_fn = |_: ObjectId| None;
+        let ctx = tsl_world::save::objects::Ctx {
+            rules: &r.server.rules,
+            carried: None,
+            whole: true,
+            inventory: true,
+            position_of: &pos_fn,
+            level_records: Some(false),
+        };
+        for spec in &CAFETERIA_DROID_SPECS {
+            let cid = find_creature_by_tag(&r, spec.tag.as_bytes()).expect("droid spawned");
+            let c = r.creature_of(cid).expect("droid creature");
+            // Verify exact GFF [Str, Dex, Int, Wis, Con, Cha] vs Rules [Str, Dex, Con, Int, Wis, Cha] layout.
+            assert_eq!(c.data.stats.abilities[0], spec.strength);
+            assert_eq!(c.data.stats.abilities[1], spec.dexterity);
+            assert_eq!(c.data.stats.abilities[2], 10, "{} Int must be 10 (not Con)", spec.tag);
+            assert_eq!(c.data.stats.abilities[4], spec.constitution, "{} Con must be in slot 4", spec.tag);
+            assert_eq!(
+                c.data.stats.rules.ability_modifiers[2],
+                ability_mod(spec.constitution)
+            );
+            assert_eq!(c.data.stats.rules.class_count, 1);
+            assert_eq!(c.data.stats.rules.classes[0].class, CLASS_COMBAT_DROID);
+            assert_eq!(c.data.stats.rules.classes[0].level, spec.droid_level);
+            assert_eq!(c.data.stats.gender, GENDER_NONE);
+            assert_eq!(c.data.stats.good_evil, ALIGNMENT_NEUTRAL);
+            assert_eq!(c.data.stats.base_alignment, ALIGNMENT_NEUTRAL);
+
+            // Real GFF save -> reload roundtrip proving `read_stats` returns `0` (`!= NO_CLASSES 0x5f6`).
+            // (`Server::blank_for_test` has empty synthetic 2DAs; live retail `classes.2da` is verified
+            // in `live_105per_walkmesh_grounding_clearance_and_real_kill_xp`.)
+            let mut out = tsl_world::save::gff::Out::new(0);
+            c.data.save_stats(&mut out, &ctx);
+            let bytes = tsl_world::save::gff::write_gff(b"UTC ", &out);
+            let gff = tsl_world::gff::File::new(&bytes).expect("valid saved UTC GFF");
+            let mut reloaded = tsl_world::Creature::new(ObjectId(0x9000));
+            let err = reloaded.read_stats(&gff, 0, &tsl_world::NoTalk, &tsl_world::NoRules);
+            assert_eq!(
+                err, 0,
+                "saved {} must reload with err == 0 (never NO_CLASSES 0x5f6), got {err:#x}",
+                spec.tag
+            );
+            assert_eq!(reloaded.stats.rules.class_count, 1);
+            assert_eq!(reloaded.stats.rules.classes[0].class, CLASS_COMBAT_DROID);
+            assert_eq!(reloaded.stats.rules.classes[0].level, spec.droid_level);
+            assert_eq!(reloaded.stats.abilities[2], 10);
+            assert_eq!(reloaded.stats.abilities[4], spec.constitution);
+            assert_eq!(reloaded.stats.gender, GENDER_NONE);
+            assert_eq!(reloaded.stats.good_evil, ALIGNMENT_NEUTRAL);
+            assert_eq!(reloaded.object.max_hp, spec.base_hp as u32);
+        }
+    }
+
+    #[test]
     fn salvage_and_forensic_scripts_are_idempotent_exile_only_and_zero_rep() {
         let mut r = synthetic_runner_for("105per");
         assert_eq!(ensure_module_spawns(&mut r), 4);
@@ -1434,6 +1510,35 @@ mod tests {
             assert_eq!(c.data.stats.is_pc, 0, "{} must have is_pc == 0", spec.tag);
             assert_eq!(c.data.stats.race, RACE_DROID);
             assert_eq!(c.data.stats.faction, FACTION_HOSTILE_1);
+            assert_eq!(c.data.stats.rules.class_count, 1);
+            assert_eq!(c.data.stats.rules.classes[0].class, CLASS_COMBAT_DROID);
+            assert_eq!(c.data.stats.rules.classes[0].level, spec.droid_level);
+            assert_eq!(c.data.stats.abilities[2], 10);
+            assert_eq!(c.data.stats.abilities[4], spec.constitution);
+            // Also verify GFF save/reload against LIVE retail 2DA rules (`classes.2da` row 6)!
+            let pos_fn = |_: ObjectId| None;
+            let ctx = tsl_world::save::objects::Ctx {
+                rules: &r.server.rules,
+                carried: None,
+                whole: true,
+                inventory: true,
+                position_of: &pos_fn,
+                level_records: Some(false),
+            };
+            let mut out = tsl_world::save::gff::Out::new(0);
+            c.data.save_stats(&mut out, &ctx);
+            let bytes = tsl_world::save::gff::write_gff(b"UTC ", &out);
+            let gff = tsl_world::gff::File::new(&bytes).expect("valid live UTC GFF");
+            let mut reloaded = tsl_world::Creature::new(ObjectId(0x9100));
+            let err = reloaded.read_stats(&gff, 0, &tsl_world::NoTalk, &r.server.rules);
+            assert_eq!(
+                err, 0,
+                "live saved {} must reload cleanly against retail classes.2da (got {err:#x})",
+                spec.tag
+            );
+            assert_eq!(reloaded.stats.rules.class_count, 1);
+            assert_eq!(reloaded.stats.rules.classes[0].class, CLASS_COMBAT_DROID);
+            assert_eq!(reloaded.stats.rules.classes[0].level, spec.droid_level);
             assert!(!c.data.equipment.is_empty(), "{} must have an equipped weapon", spec.tag);
             assert!(!c.data.inventory.is_empty(), "{} must carry droppable salvage", spec.tag);
             let pos = c.data.object.position();
