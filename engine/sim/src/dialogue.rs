@@ -714,6 +714,7 @@ pub fn run_vm(runner: &mut Runner, observer: &mut dyn Observer, name: &[u8], obj
         .or_else(|| crate::companion_cycles::run_custom_dialogue_script(runner, &name, object))
         .or_else(|| crate::early_wisint_checks::run_custom_dialogue_script(runner, &name, object))
         .or_else(|| crate::oppose_force::run_custom_dialogue_script(runner, &name, object))
+        .or_else(|| crate::peragus_cafeteria::run_custom_dialogue_script(runner, &name, object))
         .or_else(|| {
             let hooks = runner.server.dialogue.custom_script_hooks.clone();
             for hook in hooks {
@@ -750,6 +751,7 @@ pub fn run_vm(runner: &mut Runner, observer: &mut dyn Observer, name: &[u8], obj
         || crate::kreia_telepathy::run_custom_object_script(runner, &name, object)
         || crate::cycles_echoes::run_custom_object_script(runner, &name, object)
         || crate::dual_companions::run_custom_object_script(runner, &name, object)
+        || crate::peragus_cafeteria::run_custom_object_script(runner, &name, object)
     {
         runner.server.dialogue.notes.push(Note::Script { name, object, ran: 1, result: None });
         return 1;

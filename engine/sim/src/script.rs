@@ -450,6 +450,7 @@ impl Runner {
             || crate::kreia_telepathy::run_custom_object_script(self, &name, self_object)
             || crate::cycles_echoes::run_custom_object_script(self, &name, self_object)
             || crate::dual_companions::run_custom_object_script(self, &name, self_object)
+            || crate::peragus_cafeteria::run_custom_object_script(self, &name, self_object)
         {
             return Some(Ok(()));
         }
