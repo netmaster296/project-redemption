@@ -793,14 +793,18 @@ fn matches_plot_keyholder(module_lower: &str, tag: &str) -> Option<(SeveredThrea
         "204_habat" | "203_moza" | "moza" => Some((SeveredThreadId::CitadelIthorian, false)),
         // Citadel Station Czerka Executive (unarmed executive -> 0 XP)
         "203_lorso" => Some((SeveredThreadId::CitadelCzerka, false)),
-        // Citadel Station TSF Command (armed security officers -> real combat XP)
-        "202_gren" | "203_gren" | "pr_tsf_korr" => {
+        // Citadel Station TSF Command (armed security officers -> real combat XP; incl. 201tel `201_Gren`)
+        "201_gren" | "202_gren" | "203_gren" | "pr_tsf_korr" => {
             Some((SeveredThreadId::CitadelTsfCommand, true))
         }
         // Citadel Station non-hostile merchant/fence (Samhan; Slusk & Luxa are vanilla hostile bosses!)
         "samhan" => Some((SeveredThreadId::CitadelExchange, false)),
-        // Nar Shaddaa non-hostile dock mechanic (Chano; Saquesh `overseer` is a vanilla hostile boss!)
-        "chano" if module_lower == "301nar" => {
+        // Nar Shaddaa non-hostile keyholders verified against retail 302nar_s.rim & 303nar_s.rim
+        // (Saquesh `overseer` is a vanilla hostile boss!)
+        "hussef" if module_lower == "302nar" => {
+            Some((SeveredThreadId::NarShaddaaRefugeeBoss, false))
+        }
+        "chano" | "fassa" if module_lower == "303nar" => {
             Some((SeveredThreadId::NarShaddaaRefugeeBoss, false))
         }
         // Onderon Iziz Starport Authority (Port Master unarmed; Bostuco armed captain)
@@ -811,6 +815,18 @@ fn matches_plot_keyholder(module_lower: &str, tag: &str) -> Option<(SeveredThrea
         "npc_zherron" => Some((SeveredThreadId::DantooineKhoonda, true)),
         _ => None,
     }
+}
+
+/// Returns `true` when killing a normally non-hostile keyholder occurs during legal vanilla quest
+/// combat (Lieutenant Grenn's TSF sting against Samhan, the Iziz Civil War battle against Captain
+/// Bostuco, or an Azkul-side Khoonda assault against Captain Zherron). Enforced identically in
+/// BOTH `classify_creature` and `poll_and_reconcile` so Light-Side / vanilla quest combat is
+/// never punished even after `OnApplyDeath` mutates the corpse's faction.
+fn is_legal_story_combat(runner: &Runner, tag: &str) -> bool {
+    (tag == "samhan" && faction_bridge::read_global_any(runner, "200TEL_Sting") >= 8)
+        || (tag == "bostuco" && faction_bridge::read_global_any(runner, "500OND_Civil_War") >= 1)
+        || (tag == "npc_zherron"
+            && faction_bridge::read_global_any(runner, "602DAN_Redeem_Bad") >= 1)
 }
 
 fn is_known_hostile_combatant_tag(tag: &str, tpl: &str) -> bool {
@@ -907,20 +923,13 @@ pub fn classify_creature(
         return KillVictimClass::SecurityResponder;
     }
     let module = active_module_lower(runner);
-    if let Some((thread, armed_combatant)) = matches_plot_keyholder(&module, &tag) {
-        // Never penalize legal vanilla quest combat (Grenn's Samhan sting or Iziz Civil War).
-        let legal_story_combat = (tag == "samhan"
-            && faction_at_death == FACTION_HOSTILE_1
-            && faction_bridge::read_global_any(runner, "200TEL_Sting") >= 8)
-            || (tag == "bostuco"
-                && faction_at_death == FACTION_HOSTILE_1
-                && faction_bridge::read_global_any(runner, "500OND_Civil_War") >= 1);
-        if !legal_story_combat {
-            return KillVictimClass::PlotKeyholder {
-                thread,
-                armed_combatant,
-            };
-        }
+    if let Some((thread, armed_combatant)) = matches_plot_keyholder(&module, &tag)
+        && !is_legal_story_combat(runner, &tag)
+    {
+        return KillVictimClass::PlotKeyholder {
+            thread,
+            armed_combatant,
+        };
     }
     if hub_jurisdiction_for_module(&module) == HubJurisdiction::Unregulated {
         return KillVictimClass::StandardCombatant;
@@ -928,17 +937,19 @@ pub fn classify_creature(
     if is_known_hostile_combatant_tag(&tag, &conv) {
         return KillVictimClass::StandardCombatant;
     }
-    if is_known_unarmed_civilian_tag(&tag, &conv) {
-        return KillVictimClass::UnarmedCivilian;
-    }
     let unarmed = !creature_has_equipped_weapon(&c.data);
     let non_hostile_faction = matches!(
         faction_at_death,
         FACTION_FRIENDLY_1 | FACTION_COMMONER | FACTION_STANDARD_NEUTRAL
     );
-    // Strictly require non-hostile faction so `FACTION_HOSTILE_1` enemies (even brawlers or
-    // `cr <= 0.0` hostiles) are NEVER misclassified as unarmed civilians.
-    if unarmed && non_hostile_faction {
+    let is_hostile_faction = matches!(faction_at_death, FACTION_HOSTILE_1 | 3 | 8);
+    // Strictly require BOTH unarmed AND non-hostile faction for both generic civilians and
+    // known civilian/species prefixes so armed or hostile enemies sharing those prefixes
+    // (e.g. `n_duros`, `c_ithorian`, `n_comm`, `al_twilek`) ALWAYS grant real combat XP.
+    if unarmed
+        && !is_hostile_faction
+        && (non_hostile_faction || is_known_unarmed_civilian_tag(&tag, &conv))
+    {
         return KillVictimClass::UnarmedCivilian;
     }
     KillVictimClass::StandardCombatant
@@ -2104,6 +2115,9 @@ pub fn poll_and_reconcile(runner: &mut Runner) -> usize {
                         return None;
                     }
                     let tag = tag_lower(&c.data);
+                    if is_legal_story_combat(runner, &tag) {
+                        return None;
+                    }
                     let (thread, _) = matches_plot_keyholder(&module, &tag)?;
                     (!is_thread_severed(&runner.server, thread)).then_some((oid.0, thread))
                 })
@@ -2650,9 +2664,13 @@ mod tests {
         };
         let defs = crate::script::definitions(&game).expect("definitions");
         for &(module, expected_plot_tag) in &[
+            ("201tel", "201_gren"),
             ("202tel", "202_gren"),
             ("204tel", "204_habat"),
             ("209tel", "203_lorso"),
+            ("302nar", "hussef"),
+            ("303nar", "chano"),
+            ("303nar", "fassa"),
             ("501ond", "port_master"),
             ("602dan", "npc_terena"),
         ] {
@@ -2917,5 +2935,107 @@ mod tests {
         assert_eq!(run_custom_dialogue_script(&mut r_gate, S_ACT_DOCK_063, 0), Some(None));
         assert_eq!(r_gate.server.presentation.move_to_module, 0);
         assert_eq!(get_telos_dock_port(&r_gate.server), TelosDockPort::TsfDocking126);
+
+        // 5. Entry #125 Blocker #2: Legal vanilla quest combat (Grenn's Samhan sting & Iziz Civil War
+        //    against Bostuco) MUST NOT trigger penalties in EITHER `classify_creature` OR `poll_and_reconcile`
+        //    (even after death mutates faction to 0/5)!
+        let mut r_sting = make_test_runner("202tel", 500);
+        let pc_s = exile_pc(&r_sting).unwrap();
+        set_retail_global_if_below(&mut r_sting, "200TEL_Sting", 8);
+        let samhan = spawn_dummy_npc(&mut r_sting, "Samhan", "samhan", FACTION_HOSTILE_1, 4.0, true);
+        assert_eq!(
+            classify_creature(&r_sting, samhan, FACTION_HOSTILE_1),
+            KillVictimClass::StandardCombatant
+        );
+        assert_eq!(
+            on_creature_killed_by_party(&mut r_sting, samhan, FACTION_HOSTILE_1, pc_s),
+            KillXpPolicy::NormalCombatXp
+        );
+        if let Some(Thing::Creature(c)) = r_sting
+            .server
+            .area
+            .as_mut()
+            .unwrap()
+            .objects
+            .get_mut(&ObjectId(samhan))
+        {
+            c.data.object.current_hp = 0;
+            c.data.stats.faction = 0; // post-death faction mutation
+        }
+        assert_eq!(poll_and_reconcile(&mut r_sting), 0);
+        assert_eq!(get_threads_cut_mask(&r_sting.server), 0);
+        assert_eq!(get_hub_heat(&r_sting.server), 0);
+        assert_eq!(get_rep(&r_sting, FactionId::Exchange), 0);
+
+        let mut r_ond = make_test_runner("502ond", 500);
+        let pc_o = exile_pc(&r_ond).unwrap();
+        set_retail_global_if_below(&mut r_ond, "500OND_Civil_War", 1);
+        let bostuco =
+            spawn_dummy_npc(&mut r_ond, "bostuco", "bostuco", FACTION_HOSTILE_1, 8.0, true);
+        assert_eq!(
+            classify_creature(&r_ond, bostuco, FACTION_HOSTILE_1),
+            KillVictimClass::StandardCombatant
+        );
+        assert_eq!(
+            on_creature_killed_by_party(&mut r_ond, bostuco, FACTION_HOSTILE_1, pc_o),
+            KillXpPolicy::NormalCombatXp
+        );
+        if let Some(Thing::Creature(c)) = r_ond
+            .server
+            .area
+            .as_mut()
+            .unwrap()
+            .objects
+            .get_mut(&ObjectId(bostuco))
+        {
+            c.data.object.current_hp = 0;
+            c.data.stats.faction = 0;
+        }
+        assert_eq!(poll_and_reconcile(&mut r_ond), 0);
+        assert_eq!(get_threads_cut_mask(&r_ond.server), 0);
+        assert_eq!(get_hub_heat(&r_ond.server), 0);
+        assert_eq!(get_rep(&r_ond, FactionId::OnderonRoyalists), 0);
+        assert_eq!(get_rep(&r_ond, FactionId::Republic), 0);
+
+        // 6. Entry #125 Blocker #3: Hostile or armed NPCs sharing civilian prefixes (`n_duros`,
+        //    `c_ithorian`, `n_comm`, `al_twilek`) MUST classify as StandardCombatant (real XP),
+        //    and retail tags `201_Gren` (`201tel`), `Hussef` (`302nar`), `chano`/`Fassa` (`303nar`)
+        //    MUST classify as PlotKeyholder!
+        let mut r_pref = make_test_runner("202tel", 500);
+        let hostile_duros =
+            spawn_dummy_npc(&mut r_pref, "n_duros001", "", FACTION_HOSTILE_1, 4.0, true);
+        let hostile_ith =
+            spawn_dummy_npc(&mut r_pref, "c_ithorian005", "", FACTION_HOSTILE_1, 4.0, false);
+        let armed_comm =
+            spawn_dummy_npc(&mut r_pref, "n_comm_guard", "", FACTION_STANDARD_NEUTRAL, 4.0, true);
+        assert_eq!(
+            classify_creature(&r_pref, hostile_duros, FACTION_HOSTILE_1),
+            KillVictimClass::StandardCombatant
+        );
+        assert_eq!(
+            classify_creature(&r_pref, hostile_ith, FACTION_HOSTILE_1),
+            KillVictimClass::StandardCombatant
+        );
+        assert_eq!(
+            classify_creature(&r_pref, armed_comm, FACTION_STANDARD_NEUTRAL),
+            KillVictimClass::StandardCombatant
+        );
+
+        for &(module, tag, expected_thread) in &[
+            ("201tel", "201_Gren", SeveredThreadId::CitadelTsfCommand),
+            ("302nar", "Hussef", SeveredThreadId::NarShaddaaRefugeeBoss),
+            ("303nar", "chano", SeveredThreadId::NarShaddaaRefugeeBoss),
+            ("303nar", "Fassa", SeveredThreadId::NarShaddaaRefugeeBoss),
+        ] {
+            let mut rm = make_test_runner(module, 500);
+            let npc = spawn_dummy_npc(&mut rm, tag, "", FACTION_STANDARD_NEUTRAL, 3.0, false);
+            assert!(
+                matches!(
+                    classify_creature(&rm, npc, FACTION_STANDARD_NEUTRAL),
+                    KillVictimClass::PlotKeyholder { thread, .. } if thread == expected_thread
+                ),
+                "{module}/{tag} must classify as PlotKeyholder({expected_thread:?})"
+            );
+        }
     }
 }
