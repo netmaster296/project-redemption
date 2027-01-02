@@ -600,6 +600,45 @@ pub fn next_upgrade_cost(runner: &Runner, slot: VehicleUpgradeSlot) -> Option<(u
     Some((cur + 1, cost))
 }
 
+/// Installs the next subsystem upgrade tier for `slot` at Module 074 Yard, applying BOTH
+/// Citadel Trade Hub prosperity discount AND Daro Talin's Persuade haggle discount (`PR_DARO_HAGGLE`)
+/// so displayed, checked, and charged costs match 1:1.
+pub fn purchase_upgrade_at_yard(
+    runner: &mut Runner,
+    slot: VehicleUpgradeSlot,
+) -> Result<(u8, u32), CitadelPurchaseError> {
+    ensure_globals(runner);
+    let mut st = read_orbital_state(runner);
+    if !st.owns_any_personal_vehicle() {
+        return Err(CitadelPurchaseError::NoPersonalVehicleOwned);
+    }
+    let Some((next_tier, cost)) = next_upgrade_cost(runner, slot) else {
+        return Err(CitadelPurchaseError::AlreadyMaxTier);
+    };
+    let gold = pc_credits(runner);
+    if gold < cost {
+        return Err(CitadelPurchaseError::InsufficientCredits {
+            required: cost,
+            available: gold,
+        });
+    }
+    if !adjust_pc_credits(runner, -(cost as i32)) {
+        return Err(CitadelPurchaseError::InsufficientCredits {
+            required: cost,
+            available: gold,
+        });
+    }
+    match slot {
+        VehicleUpgradeSlot::Engine => st.upgrades.engine_tier = next_tier,
+        VehicleUpgradeSlot::Weapon => st.upgrades.weapon_tier = next_tier,
+        VehicleUpgradeSlot::Shield => st.upgrades.shield_tier = next_tier,
+        VehicleUpgradeSlot::Ecm => st.upgrades.ecm_tier = next_tier,
+    }
+    write_orbital_state(runner, &st);
+    register_dialogues(runner);
+    Ok((next_tier, cost))
+}
+
 fn can_buy_vehicle_now(runner: &Runner, vehicle: OrbitalVehicleId) -> bool {
     let st = read_orbital_state(runner);
     if st.owns_vehicle(vehicle) || !st.meets_vehicle_standing(vehicle) {
@@ -1742,25 +1781,21 @@ pub fn run_custom_dialogue_script(
             Some(None)
         }
 
-        // --- Subsystem Upgrade Actions ---
+        // --- Subsystem Upgrade Actions (apply BOTH prosperity & Daro Persuade haggle discounts!) ---
         S_ACT_UP_ENG => {
-            let _ = citadel_orbital::purchase_upgrade(runner, VehicleUpgradeSlot::Engine);
-            register_dialogues(runner);
+            let _ = purchase_upgrade_at_yard(runner, VehicleUpgradeSlot::Engine);
             Some(None)
         }
         S_ACT_UP_WPN => {
-            let _ = citadel_orbital::purchase_upgrade(runner, VehicleUpgradeSlot::Weapon);
-            register_dialogues(runner);
+            let _ = purchase_upgrade_at_yard(runner, VehicleUpgradeSlot::Weapon);
             Some(None)
         }
         S_ACT_UP_SHD => {
-            let _ = citadel_orbital::purchase_upgrade(runner, VehicleUpgradeSlot::Shield);
-            register_dialogues(runner);
+            let _ = purchase_upgrade_at_yard(runner, VehicleUpgradeSlot::Shield);
             Some(None)
         }
         S_ACT_UP_ECM => {
-            let _ = citadel_orbital::purchase_upgrade(runner, VehicleUpgradeSlot::Ecm);
-            register_dialogues(runner);
+            let _ = purchase_upgrade_at_yard(runner, VehicleUpgradeSlot::Ecm);
             Some(None)
         }
 
@@ -3209,6 +3244,33 @@ mod tests {
         let p3 = effective_shop_vehicle_price(&r, OrbitalVehicleId::CorellianCx9);
         assert!(p3 < p2 && daro_haggle_discount_pct(&r) == 15);
         assert_eq!(run_custom_dialogue_script(&mut r, S_CHK_HAG_3, 0), Some(Some(0)));
+
+        // 3b. Verify haggled upgrade price matches displayed == checked == charged 1:1 even when
+        //     `pc_credits == haggled_cost < unhaggled_cost` (no silent failure & no overcharge!).
+        assert!(purchase_vehicle_at_yard(&mut r, OrbitalVehicleId::CzerkaTs40).is_ok());
+        let unhaggled_eng = VehicleUpgrades::next_tier_cost(0).unwrap();
+        let (next_t, haggled_eng) = next_upgrade_cost(&r, VehicleUpgradeSlot::Engine).unwrap();
+        assert_eq!(next_t, 1);
+        assert!(
+            haggled_eng < unhaggled_eng,
+            "15% haggle must discount Engine tier 1 ({haggled_eng} < {unhaggled_eng})"
+        );
+        // Set exact credit balance equal to haggled_eng (< unhaggled_eng)!
+        let cur_gold = pc_credits(&r);
+        let _ = adjust_pc_credits(&mut r, (haggled_eng as i32) - (cur_gold as i32));
+        assert_eq!(pc_credits(&r), haggled_eng);
+        assert_eq!(run_custom_dialogue_script(&mut r, S_CHK_UP_ENG, 0), Some(Some(1)));
+        run_custom_dialogue_script(&mut r, S_ACT_UP_ENG, 0);
+        assert_eq!(
+            read_orbital_state(&r).upgrades.engine_tier,
+            1,
+            "S_ACT_UP_ENG must install upgrade when pc_credits == haggled_eng < unhaggled_eng"
+        );
+        assert_eq!(
+            pc_credits(&r),
+            0,
+            "S_ACT_UP_ENG must charge exact haggled_eng (zero overcharge)"
+        );
 
         // 4. Rule 13: Verify 5 separate vehicle chunks (E1..E5) + Kreia commentary (E6) + Bao-Dur (E9)!
         let mech = build_mechanic_dlg(&r, &read_orbital_state(&r));

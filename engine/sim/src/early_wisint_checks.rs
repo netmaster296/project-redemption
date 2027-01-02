@@ -846,8 +846,12 @@ fn can_trigger_spec(runner: &Runner, spec: &EarlyCheckSpec) -> bool {
     {
         return false;
     }
-    // Slot 0 (Peragus Kreia culprit deduction): strictly BEFORE HK-50 reveals himself!
-    if spec.slot == 0 && read_global_any(runner, "101PER_HK50_Spawned") > 0 {
+    // Slot 0 (Peragus Kreia culprit deduction): strictly BEFORE meeting or fighting HK-50
+    // (suppress once either `103PER_Talk_HK50 > 0` in Fuel Depot OR `101PER_HK50_Spawned > 0`!).
+    if spec.slot == 0
+        && (read_global_any(runner, "101PER_HK50_Spawned") > 0
+            || read_global_any(runner, "103PER_Talk_HK50") > 0)
+    {
         return false;
     }
     true
@@ -1821,7 +1825,14 @@ mod tests {
         assert_eq!(run_custom_dialogue_script(&mut r_int, "pr_ew_c0", npc_i), Some(Some(0)));
         r_int.server.party.controlled = Some(pc_i);
 
-        // Once HK-50 has already spawned (`101PER_HK50_Spawned = 1`), Slot 0 closes cleanly!
+        // Once HK-50 has already been met in 103per (`103PER_Talk_HK50 = 1`) OR ambushed in 101per
+        // (`101PER_HK50_Spawned = 1`), Slot 0 closes cleanly (both cond & commit)!
+        write_raw_u8(&mut r_int, "103PER_Talk_HK50", 1);
+        assert_eq!(run_custom_dialogue_script(&mut r_int, "pr_ew_c0", npc_i), Some(Some(0)));
+        assert_eq!(run_custom_dialogue_script(&mut r_int, "pr_ew_a0", npc_i), Some(None));
+        assert!(!has_deduced_peragus_culprit(&r_int.server));
+        write_raw_u8(&mut r_int, "103PER_Talk_HK50", 0);
+
         write_raw_u8(&mut r_int, "101PER_HK50_Spawned", 1);
         assert_eq!(run_custom_dialogue_script(&mut r_int, "pr_ew_c0", npc_i), Some(Some(0)));
         write_raw_u8(&mut r_int, "101PER_HK50_Spawned", 0);
