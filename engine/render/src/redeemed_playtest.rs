@@ -11,7 +11,7 @@
 //! - Live interactive Sparring Arena (Sith Marauder + Echani Duelist, lock-on, damage numbers, Training/Active Duel)
 //! - Diegetic Combat HUD, 0.22× Bullet-Time Radial Style Wheel & 4-Tab GTA VI–style Overlay (`redeemed_hud.rs`)
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -57,9 +57,10 @@ use crate::redeemed_classes::{
     AbilityScores, ActiveStyle, BalancedStrikeInput, BlasterDiscipline, BlockOutcome,
     BossCcDiminishingReturns, BuildPresetId, ClassBuildProfile, DamageKind,
     UndividedProfileState,
-    EnemySaves, ForceActionKind, ForceFormKind, HitZone as RulesHitZone,
-    KotorClass, NonJediDiscipline, PlayerPostureState, RedeemedD20AttackInput,
-    RedeemedD20Outcome, SaveKind, TargetStatusFlags, UnarmedDiscipline, WeaponKind,
+    EnemySaves, FeatFormKind, ForceActionKind, ForceFormKind, HitZone as RulesHitZone,
+    KotorClass, LayeredStyleState, NonJediDiscipline, PlayerPostureState, RedeemedD20AttackInput,
+    RedeemedD20Outcome, SaveKind, StyleDescriptor, TargetStatusFlags, UnarmedDiscipline,
+    UnarmedMilestones, UnlockedUnarmedSet, WeaponFormLayer, WeaponKind,
     build_preset, can_use_style, class_bab_total, compute_balanced_strike, detect_force_combo,
     energy_resistance_mult, int_crit_chance_bonus, int_tactical_parry_bonus_ms,
     int_tech_damage_mult, int_weakpoint_crit_mult_bonus, melee_attack_mod,
@@ -80,7 +81,8 @@ use crate::redeemed_hud::{
     EnemyTelegraphVisual, FORCE_JUMP_TOGGLE_RECT, FirePoolVfx, FontAtlasData, ForceBoltVfx,
     ForceWaveRingVfx, GoreParticleVfx, HudSnapshot, ImpactSparkBurstVfx, ImpactVfxKind,
     JumpSlamTelegraphVfx, KotorIconAtlas, MenuBuildContext, MoltenFireballVfx,
-    QUICK_WEAPON_LOADOUTS, RadialWheelState, RedeemedUiRenderer, ScorchMarkVisual, TAB_ARENA_RECT,
+    QUICK_WEAPON_LOADOUTS, RadialWheelState, RedeemedUiRenderer, ScorchMarkVisual,
+    StyleWheelPage, StyleWheelSlice, TAB_ARENA_RECT,
     TAB_AUDIO_RECT, TAB_CTRL_RECT, TAB_FORCE_RECT, TAB_KBM_RECT, TAB_MOVE_RECT, TAB_STATS_RECT,
     UI_H, UI_W, WheelStyle, arena_diff_minus_rect, arena_diff_plus_rect, arena_diff_track_rect,
     arena_gore_toggle_rect, arena_mode_btn_rect, arena_opponent_card_rect,
@@ -8075,7 +8077,7 @@ impl GrenadeKind {
     }
 }
 
-/// Live parabolic grenade projectile thrown in Redeemed Combat (`G`, `LT+X`, or Slot 7).
+/// Live parabolic grenade projectile thrown in Redeemed Combat (`G`, `LT+B`, or Slot 7).
 #[derive(Clone, Debug)]
 pub(crate) struct ActiveGrenade {
     pub pos: Vec3,
@@ -8402,6 +8404,50 @@ pub struct RedeemedPlaytest {
     build_profile: ClassBuildProfile,
     /// Single active combat style slot (Lightsaber Form OR Force Form OR Unarmed OR Blaster OR Non-Jedi Melee).
     active_style: ActiveStyle,
+    /// Composable 3-layer simultaneous combat form stack (Weapon/Martial + Feat Form + Force Form, Entry #130).
+    layered_style: LayeredStyleState,
+    /// Earned unarmed martial arts progression milestones (starter Lv1 Exile unlocks ONLY EchaniBoxing).
+    unarmed_milestones: UnarmedMilestones,
+    /// Currently loaded area/module ResRef (lowercase, e.g. `"105per"`, `"207tel"`, `"152har"`).
+    current_area_resref: String,
+    /// Loaded retail `spells.2da` `ForbidItemMask` map (`spell_id -> mask`, Entry #144).
+    spells_forbid_masks: HashMap<u16, u32>,
+    /// Active chest armor `ForbidItemMask` bit from slot `0x02` (`0` = Jedi robes/unarmored, `0x01..=0x20` = armor).
+    equipped_armor_item_mask: u32,
+    /// Per-enemy active parry state (`hivemind_ai::EnemyParryState`, keyed by scene instance, Entry #120).
+    enemy_parry_states: HashMap<usize, tsl_render::hivemind_ai::EnemyParryState>,
+    /// Per-enemy multi-deck Z-gated melee charge controller (`hivemind_ai::EnemyChargeController`, Entry #120).
+    enemy_charge_ctrls: HashMap<usize, tsl_render::hivemind_ai::EnemyChargeController>,
+    /// Peragus Mining Droid 26m networked alert relay & 3-role coordinator (`hivemind_ai`, Entry #120).
+    mining_hivemind: tsl_render::hivemind_ai::MiningDroidHivemind,
+    /// Enemy scene instances currently registered as Peragus Mining Droids for hivemind coordination.
+    mining_droid_insts: HashSet<usize>,
+    /// Enemy scene instances damaged during the current frame (feeds hivemind damage-alert propagation).
+    enemy_hivemind_damaged_this_frame: HashSet<usize>,
+    /// Cached hostile tags & model names keyed by scene instance for Peragus hazard & hivemind classifiers.
+    enemy_tags: HashMap<usize, String>,
+    enemy_model_names: HashMap<usize, String>,
+    /// Peragus Fire Suppression Turrets (Ice Beams ONLY, zero blaster bolts, Entry #120).
+    fire_turrets: HashMap<usize, tsl_render::peragus_hazards::FireSuppressionTurretCtrl>,
+    /// Peragus Floating Mines (active homing with walkmesh clamping + 2x Frag detonation, Entry #120).
+    floating_mines: HashMap<usize, tsl_render::peragus_hazards::FloatingMineCtrl>,
+    /// Active Cryo Beam movement speed multiplier (`1.0` warm -> `0.45` full chill -> `0.0` frozen).
+    player_cryo_speed_mult: f32,
+    /// Remaining Carbonite / Cryo Freeze lock duration on player (breakable via Force/evade/heavy damage).
+    player_cryo_frozen_s: f32,
+    /// Universal floating combat damage numbers & callouts pool (`damage_numbers.rs`, Entry #135).
+    damage_numbers: tsl_render::damage_numbers::DamageNumberPool,
+    /// Master Options -> HUD/Mods toggle gating BOTH `popups` and `damage_numbers` (default `true`).
+    floating_damage_numbers_enabled: bool,
+    /// Optional saved custom combo chain loadout synced from `GLOBALVARS.res` (`PR_CMB_*`).
+    custom_combo_loadout: Option<tsl_render::gui_combo_builder::ComboLoadout>,
+    /// Current 0..4 light-chain cursor when executing a saved custom combo loadout.
+    custom_combo_step: usize,
+    /// Party member sim IDs already KO'd during the current `207tel` Fight Dojo Party Relay bout (Entry #125).
+    telos_relay_ko_ids: HashSet<u32>,
+    /// Latched on `207tel` Party Relay KO handoff so `play.player.pos` snaps immediately to the incoming
+    /// relay contestant's Octagon corner (`TEL_RING_CORNER_CHALLENGER`) or Dojo lounge recovery spot.
+    pending_telos_relay_snap: bool,
     /// Currently selected Tab 4 preset (`None` when synced from a live KOTOR II save or custom-edited).
     active_preset: Option<BuildPresetId>,
     /// Equipped weapon category synced from `SimPartySnapshot` or Tab 4 preset.
@@ -8723,7 +8769,7 @@ pub struct RedeemedPlaytest {
     action_bar: RedeemedActionBarState,
     /// Live armed proximity mines placed on the floor via Slot 7 (`MINE`).
     placed_mines: Vec<PlacedMine>,
-    /// Live thrown parabolic grenades in flight via `G`, `LT+X`, or Slot 7 (`GREN`).
+    /// Live thrown parabolic grenades in flight via `G`, `LT+B`, or Slot 7 (`GREN`).
     pub(crate) active_grenades: Vec<ActiveGrenade>,
     /// Short cooldown (seconds) between grenade throws.
     grenade_throw_cd_s: f32,
@@ -8885,6 +8931,10 @@ pub struct RedeemedPlaytest {
     wheel: RadialWheelState,
     lb_held: bool,
     lb_hold_s: f32,
+    lb_wheel_armed: bool,
+    lb_dpad_prev: Option<u16>,
+    lb_rb_prev: bool,
+    lb_a_prev: bool,
     rb_held: bool,
     rb_hold_s: f32,
     rb_press_at: Option<Instant>,
@@ -13315,6 +13365,33 @@ impl RedeemedPlaytest {
         let has_saber_mesh = saber_instance
             .and_then(|si| scene.instances.get(si))
             .is_some_and(|inst| is_lightsaber_model_name(&inst.placed.model));
+        let current_area_resref = res
+            .module
+            .as_deref()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        let mut spells_forbid_masks = HashMap::new();
+        if let Some(spells_2da) = res.table("spells")
+            && let Some(col_idx) = spells_2da.column("ForbidItemMask")
+        {
+            for row in 0..spells_2da.rows() {
+                let cell = spells_2da.cell(row, col_idx);
+                let mask = tsl_render::force_wheel::parse_forbid_item_mask_cell(cell);
+                if mask != 0 && row <= usize::from(u16::MAX) {
+                    spells_forbid_masks.insert(row as u16, mask);
+                }
+            }
+        }
+        let baseitems_2da = res.table("baseitems");
+        let equipped_armor_item_mask = if pc_is_droid || pc_non_humanoid_rig {
+            0
+        } else if let Some(pc) = player_creature {
+            tsl_render::force_wheel::armor_item_mask_from_creature_slot02(pc, baseitems_2da.as_deref())
+        } else {
+            tsl_render::force_wheel::armor_item_mask_from_body_model(&skeleton.name, None)
+        };
+        let unarmed_milestones = UnarmedMilestones::default();
         let controls = ControlsConfig::load_or_default(&pack.controls_path);
         let font_data = load_kotor_font(res);
         let icon_atlas = load_kotor_icon_atlas(res);
@@ -13384,6 +13461,13 @@ impl RedeemedPlaytest {
             };
             (bp, wk, wield, style, None)
         };
+        let fallback_weapon_layer = match weapon_kind {
+            k if k.is_lightsaber() => WeaponFormLayer::Lightsaber(initial_form),
+            k if k.is_unarmed() => WeaponFormLayer::Unarmed(initial_unarmed),
+            k if k.is_blaster() => WeaponFormLayer::Blaster(initial_blaster),
+            _ => WeaponFormLayer::NonJediMelee(initial_non_jedi),
+        };
+        let layered_style = LayeredStyleState::from_active_style(active_style, fallback_weapon_layer);
         let mut controller = RedeemedAnimController::new(
             PLAYER_ACTOR_ID,
             CombatAnimMode::Redeemed,
@@ -13501,6 +13585,28 @@ impl RedeemedPlaytest {
             stats,
             build_profile,
             active_style,
+            layered_style,
+            unarmed_milestones,
+            current_area_resref,
+            spells_forbid_masks,
+            equipped_armor_item_mask,
+            enemy_parry_states: HashMap::new(),
+            enemy_charge_ctrls: HashMap::new(),
+            mining_hivemind: tsl_render::hivemind_ai::MiningDroidHivemind::default(),
+            mining_droid_insts: HashSet::new(),
+            enemy_hivemind_damaged_this_frame: HashSet::new(),
+            enemy_tags: HashMap::new(),
+            enemy_model_names: HashMap::new(),
+            fire_turrets: HashMap::new(),
+            floating_mines: HashMap::new(),
+            player_cryo_speed_mult: 1.0,
+            player_cryo_frozen_s: 0.0,
+            damage_numbers: tsl_render::damage_numbers::DamageNumberPool::new(),
+            floating_damage_numbers_enabled: true,
+            custom_combo_loadout: None,
+            custom_combo_step: 0,
+            telos_relay_ko_ids: HashSet::new(),
+            pending_telos_relay_snap: false,
             active_preset,
             weapon_kind,
             previous_equipped_weapon: weapon_kind,
@@ -13759,6 +13865,10 @@ impl RedeemedPlaytest {
             wheel: RadialWheelState::default(),
             lb_held: false,
             lb_hold_s: 0.0,
+            lb_wheel_armed: false,
+            lb_dpad_prev: None,
+            lb_rb_prev: false,
+            lb_a_prev: false,
             rb_held: false,
             rb_hold_s: 0.0,
             rb_press_at: None,
@@ -13908,11 +14018,1415 @@ impl RedeemedPlaytest {
         }
     }
 
+    /// Keeps `self.layered_style` synchronized with live weapon form, feat tier, and Force Form.
+    fn sync_layered_style_from_state(&mut self) {
+        let weapon_layer = match self.active_style {
+            ActiveStyle::Lightsaber(f) => WeaponFormLayer::Lightsaber(f),
+            ActiveStyle::Unarmed(u) => WeaponFormLayer::Unarmed(u),
+            ActiveStyle::Blaster(b) => WeaponFormLayer::Blaster(b),
+            ActiveStyle::NonJediMelee(m) => WeaponFormLayer::NonJediMelee(m),
+            ActiveStyle::Force(_) => {
+                if self.weapon_kind.is_lightsaber() {
+                    WeaponFormLayer::Lightsaber(self.last_form)
+                } else if self.weapon_kind.is_unarmed() {
+                    WeaponFormLayer::Unarmed(self.unarmed_discipline)
+                } else if self.weapon_kind.is_blaster() {
+                    WeaponFormLayer::Blaster(self.blaster_discipline)
+                } else {
+                    WeaponFormLayer::NonJediMelee(self.non_jedi_discipline)
+                }
+            }
+        };
+        self.layered_style.weapon_form = weapon_layer;
+        self.layered_style.force_form = force_form_to_kind(self.stats.force_form);
+        if let Some(ff) = self.layered_style.feat_form {
+            let tier = self.feat_form_tier(ff);
+            if tier == 0 {
+                self.layered_style.feat_form = None;
+                self.layered_style.feat_tier = 0;
+            } else {
+                self.layered_style.feat_tier = tier;
+            }
+        }
+    }
+
+    /// Returns the combined 3-layer combat descriptor (`Weapon Form + Feat Form + Force Form`)
+    /// matching `self.active_style.descriptor()` identically when only a weapon form is active,
+    /// while smoothly stacking earned Feat Forms (Page 1) and Force Forms (Page 3) when enabled!
+    fn effective_style_descriptor(&self) -> StyleDescriptor {
+        let weapon_layer = match self.active_style {
+            ActiveStyle::Lightsaber(f) => WeaponFormLayer::Lightsaber(f),
+            ActiveStyle::Unarmed(u) => WeaponFormLayer::Unarmed(u),
+            ActiveStyle::Blaster(b) => WeaponFormLayer::Blaster(b),
+            ActiveStyle::NonJediMelee(m) => WeaponFormLayer::NonJediMelee(m),
+            ActiveStyle::Force(ff) => {
+                if self.layered_style.feat_form.is_none() {
+                    return ActiveStyle::Force(ff).descriptor();
+                }
+                self.layered_style.weapon_form
+            }
+        };
+        let feat_form = self.layered_style.feat_form.filter(|&ff| self.feat_form_tier(ff) > 0);
+        let feat_tier = feat_form.map_or(0, |ff| self.feat_form_tier(ff));
+        let force_form = force_form_to_kind(self.stats.force_form);
+        LayeredStyleState {
+            weapon_form: weapon_layer,
+            feat_form,
+            feat_tier,
+            force_form,
+        }
+        .combined_descriptor()
+    }
+
+    /// Single-source-of-truth authentic d20 melee critical threat threshold (`2..=20`, Entry #96 #4
+    /// + Drop #2 QA Addendum #2): combines weapon threat width, Keen, combined Critical Strike feat
+    /// tier, INT critical threat bonus, active style/form `crit_threat_delta`, CryoBan chilled target
+    /// crit vulnerability, and Mandalore Combat Implant #2 (`+12%` -> `+2` steps) without double-roll
+    /// inflation! Keeps Lv 1-3 Echani unarmed at exact 5% (`20/x2`) at INT 10 and 10% (`19-20/x2`) at INT 12.
+    pub fn compute_melee_threat_min_d20(&self, e_idx: usize) -> i32 {
+        let style_desc = self.effective_style_descriptor();
+        let passives = self.build_profile.passives();
+        let use_authentic_melee_dice = self.has_sim_weapon_stats
+            && (self.weapon_kind.is_unarmed() || self.main_weapon_info.has_dice());
+        let base_threat_width = if use_authentic_melee_dice && !self.weapon_kind.is_unarmed() {
+            i32::from(self.main_weapon_info.crit_threat.max(1))
+        } else if self.weapon_kind.is_lightsaber() {
+            2
+        } else {
+            1
+        };
+        let eff_threat_width = if self.build_profile.weapon_is_keen && !self.weapon_kind.is_unarmed() {
+            base_threat_width * 2
+        } else {
+            base_threat_width
+        };
+        let crit_feat_tier = self
+            .stats
+            .feat_critical_strike_tier
+            .max(passives.critical_strike_tier);
+        let int_crit_steps = tsl_rules::combat::int_critical_threat_bonus(
+            CharacterCombatStats::ability_mod(self.stats.effective_int()),
+        );
+        let style_crit_steps = (style_desc.crit_threat_delta * 20.0).round() as i32;
+        let cryo_crit_steps = self
+            .enemies
+            .get(e_idx)
+            .filter(|e| e.cryo_slow_s > 0.0 && e.cryo_crit_vuln.is_finite())
+            .map_or(0, |e| (e.cryo_crit_vuln * 20.0).round() as i32);
+        let mandalore_crit_steps =
+            if self.player_is_mandalore && self.mandalore_active_implant == 2 {
+                2
+            } else {
+                0
+            };
+        (21 - eff_threat_width
+            - i32::from(crit_feat_tier.min(3))
+            - int_crit_steps
+            - style_crit_steps
+            - cryo_crit_steps
+            - mandalore_crit_steps)
+            .clamp(2, 20)
+    }
+
+    /// Returns the live earned feat tier (`0..=3`) for `feat` with the currently equipped weapon.
+    fn feat_form_tier(&self, feat: FeatFormKind) -> u8 {
+        let passives = self.build_profile.passives();
+        let from_passives = feat.feat_tier_for(self.weapon_kind, &passives);
+        let from_stats = if self.weapon_kind.is_blaster() {
+            from_passives
+        } else {
+            match feat {
+                FeatFormKind::Power => self.stats.feat_power_attack_tier,
+                FeatFormKind::Flurry => self.stats.feat_flurry_tier,
+                FeatFormKind::Critical => self.stats.feat_critical_strike_tier,
+            }
+        };
+        from_passives.max(from_stats).min(3)
+    }
+
+    /// Resolves earned Unarmed Disciplines from `self.unarmed_milestones` + `build_profile.feats`
+    /// (fresh Lv1 Exile starts with ONLY `UnarmedDiscipline::EchaniBoxing` unlocked!).
+    fn unlocked_unarmed_disciplines(&self) -> UnlockedUnarmedSet {
+        if self.is_arena_sandbox() {
+            return UnlockedUnarmedSet { disciplines: [true; 4] };
+        }
+        let passives = self.build_profile.passives();
+        let mut m = self.unarmed_milestones;
+        m.unarmed_specialist_tier = m.unarmed_specialist_tier.max(passives.unarmed_specialist_dice);
+        let echani_tier = if self.build_profile.feats.contains(&0xd3) {
+            3
+        } else if self.build_profile.feats.contains(&0xd2) {
+            2
+        } else if self.build_profile.feats.contains(&0xd1) {
+            1
+        } else {
+            0
+        };
+        m.echani_strike_tier = m.echani_strike_tier.max(echani_tier);
+        if self.build_profile.feats.contains(&tsl_rules::combat::FEAT_CANTINA_BRAWLER) {
+            m.has_cantina_brawler = true;
+        }
+        UnlockedUnarmedSet::from_milestones(m)
+    }
+
+    /// Concise pure-ASCII summary of the active 3-layer stack for the `Hold LB` Style Wheel hub.
+    fn layered_style_summary(&self) -> String {
+        let w_lbl = match self.layered_style.weapon_form {
+            WeaponFormLayer::Lightsaber(f) => WheelStyle::Form(f).short_name(),
+            WeaponFormLayer::Unarmed(u) => match u {
+                UnarmedDiscipline::EchaniBoxing => "ECHANI",
+                UnarmedDiscipline::WingChunCenterline => "WING CHUN",
+                UnarmedDiscipline::TempestCapoeira => "CAPOEIRA",
+                UnarmedDiscipline::TerasKasiEightLimbs => "TERAS KASI",
+            },
+            WeaponFormLayer::Blaster(b) => match b {
+                BlasterDiscipline::GunslingerFan => "GUNSLINGER",
+                BlasterDiscipline::MarksmanSniper => "MARKSMAN",
+                BlasterDiscipline::VanguardSuppress => "VANGUARD",
+            },
+            WeaponFormLayer::NonJediMelee(m) => match m {
+                NonJediDiscipline::VanguardPower => "VANGUARD",
+                NonJediDiscipline::SkirmisherFlurry => "SKIRMISHER",
+                NonJediDiscipline::DirtyDuelistCrit => "DUELIST",
+            },
+        };
+        let mut parts = vec![w_lbl.to_string()];
+        if let Some(ff) = self.layered_style.feat_form {
+            let lbl = match ff {
+                FeatFormKind::Power => "PWR",
+                FeatFormKind::Flurry => "FLR",
+                FeatFormKind::Critical => "CRT",
+            };
+            parts.push(format!("{lbl} T{}", self.layered_style.feat_tier.clamp(1, 3)));
+        }
+        if let Some(force) = self.layered_style.force_form {
+            let fl = match force {
+                ForceFormKind::Channel => "CHN",
+                ForceFormKind::Affinity => "AFF",
+                ForceFormKind::Potency => "POT",
+                ForceFormKind::Mastery => "MST",
+            };
+            parts.push(fl.to_string());
+        }
+        parts.join(" + ")
+    }
+
+    /// Builds the 3 D-Pad/bumper-separated pages of the always-accessible `Hold LB` Style Wheel (Entry #130):
+    /// - Page 1: Feat Forms (`STANDARD`, `POWER`, `FLURRY`, `CRITICAL`)
+    /// - Page 2: Lightsaber Forms (`I..VII`) when saber equipped, Unarmed Disciplines (`Echani`..`Teras Kasi`)
+    ///   when unarmed (respecting earned unlocks starting with `EchaniBoxing`), or Blaster/Melee disciplines
+    /// - Page 3: Force Forms (`OFF`, `CHANNEL`, `AFFINITY`, `POTENCY`, `MASTERY`)
+    fn build_layered_style_wheel_pages(&self) -> [Vec<StyleWheelSlice>; 3] {
+        let elig = self.build_profile.eligibility();
+        let unlocked = elig.unlocked_forms();
+
+        // Page 1: Feat Forms (Flurry / Power / Critical + Standard off)
+        let mut feat_slices = Vec::with_capacity(4);
+        feat_slices.push(StyleWheelSlice {
+            badge: "STD".to_string(),
+            short_name: "STANDARD".to_string(),
+            full_title: "FEAT FORM // STANDARD".to_string(),
+            tagline: "BALANCED BASE STRIKES WITH ZERO AB OR AC PENALTY".to_string(),
+            unlocked: true,
+            active: self.layered_style.feat_form.is_none(),
+        });
+        for ff in [FeatFormKind::Flurry, FeatFormKind::Power, FeatFormKind::Critical] {
+            let tier = self.feat_form_tier(ff);
+            let is_unlocked = tier > 0 || self.is_arena_sandbox();
+            let display_tier = tier.max(1);
+            let (badge, short, tagline) = match ff {
+                FeatFormKind::Flurry => (
+                    format!("FLR {display_tier}"),
+                    if self.weapon_kind.is_blaster() { "RAPID" } else { "FLURRY" }.to_string(),
+                    "FASTER CADENCE AND BONUS ATTACKS AT LOWER AC".to_string(),
+                ),
+                FeatFormKind::Power => (
+                    format!("PWR {display_tier}"),
+                    "POWER".to_string(),
+                    "HEAVY DAMAGE AND GUARD SHATTER AT -3 AB".to_string(),
+                ),
+                FeatFormKind::Critical => (
+                    format!("CRT {display_tier}"),
+                    if self.weapon_kind.is_blaster() { "SNIPER" } else { "CRIT" }.to_string(),
+                    "WIDER CRIT THREAT AND CRIT MULT AT -5 AC".to_string(),
+                ),
+            };
+            feat_slices.push(StyleWheelSlice {
+                badge,
+                short_name: short,
+                full_title: format!("{} // TIER {}", ff.weapon_label(self.weapon_kind), display_tier),
+                tagline,
+                unlocked: is_unlocked,
+                active: self.layered_style.feat_form == Some(ff),
+            });
+        }
+
+        // Page 2: Lightsaber Forms (if saber equipped) OR Unarmed Disciplines (if unarmed) OR Blaster/Melee
+        let weapon_slices: Vec<StyleWheelSlice> = if self.weapon_kind.is_lightsaber() && elig.is_jedi() {
+            LightsaberForm::ALL
+                .iter()
+                .enumerate()
+                .map(|(i, &form)| {
+                    let ws = WheelStyle::Form(form);
+                    let form_ok = self.is_arena_sandbox()
+                        || (unlocked.lightsaber[i] && self.stats.unlocked_forms[i]);
+                    StyleWheelSlice {
+                        badge: ws.short_num().to_string(),
+                        short_name: ws.short_name().to_string(),
+                        full_title: ws.full_title().to_string(),
+                        tagline: ws.tagline().to_string(),
+                        unlocked: form_ok,
+                        active: self.layered_style.weapon_form == WeaponFormLayer::Lightsaber(form),
+                    }
+                })
+                .collect()
+        } else if self.weapon_kind.is_unarmed() {
+            let ua_set = self.unlocked_unarmed_disciplines();
+            UnarmedDiscipline::ALL
+                .iter()
+                .enumerate()
+                .map(|(i, &disc)| {
+                    let d = ActiveStyle::Unarmed(disc).descriptor();
+                    let (badge, short) = match disc {
+                        UnarmedDiscipline::EchaniBoxing => ("I", "ECHANI"),
+                        UnarmedDiscipline::WingChunCenterline => ("II", "WING CHUN"),
+                        UnarmedDiscipline::TempestCapoeira => ("III", "CAPOEIRA"),
+                        UnarmedDiscipline::TerasKasiEightLimbs => ("IV", "TERAS KASI"),
+                    };
+                    StyleWheelSlice {
+                        badge: badge.to_string(),
+                        short_name: short.to_string(),
+                        full_title: d.name.to_string(),
+                        tagline: d.art_subtitle.to_ascii_uppercase(),
+                        unlocked: ua_set.disciplines[i],
+                        active: self.layered_style.weapon_form == WeaponFormLayer::Unarmed(disc),
+                    }
+                })
+                .collect()
+        } else if self.weapon_kind.is_blaster() {
+            BlasterDiscipline::ALL
+                .iter()
+                .enumerate()
+                .map(|(i, &disc)| {
+                    let d = ActiveStyle::Blaster(disc).descriptor();
+                    let short = match disc {
+                        BlasterDiscipline::GunslingerFan => "GUNSLINGER",
+                        BlasterDiscipline::MarksmanSniper => "MARKSMAN",
+                        BlasterDiscipline::VanguardSuppress => "VANGUARD",
+                    };
+                    StyleWheelSlice {
+                        badge: format!("B{}", i + 1),
+                        short_name: short.to_string(),
+                        full_title: d.name.to_string(),
+                        tagline: d.art_subtitle.to_ascii_uppercase(),
+                        unlocked: true,
+                        active: self.layered_style.weapon_form == WeaponFormLayer::Blaster(disc),
+                    }
+                })
+                .collect()
+        } else {
+            NonJediDiscipline::ALL
+                .iter()
+                .enumerate()
+                .map(|(i, &disc)| {
+                    let d = ActiveStyle::NonJediMelee(disc).descriptor();
+                    let short = match disc {
+                        NonJediDiscipline::VanguardPower => "VANGUARD",
+                        NonJediDiscipline::SkirmisherFlurry => "SKIRMISHER",
+                        NonJediDiscipline::DirtyDuelistCrit => "DUELIST",
+                    };
+                    StyleWheelSlice {
+                        badge: format!("M{}", i + 1),
+                        short_name: short.to_string(),
+                        full_title: d.name.to_string(),
+                        tagline: d.art_subtitle.to_ascii_uppercase(),
+                        unlocked: true,
+                        active: self.layered_style.weapon_form == WeaponFormLayer::NonJediMelee(disc),
+                    }
+                })
+                .collect()
+        };
+
+        // Page 3: Force Forms (`OFF`, `CHANNEL`, `AFFINITY`, `POTENCY`, `MASTERY`)
+        let mut force_slices = Vec::with_capacity(5);
+        force_slices.push(StyleWheelSlice {
+            badge: "OFF".to_string(),
+            short_name: "NONE".to_string(),
+            full_title: "FORCE FORM // NONE".to_string(),
+            tagline: "NO FORCE FORM STANCE ACTIVE".to_string(),
+            unlocked: true,
+            active: self.layered_style.force_form.is_none(),
+        });
+        for ff in ForceFormKind::ALL {
+            let is_unlocked = elig.is_jedi()
+                && !self.is_force_blocked_by_unarmed_ring()
+                && (self.is_arena_sandbox()
+                    || elig.has_force_form(ff)
+                    || self.build_profile.known_form_spells.contains(&ff.id()));
+            let d = ActiveStyle::Force(ff).descriptor();
+            let (badge, short) = match ff {
+                ForceFormKind::Channel => ("CHN", "CHANNEL"),
+                ForceFormKind::Affinity => ("AFF", "AFFINITY"),
+                ForceFormKind::Potency => ("POT", "POTENCY"),
+                ForceFormKind::Mastery => ("MST", "MASTERY"),
+            };
+            force_slices.push(StyleWheelSlice {
+                badge: badge.to_string(),
+                short_name: short.to_string(),
+                full_title: d.name.to_string(),
+                tagline: d.art_subtitle.to_ascii_uppercase(),
+                unlocked: is_unlocked,
+                active: self.layered_style.force_form == Some(ff),
+            });
+        }
+
+        [feat_slices, weapon_slices, force_slices]
+    }
+
+    /// Opens the always-accessible 3-page `Hold LB` Style Wheel (Entry #130) on `page`.
+    pub fn open_layered_style_wheel(&mut self, page: StyleWheelPage) {
+        self.sync_layered_style_from_state();
+        let pages = self.build_layered_style_wheel_pages();
+        let summary = self.layered_style_summary();
+        self.wheel.open_layered(page, pages, summary);
+    }
+
+    /// Applies the hovered slice on the currently open 3-page Style Wheel (`FeatForms`, `WeaponForms`,
+    /// or `ForceForms`), updating `self.layered_style` and live combat state cleanly.
+    pub fn apply_layered_wheel_selection(
+        &mut self,
+        page: StyleWheelPage,
+        slice_idx: usize,
+        scene: &mut Scene,
+        play: Option<&mut Play>,
+    ) -> bool {
+        let pages = self.build_layered_style_wheel_pages();
+        let Some(slice) = pages[page.index()].get(slice_idx) else {
+            return false;
+        };
+        if !slice.unlocked {
+            self.show_banner(format!("LOCKED: {}", slice.full_title), 1.6);
+            return false;
+        }
+        match page {
+            StyleWheelPage::FeatForms => {
+                let chosen = match slice_idx {
+                    0 => None,
+                    1 => Some(FeatFormKind::Flurry),
+                    2 => Some(FeatFormKind::Power),
+                    3 => Some(FeatFormKind::Critical),
+                    _ => return false,
+                };
+                self.layered_style.feat_form = chosen;
+                self.layered_style.feat_tier = chosen.map_or(0, |f| self.feat_form_tier(f).max(1));
+                if let Some(ff) = chosen {
+                    self.show_banner(
+                        format!(
+                            "FEAT FORM // {} (T{})",
+                            ff.weapon_label(self.weapon_kind),
+                            self.layered_style.feat_tier
+                        ),
+                        1.4,
+                    );
+                } else {
+                    self.show_banner("FEAT FORM // STANDARD", 1.2);
+                }
+                true
+            }
+            StyleWheelPage::WeaponForms => {
+                let elig = self.build_profile.eligibility();
+                if self.weapon_kind.is_lightsaber() && elig.is_jedi() {
+                    if let Some(&form) = LightsaberForm::ALL.get(slice_idx) {
+                        self.select_form(form, scene, play);
+                        self.sync_layered_style_from_state();
+                        return true;
+                    }
+                } else if self.weapon_kind.is_unarmed() {
+                    if let Some(&disc) = UnarmedDiscipline::ALL.get(slice_idx) {
+                        self.unarmed_discipline = disc;
+                        self.active_style = ActiveStyle::Unarmed(disc);
+                        self.layered_style.weapon_form = WeaponFormLayer::Unarmed(disc);
+                        self.controller
+                            .combo
+                            .set_unarmed_style_with_catalog(unarmed_discipline_to_anim(disc), &self.catalog);
+                        self.persist_preferred_styles();
+                        self.sync_action_bar_form_indices();
+                        self.show_banner(format!("UNARMED // {}", disc.name()), 1.5);
+                        return true;
+                    }
+                } else if self.weapon_kind.is_blaster() {
+                    if let Some(&disc) = BlasterDiscipline::ALL.get(slice_idx) {
+                        self.blaster_discipline = disc;
+                        self.active_style = ActiveStyle::Blaster(disc);
+                        self.layered_style.weapon_form = WeaponFormLayer::Blaster(disc);
+                        self.persist_preferred_styles();
+                        self.sync_action_bar_form_indices();
+                        self.show_banner(format!("GUN-FU // {}", disc.name()), 1.5);
+                        return true;
+                    }
+                } else if let Some(&disc) = NonJediDiscipline::ALL.get(slice_idx) {
+                    self.non_jedi_discipline = disc;
+                    self.active_style = ActiveStyle::NonJediMelee(disc);
+                    self.layered_style.weapon_form = WeaponFormLayer::NonJediMelee(disc);
+                    self.sync_combo_weapon_and_discipline();
+                    self.persist_preferred_styles();
+                    self.sync_action_bar_form_indices();
+                    self.show_banner(format!("MELEE // {}", disc.name()), 1.5);
+                    return true;
+                }
+                false
+            }
+            StyleWheelPage::ForceForms => {
+                let chosen = match slice_idx {
+                    0 => None,
+                    1..=4 => ForceFormKind::ALL.get(slice_idx - 1).copied(),
+                    _ => return false,
+                };
+                self.layered_style.force_form = chosen;
+                self.stats.force_form = chosen.map_or(ForceForm::None, force_kind_to_form);
+                self.sync_action_bar_form_indices();
+                if let Some(ff) = chosen {
+                    self.show_banner(format!("FORCE FORM // {}", ff.name()), 1.4);
+                } else {
+                    self.show_banner("FORCE FORM // OFF", 1.2);
+                }
+                true
+            }
+        }
+    }
+
     fn apply_wheel_style(&mut self, style: WheelStyle, scene: &mut Scene, play: Option<&mut Play>) {
         match style {
             WheelStyle::Form(form) => self.select_form(form, scene, play),
             WheelStyle::Unarmed => self.toggle_unarmed(scene, play),
         }
+        self.sync_layered_style_from_state();
+    }
+
+    /// Master Options -> HUD/Mods toggle for floating combat damage numbers (Entry #135).
+    /// When `false`, cleanly suppresses BOTH `self.popups` AND `self.damage_numbers`.
+    #[inline]
+    pub fn set_floating_damage_numbers_enabled(&mut self, enabled: bool) {
+        self.floating_damage_numbers_enabled = enabled;
+        self.damage_numbers.set_enabled(enabled);
+        if !enabled {
+            self.damage_numbers.clear();
+            self.popups.clear();
+        }
+    }
+
+    /// Syncs saved custom combo chains (`PR_CMB_*` `Image::extended` keys) from `GLOBALVARS.res`
+    /// so saved Combo Builder loadouts execute live in Redeemed Action Combat.
+    pub fn sync_custom_combo_loadout_from_globals(
+        &mut self,
+        globals: &tsl_nwscript::commands::globals::Image,
+    ) -> bool {
+        let catalog = tsl_render::combo_hitbox_preview::MoveCatalog::from_catalog_and_toml(
+            Some(&self.catalog),
+            None,
+        );
+        if let Some(loadout) =
+            tsl_render::gui_combo_builder::load_combo_loadout_from_globals(globals, &catalog)
+        {
+            self.custom_combo_loadout = Some(loadout);
+            self.custom_combo_step = 0;
+            true
+        } else {
+            self.custom_combo_loadout = None;
+            self.custom_combo_step = 0;
+            false
+        }
+    }
+
+    /// Resolves the custom Combo Builder clip ID for `(self.weapon_kind, step_idx, heavy)` when
+    /// a saved custom loadout is active and the clip exists in the live animation catalog.
+    pub fn resolve_custom_combo_clip(&self, step_idx: usize, heavy: bool) -> Option<&str> {
+        use tsl_render::combo_hitbox_preview::{COMBO_HEAVY_SLOT, ComboStyleCategory};
+        let loadout = self.custom_combo_loadout.as_ref()?;
+        let cat = match self.weapon_kind {
+            WeaponKind::Unarmed => ComboStyleCategory::Unarmed,
+            WeaponKind::LightsaberSingle | WeaponKind::MeleeOneHand => ComboStyleCategory::SingleBlade,
+            WeaponKind::LightsaberDual | WeaponKind::MeleeDualWield => ComboStyleCategory::DualWield,
+            WeaponKind::LightsaberDouble | WeaponKind::MeleeTwoHand => ComboStyleCategory::DoubleBlade,
+            WeaponKind::BlasterPistol
+            | WeaponKind::BlasterDualPistols
+            | WeaponKind::BlasterRifle
+            | WeaponKind::HeavyRepeater => {
+                return None;
+            }
+        };
+        let chain = loadout.chain(cat);
+        let slot_idx = if heavy { COMBO_HEAVY_SLOT } else { step_idx.min(3) };
+        let clip = chain.slots.get(slot_idx)?.as_deref()?;
+        self.catalog.get(clip).map(|_| clip)
+    }
+
+    /// Executes the next saved Combo Builder custom chain clip (`0..=3` light, `4` heavy finisher)
+    /// when `self.custom_combo_loadout` is populated and the player is eligible to chain.
+    fn try_play_custom_combo_strike(&mut self, heavy: bool, play: Option<&mut Play>) -> bool {
+        if self.custom_combo_loadout.is_none() {
+            return false;
+        }
+        if let Some(sc) = &self.special_clip
+            && sc.cursor.elapsed_s() < sc.cursor.clip_length_s() * 0.52
+        {
+            return false;
+        }
+        if self.stats.out_of_combat_s > 1.25 {
+            self.custom_combo_step = 0;
+        }
+        let step = self.custom_combo_step;
+        let Some(clip_owned) = self.resolve_custom_combo_clip(step, heavy).map(str::to_string) else {
+            return false;
+        };
+        let len = self
+            .catalog
+            .get(&clip_owned)
+            .map_or(0.85, |m| m.length_s)
+            .clamp(0.32, 1.55);
+        self.apply_target_magnetism(play);
+        self.controller.combo.reset_to_stance(&self.catalog);
+        let atk_rate = self.stats.attack_rate_mult();
+        let pb = ClipPlayback::new(&clip_owned, false).with_rate(atk_rate);
+        self.controller
+            .pose_graph
+            .play_with_options(LayerSlot::FullAction, pb, 0.04, None, None);
+        self.special_clip = Some(SpecialClipState {
+            display_name: if heavy {
+                format!("Custom Finisher ({clip_owned})")
+            } else {
+                format!("Custom Chain {} ({clip_owned})", step + 1)
+            },
+            cursor: HitCursor::new(&clip_owned, len, false),
+            clip: clip_owned,
+            is_heavy: heavy,
+            rate: atk_rate,
+        });
+        self.active_sweep.fallback_hit_timer_s = len * 0.65;
+        self.active_forward_dodge_strike = None;
+        self.custom_combo_step = if heavy { 0 } else { (step + 1) % 4 };
+        true
+    }
+
+    /// Explicitly sets the active chest armor `ForbidItemMask` bit (`0` = robes/unarmored, `0x01..=0x20` = armor, Entry #144).
+    #[inline]
+    pub fn set_equipped_armor_item_mask(&mut self, mask: u32) {
+        self.equipped_armor_item_mask = mask & tsl_render::force_wheel::ARMOR_FORBID_ITEM_MASK;
+    }
+
+    /// Returns `true` when `spell_id` is forbidden by the currently equipped chest armor in slot `0x02`
+    /// (`spells.2da` `ForbidItemMask`, falling back to verified retail `RETAIL_ARMOR_FORBID_SPELL_IDS`).
+    pub fn is_spell_restricted_by_armor(&self, spell_id: u16) -> bool {
+        let armor_mask = self.equipped_armor_item_mask & tsl_render::force_wheel::ARMOR_FORBID_ITEM_MASK;
+        if armor_mask == 0 {
+            return false;
+        }
+        let forbid = self
+            .spells_forbid_masks
+            .get(&spell_id)
+            .copied()
+            .unwrap_or_else(|| tsl_render::force_wheel::default_spell_forbid_item_mask(spell_id));
+        (forbid & armor_mask) != 0
+    }
+
+    /// Resolves the active retail `spells.2da` row ID for `(power, tier)` to check `ForbidItemMask`.
+    fn spell_id_for_force_power_tier(&self, power: ForcePower, tier: u8) -> u16 {
+        let t = tier.clamp(1, 3);
+        match power {
+            ForcePower::Push => match t { 1 => 23, 2 => 27, _ => 26 },
+            ForcePower::Lightning => match t { 1 => 43, 2 => 35, _ => 25 },
+            ForcePower::Speed => match t { 1 => 8, 2 => 34, _ => 37 },
+            ForcePower::Valor => match t { 1 => 22, 2 => 33, _ => 36 },
+            ForcePower::Heal => match t { 1 => 10, 2 => 28, _ => 134 },
+            ForcePower::Stasis => match t { 1 => 46, 2 => 29, _ => 44 },
+            ForcePower::Insanity => match t { 1 => 16, 2 => 30, _ => 31 },
+            ForcePower::ForceKill => match t { 1 => 50, 2 => 9, _ => 32 },
+            ForcePower::Plague => match t { 1 => 45, 2 => 7, _ => 38 },
+            ForcePower::EnergyRes => {
+                // If the character knows Energy Resistance (42/40/133) or Force Barrier (135..137),
+                // those are NOT armor-restricted; only Force Aura/Shield/Armor (18/24/17) are restricted!
+                let has_unrestricted = self
+                    .campaign_raw_known_powers
+                    .iter()
+                    .any(|&id| matches!(id, 42 | 40 | 133 | 135 | 136 | 137));
+                if has_unrestricted || self.campaign_raw_known_powers.is_empty() {
+                    match t { 1 => 42, 2 => 40, _ => 133 }
+                } else {
+                    match t { 1 => 18, 2 => 24, _ => 17 }
+                }
+            }
+            ForcePower::ForceRes => match t { 1 => 41, _ => 20 },
+            ForcePower::ForceBreach => match t { 1 => 48, _ => 19 },
+            ForcePower::DeathField => match t { 1 => 15, _ => 11 },
+            ForcePower::DestroyDroid => match t { 1 => 47, 2 => 12, _ => 13 },
+            ForcePower::MindTrick => match t { 1 => 181, _ => 200 },
+            ForcePower::BeastTrick => match t { 1 => 182, _ => 184 },
+        }
+    }
+
+    /// True when the active `207tel` Fight Dojo cage bout still has at least one conscious party
+    /// member ready to step into the Octagon as the next relay contestant (Entry #125 Major #1).
+    fn is_telos_dojo_relay_next_available(&self) -> bool {
+        let in_207tel = self.current_area_resref.eq_ignore_ascii_case("207tel")
+            || self.enemies.iter().any(|e| {
+                e.active && e.cage_fighter_tier > 0 && {
+                    let nl = e.name.to_ascii_lowercase();
+                    nl.contains("torv") || nl.contains("vexx") || nl.contains("tala") || nl.contains("korr")
+                }
+            });
+        if !in_207tel {
+            return false;
+        }
+        let active_pc = self.last_synced_pc_id;
+        self.companion_brains.iter().any(|c| {
+            Some(c.sim_id) != active_pc
+                && c.current_hp > 0
+                && !self.telos_relay_ko_ids.contains(&c.sim_id)
+        })
+    }
+
+    /// Maps a [`SparringEnemy`] into its Entry #120 active parry archetype (`hivemind_ai`).
+    fn enemy_parry_archetype_for(enemy: &SparringEnemy) -> tsl_render::hivemind_ai::EnemyParryArchetype {
+        use tsl_render::hivemind_ai::EnemyParryArchetype;
+        if enemy.is_beast || enemy.is_turret || enemy.archetype.is_ranged() {
+            return EnemyParryArchetype::Beast;
+        }
+        if enemy.is_droid {
+            return EnemyParryArchetype::MiningDroid;
+        }
+        match enemy.archetype {
+            EnemyArchetype::SithMarauder | EnemyArchetype::SithLord | EnemyArchetype::SithAssassin => {
+                EnemyParryArchetype::SithDuelist
+            }
+            EnemyArchetype::MakashiDuelist => EnemyParryArchetype::MakashiDuelist,
+            EnemyArchetype::EchaniMaster | EnemyArchetype::ShadowedApparition => {
+                EnemyParryArchetype::EchaniMaster
+            }
+            EnemyArchetype::SwoopBruiser => EnemyParryArchetype::Brute,
+            EnemyArchetype::SwoopGoon => {
+                if enemy.armed {
+                    EnemyParryArchetype::MercenaryMelee
+                } else {
+                    EnemyParryArchetype::Brute
+                }
+            }
+            _ => EnemyParryArchetype::Beast,
+        }
+    }
+
+    /// Force-Pushes any living Peragus Floating Mines within `(radius, cone_cos)` away along the
+    /// blast vector so they slam into walls or nearby mining droids for chain detonations (Entry #120).
+    fn force_push_floating_mines(
+        &mut self,
+        player_pos: Vec3,
+        forward: Vec2,
+        radius: f32,
+        cone_cos: f32,
+        impulse_mps: f32,
+    ) -> usize {
+        let mut pushed = 0usize;
+        for mine in self.floating_mines.values_mut() {
+            if mine.is_detonated() {
+                continue;
+            }
+            let mpos = Vec3::from(mine.pos);
+            let delta = (mpos - player_pos).truncate();
+            let dist = delta.length();
+            if dist > radius {
+                continue;
+            }
+            let dir = if dist > 1e-4 { delta / dist } else { forward };
+            if cone_cos > -0.99 && dist > 1.2 && dir.dot(forward) < cone_cos {
+                continue;
+            }
+            let impulse = [dir.x * impulse_mps, dir.y * impulse_mps, 1.2];
+            if mine.apply_force_push(impulse, 0.65) {
+                pushed += 1;
+            }
+        }
+        pushed
+    }
+
+    /// Resolves a Peragus Floating Mine `2x Frag` detonation (`40` base, Reflex DC `15`, `6.0 m`
+    /// radius) against the player and nearby enemies, including iterative chain explosions (Entry #120).
+    fn apply_floating_mine_blast(
+        &mut self,
+        initial_blast: tsl_render::peragus_hazards::FloatingMineBlastEvent,
+        scene: &mut Scene,
+        player_pos: Vec3,
+        player_facing: f32,
+        mut play: Option<&mut Play>,
+    ) {
+        let mut queue = std::collections::VecDeque::new();
+        queue.push_back(initial_blast);
+        let mut chain_guard = 0usize;
+
+        while let Some(blast) = queue.pop_front() {
+            if chain_guard >= 12 {
+                break;
+            }
+            chain_guard += 1;
+            let origin = Vec3::from(blast.origin);
+            self.force_waves.push(ForceWaveRingVfx {
+                origin,
+                age_s: 0.0,
+                lifetime_s: 0.48,
+                max_radius: blast.blast_radius_m.clamp(3.0, 8.0),
+            });
+            self.push_impact_burst(origin, ImpactVfxKind::GuardBreak);
+            let _ = scene.add_visual_effect(&VfxRequest {
+                visual: 3003,
+                once: true,
+                on: On::Point(origin),
+                other: None,
+                source_flag: 0,
+                target_flag: 0,
+                size: Some(2),
+            });
+            tsl_render::sound_calls::push(tsl_render::sound_calls::Call::OneShot {
+                sound: "cb_gr_frag".to_string(),
+                at: blast.origin,
+                group: 14,
+                pitch: -0.08,
+            });
+
+            // 1. Resolve blast against player (if within radius and not invulnerable).
+            if !self.player_dead && !self.is_player_invulnerable() {
+                let p_dist = (player_pos - origin).length();
+                if p_dist <= blast.blast_radius_m {
+                    let ref_bonus = self.build_profile.saves().reflex
+                        + CharacterCombatStats::ability_mod(self.stats.effective_dex())
+                        - CharacterCombatStats::ability_mod(self.stats.dex_base);
+                    let d20 = ((scene.rand.rand().unsigned_abs() % 20) as u8) + 1;
+                    let has_evasion = self.build_profile.feats.contains(&0x39);
+                    let (raw_dmg, saved) = blast.resolve_damage_at(p_dist, ref_bonus, d20, has_evasion);
+                    if raw_dmg > 0 {
+                        let p_inst = play.as_deref().and_then(|p| p.instance);
+                        let (_abs, final_dmg) = self.absorb_player_shield_damage(
+                            raw_dmg,
+                            false,
+                            Some(scene),
+                            player_pos,
+                            p_inst,
+                        );
+                        self.stats.hp = (self.stats.hp - final_dmg as f32).max(0.0);
+                        self.stats.out_of_combat_s = 0.0;
+                        self.sim_vitals_dirty = true;
+                        if final_dmg > 0 {
+                            let _ = tsl_render::damage_numbers::kotor_adapter::ingest_redeemed_hit(
+                                &mut self.damage_numbers,
+                                &tsl_render::damage_numbers::kotor_adapter::RedeemedCombatHit {
+                                    target_id: Some(0),
+                                    world_pos: (player_pos + Vec3::Z * 1.65).to_array(),
+                                    damage: final_dmg,
+                                    is_crit: !saved,
+                                    is_force: false,
+                                    is_heal: false,
+                                    is_player_victim: true,
+                                    callout: None,
+                                },
+                            );
+                        }
+                        let away = (player_pos - origin).truncate().normalize_or_zero();
+                        if let Some(p_ref) = play.as_deref_mut() {
+                            if away.length_squared() > 1e-4 {
+                                let kb = Vec3::new(away.x * 1.65, away.y * 1.65, 0.0);
+                                let next_p = clamp_move_with_obstacles(
+                                    p_ref.player.pos,
+                                    kb,
+                                    0.38,
+                                    &self.walkmesh,
+                                    &self.closed_door_boxes,
+                                    &self.solid_placeable_obstacles,
+                                    &|x, y| self.walkmesh.ground_height_near(x, y, p_ref.player.pos.z, 1.2),
+                                );
+                                p_ref.player.pos = next_p;
+                                self.controller.set_position(next_p);
+                            }
+                            self.try_apply_player_stagger(
+                                blast.stagger_source,
+                                5,
+                                2,
+                                None,
+                                d20,
+                                false,
+                                Some(scene),
+                                p_ref.player.pos,
+                                p_ref.instance,
+                            );
+                        }
+                        if self.stats.hp <= 0.0 {
+                            self.trigger_player_death("FLOATING MINE", scene, play.as_deref_mut());
+                        }
+                    } else if saved {
+                        let _ = tsl_render::damage_numbers::kotor_adapter::ingest_redeemed_hit(
+                            &mut self.damage_numbers,
+                            &tsl_render::damage_numbers::kotor_adapter::RedeemedCombatHit {
+                                target_id: Some(0),
+                                world_pos: (player_pos + Vec3::Z * 1.65).to_array(),
+                                damage: 0,
+                                is_crit: false,
+                                is_force: false,
+                                is_heal: false,
+                                is_player_victim: true,
+                                callout: Some(tsl_render::damage_numbers::CombatCallout::Saved),
+                            },
+                        );
+                    }
+                }
+            }
+
+            // 2. Blast nearby living enemies & chain-detonate adjacent floating mines!
+            if blast.can_damage_enemies {
+                let mut victim_hits: Vec<(usize, i32, bool)> = Vec::new();
+                let mut chain_insts: Vec<(usize, usize)> = Vec::new();
+                for (ei, e) in self.enemies.iter().enumerate() {
+                    if !e.is_alive() {
+                        continue;
+                    }
+                    let e_id = e.sim_id.unwrap_or(e.instance as u32);
+                    if e_id == blast.sim_id {
+                        continue;
+                    }
+                    let d = (e.pos - origin).length();
+                    if d <= blast.blast_radius_m {
+                        if self.floating_mines.get(&e.instance).is_some_and(|m| !m.is_detonated()) {
+                            chain_insts.push((ei, e.instance));
+                        } else {
+                            let d20 = ((scene.rand.rand().unsigned_abs() % 20) as u8) + 1;
+                            let (dmg, saved) = blast.resolve_damage_at(d, e.enemy_saves.reflex, d20, false);
+                            if dmg > 0 {
+                                victim_hits.push((ei, dmg, !saved));
+                            }
+                        }
+                    }
+                }
+                for (ei, dmg, is_crit) in victim_hits {
+                    self.damage_enemy_with_scale(
+                        ei,
+                        dmg,
+                        is_crit,
+                        false,
+                        true,
+                        "FLOATING MINE",
+                        DamageScaleMode::Unscaled,
+                        scene,
+                        player_pos,
+                        player_facing,
+                    );
+                }
+                for (ei, inst) in chain_insts {
+                    self.vfx_seed_counter = self.vfx_seed_counter.wrapping_add(1);
+                    let seed = self.vfx_seed_counter.wrapping_mul(1_664_525).wrapping_add(ei as u32 + 3);
+                    if let Some(other) = self.floating_mines.get_mut(&inst)
+                        && let Some(chain_blast) = other.detonate_by_chain_explosion(seed)
+                    {
+                        if let Some(e) = self.enemies.get_mut(ei) {
+                            e.hp = 0;
+                        }
+                        queue.push_back(chain_blast);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Ticks Entry #120 Peragus Mining Droid 26m Networked Hivemind, Enemy Parry Poise/Cooldowns,
+    /// and Walkmesh-Clamped Peragus Floating Mines each frame.
+    fn step_peragus_hivemind_and_hazards(
+        &mut self,
+        dt: f32,
+        player_pos: Vec3,
+        player_facing: f32,
+        scene: &mut Scene,
+        play: &mut Play,
+    ) {
+        if !dt.is_finite() || dt <= 0.0 {
+            return;
+        }
+        // Reset per-frame Peragus cryo turret speed/freeze accumulators (repopulated inside `if e.is_turret`).
+        self.player_cryo_speed_mult = 1.0;
+        self.player_cryo_frozen_s = 0.0;
+
+        // 1. Tick active enemy parry poise/cooldowns & lazily seed parry state for melee foes.
+        for state in self.enemy_parry_states.values_mut() {
+            state.tick(dt);
+        }
+        for e in &self.enemies {
+            if e.is_alive() && !e.is_turret && !e.archetype.is_ranged() && e.archetype != EnemyArchetype::TrainingDummy {
+                self.enemy_parry_states
+                    .entry(e.instance)
+                    .or_insert_with(|| {
+                        tsl_render::hivemind_ai::EnemyParryState::for_archetype(Self::enemy_parry_archetype_for(e))
+                    });
+            }
+        }
+
+        // 2. Peragus Mining Droid 26m Networked Hivemind AI (`mining_hivemind`).
+        if !self.mining_droid_insts.is_empty() {
+            let mut inputs: Vec<tsl_render::hivemind_ai::HivemindMemberInput> = Vec::new();
+            for e in &self.enemies {
+                if !self.mining_droid_insts.contains(&e.instance) {
+                    continue;
+                }
+                let sid = e.sim_id.unwrap_or(e.instance as u32);
+                let took_dmg = self.enemy_hivemind_damaged_this_frame.remove(&e.instance);
+                inputs.push(tsl_render::hivemind_ai::HivemindMemberInput {
+                    sim_id: sid,
+                    pos: e.pos.to_array(),
+                    alive: e.is_alive(),
+                    stunned_or_staggered: e.stun_s > 0.0 || e.stagger_s > 0.0 || e.guard_broken_s > 0.0,
+                    has_los_to_player: e.has_clear_sight(),
+                    detected_player: e.aggro == EnemyAggroState::Aggro,
+                    took_damage_this_frame: took_dmg,
+                    can_fire_ranged: e.archetype.is_ranged(),
+                    can_throw_grenade: e.is_alive() && !e.is_turret,
+                });
+            }
+            if !inputs.is_empty() {
+                let tick = self.mining_hivemind.tick(dt, player_pos.to_array(), &inputs);
+                for awakened_id in tick.alert_propagated_ids {
+                    if let Some(e) = self
+                        .enemies
+                        .iter_mut()
+                        .find(|e| e.sim_id.unwrap_or(e.instance as u32) == awakened_id && e.is_alive())
+                    {
+                        e.aggro = EnemyAggroState::Aggro;
+                        e.reaggro_grace_s = 0.0;
+                        e.has_los = true;
+                        e.world_los_clear = true;
+                    }
+                }
+                let mut rush_impacts: Vec<(usize, tsl_rules::stagger::StaggerSource)> = Vec::new();
+                let mut grenade_blasts: Vec<([f32; 3], bool)> = Vec::new();
+                for order in tick.orders {
+                    if !order.alerted {
+                        continue;
+                    }
+                    let Some(ei) = self
+                        .enemies
+                        .iter()
+                        .position(|e| e.sim_id.unwrap_or(e.instance as u32) == order.sim_id && e.is_alive())
+                    else {
+                        continue;
+                    };
+                    if let Some(step) = order.charge_step {
+                        let raw_d = Vec3::from(step.move_delta);
+                        if raw_d.truncate().length_squared() > 1e-6 {
+                            let e_z = self.enemies[ei].pos.z;
+                            let clamped = clamp_move_with_obstacles(
+                                self.enemies[ei].pos,
+                                Vec3::new(raw_d.x, raw_d.y, 0.0),
+                                0.42,
+                                &self.walkmesh,
+                                &self.closed_door_boxes,
+                                &self.solid_placeable_obstacles,
+                                &|x, y| self.walkmesh.ground_height_near(x, y, e_z, 1.2),
+                            );
+                            self.enemies[ei].pos = clamped;
+                        }
+                        if let Some(yaw) = step.facing_yaw
+                            && yaw.is_finite()
+                        {
+                            self.enemies[ei].facing = yaw;
+                        }
+                        if step.impact_triggered
+                            && (player_pos.z - self.enemies[ei].pos.z).abs()
+                                <= tsl_render::hivemind_ai::MAX_CHARGE_VERTICAL_DELTA_M
+                            && let Some(src) = step.stagger_source
+                        {
+                            rush_impacts.push((ei, src));
+                        }
+                    }
+                    if let tsl_render::hivemind_ai::HivemindGrenadeAction::ThrowNow {
+                        target_pos,
+                        is_concussion,
+                    } = order.grenade_action
+                    {
+                        grenade_blasts.push((target_pos, is_concussion));
+                    }
+                }
+                for (ei, src) in rush_impacts {
+                    if self.player_dead || self.is_player_invulnerable() {
+                        continue;
+                    }
+                    let raw_dmg = ((9.0 * enemy_damage_scale(self.controls.combat_difficulty)).round() as i32).max(4);
+                    let (_abs, dmg) = self.absorb_player_shield_damage(
+                        raw_dmg,
+                        false,
+                        Some(scene),
+                        player_pos,
+                        play.instance,
+                    );
+                    self.stats.hp = (self.stats.hp - dmg as f32).max(0.0);
+                    self.sim_vitals_dirty = true;
+                    if dmg > 0 {
+                        let _ = tsl_render::damage_numbers::kotor_adapter::ingest_redeemed_hit(
+                            &mut self.damage_numbers,
+                            &tsl_render::damage_numbers::kotor_adapter::RedeemedCombatHit {
+                                target_id: Some(0),
+                                world_pos: (player_pos + Vec3::Z * 1.65).to_array(),
+                                damage: dmg,
+                                is_crit: false,
+                                is_force: false,
+                                is_heal: false,
+                                is_player_victim: true,
+                                callout: None,
+                            },
+                        );
+                    }
+                    let d20 = ((scene.rand.rand().unsigned_abs() % 20) as u8) + 1;
+                    self.try_apply_player_stagger(
+                        src,
+                        self.enemies[ei].sim_level.clamp(1, 50) as u8,
+                        2,
+                        None,
+                        d20,
+                        false,
+                        Some(scene),
+                        player_pos,
+                        play.instance,
+                    );
+                    if self.stats.hp <= 0.0 {
+                        let kname = self.enemies[ei].name.clone();
+                        self.trigger_player_death(&kname, scene, Some(play));
+                        break;
+                    }
+                }
+                for (tpos, is_concussion) in grenade_blasts {
+                    let origin = Vec3::from(tpos);
+                    self.force_waves.push(ForceWaveRingVfx {
+                        origin,
+                        age_s: 0.0,
+                        lifetime_s: 0.42,
+                        max_radius: 4.0,
+                    });
+                    tsl_render::sound_calls::push(tsl_render::sound_calls::Call::OneShot {
+                        sound: if is_concussion { "cb_gr_conc" } else { "cb_gr_frag" }.to_string(),
+                        at: tpos,
+                        group: 14,
+                        pitch: 0.0,
+                    });
+                    if !self.player_dead && !self.is_player_invulnerable() && (player_pos - origin).length() <= 4.0 {
+                        let raw_dmg = if is_concussion { 7 } else { 14 };
+                        let (_abs, dmg) = self.absorb_player_shield_damage(
+                            raw_dmg,
+                            false,
+                            Some(scene),
+                            player_pos,
+                            play.instance,
+                        );
+                        self.stats.hp = (self.stats.hp - dmg as f32).max(0.0);
+                        self.sim_vitals_dirty = true;
+                        if dmg > 0 {
+                            let _ = tsl_render::damage_numbers::kotor_adapter::ingest_redeemed_hit(
+                                &mut self.damage_numbers,
+                                &tsl_render::damage_numbers::kotor_adapter::RedeemedCombatHit {
+                                    target_id: Some(0),
+                                    world_pos: (player_pos + Vec3::Z * 1.65).to_array(),
+                                    damage: dmg,
+                                    is_crit: false,
+                                    is_force: false,
+                                    is_heal: false,
+                                    is_player_victim: true,
+                                    callout: None,
+                                },
+                            );
+                        }
+                        if self.stats.hp <= 0.0 {
+                            self.trigger_player_death("MINING DROID GRENADE", scene, Some(play));
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        self.enemy_hivemind_damaged_this_frame.clear();
+
+        // 3. Peragus Floating Mines (`floating_mines`) with STRICT walkmesh + door/obstacle clamping
+        //    on `FloatingMineState::Homing` and `PushedBack` so mines NEVER clip through walls/doors!
+        if !self.floating_mines.is_empty() {
+            let mine_pairs: Vec<(usize, usize)> = self
+                .enemies
+                .iter()
+                .enumerate()
+                .filter(|(_, e)| e.is_alive() && self.floating_mines.contains_key(&e.instance))
+                .map(|(idx, e)| (idx, e.instance))
+                .collect();
+            let mut blasts_to_apply: Vec<tsl_render::peragus_hazards::FloatingMineBlastEvent> = Vec::new();
+            for (ei, inst) in mine_pairs {
+                let has_los = self.enemies[ei].has_clear_sight();
+                let seed = self
+                    .vfx_seed_counter
+                    .wrapping_add(ei as u32 * 37 + 11)
+                    .wrapping_mul(1_664_525);
+                self.vfx_seed_counter = self.vfx_seed_counter.wrapping_add(1);
+                let prev_pos = self.floating_mines[&inst].pos;
+                let prev_v = Vec3::from(prev_pos);
+                let ground_z = self
+                    .walkmesh
+                    .ground_height_near(prev_v.x, prev_v.y, prev_v.z, 2.5)
+                    .unwrap_or(self.enemies[ei].spawn_pos.z);
+                let out = {
+                    let mine = self.floating_mines.get_mut(&inst).unwrap();
+                    mine.tick(
+                        dt,
+                        &tsl_render::peragus_hazards::FloatingMineTickInput::new(
+                            player_pos.to_array(),
+                            has_los,
+                            ground_z,
+                            seed,
+                        ),
+                    )
+                };
+                // Enforce walkmesh + closed-door + solid-placeable obstacle clamping on Homing & PushedBack!
+                let desired_xy = Vec3::new(out.position[0] - prev_v.x, out.position[1] - prev_v.y, 0.0);
+                let mut final_blast = out.blast_event;
+                if final_blast.is_none() && desired_xy.length_squared() > 1e-8 {
+                    let clamped = clamp_move_with_obstacles(
+                        Vec3::new(prev_v.x, prev_v.y, ground_z),
+                        desired_xy,
+                        0.42,
+                        &self.walkmesh,
+                        &self.closed_door_boxes,
+                        &self.solid_placeable_obstacles,
+                        &|x, y| self.walkmesh.ground_height_near(x, y, ground_z, 2.5),
+                    );
+                    let actual_xy = Vec2::new(clamped.x - prev_v.x, clamped.y - prev_v.y);
+                    let req_len = desired_xy.truncate().length();
+                    let act_len = actual_xy.length();
+                    let hit_wall = req_len > 0.02 && act_len < req_len * 0.40;
+                    let final_z = out.position[2].max(clamped.z + 0.45);
+                    if let Some(mine) = self.floating_mines.get_mut(&inst) {
+                        mine.pos = [clamped.x, clamped.y, final_z];
+                        let is_pushed = matches!(
+                            mine.state,
+                            tsl_render::peragus_hazards::FloatingMineState::PushedBack { .. }
+                        );
+                        let hit_other_enemy = is_pushed
+                            && self.enemies.iter().enumerate().any(|(oi, oe)| {
+                                oi != ei
+                                    && oe.is_alive()
+                                    && (oe.pos - Vec3::new(clamped.x, clamped.y, final_z))
+                                        .truncate()
+                                        .length()
+                                        <= 1.25
+                            });
+                        if is_pushed && (hit_wall || hit_other_enemy) {
+                            let col_out = mine.tick(
+                                0.0,
+                                &tsl_render::peragus_hazards::FloatingMineTickInput::new(
+                                    player_pos.to_array(),
+                                    has_los,
+                                    clamped.z,
+                                    seed.wrapping_add(5),
+                                )
+                                .with_collision(true),
+                            );
+                            final_blast = col_out.blast_event;
+                        }
+                    }
+                    self.enemies[ei].pos = Vec3::new(clamped.x, clamped.y, final_z);
+                } else {
+                    self.enemies[ei].pos = Vec3::from(out.position);
+                }
+                if out.alarm_pulse_fired && final_blast.is_none() {
+                    tsl_render::sound_calls::push(tsl_render::sound_calls::Call::OneShot {
+                        sound: "gui_actuse".to_string(),
+                        at: self.enemies[ei].pos.to_array(),
+                        group: 14,
+                        pitch: ((out.proximity_alarm_hz - 1.5) * 0.05).clamp(0.0, 0.45),
+                    });
+                }
+                scene.set_transform(
+                    inst,
+                    self.enemies[ei].pos,
+                    self.enemies[ei].facing - std::f32::consts::FRAC_PI_2,
+                );
+                if let Some(blast) = final_blast {
+                    self.enemies[ei].hp = 0;
+                    blasts_to_apply.push(blast);
+                }
+            }
+            for blast in blasts_to_apply {
+                self.apply_floating_mine_blast(blast, scene, player_pos, player_facing, Some(play));
+            }
+        }
+    }
+
+    /// Unified `Hold LB` 3-Page Style Wheel + Quick-Tap `Prev Target` controller handler (Entry #130),
+    /// active in BOTH combat and exploration!
+    fn step_lb_style_wheel_pad(
+        &mut self,
+        prev: &PadFrame,
+        now: &PadFrame,
+        in_exploration: bool,
+        scene: &mut Scene,
+        mut play: Option<&mut Play>,
+    ) -> bool {
+        let lb_bind = self.controls.pad_bind(PadAction::FormPrev);
+        let lb_down = lb_bind.is_down(now);
+        let lb_was = lb_bind.is_down(prev);
+        self.lb_held = lb_down;
+        if self.is_playable_droid() {
+            self.wheel.open = false;
+            self.lb_wheel_armed = false;
+            if in_exploration {
+                if !self.is_campaign_live() && lb_down && !lb_was {
+                    self.guard_pad_held = true;
+                    self.guard_active = true;
+                    self.guard_press_age_s = 0.0;
+                    self.combat_exit_linger_s = COMBAT_EXIT_LINGER_S;
+                    return true;
+                }
+                return false;
+            }
+            if lb_down && !lb_was {
+                self.guard_press_age_s = 0.0;
+                self.lb_hold_s = 0.0;
+                self.lb_press_at = Some(Instant::now());
+            } else if lb_down {
+                self.lb_hold_s = self.lb_press_at.map_or(0.0, |t0| t0.elapsed().as_secs_f32());
+            } else if lb_was {
+                let held_s = self
+                    .lb_press_at
+                    .take()
+                    .map_or(self.lb_hold_s, |t0| t0.elapsed().as_secs_f32());
+                self.lb_hold_s = 0.0;
+                if held_s < 0.24 {
+                    self.cycle_target_lock_dir_with_scene(-1, scene, play.as_deref());
+                }
+            }
+            return false;
+        }
+
+        const LB_HOLD_OPEN_S: f32 = 0.18;
+        if lb_down {
+            let (rx, ry) = (now.right.0, -now.right.1);
+            let (lx, ly) = (now.left.0, -now.left.1);
+            let stick_active = rx * rx + ry * ry > 0.09 || lx * lx + ly * ly > 0.09;
+            let dpad_now = now.hat;
+            let rb_now = now.pressed(pad_btn::RIGHT_SHOULDER);
+            let a_now = now.pressed(pad_btn::A);
+
+            if !lb_was {
+                self.lb_hold_s = 0.0;
+                self.lb_press_at = Some(Instant::now());
+                self.lb_wheel_armed = false;
+                self.lb_dpad_prev = dpad_now;
+                self.lb_rb_prev = rb_now;
+                self.lb_a_prev = a_now;
+            } else {
+                self.lb_hold_s = self.lb_press_at.map_or(self.lb_hold_s + (1.0 / 60.0), |t0| {
+                    t0.elapsed().as_secs_f32().max(self.lb_hold_s + (1.0 / 60.0))
+                });
+            }
+
+            if !self.lb_wheel_armed
+                && (self.lb_hold_s >= LB_HOLD_OPEN_S || stick_active || dpad_now.is_some() || rb_now)
+            {
+                self.lb_wheel_armed = true;
+                self.open_layered_style_wheel(self.wheel.page);
+                tsl_render::sound_calls::push(tsl_render::sound_calls::Call::OneShot2d {
+                    sound: "gui_open".to_string(),
+                    group: 2,
+                    volume: 100,
+                });
+            }
+
+            if self.lb_wheel_armed && self.wheel.open {
+                let dpad_left_just = matches!(dpad_now, Some(225 | 270 | 315))
+                    && !matches!(self.lb_dpad_prev, Some(225 | 270 | 315));
+                let dpad_right_just = matches!(dpad_now, Some(45 | 90 | 135))
+                    && !matches!(self.lb_dpad_prev, Some(45 | 90 | 135));
+                let dpad_up_just = matches!(dpad_now, Some(0)) && !matches!(self.lb_dpad_prev, Some(0));
+                let dpad_down_just = matches!(dpad_now, Some(180)) && !matches!(self.lb_dpad_prev, Some(180));
+                let rb_just = rb_now && !self.lb_rb_prev;
+                let a_just = a_now && !self.lb_a_prev;
+
+                if dpad_left_just {
+                    self.wheel.step_page(-1);
+                    tsl_render::sound_calls::push(tsl_render::sound_calls::Call::OneShot2d {
+                        sound: "gui_actscroll".to_string(),
+                        group: 2,
+                        volume: 100,
+                    });
+                } else if dpad_right_just || rb_just {
+                    self.wheel.step_page(1);
+                    tsl_render::sound_calls::push(tsl_render::sound_calls::Call::OneShot2d {
+                        sound: "gui_actscroll".to_string(),
+                        group: 2,
+                        volume: 100,
+                    });
+                }
+                if dpad_down_just {
+                    self.wheel.step_hovered(1);
+                } else if dpad_up_just {
+                    self.wheel.step_hovered(-1);
+                }
+                if rx * rx + ry * ry > 0.09 {
+                    self.wheel.update_aim(rx, ry, 0.30);
+                } else if lx * lx + ly * ly > 0.09 {
+                    self.wheel.update_aim(lx, ly, 0.30);
+                }
+                if a_just {
+                    let page = self.wheel.page;
+                    let idx = self.wheel.hovered;
+                    if self.apply_layered_wheel_selection(page, idx, scene, play.as_deref_mut()) {
+                        let pages = self.build_layered_style_wheel_pages();
+                        let summary = self.layered_style_summary();
+                        self.wheel.refresh_layered(pages, summary);
+                        tsl_render::sound_calls::push(tsl_render::sound_calls::Call::OneShot2d {
+                            sound: "gui_actqueue".to_string(),
+                            group: 2,
+                            volume: 105,
+                        });
+                    }
+                }
+            }
+            self.lb_dpad_prev = dpad_now;
+            self.lb_rb_prev = rb_now;
+            self.lb_a_prev = a_now;
+            return true;
+        } else if lb_was {
+            let held_s = self
+                .lb_press_at
+                .take()
+                .map_or(self.lb_hold_s, |t0| t0.elapsed().as_secs_f32().max(self.lb_hold_s));
+            let was_armed = self.lb_wheel_armed || self.wheel.open;
+            let page = self.wheel.page;
+            let hovered = self.wheel.hovered;
+            let layered = self.wheel.is_layered();
+            let picked = self.wheel.close();
+            self.lb_wheel_armed = false;
+            self.lb_hold_s = 0.0;
+            self.lb_dpad_prev = None;
+            self.lb_rb_prev = false;
+            self.lb_a_prev = false;
+
+            if was_armed {
+                if layered {
+                    let _ = self.apply_layered_wheel_selection(page, hovered, scene, play.as_deref_mut());
+                } else {
+                    self.apply_wheel_style(picked, scene, play.as_deref_mut());
+                }
+                tsl_render::sound_calls::push(tsl_render::sound_calls::Call::OneShot2d {
+                    sound: "gui_close".to_string(),
+                    group: 2,
+                    volume: 100,
+                });
+                return true;
+            } else if held_s < LB_HOLD_OPEN_S {
+                // Quick-tap LB = Prev Target cleanly in BOTH exploration and combat!
+                if in_exploration && self.is_campaign_live() {
+                    self.pending_cycle_target = Some(-1);
+                } else {
+                    self.cycle_target_lock_dir_with_scene(-1, scene, play.as_deref());
+                }
+                return true;
+            }
+        }
+        false
     }
 
     fn compute_player_fluidity_input(
@@ -15768,8 +17282,16 @@ impl RedeemedPlaytest {
         self.pc_non_humanoid_rig = is_non_humanoid_droid_skeleton(&skeleton);
         if is_droid_skeleton(&skeleton) {
             self.pc_is_droid = true;
-        } else if swapped_actor {
-            self.pc_is_droid = false;
+            self.set_equipped_armor_item_mask(0);
+        } else {
+            if swapped_actor {
+                self.pc_is_droid = false;
+            }
+            let dex_mod = CharacterCombatStats::ability_mod(self.stats.effective_dex());
+            let est_armor_ac = self.sim_pc_ac.map(|ac| (ac - 10 - dex_mod).max(0));
+            self.set_equipped_armor_item_mask(
+                tsl_render::force_wheel::armor_item_mask_from_body_model(&skeleton.name, est_armor_ac),
+            );
         }
         self.chain_scales = self.pack.registry.chain_animation_scales(&chain);
         let anim_scale = self.chain_scales.get(1).copied().unwrap_or_else(|| {
@@ -16102,6 +17624,14 @@ impl RedeemedPlaytest {
         self.solo_ring_bout = snap.solo_ring_bout || snap.unarmed_ring_bout || snap.polar_vision_active;
         let was_unarmed_ring = self.unarmed_ring_bout;
         self.unarmed_ring_bout = snap.unarmed_ring_bout;
+        if !self.unarmed_ring_bout || !was_unarmed_ring {
+            self.telos_relay_ko_ids.clear();
+        }
+        if self.unarmed_ring_bout && pc_changed {
+            // Party Relay handoff switched controlled PC inside `207tel` Octagon: snap `play.player.pos`
+            // cleanly onto the newly active fighter's corner position on the very next frame!
+            self.pending_telos_relay_snap = true;
+        }
         let was_polar_vision = self.polar_vision_active;
         self.polar_vision_active = snap.polar_vision_active;
         if self.is_force_blocked_by_unarmed_ring() {
@@ -16739,6 +18269,54 @@ impl RedeemedPlaytest {
                 if Some(inst_idx) == player_inst || inst_idx >= scene.instances.len() {
                     continue;
                 }
+                self.enemy_tags.insert(inst_idx, h.tag.clone());
+                self.enemy_model_names.insert(inst_idx, h.model_name.clone());
+                let is_peragus_turret = tsl_render::peragus_hazards::is_fire_suppression_turret_ex(
+                    &self.current_area_resref,
+                    &h.tag,
+                    &h.tag,
+                    &h.name,
+                    &h.model_name,
+                );
+                let is_peragus_mine = tsl_render::peragus_hazards::is_floating_mine_ex(
+                    &self.current_area_resref,
+                    &h.tag,
+                    &h.tag,
+                    &h.name,
+                    &h.model_name,
+                );
+                let is_peragus_miner = tsl_render::hivemind_ai::is_mining_droid_in_area(
+                    &self.current_area_resref,
+                    &h.tag,
+                    &h.tag,
+                    &h.name,
+                    &h.model_name,
+                );
+                if is_peragus_turret {
+                    let t_pos = scene.instances[inst_idx].base.w_axis.truncate().to_array();
+                    let t_yaw = scene.instances[inst_idx].placed.facing + std::f32::consts::FRAC_PI_2;
+                    self.fire_turrets.entry(inst_idx).or_insert_with(|| {
+                        tsl_render::peragus_hazards::FireSuppressionTurretCtrl::new(
+                            h.sim_id,
+                            [t_pos[0], t_pos[1], t_pos[2] + 1.25],
+                            t_yaw,
+                            tsl_render::peragus_hazards::FireSuppressionTurretConfig::default(),
+                        )
+                    });
+                }
+                if is_peragus_mine {
+                    let m_pos = scene.instances[inst_idx].base.w_axis.truncate().to_array();
+                    self.floating_mines.entry(inst_idx).or_insert_with(|| {
+                        tsl_render::peragus_hazards::FloatingMineCtrl::new(
+                            h.sim_id,
+                            m_pos,
+                            tsl_render::peragus_hazards::FloatingMineConfig::default(),
+                        )
+                    });
+                }
+                if is_peragus_miner {
+                    self.mining_droid_insts.insert(inst_idx);
+                }
                 if let Some(existing) = self.enemies.iter_mut().find(|e| e.sim_id == Some(h.sim_id) || e.instance == inst_idx) {
                     let was_inactive = !existing.active;
                     let cage_tier = cage_fighter_tier_from_tag_name(&h.tag, &h.name);
@@ -17111,6 +18689,10 @@ impl RedeemedPlaytest {
                     e.stun_s = 0.0;
                     e.guard_broken_s = 0.0;
                     e.shocked_s = 0.0;
+                    if let Some(turret) = self.fire_turrets.get_mut(&e.instance) {
+                        turret.deactivate_by_terminal();
+                    }
+                    self.mining_droid_insts.remove(&e.instance);
                     if self.last_hit_enemy == Some(e_idx) {
                         self.last_hit_enemy = None;
                     }
@@ -17223,16 +18805,25 @@ impl RedeemedPlaytest {
     fn release_companions_and_halt_attacks(&mut self, scene: &mut Scene, snap_to_idle: bool) {
         self.active_combat_companion_poses.clear();
         for comp in &mut self.companion_brains {
+            let was_ext = scene
+                .instances
+                .get(comp.scene_inst)
+                .is_some_and(|inst| inst.external_control);
             scene.set_external_control(comp.scene_inst, false);
             comp.action_anim_s = 0.0;
             comp.evade_rem_s = 0.0;
             comp.evade_vel = Vec2::ZERO;
+            // Entry #145: Only halt lingering Redeemed-owned combat action clips on the frame
+            // `external_control` transitions `true -> false` (or explicit `snap_to_idle`). On
+            // subsequent cutscene/scripted frames (`was_ext == false`), never interrupt `tsl-sim`'s
+            // scripted Harbinger Kreia-vs-Sion combat stance (`g2r1`, `g2a1`, `castout1`, `walk`, `cut*`)!
             let should_reset_anim = snap_to_idle
-                || scene
-                    .instances
-                    .get(comp.scene_inst)
-                    .and_then(|inst| inst.animations.first())
-                    .is_some_and(|a| is_combat_action_clip_name(a));
+                || (was_ext
+                    && scene
+                        .instances
+                        .get(comp.scene_inst)
+                        .and_then(|inst| inst.animations.first())
+                        .is_some_and(|a| is_combat_action_clip_name(a)));
             if should_reset_anim && let Some(inst) = scene.instances.get_mut(comp.scene_inst) {
                 inst.overlay = None;
                 inst.then = None;
@@ -17369,7 +18960,8 @@ impl RedeemedPlaytest {
                 hp: e.hp,
                 max_hp: e.max_hp,
                 alive: e.is_alive()
-                    && !e.is_plot
+                    && (!e.is_plot
+                        || (self.sim_in_combat && e.name.to_ascii_lowercase().contains("sion")))
                     && !(e.min_one_hp && e.hp <= 1 && !self.sim_in_combat),
                 aggroed: e.aggro == EnemyAggroState::Aggro,
                 stunned: e.stun_s > 0.0 || e.insanity_s > 0.0,
@@ -17570,7 +19162,13 @@ impl RedeemedPlaytest {
                         let to_slot = (target_pos - prev_pos).truncate();
                         let slot_dist = to_slot.length();
                         let brain_step = (comp.brain.pos - prev_pos).truncate();
-                        if comp.evade_rem_s <= 0.0 && slot_dist > 0.35 && brain_step.length() > 1e-4 {
+                        // Entry #145: Never translate a companion across the floor mid-swing or
+                        // mid-cast (`comp.action_anim_s > 0.0`) so Kreia never skates during attacks!
+                        if comp.evade_rem_s <= 0.0
+                            && comp.action_anim_s <= 0.0
+                            && slot_dist > 0.35
+                            && brain_step.length() > 1e-4
+                        {
                             // `brain.update` already stepped by `move_speed_mps * dt`; apply that
                             // single step through the walkmesh clamp (never double-move!).
                             let clamped_step = brain_step.clamp_length_max((move_speed_mps * dt).max(0.0));
@@ -18185,16 +19783,26 @@ impl RedeemedPlaytest {
             1.0
         };
         let plague_slow = if self.player_plague_s > 0.0 { 0.78 } else { 1.0 };
+        let cryo_mult = if self.player_cryo_frozen_s > 0.0 {
+            0.0
+        } else if self.player_cryo_speed_mult.is_finite() {
+            self.player_cryo_speed_mult.clamp(0.0, 1.0)
+        } else {
+            1.0
+        };
         let redeemed_mult = self.stats.move_speed_mult()
             * stim_move
             * droid_overdrive_move
             * gunslinger_move
             * moving_fire_dampen
-            * plague_slow;
+            * plague_slow
+            * cryo_mult;
         play.speed_multiplier = if sim_mult < 1.0 {
             sim_mult * redeemed_mult
         } else {
-            sim_mult.max(redeemed_mult) * if self.player_plague_s > 0.0 { 0.78 } else { 1.0 }
+            sim_mult.max(redeemed_mult)
+                * if self.player_plague_s > 0.0 { 0.78 } else { 1.0 }
+                * cryo_mult
         };
         // Wire every combat style's distinct tempo directly into melee/unarmed/saber attack speed
         // so Fast Attack (Flurry 1.24x / Wing Chun 1.04x / Juyo 0.98x), Crit (0.98x), and Heavy
@@ -19963,6 +21571,16 @@ impl RedeemedPlaytest {
             self.fire_player_blaster_light(scene, play);
             return;
         }
+        if self.custom_combo_loadout.is_some()
+            && self.recent_forward_evade_s <= 0.0
+            && !self.controller.combo.is_forward_evading()
+            && self.try_play_custom_combo_strike(false, play.as_deref_mut())
+        {
+            self.saber_reignite_delay_s = 0.0;
+            self.clear_guard_for_action();
+            self.stats.out_of_combat_s = 0.0;
+            return;
+        }
         if self.special_clip.is_some() {
             return;
         }
@@ -20024,6 +21642,16 @@ impl RedeemedPlaytest {
         self.combat_exit_linger_s = COMBAT_EXIT_LINGER_S;
         if self.weapon_kind.is_blaster() {
             self.fire_player_blaster_heavy(sniper_charged, scene, play);
+            return;
+        }
+        if self.custom_combo_loadout.is_some()
+            && self.recent_forward_evade_s <= 0.0
+            && !self.controller.combo.is_forward_evading()
+            && self.try_play_custom_combo_strike(true, play.as_deref_mut())
+        {
+            self.saber_reignite_delay_s = 0.0;
+            self.clear_guard_for_action();
+            self.stats.out_of_combat_s = 0.0;
             return;
         }
         if self.special_clip.is_some() {
@@ -22540,6 +24168,23 @@ impl RedeemedPlaytest {
         } else {
             self.stats.force_tiers.tier_of(power)
         };
+        let resolved_spell_id = self.spell_id_for_force_power_tier(power, tier);
+        if self.is_spell_restricted_by_armor(resolved_spell_id) {
+            tsl_render::sound_calls::push(tsl_render::sound_calls::Call::OneShot2d {
+                sound: "gui_error".to_string(),
+                group: 2,
+                volume: 112,
+            });
+            self.show_banner(tsl_render::force_wheel::RESTRICTED_BY_ARMOR_LABEL, 1.5);
+            return false;
+        }
+        // Force cast breaks active Carbonite/Cryo Freeze counterplay on Peragus Fire Suppression Turrets!
+        if self.player_cryo_frozen_s > 0.0 {
+            self.player_cryo_frozen_s = 0.0;
+            for turret in self.fire_turrets.values_mut() {
+                let _ = turret.break_freeze_by_force_or_evade();
+            }
+        }
         let power_name = power.tier_name(tier);
         let power_cd = self.force_cooldowns[power.index()];
         let cd_rem = power_cd.max(self.force_gcd_s);
@@ -22884,6 +24529,7 @@ impl RedeemedPlaytest {
                         -1.0,
                         scene,
                     );
+                    let pushed_mines = self.force_push_floating_mines(player_pos, forward, 8.8, -1.0, 12.5);
                     self.pending_telos_force_pushes.push(tsl_render::window::RedeemedForcePushEvent {
                         origin: player_pos,
                         forward: Vec3::new(forward.x, forward.y, 0.0),
@@ -22891,7 +24537,7 @@ impl RedeemedPlaytest {
                         cone_cos: -1.0,
                         force_strength: 8.5,
                     });
-                    let mut hit_any = deflected_fb;
+                    let mut hit_any = deflected_fb + pushed_mines;
                     for idx in 0..self.enemies.len() {
                         if !self.is_enemy_lockable(player_pos, idx, 8.0) {
                             continue;
@@ -23030,6 +24676,7 @@ impl RedeemedPlaytest {
                         0.20,
                         scene,
                     );
+                    let _ = self.force_push_floating_mines(player_pos, forward, 8.5, 0.25, 11.0);
                     self.pending_telos_force_pushes.push(tsl_render::window::RedeemedForcePushEvent {
                         origin: player_pos,
                         forward: Vec3::new(forward.x, forward.y, 0.0),
@@ -23167,6 +24814,7 @@ impl RedeemedPlaytest {
                         0.25,
                         scene,
                     );
+                    let pushed_mines = self.force_push_floating_mines(player_pos, forward, 8.0, 0.30, 11.5);
                     self.pending_telos_force_pushes.push(tsl_render::window::RedeemedForcePushEvent {
                         origin: player_pos,
                         forward: Vec3::new(forward.x, forward.y, 0.0),
@@ -23174,7 +24822,7 @@ impl RedeemedPlaytest {
                         cone_cos: 0.30,
                         force_strength: 6.2,
                     });
-                    let mut hit_any = deflected_fb;
+                    let mut hit_any = deflected_fb + pushed_mines;
                     for idx in 0..self.enemies.len() {
                         if !self.is_enemy_lockable(player_pos, idx, 7.0) {
                             continue;
@@ -23784,6 +25432,19 @@ impl RedeemedPlaytest {
                     age_s: 0.0,
                     lifetime_s: 1.3,
                 });
+                let _ = tsl_render::damage_numbers::kotor_adapter::ingest_redeemed_hit(
+                    &mut self.damage_numbers,
+                    &tsl_render::damage_numbers::kotor_adapter::RedeemedCombatHit {
+                        target_id: self.last_synced_pc_id,
+                        world_pos: (player_pos + Vec3::Z * 1.95).to_array(),
+                        damage: heal.round().max(1.0) as i32,
+                        is_crit: false,
+                        is_force: true,
+                        is_heal: true,
+                        is_player_victim: false,
+                        callout: None,
+                    },
+                );
                 tsl_render::sound_calls::push(tsl_render::sound_calls::Call::OneShot {
                     sound: "v_imp_heal".to_string(),
                     at: player_pos.to_array(),
@@ -25001,9 +26662,11 @@ impl RedeemedPlaytest {
             return;
         }
         // Galactic Unarmed Fighting Circuit cage bout (`unarmed_ring_bout`):
-        // MUST run BEFORE `pc_min_one_hp` so a bare-knuckle ring KO ALWAYS clamps Exile to 1 HP,
-        // ends the bout cleanly (restore weapons, stand down opponent, unlock cage door), and
-        // announces `"THE VICTOR IS [OPPONENT]"` instead of swallowing the KO as generic sparring!
+        // MUST run BEFORE `pc_min_one_hp` so a bare-knuckle ring KO ALWAYS clamps the active fighter
+        // to 1 HP! Inside `207tel` Fight Dojo Party Relay, if another conscious party member awaits
+        // in the lounge, hand off seamlessly (`pending_unarmed_ring_ko = true`, `pending_telos_relay_snap = true`)
+        // WITHOUT tearing down the active bout or prematurely declaring victory; on single-fighter bouts
+        // or when the entire squad is eliminated, end the bout cleanly and announce `"THE VICTOR IS ..."`.
         if self.unarmed_ring_bout && self.is_campaign_live() {
             self.player_dead = false;
             self.player_knockdown_s = 0.0;
@@ -25018,10 +26681,34 @@ impl RedeemedPlaytest {
             self.pending_speed_echoes.clear();
             self.active_telegraphs.clear();
             self.force_bolts.clear();
+            self.stats.hp = 1.0;
+            self.sim_vitals_dirty = true;
+            self.pending_unarmed_ring_ko = true;
+            self.pending_telos_relay_snap = true;
+
+            if let Some(pc_id) = self.last_synced_pc_id {
+                self.telos_relay_ko_ids.insert(pc_id);
+            }
+            if self.is_telos_dojo_relay_next_available() {
+                for e in &mut self.enemies {
+                    if e.cage_fighter_tier > 0 && e.active {
+                        e.hp = e.max_hp;
+                        e.guard = e.max_guard;
+                        e.duel_attack = None;
+                        e.blocking_s = 0.0;
+                        clear_enemy_telegraph_vfx(scene, e);
+                    }
+                }
+                self.show_banner("AND NOW -- THE NEXT CONTESTANT!!", 2.8);
+                println!("redeemed ring_bout: 207tel Party Relay KO -> 1 HP, handing off to next contestant!");
+                return;
+            }
+
             self.locked_enemy = None;
             self.combat_mode = false;
             self.unarmed_ring_bout = false;
             self.solo_ring_bout = false;
+            self.telos_relay_ko_ids.clear();
             for e in &mut self.enemies {
                 if e.is_module_hostile {
                     scene.set_external_control(e.instance, false);
@@ -25032,9 +26719,6 @@ impl RedeemedPlaytest {
                 e.duel_attack = None;
                 e.blocking_s = 0.0;
             }
-            self.stats.hp = 1.0;
-            self.sim_vitals_dirty = true;
-            self.pending_unarmed_ring_ko = true;
             let trimmed = killer.trim();
             let victor = if trimmed.is_empty() {
                 "OPPONENT".to_string()
@@ -27094,6 +28778,104 @@ impl RedeemedPlaytest {
         let effective_amount = if enemy.is_plot { 0 } else { amount };
         let hp_floor = if enemy.min_one_hp || enemy.is_plot { 1 } else { 0 };
         enemy.hp = (enemy.hp - effective_amount).max(hp_floor);
+        let dmg_e_inst = enemy.instance;
+        let dmg_e_sim_id = enemy.sim_id;
+        let dmg_e_anchor = enemy.live_torso_anchor;
+        let dmg_e_name = enemy.name.clone();
+        let dmg_e_ac = enemy.ac;
+        let dmg_e_plot = enemy.is_plot;
+        let _ = enemy;
+        // Entry #120: Feed damage alert straight into Peragus Mining Droid 26m Hivemind!
+        self.enemy_hivemind_damaged_this_frame.insert(dmg_e_inst);
+        // Entry #135: Universal Floating Damage Numbers emission (Normal / Crit / Force / Resist).
+        let _ = tsl_render::damage_numbers::kotor_adapter::ingest_redeemed_hit(
+            &mut self.damage_numbers,
+            &tsl_render::damage_numbers::kotor_adapter::RedeemedCombatHit {
+                target_id: dmg_e_sim_id.or(Some(dmg_e_inst as u32)),
+                world_pos: (dmg_e_anchor + Vec3::Z * 0.55).to_array(),
+                damage: effective_amount,
+                is_crit,
+                is_force,
+                is_heal: false,
+                is_player_victim: false,
+                callout: if effective_amount <= 0 || dmg_e_plot {
+                    Some(tsl_render::damage_numbers::CombatCallout::Resist)
+                } else {
+                    None
+                },
+            },
+        );
+        // Entry #159/#167: Push Force Power damage summaries straight into live BG3 Combat Ledger!
+        if is_force && effective_amount > 0 && prefix != "TEST" {
+            let attacker_lbl = if self.pc_name.trim().is_empty() {
+                "Exile".to_string()
+            } else {
+                self.pc_name.clone()
+            };
+            let action_lbl = if prefix.trim().is_empty() {
+                "Force Power".to_string()
+            } else {
+                prefix.trim().to_string()
+            };
+            let wis_mod = CharacterCombatStats::ability_mod(self.stats.effective_wis());
+            let cha_mod = CharacterCombatStats::ability_mod(self.stats.effective_cha());
+            let mut mods = vec![tsl_render::gui_combat_ledger::ModifierBreakdown::new(
+                format!("WIS/CHA {:+}/{:+}", wis_mod, cha_mod),
+                "Force Affinity",
+                "Force Casting Attributes",
+                "Wisdom and Charisma govern Force Power potency and saving throw DC.",
+                tsl_render::gui_combat_ledger::ModifierCategory::Force,
+                tsl_render::gui_combat_ledger::ModifierTarget::Damage,
+                wis_mod + cha_mod,
+            )];
+            if let Some(ff) = self.layered_style.force_form {
+                mods.push(tsl_render::gui_combat_ledger::ModifierBreakdown::new(
+                    ff.name(),
+                    "Force Form",
+                    ff.name(),
+                    "Active Force Form modifier from Layered Style State.",
+                    tsl_render::gui_combat_ledger::ModifierCategory::Form,
+                    tsl_render::gui_combat_ledger::ModifierTarget::Damage,
+                    0,
+                ));
+            }
+            let _ = tsl_render::gui_combat_ledger::record_attack_summary(
+                attacker_lbl,
+                dmg_e_name,
+                action_lbl,
+                if is_crit { 20 } else { 14 },
+                wis_mod + cha_mod,
+                dmg_e_ac,
+                20,
+                None,
+                if is_crit { 1.5 } else { 1.0 },
+                if is_crit {
+                    tsl_render::gui_combat_ledger::AttackOutcome::CriticalHit
+                } else {
+                    tsl_render::gui_combat_ledger::AttackOutcome::Hit
+                },
+                effective_amount,
+                "Force",
+                mods,
+            );
+        }
+        // Entry #120: Mid-approach weapon/Force hit on a Peragus Floating Mine detonates it early
+        // (Force-Pushed mines stay airborne until wall/enemy impact so players can launch them into packs!).
+        if effective_amount > 0
+            && let Some(mine) = self.floating_mines.get_mut(&dmg_e_inst)
+            && !mine.is_detonated()
+            && !matches!(
+                mine.state,
+                tsl_render::peragus_hazards::FloatingMineState::PushedBack { .. }
+            )
+        {
+            let seed = self.vfx_seed_counter.wrapping_mul(1_664_525).wrapping_add(17);
+            if let Some(blast) = mine.detonate_by_weapon_hit(effective_amount, seed) {
+                self.enemies[idx].hp = 0;
+                self.apply_floating_mine_blast(blast, scene, player_pos, player_facing, None);
+            }
+        }
+        let enemy = &mut self.enemies[idx];
         // Track close melee pressure on Prototype Furnace Droid so relentless close combat provokes back-dash!
         if enemy.archetype == EnemyArchetype::PrototypeFurnaceDroid
             && (enemy.pos - player_pos).truncate().length() <= 3.6
@@ -29577,7 +31359,16 @@ impl RedeemedPlaytest {
     /// Casts Drain Force (Slot 4 Debuff): siphons enemy posture/Force energy and restores player FP!
     fn cast_drain_force(&mut self, scene: &mut Scene, play: Option<&mut Play>) -> bool {
         if self.is_force_blocked_by_unarmed_ring() {
-            self.show_banner("NO FORCE POWERS — UNARMED CAGE MATCH RULES!", 1.5);
+            self.show_banner("NO FORCE POWERS -- UNARMED CAGE MATCH RULES!", 1.5);
+            return false;
+        }
+        if self.is_spell_restricted_by_armor(153) {
+            tsl_render::sound_calls::push(tsl_render::sound_calls::Call::OneShot2d {
+                sound: "gui_error".to_string(),
+                group: 2,
+                volume: 112,
+            });
+            self.show_banner(tsl_render::force_wheel::RESTRICTED_BY_ARMOR_LABEL, 1.5);
             return false;
         }
         if self.player_dead
@@ -29729,6 +31520,19 @@ impl RedeemedPlaytest {
                 self.stats.hp = (self.stats.hp + heal).min(self.stats.max_hp);
                 self.heal_player_trauma_for_hp(scene, player_inst, prev_hp);
                 self.sim_vitals_dirty = true;
+                let _ = tsl_render::damage_numbers::kotor_adapter::ingest_redeemed_hit(
+                    &mut self.damage_numbers,
+                    &tsl_render::damage_numbers::kotor_adapter::RedeemedCombatHit {
+                        target_id: Some(0),
+                        world_pos: (player_pos + Vec3::Z * 1.75).to_array(),
+                        damage: heal.round().max(1.0) as i32,
+                        is_crit: false,
+                        is_force: false,
+                        is_heal: true,
+                        is_player_victim: false,
+                        callout: None,
+                    },
+                );
                 self.popups.push(DamagePopupHud {
                     world_pos: player_pos + Vec3::Z * 1.9,
                     text: format!("+{:.0} HP MEDPAC", heal.round()),
@@ -29756,6 +31560,19 @@ impl RedeemedPlaytest {
                 self.stats.hp = (self.stats.hp + heal).min(self.stats.max_hp);
                 self.heal_player_trauma_for_hp(scene, player_inst, prev_hp);
                 self.sim_vitals_dirty = true;
+                let _ = tsl_render::damage_numbers::kotor_adapter::ingest_redeemed_hit(
+                    &mut self.damage_numbers,
+                    &tsl_render::damage_numbers::kotor_adapter::RedeemedCombatHit {
+                        target_id: Some(0),
+                        world_pos: (player_pos + Vec3::Z * 1.75).to_array(),
+                        damage: heal.round().max(1.0) as i32,
+                        is_crit: false,
+                        is_force: false,
+                        is_heal: true,
+                        is_player_victim: false,
+                        callout: None,
+                    },
+                );
                 self.popups.push(DamagePopupHud {
                     world_pos: player_pos + Vec3::Z * 1.9,
                     text: format!("+{:.0} HP LIFE SUPPORT", heal.round()),
@@ -32608,6 +34425,8 @@ impl RedeemedPlaytest {
                 || self.unarmed_ring_bout
                 || self.telos_live.speeder_mounted,
             mounted_on_speeder: self.telos_live.speeder_mounted,
+            equipped_armor_item_mask: self.equipped_armor_item_mask,
+            spell_forbid_masks: self.spells_forbid_masks.clone(),
             spell_cooldowns,
             item_cooldowns,
             item_resref_cooldowns,
@@ -32662,7 +34481,9 @@ impl RedeemedPlaytest {
                     from_speeder,
                     ..
                 } => {
-                    if from_speeder {
+                    if self.is_spell_restricted_by_armor(spell_id) {
+                        self.show_banner(tsl_render::force_wheel::RESTRICTED_BY_ARMOR_LABEL, 1.5);
+                    } else if from_speeder {
                         self.pending_speeder_force_slot = Some(slot.to_speeder_power_slot());
                     } else if matches!(spell_id, 49 | 4) {
                         self.cast_throw_lightsaber(scene, play.as_deref_mut());
@@ -32674,6 +34495,12 @@ impl RedeemedPlaytest {
                     {
                         self.cast_force_power(fp, scene, play.as_deref_mut());
                     }
+                }
+                tsl_render::force_wheel::ForceWheelAction::CastDenied {
+                    reason: tsl_render::force_wheel::CastDenyReason::RestrictedByArmor,
+                    ..
+                } => {
+                    self.show_banner(tsl_render::force_wheel::RESTRICTED_BY_ARMOR_LABEL, 1.5);
                 }
                 tsl_render::force_wheel::ForceWheelAction::UsePreparedItem {
                     resref, kind, ..
@@ -33276,7 +35103,7 @@ impl RedeemedPlaytest {
                         ..
                     } => {
                         if slot_i == self.action_bar.selected_slot {
-                            hint_line = format!("{name} (X{count}) — [G] / [LT+X] THROW");
+                            hint_line = format!("{name} (X{count}) -- [G] / [LT+B] THROW");
                         }
                         ActionBarSlotSnap {
                             category,
@@ -33284,7 +35111,7 @@ impl RedeemedPlaytest {
                             item_label: short_label.clone(),
                             sub_label: format!("X{count}"),
                             quick_bind_kb: "G",
-                            quick_bind_pad: "LT+X",
+                            quick_bind_pad: "LT+B",
                             icon_key: kind.icon_key(),
                             icon_resref: icon_resref.clone(),
                             option_count: opt_count,
@@ -33687,7 +35514,11 @@ impl RedeemedPlaytest {
             player_dead: self.player_dead && !self.is_campaign_live(),
             killed_by: self.killed_by.clone(),
             enemy,
-            popups: self.popups.clone(),
+            popups: if self.floating_damage_numbers_enabled {
+                self.popups.clone()
+            } else {
+                Vec::new()
+            },
             impact_bursts: self
                 .impact_bursts
                 .iter()
@@ -33820,6 +35651,8 @@ impl RedeemedPlaytest {
             force_wheel: self.force_wheel.clone(),
             force_wheel_ctx: self.build_force_wheel_context(),
             show_force_wheel_dock: self.use_force_wheel_dock(),
+            damage_number_pool: self.damage_numbers.clone(),
+            floating_damage_numbers_enabled: self.floating_damage_numbers_enabled,
             telos_live: self.telos_live.clone(),
         }
     }
@@ -33978,6 +35811,41 @@ impl RedeemedPlaytest {
         // Reconcile ALL live module hostiles (`snap.hostiles`) & party companions (`snap.companions`)!
         self.reconcile_sim_hostiles_and_companions(scene, play);
 
+        // Entry #125 Major #1: On `207tel` Fight Dojo Party Relay KO handoff (or squad elimination
+        // teleport back to lounge), `abort_unarmed_ring_bout_on_ko` updated `scene.instances[pc].base`
+        // and the opponent's corner transform, so snap `play.player.pos`, facing, and controller cleanly!
+        if self.pending_telos_relay_snap {
+            self.pending_telos_relay_snap = false;
+            if let Some(inst) = scene.instances.get(player_inst) {
+                let live_pos = inst.base.w_axis.truncate();
+                if live_pos.is_finite() {
+                    play.player.pos = live_pos;
+                    let fx = inst.base.x_axis.x;
+                    let fy = inst.base.x_axis.y;
+                    if (fx * fx + fy * fy) > 1e-4 {
+                        play.player.facing = fy.atan2(fx) + std::f32::consts::FRAC_PI_2;
+                    }
+                    self.controller.set_position(live_pos);
+                    play.route = None;
+                    play.route_detour = None;
+                    self.prev_player_pos = None;
+                }
+            }
+            if self.unarmed_ring_bout {
+                for e in &mut self.enemies {
+                    if e.active && e.cage_fighter_tier > 0
+                        && let Some(e_inst) = scene.instances.get(e.instance)
+                    {
+                        let ep = e_inst.base.w_axis.truncate();
+                        if ep.is_finite() {
+                            e.pos = ep;
+                            e.duel_attack = None;
+                        }
+                    }
+                }
+            }
+        }
+
         // Snapshot vanilla HUD-selected target BEFORE combat camera framing clears `follow.target`
         // so single-target Force powers (Entry #99 Shock) always honor the HUD-highlighted target!
         if let Some(hud_tid) = play.follow.target {
@@ -34047,6 +35915,7 @@ impl RedeemedPlaytest {
         // Update RPG timers, posture, knockdown, furnace burn DoT, boss scream subtitles & cooldowns!
         let real_dt = dt / self.time_scale().max(0.05);
         self.hud_clock_s += real_dt;
+        self.damage_numbers.update(real_dt);
         if self.action_bar_hovered.is_some() {
             self.action_bar_desc_timer_s = self.action_bar_desc_timer_s.max(0.45);
         } else if self.action_bar_desc_timer_s > 0.0 {
@@ -36382,6 +38251,47 @@ impl RedeemedPlaytest {
                                         size: None,
                                     });
                                     if bolt.team == BoltTeam::Player {
+                                        let _ = tsl_render::damage_numbers::kotor_adapter::ingest_redeemed_hit(
+                                            &mut self.damage_numbers,
+                                            &tsl_render::damage_numbers::kotor_adapter::RedeemedCombatHit {
+                                                target_id: self.enemies[ei].sim_id.or(Some(e_inst as u32)),
+                                                world_pos: (e_pos + Vec3::Z * (enemy_aim_z(&self.enemies[ei], false) + 0.55)).to_array(),
+                                                damage: 0,
+                                                is_crit: false,
+                                                is_force: false,
+                                                is_heal: false,
+                                                is_player_victim: false,
+                                                callout: Some(tsl_render::damage_numbers::CombatCallout::Miss),
+                                            },
+                                        );
+                                        let shooter_lbl = if self.pc_name.trim().is_empty() {
+                                            "Exile".to_string()
+                                        } else {
+                                            self.pc_name.clone()
+                                        };
+                                        let _ = tsl_render::gui_combat_ledger::record_attack_summary(
+                                            shooter_lbl,
+                                            self.enemies[ei].name.clone(),
+                                            bolt.source_label,
+                                            d20.clamp(1, 20) as u8,
+                                            shooter_ab,
+                                            self.enemies[ei].ac,
+                                            20,
+                                            None,
+                                            1.0,
+                                            tsl_render::gui_combat_ledger::AttackOutcome::Miss,
+                                            0,
+                                            "Energy",
+                                            vec![tsl_render::gui_combat_ledger::ModifierBreakdown::new(
+                                                format!("Ranged AB {:+}", shooter_ab),
+                                                "Attack Bonus",
+                                                "Ranged Blaster Attack Bonus",
+                                                "DEX/BAB/style ranged attack bonus rolled against target AC.",
+                                                tsl_render::gui_combat_ledger::ModifierCategory::BaseAttack,
+                                                tsl_render::gui_combat_ledger::ModifierTarget::AttackRoll,
+                                                shooter_ab,
+                                            )],
+                                        );
                                         self.popups.push(DamagePopupHud {
                                             world_pos: e_pos + Vec3::Z * (enemy_aim_z(&self.enemies[ei], false) + 0.65),
                                             text: format!("MISS ({})", roll.roll_summary()),
@@ -36601,6 +38511,40 @@ impl RedeemedPlaytest {
                                     bolt.is_crit || bolt.unblockable,
                                     will_kill,
                                 );
+                                if bolt.team == BoltTeam::Player {
+                                    let shooter_lbl = if self.pc_name.trim().is_empty() {
+                                        "Exile".to_string()
+                                    } else {
+                                        self.pc_name.clone()
+                                    };
+                                    let _ = tsl_render::gui_combat_ledger::record_attack_summary(
+                                        shooter_lbl,
+                                        self.enemies[ei].name.clone(),
+                                        label,
+                                        if bolt.is_crit { 20 } else { 14 },
+                                        bolt.attacker_ab,
+                                        self.enemies[ei].ac,
+                                        20,
+                                        bolt.is_crit.then_some(20),
+                                        if bolt.is_crit { 2.0 } else { 1.0 },
+                                        if bolt.is_crit {
+                                            tsl_render::gui_combat_ledger::AttackOutcome::CriticalHit
+                                        } else {
+                                            tsl_render::gui_combat_ledger::AttackOutcome::Hit
+                                        },
+                                        hp_dmg,
+                                        "Energy",
+                                        vec![tsl_render::gui_combat_ledger::ModifierBreakdown::new(
+                                            format!("Ranged AB {:+}", bolt.attacker_ab),
+                                            "Attack Bonus",
+                                            "Ranged Blaster Attack Bonus",
+                                            "DEX, BAB, weapon, and active Gun-Fu style attack bonus.",
+                                            tsl_render::gui_combat_ledger::ModifierCategory::BaseAttack,
+                                            tsl_render::gui_combat_ledger::ModifierTarget::AttackRoll,
+                                            bolt.attacker_ab,
+                                        )],
+                                    );
+                                }
                                 self.damage_enemy_with_scale(
                                     ei,
                                     hp_dmg,
@@ -37318,6 +39262,9 @@ impl RedeemedPlaytest {
         if dt <= 0.0 {
             return;
         }
+        // Entry #120: Step Peragus Mining Droid 26m Hivemind, Enemy Parry Poise/Cooldowns,
+        // and Walkmesh-Clamped Floating Mines BEFORE individual enemy AI ticks.
+        self.step_peragus_hivemind_and_hazards(dt, play.player.pos, play.player.facing, scene, play);
         let player_pos = play.player.pos;
         let player_inst = play.instance;
         let mode = self.sparring_mode;
@@ -37325,7 +39272,7 @@ impl RedeemedPlaytest {
         let difficulty = self.controls.combat_difficulty;
         let dmg_scale = enemy_damage_scale(difficulty);
         let active_form = self.controller.combo.active_form();
-        let style_desc = self.active_style.descriptor();
+        let style_desc = self.effective_style_descriptor();
         let passives = self.build_profile.passives();
         let parry_window_s =
             (style_desc.base_parry_window_ms() + int_tactical_parry_bonus_ms(self.stats.effective_int())) / 1000.0;
@@ -37421,6 +39368,7 @@ impl RedeemedPlaytest {
         let mut incoming_strikes: Vec<IncomingEnemyStrike> = Vec::new();
         let mut pending_bolts: Vec<PendingBoltSpawn> = Vec::new();
         let mut pending_shadow_bolts: Vec<(Vec3, Vec3, [f32; 4], f32, u8)> = Vec::new();
+        let mut pending_cryo_dmg: i32 = 0;
         let mut pending_shadow_scream_rumble = false;
         let mut pending_furnace_flames: Vec<PendingFurnaceFlameSpawn> = Vec::new();
         let mut pending_furnace_fireballs: Vec<PendingFurnaceFireballSpawn> = Vec::new();
@@ -39987,30 +41935,75 @@ impl RedeemedPlaytest {
                     let hunter_spd_mult = if hunter { 1.14 } else { 1.0 };
                     let diff_spd_mult = (0.88 + difficulty * 0.12).clamp(0.85, 1.18) * e.effective_speed_mult();
 
-                    if e.is_turret {
-                        // STATIONARY DEFENSE TURRET (`C_Turret01/02/03/01b`): rotates in place, NEVER moves or strafes,
-                        // and fires crisp blaster volleys & telegraphed Power Blasts up to 16.5 m!
-                        let max_ranged_tokens = if mode == SparringMode::Gauntlet || e.is_module_hostile { 3 } else { 1 };
-                        if e.duel_cooldown_s <= 0.0 && active_ranged_tokens < max_ranged_tokens && dist <= 16.5 {
-                            active_ranged_tokens += 1;
-                            e.attack_counter += 1;
-                            let kind = if e.attack_counter % 3 == 0 {
-                                DuelAttackKind::PowerBlast
-                            } else {
-                                DuelAttackKind::RapidShotBurst
-                            };
-                            e.duel_attack = Some(ActiveDuelAttack {
-                                kind,
-                                elapsed_s: 0.0,
-                                hits_fired: 0,
-                                telegraph_vfx_fired: false,
-                            });
-                            let anims: &[&str] = if kind == DuelAttackKind::PowerBlast {
-                                &["b0a3", "b0a4", "b0a1", e.attack_clip, e.idle_clip]
-                            } else {
-                                &["b0a1", "b0a3", "b0a4", e.attack_clip, e.idle_clip]
-                            };
-                            set_enemy_animation_snappy(scene, e.instance, anims, 0.10);
+                    if self.floating_mines.contains_key(&e.instance) {
+                        // Entry #120: Peragus Floating Mines are driven exclusively by `FloatingMineCtrl`
+                        // inside `step_peragus_hivemind_and_hazards` (strictly walkmesh-clamped).
+                    } else if e.is_turret {
+                        if let Some(turret) = self.fire_turrets.get_mut(&e.instance)
+                            && turret.suppress_blaster_bolts()
+                        {
+                            // Entry #120: Peragus Fire Suppression Turrets emit Cryo / Ice Beams ONLY
+                            // -- STRICTLY ZERO blaster or bullet bolts!
+                            let fort_save = self.build_profile.saves().fortitude
+                                + CharacterCombatStats::ability_mod(self.stats.effective_con())
+                                - CharacterCombatStats::ability_mod(self.stats.con_base);
+                            let save_d20 = ((scene.rand.rand().unsigned_abs() % 20) as u8) + 1;
+                            let out = turret.tick(
+                                dt,
+                                &tsl_render::peragus_hazards::TurretTickInput::new(
+                                    player_pos.to_array(),
+                                    e_has_los,
+                                    fort_save,
+                                    save_d20,
+                                ),
+                            );
+                            self.player_cryo_speed_mult =
+                                self.player_cryo_speed_mult.min(out.movement_speed_mult);
+                            self.player_cryo_frozen_s = self.player_cryo_frozen_s.max(out.frozen_s);
+                            if out.beam_active {
+                                let b_origin = Vec3::from(out.beam_origin) + Vec3::Z * 1.15;
+                                let b_dir = Vec3::from(out.beam_dir);
+                                let b_len = if out.target_hit_by_beam {
+                                    (player_pos - Vec3::from(out.beam_origin)).length().min(out.beam_range_m)
+                                } else {
+                                    out.beam_range_m.min(12.0)
+                                };
+                                pending_shadow_bolts.push((
+                                    b_origin,
+                                    b_origin + b_dir * b_len,
+                                    [0.45, 0.92, 1.0, 0.95],
+                                    0.12,
+                                    1,
+                                ));
+                            }
+                            if out.cryo_damage_this_tick > 0 {
+                                pending_cryo_dmg = pending_cryo_dmg.saturating_add(out.cryo_damage_this_tick);
+                            }
+                        } else {
+                            // STATIONARY DEFENSE TURRET (`C_Turret01/02/03/01b`): rotates in place, NEVER moves or strafes,
+                            // and fires crisp blaster volleys & telegraphed Power Blasts up to 16.5 m!
+                            let max_ranged_tokens = if mode == SparringMode::Gauntlet || e.is_module_hostile { 3 } else { 1 };
+                            if e.duel_cooldown_s <= 0.0 && active_ranged_tokens < max_ranged_tokens && dist <= 16.5 {
+                                active_ranged_tokens += 1;
+                                e.attack_counter += 1;
+                                let kind = if e.attack_counter % 3 == 0 {
+                                    DuelAttackKind::PowerBlast
+                                } else {
+                                    DuelAttackKind::RapidShotBurst
+                                };
+                                e.duel_attack = Some(ActiveDuelAttack {
+                                    kind,
+                                    elapsed_s: 0.0,
+                                    hits_fired: 0,
+                                    telegraph_vfx_fired: false,
+                                });
+                                let anims: &[&str] = if kind == DuelAttackKind::PowerBlast {
+                                    &["b0a3", "b0a4", "b0a1", e.attack_clip, e.idle_clip]
+                                } else {
+                                    &["b0a1", "b0a3", "b0a4", e.attack_clip, e.idle_clip]
+                                };
+                                set_enemy_animation_snappy(scene, e.instance, anims, 0.10);
+                            }
                         }
                     } else if e.archetype.is_ranged() {
                         // RANGED SPECIALIST: maintain 5.5..9.5 m tactical spacing, chase up to leash range, fire Rapid Shot / Power Blast!
@@ -40260,6 +42253,86 @@ impl RedeemedPlaytest {
                                 }
                             }
                         } else if dist > 2.55 {
+                            // Entry #120: Multi-deck Z-gated Aggressive Melee Charging (`EnemyChargeController`,
+                            // `MAX_CHARGE_VERTICAL_DELTA_M = 2.2 m` prevents catwalk floor-clipping charges!).
+                            let can_charge_arch = e.cage_fighter_tier == 0
+                                && matches!(
+                                    e.archetype,
+                                    EnemyArchetype::SithMarauder
+                                        | EnemyArchetype::SithAssassin
+                                        | EnemyArchetype::EchaniMaster
+                                        | EnemyArchetype::SwoopBruiser
+                                        | EnemyArchetype::WildBeast
+                                );
+                            let mut handled_by_charge = false;
+                            if can_charge_arch && has_token {
+                                let ctrl = self
+                                    .enemy_charge_ctrls
+                                    .entry(e.instance)
+                                    .or_insert_with(|| {
+                                        tsl_render::hivemind_ai::EnemyChargeController::new(
+                                            tsl_render::hivemind_ai::EnemyChargeProfile::aggressive_melee(),
+                                        )
+                                    });
+                                if !ctrl.is_active() {
+                                    let _ = ctrl.try_start_charge(
+                                        e.pos.to_array(),
+                                        player_pos.to_array(),
+                                        e_has_los,
+                                        false,
+                                    );
+                                }
+                                if ctrl.is_active() {
+                                    let cstep = ctrl.tick(
+                                        dt,
+                                        e.pos.to_array(),
+                                        player_pos.to_array(),
+                                        false,
+                                    );
+                                    handled_by_charge = true;
+                                    if let Some(yaw) = cstep.facing_yaw
+                                        && yaw.is_finite()
+                                    {
+                                        e.facing = yaw;
+                                    }
+                                    let req_d = Vec3::from(cstep.move_delta);
+                                    if req_d.truncate().length_squared() > 1e-6 {
+                                        let prev_cpos = e.pos;
+                                        let e_z = e.pos.z;
+                                        e.pos = clamp_move_with_obstacles(
+                                            e.pos,
+                                            Vec3::new(req_d.x, req_d.y, 0.0),
+                                            0.42,
+                                            &self.walkmesh,
+                                            &self.closed_door_boxes,
+                                            &self.solid_placeable_obstacles,
+                                            &|x, y| self.walkmesh.ground_height_near(x, y, e_z, 1.2),
+                                        );
+                                        let req_len = req_d.truncate().length();
+                                        let act_len = (e.pos - prev_cpos).truncate().length();
+                                        if req_len > 0.02 && act_len < req_len * 0.35 {
+                                            ctrl.interrupt_by_cc_or_wall();
+                                        }
+                                        moving_duel = true;
+                                    }
+                                    if cstep.impact_triggered && !player_invuln {
+                                        incoming_strikes.push(IncomingEnemyStrike {
+                                            enemy_idx: idx,
+                                            base_dmg: ((16.0 * e_dmg_scale).round() as i32).max(e_min_dmg),
+                                            unblockable: true,
+                                            is_force: false,
+                                            drain_heal_hp: 0,
+                                            will_save_dc: None,
+                                            insanity_stagger: false,
+                                            is_scream_knockback: false,
+                                            applies_plague: false,
+                                            is_sneak_attack: false,
+                                            is_assassin_crit: false,
+                                        });
+                                    }
+                                }
+                            }
+                            if !handled_by_charge {
                             // Actively chase the player across terrain all the way up to aggro leash range!
                             let dir = to_player / dist;
                             let e_fwd = Vec2::new(e.facing.cos(), e.facing.sin());
@@ -40305,6 +42378,7 @@ impl RedeemedPlaytest {
                                     );
                                     set_enemy_animation_snappy_ex(scene, e.instance, run_cands, 0.12, false, run_rate, false);
                                 }
+                            }
                             }
                         } else if e.duel_cooldown_s <= 0.0 && dist <= 2.95 {
                             active_melee_tokens += 1;
@@ -40784,6 +42858,36 @@ impl RedeemedPlaytest {
         }
         for (a, b, col, dur, segs) in pending_shadow_bolts {
             self.push_force_bolt(a, b, col, dur, segs);
+        }
+        if pending_cryo_dmg > 0 && !self.player_dead && !player_invuln {
+            let (_abs, cryo_dmg) = self.absorb_player_shield_damage(
+                pending_cryo_dmg,
+                true,
+                Some(scene),
+                player_pos,
+                play.instance,
+            );
+            self.stats.hp = (self.stats.hp - cryo_dmg as f32).max(0.0);
+            self.stats.out_of_combat_s = 0.0;
+            self.sim_vitals_dirty = true;
+            if cryo_dmg > 0 {
+                let _ = tsl_render::damage_numbers::kotor_adapter::ingest_redeemed_hit(
+                    &mut self.damage_numbers,
+                    &tsl_render::damage_numbers::kotor_adapter::RedeemedCombatHit {
+                        target_id: Some(0),
+                        world_pos: (player_pos + Vec3::Z * 1.65).to_array(),
+                        damage: cryo_dmg,
+                        is_crit: false,
+                        is_force: false,
+                        is_heal: false,
+                        is_player_victim: true,
+                        callout: None,
+                    },
+                );
+            }
+            if self.stats.hp <= 0.0 {
+                self.trigger_player_death("CRYO TURRET", scene, Some(play));
+            }
         }
         if pending_shadow_scream_rumble {
             self.queue_rumble(0.75, 0.85, 130);
@@ -41350,6 +43454,19 @@ impl RedeemedPlaytest {
                 if let Some(p_inst) = player_inst {
                     self.emit_impact_sound(scene, p_inst, Some(e_inst), true, true);
                 }
+                let _ = tsl_render::damage_numbers::kotor_adapter::ingest_redeemed_hit(
+                    &mut self.damage_numbers,
+                    &tsl_render::damage_numbers::kotor_adapter::RedeemedCombatHit {
+                        target_id: Some(0),
+                        world_pos: (player_pos + Vec3::Z * 1.75).to_array(),
+                        damage: 0,
+                        is_crit: false,
+                        is_force: false,
+                        is_heal: false,
+                        is_player_victim: true,
+                        callout: Some(tsl_render::damage_numbers::CombatCallout::Parry),
+                    },
+                );
                 self.popups.push(DamagePopupHud {
                     world_pos: e_pos + Vec3::Z * 2.0,
                     text: "PARRY! POISE BROKEN".to_string(),
@@ -41552,6 +43669,7 @@ impl RedeemedPlaytest {
 
         // Authentic KOTOR II d20 To-Hit Roll for incoming enemy melee/unarmed strikes against Player AC!
         let mut enemy_was_crit = strike.is_assassin_crit;
+        let mut enemy_ledger_roll: (u8, i32, i32) = (12, self.enemies[e_idx].attack_bonus, self.sim_pc_ac.unwrap_or(14));
         if !strike.is_force && !blocked_normal && !strike.unblockable {
             let eff_int = self.stats.effective_int();
             let int_ac_bonus = tactical_savant_int_ac_bonus(eff_int, self.tactical_int_combat);
@@ -41566,6 +43684,7 @@ impl RedeemedPlaytest {
             let player_ac = (base_player_ac + form_ac + precog_ac + int_ac_bonus + buff_ac).max(8);
             let enemy_ab = self.enemies[e_idx].attack_bonus;
             let enemy_d20 = ((scene.rand.rand().unsigned_abs() % 20) as i32) + 1;
+            enemy_ledger_roll = (enemy_d20.clamp(1, 20) as u8, enemy_ab, player_ac);
             let enemy_roll = resolve_redeemed_d20_attack(RedeemedD20AttackInput {
                 d20_roll: enemy_d20,
                 attack_bonus: enemy_ab,
@@ -41583,6 +43702,55 @@ impl RedeemedPlaytest {
                 } else {
                     "EVADED"
                 };
+                let _ = tsl_render::damage_numbers::kotor_adapter::ingest_redeemed_hit(
+                    &mut self.damage_numbers,
+                    &tsl_render::damage_numbers::kotor_adapter::RedeemedCombatHit {
+                        target_id: Some(0),
+                        world_pos: (player_pos + Vec3::Z * 1.75).to_array(),
+                        damage: 0,
+                        is_crit: false,
+                        is_force: false,
+                        is_heal: false,
+                        is_player_victim: true,
+                        callout: Some(if verb == "PARRIED" {
+                            tsl_render::damage_numbers::CombatCallout::Parry
+                        } else {
+                            tsl_render::damage_numbers::CombatCallout::Miss
+                        }),
+                    },
+                );
+                let target_lbl = if self.pc_name.trim().is_empty() {
+                    "Exile".to_string()
+                } else {
+                    self.pc_name.clone()
+                };
+                let _ = tsl_render::gui_combat_ledger::record_attack_summary(
+                    self.enemies[e_idx].name.clone(),
+                    target_lbl,
+                    "Enemy Strike",
+                    enemy_ledger_roll.0,
+                    enemy_ab,
+                    player_ac,
+                    20,
+                    None,
+                    1.0,
+                    if verb == "PARRIED" {
+                        tsl_render::gui_combat_ledger::AttackOutcome::Deflected
+                    } else {
+                        tsl_render::gui_combat_ledger::AttackOutcome::Miss
+                    },
+                    0,
+                    "Physical",
+                    vec![tsl_render::gui_combat_ledger::ModifierBreakdown::new(
+                        format!("Defense AC {}", player_ac),
+                        "Player AC",
+                        "Effective Player Defense",
+                        "Base AC plus Form defense, Battle Precognition, INT bonus, and Force Speed.",
+                        tsl_render::gui_combat_ledger::ModifierCategory::Defense,
+                        tsl_render::gui_combat_ledger::ModifierTarget::TargetDefense,
+                        player_ac,
+                    )],
+                );
                 self.popups.push(DamagePopupHud {
                     world_pos: player_pos + Vec3::Z * 1.95,
                     text: format!("{verb}! ({})", enemy_roll.roll_summary()),
@@ -41616,6 +43784,74 @@ impl RedeemedPlaytest {
                 play.instance,
             );
             self.stats.hp = (self.stats.hp - dmg as f32).max(0.0);
+            if dmg > 0 {
+                // Entry #120: Heavy damage (>= 12 HP) shatters active Peragus Cryo Freeze cleanly!
+                if dmg >= 12 && self.player_cryo_frozen_s > 0.0 {
+                    for turret in self.fire_turrets.values_mut() {
+                        turret.on_frozen_target_damaged(dmg);
+                    }
+                    self.player_cryo_frozen_s = 0.0;
+                }
+                // Entry #135: Universal crimson floating damage number for incoming player hits.
+                let _ = tsl_render::damage_numbers::kotor_adapter::ingest_redeemed_hit(
+                    &mut self.damage_numbers,
+                    &tsl_render::damage_numbers::kotor_adapter::RedeemedCombatHit {
+                        target_id: Some(0),
+                        world_pos: (player_pos + Vec3::Z * 1.75).to_array(),
+                        damage: dmg,
+                        is_crit: enemy_was_crit || guard_shattered,
+                        is_force: strike.is_force,
+                        is_heal: false,
+                        is_player_victim: true,
+                        callout: None,
+                    },
+                );
+                // Entry #159/#167: Record incoming enemy strike into BG3 Combat Ledger.
+                let target_lbl = if self.pc_name.trim().is_empty() {
+                    "Exile".to_string()
+                } else {
+                    self.pc_name.clone()
+                };
+                let _ = tsl_render::gui_combat_ledger::record_attack_summary(
+                    self.enemies[e_idx].name.clone(),
+                    target_lbl,
+                    if strike.is_force {
+                        "Enemy Force Power"
+                    } else if strike.unblockable {
+                        "Heavy Strike"
+                    } else {
+                        "Enemy Strike"
+                    },
+                    enemy_ledger_roll.0,
+                    enemy_ledger_roll.1,
+                    enemy_ledger_roll.2,
+                    20,
+                    enemy_was_crit.then_some(20),
+                    if enemy_was_crit { 2.0 } else { 1.0 },
+                    if enemy_was_crit {
+                        tsl_render::gui_combat_ledger::AttackOutcome::CriticalHit
+                    } else {
+                        tsl_render::gui_combat_ledger::AttackOutcome::Hit
+                    },
+                    dmg,
+                    if strike.is_force {
+                        "Force"
+                    } else if is_energy_hit {
+                        "Energy"
+                    } else {
+                        "Physical"
+                    },
+                    vec![tsl_render::gui_combat_ledger::ModifierBreakdown::new(
+                        format!("Enemy AB {:+}", enemy_ledger_roll.1),
+                        if blocked_normal { "Blocked" } else { "Enemy Attack" },
+                        "Incoming Enemy Combat Roll",
+                        "Incoming melee/Force strike resolved against player defense and mitigation.",
+                        tsl_render::gui_combat_ledger::ModifierCategory::BaseAttack,
+                        tsl_render::gui_combat_ledger::ModifierTarget::AttackRoll,
+                        enemy_ledger_roll.1,
+                    )],
+                );
+            }
             if dmg > 0 && !blocked_normal && let Some(p_i) = play.instance {
                 let is_energy = matches!(damage_kind, DamageKind::EnergyLightsaber | DamageKind::EnergyBlaster);
                 self.apply_player_hit_trauma(scene, p_i, is_energy, strike.unblockable || guard_shattered);
@@ -42482,7 +44718,7 @@ impl RedeemedPlaytest {
         play: &mut Play,
     ) {
         let Some(player_inst) = play.instance else { return };
-        let style_desc = self.active_style.descriptor();
+        let style_desc = self.effective_style_descriptor();
         let passives = self.build_profile.passives();
         let rules_zone = hit_zone.to_rules_zone();
         let stim_stat = self.tech_loadout.active_stat_bonus() as u8;
@@ -42717,6 +44953,131 @@ impl RedeemedPlaytest {
                 });
                 self.show_banner("CAGE PARRY! COUNTER-STRIKE INCOMING — GUARD [LT] / EVADE [B]", 1.35);
                 return;
+            }
+        }
+
+        // Entry #120: Active Enemy Parrying (`hivemind_ai::EnemyParryState`) for non-cage melee enemies!
+        // Respects frontal facing cone, poise budget, light-spam adaptation, flank bypass, and heavy guard break.
+        if target_cage_prof.is_none()
+            && target_arch != EnemyArchetype::TrainingDummy
+            && !self.enemies[e_idx].is_turret
+            && !self.enemies[e_idx].archetype.is_ranged()
+            && !self.floating_mines.contains_key(&target_inst)
+            && !enemy_blocking
+            && !enemy_mid_counter
+            && (self.sparring_mode.is_combat_ai_active() || self.enemies[e_idx].is_module_hostile)
+        {
+            let enemy_incap = self.enemies[e_idx].stun_s > 0.0
+                || self.enemies[e_idx].stagger_s > 0.0
+                || self.enemies[e_idx].guard_broken_s > 0.0
+                || self.enemies[e_idx].insanity_s > 0.0;
+            let roll_01 = ((scene.rand.rand().unsigned_abs() % 1000) as f32) / 1000.0;
+            let strike_kind = if heavy {
+                tsl_render::hivemind_ai::StrikeKind::Heavy
+            } else {
+                tsl_render::hivemind_ai::StrikeKind::Light
+            };
+            let parry_in = tsl_render::hivemind_ai::IncomingPlayerStrike::new(
+                play.player.pos.to_array(),
+                strike_kind,
+                if heavy { 34.0 } else { 18.0 },
+                roll_01,
+            )
+            .with_flank(is_flank);
+            let arch = Self::enemy_parry_archetype_for(&self.enemies[e_idx]);
+            let decision = self
+                .enemy_parry_states
+                .entry(target_inst)
+                .or_insert_with(|| tsl_render::hivemind_ai::EnemyParryState::for_archetype(arch))
+                .evaluate_incoming_strike(target_pos.to_array(), target_facing, enemy_incap, &parry_in);
+            match decision {
+                tsl_render::hivemind_ai::EnemyParryDecision::Parried {
+                    recoil_stagger_s: _,
+                    spark_origin,
+                    ..
+                } => {
+                    let spark_v = Vec3::from(spark_origin);
+                    self.enemies[e_idx].time_since_hit_s = 0.0;
+                    clear_enemy_telegraph_vfx(scene, &mut self.enemies[e_idx]);
+                    self.spawn_impact_sparks(scene, spark_v, true);
+                    self.emit_impact_sound(scene, player_inst, Some(target_inst), false, true);
+                    self.shared_hitstop
+                        .trigger_impact(PLAYER_ACTOR_ID, target_actor, HitstopKind::Block, Some(dir));
+                    play.follow.add_combat_impulse(dir, 0.018, 0.10);
+                    self.trigger_player_impact_impulse(play, 0.40, -dir);
+                    self.queue_rumble(0.30, 0.40, 60);
+                    self.enemies[e_idx].duel_attack = Some(ActiveDuelAttack {
+                        kind: DuelAttackKind::CounterRiposte,
+                        elapsed_s: 0.0,
+                        hits_fired: 0,
+                        telegraph_vfx_fired: false,
+                    });
+                    let _ = tsl_render::damage_numbers::kotor_adapter::ingest_redeemed_hit(
+                        &mut self.damage_numbers,
+                        &tsl_render::damage_numbers::kotor_adapter::RedeemedCombatHit {
+                            target_id: self.enemies[e_idx].sim_id.or(Some(target_inst as u32)),
+                            world_pos: (target_pos + Vec3::Z * 1.95).to_array(),
+                            damage: 0,
+                            is_crit: false,
+                            is_force: false,
+                            is_heal: false,
+                            is_player_victim: false,
+                            callout: Some(tsl_render::damage_numbers::CombatCallout::Parry),
+                        },
+                    );
+                    let attacker_lbl = if self.pc_name.trim().is_empty() {
+                        "Exile".to_string()
+                    } else {
+                        self.pc_name.clone()
+                    };
+                    let _ = tsl_render::gui_combat_ledger::record_attack_summary(
+                        attacker_lbl,
+                        self.enemies[e_idx].name.clone(),
+                        move_display_name,
+                        10,
+                        atk_mod,
+                        self.enemies[e_idx].ac,
+                        20,
+                        None,
+                        1.0,
+                        tsl_render::gui_combat_ledger::AttackOutcome::Deflected,
+                        0,
+                        if armed { "Energy" } else { "Physical" },
+                        vec![tsl_render::gui_combat_ledger::ModifierBreakdown::new(
+                            "Active Enemy Parry",
+                            "Parried",
+                            "Frontal Guard / Poise Parry",
+                            "Enemy parried frontal strike and opened a counter-riposte; flank or use Heavy [Y].",
+                            tsl_render::gui_combat_ledger::ModifierCategory::Defense,
+                            tsl_render::gui_combat_ledger::ModifierTarget::TargetDefense,
+                            0,
+                        )],
+                    );
+                    self.popups.push(DamagePopupHud {
+                        world_pos: target_pos + Vec3::Z * 2.05,
+                        text: "PARRIED!".to_string(),
+                        is_crit: false,
+                        is_force: false,
+                        is_heavy: false,
+                        age_s: 0.0,
+                        lifetime_s: 1.05,
+                    });
+                    return;
+                }
+                tsl_render::hivemind_ai::EnemyParryDecision::GuardBroken {
+                    stagger_s,
+                    spark_origin,
+                } => {
+                    self.enemies[e_idx].guard = 0.0;
+                    self.enemies[e_idx].guard_broken_s = self.enemies[e_idx].guard_broken_s.max(stagger_s);
+                    self.enemies[e_idx].stagger_s = self.enemies[e_idx].stagger_s.max(stagger_s);
+                    self.enemies[e_idx].duel_attack = None;
+                    clear_enemy_telegraph_vfx(scene, &mut self.enemies[e_idx]);
+                    self.push_impact_burst(Vec3::from(spark_origin), ImpactVfxKind::GuardBreak);
+                }
+                tsl_render::hivemind_ai::EnemyParryDecision::BypassedFlank
+                | tsl_render::hivemind_ai::EnemyParryDecision::BypassedUnblockable
+                | tsl_render::hivemind_ai::EnemyParryDecision::Missed => {}
             }
         }
 
@@ -42969,26 +45330,7 @@ impl RedeemedPlaytest {
         let player_attack_bonus =
             player_bab + eff_atk_mod + style_atk_total + w_atk + tactical_pos_bonus + tactical_insight_bonus;
         let target_eff_ac = (self.enemies[e_idx].ac - if is_target_debilitated { 4 } else { 0 }).max(6);
-        let base_threat_width = if use_authentic_melee_dice && !self.weapon_kind.is_unarmed() {
-            i32::from(self.main_weapon_info.crit_threat.max(1))
-        } else if self.weapon_kind.is_lightsaber() {
-            2
-        } else {
-            1
-        };
-        let eff_threat_width = if self.build_profile.weapon_is_keen && !self.weapon_kind.is_unarmed() {
-            base_threat_width * 2
-        } else {
-            base_threat_width
-        };
-        let int_crit_steps = tsl_rules::combat::int_critical_threat_bonus(
-            CharacterCombatStats::ability_mod(eff_int),
-        );
-        let threat_min_d20 = (21
-            - eff_threat_width
-            - i32::from(self.stats.feat_critical_strike_tier.min(3))
-            - int_crit_steps)
-            .clamp(2, 20);
+        let threat_min_d20 = self.compute_melee_threat_min_d20(e_idx);
         let d20_roll = if forced_crit {
             20
         } else {
@@ -43009,6 +45351,66 @@ impl RedeemedPlaytest {
             self.emit_impact_sound(scene, player_inst, Some(target_inst), false, true);
             self.shared_hitstop.trigger_impact_ms(PLAYER_ACTOR_ID, target_actor, HitstopKind::Block, 26, Some(dir));
             let miss_word = if target_armed { "DEFLECTED" } else { "MISS" };
+            let _ = tsl_render::damage_numbers::kotor_adapter::ingest_redeemed_hit(
+                &mut self.damage_numbers,
+                &tsl_render::damage_numbers::kotor_adapter::RedeemedCombatHit {
+                    target_id: self.enemies[e_idx].sim_id.or(Some(target_inst as u32)),
+                    world_pos: (target_pos + Vec3::Z * 1.95).to_array(),
+                    damage: 0,
+                    is_crit: false,
+                    is_force: false,
+                    is_heal: false,
+                    is_player_victim: false,
+                    callout: Some(if target_armed {
+                        tsl_render::damage_numbers::CombatCallout::Deflect
+                    } else {
+                        tsl_render::damage_numbers::CombatCallout::Miss
+                    }),
+                },
+            );
+            let attacker_lbl = if self.pc_name.trim().is_empty() {
+                "Exile".to_string()
+            } else {
+                self.pc_name.clone()
+            };
+            let _ = tsl_render::gui_combat_ledger::record_attack_summary(
+                attacker_lbl,
+                self.enemies[e_idx].name.clone(),
+                move_display_name,
+                d20_roll.clamp(1, 20) as u8,
+                player_attack_bonus,
+                target_eff_ac,
+                threat_min_d20.clamp(2, 20) as u8,
+                None,
+                1.0,
+                if target_armed {
+                    tsl_render::gui_combat_ledger::AttackOutcome::Deflected
+                } else {
+                    tsl_render::gui_combat_ledger::AttackOutcome::Miss
+                },
+                0,
+                if armed { "Energy" } else { "Physical" },
+                vec![
+                    tsl_render::gui_combat_ledger::ModifierBreakdown::new(
+                        format!("BAB {:+}", player_bab),
+                        "Class BAB",
+                        "Base Attack Bonus",
+                        "Sum of base and prestige class BAB progression.",
+                        tsl_render::gui_combat_ledger::ModifierCategory::BaseAttack,
+                        tsl_render::gui_combat_ledger::ModifierTarget::AttackRoll,
+                        player_bab,
+                    ),
+                    tsl_render::gui_combat_ledger::ModifierBreakdown::new(
+                        style_desc.name,
+                        format!("{:+} AB", style_atk_total),
+                        style_desc.name,
+                        "Active combat form / style attack modifier.",
+                        tsl_render::gui_combat_ledger::ModifierCategory::Form,
+                        tsl_render::gui_combat_ledger::ModifierTarget::AttackRoll,
+                        style_atk_total,
+                    ),
+                ],
+            );
             self.popups.push(DamagePopupHud {
                 world_pos: target_pos + Vec3::Z * 1.95,
                 text: format!("{miss_word} ({})", d20_outcome.roll_summary()),
@@ -43594,6 +45996,117 @@ impl RedeemedPlaytest {
         } else {
             format!("{prefix} [{roll_tag}]")
         };
+        // Entry #159/#167: Push live Redeemed melee strike summary & modifier chips into BG3 Combat Ledger!
+        {
+            let attacker_lbl = if self.pc_name.trim().is_empty() {
+                "Exile".to_string()
+            } else {
+                self.pc_name.clone()
+            };
+            let mut ledger_mods = vec![
+                tsl_render::gui_combat_ledger::ModifierBreakdown::new(
+                    format!("BAB {:+}", player_bab),
+                    "Class BAB",
+                    "Base Attack Bonus",
+                    "Sum of base and prestige class BAB progression.",
+                    tsl_render::gui_combat_ledger::ModifierCategory::BaseAttack,
+                    tsl_render::gui_combat_ledger::ModifierTarget::AttackRoll,
+                    player_bab,
+                ),
+                tsl_render::gui_combat_ledger::ModifierBreakdown::new(
+                    format!("STR/DEX {:+}", eff_atk_mod),
+                    "Attribute",
+                    "Melee Attack Attribute Modifier",
+                    "Strength (or Dexterity with Finesse) plus Two-Weapon Fighting and implant modifiers.",
+                    tsl_render::gui_combat_ledger::ModifierCategory::Attribute,
+                    tsl_render::gui_combat_ledger::ModifierTarget::AttackRoll,
+                    eff_atk_mod,
+                ),
+                tsl_render::gui_combat_ledger::ModifierBreakdown::new(
+                    style_desc.name,
+                    format!("{:+} AB / {:+} DMG", style_atk_total, style_desc.dmg_bonus),
+                    style_desc.name,
+                    "Active Weapon Form and Layered Style Stack modifiers.",
+                    tsl_render::gui_combat_ledger::ModifierCategory::Form,
+                    tsl_render::gui_combat_ledger::ModifierTarget::AttackRoll,
+                    style_atk_total,
+                ),
+            ];
+            if let Some(ff) = self.layered_style.feat_form {
+                ledger_mods.push(tsl_render::gui_combat_ledger::ModifierBreakdown::new(
+                    format!("{} T{}", ff.name(), self.layered_style.feat_tier.clamp(1, 3)),
+                    "Feat Form",
+                    ff.name(),
+                    "Active Layered Feat Form from the Hold LB Style Wheel.",
+                    tsl_render::gui_combat_ledger::ModifierCategory::Feat,
+                    tsl_render::gui_combat_ledger::ModifierTarget::AttackRoll,
+                    0,
+                ));
+            }
+            if w_atk != 0 {
+                ledger_mods.push(tsl_render::gui_combat_ledger::ModifierBreakdown::new(
+                    format!("Weapon {:+}", w_atk),
+                    "Enhancement",
+                    "Weapon Attack Bonus",
+                    "Equipped melee/lightsaber attack enhancement bonus.",
+                    tsl_render::gui_combat_ledger::ModifierCategory::Weapon,
+                    tsl_render::gui_combat_ledger::ModifierTarget::AttackRoll,
+                    w_atk,
+                ));
+            }
+            if is_flank {
+                ledger_mods.push(tsl_render::gui_combat_ledger::ModifierBreakdown::new(
+                    "Flank +2",
+                    "+2 AB / +20% Dmg",
+                    "Flanking Tactical Advantage",
+                    "Attacking from behind or side grants +2 Attack Bonus and +20% damage.",
+                    tsl_render::gui_combat_ledger::ModifierCategory::Flank,
+                    tsl_render::gui_combat_ledger::ModifierTarget::AttackRoll,
+                    2,
+                ));
+            }
+            if tactical_insight_bonus != 0 {
+                ledger_mods.push(tsl_render::gui_combat_ledger::ModifierBreakdown::new(
+                    format!("Tactical Insight {:+}", tactical_insight_bonus),
+                    "Mikal Passive",
+                    "Tactical Insight (0x10f)",
+                    "Intelligence-scaled tactical attack bonus.",
+                    tsl_render::gui_combat_ledger::ModifierCategory::Tactical,
+                    tsl_render::gui_combat_ledger::ModifierTarget::AttackRoll,
+                    tactical_insight_bonus,
+                ));
+            }
+            if is_crit {
+                ledger_mods.push(tsl_render::gui_combat_ledger::ModifierBreakdown::new(
+                    format!("Critical {:.1}x", strike_out.effective_crit_mult),
+                    format!("Threat {}-20", threat_min_d20),
+                    "Authentic d20 Critical Strike",
+                    "Single-roll d20 threat range incorporating INT, feats, form, cryo, and implants.",
+                    tsl_render::gui_combat_ledger::ModifierCategory::Crit,
+                    tsl_render::gui_combat_ledger::ModifierTarget::CritMultiplier,
+                    0,
+                ));
+            }
+            let _ = tsl_render::gui_combat_ledger::record_attack_summary(
+                attacker_lbl,
+                self.enemies[e_idx].name.clone(),
+                move_display_name,
+                d20_roll.clamp(1, 20) as u8,
+                player_attack_bonus,
+                target_eff_ac,
+                threat_min_d20.clamp(2, 20) as u8,
+                is_crit.then_some(d20_roll.clamp(1, 20) as u8),
+                if is_crit { strike_out.effective_crit_mult } else { 1.0 },
+                if is_crit {
+                    tsl_render::gui_combat_ledger::AttackOutcome::CriticalHit
+                } else {
+                    tsl_render::gui_combat_ledger::AttackOutcome::Hit
+                },
+                preview_dmg,
+                if self.weapon_kind.is_lightsaber() { "Energy" } else { "Physical" },
+                ledger_mods,
+            );
+        }
         self.damage_enemy_with_scale(
             e_idx,
             dmg,
@@ -43926,7 +46439,25 @@ impl RedeemedPlaytest {
         self.lb_held = false;
         self.lb_hold_s = 0.0;
         self.lb_press_at = None;
+        self.lb_wheel_armed = false;
+        self.lb_dpad_prev = None;
+        self.lb_rb_prev = false;
+        self.lb_a_prev = false;
         self.lt_combo_used = false;
+        self.enemy_parry_states.clear();
+        self.enemy_charge_ctrls.clear();
+        self.mining_hivemind.clear();
+        self.mining_droid_insts.clear();
+        self.enemy_hivemind_damaged_this_frame.clear();
+        self.enemy_tags.clear();
+        self.enemy_model_names.clear();
+        self.fire_turrets.clear();
+        self.floating_mines.clear();
+        self.player_cryo_speed_mult = 1.0;
+        self.player_cryo_frozen_s = 0.0;
+        self.damage_numbers.clear();
+        self.telos_relay_ko_ids.clear();
+        self.pending_telos_relay_snap = false;
         self.wheel.open = false;
         self.menu.open = false;
         self.menu.awaiting = None;
@@ -44929,34 +47460,15 @@ impl PlaytestHook for RedeemedPlaytest {
         }
 
         // Exploration Pass-Through (`!is_combat_mode_engaged()`):
-        // - In live campaign exploration:
-        //   * `LB` passes through unconsumed -> vanilla Previous Target (`Q`).
-        //   * `RB` quick tap queues vanilla Next Target (`E`), while `Hold RB + X/Y/A/B/LT` still casts Force/Tech powers!
-        //   * `R3` passes through unconsumed -> First-Person View (+ T3-M4 vanilla blue droid camera filter!).
-        //   * D-Pad / `A` / `B` pass through to vanilla reticle `[Bash | Security | Disable Mine | Recover Mine]`.
-        //   * `X` / `Y` still trigger Light / Heavy attacks cleanly.
-        // - In standalone Training Arena (`!is_campaign_live()`): keep full Arena `LB` Wheel/Guard, `RB` bar activate, and `R3` target lock.
+        // - Hold `LB`: always-accessible 3-Page D-Pad-separated Style Wheel in BOTH combat and exploration (Entry #130);
+        //   quick-tap `LB` (< 0.18s) preserves Previous Target (`pending_cycle_target = Some(-1)` / `Q`)!
+        // - `RB` quick tap queues vanilla Next Target (`E`), while `Hold RB + X/Y/A/B/LT` still casts Force/Tech powers!
+        // - `R3` passes through unconsumed -> First-Person View (+ T3-M4 vanilla blue droid camera filter!).
+        // - D-Pad / `A` / `B` pass through to vanilla reticle `[Bash | Security | Disable Mine | Recover Mine]`.
+        // - `X` / `Y` still trigger Light / Heavy attacks cleanly.
         if !self.is_combat_mode_engaged() {
-            if !self.is_campaign_live() {
-                let lb_bind = self.controls.pad_bind(PadAction::FormPrev);
-                let lb_down = lb_bind.is_down(&now);
-                let lb_was = lb_bind.is_down(&prev);
-                self.lb_held = lb_down;
-                if lb_down && !lb_was {
-                    if self.is_playable_droid() {
-                        self.guard_pad_held = true;
-                        self.guard_active = true;
-                        self.guard_press_age_s = 0.0;
-                        self.combat_exit_linger_s = COMBAT_EXIT_LINGER_S;
-                    } else {
-                        self.lb_hold_s = 0.0;
-                        self.lb_press_at = Some(Instant::now());
-                        self.wheel.open_for(self.current_wheel_style());
-                    }
-                    return true;
-                }
-            } else {
-                self.lb_held = false;
+            if self.step_lb_style_wheel_pad(&prev, &now, true, scene, play.as_deref_mut()) {
+                return true;
             }
             if self.use_force_wheel_dock() {
                 if self.step_force_wheel_pad(&now, true, scene, play.as_deref_mut()) {
@@ -45117,61 +47629,11 @@ impl PlaytestHook for RedeemedPlaytest {
         }
 
         // 4. HOLD LB -> Deflector Field / Energy Brace on Playable Droids (quick-tap LB cycles prev target!),
-        //    OR Bullet-Time Radial Style Wheel on Humanoids!
-        let lb_bind = self.controls.pad_bind(PadAction::FormPrev);
-        let lb_down = lb_bind.is_down(&now);
-        let lb_was = lb_bind.is_down(&prev);
-        self.lb_held = lb_down;
-        if self.is_playable_droid() {
-            self.wheel.open = false;
-            if lb_down && !lb_was {
-                self.guard_press_age_s = 0.0;
-                self.lb_hold_s = 0.0;
-                self.lb_press_at = Some(Instant::now());
-            } else if lb_down {
-                self.lb_hold_s = self.lb_press_at.map_or(0.0, |t0| t0.elapsed().as_secs_f32());
-            } else if lb_was {
-                let held_s = self
-                    .lb_press_at
-                    .take()
-                    .map_or(self.lb_hold_s, |t0| t0.elapsed().as_secs_f32());
-                self.lb_hold_s = 0.0;
-                if held_s < 0.24 {
-                    self.cycle_target_lock_dir_with_scene(-1, scene, play.as_deref());
-                }
-            }
-        } else if lb_down {
-            if !lb_was {
-                self.lb_hold_s = 0.0;
-                self.lb_press_at = Some(Instant::now());
-                self.wheel.open_for(self.current_wheel_style());
-            } else {
-                self.lb_hold_s = self.lb_press_at.map_or(0.0, |t0| t0.elapsed().as_secs_f32());
-            }
-            // Aim with Right Stick first, else Left Stick (screen Y-down = -stick.y).
-            let (rx, ry) = (now.right.0, -now.right.1);
-            let (lx, ly) = (now.left.0, -now.left.1);
-            if rx * rx + ry * ry > 0.09 {
-                self.wheel.update_aim(rx, ry, 0.30);
-            } else if lx * lx + ly * ly > 0.09 {
-                self.wheel.update_aim(lx, ly, 0.30);
-            }
+        //    OR always-accessible 3-Page D-Pad-Separated Style Wheel on Humanoids (Entry #130)!
+        if self.step_lb_style_wheel_pad(&prev, &now, false, scene, play.as_deref_mut()) {
             return true;
-        } else if lb_was {
-            let aimed = self.wheel.stick_aimed;
-            let picked = self.wheel.close();
-            let held_s = self
-                .lb_press_at
-                .take()
-                .map_or(self.lb_hold_s, |t0| t0.elapsed().as_secs_f32());
-            if aimed || held_s >= 0.18 {
-                self.apply_wheel_style(picked, scene, play.as_deref_mut());
-            } else {
-                // Quick tap LB (< 0.18s without stick aim) cycles to Previous Target cleanly!
-                self.cycle_target_lock_dir_with_scene(-1, scene, play.as_deref());
-            }
-            self.lb_hold_s = 0.0;
         }
+        let lb_down = self.lb_held;
 
         // 5. HOLD RB -> Radial Force & Items Wheel (`force_wheel.rs`) with configurable 1.00s default
         //    arm threshold, neutral-stick quick-cast/use, live right-stick assignment, and suppression!
@@ -45274,6 +47736,7 @@ impl PlaytestHook for RedeemedPlaytest {
         }
 
         // 7. Active Guard & Perfect Parry (`LT` hold / tap within 0.22s, or 0.30s in Soresu!) + `LT + Y` Finisher.
+        let lb_was = self.controls.pad_bind(PadAction::FormPrev).is_down(&prev);
         let guard_bind = self.controls.pad_bind(PadAction::GuardFocus);
         let guard_down = guard_bind.is_down(&now) || (self.is_playable_droid() && lb_down);
         let guard_was = guard_bind.is_down(&prev) || (self.is_playable_droid() && lb_was);
@@ -45460,7 +47923,7 @@ impl PlaytestHook for RedeemedPlaytest {
             return true;
         }
 
-        // 2. Hold `V` on keyboard opens Bullet-Time Radial Style Wheel (humanoids in combat / Training Arena only,
+        // 2. Hold `V` on keyboard opens 3-Page Bullet-Time Radial Style Wheel (humanoids in combat / Training Arena only,
         //    so `V` never swallows vanilla Solo Mode toggle during campaign exploration!).
         if code == KeyCode::KeyV
             && !self.is_playable_droid()
@@ -45468,11 +47931,18 @@ impl PlaytestHook for RedeemedPlaytest {
         {
             if pressed && !repeat && !self.v_wheel_held {
                 self.v_wheel_held = true;
-                self.wheel.open_for(self.current_wheel_style());
+                self.open_layered_style_wheel(self.wheel.page);
             } else if !pressed && self.v_wheel_held {
                 self.v_wheel_held = false;
+                let page = self.wheel.page;
+                let hovered = self.wheel.hovered;
+                let layered = self.wheel.is_layered();
                 let picked = self.wheel.close();
-                self.apply_wheel_style(picked, scene, play.as_deref_mut());
+                if layered {
+                    let _ = self.apply_layered_wheel_selection(page, hovered, scene, play.as_deref_mut());
+                } else {
+                    self.apply_wheel_style(picked, scene, play.as_deref_mut());
+                }
             }
             return true;
         }
@@ -53747,7 +56217,7 @@ mod tests {
             });
         }
 
-        // 3. Throw an Ion Grenade via `try_quick_throw_grenade` (same path as G / LT+X / Slot 7).
+        // 3. Throw an Ion Grenade via `try_quick_throw_grenade` (same path as G / LT+B / Slot 7).
         assert!(
             pt.try_quick_throw_grenade(&mut scene, Some(&mut play)),
             "Quick-throw grenade must fire even before aggro when grenades are in inventory"
@@ -62055,6 +64525,619 @@ difficulty = 1.00
         assert!(
             pt.controller.combo.is_evading(),
             "Bare B must trigger aimed Evade cleanly!"
+        );
+    }
+
+    #[test]
+    fn drop2_entry130_lb_3page_style_wheel_works_in_exploration_and_combat_with_unarmed_unlocks() {
+        let Some((mut scene, mut play, mut pt)) = build_minimal_test_playtest("pfbam") else { return };
+        pt.has_sim_snapshot = true;
+        pt.combat_mode = false;
+        pt.weapon_kind = WeaponKind::Unarmed;
+        pt.active_style = ActiveStyle::Unarmed(UnarmedDiscipline::EchaniBoxing);
+        pt.stats.feat_power_attack_tier = 2;
+        pt.stats.feat_flurry_tier = 1;
+        pt.stats.feat_critical_strike_tier = 1;
+        pt.build_profile.known_form_spells.push(190); // Force Potency
+        pt.unarmed_milestones = UnarmedMilestones::default();
+
+        let empty = gamepad::PadFrame::default();
+        let lb_only = gamepad::PadFrame {
+            buttons: 1 << gamepad::button::LEFT_SHOULDER,
+            ..Default::default()
+        };
+        let lb_dpad_right = gamepad::PadFrame {
+            buttons: 1 << gamepad::button::LEFT_SHOULDER,
+            hat: Some(90),
+            ..Default::default()
+        };
+        let lb_dpad_left = gamepad::PadFrame {
+            buttons: 1 << gamepad::button::LEFT_SHOULDER,
+            hat: Some(270),
+            ..Default::default()
+        };
+
+        // 1. Exploration quick-tap LB -> Prev Target (`pending_cycle_target == Some(-1)`), no wheel!
+        pt.on_pad("Xbox Controller", None, Some(&empty), &mut scene, Some(&mut play));
+        pt.on_pad("Xbox Controller", None, Some(&lb_only), &mut scene, Some(&mut play));
+        pt.on_pad("Xbox Controller", None, Some(&empty), &mut scene, Some(&mut play));
+        assert_eq!(
+            pt.pending_cycle_target,
+            Some(-1),
+            "Quick-tap LB in exploration must preserve Prev Target cycling!"
+        );
+        assert!(!pt.wheel.open, "Quick-tap LB must not leave Style Wheel open");
+
+        // 2. Exploration Hold LB -> opens 3-page layered Style Wheel cleanly!
+        pt.pending_cycle_target = None;
+        pt.on_pad("Xbox Controller", None, Some(&lb_only), &mut scene, Some(&mut play));
+        pt.lb_press_at = Some(Instant::now() - std::time::Duration::from_millis(260));
+        pt.on_pad("Xbox Controller", None, Some(&lb_only), &mut scene, Some(&mut play));
+        assert!(pt.wheel.open && pt.wheel.is_layered(), "Hold LB must open 3-page Style Wheel in exploration!");
+        assert_eq!(pt.wheel.page, StyleWheelPage::WeaponForms);
+
+        // Fresh Lv1 Exile unarmed page must unlock ONLY EchaniBoxing initially!
+        let unarmed_page = &pt.wheel.page_slices[StyleWheelPage::WeaponForms.index()];
+        assert_eq!(unarmed_page.len(), 4);
+        assert!(unarmed_page[0].unlocked, "EchaniBoxing must be unlocked from Lv1");
+        assert!(
+            unarmed_page[1..].iter().all(|s| !s.unlocked),
+            "Advanced Unarmed Disciplines must stay locked until earned!"
+        );
+
+        // Unlocking Unarmed Specialist tier 1 unlocks Teras Kasi!
+        pt.unarmed_milestones.unarmed_specialist_tier = 1;
+        pt.open_layered_style_wheel(StyleWheelPage::WeaponForms);
+        let unarmed_after = &pt.wheel.page_slices[StyleWheelPage::WeaponForms.index()];
+        assert!(unarmed_after[1].unlocked, "Unarmed Specialist I must unlock Teras Kasi!");
+
+        // D-Pad Left -> Page 1 (Feat Forms), D-Pad Right twice -> Page 3 (Force Forms).
+        pt.on_pad("Xbox Controller", None, Some(&lb_dpad_left), &mut scene, Some(&mut play));
+        assert_eq!(pt.wheel.page, StyleWheelPage::FeatForms);
+        pt.on_pad("Xbox Controller", None, Some(&lb_only), &mut scene, Some(&mut play));
+        pt.on_pad("Xbox Controller", None, Some(&lb_dpad_right), &mut scene, Some(&mut play));
+        assert_eq!(pt.wheel.page, StyleWheelPage::WeaponForms);
+        pt.on_pad("Xbox Controller", None, Some(&lb_only), &mut scene, Some(&mut play));
+        pt.on_pad("Xbox Controller", None, Some(&lb_dpad_right), &mut scene, Some(&mut play));
+        assert_eq!(pt.wheel.page, StyleWheelPage::ForceForms);
+
+        // Apply Feat Form (Power T2) + Lightsaber Form (Juyo) + Force Form (Potency) and confirm stacking!
+        pt.weapon_kind = WeaponKind::LightsaberSingle;
+        pt.active_style = ActiveStyle::Lightsaber(LightsaberForm::Juyo);
+        pt.open_layered_style_wheel(StyleWheelPage::FeatForms);
+        pt.wheel.hovered = 1; // Power Attack
+        pt.apply_layered_wheel_selection(StyleWheelPage::FeatForms, 1, &mut scene, Some(&mut play));
+        assert_eq!(pt.layered_style.feat_form, Some(FeatFormKind::Power));
+        assert_eq!(pt.layered_style.feat_tier, 2);
+        let combined = pt.effective_style_descriptor();
+        let base_juyo = ActiveStyle::Lightsaber(LightsaberForm::Juyo).descriptor();
+        assert!(
+            combined.dmg_bonus > base_juyo.dmg_bonus && combined.atk_bonus < base_juyo.atk_bonus,
+            "Layered Power Attack T2 + Juyo must stack dmg bonus with authentic -3 AB trade-off!"
+        );
+
+        // 3. Combat Hold LB also opens the 3-page wheel!
+        pt.wheel.open = false;
+        pt.combat_mode = true;
+        pt.on_pad("Xbox Controller", None, Some(&empty), &mut scene, Some(&mut play));
+        pt.on_pad("Xbox Controller", None, Some(&lb_only), &mut scene, Some(&mut play));
+        pt.lb_press_at = Some(Instant::now() - std::time::Duration::from_millis(260));
+        pt.on_pad("Xbox Controller", None, Some(&lb_only), &mut scene, Some(&mut play));
+        assert!(pt.wheel.open && pt.wheel.is_layered(), "Hold LB must also open 3-page Style Wheel in combat!");
+        pt.on_pad("Xbox Controller", None, Some(&empty), &mut scene, Some(&mut play));
+        assert!(!pt.wheel.open, "Releasing LB must close Style Wheel cleanly!");
+    }
+
+    #[test]
+    fn drop2_entry136_grenade_hud_prompts_use_lt_b_with_zero_stale_lt_x() {
+        let Some((mut scene, mut play, mut pt)) = build_minimal_test_playtest("pfbam") else { return };
+        pt.action_bar.arena_frag_grenade_count = 3;
+        pt.action_bar.selected_slot = 7; // Slot 7 = Grenades & Mines
+        let _ = pt.pre_play_frame_inner(1.0 / 60.0, false, Vec2::ZERO, false, &mut scene, &mut play);
+        let snap = pt.build_hud_snapshot();
+        let gren_slot = snap
+            .action_bar
+            .slots
+            .iter()
+            .find(|s| s.short_tag == "GREN")
+            .expect("Grenade action bar slot present");
+        assert_eq!(gren_slot.quick_bind_pad, "LT+B", "Grenade slot quick bind must be LT+B");
+        assert!(
+            snap.action_bar.hint_line.contains("[LT+B]"),
+            "Selected grenade hint must advertise [LT+B] (got {})",
+            snap.action_bar.hint_line
+        );
+        assert!(
+            !snap.action_bar.hint_line.contains("LT+X"),
+            "Selected hint must never contain stale LT+X (got {})",
+            snap.action_bar.hint_line
+        );
+        assert!(
+            crate::redeemed_hud::CALLOUTS
+                .iter()
+                .all(|c| !c.sub_label.contains("LT+X") && !c.fixed_label.contains("LT+X")),
+            "Controller diagram CALLOUTS must have zero stale LT+X prompts!"
+        );
+    }
+
+    #[test]
+    fn drop2_entry144_chest_armor_blocks_forbid_mask_force_powers_while_robes_cast() {
+        let Some((mut scene, mut play, mut pt)) = build_minimal_test_playtest("pfbam") else { return };
+        pt.combat_mode = true;
+        pt.stats.fp = 120.0;
+        pt.stats.max_fp = 120.0;
+        pt.stats.force_tiers.set_tier(ForcePower::Lightning, 2);
+        pt.stats.force_tiers.set_tier(ForcePower::Speed, 3);
+        pt.stats.force_tiers.set_tier(ForcePower::Push, 3);
+        pt.stats.force_tiers.set_tier(ForcePower::Heal, 2);
+
+        // Equip Heavy Armor (`Armor_Class_9` -> bit 0x20) in slot 0x02!
+        pt.set_equipped_armor_item_mask(0x20);
+        assert!(pt.is_spell_restricted_by_armor(43), "Force Lightning (43) must be armor-restricted");
+        assert!(pt.is_spell_restricted_by_armor(22), "Master Speed (22) must be armor-restricted");
+        assert!(!pt.is_spell_restricted_by_armor(26), "Force Wave (26) must stay castable in armor");
+        assert!(!pt.is_spell_restricted_by_armor(28), "Heal (28) must stay castable in armor");
+
+        // Casting Force Lightning while wearing heavy armor MUST be blocked with RESTRICTED BY ARMOR!
+        let fp_before = pt.stats.fp;
+        assert!(
+            !pt.cast_force_power(ForcePower::Lightning, &mut scene, Some(&mut play)),
+            "Force Lightning MUST be blocked while wearing restricting torso armor!"
+        );
+        assert!(
+            (pt.stats.fp - fp_before).abs() < 1e-4,
+            "Blocked armor-restricted cast must consume 0 FP"
+        );
+        assert!(
+            pt.banner.as_ref().is_some_and(|(txt, _, _)| txt.contains("RESTRICTED BY ARMOR")),
+            "Blocked armor-restricted cast must show RESTRICTED BY ARMOR banner!"
+        );
+
+        // Force Wave (unrestricted) MUST still cast cleanly in heavy armor!
+        pt.force_gcd_s = 0.0;
+        assert!(
+            pt.cast_force_power(ForcePower::Push, &mut scene, Some(&mut play)),
+            "Force Wave has ForbidItemMask == 0 and MUST cast in armor!"
+        );
+
+        // Swapping to Jedi Robes (`mask == 0`) restores Force Lightning casting immediately!
+        pt.set_equipped_armor_item_mask(0);
+        pt.force_gcd_s = 0.0;
+        pt.force_cooldowns.fill(0.0);
+        pt.pending_force_cast = None;
+        pt.special_clip = None;
+        pt.controller.combo.reset_to_stance(&pt.catalog);
+        assert!(
+            pt.cast_force_power(ForcePower::Lightning, &mut scene, Some(&mut play)),
+            "Jedi Robes (mask == 0) must allow Force Lightning casting!"
+        );
+    }
+
+    #[test]
+    fn drop2_qa_addendum2_melee_threat_min_d20_restores_all_4_rpg_modifiers() {
+        let Some((_scene, _play, mut pt)) = build_minimal_test_playtest("pfbam") else { return };
+        pt.has_sim_weapon_stats = true;
+        pt.weapon_kind = WeaponKind::Unarmed;
+        pt.active_style = ActiveStyle::Unarmed(UnarmedDiscipline::EchaniBoxing);
+        pt.layered_style = LayeredStyleState::weapon_only(WeaponFormLayer::Unarmed(
+            UnarmedDiscipline::EchaniBoxing,
+        ));
+        pt.stats.feat_critical_strike_tier = 0;
+        pt.build_profile.feats.clear();
+        pt.stats.int_base = 10;
+        pt.player_is_mandalore = false;
+        pt.mandalore_active_implant = 0;
+
+        // 0. Exact Lv 1-3 Echani Unarmed baseline (zero double-roll inflation!):
+        //    INT 10 -> 20/x2 (5%), INT 12 -> 19-20/x2 (10%).
+        assert_eq!(pt.compute_melee_threat_min_d20(0), 20, "Lv1 Echani INT 10 must be exact 20/x2 (5%)");
+        pt.stats.int_base = 12;
+        assert_eq!(pt.compute_melee_threat_min_d20(0), 19, "Lv1 Echani INT 12 must be exact 19-20/x2 (10%)");
+        pt.stats.int_base = 10;
+
+        // 1. Style `crit_threat_delta`: Juyo (+12% -> +2 steps), Ataru (+5% -> +1), Soresu (-5% -> -1).
+        pt.weapon_kind = WeaponKind::LightsaberSingle;
+        pt.has_sim_weapon_stats = false; // base lightsaber width = 2 -> Shii-Cho threat_min = 19
+        pt.active_style = ActiveStyle::Lightsaber(LightsaberForm::ShiiCho);
+        assert_eq!(pt.compute_melee_threat_min_d20(0), 19);
+        pt.active_style = ActiveStyle::Lightsaber(LightsaberForm::Ataru);
+        assert_eq!(pt.compute_melee_threat_min_d20(0), 18, "Form IV Ataru (+5%) must widen threat by +1");
+        pt.active_style = ActiveStyle::Lightsaber(LightsaberForm::Juyo);
+        assert_eq!(pt.compute_melee_threat_min_d20(0), 17, "Form VII Juyo (+12%) must widen threat by +2");
+        pt.active_style = ActiveStyle::Lightsaber(LightsaberForm::Soresu);
+        assert_eq!(pt.compute_melee_threat_min_d20(0), 20, "Form III Soresu (-5%) must narrow threat by -1");
+
+        // 2. CryoBan chilled target (`cryo_crit_vuln` when `cryo_slow_s > 0.0`).
+        pt.active_style = ActiveStyle::Lightsaber(LightsaberForm::ShiiCho);
+        if !pt.enemies.is_empty() {
+            pt.enemies[0].cryo_slow_s = 3.0;
+            pt.enemies[0].cryo_crit_vuln = 0.15; // +3 d20 steps
+            assert_eq!(
+                pt.compute_melee_threat_min_d20(0),
+                16,
+                "CryoBan chilled target (+15% crit vuln) must widen threat by +3"
+            );
+            pt.enemies[0].cryo_slow_s = 0.0;
+            assert_eq!(
+                pt.compute_melee_threat_min_d20(0),
+                19,
+                "Expired cryo_slow_s must not keep cryo crit vulnerability"
+            );
+        }
+
+        // 3. Mandalore Combat Implant #2 (+12% -> +2 steps).
+        pt.player_is_mandalore = true;
+        pt.mandalore_active_implant = 2;
+        assert_eq!(
+            pt.compute_melee_threat_min_d20(0),
+            17,
+            "Mandalore Implant #2 (+12%) must widen threat by +2"
+        );
+        pt.player_is_mandalore = false;
+        pt.mandalore_active_implant = 0;
+
+        // 4. `passives.critical_strike_tier` (Master Critical Strike feat 0x52 with stats tier == 0).
+        pt.build_profile.feats.push(0x52);
+        assert_eq!(
+            pt.compute_melee_threat_min_d20(0),
+            16,
+            "passives.critical_strike_tier (tier 3) must widen threat by +3 even when stats tier is 0"
+        );
+    }
+
+    #[test]
+    fn drop2_entry120_hivemind_relay_z_charge_cryo_turret_and_clamped_floating_mine() {
+        let Some((mut scene, mut play, mut pt)) = build_minimal_test_playtest("pfbam") else { return };
+        pt.sparring_mode = SparringMode::ActiveDuel;
+        pt.combat_mode = true;
+        pt.current_area_resref = "105per".to_string();
+        play.player.pos = Vec3::new(0.0, 0.0, 0.0);
+        pt.controller.set_position(play.player.pos);
+
+        // Reuse existing dummy/sparring scene instances cleanly for synthetic enemy actors.
+        let base_inst = pt.enemies[0].instance;
+        pt.enemies.clear();
+        pt.mining_droid_insts.clear();
+        pt.mining_hivemind.clear();
+        pt.fire_turrets.clear();
+        pt.floating_mines.clear();
+        pt.enemy_charge_ctrls.clear();
+
+        // 1. Mining Droid 26m Relay: Droid A (x=6), Droid B (x=24 -> 18m from A), Droid C (x=62 -> 38m from B).
+        for (i, (sid, x)) in [(101u32, 6.0f32), (102, 24.0), (103, 62.0)].into_iter().enumerate() {
+            let mut d = make_test_droid_enemy(base_inst + i, Some(sid), Vec3::new(x, 0.0, 0.0), 80);
+            d.name = format!("Mining Droid {i}");
+            d.aggro = EnemyAggroState::Idle;
+            d.has_los = true;
+            d.world_los_clear = true;
+            pt.mining_droid_insts.insert(d.instance);
+            pt.enemies.push(d);
+        }
+        // Damaging Droid A wakes Droid B (within 26m relay) while Droid C (beyond 26m) stays Idle!
+        pt.enemy_hivemind_damaged_this_frame.insert(pt.enemies[0].instance);
+        pt.step_peragus_hivemind_and_hazards(1.0 / 30.0, play.player.pos, 0.0, &mut scene, &mut play);
+        assert_eq!(pt.enemies[0].aggro, EnemyAggroState::Aggro, "Damaged Droid A must awaken");
+        assert_eq!(pt.enemies[1].aggro, EnemyAggroState::Aggro, "Droid B within 26m relay must awaken!");
+        assert_eq!(pt.enemies[2].aggro, EnemyAggroState::Idle, "Droid C beyond 26m relay must remain Idle");
+
+        // 2. Multi-deck Z-gated charge: dz = 4.5 m (> 2.2 m) MUST refuse charge; dz = 0.0 m starts cleanly!
+        let mut z_ctrl = tsl_render::hivemind_ai::EnemyChargeController::new(
+            tsl_render::hivemind_ai::EnemyChargeProfile::aggressive_melee(),
+        );
+        assert!(
+            !z_ctrl.try_start_charge([6.0, 0.0, 4.5], [0.0, 0.0, 0.0], true, false),
+            "Multi-deck catwalk rusher (dz > 2.2 m) MUST NOT initiate charge!"
+        );
+        assert!(
+            z_ctrl.try_start_charge([6.0, 0.0, 0.0], [0.0, 0.0, 0.0], true, false),
+            "Same-deck rusher within trigger range must initiate charge cleanly!"
+        );
+
+        // 3. Peragus Fire Suppression Turret (`105per`): Cryo Beam ONLY, ZERO blaster bolts!
+        pt.enemies.clear();
+        pt.mining_droid_insts.clear();
+        pt.active_bolts.clear();
+        pt.force_bolts.clear();
+        let mut turret_e = make_test_droid_enemy(base_inst, Some(201), Vec3::new(6.0, 0.0, 0.0), 80);
+        turret_e.name = "Automated Fire Extinguisher".to_string();
+        turret_e.is_turret = true;
+        turret_e.aggro = EnemyAggroState::Aggro;
+        turret_e.has_los = true;
+        turret_e.world_los_clear = true;
+        pt.fire_turrets.insert(
+            turret_e.instance,
+            tsl_render::peragus_hazards::FireSuppressionTurretCtrl::new(
+                201,
+                turret_e.pos.to_array(),
+                std::f32::consts::PI,
+                tsl_render::peragus_hazards::FireSuppressionTurretConfig::default(),
+            ),
+        );
+        pt.enemies.push(turret_e);
+        for _ in 0..45 {
+            pt.step_sparring_enemies(0.05, &mut scene, &mut play);
+        }
+        assert!(
+            pt.active_bolts.is_empty(),
+            "Peragus Fire Suppression Turret MUST emit ZERO blaster bolts!"
+        );
+        assert!(
+            pt.player_cryo_speed_mult < 1.0,
+            "Cryo beam must build progressive chill slow (got {})",
+            pt.player_cryo_speed_mult
+        );
+        pt.fire_turrets.get_mut(&base_inst).unwrap().deactivate_by_terminal();
+        pt.step_sparring_enemies(0.05, &mut scene, &mut play);
+        assert!(
+            pt.fire_turrets[&base_inst].is_deactivated(),
+            "Deactivated turret must remain deactivated"
+        );
+
+        // 4. Peragus Floating Mine: strict walkmesh/closed-door clamping on `Homing`!
+        pt.enemies.clear();
+        pt.fire_turrets.clear();
+        pt.floating_mines.clear();
+        pt.closed_door_boxes.clear();
+        // Place a closed bulkhead door directly at X = 3.0 between mine (X = 6.0) and player (X = 0.0)!
+        pt.closed_door_boxes.push(ClosedDoorObb {
+            center: [3.0, 0.0, 0.0],
+            cos_yaw: 1.0,
+            sin_yaw: 0.0,
+            local_min: [-0.45, -3.0, -1.0],
+            local_max: [0.45, 3.0, 4.0],
+        });
+        let mut mine_e = make_test_droid_enemy(base_inst, Some(301), Vec3::new(6.0, 0.0, 0.0), 40);
+        mine_e.name = "Floating Mine".to_string();
+        mine_e.has_los = true;
+        mine_e.world_los_clear = true;
+        pt.floating_mines.insert(
+            mine_e.instance,
+            tsl_render::peragus_hazards::FloatingMineCtrl::new(
+                301,
+                mine_e.pos.to_array(),
+                tsl_render::peragus_hazards::FloatingMineConfig::default(),
+            ),
+        );
+        pt.enemies.push(mine_e);
+        for _ in 0..50 {
+            pt.step_peragus_hivemind_and_hazards(0.05, play.player.pos, 0.0, &mut scene, &mut play);
+        }
+        assert!(
+            pt.enemies[0].pos.x > 3.20,
+            "Homing Floating Mine MUST clamp against closed door obstacle and NEVER clip through (x = {})!",
+            pt.enemies[0].pos.x
+        );
+    }
+
+    #[test]
+    fn drop2_entry135_damage_numbers_and_entry159_bg3_combat_ledger_live_wiring() {
+        let Some((mut scene, mut play, mut pt)) = build_minimal_test_playtest("pfbam") else { return };
+        tsl_render::gui_combat_ledger::clear_entries();
+        pt.damage_numbers.clear();
+        pt.set_floating_damage_numbers_enabled(true);
+        pt.combat_mode = true;
+        pt.enemies[0].hp = 200;
+        pt.enemies[0].max_hp = 200;
+        pt.enemies[0].ac = 8; // guarantee hit on melee strike
+        pt.stats.str_base = 20;
+        pt.guaranteed_counter_crit_s = 1.0;
+
+        // 1. Live melee critical strike -> emits floating damage number AND BG3 Combat Ledger entry!
+        let contact = pt.enemies[0].pos + Vec3::Z * 1.1;
+        pt.resolve_melee_hit_on_sparring_enemy(
+            0,
+            contact,
+            HitZone::Torso,
+            "rk_ls_l1",
+            false,
+            true,
+            &mut scene,
+            &mut play,
+        );
+        assert!(
+            !pt.damage_numbers.is_empty(),
+            "Melee strike must emit a live Floating Damage Number!"
+        );
+        let ledger = tsl_render::gui_combat_ledger::recent_entries();
+        assert!(
+            !ledger.is_empty() && !ledger[0].modifiers.is_empty(),
+            "Melee strike must push a CombatLedgerEntry with truthful modifier chips!"
+        );
+
+        // 2. Medpac heal emits a floating heal number & HUD snapshot exposes the pool!
+        let before_cnt = pt.damage_numbers.len();
+        pt.stats.hp = 40.0;
+        pt.stats.max_hp = 120.0;
+        pt.action_bar.arena_medpac_count = 2;
+        assert!(pt.use_medical_action_item("arena_medpac", "MEDPAC", "medpac", &mut scene, Some(&mut play)));
+        assert!(pt.damage_numbers.len() > before_cnt, "Medpac heal must emit floating heal number");
+        let snap = pt.build_hud_snapshot();
+        assert!(
+            snap.damage_number_pool.is_enabled() && !snap.damage_number_pool.is_empty(),
+            "HudSnapshot must expose live damage_number_pool to redeemed_hud!"
+        );
+
+        // 3. Disabling floating damage numbers cleanly suppresses BOTH `damage_numbers` AND `popups`!
+        pt.set_floating_damage_numbers_enabled(false);
+        assert!(!pt.floating_damage_numbers_enabled);
+        assert!(pt.damage_numbers.is_empty() && pt.popups.is_empty());
+        pt.damage_enemy_with_scale(
+            0,
+            18,
+            false,
+            false,
+            false,
+            "HIT",
+            DamageScaleMode::Unscaled,
+            &mut scene,
+            play.player.pos,
+            play.player.facing,
+        );
+        assert!(
+            pt.damage_numbers.is_empty(),
+            "Disabled floating_damage_numbers_enabled toggle must suppress all floating number spawns"
+        );
+        let snap_off = pt.build_hud_snapshot();
+        assert!(
+            !snap_off.floating_damage_numbers_enabled && snap_off.popups.is_empty(),
+            "HudSnapshot must propagate floating_damage_numbers_enabled == false and suppress popups!"
+        );
+
+        // 4. Saved Combo Builder `PR_CMB_*` globals sync live into Redeemed Action Combat!
+        let mut globals = tsl_nwscript::commands::globals::Image::default();
+        let cb_cat = tsl_render::combo_hitbox_preview::MoveCatalog::from_catalog_and_toml(
+            Some(&pt.catalog),
+            None,
+        );
+        let mut loadout = tsl_render::gui_combo_builder::ComboLoadout::default_for(
+            &cb_cat,
+            &tsl_render::combo_hitbox_preview::CombatUnlockFlags::all_unlocked(),
+        );
+        loadout.chain_mut(tsl_render::combo_hitbox_preview::ComboStyleCategory::SingleBlade).slots[0] =
+            Some("rk_ls_l2".to_string());
+        assert!(tsl_render::gui_combo_builder::save_combo_loadout_to_globals(
+            &mut globals,
+            &loadout,
+            &cb_cat
+        ));
+        assert!(
+            pt.sync_custom_combo_loadout_from_globals(&globals),
+            "sync_custom_combo_loadout_from_globals must restore saved PR_CMB_* chains!"
+        );
+        pt.weapon_kind = WeaponKind::LightsaberSingle;
+        if pt.catalog.get("rk_ls_l2").is_some() {
+            assert_eq!(pt.resolve_custom_combo_clip(0, false), Some("rk_ls_l2"));
+            pt.special_clip = None;
+            pt.trigger_light_in_scene(Some(&mut scene), Some(&mut play));
+            assert_eq!(
+                pt.special_clip.as_ref().map(|s| s.clip.as_str()),
+                Some("rk_ls_l2"),
+                "Saved custom Combo Builder slot 0 clip must execute live on Light Attack!"
+            );
+        }
+    }
+
+    #[test]
+    fn drop2_entry125_207tel_party_relay_ko_handoff_and_player_teleport_snap() {
+        let Some((mut scene, mut play, mut pt)) = build_minimal_test_playtest("pfbam") else { return };
+        let Some(p_inst) = play.instance else { return };
+        pt.has_sim_snapshot = true;
+        pt.current_area_resref = "207tel".to_string();
+        pt.unarmed_ring_bout = true;
+        pt.combat_mode = true;
+        pt.last_synced_pc_id = Some(10);
+        pt.stats.hp = 0.0;
+        pt.stats.max_hp = 100.0;
+        pt.enemies[0].name = "Torv".to_string();
+        pt.enemies[0].cage_fighter_tier = 1;
+        pt.enemies[0].hp = 35;
+        pt.enemies[0].max_hp = 120;
+        pt.enemies[0].active = true;
+
+        // Add conscious companion (Atton, sim_id = 11) awaiting in Fight Dojo lounge!
+        let comp_inst = pt.enemies[0].instance;
+        pt.companion_brains.push(CompanionRuntime {
+            sim_id: 11,
+            scene_inst: comp_inst,
+            name: "Atton".to_string(),
+            tag: "atton".to_string(),
+            brain: CompanionCombatBrain::new(CompanionRole::AttonGunslinger, Vec3::new(28.8, -15.0, 10.2)),
+            action_anim_s: 0.0,
+            evade_vel: Vec2::ZERO,
+            evade_rem_s: 0.0,
+            ranged_wield: 0,
+            weapon_bolt_style: WeaponBoltStyle::RedBlaster,
+            current_hp: 75,
+        });
+
+        // 1. Fighter 1 (Exile) drops to 0 HP -> clamps at 1 HP, keeps bout LIVE, resets Torv to 100% HP!
+        pt.trigger_player_death("Torv", &mut scene, Some(&mut play));
+        assert!(!pt.player_dead, "207tel relay KO must NOT trigger Game Over");
+        assert!((pt.stats.hp - 1.0).abs() < 1e-4, "Fallen fighter must clamp strictly at 1 HP");
+        assert!(pt.unarmed_ring_bout, "Active Party Relay bout must STAY LIVE for Fighter 2!");
+        assert!(pt.pending_unarmed_ring_ko, "Must request sim abort_unarmed_ring_bout_on_ko");
+        assert!(pt.pending_telos_relay_snap, "Must arm player+opponent corner teleport snap");
+        assert_eq!(pt.enemies[0].hp, 120, "Ring opponent must reset cleanly to 100% HP for Fighter 2");
+
+        // 2. Simulate `abort_unarmed_ring_bout_on_ko` updating `scene.instances[p_inst].base` to
+        //    `TEL_RING_CORNER_CHALLENGER` while `play.player.pos` is still stale!
+        let challenger_corner = Vec3::new(36.70, -13.50, 10.20);
+        scene.set_transform(p_inst, challenger_corner, 0.0);
+        play.player.pos = Vec3::new(39.0, -13.0, 10.20);
+        pt.stats.hp = 75.0; // Fighter 2 fresh HP
+        pt.last_synced_pc_id = Some(11);
+        let _ = pt.pre_play_frame_inner(1.0 / 60.0, false, Vec2::ZERO, false, &mut scene, &mut play);
+        assert!(
+            play.player.pos.distance(challenger_corner) < 0.05,
+            "pre_play_frame_inner must snap play.player.pos to TEL_RING_CORNER_CHALLENGER (got {:?})",
+            play.player.pos
+        );
+        assert!(!pt.pending_telos_relay_snap, "Teleport snap flag must clear after snapping");
+
+        // 3. Fighter 2 (final party member) drops to 0 HP -> bout terminates cleanly!
+        pt.stats.hp = 0.0;
+        pt.trigger_player_death("Torv", &mut scene, Some(&mut play));
+        assert!(!pt.unarmed_ring_bout, "Final squad KO must terminate the 207tel relay bout cleanly");
+        assert!(
+            pt.banner.as_ref().is_some_and(|(b, _, _)| b.contains("THE VICTOR IS TORV")),
+            "Final KO must announce THE VICTOR IS TORV"
+        );
+
+        // 4. Single-fighter cage bout (zero companions) still ends immediately on first KO!
+        pt.companion_brains.clear();
+        pt.telos_relay_ko_ids.clear();
+        pt.unarmed_ring_bout = true;
+        pt.stats.hp = 0.0;
+        pt.trigger_player_death("Torv", &mut scene, Some(&mut play));
+        assert!(!pt.unarmed_ring_bout, "Solo cage bout must end immediately on first KO!");
+    }
+
+    #[test]
+    fn drop2_entry145_harbinger_kreia_vs_sion_stance_no_skating_or_premature_halt() {
+        let Some((mut scene, mut play, mut pt)) = build_minimal_test_playtest("pfbam") else { return };
+        let kreia_inst = pt.enemies[0].instance;
+        pt.companion_brains.push(CompanionRuntime {
+            sim_id: 201,
+            scene_inst: kreia_inst,
+            name: "Kreia".to_string(),
+            tag: "kreia".to_string(),
+            brain: CompanionCombatBrain::new(CompanionRole::JediGuardian, Vec3::new(3.0, 0.0, 0.0)),
+            action_anim_s: 0.45,
+            evade_vel: Vec2::ZERO,
+            evade_rem_s: 0.0,
+            ranged_wield: 0,
+            weapon_bolt_style: WeaponBoltStyle::RedBlaster,
+            current_hp: 110,
+        });
+
+        // 1. Cutscene / Harbinger dialog stance: Kreia already owned by script (`external_control == false`)
+        //    playing `g2r1` / `g2a1` must NOT be prematurely halted to `pause1`!
+        scene.set_external_control(kreia_inst, false);
+        scene.instances[kreia_inst].animations = vec!["g2a1".to_string()];
+        pt.set_overlay_state(true, false);
+        let _ = pt.pre_play_frame_inner(1.0 / 60.0, false, Vec2::ZERO, false, &mut scene, &mut play);
+        assert_eq!(
+            scene.instances[kreia_inst].animations.first().map(String::as_str),
+            Some("g2a1"),
+            "Scripted Harbinger Kreia combat stance (`g2a1`) must NOT be halted prematurely during dialog!"
+        );
+
+        // 2. Live companion combat AI: mid-action (`action_anim_s > 0.0`) Kreia MUST NOT skate across the floor!
+        pt.set_overlay_state(false, false);
+        pt.sim_in_combat = true;
+        pt.combat_mode = true;
+        let sion_pos = Vec3::new(9.5, 0.0, 0.0);
+        pt.enemies[0].name = "Darth Sion".to_string();
+        pt.enemies[0].pos = sion_pos;
+        pt.enemies[0].is_plot = true;
+        pt.enemies[0].is_module_hostile = true;
+        pt.enemies[0].aggro = EnemyAggroState::Aggro;
+        pt.enemies[0].active = true;
+        let pos_before = pt.companion_brains[0].brain.pos;
+        pt.step_party_companions(1.0 / 30.0, &mut scene, &mut play);
+        assert!(
+            (pt.companion_brains[0].brain.pos - pos_before).truncate().length() < 1e-4,
+            "Kreia mid-swing (`action_anim_s > 0.0`) must NOT skate across the floor!"
         );
     }
 }

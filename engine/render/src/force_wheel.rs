@@ -283,6 +283,132 @@ const PACKED_SENTINEL_BIT: i32 = 1 << 30;
 const PACKED_PAGE_BIT: i32 = 1 << 30;
 const SPELL_ID_MASK: u32 = 0x3FF; // 10 bits -> 0..=1023 (all retail spells.2da IDs <= 273)
 
+/// Retail `spells.2da` `ForbidItemMask` bitmask covering all 6 restricting torso armor tiers
+/// (`item_type` `0x1f..=0x24` = Armor Class 4..9 & Armored Flight Suit -> bits `0x01..=0x20`).
+pub const ARMOR_FORBID_ITEM_MASK: u32 = 0x003f;
+
+/// Pure-ASCII HUD label / banner emitted when chest armor blocks a Force power (Entry #144).
+pub const RESTRICTED_BY_ARMOR_LABEL: &str = "RESTRICTED BY ARMOR";
+
+/// Verified retail KOTOR II `spells.2da` row IDs whose `ForbidItemMask` is `0x003f` (restricted by
+/// torso armor in slot `0x02`; Jedi robes, Jal Shey / Zeison Sha armor, and clothing stay castable).
+pub const RETAIL_ARMOR_FORBID_SPELL_IDS: &[u16] = &[
+    3, 8, 11, 15, 17, 18, 19, 20, 21, 22, 24, 25, 33, 34, 35, 36, 37, 38, 41, 43, 44, 48, 138,
+    139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 153, 154, 155, 156, 157, 158, 167,
+    168, 169, 170, 171, 172, 173, 174, 175, 177, 179, 180,
+];
+
+/// Parses a `spells.2da` `ForbidItemMask` cell (`"0x003f"`, `"63"`, `"****"`).
+pub fn parse_forbid_item_mask_cell(cell: &str) -> u32 {
+    let s = cell.trim();
+    if s.is_empty() || s == "****" {
+        return 0;
+    }
+    if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+        u32::from_str_radix(hex, 16).unwrap_or(0)
+    } else {
+        s.parse::<u32>().unwrap_or(0)
+    }
+}
+
+/// Returns the verified retail `spells.2da` `ForbidItemMask` fallback for `spell_id` when no live
+/// `spells.2da` table is loaded (e.g. standalone unit tests).
+#[inline]
+pub fn default_spell_forbid_item_mask(spell_id: u16) -> u32 {
+    if RETAIL_ARMOR_FORBID_SPELL_IDS.binary_search(&spell_id).is_ok() {
+        ARMOR_FORBID_ITEM_MASK
+    } else {
+        0
+    }
+}
+
+/// Maps a KOTOR II `baseitems.2da` `ItemType` value to its `ForbidItemMask` bit (matching
+/// `tsl_world::cast_view::item_type_bit`):
+/// - `0x1f..=0x24` (`31..=36`, Armor Class 4..9 & Armored Flight Suit) -> bits `0x01..=0x20` (`0x003f`)
+/// - `37` (Basic Clothing / Miner Uniform / Slave Outfit) & `38` (Jedi Robes / Zeison Sha / Revan) -> `0`!
+#[inline]
+pub const fn armor_item_type_bit(item_type: u8) -> u32 {
+    match item_type {
+        0x1f => 0x01,
+        0x20 => 0x02,
+        0x21 => 0x04,
+        0x22 => 0x08,
+        0x23 => 0x10,
+        0x24 => 0x20,
+        _ => 0,
+    }
+}
+
+/// Resolves the `ForbidItemMask` bit for a torso item equipped in slot `0x02` (`base_item` row ID),
+/// honoring live `baseitems.2da` `ItemType` when provided and falling back to verified retail rows.
+#[inline]
+pub fn armor_item_mask_from_base_item(base_item: u32, live_item_type: Option<u8>) -> u32 {
+    if let Some(it) = live_item_type {
+        return armor_item_type_bit(it);
+    }
+    match base_item {
+        38 => 0x01,      // Armor_Class_4 (itemtype 31)
+        39 | 98 => 0x02, // Armor_Class_5 / Armor_Armd_Flight_Suit (itemtype 32)
+        40 => 0x04,      // Armor_Class_6 (itemtype 33)
+        41 => 0x08,      // Armor_Class_7 (itemtype 34)
+        42 => 0x10,      // Armor_Class_8 (itemtype 35)
+        43 => 0x20,      // Armor_Class_9 (itemtype 36)
+        _ => 0,          // Jedi Robes (35..37,99), Zeison Sha (102), Revan (89), Clothing/Miner (85,100,103)
+    }
+}
+
+/// Infers the torso armor `ForbidItemMask` bit directly from a live humanoid PC body model name
+/// (`pmb[a-n]*` / `pfb[a-n]*`) when `PlaySim::player_redraw` swaps chest equipment.
+///
+/// - Jedi Robes (`I`, `N`), Jal Shey / Zeison Sha (`M`), Revan (`J`), Clothing (`B`), Underwear (`A`),
+///   and Slave Outfit (`L`) ALWAYS return `0` (100% Force-castable).
+/// - Armor Class 5..9 (`D..H`) and Armored Flight Suit (`K`) ALWAYS return their restricting bit.
+/// - Shared body letter `C` (`Armor_Class_4` AC 4 vs `Miner_Uniform` AC 1) uses `estimated_armor_ac`
+///   (`>= 3` -> restricting `0x01`, `< 3` -> non-restricting `0`).
+pub fn armor_item_mask_from_body_model(model_name: &str, estimated_armor_ac: Option<i32>) -> u32 {
+    let lower = model_name.trim().to_ascii_lowercase();
+    let rest = if let Some(r) = lower.strip_prefix("pmb") {
+        r
+    } else if let Some(r) = lower.strip_prefix("pfb") {
+        r
+    } else {
+        return 0;
+    };
+    let Some(body_var) = rest.as_bytes().first().copied() else {
+        return 0;
+    };
+    match body_var {
+        b'c' => {
+            if estimated_armor_ac.is_none_or(|ac| ac >= 3) {
+                0x01
+            } else {
+                0
+            }
+        }
+        b'd' | b'k' => 0x02,
+        b'e' => 0x04,
+        b'f' => 0x08,
+        b'g' => 0x10,
+        b'h' => 0x20,
+        _ => 0, // a, b, i, j, l, m, n -> unarmored / clothing / Jedi robes / Zeison Sha
+    }
+}
+
+/// Computes the equipped torso armor `ForbidItemMask` bit from a `tsl_world::Creature`'s slot `0x02`
+/// (`ARMOR`), using optional live `baseitems.2da` (`ItemType` column) with verified retail fallback.
+pub fn armor_item_mask_from_creature_slot02(
+    creature: &tsl_world::Creature,
+    baseitems_2da: Option<&tsl_formats::twoda::TwoDA>,
+) -> u32 {
+    let Some((_, item)) = creature.equipment.iter().rev().find(|(slot, _)| *slot == 0x02) else {
+        return 0;
+    };
+    let live_item_type = baseitems_2da
+        .and_then(|t| t.get(item.base_item as usize, "ItemType"))
+        .and_then(|s| s.trim().parse::<u8>().ok());
+    armor_item_mask_from_base_item(item.base_item, live_item_type)
+}
+
 /// All verified retail `chitin.key` / `sounds.bif` WAV resrefs used by the Force Wheel.
 pub const FORCE_WHEEL_SFX_ALL: &[&str] = &[
     "gui_open",
@@ -879,6 +1005,7 @@ impl ForceWheelSfx {
 pub enum CastDenyReason {
     SlotEmpty,
     Blocked,
+    RestrictedByArmor,
     OnCooldown { remaining_s: f32 },
     InsufficientFp { required: f32, available: f32 },
     ItemOutOfStock,
@@ -951,6 +1078,11 @@ pub struct ForceWheelCastContext {
     pub items_blocked: bool,
     /// True when mounted on `@party-speeder`'s Old Republic utility speeder (casts directly from saddle!).
     pub mounted_on_speeder: bool,
+    /// Active chest armor `ForbidItemMask` bit from slot `0x02` (`0` = robes/unarmored, `0x01..=0x20` = armor).
+    pub equipped_armor_item_mask: u32,
+    /// Optional live `spells.2da` `ForbidItemMask` lookup (`spell_id -> mask`); falls back to
+    /// [`default_spell_forbid_item_mask`] when a spell ID is absent from the map.
+    pub spell_forbid_masks: HashMap<u16, u32>,
     /// Optional per-spell remaining cooldowns in seconds (`spell_id -> remaining_s`).
     pub spell_cooldowns: HashMap<u16, f32>,
     /// Optional per-item-category remaining cooldowns in seconds (e.g. grenade throw cooldown).
@@ -969,6 +1101,8 @@ impl Default for ForceWheelCastContext {
             force_blocked: false,
             items_blocked: false,
             mounted_on_speeder: false,
+            equipped_armor_item_mask: 0,
+            spell_forbid_masks: HashMap::new(),
             spell_cooldowns: HashMap::new(),
             item_cooldowns: HashMap::new(),
             item_resref_cooldowns: HashMap::new(),
@@ -977,6 +1111,21 @@ impl Default for ForceWheelCastContext {
 }
 
 impl ForceWheelCastContext {
+    /// Returns the active `spells.2da` `ForbidItemMask` for `spell_id` (live table override if
+    /// present, otherwise verified retail KOTOR II fallback).
+    pub fn spell_forbid_mask(&self, spell_id: u16) -> u32 {
+        self.spell_forbid_masks
+            .get(&spell_id)
+            .copied()
+            .unwrap_or_else(|| default_spell_forbid_item_mask(spell_id))
+    }
+
+    /// True when the currently equipped torso armor in slot `0x02` forbids casting `spell_id`
+    /// (`equipped_armor_item_mask & spell_forbid_mask(spell_id) != 0`).
+    pub fn is_spell_restricted_by_armor(&self, spell_id: u16) -> bool {
+        let armor_mask = self.equipped_armor_item_mask & ARMOR_FORBID_ITEM_MASK;
+        armor_mask != 0 && (self.spell_forbid_mask(spell_id) & armor_mask) != 0
+    }
     /// Effective Force Point cost of `spell_id` after Force Form scaling (minimum `0.0`).
     pub fn effective_fp_cost(&self, spell_id: u16) -> f32 {
         let base = lookup_force_spell(spell_id).map_or(20.0, |m| f32::from(m.base_fp_cost));
@@ -2796,6 +2945,16 @@ impl ForceWheelState {
                         vec![ForceWheelSfx::Error],
                     );
                 }
+                if ctx.is_spell_restricted_by_armor(spell_id) {
+                    return (
+                        ForceWheelAction::CastDenied {
+                            slot,
+                            binding: Some(WheelSlotBinding::ForcePower(spell_id)),
+                            reason: CastDenyReason::RestrictedByArmor,
+                        },
+                        vec![ForceWheelSfx::Error],
+                    );
+                }
                 let cd = ctx.cooldown_remaining_s(spell_id);
                 if cd > 0.02 {
                     return (
@@ -3692,7 +3851,9 @@ pub fn draw_force_wheel_overlay(
                 let bound_slot = state.slot_for_spell(spell_id);
                 let cost = ctx.effective_fp_cost(spell_id);
                 let cd = ctx.cooldown_remaining_s(spell_id);
-                let affordable = !ctx.force_blocked && ctx.current_fp + 0.001 >= cost && cd <= 0.02;
+                let armor_restricted = ctx.is_spell_restricted_by_armor(spell_id);
+                let affordable =
+                    !ctx.force_blocked && !armor_restricted && ctx.current_fp + 0.001 >= cost && cd <= 0.02;
                 let assign_pulse = state
                     .assign_flash
                     .as_ref()
@@ -3700,7 +3861,13 @@ pub fn draw_force_wheel_overlay(
                     .map_or(0.0, |f| (f.remaining_s / 0.65).clamp(0.0, 1.0));
 
                 let align_col = meta.alignment.accent_rgba();
-                let fill = if !affordable {
+                let fill = if armor_restricted {
+                    if is_hl {
+                        [0.14, 0.08, 0.09, 0.90 * alpha]
+                    } else {
+                        [0.040, 0.042, 0.048, 0.84 * alpha]
+                    }
+                } else if !affordable {
                     if is_hl {
                         [0.09, 0.12, 0.14, 0.90 * alpha]
                     } else {
@@ -3739,13 +3906,23 @@ pub fn draw_force_wheel_overlay(
                     icon_dim,
                 ];
                 push_chamfered_rect(&mut out.under, well, 3.0, [0.012, 0.036, 0.048, 0.94 * alpha]);
-                let icon_alpha = if affordable { alpha } else { 0.42 * alpha };
+                let icon_alpha = if armor_restricted {
+                    0.26 * alpha
+                } else if affordable {
+                    alpha
+                } else {
+                    0.42 * alpha
+                };
                 if let Some(uv) = icon_atlas.and_then(|ia| ia.resolve_spell_uv(spell_id)) {
                     push_textured_rect(
                         &mut out.icons,
                         [well[0] + 1.5, well[1] + 1.5, well[2] - 3.0, well[3] - 3.0],
                         uv,
-                        [1.0, 1.0, 1.0, icon_alpha],
+                        if armor_restricted {
+                            [0.55, 0.55, 0.58, icon_alpha]
+                        } else {
+                            [1.0, 1.0, 1.0, icon_alpha]
+                        },
                     );
                 } else {
                     draw_procedural_force_glyph(
@@ -3761,7 +3938,9 @@ pub fn draw_force_wheel_overlay(
                     well,
                     3.0,
                     if is_hl { 1.4 } else { 0.9 },
-                    if is_hl {
+                    if armor_restricted {
+                        [crimson[0], crimson[1], crimson[2], 0.72 * alpha]
+                    } else if is_hl {
                         gold_hi
                     } else {
                         [align_col[0], align_col[1], align_col[2], 0.72 * alpha]
@@ -3792,23 +3971,33 @@ pub fn draw_force_wheel_overlay(
                     0.25,
                 );
 
-                // Tier pips (1..=3 compact diamonds under spell label)
-                let pips = meta.tier.min(3);
-                let pip_y = ny + name_sz + 4.5 * scale;
-                let pip_step = 7.0 * scale;
-                let pip_x0 = wx - ((pips.saturating_sub(1)) as f32 * pip_step) * 0.5;
-                for p in 0..pips {
-                    let px = pip_x0 + p as f32 * pip_step;
-                    let pr = 2.1 * scale;
-                    let pc = if is_hl { gold_hi } else { [align_col[0], align_col[1], align_col[2], 0.86 * alpha] };
-                    push_quad(
-                        &mut out.over,
-                        (px, pip_y - pr),
-                        (px + pr, pip_y),
-                        (px, pip_y + pr),
-                        (px - pr, pip_y),
-                        pc,
-                    );
+                // Armor-restriction tag OR tier pips (1..=3 compact diamonds under spell label)
+                if armor_restricted {
+                    let ar_lbl = "ARMOR";
+                    let ar_sz = 8.2 * scale;
+                    let aw = measure_text(font, ar_lbl, ar_sz, 0.16);
+                    let ax = wx - aw * 0.5;
+                    let ay = ny + name_sz + 2.5 * scale;
+                    draw_text(&mut out.text, &mut out.over, font, ar_lbl, ax + 0.8, ay + 0.8, ar_sz, shadow, 0.16);
+                    draw_text(&mut out.text, &mut out.over, font, ar_lbl, ax, ay, ar_sz, crimson, 0.16);
+                } else {
+                    let pips = meta.tier.min(3);
+                    let pip_y = ny + name_sz + 4.5 * scale;
+                    let pip_step = 7.0 * scale;
+                    let pip_x0 = wx - ((pips.saturating_sub(1)) as f32 * pip_step) * 0.5;
+                    for p in 0..pips {
+                        let px = pip_x0 + p as f32 * pip_step;
+                        let pr = 2.1 * scale;
+                        let pc = if is_hl { gold_hi } else { [align_col[0], align_col[1], align_col[2], 0.86 * alpha] };
+                        push_quad(
+                            &mut out.over,
+                            (px, pip_y - pr),
+                            (px + pr, pip_y),
+                            (px, pip_y + pr),
+                            (px - pr, pip_y),
+                            pc,
+                        );
+                    }
                 }
 
                 if let Some(slot) = bound_slot {
@@ -3901,17 +4090,45 @@ pub fn draw_force_wheel_overlay(
     {
         let cost = ctx.effective_fp_cost(spell_id);
         let cd = ctx.cooldown_remaining_s(spell_id);
-        let affordable = !ctx.force_blocked && ctx.current_fp + 0.001 >= cost && cd <= 0.02;
+        let armor_restricted = ctx.is_spell_restricted_by_armor(spell_id);
+        let affordable =
+            !ctx.force_blocked && !armor_restricted && ctx.current_fp + 0.001 >= cost && cd <= 0.02;
 
-        let mode_lbl = "ASSIGN MODE // 0.20X";
+        let mode_lbl = if armor_restricted {
+            RESTRICTED_BY_ARMOR_LABEL
+        } else {
+            "ASSIGN MODE // 0.20X"
+        };
         let mw = measure_text(font, mode_lbl, 8.8, 0.35);
-        draw_text(&mut out.text, &mut out.over, font, mode_lbl, WHEEL_CX - mw * 0.5, WHEEL_CY - 52.0, 8.8, gold_hi, 0.35);
+        draw_text(
+            &mut out.text,
+            &mut out.over,
+            font,
+            mode_lbl,
+            WHEEL_CX - mw * 0.5,
+            WHEEL_CY - 52.0,
+            8.8,
+            if armor_restricted { crimson } else { gold_hi },
+            0.35,
+        );
 
         let title = truncate_text_to_width(font, meta.name, 13.0, 0.40, (inner_r - 14.0) * 1.9);
         let tw = measure_text(font, &title, 13.0, 0.40);
-        draw_text(&mut out.text, &mut out.over, font, &title, WHEEL_CX - tw * 0.5, WHEEL_CY - 33.0, 13.0, text_hi, 0.40);
+        draw_text(
+            &mut out.text,
+            &mut out.over,
+            font,
+            &title,
+            WHEEL_CX - tw * 0.5,
+            WHEEL_CY - 33.0,
+            13.0,
+            if armor_restricted { text_dim } else { text_hi },
+            0.40,
+        );
 
-        let stat_line = if cd > 0.02 {
+        let stat_line = if armor_restricted {
+            RESTRICTED_BY_ARMOR_LABEL.to_string()
+        } else if cd > 0.02 {
             format!("CD {:.1}S | {} FP", cd, cost.round() as i32)
         } else {
             format!("{} FP | T{} | {}", cost.round() as i32, meta.tier, meta.alignment.label())
@@ -4268,10 +4485,27 @@ fn draw_wheel_bottom_prepared_strip(
                 if let Some(meta) = lookup_force_spell(*spell_id) {
                     let cost = ctx.effective_fp_cost(*spell_id);
                     let cd = ctx.cooldown_remaining_s(*spell_id);
-                    let usable = !ctx.force_blocked && ctx.current_fp + 0.001 >= cost && cd <= 0.02;
-                    let ia = if usable { alpha } else { 0.40 * alpha };
+                    let armor_restricted = ctx.is_spell_restricted_by_armor(*spell_id);
+                    let usable =
+                        !ctx.force_blocked && !armor_restricted && ctx.current_fp + 0.001 >= cost && cd <= 0.02;
+                    let ia = if armor_restricted {
+                        0.26 * alpha
+                    } else if usable {
+                        alpha
+                    } else {
+                        0.40 * alpha
+                    };
                     if let Some(uv) = icon_atlas.and_then(|a| a.resolve_spell_uv(*spell_id)) {
-                        push_textured_rect(&mut out.icons, icon_r, uv, [1.0, 1.0, 1.0, ia]);
+                        push_textured_rect(
+                            &mut out.icons,
+                            icon_r,
+                            uv,
+                            if armor_restricted {
+                                [0.55, 0.55, 0.58, ia]
+                            } else {
+                                [1.0, 1.0, 1.0, ia]
+                            },
+                        );
                     } else {
                         draw_procedural_force_glyph(
                             &mut out.over,
@@ -4292,7 +4526,11 @@ fn draw_wheel_bottom_prepared_strip(
                         [slot_col[0], slot_col[1], slot_col[2], alpha],
                         0.18,
                     );
-                    let fp_str = format!("{}", cost.round() as i32);
+                    let fp_str = if armor_restricted {
+                        "ARMOR".to_string()
+                    } else {
+                        format!("{}", cost.round() as i32)
+                    };
                     let fpw = measure_text(font, &fp_str, 8.6, 0.14);
                     draw_text(
                         &mut out.text,
@@ -4538,11 +4776,28 @@ pub fn draw_compact_prepared_dock(
                     let cost = ctx.effective_fp_cost(*spell_id);
                     let cd = ctx.cooldown_remaining_s(*spell_id);
                     let cooling = cd > 0.02;
-                    let usable = !ctx.force_blocked && ctx.current_fp + 0.001 >= cost && !cooling;
-                    let ia = if usable { 1.0 } else { 0.38 };
+                    let armor_restricted = ctx.is_spell_restricted_by_armor(*spell_id);
+                    let usable =
+                        !ctx.force_blocked && !armor_restricted && ctx.current_fp + 0.001 >= cost && !cooling;
+                    let ia = if armor_restricted {
+                        0.26
+                    } else if usable {
+                        1.0
+                    } else {
+                        0.38
+                    };
 
                     if let Some(uv) = icon_atlas.and_then(|a| a.resolve_spell_uv(*spell_id)) {
-                        push_textured_rect(&mut out.icons, well, uv, [1.0, 1.0, 1.0, ia]);
+                        push_textured_rect(
+                            &mut out.icons,
+                            well,
+                            uv,
+                            if armor_restricted {
+                                [0.55, 0.55, 0.58, ia]
+                            } else {
+                                [1.0, 1.0, 1.0, ia]
+                            },
+                        );
                     } else {
                         draw_procedural_force_glyph(
                             &mut out.over,
@@ -4559,9 +4814,13 @@ pub fn draw_compact_prepared_dock(
                         push_rect(&mut out.over, [well[0], well[1] + well[3] - sh, well[2], 1.5], amber);
                     }
 
-                    // Top-right: button label + FP cost
+                    // Top-right: button label + FP cost (or ARMOR badge when armor-restricted)
                     draw_text(&mut out.text, &mut out.over, font, slot.label(), r[0] + 28.0, r[1] + 4.5, 8.2, slot_col, 0.14);
-                    let cost_str = format!("{}", cost.round() as i32);
+                    let cost_str = if armor_restricted {
+                        "ARMOR".to_string()
+                    } else {
+                        format!("{}", cost.round() as i32)
+                    };
                     let cw = measure_text(font, &cost_str, 7.6, 0.10);
                     draw_text(
                         &mut out.text,
@@ -4571,7 +4830,11 @@ pub fn draw_compact_prepared_dock(
                         r[0] + r[2] - cw - 3.5,
                         r[1] + 4.8,
                         7.6,
-                        if ctx.current_fp + 0.001 >= cost { text_dim } else { crimson },
+                        if !armor_restricted && ctx.current_fp + 0.001 >= cost {
+                            text_dim
+                        } else {
+                            crimson
+                        },
                         0.10,
                     );
 
@@ -4589,7 +4852,15 @@ pub fn draw_compact_prepared_dock(
                         r[0] + 28.0,
                         r[1] + 18.0,
                         8.2,
-                        if cooling { amber } else if usable { text_hi } else { text_dim },
+                        if armor_restricted {
+                            text_dim
+                        } else if cooling {
+                            amber
+                        } else if usable {
+                            text_hi
+                        } else {
+                            text_dim
+                        },
                         0.10,
                     );
                 }
@@ -6608,6 +6879,99 @@ mod tests {
                 "missing retail inferred item icon '{}' for resref '{}'",
                 entry.icon_resref, sample_resref
             );
+        }
+    }
+
+    #[test]
+    fn entry144_chest_armor_restricts_forbid_mask_powers_while_robes_and_unrestricted_powers_cast() {
+        // 1. Verify sorted retail fallback list & exact ForbidItemMask semantics.
+        assert!(RETAIL_ARMOR_FORBID_SPELL_IDS.windows(2).all(|w| w[0] < w[1]));
+        assert_eq!(default_spell_forbid_item_mask(35), ARMOR_FORBID_ITEM_MASK); // Force Lightning
+        assert_eq!(default_spell_forbid_item_mask(37), ARMOR_FORBID_ITEM_MASK); // Master Speed
+        assert_eq!(default_spell_forbid_item_mask(17), ARMOR_FORBID_ITEM_MASK); // Force Armor
+        assert_eq!(default_spell_forbid_item_mask(26), 0); // Force Wave (unrestricted!)
+        assert_eq!(default_spell_forbid_item_mask(28), 0); // Heal (unrestricted!)
+
+        // 2. Verify slot 0x02 armor vs Jedi robes / Zeison Sha / Miner Uniform body models.
+        assert_eq!(armor_item_mask_from_body_model("pmbim", None), 0); // Jedi Robe
+        assert_eq!(armor_item_mask_from_body_model("pmbnm", None), 0); // Jedi Master Robe
+        assert_eq!(armor_item_mask_from_body_model("pmbmm", None), 0); // Zeison Sha / Jal Shey
+        assert_eq!(armor_item_mask_from_body_model("pmbam", None), 0); // Underwear
+        assert_eq!(armor_item_mask_from_body_model("pmbbm", None), 0); // Clothing
+        assert_eq!(armor_item_mask_from_body_model("pmbcm", Some(1)), 0); // Miner Uniform (AC 1)
+        assert_eq!(armor_item_mask_from_body_model("pmbcm", Some(4)), 0x01); // Armor Class 4
+        assert_eq!(armor_item_mask_from_body_model("pmbfm", None), 0x08); // Armor Class 7
+        assert_eq!(armor_item_mask_from_body_model("pmbhm", None), 0x20); // Heavy Armor Class 9
+        assert_eq!(armor_item_mask_from_body_model("pmbkm", None), 0x02); // Armored Flight Suit
+
+        // 3. Equipping heavy armor blocks Force Lightning (35) & Master Speed (37) with
+        //    CastDenyReason::RestrictedByArmor, while Force Wave (26) & Heal (28) stay 100% castable!
+        let mut fw = ForceWheelState::new();
+        fw.sync_known_powers(&[35, 26, 37, 28]);
+        let mut ctx_armor = ForceWheelCastContext {
+            equipped_armor_item_mask: armor_item_mask_from_base_item(43, None), // Heavy Armor (0x20)
+            ..Default::default()
+        };
+        assert!(ctx_armor.is_spell_restricted_by_armor(35));
+        assert!(ctx_armor.is_spell_restricted_by_armor(37));
+        assert!(!ctx_armor.is_spell_restricted_by_armor(26));
+        assert!(!ctx_armor.is_spell_restricted_by_armor(28));
+
+        let slot_lightning = fw.slot_for_spell(35).expect("Lightning bound");
+        let (act_deny, sfx_deny) = fw.try_cast_prepared(slot_lightning, &ctx_armor);
+        assert_eq!(
+            act_deny,
+            ForceWheelAction::CastDenied {
+                slot: slot_lightning,
+                binding: Some(WheelSlotBinding::ForcePower(35)),
+                reason: CastDenyReason::RestrictedByArmor,
+            }
+        );
+        assert_eq!(sfx_deny, vec![ForceWheelSfx::Error]);
+
+        let slot_wave = fw.slot_for_spell(26).expect("Wave bound");
+        let (act_ok, _) = fw.try_cast_prepared(slot_wave, &ctx_armor);
+        assert!(matches!(act_ok, ForceWheelAction::CastPrepared { spell_id: 26, .. }));
+
+        // 4. Switching back to Jedi Robes (`equipped_armor_item_mask = 0`) unlocks Lightning cleanly!
+        ctx_armor.equipped_armor_item_mask = armor_item_mask_from_base_item(35, None);
+        assert_eq!(ctx_armor.equipped_armor_item_mask, 0);
+        let (act_robe_ok, _) = fw.try_cast_prepared(slot_lightning, &ctx_armor);
+        assert!(matches!(act_robe_ok, ForceWheelAction::CastPrepared { spell_id: 35, .. }));
+
+        // 5. Wheel & dock rendering stay finite with armor restriction active.
+        ctx_armor.equipped_armor_item_mask = 0x20;
+        let rb_down = PadFrame { buttons: 1 << pad_btn::RIGHT_SHOULDER, ..Default::default() };
+        for _ in 0..8 {
+            let _ = fw.step_pad(&rb_down, 0.20, &ctx_armor);
+        }
+        assert!(fw.is_open());
+        let mut bufs = WheelDrawBuffers::default();
+        draw_force_wheel_overlay(&fw, &ctx_armor, None, None, &mut bufs);
+        draw_compact_prepared_dock(&fw, &ctx_armor, COMPACT_DOCK_DEFAULT_ORIGIN, None, None, &mut bufs);
+        assert!(bufs.total_vertices() > 100);
+        assert!(bufs.under.iter().chain(&bufs.over).chain(&bufs.text).all(|v| {
+            v.pos.iter().all(|f| f.is_finite()) && v.color.iter().all(|f| f.is_finite())
+        }));
+
+        // 6. Live retail spells.2da parity check when retail KOTOR II is installed.
+        if let Some(root) = crate::discover_install() {
+            let mut res = crate::resources::Resources::new(&root, None, crate::resources::DEFAULT_TEXTURE_PACK).unwrap();
+            if let Some(spells) = res.table("spells") {
+                for meta in FORCE_SPELLS {
+                    let live = spells
+                        .get(meta.spell_id as usize, "ForbidItemMask")
+                        .map(parse_forbid_item_mask_cell)
+                        .unwrap_or(0);
+                    assert_eq!(
+                        default_spell_forbid_item_mask(meta.spell_id),
+                        live & ARMOR_FORBID_ITEM_MASK,
+                        "retail spells.2da ForbidItemMask mismatch on spell {} ({})",
+                        meta.spell_id,
+                        meta.name
+                    );
+                }
+            }
         }
     }
 }
