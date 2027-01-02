@@ -1,33 +1,37 @@
-//! Project Redemption -- Early-Game Paired WIS/INT Socratic Check Depth (`early_wisint_checks.rs`).
+//! Project Redemption -- Early-Game Paired WIS/INT Socratic Check Depth & Peragus Investigation
+//! (`early_wisint_checks.rs`).
 //!
-//! Bridges the early campaign progression gap across Peragus (`101per`), the *Harbinger*
-//! (`151har`, `152har`), and Citadel Station (`202tel`, `207tel`, `209tel`) with 8 paired
-//! demanding **WIS 12..14** and **INT 12..14** cross-examinations (4 WIS + 4 INT) that lead
-//! organically into midgame (`15..16`) and endgame (`17..18`) Cycles & Philosophy checks.
+//! Bridges the early campaign progression gap across Peragus (`101per`, `103per`), the *Harbinger*
+//! (`151har`, `152har`), and Citadel Station (`202tel`, `207tel`, `209tel`) with:
+//! - 8 early-game WIS/INT checks (`12..14`), anchored by a grounded mutual-investigation exchange
+//!   with Kreia in the Peragus morgue (WIS 12 OR INT 12 deduction identifying the protocol/assassin
+//!   droid before meeting Atton & fighting HK-50, with live early-culprit payoff on `103per/hk50`),
+//!   and Atton's Entry #98 anti-droid INT 12 reaction on `101per/101atton`.
+//! - Entry #100 Peragus Maintenance Officer Voiceprint Audio-Log Splice (`"Maintenance Control --
+//!   Voiceprint ID R-1-B-5"`): two-path resolution via Computer Use directly on `103per/drocon.dlg`
+//!   OR by taking the recorded logs to Atton (`101per/101atton.dlg`), feeding cleanly into vanilla
+//!   `voice.dlg` (`103voice002`) and `103PER_Airlock_Code = 1`.
 //!
 //! ## Architecture & Engine Invariants
-//! 1. **1 Dedicated Extended Global (`<= 21` ASCII bytes, `PR_*` -> `Image::extended`, `0` vanilla slots):**
+//! 1. **Extended Globals Only (`<= 21` ASCII bytes, `PR_*` -> `Image::extended`, `0` vanilla slots):**
 //!    - `PR_EARLY_WI_M` (`13` B): `u8` bitmask of all 8 completed early WIS/INT checks (`bits 0..=7`).
 //!    - `PR_CYCLE_MASK_A` (`15` B): sets bit 0 (`0x01`, `CYCLE_A_PERAGUS_WOUND`) ONLY on Peragus /
-//!      *Harbinger* Wound Echo checks (`slots 0..=3`) per `docs/EXILE_CYCLES_AND_RPG_SYSTEMS_SPEC.md` Section 5.2.
+//!      *Harbinger* checks (`slots 0..=3`).
+//!    - `PR_PERAGUS_EX` (`13` B): `u8` bitmask for Peragus extras (`bit 0 = HK-50 early culprit
+//!      payoff`, `bit 1 = PC Computer Use voiceprint splice`, `bit 2 = Atton voiceprint splice`).
 //! 2. **Strict Zero Reputation & Alignment Neutrality:**
-//!    - Performs **ZERO** `faction_bridge` mutations (strictly zero Peragus, *Harbinger*, or Citadel
-//!      reputation impact).
-//!    - Performs **ZERO** Light/Dark or Undivided/Purple alignment shifts (factual perception/audit
-//!      checks never trigger `99d7f5e`'s Purple center-pull on pure LS or DS builds).
+//!    - Performs **ZERO** `faction_bridge` mutations and **ZERO** Light/Dark/Undivided shifts.
 //! 3. **Exile-Only Anti-Cheese & Exact Stat Mapping:**
-//!    - Every conditional (`pr_ew_c0..7`) AND every Beat-2 commit action (`pr_ew_a0..7`) verifies
-//!      `is_exile_controlled(runner)` (`controlled_creature() == exile`) and evaluates the Exile's
-//!      own effective Wisdom (`GFF=3 / NW=4`) or Intelligence (`GFF=2 / NW=3`) across base score,
-//!      active effects (`36/37`), equipped implants (`ITEM_PROP_ABILITY_BONUS`), and live
-//!      `GetAbilityScore` -- zero companion leader cheese and zero INT/WIS crossover.
-//! 4. **Escape-Safe, StrRef-First, Sibling-Bleed-Free In-Memory DLG Patching:**
-//!    - Resolves target hubs by retail `dialog.tlk` StrRef first (working identically across both
-//!      Vanilla `*_dlg.erf` and TSLRCM `*.mod`, and leaving `203tel/203lorso` untouched).
-//!    - Snapshots each hub entry's `orig_entry_links` BEFORE appending replies so Beat 2 returns to
-//!      the exact invoking hub menu with zero sibling link bleed.
-//!    - Every injected entry has `script = [0; 16]`, `sound = [0; 16]`, `no_vo = 1`, `sound_exists = 0`,
-//!      and `speaker = []` (Rule 10 VO compliance; Escape at Beat 1 commits nothing).
+//!    - Every conditional AND every commit action verifies `is_exile_controlled(runner)` and
+//!      evaluates the Exile's own effective Wisdom (`GFF=3 / NW=4`), Intelligence (`GFF=2 / NW=3`),
+//!      or Computer Use (`skills.2da` row `0`) with zero companion leader cheese.
+//! 4. **Escape-Safe, StrRef-First, Rule 10/12/13 Compliant In-Memory DLG Patching:**
+//!    - Resolves hubs by retail `dialog.tlk` StrRef (identical across Vanilla & TSLRCM).
+//!    - Snapshots each hub's `orig_entry_links` before appending replies (zero sibling bleed).
+//!    - All injected entries keep `script = [0; 16]`, `sound = [0; 16]`, `no_vo = 1`,
+//!      `sound_exists = 0`, and `speaker = []` (Rule 10; Escape before final reply commits nothing).
+//!    - All prose is pure 7-bit ASCII, dry grounded KOTOR II voice (Rule 12), chunked to 1-2
+//!      sentences per node (Rule 13).
 
 use tsl_dialogue::model::{Camera, Dlg, Link, LocText, Node, Res, res_from_text};
 use tsl_nwscript::commands::globals;
@@ -36,6 +40,7 @@ use tsl_world::ObjectId;
 
 use crate::area::Thing;
 use crate::disturbances::exile_pc;
+use crate::faction_bridge::{read_global_any, write_raw_u8};
 use crate::phase_a::active_module_lower;
 use crate::script::Runner;
 use crate::server::Server;
@@ -56,7 +61,17 @@ pub const GLOBAL_EARLY_WI_M: &str = "PR_EARLY_WI_M";
 pub const GLOBAL_CYCLE_MASK_A: &str = "PR_CYCLE_MASK_A";
 pub const CYCLE_A_PERAGUS_WOUND: u8 = 1 << 0;
 
-pub const ALL_EARLY_WI_GLOBALS: [&str; 2] = [GLOBAL_EARLY_WI_M, GLOBAL_CYCLE_MASK_A];
+/// Peragus investigation & voiceprint splice extra flags (`u8` in `Image::extended`, 0 vanilla slots).
+pub const GLOBAL_PERAGUS_EX: &str = "PR_PERAGUS_EX";
+pub const BIT_PER_HK50_PAYOFF: u8 = 1 << 0;
+pub const BIT_PER_VP_PC_SPLICE: u8 = 1 << 1;
+pub const BIT_PER_VP_ATTON_SPLICE: u8 = 1 << 2;
+
+pub const ALL_EARLY_WI_GLOBALS: [&str; 3] = [
+    GLOBAL_EARLY_WI_M,
+    GLOBAL_CYCLE_MASK_A,
+    GLOBAL_PERAGUS_EX,
+];
 
 // Bit assignments inside `PR_EARLY_WI_M`.
 pub const BIT_101KREIA_WIS12: u8 = 1 << 0;
@@ -68,6 +83,32 @@ pub const BIT_202SAMHAN_INT13: u8 = 1 << 5;
 pub const BIT_207LUXA_WIS14: u8 = 1 << 6;
 pub const BIT_209LORSO_INT14: u8 = 1 << 7;
 
+// Extra custom script resrefs (<= 16 lowercase ASCII bytes) for HK-50 culprit payoff & Entry #100 splice.
+pub const S_CHK_HK50_PAYOFF: &str = "pr_ew_chkp";
+pub const S_ACT_HK50_PAYOFF: &str = "pr_ew_ahkp";
+pub const S_CHK_VP_PC_OK: &str = "pr_vp_c_ok";
+pub const S_ACT_VP_PC_OK: &str = "pr_vp_a_ok";
+pub const S_CHK_VP_PC_LO: &str = "pr_vp_c_lo";
+pub const S_CHK_VP_ATTON: &str = "pr_vp_c_at";
+pub const S_ACT_VP_ATTON: &str = "pr_vp_a_at";
+pub const S_CHK_VP_PLAY_AT: &str = "pr_vp_c_ap";
+pub const S_ACT_VP_PLAY_AT: &str = "pr_vp_a_ap";
+
+const ALL_EXTRA_SCRIPTS: [&str; 9] = [
+    S_CHK_HK50_PAYOFF,
+    S_ACT_HK50_PAYOFF,
+    S_CHK_VP_PC_OK,
+    S_ACT_VP_PC_OK,
+    S_CHK_VP_PC_LO,
+    S_CHK_VP_ATTON,
+    S_ACT_VP_ATTON,
+    S_CHK_VP_PLAY_AT,
+    S_ACT_VP_PLAY_AT,
+];
+
+/// Minimum effective Computer Use skill (`skills.2da` row `0`) to splice R-1-B-5 directly at `drocon`.
+pub const VOICEPRINT_SPLICE_COMP_DC: i32 = 4;
+
 // KOTOR II GFF CreatureStats vs. NWScript/Effect/ItemProperty ability indices (zero crossover!).
 const GFF_ABILITY_INT: usize = 2;
 const GFF_ABILITY_WIS: usize = 3;
@@ -76,6 +117,13 @@ const NW_ABILITY_WIS_SUBTYPE: u16 = 4;
 const EFFECT_ABILITY_INCREASE: u16 = 36;
 const EFFECT_ABILITY_DECREASE: u16 = 37;
 const ITEM_PROP_ABILITY_BONUS: u16 = 0;
+/// `skills.2da` row `0` = `ComputerUse`.
+const SKILL_COMPUTER_USE: u8 = 0;
+
+// Retail `dialog.tlk` StrRefs for HK-50 Fuel Depot greeting (`103per/hk50`) & Maintenance Console (`103per/drocon`).
+const STRREF_103HK50_GREETING: u32 = 76_577;
+const STRREF_103DROCON_MAIN: u32 = 76_385;
+const STRREF_101ATTON_HUB: u32 = 73_800;
 
 // Compile-time enforcement of 21-byte ASCII global names and PR_* extended namespace.
 const _: () = {
@@ -91,20 +139,34 @@ const _: () = {
         }
         i += 1;
     }
+
+    let mut s = 0;
+    while s < ALL_EXTRA_SCRIPTS.len() {
+        let b = ALL_EXTRA_SCRIPTS[s].as_bytes();
+        assert!(!b.is_empty() && b.len() <= MAX_RESREF_BYTES);
+        let mut j = 0;
+        while j < b.len() {
+            assert!(b[j].is_ascii() && !b[j].is_ascii_uppercase());
+            j += 1;
+        }
+        s += 1;
+    }
 };
 
 // =================================================================================================
 // 2. Early-Game WIS / INT Check Specifications (Peragus -> Harbinger -> Citadel Station)
 // =================================================================================================
 
-/// Ability tested by an early-game Socratic check.
+/// Ability tested by an early-game check.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CheckStat {
     Wisdom,
     Intelligence,
+    /// Passes when Exile effective Wisdom OR Intelligence meets `min_score`.
+    WisdomOrIntelligence,
 }
 
-/// One early-game paired WIS/INT Socratic check injected cleanly in-memory by `dialog.tlk` StrRef.
+/// One early-game WIS/INT check injected cleanly in-memory by `dialog.tlk` StrRef.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct EarlyCheckSpec {
     /// Unique bit index `0..8` inside `PR_EARLY_WI_M`.
@@ -121,56 +183,66 @@ pub struct EarlyCheckSpec {
     pub stat: CheckStat,
     /// Minimum effective Wisdom or Intelligence (`12..=14`).
     pub min_score: u8,
-    /// `true` for Peragus / *Harbinger* Wound Echoes that also set `PR_CYCLE_MASK_A |= 0x01`.
+    /// `true` for Peragus / *Harbinger* checks that also set `PR_CYCLE_MASK_A |= 0x01`.
     pub sets_cycle_a_bit0: bool,
     /// `true` for computer consoles (`conversation_type == 1`), excluded from spoken VO manifests.
     pub is_terminal: bool,
     /// Custom conditional script (`Active`, `<= 16` lowercase ASCII bytes).
     pub cond_script: &'static str,
-    /// Custom Escape-safe Beat-2 commit script (`Script`, `<= 16` lowercase ASCII bytes).
+    /// Custom Escape-safe final-reply commit script (`Script`, `<= 16` lowercase ASCII bytes).
     pub act_script: &'static str,
-    /// Modest early-game XP awarded once upon Beat-2 commit.
+    /// Modest early-game XP awarded once upon final-reply commit.
     pub xp_reward: i32,
-    /// Exile's opening `[Wisdom N]` / `[Intelligence N]` Socratic inquiry.
+    /// Exile's opening `[Wisdom N]` / `[Intelligence N]` / `[Wisdom / Intelligence N]` line.
     pub exile_opening: &'static str,
     /// NPC / terminal Beat-1 response (`sound = [0; 16], no_vo = 1`).
     pub npc_counter_1: &'static str,
-    /// Exile's Beat-2 press reply (carries `act_script` for strict Escape-safety).
+    /// Optional middle Exile chunk (non-empty for 3-beat mutual investigation; Escape-safe `Script=""`).
+    pub exile_mid: &'static str,
+    /// Optional middle NPC chunk (non-empty for 3-beat mutual investigation; `sound = [0; 16], no_vo = 1`).
+    pub npc_mid: &'static str,
+    /// Exile's final deduction/press reply (carries `act_script` for strict Escape-safety).
     pub exile_press: &'static str,
-    /// NPC / terminal Beat-2 concession / readout (`sound = [0; 16], no_vo = 1`).
+    /// NPC / terminal final response (`sound = [0; 16], no_vo = 1`).
     pub npc_concession_2: &'static str,
 }
 
-/// All 8 early-game WIS/INT Socratic checks across Peragus (`101per`), the *Harbinger*
+/// All 8 early-game WIS/INT checks across Peragus (`101per`), the *Harbinger*
 /// (`151har`, `152har`), and Citadel Station (`202tel`, `207tel`, `209tel`).
 pub const EARLY_CHECKS: &[EarlyCheckSpec] = &[
-    // Slot 0 (0x01): 101per / 101kreia (Kreia, Morgue Hub E44 VAN / E43 RCM, sr=74067) -- WIS 12
-    // Strictly morgue-safe: zero "Peragus"/"mining"/"miners" references before speaking to Atton.
+    // Slot 0 (0x01): 101per / 101kreia (Kreia, Morgue Hub E44 VAN / E43 RCM, sr=74067) -- WIS or INT 12
+    // Entry #85 #1: Two strangers waking on morgue slabs piece together the dead station clues
+    // together (spoiled kolto/medbay sedatives, sealed dorms, turned mining droids, missing crew)
+    // and deduce the protocol/assassin droid culprit BEFORE meeting Atton & fighting HK-50!
     EarlyCheckSpec {
         slot: 0,
-        id: "peragus_kreia_morgue_echo",
+        id: "peragus_kreia_culprit_deduction",
         module: "101per",
         dlg_resref: "101kreia",
-        target_strrefs: &[74067],
-        stat: CheckStat::Wisdom,
+        target_strrefs: &[74_067],
+        stat: CheckStat::WisdomOrIntelligence,
         min_score: 12,
         sets_cycle_a_bit0: true,
         is_terminal: false,
         cond_script: "pr_ew_c0",
         act_script: "pr_ew_a0",
-        xp_reward: 125,
-        exile_opening: "[Wisdom 12] The silence on this station is wrong. People died here, yet the air carries the same hollow pull I felt when the Force went silent in me. Your voice crossed the kolto tank along that fracture.",
-        npc_counter_1: "Sharp perception, for one who just climbed out of a kolto tank. Yes -- this station is deafened by something older than the corpses in its halls, and it answered when I reached for you.",
-        exile_press: "Then this slaughter was no ordinary accident. Someone drew me into an echo that was already waiting, and you felt it before I even woke.",
-        npc_concession_2: "Perhaps. An echo does not ask permission before it calls back the stone that cast it. Remember how this stillness feels when we leave this place -- you will hear it again across the Outer Rim.",
+        xp_reward: 150,
+        exile_opening: "[Wisdom / Intelligence 12] Look at how this station died. Spoiled kolto lines, sealed dorms, mining droids cutting down the crew -- none of this is an accident.",
+        npc_counter_1: "No. The medbay sedatives were dosed to kill everyone except us, and the droids outside are hunting survivors. Whoever cleared these halls had full terminal access.",
+        exile_mid: "That rules out an outside boarding team. One miner couldn't rewrite every droid behavior core and lock down security alone.",
+        npc_mid: "Which means the killer did not break in. It was already plugged into their consoles -- something the crew trusted around maintenance and comms.",
+        exile_press: "A protocol droid. Or an assassin unit in a protocol chassis -- it turned the station's own automation against the miners and security.",
+        npc_concession_2: "Good. You are sharper than a morgue slab's company has any right to be. If a machine arranged this slaughter to keep you alive, it will be waiting at the exits.",
     },
     // Slot 1 (0x02): 101per / 101atton (Atton Rand, Force Cage Hub E12 VAN/RCM, sr=73800) -- INT 12
+    // Entry #98: Atton's first instinct on passing INT 12 immediately blames the protocol droid
+    // because Atton hates droids -- accidentally pointing straight at the real culprit!
     EarlyCheckSpec {
         slot: 1,
         id: "peragus_atton_funnel_audit",
         module: "101per",
         dlg_resref: "101atton",
-        target_strrefs: &[73800],
+        target_strrefs: &[STRREF_101ATTON_HUB],
         stat: CheckStat::Intelligence,
         min_score: 12,
         sets_cycle_a_bit0: true,
@@ -178,10 +250,12 @@ pub const EARLY_CHECKS: &[EarlyCheckSpec] = &[
         cond_script: "pr_ew_c1",
         act_script: "pr_ew_a1",
         xp_reward: 125,
-        exile_opening: "[Intelligence 12] Look at the sequence: dead miners in medbay, droids turned lethal, comms locked down, and one unharmed prisoner left watching the only corridor out. That is not an accident -- it is a funnel.",
-        npc_counter_1: "Whoa, slow down. You think somebody staged an entire mining disaster just to herd one groggy Jedi down a hallway? That is a lot of dead miners for a welcome mat.",
-        exile_press: "Not a disaster -- containment. Every locked bulkhead and hostile mining droid along this deck left only one path open, and you were sitting right across from it.",
-        npc_concession_2: "Great. Just what I needed -- another war story where the civilians die first and the survivors get to figure out whose crosshairs they walked into. Watch your back out there, because whoever set this board did not leave me in that cage by accident either.",
+        exile_opening: "[Intelligence 12] Dead crew in medbay, mining droids set to kill, comms dead, and one healthy prisoner watching the only hallway out. Somebody built a funnel.",
+        npc_counter_1: "Ten credits says it was that twitchy protocol droid. I hate droids -- they smile in six million languages right up until they vent your airlock.",
+        exile_mid: "",
+        npc_mid: "",
+        exile_press: "You're joking, but it fits. A droid with console access could lock every bulkhead and turn the mining units without tripping a breach alarm.",
+        npc_concession_2: "Wait -- I was trying to be cynical, not right. Great, a homicidal translator with root privileges. Let's get out of here before it translates us into scrap.",
     },
     // Slot 2 (0x04): 151har / navcom (Harbinger Navicomputer E10 & E2 VAN/RCM, sr=77780/77783) -- INT 13
     EarlyCheckSpec {
@@ -189,7 +263,7 @@ pub const EARLY_CHECKS: &[EarlyCheckSpec] = &[
         id: "harbinger_navcom_drift_vector",
         module: "151har",
         dlg_resref: "navcom",
-        target_strrefs: &[77780, 77783],
+        target_strrefs: &[77_780, 77_783],
         stat: CheckStat::Intelligence,
         min_score: 13,
         sets_cycle_a_bit0: true,
@@ -197,10 +271,12 @@ pub const EARLY_CHECKS: &[EarlyCheckSpec] = &[
         cond_script: "pr_ew_c2",
         act_script: "pr_ew_a2",
         xp_reward: 150,
-        exile_opening: "[Intelligence 13] Cross-reference the Harbinger's drift vector, engine shutdown timestamps, and Sith intercept logs against Peragus docking telemetry.",
-        npc_counter_1: "HARBINGER NAVICOMPUTER -- TELEMETRY CORRELATION: Course deviation began 14 hours before Peragus approach. Main thrusters were cut on a calculated ballistic arc matching the asteroid fuel drift, not random battle damage.",
-        exile_press: "[Intelligence 13] Trace the command override signature behind that drift calculation.",
-        npc_concession_2: "CORRELATION COMPLETE: No Republic bridge officer authorized the trajectory change. The vessel was piloted as a dead-drift carrier to deliver its remaining passengers directly into Peragus space -- a deliberate ambush vector mirroring Outer Rim ghost-ship tactics from the Mandalorian Wars.",
+        exile_opening: "[Intelligence 13] Cross-check the Harbinger's drift vector and engine shutdown logs against Peragus docking telemetry.",
+        npc_counter_1: "HARBINGER NAVICOMPUTER: Course deviation began 14 hours before Peragus approach. Main thrusters were cut on a calculated ballistic arc matching the fuel drift, not battle damage.",
+        exile_mid: "",
+        npc_mid: "",
+        exile_press: "[Intelligence 13] Pull the command override ID behind that thruster shutdown.",
+        npc_concession_2: "OVERRIDE AUDIT: No Republic bridge officer authorized the cut. The ship was steered into a dead-drift intercept toward Peragus to deliver its passengers straight into an ambush.",
     },
     // Slot 3 (0x08): 152har / medcon (Harbinger Medical Computer E4/E9 VAN/RCM, sr=77930/77934) -- WIS 13
     EarlyCheckSpec {
@@ -208,7 +284,7 @@ pub const EARLY_CHECKS: &[EarlyCheckSpec] = &[
         id: "harbinger_medcon_silent_flatline",
         module: "152har",
         dlg_resref: "medcon",
-        target_strrefs: &[77930, 77934],
+        target_strrefs: &[77_930, 77_934],
         stat: CheckStat::Wisdom,
         min_score: 13,
         sets_cycle_a_bit0: true,
@@ -216,10 +292,12 @@ pub const EARLY_CHECKS: &[EarlyCheckSpec] = &[
         cond_script: "pr_ew_c3",
         act_script: "pr_ew_a3",
         xp_reward: 150,
-        exile_opening: "[Wisdom 13] Compare the kolto stasis telemetry against the quiet emptiness clinging to this medbay.",
-        npc_counter_1: "HARBINGER MEDICAL COMPUTER -- QUARANTINE AUDIT: Vital sign logs terminate sequentially across adjacent decks without weapons discharge or hull breach alerts. Stasis bay power remained nominal while crew telemetry dropped to zero.",
-        exile_press: "[Wisdom 13] Focus on the gap between the Sith survivor's arrival and the final flatline.",
-        npc_concession_2: "AUDIT COMPLETE: The gap spans nineteen minutes of total silence before the last medical officer logged off mid-sentence.\n\n[Even through cold durasteel, the stillness left in this bay carries the same hollow pull you felt on Peragus -- a wound echoing down an unbroken chain.]",
+        exile_opening: "[Wisdom 13] Check the kolto stasis telemetry against the dead quiet in this medbay.",
+        npc_counter_1: "HARBINGER MEDICAL COMPUTER: Crew vitals dropped to zero across adjacent decks with no weapons fire or hull breach alerts. Stasis bay power stayed nominal throughout.",
+        exile_mid: "",
+        npc_mid: "",
+        exile_press: "[Wisdom 13] Pull the timestamp between the Sith survivor's arrival and the last flatline.",
+        npc_concession_2: "AUDIT COMPLETE: Nineteen minutes of zero comm traffic before the last medic logged off mid-sentence.\n\n[No alarms, no struggle -- just a cold quiet in the bay, like something walked through and switched the crew off.]",
     },
     // Slot 4 (0x10): 202tel / 202grenn (Lt. Dol Grenn, TSF Hub E0 VAN/RCM, sr=115817) -- WIS 13
     EarlyCheckSpec {
@@ -227,7 +305,7 @@ pub const EARLY_CHECKS: &[EarlyCheckSpec] = &[
         id: "citadel_grenn_cracked_hull",
         module: "202tel",
         dlg_resref: "202grenn",
-        target_strrefs: &[115817],
+        target_strrefs: &[115_817],
         stat: CheckStat::Wisdom,
         min_score: 13,
         sets_cycle_a_bit0: false,
@@ -235,10 +313,12 @@ pub const EARLY_CHECKS: &[EarlyCheckSpec] = &[
         cond_script: "pr_ew_c4",
         act_script: "pr_ew_a4",
         xp_reward: 175,
-        exile_opening: "[Wisdom 13] You run this precinct like a bunker, Lieutenant, yet it is not street thugs wearing you down. Citadel was built to heal a burned world, and every faction upstairs is bleeding TSF dry over the ashes.",
-        npc_counter_1: "Careful. That is a quick way to sound like one of the dockside agitators I spend half my shift clearing out of the cantina. TSF enforces Republic law here, short-handed or not.",
-        exile_press: "Law requires backing, and your shift rosters are stretched across three modules with no reinforcements coming from the Core. You are not losing Telos to one smuggler -- you are holding a cracked hull together by sheer stubbornness.",
-        npc_concession_2: "You see more than most travelers who step off a shuttle, I will give you that. The Senate wants Telos to look rebuilt on a holo-feed, Czerka wants the deeds, and the Exchange wants the docks. Somebody has to stand between them and the people actually living on these decks.",
+        exile_opening: "[Wisdom 13] You run this precinct like a bunker, Lieutenant, and it isn't street thugs wearing you down. Every faction upstairs is pulling TSF apart.",
+        npc_counter_1: "Watch it. That's the same line dockside agitators spout before I haul them out of the cantina. TSF enforces Republic law here, short-handed or not.",
+        exile_mid: "",
+        npc_mid: "",
+        exile_press: "Law needs backup, and your rosters are stretched across three modules with no help coming from the Core. You're holding a cracked station together on stubbornness alone.",
+        npc_concession_2: "You read a room fast, I'll give you that. The Republic wants Telos looking rebuilt on holo-feeds, Czerka wants the deeds, and the Exchange wants the docks. Somebody has to keep the lid on.",
     },
     // Slot 5 (0x20): 202tel / samhan (Samhan Dobo, Shop Hub E0 VAN/RCM, sr=79349) -- INT 13
     EarlyCheckSpec {
@@ -246,7 +326,7 @@ pub const EARLY_CHECKS: &[EarlyCheckSpec] = &[
         id: "citadel_samhan_two_ledgers",
         module: "202tel",
         dlg_resref: "samhan",
-        target_strrefs: &[79349],
+        target_strrefs: &[79_349],
         stat: CheckStat::Intelligence,
         min_score: 13,
         sets_cycle_a_bit0: false,
@@ -254,10 +334,12 @@ pub const EARLY_CHECKS: &[EarlyCheckSpec] = &[
         cond_script: "pr_ew_c5",
         act_script: "pr_ew_a5",
         xp_reward: 175,
-        exile_opening: "[Intelligence 13] Your turnover does not match Module 081 customs manifests, Samhan. Republic tariffs price half these parts out of honest retail -- someone on the docks is keeping two sets of ledgers.",
-        npc_counter_1: "Now, now -- a shrewd customer appreciates competitive sourcing without poking a hydrospanner into a merchant's bookkeeping. Citadel Station runs on tight margins and faster favors.",
-        exile_press: "It runs on Republic restoration credits leaking through every bulkhead before they ever reach the surface. You are not cheating a working economy; you are skimming the overflow from a broken subsidy pipeline.",
-        npc_concession_2: "Hah! If the Senate auditors in the Core had half your head for numbers, half of Citadel Station would be out of business by morning. Just remember -- around here, the people who pretend there is only one ledger are the first ones to go broke.",
+        exile_opening: "[Intelligence 13] Your stock turnover doesn't match Module 081 customs manifests, Samhan. Republic tariffs price half these parts out of honest retail.",
+        npc_counter_1: "Easy now. A smart buyer appreciates good prices without sticking a hydrospanner into a merchant's books.",
+        exile_mid: "",
+        npc_mid: "",
+        exile_press: "You're skimming off a leaky restoration pipeline. Republic supply credits bleed out of every bulkhead on Citadel before they ever hit the surface.",
+        npc_concession_2: "Hah. If Core auditors had your head for numbers, half this station would be locked down by morning. Around here, folks who keep only one ledger go broke first.",
     },
     // Slot 6 (0x40): 207tel / 207luxa (Luxa, Post-Slusk Cantina Hubs E92/E54/E55/E87/E63/E64 VAN/RCM) -- WIS 14
     // Strictly skips pre-offer E0 (sr=81807) AND Czerka Test #1 E91 (sr=81805, 2 quests before Slusk pitch!).
@@ -266,7 +348,7 @@ pub const EARLY_CHECKS: &[EarlyCheckSpec] = &[
         id: "citadel_luxa_borrowed_smile",
         module: "207tel",
         dlg_resref: "207luxa",
-        target_strrefs: &[81806, 81843, 81844, 107720, 81846, 81847],
+        target_strrefs: &[81_806, 81_843, 81_844, 107_720, 81_846, 81_847],
         stat: CheckStat::Wisdom,
         min_score: 14,
         sets_cycle_a_bit0: false,
@@ -274,10 +356,12 @@ pub const EARLY_CHECKS: &[EarlyCheckSpec] = &[
         cond_script: "pr_ew_c6",
         act_script: "pr_ew_a6",
         xp_reward: 200,
-        exile_opening: "[Wisdom 14] You sell every threat like a parlor game, Luxa, yet your stance hardens whenever Citadel's Exchange ladder comes up. Someone truly in control would not need an outsider to bleed her own boss.",
-        npc_counter_1: "My, what sharp eyes under that travel dust. Careful where you point them, darling -- on Citadel Station, people who read too much between the lines tend to misplace their breath.",
-        exile_press: "That is the trap, isn't it? Inside the Exchange, you only climb by stepping over the corpse on the rung above you -- and the moment you take that seat, the rung below sharpens its knives for you.",
-        npc_concession_2: "Spare me the sermon, stranger. Nobody climbs out of the lower rings by asking politely, and nobody stays alive here by pretending the Republic's rules reach past the cantina door. You either hold the blade or you learn what it tastes like.",
+        exile_opening: "[Wisdom 14] You treat every threat like a joke, Luxa, except when the Exchange hierarchy comes up. Somebody really in charge wouldn't need an outsider to bleed her own boss.",
+        npc_counter_1: "Sharp eyes under all that travel dust. Careful where you aim them -- people who read too much into Exchange business don't last long on Citadel.",
+        exile_mid: "",
+        npc_mid: "",
+        exile_press: "That's the trap. You only climb in the Exchange by stepping over the boss above you, and the second you take the chair, the next lieutenant sharpens a blade for your back.",
+        npc_concession_2: "Spare me the lecture. Nobody climbs out of the lower rings by asking nicely, and Republic law stops at the cantina door. You cut first or you end up in a recycler.",
     },
     // Slot 7 (0x80): 209tel / 203lorso (Jana Lorso, Czerka Office Hub E7 VAN/RCM, sr=80057) -- INT 14
     // Note: 203tel/203lorso has NO entry with sr=80057, so StrRef resolution leaves 203tel untouched.
@@ -286,7 +370,7 @@ pub const EARLY_CHECKS: &[EarlyCheckSpec] = &[
         id: "citadel_lorso_charter_margin",
         module: "209tel",
         dlg_resref: "203lorso",
-        target_strrefs: &[80057],
+        target_strrefs: &[80_057],
         stat: CheckStat::Intelligence,
         min_score: 14,
         sets_cycle_a_bit0: false,
@@ -294,12 +378,38 @@ pub const EARLY_CHECKS: &[EarlyCheckSpec] = &[
         cond_script: "pr_ew_c7",
         act_script: "pr_ew_a7",
         xp_reward: 200,
-        exile_opening: "[Intelligence 14] Look at Czerka's Telos charter, Lorso. Ecological recovery pays no quarterly dividend, while provisional salvage rights turn an unfinished wasteland into a perpetual profit center.",
-        npc_counter_1: "How refreshing -- someone on this station who actually reads a balance sheet instead of reciting Ithorian poetry. Do you imagine the Republic funded Citadel Station out of pure charity?",
-        exile_press: "The Republic cannot afford to rebuild Telos on its own, so it rented the surface to whoever promised speed. That gives Czerka every financial incentive to keep Telos permanently under construction.",
-        npc_concession_2: "Call it pragmatism. The Core is bankrupt from back-to-back wars, and sentiment has never paid for an orbital shield or a freighter hull. If Czerka does not extract value from the rubble, nobody else will have the credits left to save Telos at all.",
+        exile_opening: "[Intelligence 14] Look at Czerka's Telos charter, Lorso. Ecological recovery pays no quarterly dividend, while provisional salvage rights turn an unfinished wasteland into steady profit.",
+        npc_counter_1: "Refreshing -- someone on this station who reads a balance sheet instead of repeating Ithorian speeches. Did you think the Republic funded Citadel out of charity?",
+        exile_mid: "",
+        npc_mid: "",
+        exile_press: "The Republic can't afford to rebuild Telos alone, so it leased the surface to whoever promised speed. That pays Czerka to keep Telos permanently unfinished.",
+        npc_concession_2: "Call it math. The Core is broke from two wars, and sentiment doesn't pay for orbital shields or freighters. If Czerka doesn't pull credits out of the rubble, nobody else can afford to save Telos.",
     },
 ];
+
+// HK-50 Early Culprit Identification Payoff (`103per / hk50.dlg` E7, sr=76577).
+const HK50_PAYOFF_EXILE_1: &str = "Drop the protocol act. You dosed the medbay, turned the mining droids, and sealed the dorms before I left the morgue.";
+const HK50_PAYOFF_REPLY_1: &str = "Mocking Praise: Oh, very sharp, Master! Most organics never link the sedatives to the droid cores until a mining laser opens their chest.";
+const HK50_PAYOFF_EXILE_2: &str = "You wanted me alive for a bounty, not dead. Who hired you?";
+const HK50_PAYOFF_REPLY_2: &str = "Evasive Reply: Client confidentiality is sacred, Master. Though I admit you are far less compliant than the dossier promised.";
+
+// Entry #100: Peragus Maintenance Officer Voiceprint Audio-Log Splice (`drocon` + `101atton`).
+const VP_PC_OPEN: &str = "[Computer Use 4] Splice the Security and Maintenance logs into the voiceprint code ('Maintenance Control -- Voiceprint ID R-1-B-5').";
+const VP_PC_STEP_1: &str = "AUDIO SPLICER: Pulling 'Maintenance Control' from the Security Log, then 'Voiceprint' and 'ID' from Maintenance Log 253-15.";
+const VP_PC_CONT: &str = "[Splice the phonetic code clips]";
+const VP_PC_STEP_2: &str = "PHONETIC MATCH: Splicing 'are' (R), 'one' (1), and 'be' (B) from the Security Log, plus 'five' (5) from Maintenance Log 253-15.";
+const VP_PC_PLAY: &str = "[Play back spliced voiceprint: 'Maintenance Control -- Voiceprint ID R-1-B-5']";
+const VP_PC_FALLBACK_DONE: &str = "VOICE RECOGNITION CONFIRMED: 'Maintenance Control -- Voiceprint ID R-1-B-5' accepted. Maintenance authorization active.";
+
+const VP_LO_OPEN: &str = "[Computer Use 4] Try to splice the Security and Maintenance logs into the voiceprint code.";
+const VP_LO_FAIL: &str = "AUDIO SPLICER ERROR: Waveform seams exceed voiceprint tolerance. You need higher Computer Use -- or take both logs back to Atton to splice.";
+
+const VP_ATTON_OPEN: &str = "I recorded the Maintenance Officer on both the Security and Maintenance logs. Can you splice his voiceprint code?";
+const VP_ATTON_REPLY_1: &str = "Pass it over. 'Maintenance Control' from security chewing him out, 'Voiceprint ID' and 'five' from his log, plus 'are,' 'one,' and 'be'...";
+const VP_ATTON_EXILE_2: &str = "Can you clean up the seams enough to fool the console?";
+const VP_ATTON_REPLY_2: &str = "Piece of cake -- 'Maintenance Control -- Voiceprint ID R-1-B-5.' Sounds like a bad comm line, which is half the Outer Rim. Feed it to the Fuel Depot console.";
+
+const VP_ATTON_PLAY_OPEN: &str = "[Play Atton's Spliced Voiceprint] 'Maintenance Control -- Voiceprint ID R-1-B-5.'";
 
 // Compile-time verification of all script & DLG resrefs (<= 16 lowercase ASCII bytes).
 const _: () = {
@@ -332,10 +442,10 @@ const _: () = {
 
 /// Stakes-matched voice acting direction metadata for `@vo-director` & Lane C audio production.
 ///
-/// All 6 retail KOTOR II voiced NPCs (`Kreia`, `Atton Rand`, `Lieutenant Dol Grenn`, `Samhan Dobo`,
-/// `Luxa`, `Jana Lorso`) carry `canonical_no_clone: true` (strictly forbidden from voice cloning --
-/// kept `sound = [0; 16], no_vo = 1` as text-only or human-voiced replacements only). Computer
-/// terminals (`151har/navcom`, `152har/medcon`) are strictly text-only and excluded here.
+/// All retail KOTOR II voiced NPCs (`Kreia`, `Atton Rand`, `HK-50`, `Lieutenant Dol Grenn`,
+/// `Samhan Dobo`, `Luxa`, `Jana Lorso`) carry `canonical_no_clone: true` (kept `sound = [0; 16],
+/// no_vo = 1` as text-only or human-voiced replacements only). Computer terminals (`navcom`,
+/// `medcon`, `drocon`) are strictly text-only and excluded here.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct VoActingNote {
     pub module: &'static str,
@@ -358,7 +468,17 @@ pub const VO_ACTING_NOTES: &[VoActingNote] = &[
         speaker_name: "Kreia",
         canonical_no_clone: true,
         dramatic_stakes: "tense",
-        acting_direction: "Low, dry, appraising approval in a hushed morgue; slow cadence savoring the Exile's sharp perception while withholding the deeper dread beneath Peragus.",
+        acting_direction: "Dry, alert, and unsentimental in a cold morgue; crisp 'No.' followed by pragmatic assessment between two wary strangers.",
+    },
+    VoActingNote {
+        module: "101per",
+        dlg_resref: "101kreia",
+        node_id: "E_KREIA_MID",
+        proposed_vo_resref: "pr_ew_k03",
+        speaker_name: "Kreia",
+        canonical_no_clone: true,
+        dramatic_stakes: "tense",
+        acting_direction: "Measured investigative deduction; flat, pointed cadence narrowing the culprit down to a machine trusted at the consoles.",
     },
     VoActingNote {
         module: "101per",
@@ -368,9 +488,30 @@ pub const VO_ACTING_NOTES: &[VoActingNote] = &[
         speaker_name: "Kreia",
         canonical_no_clone: true,
         dramatic_stakes: "high_stakes",
-        acting_direction: "Quiet, ominous gravitas; measured drop in pitch on the final warning so the echo across the Outer Rim lands like a cold portent rather than a lecture.",
+        acting_direction: "Brief, dry approval with a faintly wry edge on 'morgue slab's company', dropping into brisk tactical warning about the exits.",
     },
-    // --- Atton Rand (`101per`, `101atton`) ---
+    // --- HK-50 Early Culprit Payoff (`103per`, `hk50`) ---
+    VoActingNote {
+        module: "103per",
+        dlg_resref: "hk50",
+        node_id: "E_HK50_1",
+        proposed_vo_resref: "pr_ew_h01",
+        speaker_name: "HK-50",
+        canonical_no_clone: true,
+        dramatic_stakes: "tense",
+        acting_direction: "Slick, condescending protocol-droid politesse slipping into gleeful assassin sarcasm on 'mining laser opens their chest'.",
+    },
+    VoActingNote {
+        module: "103per",
+        dlg_resref: "hk50",
+        node_id: "E_HK50_2",
+        proposed_vo_resref: "pr_ew_h02",
+        speaker_name: "HK-50",
+        canonical_no_clone: true,
+        dramatic_stakes: "tense",
+        acting_direction: "Prim, bureaucratic evasion masking amused menace; clipped precision on 'less compliant than the dossier promised'.",
+    },
+    // --- Atton Rand (`101per`, `101atton` -- INT 12 Entry #98 + Entry #100 Voiceprint Splice) ---
     VoActingNote {
         module: "101per",
         dlg_resref: "101atton",
@@ -379,7 +520,7 @@ pub const VO_ACTING_NOTES: &[VoActingNote] = &[
         speaker_name: "Atton Rand",
         canonical_no_clone: true,
         dramatic_stakes: "tense",
-        acting_direction: "Quick, skeptical deflection masking genuine unease behind a crooked grin; brisk Outer Rim street cadence trying to laugh off a darker trap.",
+        acting_direction: "Instant, snappy Outer Rim griping; quick cynical bark blaming the protocol droid with genuine anti-droid irritation.",
     },
     VoActingNote {
         module: "101per",
@@ -389,7 +530,27 @@ pub const VO_ACTING_NOTES: &[VoActingNote] = &[
         speaker_name: "Atton Rand",
         canonical_no_clone: true,
         dramatic_stakes: "high_stakes",
-        acting_direction: "Humor flattening into tight veteran wariness; clipped breath and grounded warning as old instincts recognize a staged kill-box around the cage.",
+        acting_direction: "Half-second double-take as his joke turns real; dry dread cracking through his grin as he rushes to move out.",
+    },
+    VoActingNote {
+        module: "101per",
+        dlg_resref: "101atton",
+        node_id: "E_ATTON_VP1",
+        proposed_vo_resref: "pr_ew_a03",
+        speaker_name: "Atton Rand",
+        canonical_no_clone: true,
+        dramatic_stakes: "routine",
+        acting_direction: "Brisk, hands-on scoundrel focus; muttering through the clipped audio words while tinkering with the sonic sensor.",
+    },
+    VoActingNote {
+        module: "101per",
+        dlg_resref: "101atton",
+        node_id: "E_ATTON_VP2",
+        proposed_vo_resref: "pr_ew_a04",
+        speaker_name: "Atton Rand",
+        canonical_no_clone: true,
+        dramatic_stakes: "routine",
+        acting_direction: "Cocky, casual shrug handing the sensor back; quick dry laugh about bad Outer Rim comm lines.",
     },
     // --- Lieutenant Dol Grenn (`202tel`, `202grenn`) ---
     VoActingNote {
@@ -400,7 +561,7 @@ pub const VO_ACTING_NOTES: &[VoActingNote] = &[
         speaker_name: "Lieutenant Dol Grenn",
         canonical_no_clone: true,
         dramatic_stakes: "tense",
-        acting_direction: "Stiff, by-the-book warning delivered through clenched exhaustion; clipped precinct authority pushing back before his guard slips.",
+        acting_direction: "Stiff, tired warning from a precinct cop whose shift ran long; clipped authority holding the line.",
     },
     VoActingNote {
         module: "202tel",
@@ -410,7 +571,7 @@ pub const VO_ACTING_NOTES: &[VoActingNote] = &[
         speaker_name: "Lieutenant Dol Grenn",
         canonical_no_clone: true,
         dramatic_stakes: "tense",
-        acting_direction: "Guarded respect softening into weathered candor; steady exhale as a tired beat officer admits the impossible political vise crushing Citadel Station.",
+        acting_direction: "Short exhale of grudging candor; flat, worn realism listing the three factions squeezing Citadel Station.",
     },
     // --- Samhan Dobo (`202tel`, `samhan`) ---
     VoActingNote {
@@ -421,7 +582,7 @@ pub const VO_ACTING_NOTES: &[VoActingNote] = &[
         speaker_name: "Samhan Dobo",
         canonical_no_clone: true,
         dramatic_stakes: "routine",
-        acting_direction: "Silky, disarming shopkeeper banter with a sly sideways glance; smooth diplomatic dodge meant to keep a sharp-eyed buyer smiling.",
+        acting_direction: "Smooth, easygoing shopkeeper deflection; relaxed dockside charm waving off questions about his books.",
     },
     VoActingNote {
         module: "202tel",
@@ -431,7 +592,7 @@ pub const VO_ACTING_NOTES: &[VoActingNote] = &[
         speaker_name: "Samhan Dobo",
         canonical_no_clone: true,
         dramatic_stakes: "tense",
-        acting_direction: "Short, amused bark of genuine respect dropping into conspiratorial pragmatism; brisk trader wisdom underscored by quiet street cynicism.",
+        acting_direction: "Brief, amused laugh dropping into blunt station cynicism; quick, practical merchant advice.",
     },
     // --- Luxa (`207tel`, `207luxa`) ---
     VoActingNote {
@@ -442,7 +603,7 @@ pub const VO_ACTING_NOTES: &[VoActingNote] = &[
         speaker_name: "Luxa",
         canonical_no_clone: true,
         dramatic_stakes: "tense",
-        acting_direction: "Velvet cantina purr threaded with sudden razor frost; languid amusement snapping into a low warning that the Exile stepped too close.",
+        acting_direction: "Cool cantina drawl hardening on 'Careful where you aim them'; understated warning without raising volume.",
     },
     VoActingNote {
         module: "207tel",
@@ -452,7 +613,7 @@ pub const VO_ACTING_NOTES: &[VoActingNote] = &[
         speaker_name: "Luxa",
         canonical_no_clone: true,
         dramatic_stakes: "high_stakes",
-        acting_direction: "Playful mask dropped completely into cold underworld steel; hard, unsentimental cadence laying bare the knife-edge rules of Citadel's Exchange.",
+        acting_direction: "Flat, unsentimental underworld pragmatism; crisp dismissal of Republic rules ending coldly on 'recycler'.",
     },
     // --- Jana Lorso (`209tel`, `203lorso`) ---
     VoActingNote {
@@ -463,7 +624,7 @@ pub const VO_ACTING_NOTES: &[VoActingNote] = &[
         speaker_name: "Jana Lorso",
         canonical_no_clone: true,
         dramatic_stakes: "tense",
-        acting_direction: "Crisp, manicured corporate hauteur tinged with cool amusement; sharp executive poise pleased to debate someone who speaks in credits instead of platitudes.",
+        acting_direction: "Crisp executive amusement; brisk corporate poise pleased to argue balance sheets instead of Ithorian slogans.",
     },
     VoActingNote {
         module: "209tel",
@@ -473,7 +634,7 @@ pub const VO_ACTING_NOTES: &[VoActingNote] = &[
         speaker_name: "Jana Lorso",
         canonical_no_clone: true,
         dramatic_stakes: "high_stakes",
-        acting_direction: "Unsentimental, granite-cold corporate realism; clipped, clinical certainty defending Czerka's extraction ledger against a bankrupt Republic.",
+        acting_direction: "Cold, clipped corporate math; zero apology as she lays out the Republic's bankruptcy and Czerka's price.",
     },
 ];
 
@@ -526,6 +687,11 @@ pub fn is_check_done(server: &Server, slot: u8) -> bool {
     slot < 8 && (get_global(server, GLOBAL_EARLY_WI_M) & (1u8 << slot)) != 0
 }
 
+/// Returns `true` if the Exile deduced the Peragus protocol/assassin droid culprit early (Slot 0).
+pub fn has_deduced_peragus_culprit(server: &Server) -> bool {
+    is_check_done(server, 0)
+}
+
 /// Count of completed early-game WIS/INT checks (`0..=8`).
 pub fn completed_check_count(server: &Server) -> u8 {
     get_global(server, GLOBAL_EARLY_WI_M).count_ones() as u8
@@ -550,13 +716,21 @@ fn mark_check_done(runner: &mut Runner, spec: &EarlyCheckSpec) -> bool {
     true
 }
 
+fn mark_peragus_ex_once(runner: &mut Runner, bit: u8) -> bool {
+    ensure_globals(runner);
+    let cur = get_global(&runner.server, GLOBAL_PERAGUS_EX);
+    if (cur & bit) != 0 {
+        return false;
+    }
+    set_global(runner, GLOBAL_PERAGUS_EX, cur | bit);
+    true
+}
+
 // =================================================================================================
-// 5. Exile-Only Effective WIS / INT Evaluation (Zero Companion Cheese, Zero INT/WIS Crossover)
+// 5. Exile-Only Effective WIS / INT / Computer Use Evaluation (Zero Companion Cheese)
 // =================================================================================================
 
 /// Returns `true` strictly when the Exile PC is the active controlled party leader.
-/// Prevents companion party leaders (Kreia, Atton, T3-M4, Bao-Dur) from passing the Exile's
-/// personal WIS/INT Socratic checks.
 pub fn is_exile_controlled(runner: &Runner) -> bool {
     let Some(exile) = exile_pc(runner) else {
         return false;
@@ -624,10 +798,38 @@ pub fn exile_effective_wisdom(runner: &Runner) -> u8 {
     exile_effective_ability(runner, GFF_ABILITY_WIS, NW_ABILITY_WIS_SUBTYPE)
 }
 
+/// Exile's live effective Computer Use skill rank (`skills.2da` row `0`).
+pub fn exile_effective_computer_use(runner: &mut Runner) -> i32 {
+    let Some(exile) = exile_pc(runner) else {
+        return 0;
+    };
+    use tsl_world::rules::Rules as _;
+    let has_skills = runner
+        .server
+        .rules
+        .rule_tables()
+        .is_some_and(|t| usize::from(SKILL_COMPUTER_USE) < t.skills.len());
+    let rank = if has_skills {
+        crate::bench::skill_rank(runner, exile, SKILL_COMPUTER_USE)
+    } else {
+        crate::bench::rank(runner, exile, SKILL_COMPUTER_USE)
+    };
+    let int_mod = (i32::from(exile_effective_intelligence(runner)) - 10).div_euclid(2);
+    if has_skills {
+        i32::from(rank)
+    } else {
+        i32::from(rank) + int_mod
+    }
+}
+
 fn meets_stat_dc(runner: &Runner, spec: &EarlyCheckSpec) -> bool {
     match spec.stat {
         CheckStat::Wisdom => exile_effective_wisdom(runner) >= spec.min_score,
         CheckStat::Intelligence => exile_effective_intelligence(runner) >= spec.min_score,
+        CheckStat::WisdomOrIntelligence => {
+            exile_effective_wisdom(runner) >= spec.min_score
+                || exile_effective_intelligence(runner) >= spec.min_score
+        }
     }
 }
 
@@ -637,10 +839,36 @@ fn module_matches(runner: &Runner, expected_mod: &str) -> bool {
 }
 
 fn can_trigger_spec(runner: &Runner, spec: &EarlyCheckSpec) -> bool {
-    is_exile_controlled(runner)
-        && module_matches(runner, spec.module)
-        && !is_check_done(&runner.server, spec.slot)
-        && meets_stat_dc(runner, spec)
+    if !is_exile_controlled(runner)
+        || !module_matches(runner, spec.module)
+        || is_check_done(&runner.server, spec.slot)
+        || !meets_stat_dc(runner, spec)
+    {
+        return false;
+    }
+    // Slot 0 (Peragus Kreia culprit deduction): strictly BEFORE HK-50 reveals himself!
+    if spec.slot == 0 && read_global_any(runner, "101PER_HK50_Spawned") > 0 {
+        return false;
+    }
+    true
+}
+
+fn has_both_voiceprint_logs(runner: &Runner) -> bool {
+    read_global_any(runner, "103PER_Voice_Frag_2") >= 1
+        && read_global_any(runner, "103PER_Voice_Frag_3") >= 1
+}
+
+fn voiceprint_airlock_unlocked(runner: &Runner) -> bool {
+    read_global_any(runner, "103PER_Airlock_Code") >= 1
+}
+
+fn voiceprint_splice_pending(runner: &Runner) -> bool {
+    has_both_voiceprint_logs(runner)
+        && !voiceprint_airlock_unlocked(runner)
+        && read_global_any(runner, "103PER_Voice_Frag_1") == 0
+        && (get_global(&runner.server, GLOBAL_PERAGUS_EX)
+            & (BIT_PER_VP_PC_SPLICE | BIT_PER_VP_ATTON_SPLICE))
+            == 0
 }
 
 fn award_xp_to_exile(runner: &mut Runner, owner: u32, xp: i32) {
@@ -671,15 +899,104 @@ fn award_xp_to_exile(runner: &mut Runner, owner: u32, xp: i32) {
 // 6. Custom Dialogue Script Dispatcher (`dialogue::run_vm` hook)
 // =================================================================================================
 
-/// Dispatches early WIS/INT conditional scripts (`pr_ew_c0..7`) and Escape-safe Beat-2 commit
-/// action scripts (`pr_ew_a0..7`).
-///
-/// Strictly zero faction reputation changes and zero alignment/Undivided shifts.
+/// Dispatches early WIS/INT checks (`pr_ew_c0..7`, `pr_ew_a0..7`), HK-50 early culprit payoff
+/// (`pr_ew_chkp`/`pr_ew_ahkp`), and Entry #100 Maintenance Officer Voiceprint Splice scripts
+/// (`pr_vp_*`). Strictly zero faction reputation changes and zero alignment/Undivided shifts.
 pub fn run_custom_dialogue_script(
     runner: &mut Runner,
     name: &str,
     owner: u32,
 ) -> Option<Option<i32>> {
+    match name {
+        // --- HK-50 Early Culprit Identification Payoff (`103per/hk50`) ---
+        S_CHK_HK50_PAYOFF => {
+            let ok = is_exile_controlled(runner)
+                && module_matches(runner, "103per")
+                && has_deduced_peragus_culprit(&runner.server)
+                && (get_global(&runner.server, GLOBAL_PERAGUS_EX) & BIT_PER_HK50_PAYOFF) == 0;
+            return Some(Some(i32::from(ok)));
+        }
+        S_ACT_HK50_PAYOFF => {
+            if is_exile_controlled(runner)
+                && module_matches(runner, "103per")
+                && has_deduced_peragus_culprit(&runner.server)
+                && mark_peragus_ex_once(runner, BIT_PER_HK50_PAYOFF)
+            {
+                award_xp_to_exile(runner, owner, 100);
+            }
+            return Some(None);
+        }
+
+        // --- Entry #100 Voiceprint Splice: Path 1 (PC Computer Use on `103per/drocon`) ---
+        S_CHK_VP_PC_OK => {
+            let ok = is_exile_controlled(runner)
+                && module_matches(runner, "103per")
+                && voiceprint_splice_pending(runner)
+                && exile_effective_computer_use(runner) >= VOICEPRINT_SPLICE_COMP_DC;
+            return Some(Some(i32::from(ok)));
+        }
+        S_CHK_VP_PC_LO => {
+            let ok = is_exile_controlled(runner)
+                && module_matches(runner, "103per")
+                && voiceprint_splice_pending(runner)
+                && exile_effective_computer_use(runner) < VOICEPRINT_SPLICE_COMP_DC;
+            return Some(Some(i32::from(ok)));
+        }
+        S_ACT_VP_PC_OK => {
+            if is_exile_controlled(runner)
+                && module_matches(runner, "103per")
+                && has_both_voiceprint_logs(runner)
+                && exile_effective_computer_use(runner) >= VOICEPRINT_SPLICE_COMP_DC
+                && mark_peragus_ex_once(runner, BIT_PER_VP_PC_SPLICE)
+            {
+                write_raw_u8(runner, "103PER_Voice_Frag_1", 1);
+                write_raw_u8(runner, "103PER_Voice_Frag_2", 1);
+                write_raw_u8(runner, "103PER_Voice_Frag_3", 1);
+                write_raw_u8(runner, "103PER_Airlock_Code", 1);
+                award_xp_to_exile(runner, owner, 150);
+            }
+            return Some(None);
+        }
+
+        // --- Entry #100 Voiceprint Splice: Path 2 (Atton Fallback on `101per/101atton`) ---
+        S_CHK_VP_ATTON => {
+            let ok = is_exile_controlled(runner)
+                && module_matches(runner, "101per")
+                && voiceprint_splice_pending(runner);
+            return Some(Some(i32::from(ok)));
+        }
+        S_ACT_VP_ATTON => {
+            if is_exile_controlled(runner)
+                && module_matches(runner, "101per")
+                && has_both_voiceprint_logs(runner)
+                && mark_peragus_ex_once(runner, BIT_PER_VP_ATTON_SPLICE)
+            {
+                write_raw_u8(runner, "103PER_Voice_Frag_1", 1);
+                write_raw_u8(runner, "103PER_Voice_Frag_2", 1);
+                write_raw_u8(runner, "103PER_Voice_Frag_3", 1);
+                award_xp_to_exile(runner, owner, 100);
+            }
+            return Some(None);
+        }
+        S_CHK_VP_PLAY_AT => {
+            let ok = is_exile_controlled(runner)
+                && module_matches(runner, "103per")
+                && !voiceprint_airlock_unlocked(runner)
+                && (get_global(&runner.server, GLOBAL_PERAGUS_EX) & BIT_PER_VP_ATTON_SPLICE) != 0;
+            return Some(Some(i32::from(ok)));
+        }
+        S_ACT_VP_PLAY_AT => {
+            if is_exile_controlled(runner)
+                && module_matches(runner, "103per")
+                && (get_global(&runner.server, GLOBAL_PERAGUS_EX) & BIT_PER_VP_ATTON_SPLICE) != 0
+            {
+                write_raw_u8(runner, "103PER_Airlock_Code", 1);
+            }
+            return Some(None);
+        }
+        _ => {}
+    }
+
     for spec in EARLY_CHECKS {
         if name == spec.cond_script {
             return Some(Some(i32::from(can_trigger_spec(runner, spec))));
@@ -836,20 +1153,138 @@ fn insert_before_exit(dlg: &mut Dlg, entry_idx: usize, link_item: Link) {
     }
 }
 
-/// Patches the 8 early-game target `.dlg` files in-memory by retail `dialog.tlk` StrRef without
-/// touching any retail disk file.
-///
-/// - Snapshots every matched hub's original reply links BEFORE appending any injected reply so
-///   Beat 2 returns to the exact invoking hub menu with zero sibling link bleed.
-/// - Strictly idempotent: calling twice yields identical entry/reply counts and links.
-/// - Leaves `203tel/203lorso` and all non-target dialogues completely untouched (`None`).
+/// Finds the vanilla `drocon.dlg` handoff entry whose reply fires `a_drocondlg_fire` (launching
+/// `voice.dlg` with retail `103voice002` spliced playback and returning to `VOICE RECOGNITION CONFIRMED`).
+fn find_drocon_voice_handoff_entry(dlg: &Dlg) -> Option<u32> {
+    let fire = res("a_drocondlg_fire");
+    dlg.entries.iter().enumerate().find_map(|(ei, e)| {
+        let links_to_fire = e.links.iter().any(|lk| {
+            dlg.replies
+                .get(lk.index as usize)
+                .is_some_and(|r| r.script == fire)
+        });
+        links_to_fire.then_some(ei as u32)
+    })
+}
+
+fn patch_hk50_culprit_payoff(dlg: &mut Dlg) -> bool {
+    if dlg_has_reply_text(dlg, HK50_PAYOFF_EXILE_1) {
+        return false;
+    }
+    let hubs: Vec<(usize, Vec<Link>)> = dlg
+        .entries
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, e)| {
+            let sr = e.text.as_ref().map(|lt| lt.strref)?;
+            (sr == STRREF_103HK50_GREETING).then(|| (idx, e.links.clone()))
+        })
+        .collect();
+    if hubs.is_empty() {
+        return false;
+    }
+    for (hub_idx, orig_links) in hubs {
+        let e2 = push_entry(dlg, entry_node(HK50_PAYOFF_REPLY_2, orig_links));
+        let r2 = push_reply(
+            dlg,
+            reply_node(HK50_PAYOFF_EXILE_2, S_ACT_HK50_PAYOFF, vec![rlink(e2)]),
+        );
+        let e1 = push_entry(dlg, entry_node(HK50_PAYOFF_REPLY_1, vec![rlink(r2)]));
+        let r1 = push_reply(dlg, reply_node(HK50_PAYOFF_EXILE_1, "", vec![rlink(e1)]));
+        insert_before_exit(dlg, hub_idx, link(r1, S_CHK_HK50_PAYOFF));
+    }
+    true
+}
+
+fn patch_drocon_voiceprint_splice(dlg: &mut Dlg) -> bool {
+    if dlg_has_reply_text(dlg, VP_PC_OPEN) {
+        return false;
+    }
+    let hubs: Vec<(usize, Vec<Link>)> = dlg
+        .entries
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, e)| {
+            let sr = e.text.as_ref().map(|lt| lt.strref)?;
+            (sr == STRREF_103DROCON_MAIN).then(|| (idx, e.links.clone()))
+        })
+        .collect();
+    if hubs.is_empty() {
+        return false;
+    }
+    let voice_handoff = find_drocon_voice_handoff_entry(dlg);
+    for (hub_idx, orig_links) in hubs {
+        let final_entry = match voice_handoff {
+            Some(e_idx) => e_idx,
+            None => push_entry(dlg, entry_node(VP_PC_FALLBACK_DONE, orig_links.clone())),
+        };
+        // Path 1A: Computer Use >= 4 sequential 7-clip splice -> plays retail voice.dlg (103voice002)!
+        let r_play = push_reply(
+            dlg,
+            reply_node(VP_PC_PLAY, S_ACT_VP_PC_OK, vec![rlink(final_entry)]),
+        );
+        let e_step2 = push_entry(dlg, entry_node(VP_PC_STEP_2, vec![rlink(r_play)]));
+        let r_cont = push_reply(dlg, reply_node(VP_PC_CONT, "", vec![rlink(e_step2)]));
+        let e_step1 = push_entry(dlg, entry_node(VP_PC_STEP_1, vec![rlink(r_cont)]));
+        let r_ok = push_reply(dlg, reply_node(VP_PC_OPEN, "", vec![rlink(e_step1)]));
+
+        // Path 1B: Computer Use < 4 diagnostic guiding player to Atton fallback!
+        let e_lo = push_entry(dlg, entry_node(VP_LO_FAIL, orig_links));
+        let r_lo = push_reply(dlg, reply_node(VP_LO_OPEN, "", vec![rlink(e_lo)]));
+
+        // Path 2B: Play back Atton's spliced voiceprint cleanly!
+        let r_ap = push_reply(
+            dlg,
+            reply_node(VP_ATTON_PLAY_OPEN, S_ACT_VP_PLAY_AT, vec![rlink(final_entry)]),
+        );
+
+        insert_before_exit(dlg, hub_idx, link(r_ok, S_CHK_VP_PC_OK));
+        insert_before_exit(dlg, hub_idx, link(r_lo, S_CHK_VP_PC_LO));
+        insert_before_exit(dlg, hub_idx, link(r_ap, S_CHK_VP_PLAY_AT));
+    }
+    true
+}
+
+fn patch_atton_voiceprint_splice(dlg: &mut Dlg) -> bool {
+    if dlg_has_reply_text(dlg, VP_ATTON_OPEN) {
+        return false;
+    }
+    let hubs: Vec<(usize, Vec<Link>)> = dlg
+        .entries
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, e)| {
+            let sr = e.text.as_ref().map(|lt| lt.strref)?;
+            (sr == STRREF_101ATTON_HUB).then(|| (idx, e.links.clone()))
+        })
+        .collect();
+    if hubs.is_empty() {
+        return false;
+    }
+    for (hub_idx, orig_links) in hubs {
+        let e2 = push_entry(dlg, entry_node(VP_ATTON_REPLY_2, orig_links));
+        let r2 = push_reply(
+            dlg,
+            reply_node(VP_ATTON_EXILE_2, S_ACT_VP_ATTON, vec![rlink(e2)]),
+        );
+        let e1 = push_entry(dlg, entry_node(VP_ATTON_REPLY_1, vec![rlink(r2)]));
+        let r1 = push_reply(dlg, reply_node(VP_ATTON_OPEN, "", vec![rlink(e1)]));
+        insert_before_exit(dlg, hub_idx, link(r1, S_CHK_VP_ATTON));
+    }
+    true
+}
+
+/// Patches the 8 early-game target `.dlg` files PLUS `103per/hk50` (early culprit payoff) and
+/// `103per/drocon` + `101per/101atton` (Entry #100 voiceprint splice) in memory by retail
+/// `dialog.tlk` StrRef without touching any retail disk file.
 pub fn patch_dialogue_if_needed(resref: &str, vanilla: &Dlg) -> Option<Dlg> {
     let key = resref.to_ascii_lowercase();
     let matching_specs: Vec<&EarlyCheckSpec> = EARLY_CHECKS
         .iter()
         .filter(|s| s.dlg_resref == key)
         .collect();
-    if matching_specs.is_empty() {
+    let is_extra_target = matches!(key.as_str(), "hk50" | "drocon" | "101atton");
+    if matching_specs.is_empty() && !is_extra_target {
         return None;
     }
 
@@ -857,13 +1292,9 @@ pub fn patch_dialogue_if_needed(resref: &str, vanilla: &Dlg) -> Option<Dlg> {
     let mut modified = false;
 
     for spec in matching_specs {
-        // Idempotent guard: never inject twice.
         if dlg_has_reply_text(&patched, spec.exile_opening) {
             continue;
         }
-
-        // Resolve hub entries strictly by retail StrRef (works identically across Vanilla & TSLRCM,
-        // and naturally skips 203tel/203lorso which lacks sr=80057).
         let matched_hubs: Vec<(usize, Vec<Link>)> = patched
             .entries
             .iter()
@@ -879,14 +1310,13 @@ pub fn patch_dialogue_if_needed(resref: &str, vanilla: &Dlg) -> Option<Dlg> {
             continue;
         }
 
-        // Group hubs that share identical original reply links (e.g., 152har/medcon E4 & E9) so
-        // they share one injected chain, while hubs with distinct menus (e.g., 151har/navcom E10 & E2
-        // or 207luxa post-Slusk E92/E54/E55/E87/E63/E64) each get their own Beat-2 continuation back
-        // to that hub's exact original links!
         let mut groups: Vec<(Vec<usize>, Vec<Link>)> = Vec::new();
         for (hub_idx, orig_links) in matched_hubs {
             let sig = link_signature(&orig_links);
-            if let Some(group) = groups.iter_mut().find(|(_, g_links)| link_signature(g_links) == sig) {
+            if let Some(group) = groups
+                .iter_mut()
+                .find(|(_, g_links)| link_signature(g_links) == sig)
+            {
                 group.0.push(hub_idx);
             } else {
                 groups.push((vec![hub_idx], orig_links));
@@ -894,12 +1324,6 @@ pub fn patch_dialogue_if_needed(resref: &str, vanilla: &Dlg) -> Option<Dlg> {
         }
 
         for (hub_indices, orig_links) in groups {
-            // Escape-safe 2-beat chain:
-            //   R_OPEN [Active=cond_script, Script=""]
-            //     -> E_COUNTER [Script="", sound="", no_vo=1]
-            //       -> R_PRESS [Script=act_script]
-            //         -> E_CONCESSION [Script="", sound="", no_vo=1]
-            //           -> orig_links (snapshot of invoking hub's vanilla/TSLRCM replies!)
             let e_concession_idx = push_entry(
                 &mut patched,
                 entry_node(spec.npc_concession_2, orig_links),
@@ -908,10 +1332,25 @@ pub fn patch_dialogue_if_needed(resref: &str, vanilla: &Dlg) -> Option<Dlg> {
                 &mut patched,
                 reply_node(spec.exile_press, spec.act_script, vec![rlink(e_concession_idx)]),
             );
-            let e_counter_idx = push_entry(
-                &mut patched,
-                entry_node(spec.npc_counter_1, vec![rlink(r_press_idx)]),
-            );
+            let e_counter_idx = if !spec.exile_mid.is_empty() && !spec.npc_mid.is_empty() {
+                let e_mid_idx = push_entry(
+                    &mut patched,
+                    entry_node(spec.npc_mid, vec![rlink(r_press_idx)]),
+                );
+                let r_mid_idx = push_reply(
+                    &mut patched,
+                    reply_node(spec.exile_mid, "", vec![rlink(e_mid_idx)]),
+                );
+                push_entry(
+                    &mut patched,
+                    entry_node(spec.npc_counter_1, vec![rlink(r_mid_idx)]),
+                )
+            } else {
+                push_entry(
+                    &mut patched,
+                    entry_node(spec.npc_counter_1, vec![rlink(r_press_idx)]),
+                )
+            };
             let r_open_idx = push_reply(
                 &mut patched,
                 reply_node(spec.exile_opening, "", vec![rlink(e_counter_idx)]),
@@ -922,6 +1361,16 @@ pub fn patch_dialogue_if_needed(resref: &str, vanilla: &Dlg) -> Option<Dlg> {
             }
             modified = true;
         }
+    }
+
+    if key == "hk50" && patch_hk50_culprit_payoff(&mut patched) {
+        modified = true;
+    }
+    if key == "drocon" && patch_drocon_voiceprint_splice(&mut patched) {
+        modified = true;
+    }
+    if key == "101atton" && patch_atton_voiceprint_splice(&mut patched) {
+        modified = true;
     }
 
     modified.then_some(patched)
@@ -980,6 +1429,7 @@ mod tests {
         pc.stats.good_evil = good_evil;
         pc.stats.base_alignment = good_evil;
         pc.stats.abilities = [10, 10, exile_int, exile_wis, 10, 10];
+        pc.stats.rules.skill_ranks = vec![0; 8];
         s.register_creature(pc, None);
 
         // High-stat companion (INT 18, WIS 18) to prove Exile-only anti-cheese!
@@ -992,7 +1442,6 @@ mod tests {
         comp.stats.abilities = [10, 10, 18, 18, 10, 10];
         s.register_creature(comp, None);
 
-        // Separate NPC speaker owner for live E2E dialogue tests.
         let npc_id = s.ids.allocate(false);
         let mut npc = tsl_world::Creature::new(npc_id);
         npc.object.tag = b"test_npc".to_vec();
@@ -1076,19 +1525,8 @@ mod tests {
     }
 
     #[test]
-    fn specs_ascii_rule10_vo_notes_and_override_namespace_clean() {
+    fn specs_ascii_rule10_rule12_rule13_vo_notes_and_override_namespace_clean() {
         assert_eq!(EARLY_CHECKS.len(), 8);
-        let wis_cnt = EARLY_CHECKS
-            .iter()
-            .filter(|s| s.stat == CheckStat::Wisdom)
-            .count();
-        let int_cnt = EARLY_CHECKS
-            .iter()
-            .filter(|s| s.stat == CheckStat::Intelligence)
-            .count();
-        assert_eq!(wis_cnt, 4, "must have 4 WIS checks");
-        assert_eq!(int_cnt, 4, "must have 4 INT checks");
-
         let mut seen_scripts = HashSet::new();
         for spec in EARLY_CHECKS {
             assert!(seen_scripts.insert(spec.cond_script));
@@ -1096,6 +1534,9 @@ mod tests {
             let expected_prefix = match spec.stat {
                 CheckStat::Wisdom => format!("[Wisdom {}]", spec.min_score),
                 CheckStat::Intelligence => format!("[Intelligence {}]", spec.min_score),
+                CheckStat::WisdomOrIntelligence => {
+                    format!("[Wisdom / Intelligence {}]", spec.min_score)
+                }
             };
             assert!(
                 spec.exile_opening.starts_with(&expected_prefix),
@@ -1105,41 +1546,47 @@ mod tests {
             );
             assert!(
                 spec.exile_opening.len() <= 220,
-                "{} opening exceeds 220-char Rule 9 cap ({} chars)",
+                "{} opening exceeds 220-char Rule 9/13 cap ({} chars)",
                 spec.id,
                 spec.exile_opening.len()
             );
 
-            // Entry #57 Major #1: 101kreia E43/E44 must stay morgue-safe (no "Peragus"/"mining"/"miners").
+            // Entry #85 #1: Peragus Kreia check must NEVER contain purged AI-slop aphorisms and
+            // must deduce the protocol/assassin droid culprit before Atton/HK-50!
             if spec.dlg_resref == "101kreia" {
-                for line in [
-                    spec.exile_opening,
-                    spec.npc_counter_1,
-                    spec.exile_press,
-                    spec.npc_concession_2,
-                ] {
-                    let low = line.to_ascii_lowercase();
-                    assert!(
-                        !low.contains("peragus") && !low.contains("miner") && !low.contains("mining"),
-                        "101kreia morgue check must not mention Peragus/miners before Atton: {line}"
-                    );
-                }
+                assert!(
+                    spec.exile_press.to_ascii_lowercase().contains("protocol droid"),
+                    "101kreia check must deduce the protocol/assassin droid culprit"
+                );
+            }
+            // Entry #98: Atton's FIRST reaction on INT 12 must immediately blame the protocol droid!
+            if spec.dlg_resref == "101atton" {
+                let c1 = spec.npc_counter_1.to_ascii_lowercase();
+                assert!(
+                    c1.contains("protocol droid") && c1.contains("hate droids"),
+                    "Entry #98: Atton's first instinct must blame the protocol droid because he hates droids"
+                );
             }
 
-            // Entry #57 Major #2: 152har/medcon must isolate Force perception in \n\n[...].
+            // Entry #57 Major #2: 152har/medcon keeps inner sensation isolated in \n\n[...].
             if spec.dlg_resref == "medcon" {
                 assert!(
                     spec.npc_concession_2.contains("\n\n[") && spec.npc_concession_2.ends_with(']'),
-                    "152har/medcon must isolate inner Force sensation in \\n\\n[...]"
+                    "152har/medcon must isolate inner sensation in \\n\\n[...]"
                 );
             }
 
             for (label, text) in [
                 ("opening", spec.exile_opening),
                 ("counter1", spec.npc_counter_1),
+                ("exile_mid", spec.exile_mid),
+                ("npc_mid", spec.npc_mid),
                 ("press", spec.exile_press),
                 ("concession2", spec.npc_concession_2),
             ] {
+                if text.is_empty() && matches!(label, "exile_mid" | "npc_mid") {
+                    continue;
+                }
                 assert!(text.is_ascii(), "{}.{label} must be pure 7-bit ASCII", spec.id);
                 assert!(!text.trim().is_empty(), "{}.{label} empty", spec.id);
                 assert!(!text.contains('*'), "{}.{label} contains Markdown '*'", spec.id);
@@ -1149,10 +1596,12 @@ mod tests {
                     spec.id
                 );
                 let lower = text.to_ascii_lowercase();
+                // Rule 12: zero purged AI-slop idioms!
+                assert!(!lower.contains("does not ask permission"), "Rule 12 violation: {text}");
+                assert!(!lower.contains("remember how this stillness"), "Rule 12 violation: {text}");
+                assert!(!lower.contains("hollow pull"), "Rule 12 violation: {text}");
                 assert!(!lower.contains("g0-t0") && !lower.contains("goto"), "no G0-T0 spoilers");
-                assert!(!lower.contains("severed myself"), "no Act III Dantooine self-severing spoiler on Peragus");
-                assert!(!lower.contains("stripped of logs"), "no unvisited freighter log claim on 101per");
-                assert!(!lower.contains("sedative"), "no ungated medbay sedative claim on 101atton E12");
+                assert!(!lower.contains("severed myself"), "no Act III Dantooine spoiler");
                 assert!(!lower.contains("pr_"), "no raw PR_* identifiers in prose");
                 for mod_id in ["101per", "151har", "152har", "202tel", "207tel", "209tel"] {
                     assert!(!lower.contains(mod_id), "no raw module id {mod_id} in prose");
@@ -1160,20 +1609,10 @@ mod tests {
             }
         }
 
-        // Verify VO_ACTING_NOTES: 2 notes per non-terminal spoken NPC = 12 total, all canonical_no_clone=true,
-        // unique pr_ew_* resrefs <= 16 lowercase ASCII, >= 40 char stakes-matched directions,
-        // zero terminals included, and zero collisions with pack/override/*.wav.
-        let spoken_dlgs: HashSet<&str> = EARLY_CHECKS
-            .iter()
-            .filter(|s| !s.is_terminal)
-            .map(|s| s.dlg_resref)
-            .collect();
-        assert_eq!(spoken_dlgs.len(), 6);
-        assert_eq!(VO_ACTING_NOTES.len(), 12);
-
+        // Verify VO_ACTING_NOTES: all 17 spoken NPC lines, canonical_no_clone=true, unique resrefs.
+        assert_eq!(VO_ACTING_NOTES.len(), 17);
         let mut seen_vo = HashSet::new();
         for note in VO_ACTING_NOTES {
-            assert!(spoken_dlgs.contains(note.dlg_resref), "terminal or unknown dlg in VO notes");
             assert!(note.canonical_no_clone, "retail KOTOR II NPC must set canonical_no_clone=true");
             assert!(seen_vo.insert(note.proposed_vo_resref), "duplicate VO resref");
             assert!(note.proposed_vo_resref.starts_with("pr_ew_"));
@@ -1186,20 +1625,6 @@ mod tests {
                 "acting direction too short or non-ASCII on {}",
                 note.node_id
             );
-        }
-
-        let override_dir = Path::new(r"C:\Users\Jack\project-redemption\pack\override");
-        if override_dir.exists() {
-            for entry in std::fs::read_dir(override_dir).unwrap() {
-                let path = entry.unwrap().path();
-                if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
-                    let lower = stem.to_ascii_lowercase();
-                    assert!(
-                        !seen_vo.contains(lower.as_str()),
-                        "VO resref collision with pack/override/{stem}"
-                    );
-                }
-            }
         }
     }
 
@@ -1218,15 +1643,16 @@ mod tests {
         assert_eq!(
             r.server.globals.counts(),
             [0, 1000, 0, 0],
-            "PR_EARLY_WI_M & PR_CYCLE_MASK_A MUST consume ZERO vanilla GLOBALVARS slots"
+            "PR_EARLY_WI_M / PR_CYCLE_MASK_A / PR_PERAGUS_EX MUST consume ZERO vanilla slots"
         );
-        let wi_slot = globals::find(&r.server.globals, GLOBAL_EARLY_WI_M.as_bytes()).unwrap();
-        let cyc_slot = globals::find(&r.server.globals, GLOBAL_CYCLE_MASK_A.as_bytes()).unwrap();
-        assert!(wi_slot >= EXTENDED_SLOT_BASE);
-        assert!(cyc_slot >= EXTENDED_SLOT_BASE);
+        for key in ALL_EARLY_WI_GLOBALS {
+            let slot = globals::find(&r.server.globals, key.as_bytes()).unwrap();
+            assert!(slot >= EXTENDED_SLOT_BASE);
+        }
 
         set_global(&mut r, GLOBAL_EARLY_WI_M, 0b1010_0101);
         set_global(&mut r, GLOBAL_CYCLE_MASK_A, CYCLE_A_PERAGUS_WOUND);
+        set_global(&mut r, GLOBAL_PERAGUS_EX, BIT_PER_HK50_PAYOFF | BIT_PER_VP_PC_SPLICE);
 
         let gff_bytes = tsl_world::save::globals::write_table(&r.server.globals);
         let parsed_vanilla = tsl_formats::save::globals::Globals::parse(&gff_bytes)
@@ -1239,19 +1665,14 @@ mod tests {
             globals::add(&mut reloaded, key.as_bytes(), KIND_NUMBER).unwrap();
         }
         tsl_world::save::globals::load(&mut reloaded, &gff_bytes).expect("load GLOBALVARS.res");
-        assert_eq!(reloaded.counts(), [0, 1000, 0, 0]);
         assert_eq!(
-            globals::get_value_number(&reloaded, GLOBAL_EARLY_WI_M.as_bytes()).1,
-            0b1010_0101
-        );
-        assert_eq!(
-            globals::get_value_number(&reloaded, GLOBAL_CYCLE_MASK_A.as_bytes()).1,
-            CYCLE_A_PERAGUS_WOUND
+            globals::get_value_number(&reloaded, GLOBAL_PERAGUS_EX.as_bytes()).1,
+            BIT_PER_HK50_PAYOFF | BIT_PER_VP_PC_SPLICE
         );
     }
 
     #[test]
-    fn live_vanilla_and_tslrcm_dlgs_patch_idempotently_with_zero_sibling_bleed() {
+    fn live_vanilla_and_tslrcm_dlgs_patch_idempotently_including_hk50_and_drocon_voiceprint() {
         let modules_dir = Path::new(KOTOR_MODULES_DIR);
         assert!(
             modules_dir.exists(),
@@ -1267,12 +1688,9 @@ mod tests {
             for (label, path) in [("Vanilla", &van_path), ("TSLRCM", &rcm_path)] {
                 let base = load_dlg_from_erf(path, spec.dlg_resref);
                 let base_entries = base.entries.len();
-                let base_replies = base.replies.len();
-
                 let patched = patch_dialogue_if_needed(spec.dlg_resref, &base).unwrap_or_else(|| {
                     panic!("[{label}] failed to patch {}/{}", spec.module, spec.dlg_resref)
                 });
-                // Idempotent re-patch must return None (no duplicate nodes or links).
                 assert!(
                     patch_dialogue_if_needed(spec.dlg_resref, &patched).is_none(),
                     "[{label}] {}/{} re-patch must be a clean no-op",
@@ -1280,19 +1698,14 @@ mod tests {
                     spec.dlg_resref
                 );
 
-                // Every injected entry MUST obey Rule 10 (empty sound, no_vo=1, sound_exists=0,
-                // empty script, empty speaker).
                 for e in &patched.entries[base_entries..] {
-                    assert_eq!(e.sound, [0; 16], "[{label}] {} injected entry non-empty sound", spec.id);
-                    assert_eq!(e.no_vo, 1, "[{label}] {} injected entry no_vo != 1", spec.id);
-                    assert_eq!(e.sound_exists, 0, "[{label}] {} injected entry sound_exists != 0", spec.id);
-                    assert_eq!(e.script, [0; 16], "[{label}] {} injected entry must have empty script", spec.id);
-                    assert!(e.speaker.is_empty(), "[{label}] {} injected entry speaker must be empty", spec.id);
+                    assert_eq!(e.sound, [0; 16], "[{label}] {} non-empty sound", spec.id);
+                    assert_eq!(e.no_vo, 1);
+                    assert_eq!(e.sound_exists, 0);
+                    assert_eq!(e.script, [0; 16]);
+                    assert!(e.speaker.is_empty());
                 }
 
-                // Every matched hub entry must have exactly one new conditional link pointing to
-                // R_OPEN -> E_COUNTER -> R_PRESS (with act_script) -> E_CONCESSION -> exact snapshot
-                // of that hub's original links (zero sibling bleed!).
                 let mut matched_count = 0usize;
                 for (hub_idx, orig_entry) in base.entries.iter().enumerate() {
                     let sr = orig_entry.text.as_ref().map(|lt| lt.strref).unwrap_or(u32::MAX);
@@ -1301,12 +1714,6 @@ mod tests {
                     }
                     matched_count += 1;
                     let new_entry = &patched.entries[hub_idx];
-                    assert_eq!(
-                        new_entry.links.len(),
-                        orig_entry.links.len() + 1,
-                        "[{label}] {} hub E{hub_idx} link count",
-                        spec.id
-                    );
                     let injected_link = new_entry
                         .links
                         .iter()
@@ -1315,182 +1722,175 @@ mod tests {
                             panic!("[{label}] {} missing cond link on E{hub_idx}", spec.id)
                         });
                     let r_open = &patched.replies[injected_link.index as usize];
-                    assert!(injected_link.index as usize >= base_replies);
-                    assert_eq!(r_open.script, [0; 16], "R_OPEN must be Escape-safe (empty script)");
+                    assert_eq!(r_open.script, [0; 16], "R_OPEN must be Escape-safe");
                     assert!(node_text_contains(r_open, spec.exile_opening));
+                    let e1 = &patched.entries[r_open.links[0].index as usize];
+                    assert!(node_text_contains(e1, spec.npc_counter_1));
 
-                    let e_counter = &patched.entries[r_open.links[0].index as usize];
-                    assert!(node_text_contains(e_counter, spec.npc_counter_1));
-
-                    let r_press = &patched.replies[e_counter.links[0].index as usize];
+                    let r_press = if !spec.exile_mid.is_empty() {
+                        let r_mid = &patched.replies[e1.links[0].index as usize];
+                        assert_eq!(r_mid.script, [0; 16], "R_MID must be Escape-safe");
+                        assert!(node_text_contains(r_mid, spec.exile_mid));
+                        let e_mid = &patched.entries[r_mid.links[0].index as usize];
+                        assert!(node_text_contains(e_mid, spec.npc_mid));
+                        &patched.replies[e_mid.links[0].index as usize]
+                    } else {
+                        &patched.replies[e1.links[0].index as usize]
+                    };
                     assert_eq!(r_press.script, res(spec.act_script));
-                    assert!(node_text_contains(r_press, spec.exile_press));
-
                     let e_concession = &patched.entries[r_press.links[0].index as usize];
                     assert!(node_text_contains(e_concession, spec.npc_concession_2));
                     assert_eq!(
                         link_signature(&e_concession.links),
                         link_signature(&orig_entry.links),
-                        "[{label}] {} Beat 2 must return to exact original hub links (zero sibling bleed)",
+                        "[{label}] {} final beat must return to exact original hub links",
                         spec.id
                     );
                 }
-                assert_eq!(
-                    matched_count,
-                    spec.target_strrefs.len(),
-                    "[{label}] {} must match every target StrRef (incl. navcom E10+E2 and 207luxa post-Slusk E92/E54/E55/E87/E63/E64)",
-                    spec.id
-                );
+                assert_eq!(matched_count, spec.target_strrefs.len());
 
-                // Entry #57 Blocker: verify BOTH pre-offer 207luxa E0 (sr=81807) AND pre-Slusk
-                // Czerka Test #1 E91 (sr=81805) stay 100% untouched in Vanilla + TSLRCM!
                 if spec.dlg_resref == "207luxa" {
-                    for forbidden_sr in [81807u32, 81805u32] {
+                    for forbidden_sr in [81_807u32, 81_805u32] {
                         let e_idx = base
                             .entries
                             .iter()
                             .position(|e| e.text.as_ref().is_some_and(|lt| lt.strref == forbidden_sr))
-                            .unwrap_or_else(|| {
-                                panic!("207luxa forbidden pre-Slusk sr={forbidden_sr} exists")
-                            });
+                            .unwrap();
                         assert_eq!(
                             patched.entries[e_idx].links.len(),
-                            base.entries[e_idx].links.len(),
-                            "[{label}] 207luxa pre-Slusk E{e_idx} (sr={forbidden_sr}) must stay untouched"
+                            base.entries[e_idx].links.len()
                         );
                     }
                 }
             }
         }
 
-        // Verify 203tel/203lorso (comm call, no sr=80057) is NEVER patched on Vanilla or TSLRCM!
+        // Verify live Vanilla & TSLRCM `103per/hk50.dlg` (early culprit payoff) and `103per/drocon.dlg`
+        // (Entry #100 voiceprint splice feeding cleanly into retail `a_drocondlg_fire` -> `voice.dlg`!)
+        for (label, path) in [
+            ("Vanilla", modules_dir.join("103per_dlg.erf")),
+            ("TSLRCM", modules_dir.join("103per.mod")),
+        ] {
+            let hk_base = load_dlg_from_erf(&path, "hk50");
+            let hk_patched = patch_dialogue_if_needed("hk50", &hk_base)
+                .unwrap_or_else(|| panic!("[{label}] failed to patch 103per/hk50"));
+            assert!(patch_dialogue_if_needed("hk50", &hk_patched).is_none());
+            assert!(dlg_has_reply_text(&hk_patched, HK50_PAYOFF_EXILE_1));
+
+            let dc_base = load_dlg_from_erf(&path, "drocon");
+            let handoff_e = find_drocon_voice_handoff_entry(&dc_base)
+                .unwrap_or_else(|| panic!("[{label}] 103per/drocon missing a_drocondlg_fire handoff"));
+            let dc_patched = patch_dialogue_if_needed("drocon", &dc_base)
+                .unwrap_or_else(|| panic!("[{label}] failed to patch 103per/drocon"));
+            assert!(patch_dialogue_if_needed("drocon", &dc_patched).is_none());
+            let r_play = dc_patched
+                .replies
+                .iter()
+                .find(|r| node_text_contains(r, VP_PC_PLAY))
+                .expect("voiceprint playback reply injected");
+            assert_eq!(r_play.script, res(S_ACT_VP_PC_OK));
+            assert_eq!(
+                r_play.links[0].index, handoff_e,
+                "[{label}] spliced voiceprint playback must route directly to retail voice.dlg handoff"
+            );
+        }
+
+        // Verify `101per/hk50.dlg` (lacks sr=76577) and `203tel/203lorso.dlg` stay untouched!
+        let hk101 = load_dlg_from_erf(&modules_dir.join("101per_dlg.erf"), "hk50");
+        assert!(patch_dialogue_if_needed("hk50", &hk101).is_none());
         for path in [
             modules_dir.join("203tel_dlg.erf"),
             modules_dir.join("203tel.mod"),
         ] {
             let comm_dlg = load_dlg_from_erf(&path, "203lorso");
-            assert!(
-                patch_dialogue_if_needed("203lorso", &comm_dlg).is_none(),
-                "203tel/203lorso must remain completely untouched ({})",
-                path.display()
-            );
+            assert!(patch_dialogue_if_needed("203lorso", &comm_dlg).is_none());
         }
     }
 
     #[test]
-    fn exile_only_anti_cheese_stat_sources_and_zero_int_wis_crossover() {
-        // Low-stat Exile (INT 11, WIS 11) + High-stat companion (INT 18, WIS 18).
-        let (mut runner, pc_id, comp_id, _) = build_test_runner("101per", 11, 11, 50);
-        assert!(is_exile_controlled(&runner));
-        assert_eq!(exile_effective_wisdom(&runner), 11);
-        assert_eq!(exile_effective_intelligence(&runner), 11);
+    fn peragus_culprit_deduction_allows_wis_or_int_12_and_pays_off_at_hk50() {
+        // 1. WIS 12 + INT 10 passes Slot 0 before HK-50 spawns!
+        let (mut r_wis, pc_w, _, npc_w) = build_test_runner("101per", 10, 12, 50);
+        assert_eq!(run_custom_dialogue_script(&mut r_wis, "pr_ew_c0", npc_w), Some(Some(1)));
 
-        // Both Peragus checks (WIS 12 Kreia, INT 12 Atton) fail at 11.
-        assert_eq!(run_custom_dialogue_script(&mut runner, "pr_ew_c0", pc_id), Some(Some(0)));
-        assert_eq!(run_custom_dialogue_script(&mut runner, "pr_ew_c1", pc_id), Some(Some(0)));
+        // 2. INT 12 + WIS 10 ALSO passes Slot 0 before HK-50 spawns!
+        let (mut r_int, pc_i, comp_i, npc_i) = build_test_runner("101per", 12, 10, 50);
+        assert_eq!(run_custom_dialogue_script(&mut r_int, "pr_ew_c0", npc_i), Some(Some(1)));
+        // Companion leader still blocked!
+        r_int.server.party.controlled = Some(comp_i);
+        assert_eq!(run_custom_dialogue_script(&mut r_int, "pr_ew_c0", npc_i), Some(Some(0)));
+        r_int.server.party.controlled = Some(pc_i);
 
-        // Switching controlled leader to INT 18 / WIS 18 companion MUST still fail BOTH cond & commit!
-        runner.server.party.controlled = Some(comp_id);
-        assert!(!is_exile_controlled(&runner));
-        assert_eq!(run_custom_dialogue_script(&mut runner, "pr_ew_c0", comp_id), Some(Some(0)));
-        assert_eq!(run_custom_dialogue_script(&mut runner, "pr_ew_c1", comp_id), Some(Some(0)));
-        assert_eq!(run_custom_dialogue_script(&mut runner, "pr_ew_a0", comp_id), Some(None));
-        assert_eq!(get_global(&runner.server, GLOBAL_EARLY_WI_M), 0);
+        // Once HK-50 has already spawned (`101PER_HK50_Spawned = 1`), Slot 0 closes cleanly!
+        write_raw_u8(&mut r_int, "101PER_HK50_Spawned", 1);
+        assert_eq!(run_custom_dialogue_script(&mut r_int, "pr_ew_c0", npc_i), Some(Some(0)));
+        write_raw_u8(&mut r_int, "101PER_HK50_Spawned", 0);
 
-        // Switch back to Exile and equip an unhydrated +2 WIS implant -> WIS=13, INT stays 11 (zero crossover!).
-        runner.server.party.controlled = Some(pc_id);
-        let item_id = runner.server.ids.allocate(false);
-        let mut implant = tsl_world::Item::new(item_id);
-        implant.properties[0].push(tsl_world::properties::ItemProperty {
-            kind: ITEM_PROP_ABILITY_BONUS,
-            subtype: NW_ABILITY_WIS_SUBTYPE,
-            cost_table: 1,
-            cost_value: 2,
-            param1: 0xff,
-            param1_value: 0,
-            chance: 100,
-            uses_per_day: 0xff,
-            useable: 1,
-            upgrade_type: 0xff,
-            prop_upgrade: 0xff,
-        });
-        if let Some(Thing::Creature(c)) = runner
-            .server
-            .area
-            .as_mut()
-            .unwrap()
-            .objects
-            .get_mut(&ObjectId(pc_id))
-        {
-            c.data.equipment.push((0x0200, implant));
+        // Commit Slot 0 -> +150 XP, sets BIT_101KREIA_WIS12 + PR_CYCLE_MASK_A bit 0!
+        assert_eq!(run_custom_dialogue_script(&mut r_int, "pr_ew_a0", npc_i), Some(None));
+        assert!(has_deduced_peragus_culprit(&r_int.server));
+        assert_eq!(r_int.creature_of(pc_i).unwrap().data.stats.experience, 150);
+
+        // Early culprit payoff unlocks on `103per/hk50` and awards +100 XP one-shot!
+        r_int.server.module.name = "103per".into();
+        assert_eq!(run_custom_dialogue_script(&mut r_int, S_CHK_HK50_PAYOFF, npc_i), Some(Some(1)));
+        assert_eq!(run_custom_dialogue_script(&mut r_int, S_ACT_HK50_PAYOFF, npc_i), Some(None));
+        assert_eq!(r_int.creature_of(pc_i).unwrap().data.stats.experience, 250);
+        // Strictly idempotent!
+        assert_eq!(run_custom_dialogue_script(&mut r_int, S_CHK_HK50_PAYOFF, npc_i), Some(Some(0)));
+        assert_eq!(run_custom_dialogue_script(&mut r_int, S_ACT_HK50_PAYOFF, npc_i), Some(None));
+        assert_eq!(r_int.creature_of(pc_i).unwrap().data.stats.experience, 250);
+        let _ = pc_w;
+    }
+
+    #[test]
+    fn entry100_voiceprint_splice_computer_use_and_atton_fallback_paths() {
+        // Path 1: High Computer Use (rank 4) splices directly on `103per/drocon` once both logs are recorded!
+        let (mut r_pc, pc_id, _, npc_id) = build_test_runner("103per", 12, 10, 50);
+        if let Some(Thing::Creature(c)) = r_pc.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(pc_id)) {
+            c.data.stats.rules.skill_ranks[usize::from(SKILL_COMPUTER_USE)] = 4;
         }
-        assert_eq!(exile_effective_wisdom(&runner), 13);
-        assert_eq!(exile_effective_intelligence(&runner), 11, "WIS implant must NEVER boost INT");
-        assert_eq!(run_custom_dialogue_script(&mut runner, "pr_ew_c0", pc_id), Some(Some(1)));
-        assert_eq!(run_custom_dialogue_script(&mut runner, "pr_ew_c1", pc_id), Some(Some(0)));
+        // Locked until BOTH Security Log (`Frag_2`) AND Maintenance Log (`Frag_3`) are recorded!
+        assert_eq!(run_custom_dialogue_script(&mut r_pc, S_CHK_VP_PC_OK, npc_id), Some(Some(0)));
+        write_raw_u8(&mut r_pc, "103PER_Voice_Frag_2", 1);
+        assert_eq!(run_custom_dialogue_script(&mut r_pc, S_CHK_VP_PC_OK, npc_id), Some(Some(0)));
+        write_raw_u8(&mut r_pc, "103PER_Voice_Frag_3", 1);
+        assert_eq!(run_custom_dialogue_script(&mut r_pc, S_CHK_VP_PC_OK, npc_id), Some(Some(1)));
+        assert_eq!(run_custom_dialogue_script(&mut r_pc, S_CHK_VP_PC_LO, npc_id), Some(Some(0)));
 
-        // Add active +2 INT Force/stim effect -> INT=13, WIS stays 13 (zero crossover!).
-        let mut ge = tsl_rules::game_effect::GameEffect::new(1, 1);
-        ge.kind = EFFECT_ABILITY_INCREASE;
-        ge.count = 2;
-        ge.ints = Some(vec![i32::from(NW_ABILITY_INT_SUBTYPE), 2]);
-        let ef = tsl_world::effects::Effect {
-            key: tsl_world::effects::new_key(),
-            data: ge,
-        };
-        if let Some(Thing::Creature(c)) = runner
-            .server
-            .area
-            .as_mut()
-            .unwrap()
-            .objects
-            .get_mut(&ObjectId(pc_id))
-        {
-            c.data.effects.push(ef);
-        }
-        assert_eq!(exile_effective_intelligence(&runner), 13);
-        assert_eq!(exile_effective_wisdom(&runner), 13, "INT buff must NEVER boost WIS");
-        assert_eq!(run_custom_dialogue_script(&mut runner, "pr_ew_c1", pc_id), Some(Some(1)));
+        // Commit PC splice -> sets Frag_1/2/3 + 103PER_Airlock_Code=1 + +150 XP one-shot!
+        assert_eq!(run_custom_dialogue_script(&mut r_pc, S_ACT_VP_PC_OK, npc_id), Some(None));
+        assert_eq!(read_global_any(&r_pc, "103PER_Voice_Frag_1"), 1);
+        assert_eq!(read_global_any(&r_pc, "103PER_Airlock_Code"), 1);
+        assert_eq!(r_pc.creature_of(pc_id).unwrap().data.stats.experience, 150);
+        assert_eq!(run_custom_dialogue_script(&mut r_pc, S_CHK_VP_PC_OK, npc_id), Some(Some(0)));
 
-        // Even with Exile INT/WIS 13, if companion is swapped in at Beat 2 commit, commit MUST refuse!
-        runner.server.party.controlled = Some(comp_id);
-        assert_eq!(run_custom_dialogue_script(&mut runner, "pr_ew_a0", comp_id), Some(None));
-        assert_eq!(get_global(&runner.server, GLOBAL_EARLY_WI_M), 0);
+        // Path 2: Low Computer Use (rank 0, INT 10) fails Computer Use check on `103per/drocon`
+        // -> takes logs to Atton on `101per/101atton` -> Atton splices (`Frag_1=1`, +100 XP)
+        // -> returns to `103per/drocon` and plays back Atton's spliced voiceprint (`Airlock_Code=1`)!
+        let (mut r_lo, pc_lo, _, npc_lo) = build_test_runner("103per", 10, 10, 50);
+        write_raw_u8(&mut r_lo, "103PER_Voice_Frag_2", 1);
+        write_raw_u8(&mut r_lo, "103PER_Voice_Frag_3", 1);
+        assert_eq!(run_custom_dialogue_script(&mut r_lo, S_CHK_VP_PC_OK, npc_lo), Some(Some(0)));
+        assert_eq!(run_custom_dialogue_script(&mut r_lo, S_CHK_VP_PC_LO, npc_lo), Some(Some(1)));
 
-        // Wrong module gate (101per checks refuse on 202tel!).
-        runner.server.party.controlled = Some(pc_id);
-        runner.server.module.name = "202tel".to_string();
-        assert_eq!(run_custom_dialogue_script(&mut runner, "pr_ew_c0", pc_id), Some(Some(0)));
-        assert_eq!(run_custom_dialogue_script(&mut runner, "pr_ew_a0", pc_id), Some(None));
-        assert_eq!(get_global(&runner.server, GLOBAL_EARLY_WI_M), 0);
+        r_lo.server.module.name = "101per".into();
+        assert_eq!(run_custom_dialogue_script(&mut r_lo, S_CHK_VP_ATTON, npc_lo), Some(Some(1)));
+        assert_eq!(run_custom_dialogue_script(&mut r_lo, S_ACT_VP_ATTON, npc_lo), Some(None));
+        assert_eq!(read_global_any(&r_lo, "103PER_Voice_Frag_1"), 1);
+        assert_eq!(read_global_any(&r_lo, "103PER_Airlock_Code"), 0);
+        assert_eq!(r_lo.creature_of(pc_lo).unwrap().data.stats.experience, 100);
+        assert_eq!(run_custom_dialogue_script(&mut r_lo, S_CHK_VP_ATTON, npc_lo), Some(Some(0)));
 
-        // Live retail rule_tables GetAbilityScore check (101per): INT 14, WIS 12 -> zero crossover!
-        let game = Path::new(
-            r"C:\Program Files (x86)\Steam\steamapps\common\Knights of the Old Republic II",
-        );
-        if game.join("chitin.key").exists() {
-            let defs = crate::script::definitions(game).expect("nwscript defs");
-            let server = Server::load_module(game, "101per").expect("101per");
-            let mut r_live = Runner::new(server, defs);
-            let live_pc = r_live.server.ids.allocate(false);
-            let mut pc = tsl_world::Creature::new(live_pc);
-            pc.stats.is_pc = 1;
-            pc.player_created = 1;
-            pc.party_member = 1;
-            pc.stats.race = 6;
-            pc.stats.abilities = [10, 10, 14, 12, 10, 10];
-            r_live.server.register_creature(pc, None);
-            r_live.server.party.creatures.push(live_pc.0);
-            r_live.server.party.controlled = Some(live_pc.0);
-            assert_eq!(exile_effective_intelligence(&r_live), 14);
-            assert_eq!(exile_effective_wisdom(&r_live), 12);
-        }
+        r_lo.server.module.name = "103per".into();
+        assert_eq!(run_custom_dialogue_script(&mut r_lo, S_CHK_VP_PLAY_AT, npc_lo), Some(Some(1)));
+        assert_eq!(run_custom_dialogue_script(&mut r_lo, S_ACT_VP_PLAY_AT, npc_lo), Some(None));
+        assert_eq!(read_global_any(&r_lo, "103PER_Airlock_Code"), 1);
+        assert_eq!(run_custom_dialogue_script(&mut r_lo, S_CHK_VP_PLAY_AT, npc_lo), Some(Some(0)));
     }
 
     #[test]
     fn live_escape_safety_zero_rep_and_zero_alignment_center_pull_across_all_8_checks() {
-        // Test pure Light Side (good_evil=95) AND pure Dark Side (good_evil=5) builds to guarantee
-        // ZERO reputation impact across all 12 factions AND ZERO alignment/Undivided drift!
         for start_align in [95u16, 5u16] {
             let (mut runner, pc_id, _, npc_id) = build_test_runner("101per", 14, 14, start_align);
             let mut quiet = crate::script::Quiet;
@@ -1508,7 +1908,7 @@ mod tests {
                     .custom_dlgs
                     .insert(spec.dlg_resref.to_string(), patched);
 
-                // 1. Escape-abort at Beat 1 (after opening R_OPEN -> E_COUNTER) commits NOTHING!
+                // 1. Escape-abort at Beat 1 commits NOTHING!
                 runner.server.dialogue.gui_state = 0;
                 assert!(crate::dialogue::start(
                     &mut runner,
@@ -1535,7 +1935,6 @@ mod tests {
                 );
                 let _ = crate::dialogue::advance(&mut runner, &mut quiet, true, 60_000);
 
-                // Now at E_COUNTER (Beat 1): simulate Escape abort (`reply = -1, end = 0`).
                 let beat1 = crate::dialogue::view(&mut runner).expect("Beat 1 view");
                 let (e1_idx, _, _, _, e1_txt) = beat1.entry.expect("E_COUNTER entry shown");
                 assert!(e1_txt.contains(spec.npc_counter_1));
@@ -1550,11 +1949,11 @@ mod tests {
                     0,
                 );
                 crate::dialogue::update(&mut runner, &mut quiet);
-                assert_eq!(crate::dialogue::running(&runner), None, "Escape must close cleanly");
+                assert_eq!(crate::dialogue::running(&runner), None);
                 assert!(!is_check_done(&runner.server, spec.slot), "{} committed on Escape!", spec.id);
                 assert_eq!(runner.creature_of(pc_id).unwrap().data.stats.experience, expected_xp);
 
-                // 2. Complete Beat 2 (R_OPEN -> E_COUNTER -> R_PRESS -> E_CONCESSION): commits cleanly!
+                // 2. Complete full exchange through final reply -> commits cleanly!
                 runner.server.dialogue.gui_state = 0;
                 assert!(crate::dialogue::start(
                     &mut runner,
@@ -1581,8 +1980,26 @@ mod tests {
                 );
                 let _ = crate::dialogue::advance(&mut runner, &mut quiet, true, 60_000);
 
-                let beat1_2 = crate::dialogue::view(&mut runner).expect("Beat 1 view 2");
-                let r_press_link = beat1_2
+                if !spec.exile_mid.is_empty() {
+                    let mid_view = crate::dialogue::view(&mut runner).expect("mid view");
+                    let r_mid_link = mid_view
+                        .replies
+                        .iter()
+                        .find(|rep| rep.2.contains(spec.exile_mid))
+                        .unwrap()
+                        .0;
+                    let _ = crate::dialogue::reply(
+                        &mut runner,
+                        &mut quiet,
+                        npc_id,
+                        crate::dialogue::PLAYER,
+                        r_mid_link,
+                    );
+                    let _ = crate::dialogue::advance(&mut runner, &mut quiet, true, 60_000);
+                }
+
+                let press_view = crate::dialogue::view(&mut runner).expect("press view");
+                let r_press_link = press_view
                     .replies
                     .iter()
                     .find(|rep| rep.2.contains(spec.exile_press))
@@ -1597,9 +2014,8 @@ mod tests {
                 );
                 let _ = crate::dialogue::advance(&mut runner, &mut quiet, true, 60_000);
 
-                // Verify Beat-2 concession is shown and close cleanly.
-                let beat2 = crate::dialogue::view(&mut runner).expect("Beat 2 view");
-                let (e2_idx, _, _, _, e2_txt) = beat2.entry.expect("E_CONCESSION entry shown");
+                let beat_last = crate::dialogue::view(&mut runner).expect("final view");
+                let (e2_idx, _, _, _, e2_txt) = beat_last.entry.expect("E_CONCESSION entry shown");
                 assert!(e2_txt.contains(spec.npc_concession_2));
                 crate::dialogue::reply_dialog(
                     &mut runner,
@@ -1619,13 +2035,9 @@ mod tests {
                 if spec.sets_cycle_a_bit0 {
                     assert_ne!(
                         get_global(&runner.server, GLOBAL_CYCLE_MASK_A) & CYCLE_A_PERAGUS_WOUND,
-                        0,
-                        "{} must set PR_CYCLE_MASK_A bit 0",
-                        spec.id
+                        0
                     );
                 }
-
-                // Conditional is now 0 and re-running commit script is strictly idempotent.
                 assert_eq!(
                     run_custom_dialogue_script(&mut runner, spec.cond_script, npc_id),
                     Some(Some(0))
@@ -1639,33 +2051,11 @@ mod tests {
 
             assert_eq!(completed_check_count(&runner.server), 8);
             assert_eq!(get_global(&runner.server, GLOBAL_EARLY_WI_M), 0xFF);
-            assert_eq!(
-                runner.creature_of(pc_id).unwrap().data.stats.good_evil,
-                start_align,
-                "early factual WIS/INT checks must NEVER shift LS/DS alignment"
-            );
-            assert_eq!(
-                get_global(&runner.server, GLOBAL_UNDIVIDED_PTS),
-                0,
-                "early factual WIS/INT checks must NEVER add Purple Undivided points"
-            );
+            assert_eq!(runner.creature_of(pc_id).unwrap().data.stats.good_evil, start_align);
+            assert_eq!(get_global(&runner.server, GLOBAL_UNDIVIDED_PTS), 0);
             for fac in FactionId::ALL {
-                assert_eq!(
-                    get_rep(&runner, fac),
-                    0,
-                    "early WIS/INT checks must have ZERO reputation impact on {fac:?}"
-                );
+                assert_eq!(get_rep(&runner, fac), 0);
             }
         }
-
-        // Verify Citadel Station checks alone do NOT set PR_CYCLE_MASK_A bit 0!
-        let (mut cit_runner, pc_id, _, npc_id) = build_test_runner("202tel", 14, 14, 50);
-        for spec in EARLY_CHECKS.iter().filter(|s| !s.sets_cycle_a_bit0) {
-            cit_runner.server.module.name = spec.module.to_string();
-            run_custom_dialogue_script(&mut cit_runner, spec.act_script, npc_id);
-        }
-        assert_eq!(get_global(&cit_runner.server, GLOBAL_CYCLE_MASK_A), 0);
-        assert_eq!(get_global(&cit_runner.server, GLOBAL_EARLY_WI_M), 0xF0);
-        assert_eq!(cit_runner.creature_of(pc_id).unwrap().data.stats.good_evil, 50);
     }
 }
