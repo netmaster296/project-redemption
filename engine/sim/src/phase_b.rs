@@ -112,6 +112,169 @@ const FACTION_STANDARD_NEUTRAL: u32 = 5;
 const ALIGN_LIGHT: i32 = 2;
 const ALIGN_DARK: i32 = 3;
 
+/// Engine-portable Phase B quest-resolution & skill-gate core (Entry #107: zero KOTOR II
+/// `Runner`, `Server`, or ResRef coupling so rules remain reusable across engine targets).
+pub mod core {
+    use super::{
+        ALIGN_DARK, ALIGN_LIGHT, GH_DARK, GH_LIGHT, GH_UNDIVIDED, MUS_DARK, MUS_LIGHT,
+        MUS_UNDIVIDED, PIR_DONE_DARK, PIR_DONE_LIGHT, PIR_DONE_UNDIVIDED, PIR_LEDGER_FOUND,
+    };
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum PhaseBMoralRoute {
+        Light,
+        Dark,
+        Undivided,
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct QuestOutcomeSpec {
+        pub state_code: u8,
+        pub xp: i32,
+        pub credits: i32,
+        pub align_const: Option<i32>,
+        pub align_amount: i32,
+        pub undivided_delta: u8,
+        pub reward_item: Option<&'static str>,
+    }
+
+    pub const fn genoharadan_undivided_gate(
+        awareness: i8,
+        computer_use: i8,
+        persuade: i8,
+    ) -> bool {
+        awareness >= 6 || computer_use >= 6 || persuade >= 8
+    }
+
+    pub const fn genoharadan_outcome(route: PhaseBMoralRoute) -> QuestOutcomeSpec {
+        match route {
+            PhaseBMoralRoute::Light => QuestOutcomeSpec {
+                state_code: GH_LIGHT,
+                xp: 750,
+                credits: 500,
+                align_const: Some(ALIGN_LIGHT),
+                align_amount: 10,
+                undivided_delta: 0,
+                reward_item: Some("a_belt_20"),
+            },
+            PhaseBMoralRoute::Dark => QuestOutcomeSpec {
+                state_code: GH_DARK,
+                xp: 600,
+                credits: 1000,
+                align_const: Some(ALIGN_DARK),
+                align_amount: 15,
+                undivided_delta: 0,
+                reward_item: Some("a_belt_24"),
+            },
+            PhaseBMoralRoute::Undivided => QuestOutcomeSpec {
+                state_code: GH_UNDIVIDED,
+                xp: 750,
+                credits: 600,
+                align_const: None,
+                align_amount: 0,
+                undivided_delta: 1,
+                reward_item: Some("a_belt_20"),
+            },
+        }
+    }
+
+    pub const fn musician_persuade_gate(persuade: i8) -> bool {
+        persuade >= 8
+    }
+
+    pub const fn musician_outcome(route: PhaseBMoralRoute) -> QuestOutcomeSpec {
+        match route {
+            PhaseBMoralRoute::Light => QuestOutcomeSpec {
+                state_code: MUS_LIGHT,
+                xp: 450,
+                credits: 0,
+                align_const: Some(ALIGN_LIGHT),
+                align_amount: 10,
+                undivided_delta: 0,
+                reward_item: None,
+            },
+            PhaseBMoralRoute::Dark => QuestOutcomeSpec {
+                state_code: MUS_DARK,
+                xp: 350,
+                credits: 250,
+                align_const: Some(ALIGN_DARK),
+                align_amount: 15,
+                undivided_delta: 0,
+                reward_item: None,
+            },
+            PhaseBMoralRoute::Undivided => QuestOutcomeSpec {
+                state_code: MUS_UNDIVIDED,
+                xp: 450,
+                credits: 0,
+                align_const: None,
+                align_amount: 0,
+                undivided_delta: 1,
+                reward_item: None,
+            },
+        }
+    }
+
+    pub const fn drax_persuade_gate(persuade: i8) -> bool {
+        persuade >= 8
+    }
+
+    pub const fn piracy_outcome(route: PhaseBMoralRoute) -> QuestOutcomeSpec {
+        match route {
+            PhaseBMoralRoute::Light => QuestOutcomeSpec {
+                state_code: PIR_DONE_LIGHT,
+                xp: 1000,
+                credits: 1500,
+                align_const: Some(ALIGN_LIGHT),
+                align_amount: 15,
+                undivided_delta: 0,
+                reward_item: None,
+            },
+            PhaseBMoralRoute::Dark => QuestOutcomeSpec {
+                state_code: PIR_DONE_DARK,
+                xp: 1000,
+                credits: 2500,
+                align_const: Some(ALIGN_DARK),
+                align_amount: 15,
+                undivided_delta: 0,
+                reward_item: None,
+            },
+            PhaseBMoralRoute::Undivided => QuestOutcomeSpec {
+                state_code: PIR_DONE_UNDIVIDED,
+                xp: 1000,
+                credits: 1000,
+                align_const: None,
+                align_amount: 0,
+                undivided_delta: 1,
+                reward_item: None,
+            },
+        }
+    }
+
+    /// Returns `(public_scandal, dark_blackmail, leak_ready)` HoloNet piracy bulletin flags.
+    pub const fn piracy_holonet_flags(stage: u8) -> (bool, bool, bool) {
+        (
+            stage == PIR_DONE_LIGHT || stage == PIR_DONE_UNDIVIDED,
+            stage == PIR_DONE_DARK,
+            stage == PIR_LEDGER_FOUND,
+        )
+    }
+
+    /// Bitmask for the four successive Telos Citadel (`203tel`) Exchange door guards (`203_thugd1`..`4`).
+    pub fn telos_exchange_door_guard_bit(tag: &[u8]) -> Option<u8> {
+        if tag.eq_ignore_ascii_case(b"203_thugd1") {
+            Some(1 << 0)
+        } else if tag.eq_ignore_ascii_case(b"203_thugd2") {
+            Some(1 << 1)
+        } else if tag.eq_ignore_ascii_case(b"203_thugd3") {
+            Some(1 << 2)
+        } else if tag.eq_ignore_ascii_case(b"203_thugd4") {
+            Some(1 << 3)
+        } else {
+            None
+        }
+    }
+}
+
 // --- Object tags, templates, stores & dialogue ResRefs (all <= 16 ASCII bytes) ----------------------
 
 pub const DLG_RENNIK: &str = "pr_bm_rennik";
@@ -363,10 +526,6 @@ fn shift_alignment(runner: &mut Runner, owner: u32, align_const: i32, amount: i3
     );
 }
 
-fn award_undivided_point(runner: &mut Runner) {
-    crate::disturbances::award_undivided_alignment(runner, 1);
-}
-
 fn give_party_item(runner: &mut Runner, template: &str) {
     let id = runner.server.ids.allocate(false);
     let mut item = tsl_world::Item::new(id);
@@ -438,6 +597,26 @@ fn turn_creature_hostile(runner: &mut Runner, target: u32) {
 
 // --- Combat defeat hook (Classic Combat `combat::died` & Redeemed Combat `kill_sim_creature`) -------
 
+fn apply_quest_outcome(
+    runner: &mut Runner,
+    owner: u32,
+    global_name: &str,
+    spec: core::QuestOutcomeSpec,
+) {
+    set_global(runner, global_name, spec.state_code);
+    if let Some(align_const) = spec.align_const {
+        shift_alignment(runner, owner, align_const, spec.align_amount);
+    }
+    if spec.undivided_delta > 0 {
+        crate::disturbances::award_undivided_alignment(runner, spec.undivided_delta);
+    }
+    award_xp(runner, owner, spec.xp);
+    award_gold(runner, owner, spec.credits);
+    if let Some(item) = spec.reward_item {
+        give_party_item(runner, item);
+    }
+}
+
 /// Called whenever a creature is defeated in Classic OR Redeemed combat so Phase B boss/target
 /// defeats cleanly advance quest globals and awards without relying on external `.ncs` OnDeath scripts.
 pub fn on_creature_defeated(runner: &mut Runner, id: u32) {
@@ -450,21 +629,23 @@ pub fn on_creature_defeated(runner: &mut Runner, id: u32) {
     if tag.eq_ignore_ascii_case(TAG_RHAN) {
         ensure_globals(runner);
         if get_global(runner, GLOBAL_GH_STATE) == GH_UNTOUCHED {
-            set_global(runner, GLOBAL_GH_STATE, GH_LIGHT);
-            shift_alignment(runner, id, ALIGN_LIGHT, 10);
-            award_xp(runner, id, 750);
-            award_gold(runner, id, 500);
-            give_party_item(runner, "a_belt_20");
+            apply_quest_outcome(
+                runner,
+                id,
+                GLOBAL_GH_STATE,
+                core::genoharadan_outcome(core::PhaseBMoralRoute::Light),
+            );
             println!("phase_b: Overseer Rhan defeated -> PR_GH_STATE = Light Side (1)");
         }
     } else if tag.eq_ignore_ascii_case(TAG_BATUREM) {
         ensure_globals(runner);
         if get_global(runner, GLOBAL_GH_STATE) == GH_UNTOUCHED {
-            set_global(runner, GLOBAL_GH_STATE, GH_DARK);
-            shift_alignment(runner, id, ALIGN_DARK, 15);
-            award_xp(runner, id, 600);
-            award_gold(runner, id, 1000);
-            give_party_item(runner, "a_belt_24");
+            apply_quest_outcome(
+                runner,
+                id,
+                GLOBAL_GH_STATE,
+                core::genoharadan_outcome(core::PhaseBMoralRoute::Dark),
+            );
             println!("phase_b: Batu Rem Clone executed -> PR_GH_STATE = Dark Side (2)");
         }
     } else if tag.eq_ignore_ascii_case(TAG_DRAX) {
@@ -477,7 +658,7 @@ pub fn on_creature_defeated(runner: &mut Runner, id: u32) {
             award_xp(runner, id, 500);
             println!("phase_b: Raider Captain Drax defeated -> IGBC Piracy Relay unlocked!");
         }
-    } else if let Some(bit) = telos_exchange_door_guard_bit(&tag) {
+    } else if let Some(bit) = core::telos_exchange_door_guard_bit(&tag) {
         ensure_number_global(runner, GLOBAL_203_THUG_DS);
         let mask = get_global(runner, GLOBAL_203_THUG_DS);
         if (mask & bit) == 0 {
@@ -488,21 +669,6 @@ pub fn on_creature_defeated(runner: &mut Runner, id: u32) {
                 String::from_utf8_lossy(&tag)
             );
         }
-    }
-}
-
-/// Bitmask for the four successive Telos Citadel (`203tel`) Exchange door guards (`203_thugd1`..`4`).
-fn telos_exchange_door_guard_bit(tag: &[u8]) -> Option<u8> {
-    if tag.eq_ignore_ascii_case(b"203_thugd1") {
-        Some(1 << 0)
-    } else if tag.eq_ignore_ascii_case(b"203_thugd2") {
-        Some(1 << 1)
-    } else if tag.eq_ignore_ascii_case(b"203_thugd3") {
-        Some(1 << 2)
-    } else if tag.eq_ignore_ascii_case(b"203_thugd4") {
-        Some(1 << 3)
-    } else {
-        None
     }
 }
 
@@ -557,9 +723,11 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
         S_GH_CHK_UND => {
             let speaker = crate::disturbances::active_speaker(runner, owner);
             let passed = speaker.is_some_and(|s| {
-                crate::bench::skill_rank(runner, s, SKILL_AWARENESS) >= 6
-                    || crate::bench::skill_rank(runner, s, SKILL_COMPUTER_USE) >= 6
-                    || crate::bench::skill_rank(runner, s, SKILL_PERSUADE) >= 8
+                core::genoharadan_undivided_gate(
+                    crate::bench::skill_rank(runner, s, SKILL_AWARENESS),
+                    crate::bench::skill_rank(runner, s, SKILL_COMPUTER_USE),
+                    crate::bench::skill_rank(runner, s, SKILL_PERSUADE),
+                )
             });
             Some(Some(i32::from(passed)))
         }
@@ -572,11 +740,12 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
         S_GH_ACT_DS => {
             ensure_globals(runner);
             if get_global(runner, GLOBAL_GH_STATE) == GH_UNTOUCHED {
-                set_global(runner, GLOBAL_GH_STATE, GH_DARK);
-                shift_alignment(runner, owner, ALIGN_DARK, 15);
-                award_xp(runner, owner, 600);
-                award_gold(runner, owner, 1000);
-                give_party_item(runner, "a_belt_24");
+                apply_quest_outcome(
+                    runner,
+                    owner,
+                    GLOBAL_GH_STATE,
+                    core::genoharadan_outcome(core::PhaseBMoralRoute::Dark),
+                );
                 if let Some(clone_id) = find_creature_by_tag(runner, TAG_BATUREM) {
                     kill_creature_effect_death(runner, clone_id);
                 }
@@ -586,11 +755,12 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
         S_GH_ACT_UND => {
             ensure_globals(runner);
             if get_global(runner, GLOBAL_GH_STATE) == GH_UNTOUCHED {
-                set_global(runner, GLOBAL_GH_STATE, GH_UNDIVIDED);
-                award_undivided_point(runner);
-                award_xp(runner, owner, 750);
-                award_gold(runner, owner, 600);
-                give_party_item(runner, "a_belt_20");
+                apply_quest_outcome(
+                    runner,
+                    owner,
+                    GLOBAL_GH_STATE,
+                    core::genoharadan_outcome(core::PhaseBMoralRoute::Undivided),
+                );
             }
             Some(None)
         }
@@ -601,26 +771,31 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
         S_MUS_CHK_PER => {
             let speaker = crate::disturbances::active_speaker(runner, owner);
             let passed = speaker.is_some_and(|s| {
-                crate::bench::skill_rank(runner, s, SKILL_PERSUADE) >= 8
+                core::musician_persuade_gate(crate::bench::skill_rank(runner, s, SKILL_PERSUADE))
             });
             Some(Some(i32::from(passed)))
         }
         S_MUS_ACT_LS => {
             ensure_globals(runner);
             if get_global(runner, GLOBAL_OND_MUS) == MUS_UNTOUCHED {
-                set_global(runner, GLOBAL_OND_MUS, MUS_LIGHT);
-                shift_alignment(runner, owner, ALIGN_LIGHT, 10);
-                award_xp(runner, owner, 450);
+                apply_quest_outcome(
+                    runner,
+                    owner,
+                    GLOBAL_OND_MUS,
+                    core::musician_outcome(core::PhaseBMoralRoute::Light),
+                );
             }
             Some(None)
         }
         S_MUS_ACT_DS => {
             ensure_globals(runner);
             if get_global(runner, GLOBAL_OND_MUS) == MUS_UNTOUCHED {
-                set_global(runner, GLOBAL_OND_MUS, MUS_DARK);
-                shift_alignment(runner, owner, ALIGN_DARK, 15);
-                award_xp(runner, owner, 350);
-                award_gold(runner, owner, 250);
+                apply_quest_outcome(
+                    runner,
+                    owner,
+                    GLOBAL_OND_MUS,
+                    core::musician_outcome(core::PhaseBMoralRoute::Dark),
+                );
                 let target = find_creature_by_tag(runner, TAG_NILO).unwrap_or(owner);
                 kill_creature_effect_death(runner, target);
             }
@@ -629,9 +804,12 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
         S_MUS_ACT_UND => {
             ensure_globals(runner);
             if get_global(runner, GLOBAL_OND_MUS) == MUS_UNTOUCHED {
-                set_global(runner, GLOBAL_OND_MUS, MUS_UNDIVIDED);
-                award_undivided_point(runner);
-                award_xp(runner, owner, 450);
+                apply_quest_outcome(
+                    runner,
+                    owner,
+                    GLOBAL_OND_MUS,
+                    core::musician_outcome(core::PhaseBMoralRoute::Undivided),
+                );
             }
             Some(None)
         }
@@ -689,30 +867,36 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
         S_PIR_FIN_LS => {
             ensure_globals(runner);
             if get_global(runner, GLOBAL_PIR_STAGE) == PIR_LEDGER_FOUND {
-                set_global(runner, GLOBAL_PIR_STAGE, PIR_DONE_LIGHT);
-                shift_alignment(runner, owner, ALIGN_LIGHT, 15);
-                award_xp(runner, owner, 1000);
-                award_gold(runner, owner, 1500);
+                apply_quest_outcome(
+                    runner,
+                    owner,
+                    GLOBAL_PIR_STAGE,
+                    core::piracy_outcome(core::PhaseBMoralRoute::Light),
+                );
             }
             Some(None)
         }
         S_PIR_FIN_DS => {
             ensure_globals(runner);
             if get_global(runner, GLOBAL_PIR_STAGE) == PIR_LEDGER_FOUND {
-                set_global(runner, GLOBAL_PIR_STAGE, PIR_DONE_DARK);
-                shift_alignment(runner, owner, ALIGN_DARK, 15);
-                award_xp(runner, owner, 1000);
-                award_gold(runner, owner, 2500);
+                apply_quest_outcome(
+                    runner,
+                    owner,
+                    GLOBAL_PIR_STAGE,
+                    core::piracy_outcome(core::PhaseBMoralRoute::Dark),
+                );
             }
             Some(None)
         }
         S_PIR_FIN_UND => {
             ensure_globals(runner);
             if get_global(runner, GLOBAL_PIR_STAGE) == PIR_LEDGER_FOUND {
-                set_global(runner, GLOBAL_PIR_STAGE, PIR_DONE_UNDIVIDED);
-                award_undivided_point(runner);
-                award_xp(runner, owner, 1000);
-                award_gold(runner, owner, 1000);
+                apply_quest_outcome(
+                    runner,
+                    owner,
+                    GLOBAL_PIR_STAGE,
+                    core::piracy_outcome(core::PhaseBMoralRoute::Undivided),
+                );
             }
             Some(None)
         }
@@ -729,7 +913,7 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
         S_PIR_DRX_PER => {
             let speaker = crate::disturbances::active_speaker(runner, owner);
             let passed = speaker.is_some_and(|s| {
-                crate::bench::skill_rank(runner, s, SKILL_PERSUADE) >= 8
+                core::drax_persuade_gate(crate::bench::skill_rank(runner, s, SKILL_PERSUADE))
             });
             Some(Some(i32::from(passed)))
         }
@@ -765,11 +949,17 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
         S_HN_GH_RDY => Some(Some(i32::from(get_global(runner, GLOBAL_GH_STATE) > GH_UNTOUCHED))),
         S_HN_MUS_RDY => Some(Some(i32::from(get_global(runner, GLOBAL_OND_MUS) > MUS_UNTOUCHED))),
         S_HN_PIR_PUB => {
-            let st = get_global(runner, GLOBAL_PIR_STAGE);
-            Some(Some(i32::from(st == PIR_DONE_LIGHT || st == PIR_DONE_UNDIVIDED)))
+            let (pub_ok, _, _) = core::piracy_holonet_flags(get_global(runner, GLOBAL_PIR_STAGE));
+            Some(Some(i32::from(pub_ok)))
         }
-        S_HN_PIR_DS => Some(Some(i32::from(get_global(runner, GLOBAL_PIR_STAGE) == PIR_DONE_DARK))),
-        S_HN_PIR_LEAK => Some(Some(i32::from(get_global(runner, GLOBAL_PIR_STAGE) == PIR_LEDGER_FOUND))),
+        S_HN_PIR_DS => {
+            let (_, ds_ok, _) = core::piracy_holonet_flags(get_global(runner, GLOBAL_PIR_STAGE));
+            Some(Some(i32::from(ds_ok)))
+        }
+        S_HN_PIR_LEAK => {
+            let (_, _, leak_ok) = core::piracy_holonet_flags(get_global(runner, GLOBAL_PIR_STAGE));
+            Some(Some(i32::from(leak_ok)))
+        }
 
         _ => None,
     }
@@ -1720,7 +1910,7 @@ pub fn build_varek_dlg() -> Dlg {
     let replies = vec![
         reply_node("I'll track down that pirate relay in Onderon's Merchant Quarter for TSF.", S_PIR_START_TSF, vec![]),
         reply_node("I have other matters on Citadel Station right now.", "", vec![]),
-        reply_node("[Light Side] Here is the decrypted ledger. The InterGalactic Banking Clan funded the raids via shells.", "", vec![rlink(4)]),
+        reply_node("[Light Side] Here is the decrypted ledger. Muunilinst wire signatures tie Shell Firm 47 to the IGBC.", "", vec![rlink(4)]),
         reply_node("Keep pressure on the shipping lanes, Inspector.", "", vec![]),
         reply_node("[TSF Space Ambush] Tell me about the Exchange supply frigates in the Telos asteroid belt.", "", vec![rlink(5)]),
         reply_node("[Undivided Tribunal] Return aboard the docked Exchange frigate 'Iron Ledger' to finish judging the crew.", S_TA_RESUME_BOARD, vec![]),
@@ -1793,7 +1983,7 @@ pub fn build_zorla_dlg() -> Dlg {
     let replies = vec![
         reply_node("Count me in. I'll pull Captain Drax's cipher ledger on Onderon for the Exchange.", S_PIR_START_EXC, vec![]),
         reply_node("Find another errand runner.", "", vec![]),
-        reply_node("[Dark Side] Here's the decrypted ledger. Your secret employer is the InterGalactic Banking Clan.", "", vec![rlink(4)]),
+        reply_node("[Dark Side] Here's the decrypted ledger. Muunilinst routing traces Shell Firm 47 to the IGBC.", "", vec![rlink(4)]),
         reply_node("Stay out of sight, Zorla.", "", vec![]),
     ];
     wrap_dlg(
@@ -1840,7 +2030,7 @@ pub fn build_drax_dlg() -> Dlg {
         ),
     ];
     let replies = vec![
-        reply_node("[Persuade] Whoever is paying you through blind shells is setting you up to take the fall. Walk away.", "", vec![rlink(2)]),
+        reply_node("[Persuade] Blind shells mean you take the fall while the wire owner walks. Step aside.", "", vec![rlink(2)]),
         reply_node("Then I'll take the encryption ledger off your corpse.", S_PIR_DRX_FGT, vec![]),
         reply_node("Easy, Captain. I'm stepping back.", "", vec![]),
         reply_node("Smart move. Now let's see who really owns Shell Account Forty-Seven.", "", vec![]),
@@ -1867,8 +2057,8 @@ pub fn build_beacon_dlg() -> Dlg {
         ),
     ];
     let replies = vec![
-        reply_node("[Download IGBC Shell Ledger] Keep the ledger to deliver to TSF Inspector Varek on Telos or Broker Zorla on Nar Shaddaa.", "", vec![]),
-        reply_node("[Undivided] Broadcast the decrypted ledger anonymously across Republic and Outer Rim channels right from this relay.", "", vec![rlink(1)]),
+        reply_node("[Download IGBC Shell Ledger] Take the Shell Firm 47 ledger to Inspector Varek on Telos or Broker Zorla on Nar Shaddaa.", "", vec![]),
+        reply_node("[Undivided] Broadcast the Shell Firm 47 routing logs across Republic and Rim channels from this relay.", "", vec![rlink(1)]),
         reply_node("[Disconnect from the telemetry relay]", "", vec![]),
     ];
     wrap_dlg(vec![rlink(0)], entries, replies)
@@ -2311,5 +2501,112 @@ mod tests {
             assert!(lip.length > 0.5 && lip.keys.len() >= 4, "{label}: degenerate LIP");
             assert!(lip.curve(0.0).is_some(), "{label}: Lip::curve(0.0) failed");
         }
+    }
+
+    #[test]
+    fn phase_b_core_and_entry138_rule13_lints_pass_with_frozen_vo_intact() {
+        // 1. Entry #107 pure-core unit verification (zero Runner/Server dependency)
+        assert!(core::genoharadan_undivided_gate(6, 0, 0));
+        assert!(core::genoharadan_undivided_gate(0, 6, 0));
+        assert!(core::genoharadan_undivided_gate(0, 0, 8));
+        assert!(!core::genoharadan_undivided_gate(5, 5, 7));
+        assert_eq!(core::genoharadan_outcome(core::PhaseBMoralRoute::Light).state_code, GH_LIGHT);
+        assert_eq!(core::genoharadan_outcome(core::PhaseBMoralRoute::Dark).credits, 1000);
+        assert_eq!(core::genoharadan_outcome(core::PhaseBMoralRoute::Undivided).undivided_delta, 1);
+
+        assert!(core::musician_persuade_gate(8));
+        assert!(!core::musician_persuade_gate(7));
+        assert_eq!(core::musician_outcome(core::PhaseBMoralRoute::Dark).credits, 250);
+        assert_eq!(core::musician_outcome(core::PhaseBMoralRoute::Undivided).undivided_delta, 1);
+
+        assert!(core::drax_persuade_gate(8));
+        assert!(!core::drax_persuade_gate(7));
+        assert_eq!(core::piracy_outcome(core::PhaseBMoralRoute::Light).credits, 1500);
+        assert_eq!(core::piracy_outcome(core::PhaseBMoralRoute::Dark).credits, 2500);
+        assert_eq!(core::piracy_outcome(core::PhaseBMoralRoute::Undivided).undivided_delta, 1);
+        assert_eq!(core::piracy_holonet_flags(PIR_LEDGER_FOUND), (false, false, true));
+        assert_eq!(core::piracy_holonet_flags(PIR_DONE_LIGHT), (true, false, false));
+        assert_eq!(core::piracy_holonet_flags(PIR_DONE_DARK), (false, true, false));
+        assert_eq!(core::piracy_holonet_flags(PIR_DONE_UNDIVIDED), (true, false, false));
+        assert_eq!(core::telos_exchange_door_guard_bit(b"203_THUGD4"), Some(1 << 3));
+        assert_eq!(core::telos_exchange_door_guard_bit(b"other"), None);
+
+        // 2. Entry #138 Hardened Rule 12 + Rule 13 lints on ALL 40 non-frozen replies + frozen WAV parity
+        let banned = [
+            "echo",
+            "wound",
+            "hollow pull",
+            "unbroken chain",
+            "cold fracture",
+            "cold shear",
+            "symphony",
+            "pendulum",
+            "palindrome",
+            "chiasm",
+            "tapestry",
+            "whisper",
+            "harmonic",
+            "resonance",
+            "crucible",
+            "rapture",
+            "stillness",
+            "asks permission",
+            "ghosts do not",
+        ];
+        let override_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("pack")
+            .join("override");
+        let dlgs = [
+            (DLG_RENNIK, build_rennik_dlg()),
+            (DLG_RHAN, build_rhan_dlg()),
+            (DLG_BATUREM, build_baturem_dlg()),
+            (DLG_NILO, build_nilo_dlg()),
+            (DLG_VAREK, build_varek_dlg()),
+            (DLG_ZORLA, build_zorla_dlg()),
+            (DLG_DRAX, build_drax_dlg()),
+            (DLG_BEACON, build_beacon_dlg()),
+        ];
+        let mut total_voiced_entries = 0usize;
+        let mut tracked_bespoke_vo = 0usize;
+        let mut total_replies = 0usize;
+        for (name, dlg) in dlgs {
+            for (ei, e) in dlg.entries.iter().enumerate() {
+                total_voiced_entries += 1;
+                let vo = res_text(&e.sound);
+                assert!(
+                    !vo.is_empty()
+                        && vo.len() <= 16
+                        && vo.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_'),
+                    "{name} E{ei}: invalid frozen VO resref `{vo}`"
+                );
+                assert_eq!(e.no_vo, 0, "{name} E{ei}: frozen voiced entry must have no_vo=0");
+                assert_eq!(e.sound_exists, 1, "{name} E{ei}: frozen voiced entry must have sound_exists=1");
+                assert_eq!(e.wait_flags, 2, "{name} E{ei}: frozen voiced entry must have wait_flags=2");
+                if vo.starts_with("pr_pb_vo_") {
+                    tracked_bespoke_vo += 1;
+                    assert!(
+                        override_dir.join(format!("{vo}.wav")).is_file()
+                            && override_dir.join(format!("{vo}.lip")).is_file(),
+                        "{name} E{ei}: tracked bespoke VO missing in pack/override: {vo}"
+                    );
+                }
+            }
+            for (ri, r) in dlg.replies.iter().enumerate() {
+                total_replies += 1;
+                let txt = String::from_utf8_lossy(&r.text.as_ref().unwrap().strings[0].1);
+                assert!(txt.is_ascii(), "{name} R{ri}: non-ASCII");
+                assert!(!txt.contains("\n\n"), "{name} R{ri}: paragraph wall");
+                assert!(txt.len() <= 160, "{name} R{ri} exceeds 160c ({}): {txt}", txt.len());
+                let low = txt.to_ascii_lowercase();
+                for pat in banned {
+                    assert!(!low.contains(pat), "{name} R{ri} hit Entry #138 banned `{pat}`: {txt}");
+                }
+            }
+        }
+        assert_eq!(total_voiced_entries, 41);
+        assert_eq!(tracked_bespoke_vo, 8);
+        assert_eq!(total_replies, 40);
     }
 }
