@@ -623,7 +623,14 @@ pub mod core {
         out: &mut DamageQuadBuffers,
     ) {
         for p in projected {
-            if p.text.is_empty() || p.alpha <= 1e-4 || !p.font_height_px.is_finite() {
+            if p.text.is_empty()
+                || !p.screen_pos[0].is_finite()
+                || !p.screen_pos[1].is_finite()
+                || !p.alpha.is_finite()
+                || p.alpha <= 1e-4
+                || !p.font_height_px.is_finite()
+                || !p.color.iter().all(|c| c.is_finite())
+            {
                 continue;
             }
             let h = p.font_height_px.clamp(8.0, 96.0);
@@ -645,6 +652,7 @@ pub mod core {
         font: Option<DamageFontRef<'_>>,
     ) -> f32 {
         if let Some(fd) = font
+            && fd.font_height.is_finite()
             && fd.font_height > 0.0
         {
             let scale = height / fd.font_height;
@@ -685,6 +693,7 @@ pub mod core {
         tracking: f32,
     ) {
         if let Some(fd) = font
+            && fd.font_height.is_finite()
             && fd.font_height > 0.0
         {
             let scale = height / fd.font_height;
@@ -900,6 +909,7 @@ pub mod kotor_adapter {
                 return Self::Lightsaber;
             }
             match weapon_mat_type {
+                0 => Self::Unarmed,
                 1 => Self::Lightsaber,
                 2 => Self::Blade,
                 3 => Self::HeavyBlade,
@@ -963,6 +973,7 @@ pub mod kotor_adapter {
         pub hp_before: i32,
         pub max_hp: i32,
         pub plot_invulnerable: bool,
+        pub min_one_hp: bool,
         pub material: BashMaterial,
         pub weapon: BashWeaponClass,
         pub hit_seq: u32,
@@ -1031,6 +1042,7 @@ pub mod kotor_adapter {
             hp_before,
             max_hp: breakable.max_hit_points.max(1),
             plot_invulnerable: breakable.plot != 0,
+            min_one_hp: breakable.min_one_hp != 0,
             material,
             weapon,
             hit_seq,
@@ -1060,10 +1072,13 @@ pub mod kotor_adapter {
         let hp_before = input.hp_before.max(0);
         let hp_after = if input.plot_invulnerable {
             hp_before.max(1)
+        } else if input.min_one_hp {
+            (hp_before - effective_damage).max(1)
         } else {
             (hp_before - effective_damage).max(0)
         };
-        let broke_open = !input.plot_invulnerable && hp_before > 0 && hp_after == 0;
+        let broke_open =
+            !input.plot_invulnerable && !input.min_one_hp && hp_before > 0 && hp_after == 0;
         let hp_ratio_after = (hp_after as f32 / max_hp as f32).clamp(0.0, 1.0);
 
         let default_z_lift = match input.target_kind {
@@ -1126,7 +1141,7 @@ pub mod kotor_adapter {
     }
 
     /// Ingests a Classic `tsl-render` [`AttackData`] delivery (from `tsl-sim` / `combat_fx.rs`)
-    /// into `pool`, mapping vanilla result codes (`1/3/5` hit, `2` crit, `4..=6` miss, `8..=10`
+    /// into `pool`, mapping vanilla result codes (`1/3/5` hit, `2` crit, `4/6` miss, `8..=10`
     /// parry/deflect) and zero-damage resistance to crisp floating readouts.
     pub fn ingest_classic_attack(
         pool: &mut DamageNumberPool,
@@ -1609,6 +1624,59 @@ mod tests {
         assert!(pool.project_all(&vp, (f32::NAN, 720.0)).is_empty());
         let bad_mat = [[f32::NAN; 4]; 4];
         assert!(pool.project_all(&bad_mat, (1280.0, 720.0)).is_empty());
+
+        // Direct build_damage_number_quads NaN/Inf resilience: corrupted ProjectedDamageNumber
+        // entries must be skipped completely (0 vertices emitted), and non-finite font_height
+        // must cleanly fall back to finite bitmap geometry.
+        let valid_p = ProjectedDamageNumber {
+            id: 1,
+            kind: DamageNumberKind::NormalDamage,
+            text: "14".to_string(),
+            screen_pos: [640.0, 360.0],
+            depth_ndc: 0.5,
+            scale: 1.0,
+            font_height_px: 20.0,
+            alpha: 1.0,
+            color: [1.0, 0.9, 0.7, 1.0],
+            is_crit: false,
+        };
+        let bad_projected = [
+            ProjectedDamageNumber { screen_pos: [f32::NAN, 360.0], ..valid_p.clone() },
+            ProjectedDamageNumber { screen_pos: [640.0, f32::INFINITY], ..valid_p.clone() },
+            ProjectedDamageNumber { alpha: f32::NAN, ..valid_p.clone() },
+            ProjectedDamageNumber { alpha: f32::INFINITY, ..valid_p.clone() },
+            ProjectedDamageNumber { font_height_px: f32::INFINITY, ..valid_p.clone() },
+            ProjectedDamageNumber { color: [1.0, f32::NAN, 0.7, 1.0], ..valid_p.clone() },
+            ProjectedDamageNumber { color: [1.0, 0.9, 0.7, f32::NEG_INFINITY], ..valid_p.clone() },
+        ];
+        let mut quad_buf = DamageQuadBuffers::default();
+        build_damage_number_quads(&bad_projected, None, &mut quad_buf);
+        assert_eq!(quad_buf.total_vertices(), 0);
+
+        let ul = vec![[0.0, 0.25]; 128];
+        let lr = vec![[0.125, 0.0]; 128];
+        for bad_fh in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            let bad_font = DamageFontRef {
+                width: 256,
+                height: 256,
+                ul: &ul,
+                lr: &lr,
+                font_height: bad_fh,
+            };
+            quad_buf.clear();
+            build_damage_number_quads(&bad_projected, Some(bad_font), &mut quad_buf);
+            assert_eq!(quad_buf.total_vertices(), 0);
+
+            quad_buf.clear();
+            build_damage_number_quads(&[valid_p.clone()], Some(bad_font), &mut quad_buf);
+            assert!(quad_buf.text.is_empty());
+            assert!(quad_buf.fallback_solid.len() >= 6);
+            assert!(quad_buf.fallback_solid.iter().all(|v| {
+                v.pos.iter().all(|f| f.is_finite())
+                    && v.uv.iter().all(|f| f.is_finite())
+                    && v.color.iter().all(|f| f.is_finite())
+            }));
+        }
     }
 
     #[test]
@@ -1729,6 +1797,39 @@ mod tests {
         assert!(plot_plan.absorbed_by_hardness);
         assert!(!plot_plan.broke_open);
         assert_eq!(plot_plan.sfx_resref, SFX_LOCKED_METAL_RATTLE);
+
+        // 5. Min1HP door/container clamps hp_after to 1 and never breaks open even on lethal hit;
+        //    also verify weapon_mat_type == 0 resolves explicitly to Unarmed.
+        let min1_door = Breakable {
+            min_one_hp: 1,
+            hit_points: 12,
+            max_hit_points: 40,
+            hardness: 2,
+            ..door
+        };
+        let unarmed = BashWeaponClass::from_base_item(Some(99), 0, false);
+        assert_eq!(unarmed, BashWeaponClass::Unarmed);
+        let min1_hit = bash_input_from_breakable(
+            1,
+            [4.0, 8.0, 0.0],
+            0x2002,
+            &min1_door,
+            None,
+            30,
+            false,
+            BashMaterial::Metal,
+            unarmed,
+            0,
+        )
+        .expect("min_one_hp breakable input");
+        assert!(min1_hit.min_one_hp);
+        let min1_plan = solve_bash_feedback(&mut pool, &min1_hit).expect("min1 bash plan");
+        assert_eq!(min1_plan.damage_applied, 28);
+        assert!(!min1_plan.absorbed_by_hardness);
+        assert!(!min1_plan.broke_open);
+        assert_eq!(min1_plan.hp_after, 1);
+        assert!((min1_plan.hp_ratio_after - 1.0 / 40.0).abs() < 1e-5);
+        assert_eq!(min1_plan.sfx_resref, SFX_BASH_UNARMED_METAL);
     }
 
     #[test]
