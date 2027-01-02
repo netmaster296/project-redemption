@@ -1002,8 +1002,8 @@ def build_all_glbs(pack_dir: Path, only_stems: set[str] | None = None) -> None:
             orm=jq_orm,
         )
 
-        # 4. Quilted Ivory-Cream Silk Bedding / Linen (384px)
-        S3 = 384
+        # 4. Quilted Ivory-Cream Silk Bedding / Linen (512px POT)
+        S3 = 512
         y3, x3 = np.mgrid[0:S3, 0:S3].astype(np.float32) / S3
         n3 = fbm(S3, S3, 131, 4)
         q_u = np.abs(((x3 * 10.0 + y3 * 10.0) % 1.0) - 0.5)
@@ -1118,12 +1118,12 @@ def build_all_glbs(pack_dir: Path, only_stems: set[str] | None = None) -> None:
             albedo=np.clip(sc_rgb, 0.0, 0.68),
             normal=height_to_normal(ribs, 1.2),
             emissive=np.clip(sc_rgb, 0.0, 0.68),
-            emissive_strength=0.95,
+            emissive_strength=0.70,
             roughness=0.28,
             metallic=0.05,
         )
 
-        # 10. Sedation Hypospray Pale-Teal Medical Vial (<= 0.48 sRGB, 256px)
+        # 10. Sedation Hypospray Pale-Teal Medical Vial (<= 0.48 sRGB, emissiveFactor <= 0.68, 256px POT)
         meniscus = np.clip((0.68 - y2) * 12.0, 0.0, 1.0)
         sv_rgb = np.stack([
             0.16 + 0.10 * meniscus,
@@ -1138,7 +1138,7 @@ def build_all_glbs(pack_dir: Path, only_stems: set[str] | None = None) -> None:
         specs["sedation_vial"] = dict(
             albedo=np.clip(sv_rgb, 0.0, 0.60),
             emissive=np.clip(sv_em, 0.0, 0.48),
-            emissive_strength=0.90,
+            emissive_strength=0.68,
             roughness=0.12,
             metallic=0.08,
         )
@@ -1194,7 +1194,7 @@ def build_all_glbs(pack_dir: Path, only_stems: set[str] | None = None) -> None:
         specs["aurebesh_datapad"] = dict(
             albedo=np.clip(pad_rgb, 0.0, 0.62),
             emissive=np.clip(pad_em, 0.0, 0.58),
-            emissive_strength=0.95,
+            emissive_strength=0.70,
             roughness=0.18,
             metallic=0.05,
         )
@@ -1234,7 +1234,7 @@ def build_all_glbs(pack_dir: Path, only_stems: set[str] | None = None) -> None:
         specs["aurebesh_holo"] = dict(
             albedo=np.clip(holo_rgb, 0.0, 0.70),
             emissive=np.clip(holo_em, 0.0, 0.70),
-            emissive_strength=0.95,
+            emissive_strength=0.70,
             roughness=0.16,
             metallic=0.05,
         )
@@ -1306,106 +1306,150 @@ def build_all_glbs(pack_dir: Path, only_stems: set[str] | None = None) -> None:
     ) -> None:
         """
         Builds a 100% closed watertight 2-manifold thickened blanket draped over the bed with:
-          - Front-left corner (u < 0.42, v > 0.55) disturbed/pulled back into an organic folded ridge
-            revealing the quilted ivory sheet where the Exile awoke/was sedated.
-          - Natural draped skirts overhanging the foot (-Y) and right (+X) edges of the mattress.
-          - Closed top, bottom, and all 4 stitched perimeter edge strips -> ZERO backfaces!
+          - Strictly monotonic (u, v) XY parameterization (det(J) > 0 everywhere -> ZERO self-crossing
+            and ZERO inverted backfaces from any angle including straight overhead!) where the top-left
+            corner edge tapers back smoothly to expose the quilted ivory sheet.
+          - A separate closed watertight thickened turned-back diagonal flap resting cleanly atop the
+            crease so the Exile's disturbed awakening silhouette reads crisply with 0 backfaces!
+          - Natural draped skirts overhanging the foot (-Y) and sides of the mattress.
         """
-        sub = bmesh.new()
         w = x1 - x0
         l = y1 - y0
+
+        def _build_closed_cloth_patch(
+            grid_top: list[list[Vector]],
+            grid_bot: list[list[Vector]],
+        ) -> None:
+            sub = bmesh.new()
+            ny_p = len(grid_top) - 1
+            nx_p = len(grid_top[0]) - 1
+            vt = [[sub.verts.new(p) for p in row] for row in grid_top]
+            vb = [[sub.verts.new(p) for p in row] for row in grid_bot]
+            uv_l = sub.loops.layers.uv.verify()
+
+            for iy in range(ny_p):
+                v0, v1 = iy / ny_p, (iy + 1) / ny_p
+                for ix in range(nx_p):
+                    u0, u1 = ix / nx_p, (ix + 1) / nx_p
+                    ft = sub.faces.new([vt[iy][ix], vt[iy][ix + 1], vt[iy + 1][ix + 1], vt[iy + 1][ix]])
+                    for lp, uv in zip(ft.loops, [(u0, v0), (u1, v0), (u1, v1), (u0, v1)]):
+                        lp[uv_l].uv = uv
+                    fb = sub.faces.new([vb[iy][ix], vb[iy + 1][ix], vb[iy + 1][ix + 1], vb[iy][ix + 1]])
+                    for lp, uv in zip(fb.loops, [(u0, v0), (u0, v1), (u1, v1), (u1, v0)]):
+                        lp[uv_l].uv = uv
+
+            for ix in range(nx_p):
+                u0, u1 = ix / nx_p, (ix + 1) / nx_p
+                f0 = sub.faces.new([vb[0][ix], vb[0][ix + 1], vt[0][ix + 1], vt[0][ix]])
+                for lp, uv in zip(f0.loops, [(u0, 0.01), (u1, 0.01), (u1, 0.05), (u0, 0.05)]):
+                    lp[uv_l].uv = uv
+                f1 = sub.faces.new([vt[ny_p][ix], vt[ny_p][ix + 1], vb[ny_p][ix + 1], vb[ny_p][ix]])
+                for lp, uv in zip(f1.loops, [(u0, 0.95), (u1, 0.95), (u1, 0.99), (u0, 0.99)]):
+                    lp[uv_l].uv = uv
+            for iy in range(ny_p):
+                v0, v1 = iy / ny_p, (iy + 1) / ny_p
+                f2 = sub.faces.new([vt[iy][0], vt[iy + 1][0], vb[iy + 1][0], vb[iy][0]])
+                for lp, uv in zip(f2.loops, [(0.01, v0), (0.01, v1), (0.05, v1), (0.05, v0)]):
+                    lp[uv_l].uv = uv
+                f3 = sub.faces.new([vb[iy][nx_p], vb[iy + 1][nx_p], vt[iy + 1][nx_p], vt[iy][nx_p]])
+                for lp, uv in zip(f3.loops, [(0.95, v0), (0.95, v1), (0.99, v1), (0.99, v0)]):
+                    lp[uv_l].uv = uv
+
+            bmesh.ops.recalc_face_normals(sub, faces=sub.faces)
+            ensure_positive_uvs(sub)
+            tmp = bpy.data.meshes.new("_tmp_blanket")
+            sub.to_mesh(tmp)
+            sub.free()
+            bm.from_mesh(tmp)
+            bpy.data.meshes.remove(tmp)
+
+        # 1. Main draped blanket body (strictly monotonic px(u), py(u, v) -> ZERO fold-over inversions!)
         pts_top: list[list[Vector]] = []
         pts_bot: list[list[Vector]] = []
-
         for iy in range(ny + 1):
-            v = iy / ny  # 0 = foot (-Y), 1 = mid-bed top edge (+Y)
+            v = iy / ny  # 0 = foot (-Y), 1 = disturbed top edge (+Y)
             row_t: list[Vector] = []
             row_b: list[Vector] = []
             for ix in range(nx + 1):
                 u = ix / nx  # 0 = left (-X), 1 = right (+X)
 
-                # Disturbed corner pull-back: pull top-left corner diagonally toward center-right
-                corner_mask = max(0.0, (1.0 - u / 0.58)) * max(0.0, (v - 0.36) / 0.64)
-                pull = corner_mask * corner_mask
-                px = x0 + u * w + pull * 0.42
-                py = y0 + v * l - pull * 0.38
+                # Smoothly recessed left-top diagonal edge: y_max(u) dips from y1 down by 0.44m on left side,
+                # while v scales strictly monotonically from y0 to y_max(u) so dpy/dv > 0 EVERYWHERE!
+                cut_left = max(0.0, 1.0 - u / 0.56)
+                y_max_u = y1 - 0.46 * (cut_left * cut_left)
 
-                # Smooth cloth draping over mattress edges at foot (v < 0.14) and sides (u < 0.09 or u > 0.88)
-                drop = 0.0
-                if v < 0.14:
-                    t_f = (0.14 - v) / 0.14
-                    drop = max(drop, drape_drop * (t_f ** 1.45))
-                    py = y0 + 0.14 * l - 0.055 * math.sin(t_f * math.pi * 0.5)
-                if u > 0.88:
-                    t_r = (u - 0.88) / 0.12
-                    drop = max(drop, drape_drop * 0.92 * (t_r ** 1.45))
-                    px = x0 + 0.88 * w + 0.055 * math.sin(t_r * math.pi * 0.5)
-                if u < 0.09 and pull < 0.08:
-                    t_l = (0.09 - u) / 0.09 * (1.0 - pull * 8.0)
-                    drop = max(drop, drape_drop * 0.72 * (max(0.0, t_l) ** 1.45))
-                    px = x0 + 0.09 * w - 0.045 * math.sin(max(0.0, t_l) * math.pi * 0.5)
+                # Strictly monotonic X with smooth side drape overhang
+                if u < 0.08:
+                    t_l = (0.08 - u) / 0.08
+                    px = x0 + 0.08 * w - 0.055 * (t_l ** 0.85)
+                    drop_x = drape_drop * 0.72 * (t_l ** 1.45)
+                elif u > 0.90:
+                    t_r = (u - 0.90) / 0.10
+                    px = x0 + 0.90 * w + 0.060 * (t_r ** 0.85)
+                    drop_x = drape_drop * 0.92 * (t_r ** 1.45)
+                else:
+                    px = x0 + u * w
+                    drop_x = 0.0
 
-                # Organic rumpled cloth folds + raised bunched ridge along pulled-back diagonal fold
-                fold_diag = math.exp(-(((u * 1.1 - v * 0.95 + 0.25) * 4.5) ** 2)) * 0.048 * max(0.0, v - 0.20)
+                # Strictly monotonic Y with smooth foot drape overhang
+                if v < 0.12:
+                    t_f = (0.12 - v) / 0.12
+                    py = y0 + 0.12 * (y_max_u - y0) - 0.060 * (t_f ** 0.85)
+                    drop_y = drape_drop * (t_f ** 1.45)
+                else:
+                    py = y0 + v * (y_max_u - y0)
+                    drop_y = 0.0
+
+                drop = max(drop_x, drop_y)
+                flat_w = 1.0 - min(1.0, drop / max(drape_drop, 0.01))
+                # Soft organic rumpled ripples + gentle ridge along the recessed top edge
+                crease_ridge = 0.026 * (v ** 3) * cut_left * flat_w
                 ripple = (
-                    0.011 * (math.sin(u * 11.5 + v * 5.2) * 0.5 + 0.5)
-                    + 0.008 * (math.cos(v * 9.0 - u * 4.0) * 0.5 + 0.5)
-                    + 0.005 * (math.sin((u + v) * 18.0) * 0.5 + 0.5)
-                ) * (1.0 - min(1.0, drop / max(drape_drop, 0.01)))
-                bunch = 0.064 * pull * (0.65 + 0.35 * math.sin(u * 16.0 + v * 12.0))
+                    0.012 * (math.sin(u * 10.5 + v * 5.0) * 0.5 + 0.5)
+                    + 0.008 * (math.cos(v * 8.5 - u * 4.2) * 0.5 + 0.5)
+                    + 0.005 * (math.sin((u + v) * 16.0) * 0.5 + 0.5)
+                ) * flat_w
 
-                pz = mattress_top_z + 0.022 - drop + fold_diag + ripple + bunch
+                pz = mattress_top_z + 0.022 - drop + crease_ridge + ripple
                 row_t.append(Vector((px, py, pz)))
-                # Offset underside inward/downward smoothly so thick shell stays cleanly above mattress crown
-                inward_x = -0.018 if u > 0.88 else (0.018 if (u < 0.09 and pull < 0.08) else 0.0)
-                inward_y = 0.018 if v < 0.14 else 0.0
+                inward_x = -0.018 if u > 0.90 else (0.018 if u < 0.08 else 0.0)
+                inward_y = 0.018 if v < 0.12 else 0.0
                 dz_b = -thickness if drop < 0.08 else -thickness * 0.55
                 row_b.append(Vector((px + inward_x, py + inward_y, pz + dz_b)))
             pts_top.append(row_t)
             pts_bot.append(row_b)
 
-        v_top = [[sub.verts.new(p) for p in row] for row in pts_top]
-        v_bot = [[sub.verts.new(p) for p in row] for row in pts_bot]
-        uv_l = sub.loops.layers.uv.verify()
+        _build_closed_cloth_patch(pts_top, pts_bot)
 
-        # Top surface (+Z outward) & Bottom surface (-Z outward) with direct parametric (u, v) cloth UVs
-        # so the woven gold hem border tracks the true foot/top edge cleanly!
-        for iy in range(ny):
-            v0, v1 = iy / ny, (iy + 1) / ny
-            for ix in range(nx):
-                u0, u1 = ix / nx, (ix + 1) / nx
-                ft = sub.faces.new([v_top[iy][ix], v_top[iy][ix + 1], v_top[iy + 1][ix + 1], v_top[iy + 1][ix]])
-                for lp, uv in zip(ft.loops, [(u0, v0), (u1, v0), (u1, v1), (u0, v1)]):
-                    lp[uv_l].uv = uv
-                fb = sub.faces.new([v_bot[iy][ix], v_bot[iy + 1][ix], v_bot[iy + 1][ix + 1], v_bot[iy][ix + 1]])
-                for lp, uv in zip(fb.loops, [(u0, v0), (u0, v1), (u1, v1), (u1, v0)]):
-                    lp[uv_l].uv = uv
+        # 2. Separate closed watertight turned-back folded blanket flap resting cleanly atop the left-top crease!
+        #    Strictly monotonic (uf, vf) in local rotated crease frame -> GUARANTEED 0 inverted backfaces!
+        fnx, fny = 10, 8
+        flap_t: list[list[Vector]] = []
+        flap_b: list[list[Vector]] = []
+        for iy in range(fny + 1):
+            vf = iy / fny
+            rt: list[Vector] = []
+            rb: list[Vector] = []
+            for ix in range(fnx + 1):
+                uf = ix / fnx
+                # Crease line runs diagonally from (x0 + 0.09*w, y1 - 0.44) to (x0 + 0.56*w, y1 - 0.01)
+                cx_line = (x0 + 0.09 * w) + uf * (0.47 * w)
+                cy_line = (y1 - 0.44) + uf * 0.43
+                # Flap folds forward-right (-Y, +X) cleanly away from the diagonal crease
+                # Taper flap width gently at both ends (strictly > 0.03m so zero degenerate triangles!)
+                span = 0.06 + 0.30 * math.sin(uf * math.pi)
+                fx = cx_line + vf * span * 0.46
+                fy = cy_line - vf * span * 0.88
+                # Natural pillowed cloth arch peaking right behind the folded lip
+                arch = 0.032 * math.sin(vf * math.pi) * (0.65 + 0.35 * math.sin(uf * math.pi))
+                wave = 0.008 * (math.sin(uf * 9.0 + vf * 6.0) * 0.5 + 0.5)
+                fz = mattress_top_z + 0.048 + arch + wave
+                rt.append(Vector((fx, fy, fz)))
+                rb.append(Vector((fx, fy, fz - 0.018)))
+            flap_t.append(rt)
+            flap_b.append(rb)
 
-        # Stitch all 4 perimeter edge loops cleanly (watertight closed shell!) with non-degenerate edge UVs
-        for ix in range(nx):
-            u0, u1 = ix / nx, (ix + 1) / nx
-            f0 = sub.faces.new([v_bot[0][ix], v_bot[0][ix + 1], v_top[0][ix + 1], v_top[0][ix]])
-            for lp, uv in zip(f0.loops, [(u0, 0.01), (u1, 0.01), (u1, 0.05), (u0, 0.05)]):
-                lp[uv_l].uv = uv
-            f1 = sub.faces.new([v_top[ny][ix], v_top[ny][ix + 1], v_bot[ny][ix + 1], v_bot[ny][ix]])
-            for lp, uv in zip(f1.loops, [(u0, 0.95), (u1, 0.95), (u1, 0.99), (u0, 0.99)]):
-                lp[uv_l].uv = uv
-        for iy in range(ny):
-            v0, v1 = iy / ny, (iy + 1) / ny
-            f2 = sub.faces.new([v_top[iy][0], v_top[iy + 1][0], v_bot[iy + 1][0], v_bot[iy][0]])
-            for lp, uv in zip(f2.loops, [(0.01, v0), (0.01, v1), (0.05, v1), (0.05, v0)]):
-                lp[uv_l].uv = uv
-            f3 = sub.faces.new([v_bot[iy][nx], v_bot[iy + 1][nx], v_top[iy + 1][nx], v_top[iy][nx]])
-            for lp, uv in zip(f3.loops, [(0.95, v0), (0.95, v1), (0.99, v1), (0.99, v0)]):
-                lp[uv_l].uv = uv
-
-        bmesh.ops.recalc_face_normals(sub, faces=sub.faces)
-        ensure_positive_uvs(sub)
-        tmp = bpy.data.meshes.new("_tmp_blanket")
-        sub.to_mesh(tmp)
-        sub.free()
-        bm.from_mesh(tmp)
-        bpy.data.meshes.remove(tmp)
+        _build_closed_cloth_patch(flap_t, flap_b)
 
     # --- Helper: Recessed Warm Brass Sconce Fixture (facing -Y) ---
     def add_recessed_brass_sconce(
