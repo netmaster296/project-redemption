@@ -186,6 +186,7 @@ const S_C_ATRIS_WIS16: &str = "pr_p6_c_atw16";
 const S_C_ATRIS_FSIGHT: &str = "pr_p6_c_atfs";
 const S_C_ATRIS_WSIL: &str = "pr_p6_c_atws";
 const S_C_ATRIS_OPP: &str = "pr_p6_c_atopp";
+const S_A_ATRIS_OPP: &str = "pr_p6_a_atopp";
 const S_A_ATRIS_DISM: &str = "pr_p6_a_atdism";
 const S_A_ATRIS_CYC: &str = "pr_p6_a_atcyc";
 const S_A_ATRIS_LS: &str = "pr_p6_a_at_ls";
@@ -265,13 +266,14 @@ pub const ALL_PALINDROME_RESREFS: [&str; 32] = [
     S_C_MAL_TRIUMPH,
 ];
 
-const EXTRA_PALINDROME_RESREFS: [&str; 11] = [
+const EXTRA_PALINDROME_RESREFS: [&str; 12] = [
     S_C_MAL_INT17,
     S_A_MAL_TRIUMPH,
     S_A_MAL_INT17,
     S_C_ATRIS_WIS15,
     S_C_ATRIS_WIS16,
     S_C_ATRIS_OPP,
+    S_A_ATRIS_OPP,
     S_A_ATRIS_CYC,
     S_A_SIEGE_COMMIT,
     S_C_GOTO_CYCLE,
@@ -526,6 +528,10 @@ pub struct PalindromeConvergence {
     pub siege_mask_b: u8,
     pub total_score: i32,
     pub tier: PalindromeTier,
+    /// Entry #91 #1: Live silent Nihilus Crucible plan (never surfaced as UI/spoken text!).
+    pub nihilus_crucible: NihilusCruciblePlan,
+    /// Entry #91 #2: Live Darth Sion eroding-will plan (mandatory combat, immediate death).
+    pub sion_erosion: SionErosionPlan,
     pub allied_assets: Vec<SiegeAsset>,
     pub hostile_complications: Vec<SiegeAsset>,
 }
@@ -1074,6 +1080,9 @@ pub fn evaluate_palindrome_convergence(runner: &Runner) -> PalindromeConvergence
         PalindromeTier::Catastrophic
     };
 
+    let nihilus_crucible = evaluate_nihilus_crucible(runner);
+    let sion_erosion = evaluate_sion_erosion(runner);
+
     PalindromeConvergence {
         atris_verdict,
         atris_morale_shift,
@@ -1092,6 +1101,8 @@ pub fn evaluate_palindrome_convergence(runner: &Runner) -> PalindromeConvergence
         siege_mask_b: mask_b,
         total_score,
         tier,
+        nihilus_crucible,
+        sion_erosion,
         allied_assets: allied,
         hostile_complications: hostile,
     }
@@ -1491,6 +1502,17 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
         S_C_ATRIS_OPP => {
             let not_done = (get_global(&runner.server, GLOBAL_TEL_PALINDROME) & PAL_BIT_ATRIS_DISMANTLED) == 0;
             Some(Some(i32::from(not_done && is_opposing_force(&runner.server))))
+        }
+        S_A_ATRIS_OPP => {
+            if is_opposing_force(&runner.server) {
+                record_cycle_mask_a_bit(runner, CYCLE_A_BIT_POLAR_CRUSADES);
+                if set_palindrome_bit(runner, PAL_BIT_ATRIS_DISMANTLED) {
+                    // Entry #85 / Blueprint Sec 2.1: PR_OPPOSE_FORCE is strictly alignment-orthogonal
+                    // (ZERO award_undivided_alignment and ZERO shift_alignment!).
+                    award_xp(runner, owner, 450);
+                }
+            }
+            Some(None)
         }
         S_A_ATRIS_DISM | S_A_ATRIS_CYC => {
             record_cycle_mask_a_bit(runner, CYCLE_A_BIT_POLAR_CRUSADES);
@@ -1982,7 +2004,7 @@ fn patch_atrend2(vanilla: &Dlg) -> Dlg {
             e9,
             &orig_e9,
             S_C_ATRIS_OPP,
-            S_A_ATRIS_DISM,
+            S_A_ATRIS_OPP,
             "You still think the Force is what makes a Jedi, Atris. I walked away from it at Malachor and stood upright -- look what clinging to it did to you.",
             "Atris",
             "Blasphemy! You surrendered to emptiness and call it strength while I held the last vigil of the Order!",
@@ -2312,6 +2334,10 @@ fn patch_904_kreia(vanilla: &Dlg) -> Dlg {
             Some("If you mean to cross into that dark after this room, prove your will can outlast Malachor first. Raise your blade."),
             true,
         );
+    }
+    // Entry #91 #3 HARD CREATIVE HOLD: guard post-combat Trayus Core Kreia redemption branches.
+    if TRAYUS_CORE_KREIA_REDEMPTION_HOLD {
+        return dlg;
     }
     dlg
 }
@@ -3167,12 +3193,46 @@ mod tests {
         assert!(sion.preserves_vanilla_tslrcm_erosion);
         assert!(sion.creed_erosion_ready);
 
-        // 4. Read-only `PR_OPPOSE_FORCE` gate on Act I Atris Return (`atrend2` E09)
-        let (mut r_opp, pc_opp) = test_runner("262tel", 10, 50);
-        assert_eq!(run_custom_dialogue_script(&mut r_opp, S_C_ATRIS_OPP, pc_opp), Some(Some(0)));
-        set_global(&mut r_opp, crate::torment_philosophy::GLOBAL_OPPOSE_FORCE, 1);
-        assert_eq!(run_custom_dialogue_script(&mut r_opp, S_C_ATRIS_OPP, pc_opp), Some(Some(1)));
-        assert_eq!(evaluate_forged_belief(&r_opp).creed, BeliefCreed::OpposeTheForce);
+        // 4. Read-only `PR_OPPOSE_FORCE` gate + strictly alignment-orthogonal `S_A_ATRIS_OPP` on Act I Atris Return
+        for start_align in [95u16, 5u16] {
+            let (mut r_opp, pc_opp) = test_runner("262tel", 10, start_align);
+            assert_eq!(run_custom_dialogue_script(&mut r_opp, S_C_ATRIS_OPP, pc_opp), Some(Some(0)));
+            // Without PR_OPPOSE_FORCE, S_A_ATRIS_OPP MUST be a strict no-op.
+            assert_eq!(run_custom_dialogue_script(&mut r_opp, S_A_ATRIS_OPP, pc_opp), Some(None));
+            assert_eq!(get_global(&r_opp.server, GLOBAL_TEL_PALINDROME) & PAL_BIT_ATRIS_DISMANTLED, 0);
+
+            set_global(&mut r_opp, crate::torment_philosophy::GLOBAL_OPPOSE_FORCE, 1);
+            assert_eq!(run_custom_dialogue_script(&mut r_opp, S_C_ATRIS_OPP, pc_opp), Some(Some(1)));
+            assert_eq!(evaluate_forged_belief(&r_opp).creed, BeliefCreed::OpposeTheForce);
+            assert_eq!(run_custom_dialogue_script(&mut r_opp, S_A_ATRIS_OPP, pc_opp), Some(None));
+            assert_ne!(get_global(&r_opp.server, GLOBAL_TEL_PALINDROME) & PAL_BIT_ATRIS_DISMANTLED, 0);
+            assert_ne!(get_global(&r_opp.server, GLOBAL_CYCLE_MASK_A) & CYCLE_A_BIT_POLAR_CRUSADES, 0);
+            assert_eq!(
+                r_opp.creature_of(pc_opp).unwrap().data.stats.good_evil,
+                start_align,
+                "S_A_ATRIS_OPP must NOT pull good_evil={start_align} toward center"
+            );
+            assert_eq!(
+                get_global(&r_opp.server, GLOBAL_UNDIVIDED_PTS),
+                0,
+                "S_A_ATRIS_OPP must NOT mutate PR_UNDIVIDED_PTS"
+            );
+        }
+        // Confirm `atrend2` E09 wires `S_C_ATRIS_OPP` strictly to alignment-orthogonal `S_A_ATRIS_OPP`.
+        let at2_patched = patch_dialogue_if_needed("atrend2", &synthetic_dlg("atrend2", 12, 8)).unwrap();
+        let opp_link = at2_patched.entries[9]
+            .links
+            .iter()
+            .find(|l| l.active == res(S_C_ATRIS_OPP))
+            .expect("atrend2 E09 must expose S_C_ATRIS_OPP");
+        let r_opp_open = opp_link.index as usize;
+        let e_opp_mid = at2_patched.replies[r_opp_open].links[0].index as usize;
+        let r_opp_press = at2_patched.entries[e_opp_mid].links[0].index as usize;
+        assert_eq!(
+            at2_patched.replies[r_opp_press].script,
+            res(S_A_ATRIS_OPP),
+            "atrend2 E09 [Oppose the Force] commit MUST use S_A_ATRIS_OPP, never S_A_ATRIS_DISM"
+        );
 
         // 5. Rule 12 (Anti-AI-Slop + NEVER announce the chiasmus/palindrome!) & Rule 13 (1-2 sentences)
         let banned_slop = [
@@ -3189,6 +3249,12 @@ mod tests {
             "shadow of annihilation",
         ];
         let conv = evaluate_palindrome_convergence(&r_nih);
+        assert_eq!(conv.nihilus_crucible, crucible);
+        assert_eq!(conv.sion_erosion, sion);
+        assert!(
+            !conv.tactical_briefing().to_ascii_lowercase().contains("crucible"),
+            "Entry #91 #1: Nihilus Silent Crucible must NEVER surface in tactical briefing or UI"
+        );
         let check_rule_12_13 = |label: &str, text: &str| {
             let lower = text.to_ascii_lowercase();
             for bad in banned_slop {

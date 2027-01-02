@@ -230,6 +230,7 @@ const S_C_EM_PEND: &str = "pr_em_c_pnd";
 const S_C_EM_ON_MAL: &str = "pr_em_c_mal";
 
 const S_A_EM_O1: &str = "pr_em_a_o1";
+const S_A_EM_OPP: &str = "pr_em_a_opp";
 const S_A_EM_O2: &str = "pr_em_a_o2";
 const S_A_EM_O3: &str = "pr_em_a_o3";
 const S_A_EM_O4: &str = "pr_em_a_o4";
@@ -244,7 +245,7 @@ pub const ALL_CYCLES_GLOBALS: [&str; 5] = [
     GLOBAL_EMP_OUTCOME,
 ];
 
-pub const ALL_CYCLES_RESREFS: [&str; 42] = [
+pub const ALL_CYCLES_RESREFS: [&str; 43] = [
     "pr_cyc_arch",
     "pr_emp_gate",
     DLG_CYCLES_ARCHIVE,
@@ -282,6 +283,7 @@ pub const ALL_CYCLES_RESREFS: [&str; 42] = [
     S_C_EM_PEND,
     S_C_EM_ON_MAL,
     S_A_EM_O1,
+    S_A_EM_OPP,
     S_A_EM_O2,
     S_A_EM_O3,
     S_A_EM_O4,
@@ -1455,6 +1457,20 @@ pub fn run_custom_dialogue_script(
             }
             Some(None)
         }
+        S_A_EM_OPP => {
+            if is_emperor_threshold_unlocked(&runner.server)
+                && is_opposing_force(&runner.server)
+                && get_global(&runner.server, GLOBAL_EMP_OUTCOME) == EMP_OUTCOME_PENDING
+            {
+                set_global(runner, GLOBAL_EMP_OUTCOME, EMP_OUTCOME_REFUTED_CYCLE);
+                // Entry #85 / Blueprint Sec 2.1: PR_OPPOSE_FORCE is strictly alignment-orthogonal
+                // (ZERO award_undivided_alignment and ZERO shift_alignment!).
+                award_xp(runner, owner, 2500);
+                set_journal_state(runner, JRL_EMP_EPILOGUE, 20, true);
+                set_journal_state(runner, JRL_CYCLES_ECHOES, 50, true);
+            }
+            Some(None)
+        }
         S_A_EM_O2 => {
             if is_emperor_threshold_unlocked(&runner.server)
                 && get_global(&runner.server, GLOBAL_EMP_OUTCOME) == EMP_OUTCOME_PENDING
@@ -2187,10 +2203,10 @@ pub fn build_emperor_meet_dlg() -> Dlg {
             S_A_EM_ENDGAME,
             vec![],
         ),
-        // R13 -> E14 (Commit Outcome 1 via `[Oppose the Force]`, strictly read-only `PR_OPPOSE_FORCE > 0`)
+        // R13 -> E14 (Commit Outcome 1 via `[Oppose the Force]`, strictly alignment-orthogonal `S_A_EM_OPP`)
         reply_node(
             "[Oppose the Force] Refusing the Force breaks it. I walked away from it at Malachor, and neither its will nor your empire owns me.",
-            S_A_EM_O1,
+            S_A_EM_OPP,
             vec![rlink(14)],
         ),
     ];
@@ -3025,7 +3041,7 @@ mod tests {
 
     #[test]
     fn cycles_chiasmic_belief_oppose_force_and_rules_12_13_invariants() {
-        // 1. Read-only PR_OPPOSE_FORCE gate in pr_emp_meet (`S_C_EM_OPPOSE`) + Forged Belief chronicle
+        // 1. Read-only PR_OPPOSE_FORCE gate in pr_emp_meet (`S_C_EM_OPPOSE`) + alignment-orthogonal `S_A_EM_OPP`
         let mut r = make_runner("003ebo", 18, 18);
         assert_eq!(run_custom_dialogue_script(&mut r, S_C_EM_OPPOSE, 0), Some(Some(0)));
         set_global(&mut r, crate::torment_philosophy::GLOBAL_OPPOSE_FORCE, 1);
@@ -3033,6 +3049,38 @@ mod tests {
         let snap = snapshot(&r);
         let chron = format_archive_chronicle_with_creed(&snap, evaluate_forged_belief(&r).creed);
         assert!(chron.contains("Creed: Refusal of the Force"), "chronicle must surface forged creed");
+
+        // Regression (Entry #85 / Blueprint Sec 2.1): `[Oppose the Force]` MUST NEVER center-pull
+        // pure Light (`good_evil == 95`) or pure Dark (`good_evil == 5`) or mutate `PR_UNDIVIDED_PTS`!
+        for start_align in [95u16, 5u16] {
+            let mut r_orth = make_runner("003ebo", 18, 18);
+            let pc_id = r_orth.server.party.controlled.unwrap();
+            if let Some(Thing::Creature(c)) =
+                r_orth.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(pc_id))
+            {
+                c.data.stats.good_evil = start_align;
+            }
+            set_global(&mut r_orth, GLOBAL_EMP_UNLOCK, 1);
+            // Without PR_OPPOSE_FORCE, S_A_EM_OPP MUST be a strict no-op.
+            assert_eq!(run_custom_dialogue_script(&mut r_orth, S_A_EM_OPP, pc_id), Some(None));
+            assert_eq!(get_global(&r_orth.server, GLOBAL_EMP_OUTCOME), EMP_OUTCOME_PENDING);
+
+            set_global(&mut r_orth, crate::torment_philosophy::GLOBAL_OPPOSE_FORCE, 1);
+            assert_eq!(run_custom_dialogue_script(&mut r_orth, S_A_EM_OPP, pc_id), Some(None));
+            assert_eq!(get_global(&r_orth.server, GLOBAL_EMP_OUTCOME), EMP_OUTCOME_REFUTED_CYCLE);
+            assert_eq!(
+                r_orth.creature_of(pc_id).unwrap().data.stats.good_evil,
+                start_align,
+                "S_A_EM_OPP must NOT pull good_evil={start_align} toward center"
+            );
+            assert_eq!(
+                get_global(&r_orth.server, crate::phase_a::GLOBAL_UNDIVIDED_PTS),
+                0,
+                "S_A_EM_OPP must NOT mutate PR_UNDIVIDED_PTS"
+            );
+        }
+        let emp_check = build_emperor_meet_dlg();
+        assert_eq!(emp_check.replies[13].script, res(S_A_EM_OPP));
 
         // 2. Rule 12 (Anti-AI-Slop) & Rule 13 (1-2 sentence chunking) on ALL silent archive & Emperor nodes!
         let banned_slop = [
