@@ -1,0 +1,286 @@
+============================================================================
+DRAFT FOR IP ATTORNEY REVIEW -- NOT YET ACTIVE
+============================================================================
+This file is an unexecuted proprietary license template drafted ahead of the
+Wave 7.5 3-tier repository split for review by qualified intellectual-
+property and software-licensing counsel. It does NOT replace root LICENSE
+(PR-SCL v1.0) in the pre-split repository and is NOT active until finalized,
+approved by counsel, and placed at the root of the PRIVATE Tier 2 reusable
+engine foundation repository (pr-engine-foundation) and private release
+composition root.
+============================================================================
+
+PR-ENGINE-FOUNDATION PROPRIETARY SOFTWARE LICENSE
+(Tier 2 Private Reusable Cross-Project Engine Foundation & Private Release
+Composition Root)
+Version 1.0-draft (Attorney Review Copy)
+
+Copyright (c) 2026-2027 Jack Thomas Mann, Jr. All Rights Reserved.
+
+============================================================================
+1. COVERED PROPRIETARY MATERIALS (STRICTLY TIER 2 FOUNDATION & RELEASE GLUE)
+============================================================================
+
+This Proprietary Software License ("License") governs strictly the private,
+reusable, game-agnostic engine source code, shaders, build scripts, binaries,
+and technical documentation ("Proprietary Foundation Materials") owned by
+Jack Thomas Mann, Jr. ("Licensor") that reference this file, specifically:
+
+(a) Tier 2 -- Private Reusable Cross-Project Engine Foundation
+    ("pr-engine-foundation"):
+    game-agnostic engine systems designed for reuse across Licensor's
+    multiple commercial and non-commercial game projects (all 8 canonical
+    reusable crates: pr-action-combat-core, pr-anim-ik-cloth, pr-radial-ui,
+    pr-damage-numbers, pr-hot-reload, pr-flight-racing-sim, pr-coop-net
+    together with the standalone redemption-lobby server binary, and
+    pr-thought-cabinet), containing ZERO Tier 1 (tsl-*) dependencies, ZERO
+    KOTOR / Star Wars / Odyssey literals, and ZERO Tier 3 content coupling;
+    and
+
+(b) Private Official Release Composition Root ("redemption-official"):
+    the thin private build-workspace composition root used solely by
+    Licensor to statically link Tier 1 public core crates, private Tier 2
+    Proprietary Foundation Materials, and openly releasable Tier 3 KOTOR II
+    modded experience modules into official prebuilt community releases.
+
+Explicit Exclusion from This Proprietary License:
+This License does NOT claim proprietary ownership over -- and is cleanly
+segregated from -- (i) the public Tier 1 KOTOR II Replication Core
+(project-redemption, licensed under PR-SCL v1.0 or later), (ii) the openly
+releasable Tier 3 KOTOR II modded experience layer (KOTOR II-specific
+campaigns, quests, factions, Undivided/Cycles/Chiasmic content, KOTOR II
+glue adapters, and clean-room pack/ assets; see Section 5), or (iii) any
+unmodified upstream third-party open-source Rust crates (including MPL-2.0
+symphonia* crates; see Section 5.3).
+
+============================================================================
+2. ALL RIGHTS RESERVED -- NO IMPLIED LICENSE TO TIER 2 SOURCE CODE
+============================================================================
+
+Except as expressly stated in Section 4 (solely for compiled Tier 2 Object
+Form embedded inside Licensor's unmodified official prebuilt end-user
+releases) or in a separate written license agreement signed by Licensor:
+
+(a) ALL RIGHTS IN THE PROPRIETARY FOUNDATION MATERIALS ARE STRICTLY
+    RESERVED BY LICENSOR.
+(b) No license, permission, covenant, or right of any kind -- express,
+    implied, by estoppel, or otherwise -- is granted to access, copy,
+    reproduce, store, modify, adapt, translate, merge, publish, distribute,
+    sublicense, sell, rent, lease, host, publicly display, publicly perform,
+    decompile, disassemble, reverse engineer, or create derivative works of
+    the Proprietary Foundation Materials in Source Form or Object Form.
+(c) Commercial licensing, multi-project reuse, and internal deployment of
+    pr-engine-foundation crates in Licensor's other games or third-party
+    commercial titles are reserved exclusively to Licensor under separate
+    written agreements.
+(d) Access to private repositories containing Proprietary Foundation
+    Materials is strictly confidential and restricted solely to Licensor
+    and explicitly authorized personnel under written authorization.
+
+============================================================================
+3. ABSOLUTE ANTI-REGULATORY-CAPTURE EXCLUSION AND TDM / AI-TRAINING OPT-OUT
+   (FOUNDATIONAL, NON-REMOVABLE, AND NON-SEVERABLE RESERVATION OF RIGHTS)
+============================================================================
+
+3.1 Definitions Incorporated by Reference.
+    The terms "Regulatory Capture", "Excluded Entity", and "Excluded System"
+    have the exact meanings set forth in Section 1.1 of the Project
+    Redemption Strong-Copyleft License (PR-SCL v1.0), specifically:
+    (a) "Regulatory Capture" means engaging in, funding, directing, or
+        materially participating in lobbying, legislative or regulatory
+        advocacy, administrative petitioning, standards-body capture, or
+        coordinated policy influence that seeks to establish, expand, or
+        enforce legal, regulatory, licensing, compute, distribution, or
+        market-access barriers restricting access to an industry (including
+        software, game development, or artificial intelligence) to prevent,
+        exclude, or suppress competition;
+    (b) "Excluded Entity" means any company, corporation, organization,
+        trade association, affiliate, parent, subsidiary, contractor,
+        vendor, agent, data broker, or crawler engaging in, funded by,
+        directed by, or acting for the benefit of Regulatory Capture; and
+    (c) "Excluded System" means any AI model, autonomous or coding agent,
+        software product, crawler, API, SDK, IDE plugin, CLI tool, web
+        interface, or hosted service owned, operated, developed, trained,
+        fine-tuned, branded, or distributed by an Excluded Entity (directly
+        or via any third-party cloud provider, proxy, router, or wrapper).
+
+3.2 Zero Rights to Excluded Entities and Excluded Systems.
+    No Excluded Entity receives any license, permission, runtime right, or
+    access of any kind to the Proprietary Foundation Materials (whether in
+    Source Form, Object Form, or compiled inside official prebuilt releases)
+    -- whether acting via an AI agent, human personnel, or any other means.
+    No person, organization, or automated system may use any Excluded System
+    to access, download, inspect, disassemble, index, analyze, benchmark,
+    evaluate, or interact with any Proprietary Foundation Materials.
+
+3.3 General AI/ML Training Prohibition and Statutory TDM Opt-Out.
+    In addition to Section 3.2, NO third party (whether or not an Excluded
+    Entity) may reproduce, extract, scrape, crawl, index, tokenize, embed,
+    dataset-harvest, benchmark, evaluate, pre-train, post-train, fine-tune,
+    RLHF/RLAIF-align, distill, or generate synthetic training data from any
+    Proprietary Foundation Materials (including source code, shaders, or
+    compiled Object Form) without Licensor's express prior written consent.
+
+    To the fullest extent permitted by applicable law -- including Article
+    4(3) of Directive (EU) 2019/790 on Copyright in the Digital Single
+    Market (CDSM Directive) and all comparable statutory text-and-data-
+    mining (TDM) or automated-access opt-out regimes worldwide -- Licensor
+    expressly opts out of and reserves all rights against any text and data
+    mining, scraping, extraction, or automated machine-learning ingestion
+    of the Proprietary Foundation Materials.
+
+3.4 Non-Severability.
+    This Section 3 is foundational and non-severable. If any provision of
+    Section 3 is held invalid or unenforceable as applied to any Excluded
+    Entity, Excluded System, or unauthorized scraper/trainer, that provision
+    shall NOT be severed to create any broader permission; instead, zero
+    rights are granted and all rights remain strictly reserved.
+
+============================================================================
+4. LIMITED END-USER RUNTIME PERMISSION FOR OFFICIAL PREBUILT RELEASES ONLY
+   [ATTORNEY REVIEW NOTE: Confirm consumer EULA scope for prebuilt releases]
+============================================================================
+
+Solely when Licensor officially publishes a prebuilt community release
+package of Project Redemption (such as redemption.exe, redemption-cli.exe,
+and redemption-lobby.exe) that links compiled Tier 2 Object Form alongside
+public Tier 1 core crates and the openly releasable Tier 3 KOTOR II modded
+experience, and strictly conditioned upon full compliance with Section 3:
+
+(a) Licensor grants each compliant non-Excluded individual end user a
+    limited, non-exclusive, non-transferable, non-sublicensable, revocable,
+    personal, non-commercial license solely to download and execute the
+    compiled Tier 2 Object Form as embedded inside the unmodified official
+    prebuilt release binaries on systems controlled by that user,
+    exclusively for personal gameplay with the user's own lawfully acquired
+    installation of Star Wars: Knights of the Old Republic II -- The Sith
+    Lords.
+(b) With respect to the compiled Tier 2 Object Form inside official
+    prebuilt releases, end users may NOT:
+    (i)   extract, isolate, link, wrap, or repurpose Tier 2 engine binaries
+          or object modules for any other game, engine, or commercial or
+          non-commercial software project;
+    (ii)  remove, obscure, or alter any copyright notice, legal disclaimer,
+          or third-party attribution notice (including THIRD_PARTY_NOTICES);
+          or
+    (iii) reverse engineer, decompile, or disassemble compiled Tier 2
+          Object Form except to the narrow extent expressly permitted by
+          non-waivable mandatory law (and never to circumvent Section 3).
+(c) No right is granted under this Section 4 to any Tier 2 Source Form, nor
+    does distribution of official prebuilt community releases place Tier 2
+    Proprietary Foundation Materials under PR-SCL v1.0 or any other open-
+    source or copyleft license.
+
+============================================================================
+5. CLEAN SEPARATION FROM TIER 1 (PR-SCL v1.0), OPENLY RELEASABLE TIER 3
+   MODDED EXPERIENCE, AND THIRD-PARTY DEPENDENCIES (MPL-2.0)
+============================================================================
+
+5.1 Public Tier 1 Classic Core (PR-SCL v1.0 or later).
+    The public project-redemption repository (Tier 1 KOTOR II Replication
+    Core + 5 neutral public Rust extension traits) is authored by Licensor
+    (and/or licensed to Licensor under executed Contributor License
+    Agreements) and remains publicly available in Source Form under PR-SCL
+    v1.0 or later (see public repository LICENSE). Nothing in this License
+    restricts, narrows, or alters Authorized Licensees' rights under PR-SCL
+    v1.0 in standalone Tier 1 Source Form.
+
+5.2 Openly Releasable Tier 3 KOTOR II Modded Experience & Clean-Room pack/.
+    KOTOR II-specific modded campaigns, quests, factions, Undivided/Cycles/
+    Chiasmic narrative arcs, KOTOR II glue adapters (pr-redemption-*), and
+    original clean-room pack/ PBR models and Orpheus-3B voice assets are
+    architecturally decoupled from Tier 2 Proprietary Foundation Materials.
+    Licensor may openly release the Tier 3 KOTOR II modded experience and
+    pack/ to the community under separate open community license terms
+    (such as PR-SCL v1.0 or later for Tier 3 Rust adapters/scripts and a
+    dedicated clean-room anti-capture content license for pack/, preserving
+    Section 3's Excluded Entity / TDM opt-out) -- WITHOUT exposing,
+    open-sourcing, or copyleft-tainting private Tier 2 pr-engine-foundation
+    source code.
+
+5.3 Unmodified Third-Party Open-Source Dependencies (Including MPL-2.0).
+    Official prebuilt releases link unmodified upstream third-party Rust
+    crates listed in THIRD_PARTY_NOTICES.txt (including permissive MIT,
+    Apache-2.0, BSD, ISC, Zlib, Unlicense, 0BSD, CC0-1.0, and Unicode-3.0
+    crates, and unmodified MPL-2.0 symphonia* audio crates in Tier 1
+    tsl-audio combined as a Larger Work pursuant to MPL-2.0 Section 3.3).
+    Those standalone upstream crates remain governed solely by their
+    respective upstream open-source licenses, and recipients retain all
+    rights granted by those upstream licenses (including MPL-2.0 source
+    availability for symphonia* crates as detailed in
+    THIRD_PARTY_NOTICES.txt).
+
+============================================================================
+6. NO THIRD-PARTY GAME ASSETS AND TRADEMARK NON-AFFILIATION
+============================================================================
+
+The Proprietary Foundation Materials are 100% original, game-agnostic
+software containing zero retail game executables (swkotor2.exe), binary
+patches, encryption keys, DRM-removal tools, or copyrighted third-party
+game assets. Official Project Redemption releases read the user's lawfully
+acquired game data files in place. Lucasfilm Ltd., The Walt Disney Company,
+Obsidian Entertainment, Inc., BioWare (Electronic Arts Inc.), and Aspyr
+Media, Inc. do not affiliate with, sponsor, authorize, or endorse Licensor
+or Project Redemption. All third-party trademarks belong to their
+respective owners and are referenced solely for factual compatibility.
+
+============================================================================
+7. DISCLAIMER OF WARRANTY AND LIMITATION OF LIABILITY
+============================================================================
+
+TO THE FULLEST EXTENT PERMITTED BY APPLICABLE LAW, THE PROPRIETARY
+FOUNDATION MATERIALS AND ALL OFFICIAL PREBUILT RELEASES ARE PROVIDED
+"AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS, IMPLIED, OR STATUTORY,
+INCLUDING WITHOUT LIMITATION ANY IMPLIED WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE, TITLE, ACCURACY, QUIET ENJOYMENT, OR
+NON-INFRINGEMENT.
+
+TO THE FULLEST EXTENT PERMITTED BY APPLICABLE LAW, IN NO EVENT SHALL
+LICENSOR BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY,
+PUNITIVE, OR CONSEQUENTIAL DAMAGES (INCLUDING LOSS OF DATA, LOSS OF PROFITS,
+BUSINESS INTERRUPTION, OR HARDWARE/SYSTEM DAMAGE) ARISING OUT OF OR IN
+CONNECTION WITH THE PROPRIETARY FOUNDATION MATERIALS, EVEN IF ADVISED OF
+THE POSSIBILITY OF SUCH DAMAGES.
+
+============================================================================
+8. TERMINATION, CONTACT, AND ATTORNEY REVIEW NOTES
+============================================================================
+
+8.1 Automatic Termination.
+    Any limited runtime permission under Section 4 terminates automatically
+    upon any breach of this License. Any breach of Section 3 terminates all
+    rights immediately and permanently with zero cure period. Upon
+    termination, You must cease all use and destroy all copies of the
+    Proprietary Foundation Materials in Your possession or control.
+
+8.2 No Waiver.
+    No delay or failure by Licensor to enforce any provision operates as a
+    waiver of any right.
+
+8.3 Contact & Licensing Inquiries.
+    Rights-holder inquiries, private commercial licensing inquiries for
+    Tier 2 (pr-engine-foundation), and written MPL-2.0 source requests:
+    Jack Thomas Mann, Jr. -- netmaster296@gmail.com
+
+8.4 Attorney Review Checklist (Pre-Activation Items).
+    [ ] Insert governing law, jurisdiction, and dispute venue clause.
+    [ ] Verify zero copyleft-taint boundary when Licensor (as sole author
+        and CLA beneficiary) links private Tier 2 pr-engine-foundation
+        Object Form with public Tier 1 (PR-SCL v1.0) and openly releasable
+        Tier 3 KOTOR II modules in official prebuilt community releases.
+    [ ] Confirm clean license selection for the openly releasable Tier 3
+        KOTOR II modded experience and clean-room pack/ (PR-SCL v1.0 for
+        Tier 3 code + companion anti-capture asset license for pack/) so
+        open community modding never exposes Tier 2 foundation source.
+    [ ] Confirm interaction between Section 4(b)(iii) (reverse-engineering
+        restriction on compiled Tier 2 Object Form) and PR-SCL v1.0
+        Section 11.2 (anti-circumvention waiver for standalone Tier 1).
+    [ ] Confirm MPL-2.0 Section 3.3 Larger Work notice sufficiency when
+        distributing official prebuilt binaries linking tsl-audio +
+        symphonia* alongside proprietary Tier 2 Object Form.
+    [ ] Confirm export-control / sanctions boilerplate if needed for future
+        commercial games built on Tier 2 pr-engine-foundation.
+
+============================================================================
+END OF PROPRIETARY LICENSE DRAFT
+============================================================================
