@@ -1039,15 +1039,11 @@ pub fn choose_jedi_support_action<W: World + TalentFacts + ?Sized>(
         });
     }
 
-    // Dark-leaning caster (or caster without Heal known) injured -> Drain Life / Death Field
-    // against an organic, non-Force-immune target within cast range!
-    let knows_party_heal = known
-        .iter()
-        .any(|k| PARTY_HEAL_SPELLS.contains(&k.spell_id));
+    // Dark-leaning caster (or any injured caster when PartyHeal above was unknown/unaffordable)
+    // sustains self via Drain Life / Death Field against an organic, non-Force-immune target!
     let dark_leaning = i32::from(w.alignment(s)) <= DARK_LEANING_ALIGNMENT_MAX;
     if caster_hp > 0
         && caster_hp_ratio <= ctx.config.heal_hp_ratio
-        && !knows_party_heal
         && (dark_leaning || known.iter().any(|k| SELF_DRAIN_HEAL_SPELLS.contains(&k.spell_id)))
         && let Some(target) = ctx.target
         && !target.is_droid
@@ -1560,6 +1556,28 @@ mod tests {
             choose_jedi_support_action(&dark, 20, &dark_ctx).unwrap(),
             ClassicSupportAction::CastForcePower {
                 spell_id: spell_id::DEATH_FIELD,
+                target_id: 100,
+                class_slot: 0,
+                reason: ClassicCastReason::DarkSelfSustain,
+            }
+        );
+
+        // Dark-leaning Consular knowing BOTH unaffordable Cure (30 FP) and affordable Drain Life
+        // (20 FP) at 22 FP cleanly falls through to Drain Life self-sustain!
+        let mut dark_both = MockSupportWorld::kreia(vec![
+            spell_id::CURE,
+            spell_id::DRAIN_LIFE,
+            spell_id::FORCE_LIGHTNING,
+        ]);
+        dark_both.alignment = 10;
+        dark_both.hp = 55;
+        dark_both.fp = 22; // Cure costs 30 (unaffordable), Drain Life costs 20 (affordable)
+        let dark_both_ctx =
+            ClassicSupportContext::jedi_support(healthy_party(), Some(organic_foe(9.0)));
+        assert_eq!(
+            choose_jedi_support_action(&dark_both, 20, &dark_both_ctx).unwrap(),
+            ClassicSupportAction::CastForcePower {
+                spell_id: spell_id::DRAIN_LIFE,
                 target_id: 100,
                 class_slot: 0,
                 reason: ClassicCastReason::DarkSelfSustain,

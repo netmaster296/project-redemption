@@ -170,6 +170,8 @@ pub struct SupportSpellSpec {
     pub is_aoe: bool,
     /// Whether this spell pushes/knocks back close-range melee rushers (boosted when crowded).
     pub is_close_knockback: bool,
+    /// Whether chest armor restricts casting this spell (KOTOR II `spells.2da` `ForbidItemMask = 0x003f`).
+    pub restricted_by_armor: bool,
 }
 
 impl SupportSpellSpec {
@@ -482,18 +484,13 @@ impl JediSupportAiController {
             return self.decide_non_force_grenadier(caster, allies, primary_enemy);
         }
 
-        // Armor restriction blocks Force casting when no spells bypass armor -> clean weapon fallback.
-        if caster.armor_restricts_force {
-            return ConsularTacticalDecision::FallbackWeaponAttack {
-                target_sim_id: primary_enemy.sim_id,
-            };
-        }
-
         let safe_fp = if caster.fp.is_finite() && caster.fp > 0.0 {
             caster.fp
         } else {
             0.0
         };
+        let armor_restricted = caster.armor_restricts_force;
+        let max_heal_range = effective_spell_range(self.config.max_standoff_m, DEFAULT_MAX_STANDOFF_M);
 
         // While cast GCD is active, NEVER charge into melee -- hold/reposition into safe mid-range!
         if self.cast_gcd_s > 0.0 {
@@ -501,9 +498,13 @@ impl JediSupportAiController {
         }
 
         // --- Priority 0: Urgent Party Triage (<= 40% HP or Fallen Ally Revitalize) ---
-        if let Some(urgent_ally) =
-            most_injured_ally(caster, allies, self.config.urgent_heal_hp_ratio)
-            && let Some(heal) = self.best_ready_spell(known_spells, safe_fp, |s| {
+        if let Some(urgent_ally) = most_injured_ally(
+            caster,
+            allies,
+            self.config.urgent_heal_hp_ratio,
+            max_heal_range,
+        ) && let Some(heal) =
+            self.best_ready_spell(known_spells, safe_fp, armor_restricted, |s| {
                 s.kind == SupportSpellKind::PartyHeal
             })
         {
@@ -514,10 +515,11 @@ impl JediSupportAiController {
                 fp_cost: heal.fp_cost,
             };
         }
-        if let Some(fallen_id) = first_fallen_ally(caster.sim_id, allies)
-            && let Some(revive) = self.best_ready_spell(known_spells, safe_fp, |s| {
-                s.kind == SupportSpellKind::ReviveAlly
-            })
+        if let Some(fallen_id) = first_fallen_ally(caster, allies, max_heal_range)
+            && let Some(revive) =
+                self.best_ready_spell(known_spells, safe_fp, armor_restricted, |s| {
+                    s.kind == SupportSpellKind::ReviveAlly
+                })
         {
             self.commit_cast(&revive);
             return ConsularTacticalDecision::CastPartyHeal {
@@ -528,19 +530,14 @@ impl JediSupportAiController {
         }
 
         // --- Priority 1: Proactive Party Buffs (Engage + Pre-Expiry Refresh, Zero Double-Cast) ---
+        // Slotless generic PartyBuffs (`buff_slots == [0, 0, 0]`) are ignored so they never loop.
         let refresh_lead = sanitize_non_negative_f32(self.config.buff_refresh_lead_s);
-        if let Some(buff) = self.best_ready_spell(known_spells, safe_fp, |s| {
+        if let Some(buff) = self.best_ready_spell(known_spells, safe_fp, armor_restricted, |s| {
             if s.kind != SupportSpellKind::PartyBuff {
                 return false;
             }
-            let mut has_slot = false;
-            for slot in s.covered_buff_slots() {
-                has_slot = true;
-                if self.buff_remaining_s(slot) <= refresh_lead {
-                    return true;
-                }
-            }
-            !has_slot
+            s.covered_buff_slots()
+                .any(|slot| self.buff_remaining_s(slot) <= refresh_lead)
         }) {
             self.commit_cast(&buff);
             return ConsularTacticalDecision::CastPartyBuff {
@@ -551,10 +548,12 @@ impl JediSupportAiController {
         }
 
         // --- Priority 2: Reactive Party Heals (<= 65% HP) & Dark Self-Sustain ---
-        if let Some(injured_ally) = most_injured_ally(caster, allies, self.config.heal_hp_ratio)
-            && let Some(heal) = self.best_ready_spell(known_spells, safe_fp, |s| {
-                s.kind == SupportSpellKind::PartyHeal
-            })
+        if let Some(injured_ally) =
+            most_injured_ally(caster, allies, self.config.heal_hp_ratio, max_heal_range)
+            && let Some(heal) =
+                self.best_ready_spell(known_spells, safe_fp, armor_restricted, |s| {
+                    s.kind == SupportSpellKind::PartyHeal
+                })
         {
             self.commit_cast(&heal);
             return ConsularTacticalDecision::CastPartyHeal {
@@ -564,23 +563,22 @@ impl JediSupportAiController {
             };
         }
 
-        let knows_party_heal = known_spells
-            .iter()
-            .any(|s| s.kind == SupportSpellKind::PartyHeal);
+        // Dark-leaning or injured caster sustains via Drain Life / Death Field whenever PartyHeal
+        // above did not fire (unknown, unaffordable, or on cooldown).
         let dark_leaning = caster.alignment <= 45;
         if caster.hp > 0
             && caster.hp_ratio() <= self.config.heal_hp_ratio
-            && !knows_party_heal
             && (dark_leaning
                 || known_spells
                     .iter()
                     .any(|s| s.kind == SupportSpellKind::SelfDrainHeal))
             && let Some(organic_target) =
                 pick_best_drain_target(caster.pos, &live_enemies, self.config.max_standoff_m)
-            && let Some(drain) = self.best_ready_spell(known_spells, safe_fp, |s| {
-                s.kind == SupportSpellKind::SelfDrainHeal
-                    && s.affects_enemy(organic_target.is_droid)
-            })
+            && let Some(drain) =
+                self.best_ready_spell(known_spells, safe_fp, armor_restricted, |s| {
+                    s.kind == SupportSpellKind::SelfDrainHeal
+                        && s.affects_enemy(organic_target.is_droid)
+                })
         {
             let d = dist_2d(caster.pos, organic_target.pos);
             if d <= effective_spell_range(drain.max_range_m, self.config.max_standoff_m) {
@@ -606,13 +604,15 @@ impl JediSupportAiController {
         let target_dist = dist_2d(caster.pos, cast_target.pos);
         let nearby_count = count_enemies_near(cast_target.pos, &live_enemies, 6.0);
         let crowded = target_dist < self.config.min_standoff_m;
+        let fp_ratio = caster.fp_ratio();
+        let low_fp_thr = self.config.low_fp_siphon_ratio;
 
-        // First check whether the caster can afford ANY applicable hostile spell at all (ignoring
-        // temporary per-spell cooldowns): if completely OOM for every applicable spell, fall back
-        // cleanly to basic weapon attack; if affordable but briefly on per-spell CD, hold mid-range!
+        // Check whether the caster has ANY currently applicable, armor-legal, affordable hostile
+        // spell (strictly excluding Force Breach vs. unbuffed targets and Drain Force above the
+        // low-FP siphon threshold).
         let any_affordable_hostile = known_spells.iter().any(|s| {
-            is_hostile_kind(s.kind)
-                && s.affects_enemy(cast_target.is_droid)
+            is_hostile_spell_applicable(s, cast_target, fp_ratio, low_fp_thr)
+                && !(armor_restricted && s.restricted_by_armor)
                 && s.fp_cost.is_finite()
                 && s.fp_cost >= 0.0
                 && s.fp_cost <= safe_fp
@@ -623,11 +623,12 @@ impl JediSupportAiController {
             };
         }
 
-        // Pick best ready hostile spell matching target type, cluster size, and crowding.
+        // Pick best ready, armor-legal hostile spell matching target type, cluster size, & crowding.
         if let Some(spell) = self.pick_hostile_spell(
             known_spells,
             safe_fp,
-            caster.fp_ratio(),
+            armor_restricted,
+            fp_ratio,
             cast_target,
             nearby_count,
             crowded,
@@ -644,8 +645,11 @@ impl JediSupportAiController {
             };
         }
 
-        // Affordable spells exist but are momentarily on per-spell cooldown -> hold safe mid-range!
-        self.hold_mid_range_decision(caster, allies, cast_target)
+        // GCD is already 0.0 and every applicable hostile spell is on per-spell cooldown -> clean
+        // weapon fallback instead of wasting FP on Breach/Drain Force or idling.
+        ConsularTacticalDecision::FallbackWeaponAttack {
+            target_sim_id: cast_target.sim_id,
+        }
     }
 
     fn decay_timers(&mut self, dt: f32) {
@@ -665,7 +669,10 @@ impl JediSupportAiController {
         });
     }
 
-    fn is_spell_ready(&self, spec: &SupportSpellSpec, fp: f32) -> bool {
+    fn is_spell_ready(&self, spec: &SupportSpellSpec, fp: f32, armor_restricted: bool) -> bool {
+        if armor_restricted && spec.restricted_by_armor {
+            return false;
+        }
         if !spec.fp_cost.is_finite() || spec.fp_cost < 0.0 || spec.fp_cost > fp {
             return false;
         }
@@ -680,12 +687,13 @@ impl JediSupportAiController {
         &self,
         known_spells: &[SupportSpellSpec],
         fp: f32,
+        armor_restricted: bool,
         mut predicate: impl FnMut(&SupportSpellSpec) -> bool,
     ) -> Option<SupportSpellSpec> {
         known_spells
             .iter()
             .copied()
-            .filter(|s| self.is_spell_ready(s, fp) && predicate(s))
+            .filter(|s| self.is_spell_ready(s, fp, armor_restricted) && predicate(s))
             .max_by(|a, b| {
                 a.priority_score
                     .cmp(&b.priority_score)
@@ -693,18 +701,22 @@ impl JediSupportAiController {
             })
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn pick_hostile_spell(
         &self,
         known_spells: &[SupportSpellSpec],
         fp: f32,
+        armor_restricted: bool,
         fp_ratio: f32,
         target: SupportEnemySnapshot,
         nearby_count: usize,
         crowded: bool,
     ) -> Option<SupportSpellSpec> {
+        let low_fp_thr = self.config.low_fp_siphon_ratio;
+
         // 1. Dispel active enemy Force protections first.
         if target.has_force_buffs
-            && let Some(sp) = self.best_ready_spell(known_spells, fp, |s| {
+            && let Some(sp) = self.best_ready_spell(known_spells, fp, armor_restricted, |s| {
                 s.kind == SupportSpellKind::DispelBuffs && s.affects_enemy(target.is_droid)
             })
         {
@@ -713,8 +725,8 @@ impl JediSupportAiController {
 
         // 2. Low-FP siphon (Drain Force) on organic foes so Consulars stay casting relentlessly.
         if !target.is_droid
-            && fp_ratio <= self.config.low_fp_siphon_ratio
-            && let Some(sp) = self.best_ready_spell(known_spells, fp, |s| {
+            && fp_ratio <= low_fp_thr
+            && let Some(sp) = self.best_ready_spell(known_spells, fp, armor_restricted, |s| {
                 s.kind == SupportSpellKind::ResourceSiphon && s.affects_enemy(false)
             })
         {
@@ -723,20 +735,21 @@ impl JediSupportAiController {
 
         // 3. Dedicated Anti-Droid powers against mechanical foes!
         if target.is_droid {
-            if let Some(sp) = self.best_ready_spell(known_spells, fp, |s| {
+            if let Some(sp) = self.best_ready_spell(known_spells, fp, armor_restricted, |s| {
                 s.kind == SupportSpellKind::AntiMechanical && s.affects_enemy(true)
             }) {
                 return Some(sp);
             }
-            // Fall through to any droid-capable AoE / CC / Offensive spell (e.g. Lightning, Wave).
-            return self.best_ready_spell(known_spells, fp, |s| {
-                is_hostile_kind(s.kind) && s.affects_enemy(true)
+            // Fall through ONLY to applicable droid-capable powers (never DispelBuffs vs. unbuffed
+            // droids or ResourceSiphon!).
+            return self.best_ready_spell(known_spells, fp, armor_restricted, |s| {
+                is_hostile_spell_applicable(s, target, fp_ratio, low_fp_thr)
             });
         }
 
         // 4. Crowded by a melee rusher (< min_standoff_m): prioritize knockback / immediate CC!
         if crowded
-            && let Some(sp) = self.best_ready_spell(known_spells, fp, |s| {
+            && let Some(sp) = self.best_ready_spell(known_spells, fp, armor_restricted, |s| {
                 (s.is_close_knockback || s.kind == SupportSpellKind::CrowdControl)
                     && s.affects_enemy(false)
             })
@@ -746,7 +759,7 @@ impl JediSupportAiController {
 
         // 5. Organic CC opener on un-controlled targets (AoE preferred when 2+ foes clustered).
         if !target.crowd_controlled
-            && let Some(sp) = self.best_ready_spell(known_spells, fp, |s| {
+            && let Some(sp) = self.best_ready_spell(known_spells, fp, armor_restricted, |s| {
                 s.kind == SupportSpellKind::CrowdControl && s.affects_enemy(false)
             })
         {
@@ -755,7 +768,7 @@ impl JediSupportAiController {
 
         // 6. Multi-target AoE burst when 2+ enemies are clustered.
         if nearby_count >= 2
-            && let Some(sp) = self.best_ready_spell(known_spells, fp, |s| {
+            && let Some(sp) = self.best_ready_spell(known_spells, fp, armor_restricted, |s| {
                 s.kind == SupportSpellKind::OffensiveAoE && s.affects_enemy(false)
             })
         {
@@ -764,15 +777,16 @@ impl JediSupportAiController {
 
         // 7. Debuff opener (`Plague` / `Affliction` / `Slow` / `Scream`) on un-debuffed foe.
         if !target.debuffed
-            && let Some(sp) = self.best_ready_spell(known_spells, fp, |s| {
+            && let Some(sp) = self.best_ready_spell(known_spells, fp, armor_restricted, |s| {
                 s.kind == SupportSpellKind::Debuff && s.affects_enemy(false)
             })
         {
             return Some(sp);
         }
 
-        // 8. Sustained offensive Force power (AoE or single-target, then any remaining hostile).
-        if let Some(sp) = self.best_ready_spell(known_spells, fp, |s| {
+        // 8. Sustained offensive Force power (AoE or single-target, then any remaining applicable
+        //    hostile power -- strictly excluding unbuffed DispelBuffs & full-FP ResourceSiphon!).
+        if let Some(sp) = self.best_ready_spell(known_spells, fp, armor_restricted, |s| {
             matches!(
                 s.kind,
                 SupportSpellKind::OffensiveAoE
@@ -783,8 +797,8 @@ impl JediSupportAiController {
             return Some(sp);
         }
 
-        self.best_ready_spell(known_spells, fp, |s| {
-            is_hostile_kind(s.kind) && s.affects_enemy(false)
+        self.best_ready_spell(known_spells, fp, armor_restricted, |s| {
+            is_hostile_spell_applicable(s, target, fp_ratio, low_fp_thr)
         })
     }
 
@@ -942,6 +956,25 @@ const fn is_hostile_kind(kind: SupportSpellKind) -> bool {
     )
 }
 
+#[inline]
+fn is_hostile_spell_applicable(
+    spec: &SupportSpellSpec,
+    target: SupportEnemySnapshot,
+    fp_ratio: f32,
+    low_fp_siphon_ratio: f32,
+) -> bool {
+    if !is_hostile_kind(spec.kind) || !spec.affects_enemy(target.is_droid) {
+        return false;
+    }
+    match spec.kind {
+        SupportSpellKind::DispelBuffs => target.has_force_buffs,
+        SupportSpellKind::ResourceSiphon => {
+            !target.is_droid && fp_ratio.is_finite() && fp_ratio <= low_fp_siphon_ratio
+        }
+        _ => true,
+    }
+}
+
 fn collect_live_enemies(
     caster_pos: [f32; 3],
     enemies: &[SupportEnemySnapshot],
@@ -1005,10 +1038,21 @@ fn count_enemies_near(center: [f32; 3], live: &[SupportEnemySnapshot], radius_m:
         .count()
 }
 
+#[inline]
+fn ally_in_heal_range(caster: &SupportCasterSnapshot, ally: &SupportAllySnapshot, max_range_m: f32) -> bool {
+    if ally.sim_id == caster.sim_id {
+        return true;
+    }
+    pos_is_finite(ally.pos)
+        && dist_2d(caster.pos, ally.pos) <= max_range_m
+        && (ally.pos[2] - caster.pos[2]).abs() <= MAX_CAST_VERTICAL_DELTA_M
+}
+
 fn most_injured_ally(
     caster: &SupportCasterSnapshot,
     allies: &[SupportAllySnapshot],
     threshold_ratio: f32,
+    max_range_m: f32,
 ) -> Option<u32> {
     let thr = if threshold_ratio.is_finite() {
         threshold_ratio.clamp(0.0, 1.0)
@@ -1022,6 +1066,9 @@ fn most_injured_ally(
             caster_present = true;
         }
         if !a.alive || !a.conscious || a.hp <= 0 || a.max_hp <= 0 {
+            continue;
+        }
+        if !ally_in_heal_range(caster, a, max_range_m) {
             continue;
         }
         let ratio = a.hp_ratio();
@@ -1058,10 +1105,18 @@ fn most_injured_ally(
     best.map(|(id, _, _)| id)
 }
 
-fn first_fallen_ally(caster_sim_id: u32, allies: &[SupportAllySnapshot]) -> Option<u32> {
+fn first_fallen_ally(
+    caster: &SupportCasterSnapshot,
+    allies: &[SupportAllySnapshot],
+    max_range_m: f32,
+) -> Option<u32> {
     allies
         .iter()
-        .filter(|a| a.sim_id != caster_sim_id && (!a.conscious || !a.alive))
+        .filter(|a| {
+            a.sim_id != caster.sim_id
+                && (!a.conscious || !a.alive)
+                && ally_in_heal_range(caster, a, max_range_m)
+        })
         .min_by(|a, b| {
             b.is_leader
                 .cmp(&a.is_leader)
@@ -1116,6 +1171,44 @@ pub fn kotor2_effective_fp_cost(
         1.0
     };
     (f32::from(base_cost) * align_mult * mult).round().max(1.0)
+}
+
+/// Returns `true` when retail KOTOR II `data/2DA.bif -> spells.2da` sets `ForbidItemMask = 0x003f`
+/// (restricted by chest armor) for `spell_id`, and `false` for `0x0000` armor-legal powers.
+#[must_use]
+pub const fn kotor2_spell_restricted_by_armor(spell_id: u16) -> bool {
+    matches!(
+        spell_id,
+        8 | 11
+            | 15
+            | 17
+            | 18
+            | 19
+            | 20
+            | 22
+            | 24
+            | 25
+            | 33
+            | 34
+            | 35
+            | 36
+            | 37
+            | 38
+            | 41
+            | 43
+            | 44
+            | 48
+            | 138
+            | 139
+            | 140
+            | 153
+            | 154
+            | 155
+            | 167..=172
+            | 173..=175
+            | 177
+            | 180
+    )
 }
 
 /// Converts a single verified retail KOTOR II [`ForceSpellMeta`] entry into a generic
@@ -1442,24 +1535,32 @@ pub fn kotor2_spell_to_support_spec(
         affects_mechanical,
         is_aoe,
         is_close_knockback,
+        restricted_by_armor: kotor2_spell_restricted_by_armor(meta.spell_id),
     })
 }
 
 /// Translates a companion's raw retail KOTOR II `spells.2da` known power IDs into a deduplicated
-/// highest-tier-per-chain [`SupportSpellSpec`] repertoire ready for [`JediSupportAiController::tick`].
+/// [`SupportSpellSpec`] repertoire ready for [`JediSupportAiController::tick`].
+///
+/// Deduplicates by `(chain, restricted_by_armor)` so an armor-legal lower tier (such as `Stasis 29`
+/// or `Affliction 7`) is retained alongside an armor-restricted higher tier (`Stasis Field 44` or
+/// `Plague 38`), letting armored Consulars fall back seamlessly while unarmored casters still
+/// pick the higher-priority tier first.
 #[must_use]
 pub fn kotor2_known_spells_from_ids(
     known_spell_ids: &[u16],
     caster_alignment: i32,
     fp_cost_mult: f32,
 ) -> Vec<SupportSpellSpec> {
-    let mut best_by_chain: HashMap<ForcePowerChain, &'static ForceSpellMeta> = HashMap::new();
+    let mut best_by_chain_and_armor: HashMap<(ForcePowerChain, bool), &'static ForceSpellMeta> =
+        HashMap::new();
     for &id in known_spell_ids {
         let Some(meta) = lookup_force_spell(id) else {
             continue;
         };
-        best_by_chain
-            .entry(meta.chain)
+        let key = (meta.chain, kotor2_spell_restricted_by_armor(meta.spell_id));
+        best_by_chain_and_armor
+            .entry(key)
             .and_modify(|cur| {
                 if meta.tier > cur.tier {
                     *cur = meta;
@@ -1468,7 +1569,7 @@ pub fn kotor2_known_spells_from_ids(
             .or_insert(meta);
     }
 
-    let mut out: Vec<SupportSpellSpec> = best_by_chain
+    let mut out: Vec<SupportSpellSpec> = best_by_chain_and_armor
         .into_values()
         .filter_map(|m| kotor2_spell_to_support_spec(m, caster_alignment, fp_cost_mult))
         .collect();
@@ -1856,6 +1957,202 @@ mod tests {
         assert_eq!(
             imm_ctrl.tick(2.5, &kreia_caster([0.0, 0.0, 0.0], 200.0), &buff_kit, &healthy_allies(), &[boss]),
             ConsularTacticalDecision::FallbackWeaponAttack { target_sim_id: 503 }
+        );
+    }
+
+    #[test]
+    fn armored_consular_casts_forbid_mask_zero_powers_and_retains_legal_lower_tiers() {
+        let mut ctrl = JediSupportAiController::default();
+        // Mix of armor-restricted (36 Master Valor, 37 Master Speed, 44 Stasis Field, 25 Force Storm)
+        // and armor-legal (135 Force Barrier, 134 Master Heal, 29 Stasis, 26 Force Wave, 7 Affliction).
+        let spells = kotor2_known_spells_from_ids(&[36, 37, 135, 134, 46, 29, 44, 25, 26, 7, 38], 50, 1.0);
+        // Verify deduplication retains BOTH Stasis (29, legal) and Stasis Field (44, restricted),
+        // while still deduplicating Stun (46) into Stasis (29)!
+        assert!(spells.iter().any(|s| s.spell_id == 29 && !s.restricted_by_armor));
+        assert!(spells.iter().any(|s| s.spell_id == 44 && s.restricted_by_armor));
+        assert!(!spells.iter().any(|s| s.spell_id == 46));
+        assert!(spells.iter().any(|s| s.spell_id == 7 && !s.restricted_by_armor));
+        assert!(spells.iter().any(|s| s.spell_id == 38 && s.restricted_by_armor));
+
+        let mut armored = kreia_caster([0.0, 0.0, 0.0], 200.0);
+        armored.armor_restricts_force = true;
+        let mut allies = healthy_allies();
+        let foe = enemy(601, [10.0, 0.0, 0.0]);
+
+        // 1. Skips armor-restricted Valor (36) & Speed (37) -> casts armor-legal Force Barrier (135)!
+        assert!(matches!(
+            ctrl.tick(0.05, &armored, &spells, &allies, &[foe]),
+            ConsularTacticalDecision::CastPartyBuff { spell_id: 135, .. }
+        ));
+
+        // 2. Exile hurt -> casts armor-legal Master Heal (134)!
+        allies[0].hp = 45;
+        assert!(matches!(
+            ctrl.tick(2.5, &armored, &spells, &allies, &[foe]),
+            ConsularTacticalDecision::CastPartyHeal { spell_id: 134, target_sim_id: 10, .. }
+        ));
+
+        // 3. Exile healed -> skips Stasis Field (44) and casts retained armor-legal Stasis (29)!
+        allies[0].hp = 150;
+        assert!(matches!(
+            ctrl.tick(2.5, &armored, &spells, &allies, &[foe]),
+            ConsularTacticalDecision::CastOffensiveOrCc { spell_id: 29, target_sim_id: 601, .. }
+        ));
+
+        // 4. Target now CC'd -> skips Storm (25) & Plague (38), casts armor-legal Affliction (7) or Wave (26)!
+        let mut cc_foe = foe;
+        cc_foe.crowd_controlled = true;
+        let d4 = ctrl.tick(2.5, &armored, &spells, &allies, &[cc_foe]);
+        assert!(
+            matches!(d4, ConsularTacticalDecision::CastOffensiveOrCc { spell_id: 7 | 26, .. }),
+            "armored Consular must cast armor-legal Affliction (7) or Force Wave (26), got {:?}",
+            d4
+        );
+
+        // 5. If ALL known powers are armor-restricted, cleanly falls back to weapon attack!
+        let mut only_restricted_ctrl = JediSupportAiController::default();
+        let restricted_only = kotor2_known_spells_from_ids(&[36, 37, 25, 44], 50, 1.0);
+        assert_eq!(
+            only_restricted_ctrl.tick(0.05, &armored, &restricted_only, &allies, &[foe]),
+            ConsularTacticalDecision::FallbackWeaponAttack { target_sim_id: 601 }
+        );
+    }
+
+    #[test]
+    fn no_wasted_breach_or_full_fp_drain_force_and_range_z_gated_heals() {
+        // 1. Unbuffed target + primary attack on CD + Force Breach (19) & Drain Force (155) ready
+        //    at full FP -> MUST fall back cleanly to FallbackWeaponAttack, NEVER burning FP!
+        let mut ctrl = JediSupportAiController::default();
+        let kit = kotor2_known_spells_from_ids(&[25, 19, 155], 50, 1.0);
+        let caster = kreia_caster([0.0, 0.0, 0.0], 220.0); // 100% FP
+        let allies = healthy_allies();
+        let foe = enemy(701, [10.0, 0.0, 0.0]); // unbuffed (`has_force_buffs == false`)
+
+        // Cast 1: fires Force Storm (25, CD = 6.0 s, GCD = 2.2 s).
+        assert!(matches!(
+            ctrl.tick(0.05, &caster, &kit, &allies, &[foe]),
+            ConsularTacticalDecision::CastOffensiveOrCc { spell_id: 25, .. }
+        ));
+        // After 2.5 s: GCD is 0, Storm still on 3.5 s CD, Breach & Drain Force are ready but
+        // NOT applicable -> MUST return FallbackWeaponAttack!
+        assert_eq!(
+            ctrl.tick(2.5, &caster, &kit, &allies, &[foe]),
+            ConsularTacticalDecision::FallbackWeaponAttack { target_sim_id: 701 }
+        );
+
+        // Same check vs. an unbuffed droid when Destroy Droid is on CD and Force Breach is ready!
+        let mut droid_ctrl = JediSupportAiController::default();
+        let droid_kit = kotor2_known_spells_from_ids(&[13, 19, 155], 50, 1.0);
+        let mut droid = enemy(702, [10.0, 0.0, 0.0]);
+        droid.is_droid = true;
+        assert!(matches!(
+            droid_ctrl.tick(0.05, &caster, &droid_kit, &allies, &[droid]),
+            ConsularTacticalDecision::CastOffensiveOrCc { spell_id: 13, .. }
+        ));
+        assert_eq!(
+            droid_ctrl.tick(2.5, &caster, &droid_kit, &allies, &[droid]),
+            ConsularTacticalDecision::FallbackWeaponAttack { target_sim_id: 702 }
+        );
+
+        // 2. Injured / fallen allies 30 m away or on another Z-deck (> 4.5 m) MUST NOT trigger
+        //    wasted in-place heal or revive loops!
+        let mut heal_ctrl = JediSupportAiController::default();
+        let heal_kit = kotor2_known_spells_from_ids(&[134, 175, 44], 70, 1.0);
+        let far_and_deck_allies = vec![
+            SupportAllySnapshot {
+                sim_id: 10,
+                pos: [30.0, 0.0, 0.0], // 30 m out of range
+                hp: 20,
+                max_hp: 150,
+                is_leader: true,
+                alive: true,
+                conscious: true,
+            },
+            SupportAllySnapshot {
+                sim_id: 11,
+                pos: [2.0, 0.0, 7.0], // another Z-deck (7 m > 4.5 m)
+                hp: 0,
+                max_hp: 120,
+                is_leader: false,
+                alive: false,
+                conscious: false,
+            },
+            SupportAllySnapshot {
+                sim_id: 20,
+                pos: [0.0, 0.0, 0.0],
+                hp: 120,
+                max_hp: 120,
+                is_leader: false,
+                alive: true,
+                conscious: true,
+            },
+        ];
+        assert!(
+            matches!(
+                heal_ctrl.tick(0.05, &caster, &heal_kit, &far_and_deck_allies, &[foe]),
+                ConsularTacticalDecision::CastOffensiveOrCc { spell_id: 44, .. }
+            ),
+            "out-of-range / off-deck injured/fallen allies must not trigger wasted in-place heal loops"
+        );
+    }
+
+    #[test]
+    fn dark_self_sustain_works_with_unaffordable_heal_and_slotless_buff_never_loops() {
+        // 1. Injured Dark Consular knows BOTH Cure (10 -> 45 FP at Dark alignment) AND Drain Life
+        //    (15 -> 19 FP at Dark alignment). At 25 FP, Cure is unaffordable -> casts Drain Life!
+        let mut ctrl = JediSupportAiController::default();
+        let kit = kotor2_known_spells_from_ids(&[10, 15, 35], 10, 1.0);
+        let mut dark = kreia_caster([0.0, 0.0, 0.0], 25.0);
+        dark.alignment = 10;
+        dark.hp = 55; // 45.8% <= 65%
+        let mut allies = healthy_allies();
+        allies[1].hp = 55;
+        let foe = enemy(801, [9.0, 0.0, 0.0]);
+        assert!(matches!(
+            ctrl.tick(0.05, &dark, &kit, &allies, &[foe]),
+            ConsularTacticalDecision::CastPartyHeal { spell_id: 15, target_sim_id: 801, .. }
+        ));
+
+        // 2. Slotless generic PartyBuff (`buff_slots == [0, 0, 0]`) must NEVER loop every GCD!
+        let mut slotless_ctrl = JediSupportAiController::default();
+        let slotless_kit = vec![
+            SupportSpellSpec {
+                spell_id: 999,
+                kind: SupportSpellKind::PartyBuff,
+                buff_slots: [0, 0, 0],
+                priority_score: 1000,
+                fp_cost: 10.0,
+                cooldown_s: 0.0,
+                buff_duration_s: 20.0,
+                max_range_m: 14.0,
+                affects_organic: false,
+                affects_mechanical: false,
+                is_aoe: true,
+                is_close_knockback: false,
+                restricted_by_armor: false,
+            },
+            SupportSpellSpec {
+                spell_id: 44,
+                kind: SupportSpellKind::CrowdControl,
+                buff_slots: [0, 0, 0],
+                priority_score: 900,
+                fp_cost: 20.0,
+                cooldown_s: 4.0,
+                buff_duration_s: 0.0,
+                max_range_m: 14.0,
+                affects_organic: true,
+                affects_mechanical: false,
+                is_aoe: true,
+                is_close_knockback: false,
+                restricted_by_armor: false,
+            },
+        ];
+        assert!(
+            matches!(
+                slotless_ctrl.tick(0.05, &kreia_caster([0.0, 0.0, 0.0], 200.0), &slotless_kit, &healthy_allies(), &[foe]),
+                ConsularTacticalDecision::CastOffensiveOrCc { spell_id: 44, .. }
+            ),
+            "slotless PartyBuff must be ignored rather than looping every GCD"
         );
     }
 }

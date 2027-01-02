@@ -519,6 +519,7 @@ pub use crate::jedi_support_ai::{
     NPC_AISTYLE_PARTY_STATIONARY, NPC_AISTYLE_PARTY_SUPPORT, SupportAllySnapshot,
     SupportCasterSnapshot, SupportEnemySnapshot, SupportSpellKind, SupportSpellSpec,
     is_jedi_support_style, kotor2_effective_fp_cost, kotor2_known_spells_from_ids,
+    kotor2_spell_restricted_by_armor,
 };
 
 #[cfg(test)]
