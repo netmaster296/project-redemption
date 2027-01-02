@@ -1252,7 +1252,7 @@ impl PlayUi {
             let mut w = crate::dialog_camera_host::CameraWorld::new(&self.sim, scene, play.as_deref(), &mut t.cam.object, (b.speaker, b.listener));
             b.control(&mut w, dt, &tsl_render::camera_dialog_ctl::Overrides::default());
             if let Some(v) = t.cam.object.view() {
-                t.camera = Some(v);
+                t.camera = Some(clamp_dialog_camera_head_clearance(&self.sim, scene, play.as_deref(), b, v));
             }
         }
         let commands = std::mem::take(&mut self.sim.runner.server.cutscene.camera);
@@ -2012,6 +2012,48 @@ impl PlayUi {
                     scene.set_stunt_model(inst, None);
                 }
                 self.dialog_animations(scene);
+                // Entry #88 #17: if a computer console script left `usecomplp` (0x2789) or `usecomp`
+                // (0x278d) playing on the PC outside DLG `AnimList`, clear it cleanly on dialog close
+                // so the Exile never gets stuck typing in mid-air!
+                let pc = self.active_leader();
+                if pc != INVALID {
+                    let stuck_typing = self
+                        .sim
+                        .runner
+                        .server
+                        .state(pc)
+                        .is_some_and(|s| matches!(s.motion.animation, 0x2789 | 0x278d))
+                        || self
+                            .sim
+                            .runner
+                            .thing(pc)
+                            .is_some_and(|th| matches!(th.object().animation, 0x2789 | 0x278d));
+                    if stuck_typing {
+                        if let Some(tsl_sim::area::Thing::Creature(c)) = self
+                            .sim
+                            .runner
+                            .server
+                            .area
+                            .as_mut()
+                            .and_then(|a| a.objects.get_mut(&ObjectId(pc)))
+                            && matches!(c.data.object.animation, 0x2789 | 0x278d)
+                        {
+                            c.data.object.animation = 10000;
+                        }
+                        let st = self.sim.runner.server.state_mut(pc);
+                        st.actions.nodes.retain(|n| {
+                            !(n.kind == tsl_nwscript::commands::actions::kind::PLAY_ANIMATION
+                                && matches!(n.int(0) as u32, 0x2789 | 0x278d))
+                        });
+                        if matches!(st.motion.animation, 0x2789 | 0x278d) {
+                            st.motion.animation = 10000;
+                            st.motion.anim_serial = st.motion.anim_serial.wrapping_add(1);
+                        }
+                        if let Some(inst) = self.sim.instance_of_object(pc) {
+                            scene.client_sync(inst, 10000, 1.0);
+                        }
+                    }
+                }
             }
             None => println!("ui: CloseDialog's animation reset not run: the area of {}'s creatures was unloaded before the window was told", t.resref),
         }
@@ -2197,7 +2239,7 @@ impl PlayUi {
 
     /// The host over the viewer (dialog_host.rs) for one standalone call; its lines printed, then what it wrote down
     /// (`what` names the call), then a window error.
-    fn with_dialog_host(&mut self, scene: &mut Scene, play: Option<&mut Play>, what: &str, f: impl FnOnce(&mut tsl_render::ingame_dialog::InGameDialog, &mut crate::dialog_host::DialogHost)) {
+    fn with_dialog_host(&mut self, scene: &mut Scene, mut play: Option<&mut Play>, what: &str, f: impl FnOnce(&mut tsl_render::ingame_dialog::InGameDialog, &mut crate::dialog_host::DialogHost)) {
         self.ensure_dialog_tables(scene);
         let subtitles = self.options.feedback_bit(crate::client_options::feedback::SUBTITLES);
         let Some(Talking { gui, panel, cam, .. }) = self.talk.as_mut() else { return };
@@ -2206,7 +2248,7 @@ impl PlayUi {
             dialog: &mut self.dialog,
             world: &mut self.world,
             scene,
-            play,
+            play: play.as_deref_mut(),
             player: &self.player,
             tokens: &self.tokens,
             tables: self.dialog_tables.as_ref(),
@@ -2243,7 +2285,11 @@ impl PlayUi {
         if let Some(t) = self.talk.as_mut()
             && let Some(v) = t.cam.object.view()
         {
-            t.camera = Some(v);
+            let clamped = match t.cam.behaviour.as_ref() {
+                Some(b) => clamp_dialog_camera_head_clearance(&self.sim, scene, play.as_deref(), b, v),
+                None => v,
+            };
+            t.camera = Some(clamped);
         }
         // The video effect the camera code asked for.
         let effects = self.talk.as_mut().map(|t| std::mem::take(&mut t.cam.effects)).unwrap_or_default();
@@ -3724,19 +3770,32 @@ impl PlayUi {
         // When Redeemed Action Combat is actively live, yield Redeemed's real-time combat keys
         // directly to `RedeemedPlaytest` without stealing KOTOR II's sacred RPG shortcuts
         // (`F4` QuickSave, `F5` QuickLoad, `Tab` Switch Party, `Esc` Options, `U/I/P/J/K/L/M/O`).
-        if self.sim.redeemed_live_active {
-            if self.redeemed_combat_engaged
-                && matches!(
-                    key,
-                    KeyCode::KeyV
-                        | KeyCode::Space
-                        | KeyCode::KeyQ
-                        | KeyCode::KeyE
-                        | KeyCode::KeyX
-                        | KeyCode::KeyR
-                        | KeyCode::KeyF
-                )
+        // Entry #94 #1: allow looting containers/corpses in combat when pressing `E` directly in
+        // front of a lootable container/remains so combat never blocks mid-fight looting!
+        if self.sim.redeemed_live_active && self.redeemed_combat_engaged {
+            if key == KeyCode::KeyE
+                && self.hide_vanilla_hud
+                && let Some(cand) = self.best_interactable(play)
+                && matches!(cand.kind, InteractKind::Placeable { id } if matches!(
+                    self.sim.runner.thing(id),
+                    Some(tsl_sim::Thing::Placeable(p)) if p.has_inventory != 0
+                ))
             {
+                if let Some(line) = self.use_door_ahead(play) {
+                    println!("ui: {line}");
+                }
+                return true;
+            }
+            if matches!(
+                key,
+                KeyCode::KeyV
+                    | KeyCode::Space
+                    | KeyCode::KeyQ
+                    | KeyCode::KeyE
+                    | KeyCode::KeyX
+                    | KeyCode::KeyR
+                    | KeyCode::KeyF
+            ) {
                 return false;
             }
         }
@@ -4734,6 +4793,41 @@ fn location_ahead(position: [f32; 3], orientation: [f32; 3], metres: f32) -> ([f
     ([position[0] + x * metres, position[1] + y * metres, position[2]], [-x, -y, 0.0])
 }
 
+/// How far from the PC an untargeted wheel mine looks for a locked, untrapped, closed door to go on.
+const MINE_AUTO_DOOR_REACH: f32 = 4.0;
+
+/// The object and point a wheel-used mine (`use_mine_item`) is set on, as AIActionSetMine's object 1 and
+/// floats 2..4: the HUD target when it is a door or placeable (retail's target-the-door "Set Mine"); else the
+/// nearest locked, untrapped, closed door within `MINE_AUTO_DOOR_REACH` (106per's welded BlastDoor only opens
+/// through a mine's blast attempt on the door itself); else the floor at the PC's feet (the PC as the target
+/// object: the set takes its position).
+pub(crate) fn mine_placement_target(runner: &tsl_sim::script::Runner, pc: u32, hud_target: Option<u32>) -> (u32, [f32; 3]) {
+    use tsl_sim::area::Thing;
+    let pc_pos = runner.thing(pc).map_or([0.0; 3], |t| t.object().position());
+    if let Some(t) = hud_target.filter(|&t| t != pc)
+        && let Some(thing @ (Thing::Door(_) | Thing::Placeable(_))) = runner.thing(t)
+    {
+        return (t, thing.object().position());
+    }
+    let near_door = runner.server.area.as_ref().and_then(|area| {
+        area.objects
+            .iter()
+            .filter_map(|(id, thing)| match thing {
+                Thing::Door(d) if d.locked != 0 && d.trap_flag == 0 && d.current_open_state == 0 => {
+                    let p = d.object.position();
+                    let d2 = (p[0] - pc_pos[0]).powi(2) + (p[1] - pc_pos[1]).powi(2) + (p[2] - pc_pos[2]).powi(2);
+                    (d2 <= MINE_AUTO_DOOR_REACH * MINE_AUTO_DOOR_REACH).then_some((d2, id.0, p))
+                }
+                _ => None,
+            })
+            .min_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)))
+    });
+    match near_door {
+        Some((_, id, p)) => (id, p),
+        None => (pc, pc_pos),
+    }
+}
+
 /// The object with this tag (case-insensitive) nearest to `near` in the area: `--drive call=...(#TAG)`; None without one.
 fn nearest_tagged(r: &tsl_sim::script::Runner, near: u32, tag: &str) -> Option<u32> {
     let (id, note) = nearest_tagged_noted(r, near, tag);
@@ -4893,6 +4987,459 @@ mod census_harness_tests {
         let (at, _) = location_ahead([0.0; 3], [3.0, 4.0, 0.0], 5.0);
         assert!((at[0] - 3.0).abs() < 1e-6 && (at[1] - 4.0).abs() < 1e-6);
         assert_eq!(location_ahead([1.0, 2.0, 3.0], [0.0, 1.0, 0.0], 0.0), ([1.0, 2.0, 3.0], [0.0, 1.0, 0.0]));
+    }
+}
+
+#[cfg(test)]
+mod mine_target_tests {
+    use super::mine_placement_target;
+    use tsl_sim::area::Thing;
+    use tsl_world::ObjectId;
+
+    const PC: u32 = 0x10;
+    const BLAST_DOOR: u32 = 0x20;
+    const FAR_DOOR: u32 = 0x21;
+    const CRATE: u32 = 0x22;
+
+    fn at(x: f32, y: f32) -> [u32; 3] {
+        [x.to_bits(), y.to_bits(), 9.0f32.to_bits()]
+    }
+
+    /// 106per: T3-M4 at (0, 0), the welded BlastDoor (locked, no trap, closed) 2 m away, another locked door 10 m
+    /// away and a crate 1.5 m away.
+    fn runner() -> tsl_sim::script::Runner {
+        let mut r = tsl_sim::script::Runner::new(
+            tsl_sim::server::Server::blank_for_test(),
+            tsl_nwscript::nss::Definitions { functions: Vec::new(), constants: Vec::new(), engine_types: Vec::new() },
+        );
+        let masks = tsl_walkmesh::MaterialMasks { walkable: 0, walk_check: 0, line_of_sight: 0, all: 0 };
+        let wm = tsl_walkmesh::Area::new(&tsl_formats::lyt::Layout::default(), tsl_walkmesh::SurfaceMaterials::from_masks(masks), |_| Ok(None)).unwrap();
+        let mut area = tsl_sim::area::Area::new(tsl_world::Area::new(ObjectId(1)), wm);
+        let mut t3 = tsl_world::Creature::new(ObjectId(PC));
+        t3.object.position = at(0.0, 0.0);
+        let door = |id: u32, x: f32| {
+            let mut d = tsl_world::Door::new(ObjectId(id));
+            d.object.position = at(x, 0.0);
+            d.locked = 1;
+            d
+        };
+        let mut crate_ = tsl_world::Placeable::new(ObjectId(CRATE));
+        crate_.object.position = at(0.0, 1.5);
+        for (id, thing) in [
+            (PC, Thing::Creature(Box::new(tsl_sim::area::Creature { data: t3, pathfind: tsl_walkmesh::Walker::new(PC, 0.4, 0.4, 1.8) }))),
+            (BLAST_DOOR, Thing::Door(Box::new(door(BLAST_DOOR, 2.0)))),
+            (FAR_DOOR, Thing::Door(Box::new(door(FAR_DOOR, 10.0)))),
+            (CRATE, Thing::Placeable(Box::new(crate_))),
+        ] {
+            area.list.push(ObjectId(id));
+            area.objects.insert(ObjectId(id), thing);
+        }
+        r.server.area = Some(area);
+        r
+    }
+
+    #[test]
+    fn a_targeted_door_or_placeable_takes_the_mine() {
+        let r = runner();
+        assert_eq!(mine_placement_target(&r, PC, Some(FAR_DOOR)), (FAR_DOOR, [10.0, 0.0, 9.0]), "the HUD's door target, however far");
+        assert_eq!(mine_placement_target(&r, PC, Some(CRATE)), (CRATE, [0.0, 1.5, 9.0]), "the HUD's placeable target");
+    }
+
+    #[test]
+    fn an_untargeted_mine_goes_on_the_nearest_locked_door_in_reach() {
+        let r = runner();
+        // No target (or the PC itself targeted): the BlastDoor 2 m away, never the floor (the 106per softlock).
+        assert_eq!(mine_placement_target(&r, PC, None), (BLAST_DOOR, [2.0, 0.0, 9.0]));
+        assert_eq!(mine_placement_target(&r, PC, Some(PC)), (BLAST_DOOR, [2.0, 0.0, 9.0]));
+    }
+
+    #[test]
+    fn with_no_door_in_reach_the_mine_goes_on_the_floor_at_the_pc() {
+        let mut r = runner();
+        for id in [BLAST_DOOR, FAR_DOOR] {
+            if let Some(Thing::Door(d)) = r.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(id)) {
+                d.trap_flag = 1; // already trapped: the set would not consume the mine
+            }
+        }
+        assert_eq!(mine_placement_target(&r, PC, None), (PC, [0.0, 0.0, 9.0]));
+        // An open door is no softlock either.
+        let mut r = runner();
+        if let Some(Thing::Door(d)) = r.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(BLAST_DOOR)) {
+            d.current_open_state = 1;
+        }
+        assert_eq!(mine_placement_target(&r, PC, None), (PC, [0.0, 0.0, 9.0]));
+    }
+}
+
+/// Horizontal footprint radius (metres) of a placeable's `.pwk` walkmesh relative to its centre
+/// (clamped to `[0.0, 3.5]`), used by `best_interactable` so wide floor consoles such as the
+/// Peragus Central Controller never self-occlude or fall out of reach on gamepad `A` (Entry #92).
+pub(crate) fn placeable_pwk_radius<W>(area: &tsl_sim::area::Area<W>, id: ObjectId, center: Vec3) -> f32 {
+    let Some(tsl_sim::area::ObjectWalkmesh::Placeable(Some(bwm))) = area.walkmeshes.get(&id) else {
+        return 0.0;
+    };
+    let mut max_r2 = 0.0f32;
+    for v in &bwm.vertices {
+        let (dx, dy) = if bwm.mesh_type != 0 {
+            (v[0] - center.x, v[1] - center.y)
+        } else {
+            (v[0] + bwm.position[0], v[1] + bwm.position[1])
+        };
+        let r2 = dx * dx + dy * dy;
+        if r2.is_finite() && r2 > max_r2 {
+            max_r2 = r2;
+        }
+    }
+    max_r2.sqrt().clamp(0.0, 3.5)
+}
+
+/// Minimum 3D clearance (metres) between a dynamic conversation camera and a talker's head so
+/// close-standing companions (e.g. Kreia, Entry #88 #16) never clip their face/hood into the lens.
+const MIN_DIALOG_SPEAKER_HEAD_CLEARANCE: f32 = 0.72;
+const MIN_DIALOG_LISTENER_HEAD_CLEARANCE: f32 = 0.48;
+
+fn dialog_talker_head_pos(sim: &PlaySim, scene: &Scene, play: Option<&Play>, id: u32) -> Option<Vec3> {
+    if id == INVALID {
+        return None;
+    }
+    if let Some(inst_idx) = sim.instance_of_object(id)
+        && let Some(inst) = scene.instances.get(inst_idx)
+    {
+        for hook in ["camerahook", "headhook"] {
+            if let Some(node) = inst.model.nodes.iter().position(|n| n.name.eq_ignore_ascii_case(hook))
+                && let Some(m) = inst.world.get(node)
+            {
+                return Some(m.w_axis.truncate());
+            }
+        }
+    }
+    let base = match play {
+        Some(p) if id == sim.pc => Some(p.player.pos),
+        _ => sim.position(id),
+    }?;
+    Some(base + Vec3::new(0.0, 0.0, 1.62))
+}
+
+/// Pure geometric clamp enforcing minimum head clearance for dynamic conversation cameras
+/// (`angle != PLACED`), pulling back along `-view.forward()` when inside the speaker's face/hood
+/// and nudging laterally away from the listener's head on tight over-the-shoulder angles, clamped
+/// against an optional walkmesh LOS callback so the camera never backs through a solid wall.
+pub(crate) fn clamp_camera_head_clearance_pure(
+    mut view: Camera,
+    speaker_head: Option<Vec3>,
+    listener_head: Option<Vec3>,
+    mut los_clear: impl FnMut(Vec3, Vec3) -> bool,
+) -> Camera {
+    let fwd = view.forward();
+    if fwd.length_squared() < 1e-6 {
+        return view;
+    }
+    if let Some(sh) = speaker_head {
+        let cur_dist = (view.position - sh).length();
+        if cur_dist < MIN_DIALOG_SPEAKER_HEAD_CLEARANCE {
+            let need = (MIN_DIALOG_SPEAKER_HEAD_CLEARANCE - cur_dist) + 0.04;
+            let mut best = view.position;
+            // Step back in increments along `-fwd` up to `need`, stopping before any wall hit.
+            for step in 1..=8 {
+                let frac = step as f32 / 8.0;
+                let cand = view.position - fwd * (need * frac);
+                if los_clear(sh, cand) {
+                    best = cand;
+                } else {
+                    break;
+                }
+            }
+            view.position = best;
+        }
+    }
+    if let Some(lh) = listener_head {
+        let diff = view.position - lh;
+        let cur_dist = diff.length();
+        if cur_dist < MIN_DIALOG_LISTENER_HEAD_CLEARANCE {
+            let right = view.right();
+            let preferred = if diff.dot(right) >= 0.0 { right } else { -right };
+            let target_r = MIN_DIALOG_LISTENER_HEAD_CLEARANCE + 0.04;
+            let anchor = speaker_head.unwrap_or(lh);
+            for side in [preferred, -preferred] {
+                let along = diff.dot(side);
+                let perp_sq = (diff - side * along).length_squared();
+                let need_along = (target_r * target_r - perp_sq).max(0.0).sqrt();
+                let push = (need_along - along).max(0.0);
+                let cand = view.position + side * push;
+                if los_clear(anchor, cand) {
+                    view.position = cand;
+                    break;
+                }
+            }
+        }
+    }
+    view
+}
+
+fn clamp_dialog_camera_head_clearance(
+    sim: &PlaySim,
+    scene: &Scene,
+    play: Option<&Play>,
+    behaviour: &tsl_render::camera_dialog_ctl::CameraDialog,
+    view: Camera,
+) -> Camera {
+    if behaviour.angle == tsl_render::camera_dialog_ctl::PLACED {
+        return view;
+    }
+    let speaker_head = dialog_talker_head_pos(sim, scene, play, behaviour.speaker);
+    let listener_head = dialog_talker_head_pos(sim, scene, play, behaviour.listener);
+    let area = sim.runner.server.area.as_ref();
+    clamp_camera_head_clearance_pure(view, speaker_head, listener_head, |from, to| {
+        area.is_none_or(|a| a.walkmesh.clear_line_of_sight(from.to_array(), to.to_array()).is_ok_and(|r| r.is_ok()))
+    })
+}
+
+impl PlayUi {
+    /// Activates a usable placeable (container, corpse/body bag, computer console, workbench).
+    /// Entry #94 #1: during active combat, unlocked untrapped inventory containers/remains within
+    /// reach open immediately via `tsl_sim::items::open_container` so combat movement/evade inputs
+    /// cannot cancel the 0.5 s `AIActionUseObject` wait before the loot window appears!
+    fn activate_placeable_interact(&mut self, play: &Play, id: u32) -> Option<String> {
+        if self.hide_vanilla_hud && crate::play_input::PlayInput::can_security_unlock(&self.sim, id) {
+            return Some(self.input.unlock_message(&mut self.sim, id, false));
+        }
+        let pc = self.active_leader();
+        let in_combat = self.redeemed_combat_engaged
+            || self.input.combat_mode
+            || (pc != INVALID && tsl_sim::combat::in_combat(&self.sim.runner, pc));
+        if in_combat && pc != INVALID {
+            let instant_loot_ok = self.sim.runner.server.area.as_ref().is_some_and(|area| {
+                let Some(tsl_sim::Thing::Placeable(p)) = area.objects.get(&ObjectId(id)) else {
+                    return false;
+                };
+                if p.useable == 0
+                    || p.has_inventory == 0
+                    || p.locked != 0
+                    || p.trap_flag != 0
+                    || self.sim.runner.server.open_containers.contains(&id)
+                {
+                    return false;
+                }
+                let pos = Vec3::from(p.object.position());
+                let at = play.player.pos;
+                let dist_center = (pos - at).truncate().length();
+                let dist_use = tsl_sim::use_range::placeable_use(&self.sim.runner, pc, id)
+                    .map_or(dist_center, |(pt, _, _)| (Vec3::from(pt) - at).truncate().length());
+                dist_center.min(dist_use) <= 4.2
+            });
+            if instant_loot_ok {
+                let opened = tsl_sim::items::open_container(&mut self.sim.runner, id, pc);
+                if matches!(opened, Some(tsl_items::container::Opened::Window { .. })) {
+                    self.sim.runner.post_script_event(
+                        pc,
+                        id,
+                        tsl_sim::events::script_event::USED,
+                        Vec::new(),
+                    );
+                    return Some(format!("ui: combat loot opened container {id:#x} immediately"));
+                }
+            }
+        }
+        self.input.act(&mut self.sim, id)
+    }
+}
+
+#[cfg(test)]
+mod peragus_engine_fx_ui_tests {
+    use super::{
+        MIN_DIALOG_LISTENER_HEAD_CLEARANCE, MIN_DIALOG_SPEAKER_HEAD_CLEARANCE,
+        clamp_camera_head_clearance_pure, placeable_pwk_radius,
+    };
+    use glam::Vec3;
+    use tsl_render::camera::Camera;
+    use tsl_world::ObjectId;
+
+    #[test]
+    fn wide_console_pwk_radius_captures_central_controller_footprint() {
+        let masks = tsl_walkmesh::MaterialMasks { walkable: 0, walk_check: 0, line_of_sight: 0, all: 0 };
+        let wm = tsl_walkmesh::Area::new(
+            &tsl_formats::lyt::Layout::default(),
+            tsl_walkmesh::SurfaceMaterials::from_masks(masks),
+            |_| Ok(None),
+        )
+        .unwrap();
+        let mut area = tsl_sim::area::Area::new(tsl_world::Area::new(ObjectId(1)), wm);
+        let console_id = ObjectId(0x90);
+        let pwk = tsl_formats::bwm::Walkmesh {
+            mesh_type: 0,
+            use_positions: [[0.0, 2.0, 0.0], [0.0, -2.0, 0.0]],
+            world_use_positions: [[0.0; 3]; 2],
+            position: [0.0; 3],
+            vertices: vec![[-1.6, -1.6, 0.0], [1.6, -1.6, 0.0], [1.6, 1.6, 0.0], [-1.6, 1.6, 0.0]],
+            faces: Vec::new(),
+            materials: Vec::new(),
+            normals: Vec::new(),
+            distances: Vec::new(),
+            aabbs: Vec::new(),
+            aabb_root: 0,
+            adjacency: Vec::new(),
+            edges: Vec::new(),
+            perimeters: Vec::new(),
+        };
+        area.walkmeshes.insert(console_id, tsl_sim::area::ObjectWalkmesh::Placeable(Some(pwk)));
+        let r = placeable_pwk_radius(&area, console_id, Vec3::new(10.0, 20.0, 0.0));
+        assert!(
+            (r - (1.6f32 * 1.6 + 1.6 * 1.6).sqrt()).abs() < 1e-3,
+            "Central Controller .pwk radius should measure ~2.26 m, got {r}"
+        );
+    }
+
+    #[test]
+    fn kreia_close_dialog_camera_is_pushed_clear_of_her_face_without_wall_clip() {
+        let kreia_head = Vec3::new(0.0, 0.0, 1.62);
+        let exile_head = Vec3::new(0.0, 0.65, 1.62);
+        // 1. Camera clipped 0.25 m from Kreia's face looking straight at her: must pull back >= 0.72 m.
+        let clipped = Camera::looking_at(Vec3::new(0.0, 0.25, 1.62), kreia_head);
+        let fixed = clamp_camera_head_clearance_pure(clipped.clone(), Some(kreia_head), Some(exile_head), |_, _| true);
+        let dist_speaker = (fixed.position - kreia_head).length();
+        assert!(
+            dist_speaker >= MIN_DIALOG_SPEAKER_HEAD_CLEARANCE,
+            "camera must back out to >= {MIN_DIALOG_SPEAKER_HEAD_CLEARANCE} m from Kreia's face, got {dist_speaker:.3}"
+        );
+        let dist_listener = (fixed.position - exile_head).length();
+        assert!(
+            dist_listener >= MIN_DIALOG_LISTENER_HEAD_CLEARANCE,
+            "camera must also stay clear of listener head (>= {MIN_DIALOG_LISTENER_HEAD_CLEARANCE} m), got {dist_listener:.3}"
+        );
+
+        // 2. Normal shot already 1.4 m away is left completely unchanged.
+        let normal = Camera::looking_at(Vec3::new(0.4, 1.4, 1.65), kreia_head);
+        let unchanged = clamp_camera_head_clearance_pure(normal.clone(), Some(kreia_head), Some(exile_head), |_, _| true);
+        assert_eq!(unchanged.position, normal.position);
+
+        // 3. Wall at Y = 0.50 m prevents backing through the wall.
+        let walled = clamp_camera_head_clearance_pure(clipped, Some(kreia_head), None, |_, to| to.y <= 0.50);
+        assert!(walled.position.y <= 0.50 + 1e-4, "camera must never pull behind a wall: {:?}", walled.position);
+        assert!(walled.position.y > 0.25, "camera should still back out as far as room LOS permits");
+    }
+
+    #[test]
+    fn central_controller_console_pwk_reach_and_combat_looting_work_live_on_101per() {
+        use super::InteractKind;
+        use super::conversation_window_tests::session;
+        use tsl_render::overlay::Overlay;
+        use winit::keyboard::KeyCode;
+
+        let Some(mut s) = session("101per_fx") else { return };
+        s.ui.sim.redeemed_live_active = true;
+        s.ui.set_hide_vanilla_hud(true);
+
+        // 1. Entry #92: find a usable console in 101per (Adm_Console or MedCom), give it a wide
+        // 2.0 m Central Controller .pwk base, place the player 4.0 m from center (beyond old 3.8 m
+        // cutoff) but at its .pwk use point facing it -> best_interactable must pick it cleanly!
+        let console_info = s.ui.sim.runner.server.area.as_ref().and_then(|area| {
+            area.list.iter().find_map(|&oid| {
+                if let Some(tsl_sim::Thing::Placeable(p)) = area.objects.get(&oid)
+                    && p.useable != 0
+                    && p.has_inventory == 0
+                {
+                    Some((oid.0, Vec3::from(p.object.position())))
+                } else {
+                    None
+                }
+            })
+        });
+        if let Some((cid, cpos)) = console_info {
+            let stand = s.play.player.pos;
+            // Move console to sit 4.0 m straight ahead of the player's walkable spot with a wide
+            // 2.0 m .pwk footprint and use_position pointing toward the player at 2.0 m from center.
+            let dir = Vec3::new(s.play.player.facing.cos(), s.play.player.facing.sin(), 0.0);
+            let placed_center = stand + dir * 4.0;
+            let use_local = (-dir * 2.2).to_array();
+            if let Some(area) = s.ui.sim.runner.server.area.as_mut() {
+                if let Some(tsl_sim::Thing::Placeable(p)) = area.objects.get_mut(&ObjectId(cid)) {
+                    p.object.position = placed_center.to_array().map(f32::to_bits);
+                    p.orientation_quaternion = [1.0f32.to_bits(), 0, 0, 0];
+                }
+                let pwk = tsl_formats::bwm::Walkmesh {
+                    mesh_type: 0,
+                    use_positions: [use_local, use_local],
+                    world_use_positions: [[0.0; 3]; 2],
+                    position: [0.0; 3],
+                    vertices: vec![[-1.8, -1.8, 0.0], [1.8, -1.8, 0.0], [1.8, 1.8, 0.0], [-1.8, 1.8, 0.0]],
+                    faces: Vec::new(),
+                    materials: Vec::new(),
+                    normals: Vec::new(),
+                    distances: Vec::new(),
+                    aabbs: Vec::new(),
+                    aabb_root: 0,
+                    adjacency: Vec::new(),
+                    edges: Vec::new(),
+                    perimeters: Vec::new(),
+                };
+                area.walkmeshes.insert(ObjectId(cid), tsl_sim::area::ObjectWalkmesh::Placeable(Some(pwk)));
+            }
+            s.ui.set_target(Some(cid), None);
+            let cand = s.ui.best_interactable(&s.play);
+            assert!(
+                matches!(cand, Some(ref c) if matches!(c.kind, InteractKind::Placeable { id } if id == cid)),
+                "wide Central Controller console at 4.0 m center / 1.8 m use-point must be selectable on Gamepad A, got {cand:?}"
+            );
+            // Restore original console position after check.
+            if let Some(area) = s.ui.sim.runner.server.area.as_mut()
+                && let Some(tsl_sim::Thing::Placeable(p)) = area.objects.get_mut(&ObjectId(cid))
+            {
+                p.object.position = cpos.to_array().map(f32::to_bits);
+            }
+        }
+
+        // 2. Entry #94 #1: allow looting an unlocked container in active Redeemed combat via KeyE!
+        let container_id = s.ui.sim.runner.server.area.as_ref().and_then(|area| {
+            area.list.iter().find_map(|&oid| {
+                if let Some(tsl_sim::Thing::Placeable(p)) = area.objects.get(&oid)
+                    && p.useable != 0
+                    && p.has_inventory != 0
+                    && p.locked == 0
+                    && p.trap_flag == 0
+                {
+                    Some(oid.0)
+                } else {
+                    None
+                }
+            })
+        });
+        if let Some(cid) = container_id {
+            let stand = s.play.player.pos;
+            let dir = Vec3::new(s.play.player.facing.cos(), s.play.player.facing.sin(), 0.0);
+            let crate_pos = stand + dir * 1.2;
+            if let Some(area) = s.ui.sim.runner.server.area.as_mut()
+                && let Some(tsl_sim::Thing::Placeable(p)) = area.objects.get_mut(&ObjectId(cid))
+            {
+                p.object.position = crate_pos.to_array().map(f32::to_bits);
+            }
+            let pc = s.ui.sim.pc;
+            if let Some(area) = s.ui.sim.runner.server.area.as_mut()
+                && let Some(tsl_sim::Thing::Creature(c)) = area.objects.get_mut(&ObjectId(pc))
+            {
+                c.data.combat_round.creature_fields.push((tsl_combat::creature_field::IN_COMBAT.0, 1));
+            }
+            s.ui.set_redeemed_combat_engaged(true);
+            let _ = tsl_sim::items::take_container_opens(&mut s.ui.sim.runner);
+            let handled = s.ui.key(KeyCode::KeyE, true, &s.scene, Some(&mut s.play));
+            assert!(handled, "KeyE in front of a lootable container during combat must open it!");
+            let opens = tsl_sim::items::take_container_opens(&mut s.ui.sim.runner);
+            assert!(
+                opens.iter().any(|&(pid, _, _)| pid == cid),
+                "combat loot KeyE must immediately open container {cid:#x}, got {opens:?}"
+            );
+            // Moving away from containers in combat must still yield KeyE (false) to Redeemed combat!
+            if let Some(area) = s.ui.sim.runner.server.area.as_mut()
+                && let Some(tsl_sim::Thing::Placeable(p)) = area.objects.get_mut(&ObjectId(cid))
+            {
+                p.object.position = (stand + dir * 40.0).to_array().map(f32::to_bits);
+            }
+            if s.ui.best_interactable(&s.play).is_none() {
+                assert!(
+                    !s.ui.key(KeyCode::KeyE, true, &s.scene, Some(&mut s.play)),
+                    "KeyE in combat away from containers must still yield to Redeemed EvadeRight"
+                );
+            }
+        }
     }
 }
 
@@ -6133,6 +6680,7 @@ impl PlayUi {
     }
 }
 
+#[derive(Debug)]
 enum InteractKind {
     Placeable { id: u32 },
     Door { id: u32, open: bool, tag: String },
@@ -6140,6 +6688,7 @@ enum InteractKind {
     Trigger { id: u32, dist: f32, use_entered: bool, tag: String },
 }
 
+#[derive(Debug)]
 struct InteractCandidate {
     score: f32,
     verb: &'static str,
@@ -6307,16 +6856,57 @@ impl PlayUi {
                     if (pos.z - at.z).abs() > 2.5 {
                         continue;
                     }
-                    let delta = (pos - at).truncate();
-                    let dist = delta.length();
-                    if dist > 3.8 {
+                    // Entry #92: wide floor consoles (such as the Peragus Central Controller) sit
+                    // inside a wide non-walkable `.pwk` cutout where center distance can exceed
+                    // 3.8 m or self-occlude LOS. Measure reach and LOS against the authentic `.pwk`
+                    // use point and footprint radius while strictly preserving behind-player
+                    // rejection (`#104`) and room-wall / closed-door occlusion!
+                    let pwk_radius = placeable_pwk_radius(area, id, pos);
+                    let pwk_use = tsl_sim::use_range::placeable_use(&self.sim.runner, pc, id.0);
+                    let use_pt = pwk_use.map(|(pt, _, _)| Vec3::from(pt));
+                    let use_reach = pwk_use.map_or(0.0f32, |(_, r0, r1)| r0.max(r1));
+                    let delta_center = (pos - at).truncate();
+                    let dist_center = delta_center.length();
+                    let (dist_use, delta_use) = match use_pt {
+                        Some(up) => {
+                            let du = (up - at).truncate();
+                            (du.length(), du)
+                        }
+                        None => (dist_center, delta_center),
+                    };
+                    let eff_dist = dist_center.min(dist_use);
+                    let max_center_reach = 3.8 + pwk_radius.min(1.6);
+                    let in_reach = dist_center <= max_center_reach || dist_use <= use_reach.max(2.6);
+                    if !in_reach {
                         continue;
                     }
-                    let dot = if dist > 0.05 { delta.normalize().dot(fwd) } else { 1.0 };
-                    if (dist > 0.85 && dot < -0.15) || (dist > 2.2 && dot < 0.15) {
+                    let dot_center = if dist_center > 0.05 { delta_center.normalize().dot(fwd) } else { 1.0 };
+                    let dot_use = if dist_use > 0.05 { delta_use.normalize().dot(fwd) } else { 1.0 };
+                    // Use center facing for behind-player rejection (`#104`), allowing use-point
+                    // facing only when standing directly at a wide console's front edge.
+                    let dot = if pwk_radius > 0.5 && dist_use <= 1.6 {
+                        dot_center.max(dot_use)
+                    } else {
+                        dot_center
+                    };
+                    if (eff_dist > 0.85 && dot < -0.15) || (eff_dist > 2.2 && dot < 0.15) {
                         continue;
                     }
-                    if !has_interact_los(pos, dist, delta, None) {
+                    let los_clear = use_pt.is_some_and(|up| {
+                        let d_u = (up - at).truncate();
+                        has_interact_los(up, d_u.length(), d_u, None)
+                    }) || {
+                        if dist_center <= 0.45 {
+                            true
+                        } else {
+                            let pull = 0.35f32.max(pwk_radius + 0.25).min(dist_center * 0.85);
+                            let dir = delta_center / dist_center;
+                            let front = Vec3::new(pos.x - dir.x * pull, pos.y - dir.y * pull, pos.z);
+                            let df = (front - at).truncate();
+                            has_interact_los(front, df.length(), df, None)
+                        }
+                    };
+                    if !los_clear {
                         continue;
                     }
                     let verb = if p.has_inventory != 0 {
@@ -6340,10 +6930,11 @@ impl PlayUi {
                         "USE"
                     };
                     let name = self.clean_interact_name(&p.loc_name, &p.object.tag, "Object");
+                    let target_bonus = if self.target == Some(id.0) { 0.45 } else { 0.0 };
                     consider(
                         &mut best,
                         InteractCandidate {
-                            score: dist - dot * 0.85,
+                            score: eff_dist - dot * 0.85 - target_bonus,
                             verb,
                             name,
                             kind: InteractKind::Placeable { id: id.0 },
@@ -6868,13 +7459,17 @@ impl Overlay for PlayUi {
         let Some((item_id, prop_idx)) = found else {
             return false;
         };
+        // Retail sets a mine ON the targeted door/placeable (AIActionSetMine object 1): the
+        // 106per welded BlastDoor only opens through the mine's blast attempt on the door itself,
+        // so a floor mine at the PC's feet was a progression softlock for T3-M4.
+        let (target, point) = mine_placement_target(&self.sim.runner, pc, self.target);
         let ok = matches!(
-            tsl_sim::item_cast::use_item_answer(&mut self.sim.runner, pc, item_id, prop_idx, 0, pc, [0.0; 3], 1),
+            tsl_sim::item_cast::use_item_answer(&mut self.sim.runner, pc, item_id, prop_idx, 0, target, point, 1),
             Ok(1)
         );
         if ok {
             crate::ui_audio::with(|a| a.gui_sound(6));
-            println!("ui: use_mine_item({want}) -> queued mine placement for item {item_id:#x} on {pc:#x}");
+            println!("ui: use_mine_item({want}) -> queued mine placement for item {item_id:#x} by {pc:#x} on {target:#x}");
         }
         ok
     }
@@ -6893,9 +7488,12 @@ impl Overlay for PlayUi {
             if tag != want {
                 return false;
             }
+            if it.base_item == 92 {
+                return true;
+            }
             match tsl_world::rules::int_value(&runner.server.rules, tsl_world::rules::Table::BaseItems, it.base_item as i32, "itemtype") {
-                Some(v) => v == 6,
-                None => tag.contains("gren") || tag.contains("thermldet"),
+                Some(v) => v == 6 || v == 49,
+                None => tag.contains("gren") || tag.contains("thermldet") || tag.contains("rocket") || tag.contains("dart") || tag.starts_with("w_rok"),
             }
         };
         let mut consumed = false;
@@ -8480,12 +9078,12 @@ impl Overlay for PlayUi {
             self.input.clicks.pressed = tsl_render::pick::INVALID;
             if crate::play_input::PlayInput::is_non_hostile_interactable(&self.sim, hovered) {
                 self.set_target(Some(hovered), Some(play));
-                if crate::play_input::PlayInput::can_security_unlock(&self.sim, hovered) {
-                    let is_door = matches!(
-                        self.sim.runner.thing(hovered),
-                        Some(tsl_sim::Thing::Door(_))
-                    );
-                    println!("{}", self.input.unlock_message(&mut self.sim, hovered, is_door));
+                if matches!(self.sim.runner.thing(hovered), Some(tsl_sim::Thing::Placeable(_))) {
+                    if let Some(line) = self.activate_placeable_interact(play, hovered) {
+                        println!("{line}");
+                    }
+                } else if crate::play_input::PlayInput::can_security_unlock(&self.sim, hovered) {
+                    println!("{}", self.input.unlock_message(&mut self.sim, hovered, true));
                 } else if let Some(line) = self.input.act(&mut self.sim, hovered) {
                     println!("{line}");
                 }
@@ -8813,11 +9411,7 @@ impl Overlay for PlayUi {
             }
             InteractKind::Placeable { id } => {
                 self.set_target(Some(id), None);
-                if self.hide_vanilla_hud && crate::play_input::PlayInput::can_security_unlock(&self.sim, id) {
-                    Some(self.input.unlock_message(&mut self.sim, id, false))
-                } else {
-                    self.input.act(&mut self.sim, id)
-                }
+                self.activate_placeable_interact(play, id)
             }
             InteractKind::Creature { id } => {
                 self.set_target(Some(id), None);

@@ -53,6 +53,9 @@ pub struct UiAudio {
     minigame_music: Option<tsl_audio::system::SourceId>,
     /// CGuiInGame's dialog ambient track stream.
     dialog_ambient: Option<tsl_audio::system::SourceId>,
+    /// Previously stopped dialog ambient streams currently fading out over 500 ms; reclaimed via
+    /// `stream_remove` inside `UiAudio::frame` once finished so streams never leak across dialogues.
+    fading_dialog_ambients: Vec<tsl_audio::system::SourceId>,
     /// Optional Project Redemption custom drop-in dialogue voice WAV (`(voice_id, started_ms, resref)`).
     custom_voice: Option<(tsl_audio::system::VoiceId, u32, String)>,
     /// Saved playhead (ms) when `custom_voice` is paused by a movie/cutscene takeover.
@@ -171,6 +174,7 @@ impl UiAudio {
             menu_files: Vec::new(),
             minigame_music: None,
             dialog_ambient: None,
+            fading_dialog_ambients: Vec::new(),
             custom_voice: None,
             custom_voice_paused_at: None,
             takeover_paused: false,
@@ -205,6 +209,7 @@ impl UiAudio {
         self.clock += f64::from(dt.clamp(0.0, 1.0));
         let now = self.now_ms();
         self.system.render(now);
+        self.reclaim_fading_dialog_ambients();
         if self.pump {
             let rate = self.mixer.lock().unwrap_or_else(|e| e.into_inner()).rate;
             let mut scratch = vec![0.0f32; 2 * (f64::from(dt.clamp(0.0, 1.0)) * rate as f64) as usize];
@@ -495,6 +500,10 @@ impl UiAudio {
             self.system.stream_stop(id);
             self.system.stream_remove(id);
         }
+        for id in self.fading_dialog_ambients.drain(..) {
+            self.system.stream_stop(id);
+            self.system.stream_remove(id);
+        }
         if let Some(id) = self.minigame_music.take() {
             self.system.stream_stop(id);
             self.system.stream_remove(id);
@@ -568,16 +577,39 @@ impl UiAudio {
         }
     }
 
+    /// Reclaims any faded-out dialog ambient stream sources once they stop playing so
+    /// `SoundSystem::streams` and open stream handles never leak across long sessions.
+    fn reclaim_fading_dialog_ambients(&mut self) {
+        let mut keep = Vec::with_capacity(self.fading_dialog_ambients.len());
+        for id in self.fading_dialog_ambients.drain(..) {
+            if self.system.stream_playing(id) {
+                keep.push(id);
+            } else {
+                self.system.stream_remove(id);
+            }
+        }
+        self.fading_dialog_ambients = keep;
+    }
+
     /// CGuiInGame::LoadAmbientTrackForDialog: streams a DLG's `AmbientTrack` (e.g.
-    /// `mus_sbat_260` on HK-50 emergence, `mus_s_kreiadark` on intro, `mus_sion` on Harbinger
-    /// arrival) once (`Play(resref, 8, 0, 1, 0)` where Miles loop_count 1 = one-shot, non-looping)
-    /// on priority group 4 (`LOOPING_AREAWIDE_AMBIENTS`, unducked during conversation).
+    /// `mus_sbat_260` on HK-50 emergence, `mus_s_kreiadark` on intro, `mus_s_revel` on Peragus
+    /// T3-M4 comm contact, `mus_sion` on Harbinger arrival) once (`Play(resref, 8, 0, 1, 0)` where
+    /// Miles loop_count 1 = one-shot, non-looping) on priority group 4
+    /// (`LOOPING_AREAWIDE_AMBIENTS`, unducked during conversation) using a reserved stream
+    /// (`CExoStreamingSoundSource(1)`) so consecutive dialogues never exhaust `streams_free()`.
     pub fn dialog_ambient(&mut self, name: &str) -> u32 {
+        self.system.now_ms = self.now_ms();
+        if !self.system.pause.window_inactive && self.system.pause.index > 0 {
+            while self.system.pause.index > 0 {
+                self.system.pause_request(0, false);
+            }
+            self.system.render(self.system.now_ms);
+        }
         self.dialog_ambient_stop();
-        let id = self.system.new_stream();
+        self.reclaim_fading_dialog_ambients();
+        let id = self.system.new_stream_reserved();
         self.system.stream_set_group(id, tsl_audio::levels::group::LOOPING_AREAWIDE_AMBIENTS);
         self.system.stream_set_looping(id, false);
-        self.system.now_ms = self.now_ms();
         let mut ms = 0;
         'probe: for dir in [files::Stream::Sounds, files::Stream::Music] {
             for ext in [files::WAV, files::MP3] {
@@ -589,7 +621,7 @@ impl UiAudio {
         }
         if ms > 0 {
             self.dialog_ambient = Some(id);
-            self.log(&format!("dialog ambient {name}: {ms} ms (group 4, one-shot)"));
+            self.log(&format!("dialog ambient {name}: {ms} ms (group 4, one-shot, reserved)"));
         } else {
             self.system.stream_remove(id);
             self.log(&format!("dialog ambient {name}: no StreamSounds/StreamMusic file opened"));
@@ -597,11 +629,17 @@ impl UiAudio {
         ms
     }
 
-    /// Stops any active dialog ambient track.
+    /// Stops any active dialog ambient track (fading out smoothly over 500 ms and reclaiming the
+    /// stream handle once finished).
     pub fn dialog_ambient_stop(&mut self) -> bool {
         let Some(id) = self.dialog_ambient.take() else { return false };
         self.system.now_ms = self.now_ms();
-        self.system.stream_fade_out(id, 500);
+        if self.system.stream_playing(id) {
+            self.system.stream_fade_out(id, 500);
+            self.fading_dialog_ambients.push(id);
+        } else {
+            self.system.stream_remove(id);
+        }
         true
     }
 
@@ -615,6 +653,21 @@ impl UiAudio {
     pub fn dialog_ambient_looping(&self) -> Option<bool> {
         let id = self.dialog_ambient?;
         self.system.stream(id).map(|s| s.looping)
+    }
+
+    #[cfg(test)]
+    pub fn dialog_ambient_playing(&self) -> bool {
+        self.dialog_ambient.is_some_and(|id| self.system.stream_playing(id))
+    }
+
+    #[cfg(test)]
+    pub fn streams_free_count(&self) -> i32 {
+        self.system.streams_free()
+    }
+
+    #[cfg(test)]
+    pub fn fading_dialog_ambient_count(&self) -> usize {
+        self.fading_dialog_ambients.len()
     }
 }
 
@@ -895,5 +948,60 @@ mod tests {
     fn the_files_module_is_the_one_in_use() {
         // voice_path is what the dialogue's folders are named by.
         assert_eq!(files::voice_path("gblatton028"), "gbl/atton/gblatton028");
+    }
+
+    #[test]
+    fn dialog_ambient_survives_more_than_eight_consecutive_tracks_including_101t3m4_mus_s_revel() {
+        let Some(game) = tsl_render::discover_install().filter(|g| g.join("chitin.key").is_file()) else {
+            return;
+        };
+        let mut audio = UiAudio::open_silent(&game).expect("open silent UiAudio");
+        let initial_free = audio.streams_free_count();
+        assert!(initial_free >= 8, "expected >= 8 free non-reserved streams, got {initial_free}");
+
+        // Exact Prologue (001ebo + 002ebo) -> Peragus (101per) AmbientTrack sequence where the
+        // 9th track is 101t3m4.dlg's `mus_s_revel` (previously silenced when non-reserved streams
+        // leaked and exhausted all 8 slots), plus 3 extra cycles to prove unbounded stability.
+        let sequence = [
+            "mus_s_kreiadark",
+            "mus_s_romance",
+            "mus_s_lightshort",
+            "mus_sbat_260",
+            "mus_s_misc",
+            "mus_s_negative",
+            "mus_kreia",
+            "mus_s_telepathy",
+            "mus_s_revel",
+            "mus_s_revel",
+            "mus_s_negative",
+            "mus_s_revel",
+        ];
+        for (i, track) in sequence.iter().enumerate() {
+            let ms = audio.dialog_ambient(track);
+            assert!(
+                ms > 0,
+                "dialog_ambient #{i} ({track}) must open and play (got 0 ms; free={})",
+                audio.streams_free_count()
+            );
+            assert!(audio.dialog_ambient_playing(), "dialog_ambient #{i} ({track}) must be actively playing");
+            assert_eq!(audio.dialog_ambient_looping(), Some(false), "{track} must play one-shot");
+            if *track == "mus_s_revel" {
+                assert!(ms >= 10_000, "mus_s_revel should be ~12.7s, got {ms} ms");
+            }
+            assert_eq!(
+                audio.streams_free_count(),
+                initial_free,
+                "reserved dialog_ambient must never leak non-reserved stream slots (step {i})"
+            );
+            audio.dialog_ambient_stop();
+            for _ in 0..8 {
+                audio.frame(0.1);
+            }
+            assert_eq!(
+                audio.fading_dialog_ambient_count(),
+                0,
+                "faded dialog_ambient stream must be reclaimed after 500 ms fade (step {i})"
+            );
+        }
     }
 }

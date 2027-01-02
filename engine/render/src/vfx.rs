@@ -912,6 +912,18 @@ impl Vfx {
         self.shells.get(&instance).and_then(Shell::drawn)
     }
 
+    /// Clears any active bumped-out shell on `instance` (e.g. when a scripted forcefield
+    /// deactivates cleanly on `101per`'s holding cell door).
+    pub fn clear_shell(&mut self, instance: usize) {
+        self.shells.remove(&instance);
+    }
+
+    /// Loads a texture through the VFX resource manager (used by runtime overlays such as
+    /// dynamic hologram toggling to fetch retail `holotex`).
+    pub(crate) fn load_texture(&mut self, name: &str) -> Option<Rc<LoadedTexture>> {
+        self.res()?.texture(name)
+    }
+
     /// The sounds asked for since `seen` (an index counted from the first ever).
     pub fn sounds_since(&self, seen: usize) -> &[SoundEvent] {
         let start = seen.saturating_sub(self.sounds_dropped).min(self.sounds.len());

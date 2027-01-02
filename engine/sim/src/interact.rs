@@ -955,6 +955,13 @@ impl LockWorld for SimInteract<'_> {
     }
 
     fn skill_rank(&mut self, id: u32, skill: u8) -> Checked<i32> {
+        // The same view the Character Sheet reads (`menu_data::skill_ranks`: the controlled player and the
+        // Redeemed INT unlock in the server, unmodelled effects answered), so a set/disarm/unlock rolls
+        // exactly the rank the player is shown (106per: T3-M4's Demolitions 10 vs Deadly Sonic SetDC 30).
+        let shown = crate::combat::with_creature_view(self.runner, id, |v| tsl_rules::stats::skill_rank(v, ObjectId(id), skill, None, false).ok()).flatten();
+        if let Some(rank) = shown {
+            return Ok(rank as i8 as i32);
+        }
         let c = self.runner.creature_of(id).ok_or(Decline)?;
         Ok(effective_skill_rank(&c.data, self.runner.server.rules.rule_tables.as_ref(), crate::creature_stats::rules_server(self.runner), id, skill))
     }
@@ -1562,7 +1569,10 @@ pub(crate) fn effective_skill_rank(
     skill: u8,
 ) -> i32 {
     let effective = tables.and_then(|t| {
-        let view = tsl_world::rules_view::RulesView::new(t, vec![creature], server);
+        let mut view = tsl_world::rules_view::RulesView::new(t, vec![creature], server);
+        // As `menu_data::skill_ranks` (the Character Sheet): an effect whose game handler isn't modelled is
+        // answered, not `Left`; left, the whole query fell back to the raw stored rank (no ability modifier).
+        view.answer_unmodelled = true;
         tsl_rules::stats::skill_rank(&view, ObjectId(id), skill, None, false).ok()
     });
     let rank = effective.unwrap_or_else(|| creature.stats.rules.skill_ranks.get(skill as usize).copied().unwrap_or(0) as u8);
@@ -1623,6 +1633,49 @@ mod tests {
         assert!(20 + rank >= 25, "take-20 + effective Demolitions meets Deadly Sonic Mine SetDC 25");
         assert!(can_use_skill_with(&t3, Some(&tables), RulesServer::default(), 0x7fff_fffe, 1));
         assert!(can_use_skill_with(&t3, Some(&tables), RulesServer::default(), 0x7fff_fffe, 100));
+    }
+
+    /// 106per: the mine set's `skill_rank` (AIActionSetMine) reads the rank the Character Sheet shows
+    /// (`with_creature_view`, the same server fields, INT modifier included): T3-M4 raw Demolitions 7 +
+    /// INT +3 = 10 meets the Deadly Sonic Mine's SetDC 25 + 5 (Difficult) on a taken 20.
+    #[test]
+    fn mine_set_skill_rank_matches_character_sheet_for_t3m4_on_difficult() {
+        let mut runner = Runner::new(
+            crate::server::Server::blank_for_test(),
+            tsl_nwscript::nss::Definitions { functions: Vec::new(), constants: Vec::new(), engine_types: Vec::new() },
+        );
+        runner.server.rules.rule_tables = Some(demolitions_tables());
+        runner.server.rules.difficulty = 2;
+        let masks = tsl_walkmesh::MaterialMasks { walkable: 0, walk_check: 0, line_of_sight: 0, all: 0 };
+        let walkmesh = tsl_walkmesh::Area::new(&tsl_formats::lyt::Layout::default(), tsl_walkmesh::SurfaceMaterials::from_masks(masks), |_| Ok(None)).unwrap();
+        let mut area = crate::area::Area::new(tsl_world::Area::new(ObjectId(1)), walkmesh);
+        let t3_id = 0x70u32;
+        let mut t3 = droid_with_demolitions(t3_id, 3, 7);
+        t3.party_member = 1;
+        area.list.push(ObjectId(t3_id));
+        area.objects.insert(ObjectId(t3_id), crate::area::Thing::Creature(Box::new(crate::area::Creature { data: t3, pathfind: tsl_walkmesh::Walker::new(t3_id, 0.4, 0.4, 1.8) })));
+        runner.server.area = Some(area);
+        runner.server.party.creatures = vec![t3_id];
+        runner.server.party.controlled = Some(t3_id);
+
+        let sheet = crate::combat::with_creature_view(&mut runner, t3_id, |v| tsl_rules::stats::skill_rank(v, ObjectId(t3_id), 1, None, false).ok()).flatten();
+        assert_eq!(sheet, Some(10), "the Character Sheet's Demolitions total");
+        let dc = 25 + tsl_actions::mines::difficulty_mod(runner.server.rules.difficulty);
+        let mut sim = SimInteract {
+            runner: &mut runner,
+            observer: &mut crate::script::Quiet,
+            me: t3_id,
+            removed: Vec::new(),
+            node_writes: Vec::new(),
+            made: Default::default(),
+            animating: false,
+            preserve_ready: false,
+            situation: None,
+        };
+        let rank = sim.skill_rank(t3_id, 1).unwrap();
+        assert_eq!(rank, 10, "the mine set rolls the rank the sheet shows");
+        assert_eq!(dc, 30, "Deadly Sonic SetDC 25 + Difficult 5");
+        assert!(20 + rank >= dc, "a taken 20 on the BlastDoor target arms it on Difficult");
     }
 
     #[test]

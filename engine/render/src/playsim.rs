@@ -18,6 +18,8 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use glam::Vec3;
 use tsl_nwscript::commands::INVALID;
@@ -285,6 +287,27 @@ pub struct PlaySim {
     /// Live Telos Surface (`231tel`/`233tel`) + Military Base (`232tel`) overhaul runtime
     /// (ocean ripple bridge, mercenary tactics, swoop drive-bys, HK-50 deathtrap, Tank Droid boss).
     pub(crate) telos: crate::telos_runtime::TelosOverhaulRuntime,
+    /// Exile scene body instance currently rendered as a cyan hologram during the `101per`
+    /// Admin Console -> T3-M4 holocall (`101t3m4.dlg`), cleared when the comm call ends.
+    t3m4_holocall_pc_inst: Option<usize>,
+}
+
+/// Vanilla `CClientExoApp::StartServices` seeds the CRT RNG from `GetTickCount()` so every live
+/// playthrough rolls fresh dice instead of repeating a fixed `0` sequence (Entry #105).
+fn entropy_seed() -> u32 {
+    static COUNTER: AtomicU64 = AtomicU64::new(1);
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0u128, |d| d.as_nanos());
+    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let mut x = (nanos as u64)
+        ^ ((nanos >> 64) as u64).rotate_left(17)
+        ^ (u64::from(std::process::id()).wrapping_mul(0x9e37_79b9_7f4a_7c15))
+        ^ seq.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    // SplitMix64 finalizer for crisp bit dispersion on adjacent millisecond calls.
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^= x >> 31;
+    let seed = (x as u32) ^ ((x >> 32) as u32);
+    if seed == 0 { 1 } else { seed }
 }
 
 impl PlaySim {
@@ -342,6 +365,7 @@ impl PlaySim {
             sim_dt_us_rem: 0.0,
             placeable_dt_ms_rem: 0.0,
             telos: crate::telos_runtime::TelosOverhaulRuntime::new(),
+            t3m4_holocall_pc_inst: None,
         }
     }
 
@@ -384,12 +408,10 @@ impl PlaySim {
     }
 
     fn with_server(game: &Path, mut server: Server, save: Option<&Path>, scene: &Scene, pc_instance: Option<usize>, client: bool, seed: Option<u32>) -> Result<PlaySim, String> {
-        // --seed: rand's seed is written once, before the first frame (the load's scripts already draw from it). the engine
-        // seeds the game thread's CRT seed from a clock, GetTickCount, in CClientExoApp::StartServices ( call
-        // srand ); no value is the game's, so none is given unless the player of this run asks for one.
-        if let Some(seed) = seed {
-            server.rand_seed = seed;
-        }
+        // --seed: deterministic seed when explicitly provided; otherwise mirror vanilla KOTOR II's
+        // `CClientExoApp::StartServices` `srand(GetTickCount())` with non-zero wall-clock entropy
+        // so live playthroughs never replay identical RNG sequences (Entry #105).
+        server.rand_seed = seed.unwrap_or_else(entropy_seed);
         let pack_mounted = Self::pack_mounted_for(scene);
         server.classic_vanilla_only = !pack_mounted;
         let defs = tsl_sim::script::definitions(game)?;
@@ -398,7 +420,7 @@ impl PlaySim {
         let redeemed_live_active = if pack_mounted { Self::redeemed_mode_active_initial(scene) } else { false };
         // Expansion content (Phases A-D & Peragus Superboss) mounts whenever the pack is present,
         // independent of whether the player starts in Classic or Redeemed Action combat mode!
-        let mut sim = PlaySim { runner, lenient, save: save.map(Path::to_path_buf), instances: HashMap::new(), doors: HashMap::new(), placeables: HashMap::new(), door_sounds: None, placeable_driver: Default::default(), shown: HashMap::new(), requested: HashMap::new(), hands: HashMap::new(), injured: HashMap::new(), hit_points_read: 0, fight: None, pc: INVALID, pc_instance, pc_tag: None, client: None, pc_animation: None, player_redraw: false, last_synced_pc: None, pending_pc_snap: None, pc_look: None, looks_seen: HashMap::new(), body_looks: HashMap::new(), door_timed: HashSet::new(), doors_need_snap: false, stale_scene_instances: Vec::new(), traps: HashSet::new(), use_client_key: None, stealth_shown: HashMap::new(), stealth_hidden: HashMap::new(), external_combat_companions: HashMap::new(), last_creature_pos: HashMap::new(), spawn_failed: HashSet::new(), suppress_module_load_scripts: false, redeemed_live_active, freelook_active: false, redeemed_good_buffs: 0, redeemed_good_buffs_by_id: HashMap::new(), pack_mounted, phase_a_lights_module: None, ithorian_alert_blend: 0.0, ithorian_alert_active_applied: false, last_space_quest_dialog_owner: INVALID, last_arcade_rpg_ctx: None, sim_dt_us_rem: 0.0, placeable_dt_ms_rem: 0.0, telos: crate::telos_runtime::TelosOverhaulRuntime::new() };
+        let mut sim = PlaySim { runner, lenient, save: save.map(Path::to_path_buf), instances: HashMap::new(), doors: HashMap::new(), placeables: HashMap::new(), door_sounds: None, placeable_driver: Default::default(), shown: HashMap::new(), requested: HashMap::new(), hands: HashMap::new(), injured: HashMap::new(), hit_points_read: 0, fight: None, pc: INVALID, pc_instance, pc_tag: None, client: None, pc_animation: None, player_redraw: false, last_synced_pc: None, pending_pc_snap: None, pc_look: None, looks_seen: HashMap::new(), body_looks: HashMap::new(), door_timed: HashSet::new(), doors_need_snap: false, stale_scene_instances: Vec::new(), traps: HashSet::new(), use_client_key: None, stealth_shown: HashMap::new(), stealth_hidden: HashMap::new(), external_combat_companions: HashMap::new(), last_creature_pos: HashMap::new(), spawn_failed: HashSet::new(), suppress_module_load_scripts: false, redeemed_live_active, freelook_active: false, redeemed_good_buffs: 0, redeemed_good_buffs_by_id: HashMap::new(), pack_mounted, phase_a_lights_module: None, ithorian_alert_blend: 0.0, ithorian_alert_active_applied: false, last_space_quest_dialog_owner: INVALID, last_arcade_rpg_ctx: None, sim_dt_us_rem: 0.0, placeable_dt_ms_rem: 0.0, telos: crate::telos_runtime::TelosOverhaulRuntime::new(), t3m4_holocall_pc_inst: None };
         if client {
             // The server's client updates from the load's first frame on (its 5/1 and 5/2 wait in the client's ring
             // for the load hold's first pump); the RenderClient with the viewer's area as its module's.
@@ -2232,6 +2254,7 @@ impl PlaySim {
         self.telos.reset_for_module_leave(None);
         self.ithorian_alert_blend = 0.0;
         self.ithorian_alert_active_applied = false;
+        self.t3m4_holocall_pc_inst = None;
         self.ensure_peragus_disturbance(scene);
         self.ensure_phase_a();
         self.sync_room_replacement_colliders(scene);
@@ -2359,6 +2382,8 @@ impl PlaySim {
         self.sync_from_client(scene);
         self.sync_creature_force_sight(scene);
         self.sync_custom_placeable_overrides(scene);
+        self.sync_peragus_prison_door_shield(scene);
+        self.sync_peragus_t3m4_holocall(scene);
         self.sync_trap_animations(scene);
         for line in self.client_lines() {
             println!("{line}");
@@ -2730,6 +2755,148 @@ impl PlaySim {
         whole
     }
 
+    /// Whether Redeemed Action Combat currently owns live creature-vs-creature combat in this area
+    /// (excluding turret/swoop minigames and active dialogue/cutscene sequences).
+    fn redeemed_owns_live_combat(&self) -> bool {
+        if !self.redeemed_live_active || self.runner.server.area_header.has_mini_game != 0 {
+            return false;
+        }
+        let in_dialog = self.runner.server.dialogue.gui_state != 0
+            || (self.runner.server.dialogue.gui_owner != 0 && self.runner.server.dialogue.gui_owner != INVALID)
+            || self.runner.server.cutscene.camera_mode != 0;
+        !in_dialog
+    }
+
+    /// Suppresses colliding classic `tsl-sim` turn-based creature-vs-creature combat rounds and
+    /// `in_combat` flags while Redeemed Action Combat is live (e.g. when a Peragus terminal
+    /// activates an allied/patrolling mining or repair droid alongside hostile droids), while
+    /// strictly preserving door/placeable Bash actions!
+    fn suppress_classic_combat_for_redeemed(&mut self) {
+        use tsl_nwscript::commands::actions::kind;
+        if !self.redeemed_owns_live_combat() {
+            return;
+        }
+        let Some(area) = self.runner.server.area.as_ref() else {
+            return;
+        };
+        let is_door_or_placeable = |tid: u32| -> bool {
+            tid != INVALID
+                && matches!(
+                    area.objects.get(&ObjectId(tid)),
+                    Some(Thing::Door(_) | Thing::Placeable(_))
+                )
+        };
+        let creature_ids: Vec<u32> = area
+            .list
+            .iter()
+            .filter_map(|oid| match area.objects.get(oid) {
+                Some(Thing::Creature(_)) => Some(oid.0),
+                _ => None,
+            })
+            .collect();
+
+        // First collect per-creature combat action status while `area` is borrowed immutably.
+        let mut to_clear: Vec<(u32, bool)> = Vec::new();
+        for id in creature_ids {
+            let has_bash_round = area
+                .creature(ObjectId(id))
+                .is_some_and(|c| c.data.combat_round.actions.iter().any(|a| is_door_or_placeable(a.target)));
+            let has_bash_queue = self.runner.server.state(id).is_some_and(|s| {
+                s.actions.nodes.iter().any(|n| {
+                    matches!(n.kind, kind::ATTACK | kind::COMBAT) && is_door_or_placeable(n.object(0))
+                })
+            });
+            let bashing_object = has_bash_round || has_bash_queue;
+            let has_classic_creature_round = area
+                .creature(ObjectId(id))
+                .is_some_and(|c| c.data.combat_round.actions.iter().any(|a| !is_door_or_placeable(a.target)));
+            let has_classic_queue = self.runner.server.state(id).is_some_and(|s| {
+                s.actions.nodes.iter().any(|n| {
+                    matches!(n.kind, kind::WAIT_FOR_END_OF_ROUND)
+                        || (matches!(n.kind, kind::ATTACK | kind::COMBAT) && !is_door_or_placeable(n.object(0)))
+                })
+            });
+            let in_classic_combat = tsl_sim::combat::in_combat(&self.runner, id);
+            if has_classic_creature_round || has_classic_queue || (in_classic_combat && !bashing_object) {
+                to_clear.push((id, bashing_object));
+            }
+        }
+
+        for (id, bashing_object) in to_clear {
+            let door_or_plc_targets: HashSet<u32> = self
+                .runner
+                .server
+                .area
+                .as_ref()
+                .and_then(|a| a.creature(ObjectId(id)))
+                .map(|c| {
+                    c.data
+                        .combat_round
+                        .actions
+                        .iter()
+                        .map(|act| act.target)
+                        .filter(|&tid| {
+                            tid != INVALID
+                                && matches!(
+                                    self.runner.server.area.as_ref().and_then(|a| a.objects.get(&ObjectId(tid))),
+                                    Some(Thing::Door(_) | Thing::Placeable(_))
+                                )
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+
+            if let Some(st) = self.runner.server.state(id)
+                && !st.actions.nodes.is_empty()
+            {
+                let keep_targets: HashSet<u32> = st
+                    .actions
+                    .nodes
+                    .iter()
+                    .filter(|n| matches!(n.kind, kind::ATTACK | kind::COMBAT))
+                    .map(|n| n.object(0))
+                    .filter(|&tid| {
+                        tid != INVALID
+                            && matches!(
+                                self.runner.server.area.as_ref().and_then(|a| a.objects.get(&ObjectId(tid))),
+                                Some(Thing::Door(_) | Thing::Placeable(_))
+                            )
+                    })
+                    .collect();
+                self.runner.server.state_mut(id).actions.nodes.retain(|n| {
+                    if n.kind == kind::WAIT_FOR_END_OF_ROUND {
+                        return false;
+                    }
+                    if matches!(n.kind, kind::ATTACK | kind::COMBAT) {
+                        return keep_targets.contains(&n.object(0));
+                    }
+                    true
+                });
+            }
+
+            if let Some(area) = self.runner.server.area.as_mut()
+                && let Some(Thing::Creature(c)) = area.objects.get_mut(&ObjectId(id))
+            {
+                c.data.combat_round.actions.retain(|a| door_or_plc_targets.contains(&a.target));
+                if !bashing_object {
+                    c.data.combat_round.taken = None;
+                    c.data.combat_round.set(0xa84, 4, 0);
+                    c.data.combat_round.set(0xaa8, 4, 0);
+                    let clear_field = |fields: &mut Vec<(u16, u32)>, off: u16, val: u32| {
+                        if let Some(f) = fields.iter_mut().find(|f| f.0 == off) {
+                            f.1 = val;
+                        } else if val != 0 {
+                            fields.push((off, val));
+                        }
+                    };
+                    clear_field(&mut c.data.combat_round.creature_fields, tsl_combat::creature_field::IN_COMBAT.0, 0);
+                    clear_field(&mut c.data.combat_round.creature_fields, tsl_combat::creature_field::LAST_ATTACK_TARGET.0, INVALID);
+                    clear_field(&mut c.data.combat_round.creature_fields, tsl_combat::creature_field::SECOND_TARGET.0, INVALID);
+                }
+            }
+        }
+    }
+
     /// One frame of the simulation, the scene following it.
     pub fn frame(&mut self, dt: f32, scene: &mut Scene) {
         static WALK_PROF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -2747,7 +2914,9 @@ impl PlaySim {
         if crate::coop::is_guest() {
             self.runner.frame_paused(dt_us, &mut self.lenient);
         } else {
+            self.suppress_classic_combat_for_redeemed();
             self.runner.frame(dt_us, &mut self.lenient);
+            self.suppress_classic_combat_for_redeemed();
         }
         let ts2 = prof.then(std::time::Instant::now);
         crate::coop::after_runner_frame(self, dt);
@@ -2780,6 +2949,8 @@ impl PlaySim {
         self.mirror_doors_placeables(scene, dt);
         let ts4 = prof.then(std::time::Instant::now);
         self.sync_custom_placeable_overrides(scene);
+        self.sync_peragus_prison_door_shield(scene);
+        self.sync_peragus_t3m4_holocall(scene);
         self.sync_trap_animations(scene);
         let ts5 = prof.then(std::time::Instant::now);
         self.mirror_creatures(scene, dt);
@@ -3333,7 +3504,67 @@ impl PlaySim {
             }
         }
         self.sync_custom_placeable_overrides(scene);
+        self.sync_peragus_prison_door_shield(scene);
         changed
+    }
+
+    /// Drives the shimmering translucent blue energy forcefield film across Atton's holding cell
+    /// door (`101per` `PrisonRoomDr` / `sw_door_per013`) strictly from live server state: active
+    /// while `locked != 0`, door is closed, and `k_door_heart`'s `LocalBoolean(30) == 0`, toggling
+    /// cleanly OFF the instant the Administration Level console disables the holding cell shield.
+    pub(crate) fn sync_peragus_prison_door_shield(&self, scene: &mut Scene) {
+        if !self.runner.server.module.name.eq_ignore_ascii_case("101per") {
+            return;
+        }
+        let Some(area) = self.runner.server.area.as_ref() else { return };
+        for (&id, &(instance, _)) in &self.doors {
+            let Some(Thing::Door(d)) = area.get(ObjectId(id)) else { continue };
+            let is_prison_door = d.object.tag.eq_ignore_ascii_case(b"PrisonRoomDr")
+                || scene
+                    .instances
+                    .get(instance)
+                    .is_some_and(|i| i.placed.template.eq_ignore_ascii_case("sw_door_per013"));
+            if !is_prison_door {
+                continue;
+            }
+            let released = self.runner.server.state(id).is_some_and(|s| {
+                tsl_nwscript::commands::locals::value(
+                    &s.locals,
+                    30,
+                    tsl_nwscript::commands::globals::Kind::Boolean,
+                ) != 0
+            });
+            let shield_active =
+                d.locked != 0 && d.current_open_state == tsl_sim::door::CLOSED && !released;
+            scene.sync_door_energy_shield(instance, shield_active);
+        }
+    }
+
+    /// Renders the Exile as a cyan hologram via the native hologram renderer during the `101per`
+    /// Administration Console -> T3-M4 contact holocall (`101t3m4.dlg`), cleanly restoring normal
+    /// solid rendering as soon as the comm conversation ends or the module changes.
+    pub(crate) fn sync_peragus_t3m4_holocall(&mut self, scene: &mut Scene) {
+        let active_holocall = self.runner.server.module.name.eq_ignore_ascii_case("101per")
+            && tsl_sim::dialogue::running(&self.runner).is_some_and(|owner| {
+                self.runner
+                    .server
+                    .dialogue
+                    .owned(owner)
+                    .is_some_and(|d| d.resref.eq_ignore_ascii_case("101t3m4"))
+            });
+        if active_holocall
+            && let Some(pc_inst) = self.pc_instance
+        {
+            if let Some(prev) = self.t3m4_holocall_pc_inst
+                && prev != pc_inst
+            {
+                scene.set_creature_hologram(prev, false);
+            }
+            scene.set_creature_hologram(pc_inst, true);
+            self.t3m4_holocall_pc_inst = Some(pc_inst);
+        } else if let Some(prev) = self.t3m4_holocall_pc_inst.take() {
+            scene.set_creature_hologram(prev, false);
+        }
     }
 
     /// Synchronizes `Scene` creature instances against the live simulation area in `Match` mode:
@@ -3626,6 +3857,13 @@ impl PlaySim {
         // dispatch table : client_update.rs); the server's pick of each attack's row (asked of the attacker's client creature)
         // is kept for them, and neither the rounds nor a swing alone are played from the server's side here.
         let client_rounds = self.client.is_some();
+        let suppress_classic_fx = self.redeemed_owns_live_combat();
+        let target_is_object = |tid: u32| -> bool {
+            matches!(
+                self.runner.server.area.as_ref().and_then(|a| a.objects.get(&ObjectId(tid))),
+                Some(Thing::Door(_) | Thing::Placeable(_))
+            )
+        };
         if let Some(side) = self.client.as_mut() {
             for &(attacker, row, ms) in &picks {
                 if row > 0 {
@@ -3634,6 +3872,9 @@ impl PlaySim {
             }
         }
         for round in combat.rounds.iter().filter(|_| !client_rounds) {
+            if suppress_classic_fx && !round.attacks.iter().any(|a| target_is_object(a.target.server().raw())) {
+                continue;
+            }
             let Some(instance) = self.instance_of(round.attacker) else { continue };
             let Some(&(_, row, _)) = picks.iter().rev().find(|p| p.0 == round.attacker && p.1 > 0) else { continue };
             with_round.push(round.attacker);
@@ -3646,7 +3887,7 @@ impl PlaySim {
             let instance_of = |id: u32| self.instance_of_object(id);
             scene.client_attack_round(instance, round.animation, row as u16, &attacks, &appearance_of, &instance_of);
         }
-        for (attacker, row, ms) in picks.into_iter().filter(|_| !client_rounds) {
+        for (attacker, row, ms) in picks.into_iter().filter(|_| !client_rounds && !suppress_classic_fx) {
             if let Some(instance) = self.instance_of(attacker)
                 && row > 0
                 && !with_round.contains(&attacker)
@@ -3656,6 +3897,9 @@ impl PlaySim {
         }
         let pc_at = self.position(self.pc);
         for s in &combat.shots {
+            if suppress_classic_fx && !target_is_object(s.target) {
+                continue;
+            }
             // : only players within 250 m of where the bolt starts or lands.
             let far = |p: [f32; 3]| pc_at.is_some_and(|c| c.distance_squared(Vec3::from(p)) > 62500.0);
             if far(s.origin) && far(s.point) {
@@ -3882,7 +4126,7 @@ impl PlaySim {
                 .or_else(|| by_update.then(|| scene.client_last_server(instance).map(u32::from)).flatten());
             let running = state.map(|s| s.motion.running);
             if self.client.is_none() {
-                scene.client_combat(instance, tsl_sim::combat::in_combat(&self.runner, id));
+                scene.client_combat(instance, !suppress_classic_fx && tsl_sim::combat::in_combat(&self.runner, id));
             }
             scene.client_facing_view(instance, self.facing_view(id));
             // A party member in the follow mode (the follow action, movement state 3) at place 1
@@ -3918,11 +4162,14 @@ impl PlaySim {
             let move_active = state.is_some_and(|s| s.motion.movement_state == 0);
             let server_is_stationary_idle = matches!(
                 server,
-                None | Some(0 | 0x2710 | 0x2711 | 0x272e..=0x273a | 0x276c | 0x27a4 | 0x27a5 | 0x27aa | 0x27ab)
+                None | Some(0 | 0x2710 | 0x2711 | 0x272c..=0x273c | 0x276c | 0x27a4 | 0x27a5 | 0x27aa | 0x27ab)
             );
             let server_is_locomotion = matches!(server, Some(0x2712 | 0x2713 | 0x2714 | 0x276d | 0x276e));
+            let server_is_out_of_place_stunt = server
+                .is_some_and(|a| tsl_render::client_anim::play_out_of_place(a as u16));
+            let in_dialog_moving_override = in_dialog && !is_death && !server_is_out_of_place_stunt;
             let (effective_server, effective_running) = if translating
-                && (server_is_stationary_idle || (in_dialog && server_is_locomotion))
+                && (server_is_stationary_idle || in_dialog_moving_override)
             {
                 // Whenever a living creature translates across the floor during a cutscene/dialogue
                 // (or while `requested` still holds a stationary pause/talk clip), drive authentic
@@ -4190,7 +4437,31 @@ impl PlaySim {
             && self.pc != INVALID
         {
             if self.client.is_none() {
-                scene.client_combat(instance, tsl_sim::combat::in_combat(&self.runner, self.pc));
+                let pc_bashing_object = self.runner.server.area.as_ref().is_some_and(|area| {
+                    let is_obj = |tid: u32| {
+                        tid != INVALID
+                            && matches!(
+                                area.objects.get(&ObjectId(tid)),
+                                Some(Thing::Door(_) | Thing::Placeable(_))
+                            )
+                    };
+                    area.creature(ObjectId(self.pc))
+                        .is_some_and(|c| c.data.combat_round.actions.iter().any(|a| is_obj(a.target)))
+                        || self.runner.server.state(self.pc).is_some_and(|s| {
+                            s.actions.nodes.iter().any(|n| {
+                                matches!(
+                                    n.kind,
+                                    tsl_nwscript::commands::actions::kind::ATTACK
+                                        | tsl_nwscript::commands::actions::kind::COMBAT
+                                ) && is_obj(n.object(0))
+                            })
+                        })
+                });
+                scene.client_combat(
+                    instance,
+                    (!self.redeemed_owns_live_combat() || pc_bashing_object)
+                        && tsl_sim::combat::in_combat(&self.runner, self.pc),
+                );
             }
             scene.client_movement_state(instance, self.runner.server.state(self.pc).map(|s| s.motion.movement_state));
             self.player_animation(scene, instance);
@@ -4244,7 +4515,7 @@ impl PlaySim {
                 };
                 let by_update = self.client.is_some()
                     && changed.is_some_and(|a| matches!(a, 0x2716 | 0x2718 | 0x27ac) || tsl_render::client_update::brings_attacks(a as u16));
-                if let Some(a) = changed.filter(|_| !by_update) {
+                if let Some(a) = changed.filter(|&a| !by_update && a != 0x275b) {
                     scene.client_sync(instance, a as u16, 1.0);
                 }
             }
@@ -5501,12 +5772,13 @@ mod tests {
             let seed = sim.runner.server.rand_seed;
             (seed, tsl_nwscript::commands::random::rand_step(seed).1)
         };
-        let (one, two, one_again, none, zero) = (first(Some(1)), first(Some(2)), first(Some(1)), first(None), first(Some(0)));
+        let (one, two, one_again, none_a, none_b) = (first(Some(1)), first(Some(2)), first(Some(1)), first(None), first(None));
         assert_ne!(one.0, two.0, "seeds 1 and 2 start different seeds");
         assert_ne!(one.1, two.1, "seeds 1 and 2 give different first draws");
-        assert_eq!(one, one_again, "the same seed gives the same start");
-        assert_eq!(none, zero, "no --seed is the load's 0: today's dice");
-        assert_ne!(none, one, "a seed moves the start");
+        assert_eq!(one, one_again, "the same explicit seed gives the same deterministic start");
+        assert_ne!(none_a.0, 0, "unseeded live runs must seed from entropy, never frozen 0 (Entry #105)");
+        assert_ne!(none_b.0, 0, "unseeded live runs must seed from entropy, never frozen 0 (Entry #105)");
+        assert_ne!(none_a.0, none_b.0, "consecutive unseeded runs must draw distinct entropy seeds");
     }
 
     /// Verifies `bootstrap_redeemed_party` and `redeemed_sim_snapshot` invariants on a live KOTOR II module:
@@ -5876,6 +6148,7 @@ mod tests {
             sim_dt_us_rem: 0.0,
             placeable_dt_ms_rem: 0.0,
             telos: crate::telos_runtime::TelosOverhaulRuntime::new(),
+            t3m4_holocall_pc_inst: None,
         };
 
         // 1. Varek NPC hook in 202tel discovers TelosExchangeAmbush AND grants Flexible Boarding Umbilical
@@ -7909,5 +8182,220 @@ mod tests {
             scene.instances[door_inst].sight.visible,
             "pr_tel_ring_dr must have sight.visible = true"
         );
+    }
+
+    /// Regression for Entry #87 #1: when a Peragus console activates a patrolling/allied droid
+    /// while Redeemed Action Combat is live, classic `tsl-sim` creature-vs-creature combat rounds
+    /// and `in_combat` must be suppressed so they never collide with Redeemed combat, while
+    /// door/placeable Bash actions remain untouched!
+    #[test]
+    fn activated_droid_classic_combat_is_suppressed_while_redeemed_live_is_active() {
+        use tsl_nwscript::commands::actions::kind;
+        use tsl_sim::actions::Param;
+        let Some(game) = install() else { return };
+        let Ok(mut res) = Resources::new(&game, Some("101per"), tsl_render::resources::DEFAULT_TEXTURE_PACK) else { return };
+        let area = Area::load(&mut res, "101per", true).unwrap();
+        let scene = Scene::build(&mut res, &area, 0.0);
+        let mut sim = PlaySim::new_seeded(&game, None, "101per", &scene, None, false, Some(7)).unwrap();
+        sim.redeemed_live_active = true;
+        sim.runner.server.dialogue.gui_state = 0;
+        sim.runner.server.dialogue.gui_owner = INVALID;
+        sim.runner.server.cutscene.camera_mode = 0;
+
+        let pc = sim.pc;
+        let droid_id = 0x7001_0010u32;
+        let hostile_id = 0x7001_0011u32;
+        let door_id = sim
+            .runner
+            .server
+            .area
+            .as_ref()
+            .unwrap()
+            .list
+            .iter()
+            .find_map(|oid| match sim.runner.server.area.as_ref()?.objects.get(oid) {
+                Some(Thing::Door(_)) => Some(oid.0),
+                _ => None,
+            })
+            .expect("101per door");
+
+        if let Some(area) = sim.runner.server.area.as_mut() {
+            for (cid, tag) in [(droid_id, b"per_console_drd".as_slice()), (hostile_id, b"per_mine_drd".as_slice())] {
+                let mut cr = tsl_world::Creature::new(ObjectId(cid));
+                cr.object.tag = tag.to_vec();
+                cr.object.current_hp = 30;
+                cr.object.max_hp = 30;
+                cr.combat_round.actions.push_back(tsl_world::round::RoundAction {
+                    target: if cid == droid_id { hostile_id } else { droid_id },
+                    ..Default::default()
+                });
+                cr.combat_round.creature_fields.push((tsl_combat::creature_field::IN_COMBAT.0, 1));
+                area.list.push(ObjectId(cid));
+                area.objects.insert(
+                    ObjectId(cid),
+                    Thing::Creature(Box::new(tsl_sim::area::Creature {
+                        data: cr,
+                        pathfind: tsl_walkmesh::Walker::new(cid, 0.4, 0.4, 1.8),
+                    })),
+                );
+            }
+            // Give the PC a classic door-bash attack action to prove non-creature Bash survives!
+            if !area.objects.contains_key(&ObjectId(pc)) {
+                let mut cr = tsl_world::Creature::new(ObjectId(pc));
+                cr.object.tag = b"PLAYER".to_vec();
+                cr.object.current_hp = 50;
+                cr.object.max_hp = 50;
+                area.list.push(ObjectId(pc));
+                area.objects.insert(
+                    ObjectId(pc),
+                    Thing::Creature(Box::new(tsl_sim::area::Creature {
+                        data: cr,
+                        pathfind: tsl_walkmesh::Walker::new(pc, 0.4, 0.4, 1.8),
+                    })),
+                );
+            }
+            if let Some(Thing::Creature(p)) = area.objects.get_mut(&ObjectId(pc)) {
+                p.data.combat_round.actions.push_back(tsl_world::round::RoundAction {
+                    target: door_id,
+                    ..Default::default()
+                });
+                p.data.combat_round.creature_fields.push((tsl_combat::creature_field::IN_COMBAT.0, 1));
+            }
+        }
+        sim.runner.queue_mut(droid_id).add(kind::ATTACK, 1, vec![Param::Object(hostile_id)]);
+        sim.runner.queue_mut(droid_id).add(kind::WAIT_FOR_END_OF_ROUND, 1, Vec::new());
+        sim.runner.queue_mut(pc).add(kind::ATTACK, 2, vec![Param::Object(door_id)]);
+
+        sim.suppress_classic_combat_for_redeemed();
+
+        assert!(
+            !tsl_sim::combat::in_combat(&sim.runner, droid_id),
+            "activated console droid classic in_combat must be cleared under Redeemed combat"
+        );
+        assert!(
+            !tsl_sim::combat::in_combat(&sim.runner, hostile_id),
+            "hostile droid classic in_combat must be cleared under Redeemed combat"
+        );
+        assert!(
+            sim.runner.creature_of(droid_id).unwrap().data.combat_round.actions.is_empty(),
+            "activated droid classic creature-vs-creature round actions must be cleared"
+        );
+        assert!(
+            sim.runner.server.state(droid_id).unwrap().actions.nodes.is_empty(),
+            "activated droid classic ATTACK/WAIT_FOR_END_OF_ROUND queue nodes must be stripped"
+        );
+        assert!(
+            sim.runner.creature_of(pc).unwrap().data.combat_round.actions.iter().any(|a| a.target == door_id),
+            "PC door-bash round action must be preserved"
+        );
+        assert!(
+            sim.runner.server.state(pc).unwrap().actions.nodes.iter().any(|n| n.kind == kind::ATTACK && n.object(0) == door_id),
+            "PC door-bash ATTACK action must be preserved"
+        );
+    }
+
+    #[test]
+    fn peragus_prison_door_shield_and_t3m4_exile_holocall_follow_live_server_state() {
+        let Some(game) = install() else { return };
+        let Ok(mut res) = Resources::new(&game, Some("101per"), tsl_render::resources::DEFAULT_TEXTURE_PACK) else { return };
+        let Ok(mut area) = Area::load(&mut res, "101per", true) else { return };
+        let spot = area.entry.expect("101per entry");
+        let spawn = crate::stand_in_campaign_exile(&mut res, &mut area, spot);
+        let mut scene = Scene::build(&mut res, &area, 0.0);
+        let play = crate::play(&mut res, &mut area, &mut scene, spawn, crate::ini_camera(&game)).expect("play 101per");
+        let pc_inst = play.instance.expect("pc instance");
+        let mut sim = PlaySim::new(&game, None, "101per", &scene, Some(pc_inst)).expect("PlaySim 101per");
+        sim.bootstrap_campaign_exile(&mut scene, play.player.pos, play.player.facing);
+
+        // 1. Atton's holding cell door (`PrisonRoomDr` / `sw_door_per013`): live locked state turns
+        //    shimmering translucent blue forcefield film ON immediately (zero heartbeat wait!).
+        let (prison_id, prison_inst) = sim
+            .doors
+            .iter()
+            .find_map(|(&did, &(inst, _))| {
+                match sim.runner.server.area.as_ref()?.get(ObjectId(did)) {
+                    Some(Thing::Door(d)) if d.object.tag.eq_ignore_ascii_case(b"PrisonRoomDr") => Some((did, inst)),
+                    _ => None,
+                }
+            })
+            .expect("101per must contain PrisonRoomDr");
+        sim.sync_peragus_prison_door_shield(&mut scene);
+        assert!(
+            scene.door_energy_shield_active(prison_inst),
+            "PrisonRoomDr energy shield must be active while locked and LocalBoolean(30)==0"
+        );
+
+        // Unlocking PrisonRoomDr & flipping LocalBoolean(30)=1 (exact Administration Console
+        // `a_unlock_prison` -> `k_door_heart` outcome) must disable the shield immediately.
+        if let Some(Thing::Door(d)) = sim
+            .runner
+            .server
+            .area
+            .as_mut()
+            .and_then(|a| a.objects.get_mut(&ObjectId(prison_id)))
+        {
+            d.locked = 0;
+        }
+        tsl_nwscript::commands::locals::set(
+            &mut sim.runner.server.state_mut(prison_id).locals,
+            30,
+            1,
+            tsl_nwscript::commands::globals::Kind::Boolean,
+        );
+        sim.sync_peragus_prison_door_shield(&mut scene);
+        assert!(
+            !scene.door_energy_shield_active(prison_inst),
+            "PrisonRoomDr energy shield must toggle cleanly OFF when unlocked by Admin Console"
+        );
+
+        // 2. Exile cyan holocall during `101t3m4.dlg`: start live conversation `101t3m4` on `t3m4`
+        //    and verify the Exile PC body (+ attached head if present) toggles into cyan hologram
+        //    mode with `holotex` loaded, then cleanly restores non-hologram when `101t3m4` ends.
+        let t3_id = sim
+            .runner
+            .server
+            .area
+            .as_ref()
+            .and_then(|a| {
+                a.objects.iter().find_map(|(&oid, t)| match t {
+                    Thing::Creature(c) if c.data.object.tag.eq_ignore_ascii_case(b"t3m4") => Some(oid.0),
+                    _ => None,
+                })
+            })
+            .expect("101per must contain t3m4");
+        assert!(!scene.creature_hologram_active(pc_inst));
+        assert!(
+            tsl_sim::dialogue::start(&mut sim.runner, &mut sim.lenient, t3_id, sim.pc, "101t3m4", 0),
+            "101t3m4 dialogue must start cleanly on t3m4"
+        );
+        sim.sync_peragus_t3m4_holocall(&mut scene);
+        assert!(
+            scene.creature_hologram_active(pc_inst),
+            "Exile PC must render as cyan hologram while 101t3m4 holocall is active"
+        );
+        assert!(
+            scene.gob_flags.holotex.is_some(),
+            "holotex must be loaded for Exile cyan holocall"
+        );
+        if let Some(head) = scene.head_of(pc_inst) {
+            assert!(
+                scene.gob_flags.hologram(head),
+                "Exile attached head must also have hologram flag active during 101t3m4"
+            );
+        }
+
+        // End `101t3m4` conversation -> Exile must cleanly restore normal non-hologram rendering!
+        tsl_sim::dialogue::destroy_object(&mut sim.runner, t3_id);
+        sim.sync_peragus_t3m4_holocall(&mut scene);
+        assert!(
+            !scene.creature_hologram_active(pc_inst),
+            "Exile PC must restore normal rendering immediately when 101t3m4 ends"
+        );
+        if let Some(head) = scene.head_of(pc_inst) {
+            assert!(
+                !scene.gob_flags.hologram(head),
+                "Exile attached head must clear hologram flag when 101t3m4 ends"
+            );
+        }
     }
 }
