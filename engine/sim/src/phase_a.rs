@@ -61,6 +61,7 @@ pub const GLOBAL_UFC_RANK: &str = "PR_UFC_RANK";
 /// - `bits 3..=4` (`0x18`, `>> 3`): active relay fighter slot (`0..=2`)
 /// - `bit 5` (`0x20`): secret bookcase door trigger revealed/toggled
 /// - `bit 6` (`0x40`): live `207tel` Party Relay cage bout flag
+/// - `bit 7` (`0x80`): one-shot `AnnouncerCue::MidBoutHype` (`pr_ufc_ann_08`) fired for current bout
 pub const GLOBAL_UFC_RLY_MASK: &str = "PR_UFC_RLY_MASK";
 /// Last emitted `207tel` off-duty Fight Dojo ambient banter cadence bucket (`u8` in `Image::extended`, `0` vanilla slots).
 pub const GLOBAL_UFC_DOJO_IDX: &str = "PR_UFC_DOJO_IDX";
@@ -72,6 +73,7 @@ const RLY_SLOT_MASK: u8 = 0x18;
 const RLY_SLOT_SHIFT: u8 = 3;
 const RLY_BOOKCASE_OPEN: u8 = 1 << 5;
 const RLY_BOUT_ACTIVE: u8 = 1 << 6;
+const RLY_HYPE_FIRED: u8 = 1 << 7;
 
 const _: () = {
     assert!(GLOBAL_UFC_RLY_MASK.len() <= 21);
@@ -252,11 +254,12 @@ pub const TEL_CANTINA_RETURN: [f32; 3] = [28.80, -21.30, TEL_RING_Z];
 /// Concealed archive bookcase trigger along the Swoop Lounge north wall west of the Dojo entrance
 /// (`0.60 m` clear of the `27.45..30.15` corridor jamb and `2.45 m` east of `pr_ring_scr_2`).
 pub const TEL_DOJO_BOOKCASE_POS: [f32; 3] = [26.85, -20.85, TEL_RING_Z];
-/// Non-overlapping Fight Dojo lounge recovery spots (`>= 1.2 m` spacing) where all 3 party members
-/// wake up together at `1 HP` after an all-party KO fade-to-black.
+/// Non-overlapping Fight Dojo lounge recovery spots (`>= 1.2 m` apart and `>= 1.2 m` clear of
+/// every retail `207tel.git` placeable/chair and door) where all 3 party members wake up
+/// together at `1 HP` after an all-party KO fade-to-black.
 pub const TEL_DOJO_LOUNGE_RECOVERY_SPOTS: [[f32; 3]; 3] = [
     TEL_CANTINA_RETURN,
-    [27.55, -21.85, TEL_RING_Z],
+    [28.50, -23.20, TEL_RING_Z],
     [30.05, -21.85, TEL_RING_Z],
 ];
 
@@ -1126,16 +1129,14 @@ pub fn restore_exile_weapons_after_unarmed_bout(runner: &mut Runner) -> usize {
 fn set_controlled_party_fighter(runner: &mut Runner, target_id: u32) -> Option<u32> {
     let exile = crate::disturbances::exile_pc(runner);
     let is_exile = exile == Some(target_id);
+    // Resolve companion NPC index strictly via `Party::npc_of_creature` / `Party::npc_of`
+    // (parallel to `party.creatures` + `party.npc_objects`, NEVER indexing `party.npcs` by
+    // rotated `client_slots`!).
     let npc_idx: i32 = if is_exile {
         -1
-    } else if let Some(slot_pos) = runner
-        .server
-        .party
-        .client_slots
-        .iter()
-        .position(|&c| c == target_id)
-        && let Some(&npc) = runner.server.party.npcs.get(slot_pos)
-    {
+    } else if let Some(npc) = runner.server.party.npc_of_creature(target_id) {
+        npc
+    } else if let Some(npc) = runner.server.party.npc_of(target_id) {
         npc
     } else {
         runner
@@ -1155,6 +1156,12 @@ fn set_controlled_party_fighter(runner: &mut Runner, target_id: u32) -> Option<u
             .first()
             .copied()
             .is_some_and(|c| c != target_id);
+    let table_mismatch = runner
+        .server
+        .party
+        .table
+        .as_ref()
+        .is_some_and(|t| t.controlled_npc != i64::from(npc_idx));
     if needs_switch {
         let switched = runner.set_party_leader(npc_idx).is_some()
             && runner.server.party.controlled_creature() == target_id;
@@ -1179,6 +1186,11 @@ fn set_controlled_party_fighter(runner: &mut Runner, target_id: u32) -> Option<u
         }
         if prev != tsl_nwscript::commands::INVALID && prev != target_id {
             crate::dialogue::rebind_player_creature(runner, prev, target_id);
+        }
+    } else if table_mismatch {
+        runner.server.party.set_leader_npc(npc_idx);
+        if let Some(table) = runner.server.party.table.as_mut() {
+            table.controlled_npc = i64::from(npc_idx);
         }
     }
     runner.server.state_mut(target_id).perception.stealth_mode = 0;
@@ -1986,6 +1998,24 @@ pub fn try_yield_unarmed_fighter(runner: &mut Runner, id: u32) -> bool {
     let is_party_fighter = crate::disturbances::exile_pc(runner) == Some(id)
         || runner.server.party.creatures.contains(&id);
     if is_party_fighter && is_unarmed_ring_bout(runner) {
+        if active_module_lower(runner).eq_ignore_ascii_case("207tel") {
+            if active_telos_ring_fighter(runner) != Some(id) {
+                // Parked bystander outside the Octagon (e.g. poison/DoT): clamp safely at 1 HP
+                // without falsely KO'ing the healthy active fighter inside the cage!
+                if let Some(Thing::Creature(c)) = runner
+                    .server
+                    .area
+                    .as_mut()
+                    .and_then(|a| a.objects.get_mut(&ObjectId(id)))
+                {
+                    c.data.object.current_hp = 1;
+                    c.data.current_hit_points_read = 1;
+                }
+                return true;
+            }
+        } else if crate::disturbances::exile_pc(runner) != Some(id) {
+            return false;
+        }
         return abort_unarmed_ring_bout_on_ko(runner);
     }
     let Some(tag) = runner.creature_of(id).map(|c| c.data.object.tag.clone()) else {
@@ -2350,9 +2380,20 @@ pub fn tick_bazaar_patrol(runner: &mut Runner, time_secs: f32) {
                     park_other_party_members_outside_telos_ring(runner, active_fighter);
                     for tag in [TAG_TORV, TAG_TEL_VEXX, TAG_TEL_TALA, TAG_TEL_KORR] {
                         let Some(fid) = find_creature_by_tag(runner, tag) else { continue };
-                        let is_live_hostile = runner.creature_of(fid).is_some_and(|c| {
-                            c.data.object.current_hp > 0 && c.data.stats.faction == FACTION_HOSTILE_1
+                        let (is_live_hostile, below_mid_hp) = runner.creature_of(fid).map_or((false, false), |c| {
+                            let hp = c.data.object.current_hp;
+                            let max_hp = c.data.object.max_hp.max(1);
+                            let live = hp > 0 && c.data.stats.faction == FACTION_HOSTILE_1;
+                            let low = live && hp.saturating_mul(100) < max_hp.saturating_mul(55);
+                            (live, low)
                         });
+                        if below_mid_hp {
+                            let cur_mask = get_global(runner, GLOBAL_UFC_RLY_MASK);
+                            if (cur_mask & RLY_HYPE_FIRED) == 0 {
+                                set_global(runner, GLOBAL_UFC_RLY_MASK, cur_mask | RLY_HYPE_FIRED);
+                                emit_ufc_announcer_cue(runner, AnnouncerCue::MidBoutHype);
+                            }
+                        }
                         if is_live_hostile && runner.queue_mut(fid).nodes.is_empty() {
                             let _ = runner.action_call(
                                 fid,
@@ -6285,8 +6326,44 @@ mod tests {
         };
         let atton = add_companion(b"atton", 140);
         let kreia = add_companion(b"kreia", 130);
-        r.server.party.client_slots = vec![exile, atton, kreia];
-        r.server.party.npcs = vec![-1, 0, 1];
+        // Realistic KOTOR II layout: `npcs = [-1, 0, 6]` (Exile=-1, Atton=0, Kreia=6) parallel to
+        // `creatures = [exile, atton, kreia]`, while `client_slots` starts members-first / reversed
+        // (`[kreia, atton, exile]`) and `party.table` tracks live `PARTYTABLE.res` leader state!
+        r.server.party.client_slots = vec![kreia, atton, exile];
+        r.server.party.npcs = vec![-1, 0, 6];
+        r.server.party.table = Some(tsl_formats::save::PartyTable {
+            pc_name: "Exile".to_string(),
+            credits: 0,
+            components: 0,
+            chemicals: 0,
+            swoop_times: [0; 3],
+            xp_pool: 0,
+            seconds_played: 0,
+            controlled_npc: -1,
+            solo_mode: false,
+            cheat_used: 0,
+            members: vec![
+                tsl_formats::save::party::Member { npc: 0, is_leader: false },
+                tsl_formats::save::party::Member { npc: 6, is_leader: false },
+            ],
+            puppets: Vec::new(),
+            npcs: Vec::new(),
+            puppets_available: Vec::new(),
+            influence: Vec::new(),
+            ai_state: 0,
+            follow_state: 0,
+            galaxy_map: None,
+            pazaak_cards: Vec::new(),
+            pazaak_side_deck: Vec::new(),
+            tutorials_shown: Vec::new(),
+            last_gui_panel: 0,
+            cost_multipliers: Vec::new(),
+            journal_sort_order: 0,
+            journal: Vec::new(),
+            feedback_log: Vec::new(),
+            dialogue_log: Vec::new(),
+            combat_log: Vec::new(),
+        });
 
         let mut equip_weapon = |owner: u32, slot: u32, tag: &[u8]| -> ObjectId {
             let wid = r.server.ids.allocate(false);
@@ -6303,32 +6380,91 @@ mod tests {
         let at_oh = equip_weapon(atton, SLOT_LEFTWEAPON, b"at_blast_l");
         let kr_mh = equip_weapon(kreia, SLOT_RIGHTWEAPON, b"kr_saber_r");
 
-        // Start Bout 1 (Torv) -> IntroTorv campy announcer cue (Rule 10 empty sound)!
+        // Start Bout 1 (Torv) -> IntroTorv campy announcer cue (Rule 10 empty sound) & Exile leads!
         r.server.barks.said.clear();
         run_custom_dialogue_script(&mut r, S_UFC_FIGHT1, torv);
         assert!(is_unarmed_ring_bout(&r));
+        assert_eq!(r.server.party.controlled_creature(), exile);
+        assert_eq!(r.server.party.client_slots[0], exile);
+        assert_eq!(r.server.party.leader_npc(), -1);
+        assert_eq!(r.server.party.table.as_ref().unwrap().controlled_npc, -1);
         assert!(r.server.barks.said.iter().any(|s| matches!(
             s,
             crate::barks::Said::OneLiner { text, sound, .. }
                 if String::from_utf8_lossy(text) == AnnouncerCue::IntroTorv.line() && sound.is_empty()
         )));
 
-        // Chip Torv down to 35 HP before Exile is KO'd to prove 100% FULL HP reset on relay!
+        // MidBoutHype MUST NOT fire while Torv is >= 55% HP.
+        r.server.barks.said.clear();
+        tick_bazaar_patrol(&mut r, 2.0);
+        assert!(!r.server.barks.said.iter().any(|s| matches!(
+            s,
+            crate::barks::Said::OneLiner { text, .. }
+                if String::from_utf8_lossy(text) == AnnouncerCue::MidBoutHype.line()
+        )));
+        assert_eq!(get_global(&r, GLOBAL_UFC_RLY_MASK) & RLY_HYPE_FIRED, 0);
+
+        // Chip Torv down to 35 HP (< 55% max HP) -> MidBoutHype fires STRICTLY ONCE via bit 7 (0x80)!
         let torv_max = r.creature_of(torv).unwrap().data.object.max_hp;
         if let Some(Thing::Creature(c)) = r.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(torv)) {
             c.data.object.current_hp = 35;
             c.data.current_hit_points_read = 35;
         }
         teleport_creature(&mut r, torv, [29.0, -11.0, TEL_RING_Z], 0.0);
+        r.server.barks.said.clear();
+        tick_bazaar_patrol(&mut r, 3.0);
+        assert!(r.server.barks.said.iter().any(|s| matches!(
+            s,
+            crate::barks::Said::OneLiner { text, sound, .. }
+                if String::from_utf8_lossy(text) == AnnouncerCue::MidBoutHype.line() && sound.is_empty()
+        )));
+        assert_ne!(get_global(&r, GLOBAL_UFC_RLY_MASK) & RLY_HYPE_FIRED, 0);
+        r.server.barks.said.clear();
+        tick_bazaar_patrol(&mut r, 4.0);
+        assert!(
+            !r.server.barks.said.iter().any(|s| matches!(
+                s,
+                crate::barks::Said::OneLiner { text, .. }
+                    if String::from_utf8_lossy(text) == AnnouncerCue::MidBoutHype.line()
+            )),
+            "MidBoutHype must fire strictly once per bout round"
+        );
 
-        // --- ROUND 1 KO: Exile drops -> Atton steps in! ---
+        // Parked bystander DoT guard: parked Atton hitting 0 HP outside the cage must clamp Atton
+        // to 1 HP WITHOUT falsely KO'ing healthy active cage fighter Exile or healing Torv!
+        if let Some(Thing::Creature(c)) = r.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(atton)) {
+            c.data.object.current_hp = 0;
+            c.data.current_hit_points_read = 0;
+        }
+        r.server.barks.said.clear();
+        assert!(try_yield_unarmed_fighter(&mut r, atton), "parked bystander 0-HP must stay non-lethal");
+        assert_eq!(r.creature_of(atton).unwrap().data.object.current_hp, 1, "parked bystander clamped to 1 HP");
+        assert_eq!(r.server.party.controlled_creature(), exile, "Exile must stay active cage fighter");
+        assert_eq!(active_telos_ring_fighter(&r), Some(exile));
+        assert_eq!(r.creature_of(torv).unwrap().data.object.current_hp, 35, "Torv must NOT prematurely reset");
+        assert!(!r.server.barks.said.iter().any(|s| matches!(
+            s,
+            crate::barks::Said::OneLiner { text, .. }
+                if String::from_utf8_lossy(text) == AnnouncerCue::NextContestant.line()
+        )));
+        // Restore Atton to full HP before Round 1 -> Round 2 relay.
+        if let Some(Thing::Creature(c)) = r.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(atton)) {
+            c.data.object.current_hp = 140;
+            c.data.current_hit_points_read = 140;
+        }
+
+        // --- ROUND 1 KO: Exile drops -> Atton (NPC 0) steps in! ---
         r.server.barks.said.clear();
         assert!(abort_unarmed_ring_bout_on_ko(&mut r));
         assert!(is_unarmed_ring_bout(&r), "Bout must continue with Atton stepping in");
         assert_eq!(r.creature_of(exile).unwrap().data.object.current_hp, 1, "Exile clamped at 1 HP");
         assert_eq!(r.creature_of(torv).unwrap().data.object.current_hp, torv_max, "Torv MUST reset to 100% FULL HP");
         assert_eq!(r.server.party.controlled_creature(), atton, "Active control must shift to Atton");
+        assert_eq!(r.server.party.client_slots[0], atton, "set_party_leader(0) rotated Atton to slot 0");
+        assert_eq!(r.server.party.leader_npc(), 0, "PARTYTABLE leader must be Atton (0)");
+        assert_eq!(r.server.party.table.as_ref().unwrap().controlled_npc, 0, "PARTYTABLE controlled_npc must be 0 (Atton)");
         assert_eq!(active_telos_ring_fighter(&r), Some(atton));
+        assert_eq!(get_global(&r, GLOBAL_UFC_RLY_MASK) & RLY_HYPE_FIRED, 0, "fresh relay round clears MidBoutHype bit");
         assert!(r.creature_of(atton).unwrap().data.equipment.is_empty(), "Atton weapons must stow cleanly");
         let at_pos = r.creature_of(atton).unwrap().data.object.position();
         let tv_pos = r.creature_of(torv).unwrap().data.object.position();
@@ -6344,8 +6480,16 @@ mod tests {
         // tick_bazaar_patrol MUST keep Atton in control (NEVER yank control back to 1-HP Exile)!
         tick_bazaar_patrol(&mut r, 5.0);
         assert_eq!(r.server.party.controlled_creature(), atton, "tick must keep active relay fighter Atton in control");
+        assert_eq!(r.server.party.table.as_ref().unwrap().controlled_npc, 0);
 
-        // --- ROUND 2 KO: Atton drops -> Kreia steps in! ---
+        // Parked KO'd Exile taking DoT while Atton fights must NOT disrupt Atton!
+        assert!(try_yield_unarmed_fighter(&mut r, exile));
+        assert_eq!(r.creature_of(exile).unwrap().data.object.current_hp, 1);
+        assert_eq!(r.server.party.controlled_creature(), atton);
+
+        // --- ROUND 2 KO: Atton drops -> Kreia (NPC 6!) steps in! ---
+        // Even after client_slots rotated to `[atton, exile, kreia]`, `set_controlled_party_fighter`
+        // MUST resolve Kreia's true NPC ID (`6`) via `party.npc_of` (NEVER mis-indexing `party.npcs[1]==0`)!
         if let Some(Thing::Creature(c)) = r.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(torv)) {
             c.data.object.current_hp = 50;
             c.data.current_hit_points_read = 50;
@@ -6356,6 +6500,9 @@ mod tests {
         assert_eq!(r.creature_of(atton).unwrap().data.object.current_hp, 1, "Atton clamped at 1 HP");
         assert_eq!(r.creature_of(torv).unwrap().data.object.current_hp, torv_max, "Torv reset to 100% HP for Kreia");
         assert_eq!(r.server.party.controlled_creature(), kreia, "Active control must shift to Kreia");
+        assert_eq!(r.server.party.client_slots[0], kreia, "set_party_leader(6) rotated Kreia to slot 0");
+        assert_eq!(r.server.party.leader_npc(), 6, "PARTYTABLE leader must be Kreia (6)");
+        assert_eq!(r.server.party.table.as_ref().unwrap().controlled_npc, 6, "PARTYTABLE controlled_npc must be 6 (Kreia)");
         assert!(r.creature_of(kreia).unwrap().data.equipment.is_empty(), "Kreia weapon must stow cleanly");
         assert!(r.server.barks.said.iter().any(|s| matches!(
             s,
@@ -6372,6 +6519,10 @@ mod tests {
         assert!(!r.server.cutscene.script_fade_out, "Fade-in must never strand screen permanently black");
         assert_eq!(r.creature_of(torv).unwrap().data.stats.faction, FACTION_STANDARD_NEUTRAL);
         assert_eq!(r.server.party.controlled_creature(), exile, "Control returns to Exile after squad recovery");
+        assert_eq!(r.server.party.client_slots[0], exile, "set_party_leader(-1) rotated Exile back to slot 0");
+        assert_eq!(r.server.party.leader_npc(), -1, "PARTYTABLE leader returned to Exile (-1)");
+        assert_eq!(r.server.party.table.as_ref().unwrap().controlled_npc, -1, "PARTYTABLE controlled_npc returned to -1 (Exile)");
+        assert_eq!(get_global(&r, GLOBAL_UFC_RLY_MASK) & RLY_HYPE_FIRED, 0, "Bout end clears MidBoutHype bit");
         if let Some(Thing::Door(d)) = r.server.area.as_ref().unwrap().get(ObjectId(door_id)) {
             assert_eq!(d.locked, 0, "All-3-KO must unlock cage door");
             assert_ne!(d.open_state, crate::door::CLOSED, "All-3-KO must open cage door");
@@ -6541,6 +6692,26 @@ mod tests {
         let defs = crate::script::definitions(&game).expect("nwscript defs");
         let server = Server::load_module(&game, "207tel").expect("load 207tel");
         let mut lr = Runner::new(server, defs);
+        // Snapshot all retail `207tel.git` placeables and doors BEFORE custom spawns.
+        let retail_obstacles: Vec<(String, [f32; 3])> = lr
+            .server
+            .area
+            .as_ref()
+            .expect("area")
+            .objects
+            .values()
+            .filter_map(|t| match t {
+                Thing::Placeable(p) => Some((
+                    String::from_utf8_lossy(&p.object.tag).into_owned(),
+                    p.object.position(),
+                )),
+                Thing::Door(d) => Some((
+                    String::from_utf8_lossy(&d.object.tag).into_owned(),
+                    d.object.position(),
+                )),
+                _ => None,
+            })
+            .collect();
         ensure_module_spawns(&mut lr);
 
         let area = lr.server.area.as_ref().expect("area");
@@ -6563,13 +6734,22 @@ mod tests {
             let (wz, _) = area.walkmesh.compute_height(pt, true, None).expect("compute_height");
             assert!((pos[2] - wz).abs() < 0.06, "{label} z={} vs wok_z={wz}", pos[2]);
         }
-        // All 3 Dojo lounge recovery spots must be >= 1.1 m apart (zero stacking!).
+        // All 3 Dojo lounge recovery spots must be >= 1.1 m apart (zero stacking!) AND >= 1.2 m
+        // clear of every retail `207tel.git` placeable/chair and door (zero clipping!).
         for i in 0..3 {
             for j in (i + 1)..3 {
                 let a = TEL_DOJO_LOUNGE_RECOVERY_SPOTS[i];
                 let b = TEL_DOJO_LOUNGE_RECOVERY_SPOTS[j];
                 let dist = (a[0] - b[0]).hypot(a[1] - b[1]);
                 assert!(dist >= 1.1, "lounge recovery spots {i} & {j} too close ({dist:.2} m)");
+            }
+            let sp = TEL_DOJO_LOUNGE_RECOVERY_SPOTS[i];
+            for (tag, opos) in &retail_obstacles {
+                let d = (sp[0] - opos[0]).hypot(sp[1] - opos[1]);
+                assert!(
+                    d >= 1.2,
+                    "lounge recovery spot {i} {sp:?} collides with retail 207tel obstacle `{tag}` at {opos:?} ({d:.2} m < 1.2 m)"
+                );
             }
         }
         // All 4 shadowboxing targets lie strictly inside the walkable Octagon!
