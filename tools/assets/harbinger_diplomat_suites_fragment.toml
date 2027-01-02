@@ -1,0 +1,262 @@
+# Project Redemption -- Wave 7B Track 11: Harbinger Diplomat / VIP Suites (152har)
+# "Wasteland of Luxury" Declarative [[room_replacements]] Fragment
+# Generated deterministically by tools/assets/build_harbinger_diplomat_suites.py --emit-toml
+# Pure 7-bit ASCII. Offsets are exact room-relative (world_pos - room_origin) with <= 0.001m floor contact.
+# Zero .mdl wall/pillar/bunk clipping (>= 0.08m clearance verified against retail 152har*.mdl & *.wok).
+
+# --- Room 152har23 ---
+# Exile's disturbed diplomat bed & HK-50 sedation hypospray
+[[room_replacements]]
+resref = "pr_har152_vip_bed"
+file = "models/pr_har152_vip_bed.glb"
+modules = ["152har"]
+room = "152har23"
+hide_nodes = []
+offset = [-2.4500, -2.3000, -1.2750]
+yaw_deg = 90.0
+colliders = [[0.000, 0.000, 0.990, 1.060, 0.000, 0.000, 1.380]]
+
+# Exile's abandoned burgundy-leather cocktail settee & spilled wine table
+[[room_replacements]]
+resref = "pr_har152_vip_lounge"
+file = "models/pr_har152_vip_lounge.glb"
+modules = ["152har"]
+room = "152har23"
+hide_nodes = []
+offset = [1.8500, -0.1000, -1.2750]
+yaw_deg = -90.0
+colliders = [[0.000, 0.000, 1.040, 0.940, 0.000, 0.000, 0.940]]
+
+# Exile's northern Senate writing desk, half-unpacked luggage & woven rug
+[[room_replacements]]
+resref = "pr_har152_vip_holodesk"
+file = "models/pr_har152_vip_holodesk.glb"
+modules = ["152har"]
+room = "152har23"
+hide_nodes = []
+offset = [-1.1500, 4.9400, -1.2750]
+yaw_deg = 0.0
+colliders = [[-0.120, 0.000, 0.810, 0.450, 0.000, 0.000, 1.240], [1.020, 0.080, 0.300, 0.270, -14.000, 0.000, 0.480]]
+
+# Mahogany & brass sconce wall paneling -- East South Bay
+[[room_replacements]]
+resref = "pr_har152_vip_paneling"
+file = "models/pr_har152_vip_paneling.glb"
+modules = ["152har"]
+room = "152har23"
+hide_nodes = []
+offset = [4.7600, -5.7500, -1.0811]
+yaw_deg = -90.0
+colliders = []
+
+# Mahogany & brass sconce wall paneling -- North Salon Backdrop
+[[room_replacements]]
+resref = "pr_har152_vip_paneling"
+file = "models/pr_har152_vip_paneling.glb"
+modules = ["152har"]
+room = "152har23"
+hide_nodes = []
+offset = [-0.2500, 6.2400, -1.2750]
+yaw_deg = 0.0
+colliders = []
+
+# Mahogany & brass sconce wall paneling -- West South Alcove
+[[room_replacements]]
+resref = "pr_har152_vip_paneling"
+file = "models/pr_har152_vip_paneling.glb"
+modules = ["152har"]
+room = "152har23"
+hide_nodes = []
+offset = [-5.2500, -5.3500, -1.0848]
+yaw_deg = 90.0
+colliders = []
+
+# --- Room 152har25 ---
+# SE VIP Suite diplomat bed facing entry
+[[room_replacements]]
+resref = "pr_har152_vip_bed"
+file = "models/pr_har152_vip_bed.glb"
+modules = ["152har"]
+room = "152har25"
+hide_nodes = []
+offset = [2.4500, -2.3000, -1.2750]
+yaw_deg = -90.0
+colliders = [[0.000, 0.000, 0.990, 1.060, 0.000, 0.000, 1.380]]
+
+# SE VIP Suite central burgundy cocktail lounge
+[[room_replacements]]
+resref = "pr_har152_vip_lounge"
+file = "models/pr_har152_vip_lounge.glb"
+modules = ["152har"]
+room = "152har25"
+hide_nodes = []
+offset = [-1.8500, -0.1000, -1.2750]
+yaw_deg = 90.0
+colliders = [[0.000, 0.000, 1.040, 0.940, 0.000, 0.000, 0.940]]
+
+# SE VIP Suite northern diplomatic writing desk & carpet
+[[room_replacements]]
+resref = "pr_har152_vip_holodesk"
+file = "models/pr_har152_vip_holodesk.glb"
+modules = ["152har"]
+room = "152har25"
+hide_nodes = []
+offset = [1.1500, 4.9400, -1.2750]
+yaw_deg = 0.0
+colliders = [[-0.120, 0.000, 0.810, 0.450, 0.000, 0.000, 1.240], [1.020, 0.080, 0.300, 0.270, -14.000, 0.000, 0.480]]
+
+# Mahogany & brass sconce wall paneling -- West South Bay (clear of SE locker)
+[[room_replacements]]
+resref = "pr_har152_vip_paneling"
+file = "models/pr_har152_vip_paneling.glb"
+modules = ["152har"]
+room = "152har25"
+hide_nodes = []
+offset = [-4.7600, -5.7500, -1.0812]
+yaw_deg = 90.0
+colliders = []
+
+# Mahogany & brass sconce wall paneling -- North Salon Backdrop
+[[room_replacements]]
+resref = "pr_har152_vip_paneling"
+file = "models/pr_har152_vip_paneling.glb"
+modules = ["152har"]
+room = "152har25"
+hide_nodes = []
+offset = [0.2500, 6.2400, -1.2750]
+yaw_deg = 0.0
+colliders = []
+
+# --- Room 152har17 ---
+# NW VIP Suite front reception settee & wine table
+[[room_replacements]]
+resref = "pr_har152_vip_lounge"
+file = "models/pr_har152_vip_lounge.glb"
+modules = ["152har"]
+room = "152har17"
+hide_nodes = []
+offset = [-2.3500, -2.2000, -1.2750]
+yaw_deg = 90.0
+colliders = [[0.000, 0.000, 1.040, 0.940, 0.000, 0.000, 0.940]]
+
+# NW VIP Suite east-wing luxury diplomat bed
+[[room_replacements]]
+resref = "pr_har152_vip_bed"
+file = "models/pr_har152_vip_bed.glb"
+modules = ["152har"]
+room = "152har17"
+hide_nodes = []
+offset = [1.8000, -0.1000, -1.2750]
+yaw_deg = -90.0
+colliders = [[0.000, 0.000, 0.990, 1.060, 0.000, 0.000, 1.380]]
+
+# NW VIP Suite west-north writing desk (4m clear of NE footlocker)
+[[room_replacements]]
+resref = "pr_har152_vip_holodesk"
+file = "models/pr_har152_vip_holodesk.glb"
+modules = ["152har"]
+room = "152har17"
+hide_nodes = []
+offset = [-1.4500, 4.9400, -1.2750]
+yaw_deg = 0.0
+colliders = [[-0.120, 0.000, 0.810, 0.450, 0.000, 0.000, 1.240], [1.020, 0.080, 0.300, 0.270, -14.000, 0.000, 0.480]]
+
+# Mahogany & brass sconce wall paneling -- East South Bay
+[[room_replacements]]
+resref = "pr_har152_vip_paneling"
+file = "models/pr_har152_vip_paneling.glb"
+modules = ["152har"]
+room = "152har17"
+hide_nodes = []
+offset = [4.7600, -5.7500, -1.0811]
+yaw_deg = -90.0
+colliders = []
+
+# Mahogany & brass sconce wall paneling -- North Salon Backdrop
+[[room_replacements]]
+resref = "pr_har152_vip_paneling"
+file = "models/pr_har152_vip_paneling.glb"
+modules = ["152har"]
+room = "152har17"
+hide_nodes = []
+offset = [-0.2500, 6.2400, -1.2750]
+yaw_deg = 0.0
+colliders = []
+
+# Mahogany & brass sconce wall paneling -- West South Alcove
+[[room_replacements]]
+resref = "pr_har152_vip_paneling"
+file = "models/pr_har152_vip_paneling.glb"
+modules = ["152har"]
+room = "152har17"
+hide_nodes = []
+offset = [-5.2500, -5.3500, -1.0848]
+yaw_deg = 90.0
+colliders = []
+
+# --- Room 152har24 ---
+# NE VIP Suite front reception settee & wine table
+[[room_replacements]]
+resref = "pr_har152_vip_lounge"
+file = "models/pr_har152_vip_lounge.glb"
+modules = ["152har"]
+room = "152har24"
+hide_nodes = []
+offset = [2.3500, -2.2000, -1.2750]
+yaw_deg = -90.0
+colliders = [[0.000, 0.000, 1.040, 0.940, 0.000, 0.000, 0.940]]
+
+# NE VIP Suite west-wing luxury diplomat bed
+[[room_replacements]]
+resref = "pr_har152_vip_bed"
+file = "models/pr_har152_vip_bed.glb"
+modules = ["152har"]
+room = "152har24"
+hide_nodes = []
+offset = [-1.8000, -0.1000, -1.2750]
+yaw_deg = 90.0
+colliders = [[0.000, 0.000, 0.990, 1.060, 0.000, 0.000, 1.380]]
+
+# NE VIP Suite east-north writing desk & carpet
+[[room_replacements]]
+resref = "pr_har152_vip_holodesk"
+file = "models/pr_har152_vip_holodesk.glb"
+modules = ["152har"]
+room = "152har24"
+hide_nodes = []
+offset = [1.4500, 4.9400, -1.2750]
+yaw_deg = 0.0
+colliders = [[-0.120, 0.000, 0.810, 0.450, 0.000, 0.000, 1.240], [1.020, 0.080, 0.300, 0.270, -14.000, 0.000, 0.480]]
+
+# Mahogany & brass sconce wall paneling -- West South Bay
+[[room_replacements]]
+resref = "pr_har152_vip_paneling"
+file = "models/pr_har152_vip_paneling.glb"
+modules = ["152har"]
+room = "152har24"
+hide_nodes = []
+offset = [-4.7600, -5.7500, -1.0812]
+yaw_deg = 90.0
+colliders = []
+
+# Mahogany & brass sconce wall paneling -- North Salon Backdrop
+[[room_replacements]]
+resref = "pr_har152_vip_paneling"
+file = "models/pr_har152_vip_paneling.glb"
+modules = ["152har"]
+room = "152har24"
+hide_nodes = []
+offset = [0.2500, 6.2400, -1.2750]
+yaw_deg = 0.0
+colliders = []
+
+# Mahogany & brass sconce wall paneling -- East South Alcove
+[[room_replacements]]
+resref = "pr_har152_vip_paneling"
+file = "models/pr_har152_vip_paneling.glb"
+modules = ["152har"]
+room = "152har24"
+hide_nodes = []
+offset = [5.2500, -5.3500, -1.0848]
+yaw_deg = -90.0
+colliders = []
