@@ -294,7 +294,81 @@ impl WheelStyle {
     }
 }
 
-/// Interactive state for the Bullet-Time Radial Style Wheel (`Hold LB` or `Hold V`).
+/// The 3 D-Pad / bumper-separated pages of the always-accessible `Hold LB` Style Wheel (Entry #130).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum StyleWheelPage {
+    /// Page 1: Combat Feat Forms (`Power Attack` / `Flurry` / `Critical Strike` or ranged equivalents).
+    FeatForms,
+    /// Page 2: Lightsaber Forms (`I..VII`) when saber equipped, Unarmed Disciplines when unarmed,
+    /// or Blaster / Non-Jedi Melee Disciplines.
+    #[default]
+    WeaponForms,
+    /// Page 3: Force Forms (`Channel`, `Affinity`, `Potency`, `Mastery`, plus `OFF`).
+    ForceForms,
+}
+
+impl StyleWheelPage {
+    pub const ALL: [Self; 3] = [Self::FeatForms, Self::WeaponForms, Self::ForceForms];
+
+    #[inline]
+    pub const fn index(self) -> usize {
+        match self {
+            Self::FeatForms => 0,
+            Self::WeaponForms => 1,
+            Self::ForceForms => 2,
+        }
+    }
+
+    #[inline]
+    pub const fn next(self) -> Self {
+        match self {
+            Self::FeatForms => Self::WeaponForms,
+            Self::WeaponForms => Self::ForceForms,
+            Self::ForceForms => Self::FeatForms,
+        }
+    }
+
+    #[inline]
+    pub const fn prev(self) -> Self {
+        match self {
+            Self::FeatForms => Self::ForceForms,
+            Self::WeaponForms => Self::FeatForms,
+            Self::ForceForms => Self::WeaponForms,
+        }
+    }
+
+    #[inline]
+    pub const fn tab_title(self, weapon: WeaponKind) -> &'static str {
+        match self {
+            Self::FeatForms => "1: FEAT FORMS",
+            Self::WeaponForms => {
+                if weapon.is_lightsaber() {
+                    "2: SABER FORMS"
+                } else if weapon.is_unarmed() {
+                    "2: UNARMED ARTS"
+                } else if weapon.is_blaster() {
+                    "2: GUN-FU ARTS"
+                } else {
+                    "2: MELEE ARTS"
+                }
+            }
+            Self::ForceForms => "3: FORCE FORMS",
+        }
+    }
+}
+
+/// One pure-ASCII selectable slice on any of the 3 pages of the `Hold LB` Style Wheel.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct StyleWheelSlice {
+    pub badge: String,
+    pub short_name: String,
+    pub full_title: String,
+    pub tagline: String,
+    pub unlocked: bool,
+    pub active: bool,
+}
+
+/// Interactive state for the always-accessible Bullet-Time 3-Page Radial Style Wheel (`Hold LB` or `Hold V`).
 #[derive(Clone, Debug)]
 pub struct RadialWheelState {
     pub open: bool,
@@ -302,11 +376,25 @@ pub struct RadialWheelState {
     pub active: usize,
     pub aim_dir: Option<(f32, f32)>,
     pub stick_aimed: bool,
+    pub page: StyleWheelPage,
+    pub slice_count: usize,
+    pub page_slices: [Vec<StyleWheelSlice>; 3],
+    pub layered_summary: String,
 }
 
 impl Default for RadialWheelState {
     fn default() -> Self {
-        Self { open: false, hovered: 2, active: 2, aim_dir: None, stick_aimed: false }
+        Self {
+            open: false,
+            hovered: 2,
+            active: 2,
+            aim_dir: None,
+            stick_aimed: false,
+            page: StyleWheelPage::WeaponForms,
+            slice_count: 8,
+            page_slices: [Vec::new(), Vec::new(), Vec::new()],
+            layered_summary: String::new(),
+        }
     }
 }
 
@@ -314,10 +402,99 @@ impl RadialWheelState {
     pub fn open_for(&mut self, current: WheelStyle) {
         let idx = current.index();
         self.open = true;
+        self.page = StyleWheelPage::WeaponForms;
+        self.slice_count = WheelStyle::ALL.len();
+        self.page_slices = [Vec::new(), Vec::new(), Vec::new()];
         self.active = idx;
         self.hovered = idx;
         self.aim_dir = None;
         self.stick_aimed = false;
+    }
+
+    /// Opens the 3-page D-Pad/bumper-separated Layered Style Wheel (Entry #130) directly on `page`.
+    pub fn open_layered(
+        &mut self,
+        page: StyleWheelPage,
+        pages: [Vec<StyleWheelSlice>; 3],
+        layered_summary: String,
+    ) {
+        self.open = true;
+        self.page_slices = pages;
+        self.layered_summary = layered_summary;
+        self.aim_dir = None;
+        self.stick_aimed = false;
+        self.set_page(page);
+    }
+
+    /// Updates page slice metadata in place while keeping the wheel open (e.g. live layer toggles).
+    pub fn refresh_layered(
+        &mut self,
+        pages: [Vec<StyleWheelSlice>; 3],
+        layered_summary: String,
+    ) {
+        self.page_slices = pages;
+        self.layered_summary = layered_summary;
+        let slices = &self.page_slices[self.page.index()];
+        self.slice_count = slices.len().max(1);
+        self.active = slices.iter().position(|s| s.active).unwrap_or(0);
+        if self.hovered >= self.slice_count {
+            self.hovered = self.active.min(self.slice_count - 1);
+        }
+    }
+
+    /// Switches to `page` (`FeatForms`, `WeaponForms`, `ForceForms`), syncing `slice_count` and
+    /// snapping hover onto that page's currently active slice.
+    pub fn set_page(&mut self, page: StyleWheelPage) {
+        self.page = page;
+        let slices = &self.page_slices[page.index()];
+        if slices.is_empty() {
+            self.slice_count = WheelStyle::ALL.len();
+            self.hovered = self.hovered.min(self.slice_count - 1);
+            self.active = self.active.min(self.slice_count - 1);
+        } else {
+            self.slice_count = slices.len();
+            self.active = slices.iter().position(|s| s.active).unwrap_or(0);
+            self.hovered = self.active;
+        }
+        self.aim_dir = None;
+    }
+
+    /// Cycles pages cleanly (`delta > 0` = right/next, `delta < 0` = left/prev).
+    pub fn step_page(&mut self, delta: i32) {
+        let next = if delta >= 0 { self.page.next() } else { self.page.prev() };
+        self.set_page(next);
+    }
+
+    /// Steps hovered slice cleanly via D-Pad Up/Down.
+    pub fn step_hovered(&mut self, delta: i32) {
+        let n = self.active_slice_count();
+        if n == 0 {
+            return;
+        }
+        let cur = self.hovered.min(n - 1) as isize;
+        let next = (cur + if delta >= 0 { 1 } else { -1 }).rem_euclid(n as isize) as usize;
+        self.hovered = next;
+        self.stick_aimed = true;
+    }
+
+    #[inline]
+    pub fn is_layered(&self) -> bool {
+        self.page_slices.iter().any(|p| !p.is_empty())
+    }
+
+    #[inline]
+    pub fn active_slice_count(&self) -> usize {
+        let slices = &self.page_slices[self.page.index()];
+        if slices.is_empty() {
+            self.slice_count.max(1)
+        } else {
+            slices.len()
+        }
+    }
+
+    pub fn hovered_slice(&self) -> Option<&StyleWheelSlice> {
+        let slices = &self.page_slices[self.page.index()];
+        slices.get(self.hovered.min(slices.len().saturating_sub(1)))
     }
 
     pub fn close(&mut self) -> WheelStyle {
@@ -327,6 +504,10 @@ impl RadialWheelState {
 
     /// Updates hovered slice from a 2D aim vector `(x right, y down in screen coords)`.
     pub fn update_aim(&mut self, dx: f32, dy: f32, deadzone: f32) {
+        if !dx.is_finite() || !dy.is_finite() {
+            self.aim_dir = None;
+            return;
+        }
         let mag = (dx * dx + dy * dy).sqrt();
         if mag < deadzone {
             self.aim_dir = None;
@@ -336,10 +517,12 @@ impl RadialWheelState {
         let ny = dy / mag;
         self.aim_dir = Some((nx, ny));
         self.stick_aimed = true;
-        // Slice 0 centered at top (0, -1), clockwise in 45-degree increments.
+        let n = self.active_slice_count().max(1);
+        let span = std::f32::consts::TAU / (n as f32);
+        // Slice 0 centered at top (0, -1), clockwise in `TAU / n` increments.
         let angle = ny.atan2(nx) + std::f32::consts::FRAC_PI_2;
         let norm = angle.rem_euclid(std::f32::consts::TAU);
-        let slice = ((norm + std::f32::consts::FRAC_PI_8) / std::f32::consts::FRAC_PI_4).floor() as usize % 8;
+        let slice = ((norm + span * 0.5) / span).floor() as usize % n;
         self.hovered = slice;
     }
 
@@ -743,6 +926,10 @@ pub struct HudSnapshot {
     pub force_wheel: tsl_render::force_wheel::ForceWheelState,
     pub force_wheel_ctx: tsl_render::force_wheel::ForceWheelCastContext,
     pub show_force_wheel_dock: bool,
+    /// Universal floating combat damage numbers & callouts (`damage_numbers.rs`, Entry #135).
+    pub damage_number_pool: tsl_render::damage_numbers::DamageNumberPool,
+    /// Master Options -> HUD/Mods toggle gating BOTH `popups` and `damage_number_pool` draws.
+    pub floating_damage_numbers_enabled: bool,
     /// Live Telos Surface swoop finisher / ram telegraph / utility speeder HUD telemetry.
     pub telos_live: tsl_render::window::TelosLiveHudContext,
 }
@@ -1043,7 +1230,7 @@ pub const CALLOUTS: &[CalloutSpec] = &[
         badge: "LT",
         action: Some(PadAction::GuardFocus),
         fixed_label: "GUARD / BAR / GRENADE",
-        sub_label: "LT+A: USE BAR | LT+X: GRENADE | LT+Y: FIN",
+        sub_label: "LT+A: USE BAR | LT+B: GRENADE | LT+Y: FIN",
         anchor_uv: (0.320, 0.215),
         card_rect: [60.0, 236.0, 296.0, 56.0],
         elbows: &[(473.0, 264.0)],
@@ -1833,6 +2020,10 @@ impl RedeemedUiRenderer {
             && !has_surrender;
         let has_alignment_toasts =
             TOP_RIGHT_ALIGNMENT_TOASTS_ENABLED && !self.alignment_toasts.is_empty();
+        let has_damage_numbers = hud.floating_damage_numbers_enabled
+            && hud.damage_number_pool.is_enabled()
+            && !hud.damage_number_pool.is_empty()
+            && !has_surrender;
         if !hud.visible
             && !show_action_bar
             && !show_force_dock
@@ -1844,6 +2035,7 @@ impl RedeemedUiRenderer {
             && !has_world_vfx
             && !has_surrender
             && !has_alignment_toasts
+            && !has_damage_numbers
         {
             return;
         }
@@ -1922,6 +2114,23 @@ impl RedeemedUiRenderer {
                 draw_player_defeat_overlay(hud, font, &mut solid_over, &mut text_quads);
             }
         }
+        if has_damage_numbers && !wheel.open && !show_force_wheel_overlay {
+            let vp = (camera.projection(aspect.max(0.25)) * camera.view()).to_cols_array_2d();
+            let projected = hud.damage_number_pool.project_all(&vp, (UI_W, UI_H));
+            if !projected.is_empty() {
+                let dn_font = font.map(|fd| tsl_render::damage_numbers::DamageFontRef {
+                    width: fd.width,
+                    height: fd.height,
+                    ul: &fd.ul,
+                    lr: &fd.lr,
+                    font_height: fd.font_height,
+                });
+                let mut dn_bufs = tsl_render::damage_numbers::DamageQuadBuffers::default();
+                tsl_render::damage_numbers::build_damage_number_quads(&projected, dn_font, &mut dn_bufs);
+                solid_over.extend_from_slice(bytemuck::cast_slice(&dn_bufs.fallback_solid));
+                text_quads.extend_from_slice(bytemuck::cast_slice(&dn_bufs.text));
+            }
+        }
         if has_telos_live && !wheel.open && !show_force_wheel_overlay {
             draw_telos_live_overlays(
                 hud,
@@ -1992,7 +2201,14 @@ impl RedeemedUiRenderer {
             } else {
                 [false; 7]
             };
-            build_radial_wheel(wheel, &saber_unlocked, font, &mut solid_over, &mut text_quads);
+            build_radial_wheel(
+                wheel,
+                &saber_unlocked,
+                hud.weapon_kind,
+                font,
+                &mut solid_over,
+                &mut text_quads,
+            );
         }
         self.submit_pass(
             device,
@@ -2665,11 +2881,23 @@ fn build_combat_hud(
     }
 
     // --- B. WORLD-SPACE FLOATING DAMAGE NUMBERS (High-Luminance + 2px 8-Way Black Outline + Safe-Zone Stagger) ---
-    // Strictly cull popups whose 3D world anchor falls outside the visible viewport so off-screen enemies
-    // (e.g., HK-50 droid or distant Sith Marauder) NEVER clamp onto a different enemy at the screen edge!
+    // Suppress legacy numeric/callout popups unconditionally whenever `floating_damage_numbers_enabled`
+    // is false OR universal `damage_number_pool` is enabled (prevents double-draw and ghost pop-in
+    // flash after `damage_number_pool` entries expire!).
+    let show_legacy_popups = should_draw_legacy_floating_popups(
+        hud.floating_damage_numbers_enabled,
+        hud.damage_number_pool.is_enabled(),
+    );
     let popup_start = hud.popups.len().saturating_sub(7);
-    let mut projected_popups: Vec<(usize, f32, f32, f32, f32)> = Vec::with_capacity(hud.popups.len() - popup_start);
+    let mut projected_popups: Vec<(usize, f32, f32, f32, f32)> = if show_legacy_popups {
+        Vec::with_capacity(hud.popups.len() - popup_start)
+    } else {
+        Vec::new()
+    };
     for (idx, p) in hud.popups.iter().enumerate().skip(popup_start) {
+        if !show_legacy_popups {
+            break;
+        }
         let t = (p.age_s / p.lifetime_s.max(0.1)).clamp(0.0, 1.0);
         let lift = Vec3::Z * (0.62 + t * 0.48);
         if let Some((sx, sy)) = project_world_to_virtual(p.world_pos + lift, camera, aspect)
@@ -3540,7 +3768,30 @@ fn draw_parry_evade_edge_flash(hud: &HudSnapshot, over: &mut Vec<UiVertex>) {
     }
 }
 
+/// Authoritative gate controlling whether legacy `HudSnapshot::popups` floating damage numbers
+/// should draw: strictly `false` when floating damage numbers are disabled OR when universal
+/// `damage_number_pool` is enabled (preventing both double-draw and post-expiry ghost pop-in).
+#[inline]
+pub(crate) const fn should_draw_legacy_floating_popups(
+    floating_enabled: bool,
+    damage_pool_enabled: bool,
+) -> bool {
+    floating_enabled && !damage_pool_enabled
+}
+
 /// Crisp minimal staggered world-space floating damage numbers (numeric popups with 8-way black outline).
+#[cfg(test)]
+pub(crate) fn minimal_floating_popup_vertex_counts(
+    hud: &HudSnapshot,
+    camera: &Camera,
+    aspect: f32,
+) -> (usize, usize) {
+    let mut overlay = Vec::new();
+    let mut text = Vec::new();
+    draw_minimal_floating_popups(hud, camera, aspect, None, &mut overlay, &mut text);
+    (overlay.len(), text.len())
+}
+
 fn draw_minimal_floating_popups(
     hud: &HudSnapshot,
     camera: &Camera,
@@ -3549,6 +3800,12 @@ fn draw_minimal_floating_popups(
     over: &mut Vec<UiVertex>,
     text: &mut Vec<UiVertex>,
 ) {
+    if !should_draw_legacy_floating_popups(
+        hud.floating_damage_numbers_enabled,
+        hud.damage_number_pool.is_enabled(),
+    ) {
+        return;
+    }
     let mut projected_popups: Vec<(usize, f32, f32, f32, f32)> = Vec::new();
     for (idx, p) in hud.popups.iter().enumerate().rev() {
         let trimmed = p.text.trim();
@@ -4389,7 +4646,7 @@ fn draw_action_bar(
             "1-4: UTIL | G: GREN | RB: WHEEL"
         }
     } else if use_pad_prompts {
-        "D-PAD: SLOT/CYCLE  |  LT+A: USE  |  LT+X: GRENADE  |  LB/RB: TARGET"
+        "D-PAD: SLOT/CYCLE  |  LT+A: USE  |  LT+B: GRENADE  |  LB/RB: TARGET"
     } else {
         "1-8: USE SLOT  |  WHEEL: CYCLE  |  G: GRENADE  |  Q/E: TARGET"
     };
@@ -5815,13 +6072,14 @@ fn build_minimal_hud(
 fn build_radial_wheel(
     wheel: &RadialWheelState,
     unlocked_forms: &[bool; 7],
+    weapon_kind: WeaponKind,
     font: Option<&FontAtlasData>,
     over: &mut Vec<UiVertex>,
     text: &mut Vec<UiVertex>,
 ) {
     let cx = UI_W * 0.5;
-    let cy = UI_H * 0.455;
-    let inner_r = 80.0;
+    let cy = if wheel.is_layered() { UI_H * 0.485 } else { UI_H * 0.455 };
+    let inner_r = 82.0;
     let outer_r = 204.0;
 
     let cyan = [0.20, 0.86, 0.74, 1.0];
@@ -5847,6 +6105,163 @@ fn build_radial_wheel(
     // Outer & inner glow rings
     push_ring(over, (cx, cy), outer_r + 5.0, 2.0, [0.22, 0.86, 0.74, 0.48], 64);
     push_ring(over, (cx, cy), inner_r - 3.0, 1.6, [0.22, 0.86, 0.74, 0.58], 48);
+
+    // 3-Page D-Pad / Bumper-Separated Style Wheel Path (Entry #130)
+    if wheel.is_layered() {
+        let tab_w = 176.0;
+        let tab_h = 30.0;
+        let tab_gap = 12.0;
+        let total_tabs_w = tab_w * 3.0 + tab_gap * 2.0;
+        let tab_x0 = cx - total_tabs_w * 0.5;
+        let tab_y = 66.0;
+
+        let dpad_hint = "D-PAD L/R OR RB: PAGE  |  STICK: AIM  |  A: LAYER  |  RELEASE LB: EQUIP";
+        let dhw = measure_text(font, dpad_hint, 8.6, 0.18);
+        draw_text(text, over, font, dpad_hint, cx - dhw * 0.5, tab_y - 16.0, 8.6, text_mid, 0.18);
+
+        for (i, page) in StyleWheelPage::ALL.iter().enumerate() {
+            let rx = tab_x0 + i as f32 * (tab_w + tab_gap);
+            let rect = [rx, tab_y, tab_w, tab_h];
+            let is_cur = wheel.page == *page;
+            let fill = if is_cur {
+                [0.055, 0.24, 0.24, 0.96]
+            } else {
+                [0.018, 0.054, 0.062, 0.84]
+            };
+            let border = if is_cur { amber } else { cyan };
+            push_rect(over, rect, fill);
+            push_border(over, rect, if is_cur { 1.6 } else { 1.0 }, border);
+            if is_cur {
+                push_rect(over, [rect[0] + 8.0, rect[1] + rect[3] - 3.0, rect[2] - 16.0, 2.6], amber);
+            }
+            let lbl = page.tab_title(weapon_kind);
+            let lw = measure_text(font, lbl, 9.8, 0.24);
+            draw_text(
+                text,
+                over,
+                font,
+                lbl,
+                rect[0] + (rect[2] - lw) * 0.5,
+                rect[1] + 9.0,
+                9.8,
+                if is_cur { text_hi } else { text_mid },
+                0.24,
+            );
+        }
+
+        let slices = &wheel.page_slices[wheel.page.index()];
+        let count = slices.len().max(1);
+        let slice_span = std::f32::consts::TAU / (count as f32);
+        let gap = if count <= 4 { 0.042 } else { 0.028 };
+        let segs = (36 / count).clamp(6, 20);
+        let hovered_idx = wheel.hovered.min(slices.len().saturating_sub(1));
+
+        for (idx, slice) in slices.iter().enumerate() {
+            let mid_ang = -std::f32::consts::FRAC_PI_2 + idx as f32 * slice_span;
+            let a0 = if count == 1 { -std::f32::consts::FRAC_PI_2 } else { mid_ang - slice_span * 0.5 + gap };
+            let a1 = if count == 1 { -std::f32::consts::FRAC_PI_2 + std::f32::consts::TAU } else { mid_ang + slice_span * 0.5 - gap };
+            let hovered = hovered_idx == idx;
+            let active = slice.active;
+            let unlocked = slice.unlocked;
+
+            let fill = if !unlocked {
+                if hovered { [0.06, 0.10, 0.11, 0.88] } else { [0.020, 0.042, 0.046, 0.82] }
+            } else if hovered {
+                [0.08, 0.36, 0.34, 0.95]
+            } else if active {
+                [0.04, 0.22, 0.22, 0.92]
+            } else {
+                [0.022, 0.078, 0.082, 0.88]
+            };
+            let r_out = if hovered && unlocked { outer_r + 6.0 } else { outer_r };
+            push_arc_sector(over, (cx, cy), inner_r, r_out, a0, a1, fill, segs);
+            if (hovered || active) && unlocked {
+                let rim_col = if hovered { cyan_bright } else { amber };
+                push_arc_sector(over, (cx, cy), r_out - 4.5, r_out, a0, a1, rim_col, segs);
+            }
+
+            let label_r = (inner_r + outer_r) * 0.51;
+            let lx = cx + mid_ang.cos() * label_r;
+            let ly = cy + mid_ang.sin() * label_r;
+
+            let bw = measure_text(font, &slice.badge, 15.5, 0.5);
+            draw_text(
+                text,
+                over,
+                font,
+                &slice.badge,
+                lx - bw * 0.5,
+                ly - 17.5,
+                15.5,
+                if !unlocked { text_locked } else if hovered { cyan_bright } else if active { amber } else { cyan },
+                0.5,
+            );
+
+            let name = if unlocked { slice.short_name.as_str() } else { "LOCKED" };
+            let sw = measure_text(font, name, 11.4, 0.26);
+            draw_text(
+                text,
+                over,
+                font,
+                name,
+                lx - sw * 0.5,
+                ly + 4.0,
+                11.4,
+                if !unlocked { text_locked } else if hovered { text_hi } else { text_mid },
+                0.26,
+            );
+
+            if active {
+                let dot_r = inner_r + 10.0;
+                push_disc(over, (cx + mid_ang.cos() * dot_r, cy + mid_ang.sin() * dot_r), 3.4, amber, 12);
+            }
+        }
+
+        // Center KOTOR II terminal hub
+        push_disc(over, (cx, cy), inner_r - 5.0, [0.016, 0.058, 0.062, 0.96], 48);
+        push_ring(over, (cx, cy), inner_r - 5.0, 2.0, cyan, 48);
+        if let Some((ax, ay)) = wheel.aim_dir {
+            let p0 = (cx + ax * (inner_r - 10.0), cy + ay * (inner_r - 10.0));
+            let p1 = (cx + ax * (inner_r + 7.0), cy + ay * (inner_r + 7.0));
+            push_line(over, p0, p1, 2.8, cyan_bright);
+        }
+
+        let sel = wheel.hovered_slice();
+        let sel_unlocked = sel.is_some_and(|s| s.unlocked);
+        let badge = if sel_unlocked { "0.22X FOCUS" } else { "STYLE LOCKED" };
+        let bw = measure_text(font, badge, 9.6, 0.45);
+        draw_text(text, over, font, badge, cx - bw * 0.5, cy - 42.0, 9.6, if sel_unlocked { cyan_bright } else { amber }, 0.45);
+
+        let main_lbl = sel.map_or("NONE", |s| s.short_name.as_str());
+        let main_fit = truncate_text_to_width(font, main_lbl, 14.5, 0.45, (inner_r - 12.0) * 1.9);
+        let mw = measure_text(font, &main_fit, 14.5, 0.45);
+        draw_text(text, over, font, &main_fit, cx - mw * 0.5, cy - 20.0, 14.5, if sel_unlocked { text_hi } else { text_locked }, 0.45);
+
+        let sub_lbl = wheel.page.tab_title(weapon_kind);
+        let sw = measure_text(font, sub_lbl, 8.8, 0.25);
+        draw_text(text, over, font, sub_lbl, cx - sw * 0.5, cy + 4.0, 8.8, amber, 0.25);
+
+        if !wheel.layered_summary.is_empty() {
+            let sum_fit = truncate_text_to_width(font, &wheel.layered_summary, 7.8, 0.14, (inner_r - 10.0) * 1.9);
+            let sumw = measure_text(font, &sum_fit, 7.8, 0.14);
+            draw_text(text, over, font, &sum_fit, cx - sumw * 0.5, cy + 22.0, 7.8, text_mid, 0.14);
+        }
+
+        // Bottom detail pill
+        let full = sel.map_or("LAYERED COMBAT STYLES", |s| s.full_title.as_str());
+        let tag = sel.map_or("STACK FEAT + WEAPON + FORCE FORMS", |s| s.tagline.as_str());
+        let pill = [cx - 252.0, cy + outer_r + 16.0, 504.0, 48.0];
+        push_rect(over, pill, [0.036, 0.056, 0.084, 0.94]);
+        push_border(over, pill, 1.3, cyan);
+        let fw = measure_text(font, full, 12.8, 0.42);
+        draw_text(text, over, font, full, cx - fw * 0.5, pill[1] + 7.0, 12.8, text_hi, 0.42);
+        let tag_fit = truncate_text_to_width(font, tag, 10.2, 0.22, pill[2] - 18.0);
+        let tw = measure_text(font, &tag_fit, 10.2, 0.22);
+        draw_text(text, over, font, &tag_fit, cx - tw * 0.5, pill[1] + 28.0, 10.2, cyan_bright, 0.22);
+        return;
+    }
+
+    // Legacy 8-slice fallback when opened via `open_for` without layered page slices.
 
     // 8 Polar Sectors (Forms I–VII show `[LOCKED]` until learned via KOTOR II leveling or unlocked in `4. BUILD`!)
     let slice_span = std::f32::consts::FRAC_PI_4;
@@ -6095,7 +6510,7 @@ fn build_controller_callouts(
                 (&dyn_primary, &dyn_sub)
             }
             Some(PadAction::GuardFocus) => {
-                dyn_sub = format!("LT+A: BAR | LT+X: GREN | RB+LT: {}", slots[4]);
+                dyn_sub = format!("LT+A: BAR | LT+B: GREN | RB+LT: {}", slots[4]);
                 (spec.fixed_label, &dyn_sub)
             }
             Some(PadAction::LightAttack) => {
@@ -9935,6 +10350,90 @@ mod alignment_hud_tests {
         assert!(
             !TOP_RIGHT_ALIGNMENT_TOASTS_ENABLED,
             "Entry #88 #11: redundant top-right alignment banner icon must stay disabled (3 -> 2)"
+        );
+    }
+
+    #[test]
+    fn entry130_layered_3page_style_wheel_cycles_pages_aims_and_draws_finitely() {
+        let mut wheel = RadialWheelState::default();
+        let make_slice = |b: &str, s: &str, active: bool, unlocked: bool| StyleWheelSlice {
+            badge: b.to_string(),
+            short_name: s.to_string(),
+            full_title: format!("{b} // {s}"),
+            tagline: "TEST TAGLINE".to_string(),
+            unlocked,
+            active,
+        };
+        let pages = [
+            vec![
+                make_slice("STD", "NONE", true, true),
+                make_slice("PWR", "POWER", false, true),
+                make_slice("FLR", "FLURRY", false, true),
+                make_slice("CRT", "CRIT", false, false),
+            ],
+            vec![
+                make_slice("I", "ECHANI", true, true),
+                make_slice("II", "WING CHUN", false, false),
+                make_slice("III", "CAPOEIRA", false, false),
+                make_slice("IV", "TERAS KASI", false, false),
+            ],
+            vec![
+                make_slice("OFF", "NONE", true, true),
+                make_slice("CHN", "CHANNEL", false, true),
+                make_slice("AFF", "AFFINITY", false, false),
+            ],
+        ];
+        wheel.open_layered(StyleWheelPage::FeatForms, pages, "ECHANI + STD".to_string());
+        assert!(wheel.open && wheel.is_layered());
+        assert_eq!(wheel.page, StyleWheelPage::FeatForms);
+        assert_eq!(wheel.active_slice_count(), 4);
+
+        // Aim right (+X, 0) on a 4-slice page -> slice 1 ("POWER").
+        wheel.update_aim(1.0, 0.0, 0.30);
+        assert_eq!(wheel.hovered, 1);
+        assert_eq!(wheel.hovered_slice().unwrap().short_name, "POWER");
+
+        // D-Pad right cycles FeatForms -> WeaponForms -> ForceForms -> FeatForms.
+        wheel.step_page(1);
+        assert_eq!(wheel.page, StyleWheelPage::WeaponForms);
+        assert_eq!(wheel.hovered_slice().unwrap().short_name, "ECHANI");
+        wheel.step_page(1);
+        assert_eq!(wheel.page, StyleWheelPage::ForceForms);
+        assert_eq!(wheel.active_slice_count(), 3);
+        wheel.step_page(-1);
+        assert_eq!(wheel.page, StyleWheelPage::WeaponForms);
+
+        // Render layered 3-page wheel and verify finite vertices!
+        let mut over = Vec::new();
+        let mut text = Vec::new();
+        build_radial_wheel(&wheel, &[true; 7], WeaponKind::Unarmed, None, &mut over, &mut text);
+        assert!(over.len() > 60);
+        assert!(over.iter().chain(&text).all(|v| {
+            v.pos.iter().all(|f| f.is_finite()) && v.color.iter().all(|f| f.is_finite())
+        }));
+
+        // Entry #136: confirm controller callouts use LT+B (zero stale LT+X grenade prompts).
+        assert!(CALLOUTS.iter().any(|c| c.sub_label.contains("LT+B: GRENADE")));
+        assert!(!CALLOUTS.iter().any(|c| c.sub_label.contains("LT+X")));
+    }
+
+    #[test]
+    fn entry135_blocker6_no_double_draw_or_ghost_popin_when_damage_number_pool_enabled_or_disabled() {
+        assert!(
+            !should_draw_legacy_floating_popups(true, true),
+            "Enabled damage_number_pool must unconditionally suppress legacy popups even when drained empty!"
+        );
+        assert!(
+            !should_draw_legacy_floating_popups(false, false),
+            "Disabled floating_damage_numbers_enabled must suppress legacy popups!"
+        );
+        assert!(
+            !should_draw_legacy_floating_popups(false, true),
+            "Disabled floating_damage_numbers_enabled must suppress legacy popups even if pool enabled!"
+        );
+        assert!(
+            should_draw_legacy_floating_popups(true, false),
+            "Legacy popups stay available only when floating numbers are enabled and damage_number_pool is off"
         );
     }
 }
