@@ -1302,6 +1302,7 @@ impl BlasterCombatState {
             BlasterYSpecial::PowerBlast => {
                 // Force PowerBlast identity even when combo_step == 2 or MarksmanSniper is selected.
                 let prev_combo = self.combo_step;
+                let prev_sniper_charge = self.sniper_charge_s;
                 self.combo_step = 0;
                 self.sniper_charge_s = 0.0;
                 let heat_mult = self.effective_heat_mult(style_kind) * (1.0 + charge * 0.35);
@@ -1316,6 +1317,7 @@ impl BlasterCombatState {
                 );
                 if shot.is_none() {
                     self.combo_step = prev_combo;
+                    self.sniper_charge_s = prev_sniper_charge;
                     return None;
                 }
                 if let Some(ref mut s) = shot
@@ -4013,5 +4015,13 @@ mod tests {
             .expect("scoped sniper Y");
         assert_eq!(snipe_y.kind, BlasterShotKind::SniperShot);
         assert!(snipe_y.bolt_speed_mps >= 52.0 && snipe_y.laser_lock_glint);
+
+        // Pressing PowerBlast while on cooldown must preserve any active sniper_charge_s & combo_step!
+        id_st.combo_step = 2;
+        id_st.sniper_charge_s = 0.42;
+        assert!(id_st.shot_cooldown_s > 0.0);
+        assert!(id_st.fire_y_special(0.1, BlasterYSpecial::PowerBlast, 2, 12.0, false, 0.5, 0).is_none());
+        assert_eq!(id_st.combo_step, 2);
+        assert!((id_st.sniper_charge_s - 0.42).abs() < 1e-4);
     }
 }

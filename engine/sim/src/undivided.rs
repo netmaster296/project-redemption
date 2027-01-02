@@ -356,42 +356,30 @@ pub fn active_exile_balance_cha_bonus(server: &Server) -> Option<(u32, u8)> {
 }
 
 /// Pure-ASCII Character Sheet `LBL_FORCEMASTERY` label for proximity-scaled Undivided Balance.
+/// Returns `None` whenever no earned proximity buff is active (`< 50` shifts or outside `40..=60`).
 pub fn proximity_balance_mastery_label(
     tier: UndividedBalanceTier,
-    und_tier: u8,
-    good_evil: u16,
+    _und_tier: u8,
+    _good_evil: u16,
 ) -> Option<&'static str> {
     match tier {
         UndividedBalanceTier::CenterMastery => Some("UNDIVIDED MASTERY (+3 CHA)"),
         UndividedBalanceTier::InnerEquilibrium => Some("UNDIVIDED EQUILIBRIUM (+2 CHA)"),
         UndividedBalanceTier::OuterEquilibrium => Some("UNDIVIDED BALANCE (+1 CHA)"),
-        UndividedBalanceTier::None if und_tier >= 1 && in_tight_balance_window(good_evil) => Some(
-            if und_tier >= 2 {
-                "UNDIVIDED MASTERY"
-            } else {
-                "UNDIVIDED BALANCE"
-            },
-        ),
         UndividedBalanceTier::None => None,
     }
 }
 
 /// Pure-ASCII Character Sheet `LBL_FORCEMASTERY` label for active Undivided Balance / Mastery.
+/// Returns `None` whenever no earned balance buff is active (`< 50` shifts or outside `40..=60`).
 pub fn balance_mastery_label(
     buff: BalanceBuffTier,
-    und_tier: u8,
-    good_evil: u16,
+    _und_tier: u8,
+    _good_evil: u16,
 ) -> Option<&'static str> {
     match buff {
         BalanceBuffTier::Mastery => Some("UNDIVIDED MASTERY (+3 CHA)"),
         BalanceBuffTier::Baseline => Some("UNDIVIDED BALANCE (+1 CHA)"),
-        BalanceBuffTier::None if und_tier >= 1 && in_tight_balance_window(good_evil) => Some(
-            if und_tier >= 2 {
-                "UNDIVIDED MASTERY"
-            } else {
-                "UNDIVIDED BALANCE"
-            },
-        ),
         BalanceBuffTier::None => None,
     }
 }

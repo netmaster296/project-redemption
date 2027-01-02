@@ -1115,11 +1115,28 @@ mod tests {
         assert_eq!(s_vis.abilities[4], (14, 2, 14));
         assert_eq!(s_vis.abilities[5], (12, 1, 12));
 
-        // Instant deactivation when Exile alignment drifts outside the tight 40..=60 balance window (e.g. 70 -> 0 CHA!).
+        // Mid tight equilibrium (44): Base scales to +2 CHA (0 Prestige) and LBL_FORCEMASTERY matches 1:1!
         if let Some(tsl_sim::area::Thing::Creature(cr)) = runner.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(exile_id)) {
-            cr.data.stats.good_evil = 70;
+            cr.data.stats.good_evil = 44;
         }
-        let s_drift = sheet(&mut runner, exile_id).expect("drifted sheet");
-        assert_eq!(s_drift.abilities[5], (12, 1, 12), "leaving tight 40..=60 drops Prestige +3 and Base +3 to +0 CHA instantly");
+        let s_mid = sheet(&mut runner, exile_id).expect("mid equilibrium sheet");
+        assert_eq!(s_mid.abilities[5], (14, 2, 12), "inner band 44 grants honest Base +2 CHA only (0 Prestige)");
+        assert_eq!(
+            tsl_sim::undivided_prestige::balance_and_prestige_mastery_label(&runner.server, exile_id, 44),
+            Some("UNDIVIDED EQUILIBRIUM (+2 CHA)")
+        );
+
+        // Instant deactivation when Exile alignment drifts outside the tight 40..=60 balance window (e.g. 38, 70 -> 0 CHA, None label!).
+        for out_ge in [38u16, 70] {
+            if let Some(tsl_sim::area::Thing::Creature(cr)) = runner.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(exile_id)) {
+                cr.data.stats.good_evil = out_ge;
+            }
+            let s_drift = sheet(&mut runner, exile_id).expect("drifted sheet");
+            assert_eq!(s_drift.abilities[5], (12, 1, 12), "leaving tight 40..=60 drops Prestige +3 and Base +3 to +0 CHA instantly");
+            assert_eq!(
+                tsl_sim::undivided_prestige::balance_and_prestige_mastery_label(&runner.server, exile_id, out_ge),
+                None
+            );
+        }
     }
 }

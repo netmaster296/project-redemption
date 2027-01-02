@@ -425,10 +425,14 @@ pub fn exile_matches_archetype_slot(
         .any(|slot| slot.class == expected_class)
 }
 
-/// Computes the Exile's combined Section 7.3 + 7.4 Undivided Base + Prestige Mastery stat bonuses
-/// (`+1 CHA` Baseline `30..=70`; `+3 CHA` Base + `+3 INT/+3 WIS/+3 CHA` Prestige = `+6` total in
-/// `35..=65` @ Tier 2). Strictly requires the matching prestige class slot (`0x0b`/`0x0d`/`0x0c`)
-/// on the Exile before granting Prestige `+3`.
+/// Computes the Exile's combined Section 7.3 + 7.4 Undivided Base + Prestige Mastery stat bonuses:
+/// - Strictly requires earned `>= 50` cumulative alignment shifts AND tight `40..=60` equilibrium
+///   via [`crate::undivided::proximity_balance_tier`].
+/// - Base CHA scales cleanly with proximity (`+1` outer `40..=42`/`58..=60`, `+2` inner
+///   `43..=45`/`55..=57`, `+3` Center Mastery `46..=54`).
+/// - Prestige Mastery (`+3 INT`/`+3 WIS`/`+3 CHA` for exact `+6` total) requires `CenterMastery`
+///   (`46..=54`, earned `>= 50`), Tier 2 Undivided, and the matching prestige class slot
+///   (`0x0b`/`0x0d`/`0x0c`) on the Exile.
 pub fn exile_undivided_mastery(server: &Server) -> UndividedMasteryBonus {
     let Some(exile) = exile_id(server) else {
         return UndividedMasteryBonus::default();
@@ -436,24 +440,36 @@ pub fn exile_undivided_mastery(server: &Server) -> UndividedMasteryBonus {
     let Some(cr) = server.area.as_ref().and_then(|a| a.creature(ObjectId(exile))) else {
         return UndividedMasteryBonus::default();
     };
+    let prox = crate::undivided::proximity_balance_tier(server, exile);
+    if prox == crate::undivided::UndividedBalanceTier::None {
+        return UndividedMasteryBonus::default();
+    }
     let tier = exile_undivided_tier(server, exile);
     let ls_tot = u32::from(get_global(server, "G_PC_Light_Total"));
     let ds_tot = u32::from(get_global(server, "G_PC_Dark_Total"));
     let matched_arch = active_undivided_prestige(server)
         .filter(|&arch| exile_matches_archetype_slot(&cr.data, arch));
-    undivided_mastery_bonus(
+    let mut m = undivided_mastery_bonus(
         cr.data.stats.good_evil as i16,
         tier,
         ls_tot.saturating_add(ds_tot),
         matched_arch,
-    )
+    );
+    m.base_cha = prox.charisma_bonus() as i8;
+    if prox != crate::undivided::UndividedBalanceTier::CenterMastery {
+        m.prestige_int = 0;
+        m.prestige_wis = 0;
+        m.prestige_cha = 0;
+    }
+    m
 }
 
 /// Live `RulesServer::undivided_prestige_bonus` feed (`Some((exile_id, int, wis, cha))`) granting
 /// ONLY the single Section 7.4 Prestige Mastery `+3` (`EchoDuelist +3 INT`, `EchoHistorian +3 WIS`,
-/// `EchoManipulator +3 CHA`) when the Exile is in `35..=65` @ Tier 2 and holds the matching class
-/// slot (`0x0b`/`0x0d`/`0x0c`). Deactivates instantaneously if alignment leaves `35..=65` or the
-/// slot is absent, and never double-counts Base `+3 CHA` (`balance_cha_bonus`).
+/// `EchoManipulator +3 CHA`) when the Exile has earned `>= 50` cumulative alignment shifts, sits in
+/// tight `CenterMastery` (`46..=54`) @ Tier 2, and holds the matching class slot (`0x0b`/`0x0d`/`0x0c`).
+/// Deactivates instantaneously when alignment drifts out of `46..=54` or the slot is absent, and
+/// never double-counts Base `+3 CHA` (`balance_cha_bonus`).
 pub fn active_exile_prestige_mastery_bonus(server: &Server) -> Option<(u32, i8, i8, i8)> {
     let exile = exile_id(server)?;
     let m = exile_undivided_mastery(server);
@@ -463,9 +479,10 @@ pub fn active_exile_prestige_mastery_bonus(server: &Server) -> Option<(u32, i8, 
     Some((exile, m.prestige_int, m.prestige_wis, m.prestige_cha))
 }
 
-/// Pure-ASCII Character Sheet `LBL_FORCEMASTERY` label unifying Section 7.3 Base Balance Mastery
-/// (`+1/+3 CHA`) with Section 7.4 Undivided Prestige Mastery (`+3 INT`/`+3 WIS`/`+3 CHA` for `+6`
-/// total) strictly for the PC Exile, falling back cleanly to `undivided::balance_mastery_label`.
+/// Pure-ASCII Character Sheet `LBL_FORCEMASTERY` label unifying Section 7.3 proximity-scaled Base
+/// Balance (`+1/+2/+3 CHA`) with Section 7.4 Undivided Prestige Mastery (`+3 INT`/`+3 WIS`/`+3 CHA`
+/// for `+6` total at `CenterMastery`) strictly for the PC Exile, falling back cleanly to
+/// [`crate::undivided::proximity_balance_mastery_label`] so the label matches CHA 1:1.
 pub fn balance_and_prestige_mastery_label(
     server: &Server,
     creature_id: u32,
@@ -484,8 +501,8 @@ pub fn balance_and_prestige_mastery_label(
         }
     }
     let und_tier = crate::undivided::undivided_tier(server, creature_id);
-    let bal_buff = crate::undivided::balance_buff_tier(server, creature_id);
-    crate::undivided::balance_mastery_label(bal_buff, und_tier, good_evil)
+    let prox = crate::undivided::proximity_balance_tier(server, creature_id);
+    crate::undivided::proximity_balance_mastery_label(prox, und_tier, good_evil)
 }
 
 /// Live query for Echo Historian's AI-safe **Passive Force-Veil** state on the Exile.
@@ -1435,20 +1452,66 @@ mod tests {
         }
         assert_eq!(exile_echo_duelist_stagger_dc(&r_ed.server), Some(22));
 
-        // Leaving 35..=65 (e.g. align 70) deactivates Prestige Mastery instantaneously!
-        if let Some(Thing::Creature(c)) = r_ed.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(pc_ed)) {
-            c.data.stats.good_evil = 70;
+        // Leaving tight 40..=60 (e.g. align 38, 62, 70) deactivates Base + Prestige Mastery instantaneously!
+        for out_ge in [38u16, 62, 70] {
+            if let Some(Thing::Creature(c)) = r_ed.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(pc_ed)) {
+                c.data.stats.good_evil = out_ge;
+            }
+            assert_eq!(exile_undivided_mastery(&r_ed.server), UndividedMasteryBonus::default());
+            assert_eq!(active_exile_prestige_mastery_bonus(&r_ed.server), None);
+            assert_eq!(balance_and_prestige_mastery_label(&r_ed.server, pc_ed, out_ge), None);
         }
-        assert_eq!(active_exile_prestige_mastery_bonus(&r_ed.server), None);
         assert_eq!(exile_echo_duelist_stagger_dc(&r_ed.server), Some(21), "eff INT 16+2=18 (+4 mod) without +3 Mastery -> DC 21");
+
+        // Inner tight band (44): honest Base +2 CHA only (0 Prestige) & truthful (+2 CHA) label!
+        if let Some(Thing::Creature(c)) = r_ed.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(pc_ed)) {
+            c.data.stats.good_evil = 44;
+        }
+        let m44 = exile_undivided_mastery(&r_ed.server);
+        assert_eq!((m44.total_cha(), m44.total_int(), m44.total_wis()), (2, 0, 0));
+        assert_eq!(active_exile_prestige_mastery_bonus(&r_ed.server), None);
+        assert_eq!(
+            balance_and_prestige_mastery_label(&r_ed.server, pc_ed, 44),
+            Some("UNDIVIDED EQUILIBRIUM (+2 CHA)")
+        );
+
+        // Outer tight band (41): honest Base +1 CHA only & truthful (+1 CHA) label!
+        if let Some(Thing::Creature(c)) = r_ed.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(pc_ed)) {
+            c.data.stats.good_evil = 41;
+        }
+        let m41 = exile_undivided_mastery(&r_ed.server);
+        assert_eq!((m41.total_cha(), m41.total_int(), m41.total_wis()), (1, 0, 0));
+        assert_eq!(
+            balance_and_prestige_mastery_label(&r_ed.server, pc_ed, 41),
+            Some("UNDIVIDED BALANCE (+1 CHA)")
+        );
+
+        // Unearned cumulative shift total (< 50, e.g. PR_UNDIVIDED_PTS = 3 => 24 < 50 at align 50):
+        // strictly 0 Base CHA, 0 Prestige Mastery, and None label (zero free early buffs!).
         if let Some(Thing::Creature(c)) = r_ed.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(pc_ed)) {
             c.data.stats.good_evil = 50;
         }
+        set_number_global(&mut r_ed.server, "G_PC_Light_Total", 0);
+        set_number_global(&mut r_ed.server, "G_PC_Dark_Total", 0);
+        assert_eq!(exile_undivided_mastery(&r_ed.server), UndividedMasteryBonus::default());
+        assert_eq!(active_exile_prestige_mastery_bonus(&r_ed.server), None);
+        assert_eq!(balance_and_prestige_mastery_label(&r_ed.server, pc_ed, 50), None);
+        set_number_global(&mut r_ed.server, "G_PC_Light_Total", 15);
+        set_number_global(&mut r_ed.server, "G_PC_Dark_Total", 15);
 
-        // Major #2 class-slot guard: setting PR_UND_PRESTIGE = 1 without class slot 0x0b yields 0 Prestige Mastery!
-        let (mut r_noslot, pc_noslot, _) = make_runner(15, 50, 3);
+        // Non-prestige Exile at 44 also emits exact "UNDIVIDED EQUILIBRIUM (+2 CHA)"!
+        let (mut r_noslot, pc_noslot, _) = make_runner(15, 44, 3);
         set_number_global(&mut r_noslot.server, "G_PC_Light_Total", 15);
         set_number_global(&mut r_noslot.server, "G_PC_Dark_Total", 15);
+        assert_eq!(
+            balance_and_prestige_mastery_label(&r_noslot.server, pc_noslot, 44),
+            Some("UNDIVIDED EQUILIBRIUM (+2 CHA)")
+        );
+
+        // Major #2 class-slot guard: setting PR_UND_PRESTIGE = 1 without class slot 0x0b yields 0 Prestige Mastery!
+        if let Some(Thing::Creature(c)) = r_noslot.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(pc_noslot)) {
+            c.data.stats.good_evil = 50;
+        }
         set_number_global(&mut r_noslot.server, GLOBAL_UND_PRESTIGE, UndividedPrestigeArchetype::EchoDuelist.as_global());
         assert_eq!(exile_undivided_mastery(&r_noslot.server).total_int(), 0);
         assert_eq!(exile_undivided_mastery(&r_noslot.server).total_cha(), 3);
