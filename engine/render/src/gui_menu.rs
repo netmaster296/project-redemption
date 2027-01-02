@@ -1236,6 +1236,10 @@ fn inject_factions_top_tab(w: &mut MemWorld<ResHost>, panel: u32, controls: &mut
     let at_bf = put_extent(w, layout.btn_fac_ext)?;
     w.vcall(btn_fac, V_INITIALIZE_LIKE, &[at_bf, btn_map, 1f32.to_bits()])?;
     w.wbits(btn_fac + control::FLAGS, control::HIGHLIGHTS, 0)?;
+    // Explicitly clear BTN_MAP's inherited "Map" tooltip strref/key and set "Factions".
+    w.w32(btn_fac + control::TOOLTIP_STRREF, 0)?;
+    w.w32(btn_fac + control::TOOLTIP_KEY, 0)?;
+    tsl_gui::world::World::exo_set(w, btn_fac + control::TOOLTIP_TEXT, Some(b"Factions"))?;
     w.tcall(F_PANEL_ADD_CONTROL, panel, &[btn_fac])?;
     w.reset_scratch();
 
@@ -1378,7 +1382,7 @@ impl InGameMenu {
 
     /// The screen's own draws over its panels (Screen::overlay) while it is the one up.
     pub fn overlay_draws(&self, w: &mut MemWorld<ResHost>) -> Vec<tsl_gui::mem::Draw> {
-        if !self.subs.is_empty() || self.modal.is_some() {
+        if !self.subs.is_empty() || self.modal.is_some() || self.levelup.is_some() || self.msgbox.is_some() {
             return Vec::new();
         }
         match self.current.and_then(|s| self.screens[s.index()].as_ref()) {
@@ -4638,6 +4642,14 @@ pub(crate) mod tests {
         assert!(sec[0] + sec[2] < equ[0], "LBL_SECTITLE must not overlap shifted BTN_EQU");
         assert!(map[0] + map[2] < fac[0], "shifted BTN_MAP must sit left of BTN_FAC");
         assert!(fac[0] + fac[2] < opt[0], "BTN_FAC must sit left of BTN_OPT");
+        // Verify BTN_FAC cleared BTN_MAP's inherited tooltip strref/key and advertises "Factions".
+        let btn_fac = menu.top.get(tsl_render::gui_factions::TAG_BTN_FACTIONS).expect("BTN_FAC");
+        assert_eq!(w.r32(btn_fac + control::TOOLTIP_STRREF).unwrap(), 0, "must clear inherited Map tooltip strref");
+        assert_eq!(w.r32(btn_fac + control::TOOLTIP_KEY).unwrap(), 0, "must clear inherited Map hotkey");
+        assert_eq!(
+            tsl_gui::world::World::exo_get(&mut w, btn_fac + control::TOOLTIP_TEXT).unwrap(),
+            b"Factions"
+        );
 
         // 2. Open Map -> Gamepad RB (EV_NEXT_MENU) -> Factions -> RB -> Options -> LB -> Factions -> LB -> Map.
         menu.open(&mut w, &mut r, &player, Some(ScreenId::Map)).expect("open map");

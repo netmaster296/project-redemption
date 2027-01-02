@@ -634,20 +634,75 @@ pub fn record_from_vanilla_combat_line(line: &str) -> Option<u64> {
     ))
 }
 
+/// Retail KOTOR II `feat.2da` row `0xc1` (`FINESSE_LIGHTSABERS`).
+const FEAT_FINESSE_LIGHTSABERS: u16 = 0xc1;
+/// Retail KOTOR II `feat.2da` row `0xc2` (`FINESSE_MELEE_WEAPONS`).
+const FEAT_FINESSE_MELEE: u16 = 0xc2;
+
 fn ability_mod(score: u8) -> i32 {
     (i32::from(score) - 10).div_euclid(2)
 }
 
-fn form_info(form_id: u32, has_shien_feat: bool) -> (&'static str, &'static str, &'static str, f32, i32) {
+/// Checks retail `baseitems.2da` `ranged` column when available, falling back to `12..=24`
+/// (strictly excluding `25 = Fragmentation_Grenades` which has `ranged = 0`).
+fn is_ranged_base_item(runner: &Runner, base_item: u32) -> bool {
+    runner
+        .server
+        .rules
+        .rule_tables
+        .as_ref()
+        .and_then(|t| t.base_items.get(base_item as usize))
+        .map_or(matches!(base_item, 12..=24), |b| b.ranged != 0)
+}
+
+/// Matches `tsl_rules::combat::weapon_finesse` (`0xc1` Finesse: Lightsabers, `0xc2` Finesse: Melee Weapons
+/// for wield types `1..=3`). Never conflates `0x83`/`0x84` (`TARGETING_6/7`).
+fn has_weapon_finesse(runner: &Runner, feats: &[u16], base_item: Option<u32>, is_saber: bool, is_ranged: bool) -> bool {
+    let Some(base_item) = base_item else {
+        return false;
+    };
+    if is_saber && feats.contains(&FEAT_FINESSE_LIGHTSABERS) {
+        return true;
+    }
+    let is_light_wield = runner
+        .server
+        .rules
+        .rule_tables
+        .as_ref()
+        .and_then(|t| t.base_items.get(base_item as usize))
+        .map_or(!is_ranged, |b| matches!(b.wield, 1..=3));
+    is_light_wield && feats.contains(&FEAT_FINESSE_MELEE)
+}
+
+/// Resolves active `spells.2da` Lightsaber Forms (`0x102..=0x108`) and Force Forms (`0x109..=0x10c`)
+/// from `creature.current_form`. Form V Shien's `3.0x` critical multiplier applies strictly when
+/// `form_id == 0x106` with an equipped lightsaber.
+fn form_info(form_id: u32, is_saber: bool) -> (&'static str, &'static str, &'static str, f32, i32) {
     match form_id {
         0x102 => ("Form I Shii-Cho", "+1 AB / +1 Def", "Balanced introductory lightsaber form (+1 Attack, +1 Defense).", 2.0, 1),
         0x103 => ("Form II Makashi", "+2 AB / Duelist", "Precision saber-to-saber dueling form (+2 Attack vs melee).", 2.0, 2),
         0x104 => ("Form III Soresu", "+3 Deflect", "Tight defensive blade posture (+3 Blaster Bolt Deflection).", 2.0, 0),
         0x105 => ("Form IV Ataru", "+1 Threat", "Acrobatic assault form (+1 Critical Threat range).", 2.0, 0),
-        0x106 => ("Form V Shien", "3.0x Crit", "Shien / Djem So power form elevates Critical Multiplier from 2.0x to 3.0x and adds +2 bolt deflection.", 3.0, 0),
+        0x106 if is_saber => (
+            "Form V Shien",
+            "3.0x Crit",
+            "Shien / Djem So lightsaber form elevates Critical Multiplier from 2.0x to 3.0x and adds +2 bolt deflection.",
+            3.0,
+            0,
+        ),
+        0x106 => (
+            "Form V Shien",
+            "Saber Only",
+            "Form V Shien active -- equip a lightsaber to unlock its 3.0x Critical Multiplier.",
+            2.0,
+            0,
+        ),
         0x107 => ("Form VI Niman", "+1 All", "Balanced diplomatic discipline (+1 Attack, +1 Defense, +1 Saves).", 2.0, 1),
         0x108 => ("Form VII Juyo", "+1 Atk / Crit", "Ferocious Vaapad/Juyo stance adding extra attacks and heightened crit pressure.", 2.0, 1),
-        _ if has_shien_feat => ("Form V Shien", "3.0x Crit", "Form V Shien known -- activating Shien elevates Critical Multiplier to 3.0x.", 3.0, 0),
+        0x109 => ("Force Channel", "+30% Force Dmg", "Force Form I: heightens Force power damage output at the cost of melee defense.", 2.0, 0),
+        0x10a => ("Force Potency", "+Force DC / Dmg", "Force Form II: intensifies Force power damage and offensive potency.", 2.0, 0),
+        0x10b => ("Force Affinity", "+Force Regen", "Force Form III: accelerates Force Point regeneration during sustained combat.", 2.0, 0),
+        0x10c => ("Force Mastery", "+2 DC / Dur", "Force Form IV: increases Force power Save DCs (+2) and effect durations.", 2.0, 0),
         _ => ("Standard Stance", "2.0x Crit", "Default 2.0x critical strike multiplier.", 2.0, 0),
     }
 }
@@ -696,8 +751,9 @@ pub fn build_character_preview_entry(runner: &Runner, member_id: u32, member_nam
         ));
 
         let right_weapon = c.data.equipment.iter().find(|(slot, _)| *slot == 0x10).map(|(_, item)| item);
-        let is_ranged = right_weapon.is_some_and(|w| matches!(w.base_item, 12..=25));
-        let is_saber = right_weapon.is_some_and(|w| matches!(w.base_item, 8..=10));
+        let right_base_item = right_weapon.map(|w| w.base_item);
+        let is_ranged = right_base_item.is_some_and(|bi| is_ranged_base_item(runner, bi));
+        let is_saber = right_base_item.is_some_and(|bi| matches!(bi, 8..=10));
         if is_saber {
             action_name = "Lightsaber Strike".to_string();
             dmg_type = "Energy".to_string();
@@ -720,8 +776,8 @@ pub fn build_character_preview_entry(runner: &Runner, member_id: u32, member_nam
             est_dmg = 10;
         }
 
-        // Primary Attribute Modifier (STR for melee, DEX for ranged or Finesse when higher).
-        let has_finesse = rules.feats.contains(&0x83) || rules.feats.contains(&0x84);
+        // Primary Attribute Modifier (STR for melee, DEX for ranged or real Finesse 0xc1/0xc2 when higher).
+        let has_finesse = has_weapon_finesse(runner, &rules.feats, right_base_item, is_saber, is_ranged);
         if is_ranged || (has_finesse && dex_mod > str_mod) {
             total_ab += dex_mod;
             let sign = if dex_mod >= 0 { "+" } else { "" };
@@ -788,12 +844,11 @@ pub fn build_character_preview_entry(runner: &Runner, member_id: u32, member_nam
             ));
         }
 
-        // Active Lightsaber Form / Form V Shien (0x106)!
-        let has_shien = rules.feats.contains(&0x106);
-        let (f_label, f_val, f_detail, f_mult, f_ab) = form_info(c.data.current_form, has_shien);
+        // Active Lightsaber Form (`0x102..=0x108`) or Force Form (`0x109..=0x10c`) from `spells.2da`.
+        let (f_label, f_val, f_detail, f_mult, f_ab) = form_info(c.data.current_form, is_saber);
         crit_mult = f_mult;
         total_ab += f_ab;
-        if c.data.current_form != 0 || has_shien || is_saber {
+        if c.data.current_form != 0 || is_saber {
             modifiers.push(ModifierBreakdown::new(
                 f_label,
                 f_val,
@@ -1445,5 +1500,39 @@ mod tests {
 
         let synced = sync_entries_for_character(&runner, 0x7f00_0000, "Exile");
         assert!(synced.len() >= 2);
+    }
+
+    #[test]
+    fn retail_2da_ids_match_finesse_forms_and_ranged_baseitems() {
+        let runner = Runner::new(
+            tsl_sim::server::Server::blank_for_test(),
+            tsl_nwscript::nss::Definitions::parse("").expect("empty nwscript defs"),
+        );
+
+        // 0x83 / 0x84 are TARGETING_6 / TARGETING_7, NEVER Weapon Finesse!
+        assert!(!has_weapon_finesse(&runner, &[0x83, 0x84], Some(8), true, false));
+        assert!(!has_weapon_finesse(&runner, &[0x83, 0x84], Some(1), false, false));
+        // Real retail feats: 0xc1 = FINESSE_LIGHTSABERS, 0xc2 = FINESSE_MELEE_WEAPONS.
+        assert!(has_weapon_finesse(&runner, &[FEAT_FINESSE_LIGHTSABERS], Some(8), true, false));
+        assert!(!has_weapon_finesse(&runner, &[FEAT_FINESSE_LIGHTSABERS], Some(1), false, false));
+        assert!(has_weapon_finesse(&runner, &[FEAT_FINESSE_MELEE], Some(1), false, false));
+
+        // Form V Shien (0x106) grants 3.0x Crit ONLY with a lightsaber; Force Forms 0x109..=0x10c resolve cleanly.
+        let (lbl, val, _, mult, _) = form_info(0x106, true);
+        assert_eq!((lbl, val, mult), ("Form V Shien", "3.0x Crit", 3.0));
+        let (_, val_no_saber, _, mult_no_saber, _) = form_info(0x106, false);
+        assert_eq!((val_no_saber, mult_no_saber), ("Saber Only", 2.0));
+        for (id, expected) in [
+            (0x109, "Force Channel"),
+            (0x10a, "Force Potency"),
+            (0x10b, "Force Affinity"),
+            (0x10c, "Force Mastery"),
+        ] {
+            assert_eq!(form_info(id, false).0, expected);
+        }
+
+        // base_item 25 (Fragmentation_Grenades) must NOT be misclassified as a ranged blaster.
+        assert!(is_ranged_base_item(&runner, 12));
+        assert!(!is_ranged_base_item(&runner, 25));
     }
 }

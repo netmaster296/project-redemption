@@ -70,9 +70,16 @@ struct CombatLedgerOverlay {
 }
 
 impl CombatLedgerOverlay {
-    fn new(w: &mut MemWorld<ResHost>) -> Res<CombatLedgerOverlay> {
+    fn new(w: &mut MemWorld<ResHost>, title_ext: Option<[i32; 4]>) -> Res<CombatLedgerOverlay> {
         let loads: Vec<(&str, u32)> = LEDGER_PANEL_LOADS.iter().map(|t| (*t, 1)).collect();
         let mut p = gui_menu::build(w, "journal_p", &loads)?;
+        // Clamp lazily constructed LBL_TITLE to match Character's shortened LBL_SECTITLE pill
+        // so "COMBAT LEDGER" never overlaps the shifted BTN_EQU tab.
+        if let (Some(ext), Some(title_ctrl)) = (title_ext, p.get("LBL_TITLE")) {
+            let at = gui_menu::put_extent(w, ext)?;
+            w.vcall(title_ctrl, gui_menu::V_SET_EXTENT, &[at])?;
+            w.reset_scratch();
+        }
         gui_menu::set_text(w, &p, "LBL_TITLE", b"COMBAT LEDGER")?;
         gui_menu::set_visible(w, &p, "BTN_FILTER_PLANET", false)?;
         gui_menu::set_text(w, &p, "BTN_MESSAGES", b"Close Combat Ledger")?;
@@ -322,6 +329,9 @@ impl Character {
             w.tcall(gui_menu::F_SET_ALIGNMENT, gui_menu::text_params(Class::Button, btn), &[0x22])?;
             gui_menu::set_default_color_at(w, gui_menu::text_params(Class::Button, btn), gui_menu::NORMAL)?;
             gui_menu::set_color_at(w, gui_menu::text_params(Class::Button, btn), gui_menu::NORMAL)?;
+            w.w32(btn + control::TOOLTIP_STRREF, 0)?;
+            w.w32(btn + control::TOOLTIP_KEY, 0)?;
+            tsl_gui::world::World::exo_set(w, btn + control::TOOLTIP_TEXT, Some(b"Combat Ledger"))?;
             w.tcall(gui_menu::F_PANEL_ADD_CONTROL, p.panel, &[btn])?;
             // Link keyboard/gamepad navigation cleanly with Level Up / Auto Level Up / Exit.
             if let Some(lvl) = p.get("BTN_LEVELUP") {
@@ -349,7 +359,11 @@ impl Character {
 
     fn open_ledger(&mut self, w: &mut MemWorld<ResHost>, cx: &mut Ctx) -> Res<()> {
         if self.ledger.is_none() {
-            self.ledger = Some(CombatLedgerOverlay::new(w)?);
+            let title_ext = self
+                .p
+                .get("LBL_TITLE")
+                .and_then(|c| gui_menu::extent_of(w, c + control::EXTENT).ok());
+            self.ledger = Some(CombatLedgerOverlay::new(w, title_ext)?);
         }
         let Some(ledger) = self.ledger.as_mut() else { return Ok(()) };
         if !ledger.state.open {
@@ -1736,6 +1750,15 @@ mod tests {
         assert!(menu.controls().iter().any(|c| c.0 == "BTN_MOD_CHIP_0"));
         assert!(menu.controls().iter().any(|c| c.0 == "BTN_MOD_CHIP_4"));
 
+        // Verify CombatLedgerOverlay's lazily built LBL_TITLE is clamped strictly left of shifted BTN_EQU.
+        let equ_c = menu.top.get("BTN_EQU").expect("BTN_EQU");
+        let equ_ext = crate::gui_menu::extent_of(&mut w, equ_c + tsl_gui::obj::control::EXTENT).expect("equ");
+        let ledger_title_ext = ctrl_ext(&mut w, &menu, "LBL_TITLE");
+        assert!(
+            ledger_title_ext[0] + ledger_title_ext[2] < equ_ext[0],
+            "CombatLedgerOverlay LBL_TITLE ({ledger_title_ext:?}) must not overlap shifted BTN_EQU ({equ_ext:?})"
+        );
+
         // 3. Hovering chip 1 traces Form V Shien (3.0x Crit); gamepad Right steps to INT +2 -> Flank -> Tactical Precognition.
         assert!(menu.hover_control(&mut w, &mut r, &player, "BTN_MOD_CHIP_1").expect("hover chip 1"));
         let desc_ctrl = menu.controls().iter().find(|c| c.0 == "LBL_ITEM_DESCRIPTION").map(|c| c.2).unwrap();
@@ -1769,5 +1792,21 @@ mod tests {
         menu.input(&mut w, &mut r, &player, crate::gui_menu::EV_RIGHT).expect("focus icon");
         menu.input(&mut w, &mut r, &player, crate::gui_menu::EV_ACCEPT).expect("A opens ledger");
         assert_eq!(menu.panels().len(), 3, "gamepad A opened Combat Ledger overlay");
+        menu.input(&mut w, &mut r, &player, crate::gui_menu::EV_ESCAPE).expect("close ledger");
+
+        // 6. Verify Auto-Level-Up message box AND Level-Up wizard both suppress overlay_draws
+        // so the Combat Ledger icon never paints on top of modal level-up UI!
+        let pc_id = r.server.party.creatures[0];
+        let xp_lv2 = r.server.rules.rule_tables.as_ref().map(|t| t.experience[2]).expect("exptable");
+        assert!(tsl_sim::levelup::grant_experience(&mut r, pc_id, xp_lv2));
+        menu.frame(&mut w, &mut r, &player).expect("frame");
+        assert!(menu.click_control(&mut w, &mut r, &player, "BTN_AUTO").expect("auto level up box"));
+        assert!(menu.overlay_draws(&mut w).is_empty(), "msgbox must suppress Combat Ledger icon overlay");
+        menu.input(&mut w, &mut r, &player, crate::gui_menu::EV_ESCAPE).expect("cancel msgbox");
+        assert!(!menu.overlay_draws(&mut w).is_empty(), "icon overlay returns once msgbox closes");
+
+        assert!(menu.click_control(&mut w, &mut r, &player, "BTN_LEVELUP").expect("open levelup"));
+        assert!(menu.levelup.is_some());
+        assert!(menu.overlay_draws(&mut w).is_empty(), "Level-Up wizard must suppress Combat Ledger icon overlay");
     }
 }
