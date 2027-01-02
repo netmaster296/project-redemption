@@ -2515,4 +2515,309 @@ mod stacking_tests {
         assert!(!s.apply_party_load_ai_default(&mut kreia, Some(&fresh_vars), NPC_KREIA));
         assert_eq!(kreia.stats.ai_state, NPC_AISTYLE_PARTY_AGGRO);
     }
+
+    #[test]
+    fn harbinger_152har_repaired_med_droid_heals_party() {
+        use tsl_nwscript::commands::globals::Kind;
+        use tsl_nwscript::vm::Value;
+        use tsl_world::chargen::{Character, Rand, Tables};
+
+        struct TempDirGuard(std::path::PathBuf);
+        impl Drop for TempDirGuard {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+
+        let env_dir = std::env::var_os("TSL_GAME_DIR").map(std::path::PathBuf::from);
+        let Some(game) = [
+            env_dir,
+            Some(std::path::PathBuf::from(
+                r"C:\Program Files (x86)\Steam\steamapps\common\Knights of the Old Republic II",
+            )),
+            Some(std::path::PathBuf::from(
+                r"D:\SteamLibrary\steamapps\common\Knights of the Old Republic II",
+            )),
+        ]
+        .into_iter()
+        .flatten()
+        .find(|p| p.join("chitin.key").exists()) else {
+            return;
+        };
+
+        let res = crate::lifecycle::base_resources(&game).expect("base_resources");
+        let tables = Tables::load(|name| res.read(name, ResType(2017)).ok().flatten()).expect("chargen tables");
+        let mut ch = Character::class_selection(&tables, &mut Rand(11)).remove(4);
+        ch.quick(&tables);
+        ch.set_name(b"Meetra Surik").expect("name");
+        let defs = crate::script::definitions(&game).expect("defs");
+        let server = Server::new_game(&game, "152har", &ch.bic(&tables), 0).expect("new_game 152har");
+        let mut r = crate::script::Runner::new(server, defs);
+        r.encounters = true;
+        let mut lenient = crate::script::Lenient::new(&r.scripts.defs);
+        crate::load::run_load(&mut r, 0, &mut lenient);
+        // Disable passive OOC regen so every HP gain must come strictly from `g_assassindrd01`.
+        r.server.party.disable_regen = 1;
+
+        let find_med_droid = |r: &crate::script::Runner| -> u32 {
+            r.server
+                .area
+                .as_ref()
+                .unwrap()
+                .list
+                .iter()
+                .map(|id| id.0)
+                .find(|&id| {
+                    r.creature_of(id)
+                        .is_some_and(|c| c.data.object.tag.eq_ignore_ascii_case(b"g_assassindrd01"))
+                })
+                .expect("g_assassindrd01 must exist in 152har")
+        };
+        let hp_of = |r: &mut crate::script::Runner, id: u32| -> (i32, i32) {
+            let cur = match r.engine_call("GetCurrentHitPoints", &[Value::Object(id)], id) {
+                crate::script::Answer::Push(v) => match v.first() {
+                    Some(Value::Int(n)) => *n,
+                    _ => -1,
+                },
+                _ => -1,
+            };
+            let max = match r.engine_call("GetMaxHitPoints", &[Value::Object(id)], id) {
+                crate::script::Answer::Push(v) => match v.first() {
+                    Some(Value::Int(n)) => *n,
+                    _ => -1,
+                },
+                _ => -1,
+            };
+            (cur, max)
+        };
+        let injure_to_quarter = |r: &mut crate::script::Runner, id: u32| -> i32 {
+            let (_, max_hp) = hp_of(r, id);
+            let injured = (max_hp / 4).max(4);
+            if let Some(Thing::Creature(c)) = r.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(id)) {
+                c.data.object.set_current_hp(injured);
+                c.data.current_hit_points_read = injured as i16;
+                c.data.object.bonus_hp = 0;
+            }
+            injured
+        };
+
+        let droid = find_med_droid(&r);
+        let dpos0 = r.thing(droid).unwrap().object().position();
+        let pc = crate::dialogue::player_creature(&r);
+        r.set_position(pc, [dpos0[0] + 2.0, dpos0[1], dpos0[2]]);
+        let _ = r.engine_call(
+            "CreateItemOnObject",
+            &[Value::String("g_i_parts01".into()), Value::Object(pc), Value::Int(20)],
+            pc,
+        );
+        let _ = r.engine_call("AddAvailableNPCByTemplate", &[Value::Int(0), Value::String("p_atton".into())], pc);
+        let _ = r.engine_call("AddAvailableNPCByTemplate", &[Value::Int(5), Value::String("p_kreia".into())], pc);
+        let aloc = r.new_engine(crate::script::Engine::Location {
+            position: [dpos0[0] - 2.0, dpos0[1], dpos0[2]],
+            orientation: [1.0, 0.0, 0.0],
+        });
+        let kloc = r.new_engine(crate::script::Engine::Location {
+            position: [dpos0[0], dpos0[1] + 2.0, dpos0[2]],
+            orientation: [0.0, -1.0, 0.0],
+        });
+        let atton = match r.engine_call(
+            "SpawnAvailableNPC",
+            &[Value::Int(0), Value::Engine(crate::script::ENGINE_LOCATION, aloc)],
+            pc,
+        ) {
+            crate::script::Answer::Push(v) => match v.first() {
+                Some(Value::Object(id)) => *id,
+                _ => 0x7f00_0000,
+            },
+            _ => 0x7f00_0000,
+        };
+        let kreia = match r.engine_call(
+            "SpawnAvailableNPC",
+            &[Value::Int(5), Value::Engine(crate::script::ENGINE_LOCATION, kloc)],
+            pc,
+        ) {
+            crate::script::Answer::Push(v) => match v.first() {
+                Some(Value::Object(id)) => *id,
+                _ => 0x7f00_0000,
+            },
+            _ => 0x7f00_0000,
+        };
+        let _ = r.engine_call("AddPartyMember", &[Value::Int(0), Value::Object(atton)], pc);
+        let _ = r.engine_call("AddPartyMember", &[Value::Int(5), Value::Object(kreia)], pc);
+        for _ in 0..10 {
+            r.frame(100_000, &mut lenient);
+        }
+
+        // 1. Repair `g_assassindrd01` via the authentic `dialogue_event` -> `k_def_dialogue01` ->
+        //    `droid_md.dlg` (`E0 -> R2 -> E3 (k_act_com42, a_md_repaired) -> R4 (a_local_set(50))`).
+        assert_eq!(r.creature_of(droid).map(|c| c.data.stats.faction), Some(5));
+        assert_eq!(r.creature_of(droid).map(|c| c.data.stats.ai_state), Some(6));
+        crate::dialogue::dialogue_event(&mut r, pc, droid, "", 0, 0);
+        for _ in 0..5 {
+            r.frame(100_000, &mut lenient);
+        }
+        crate::dialogue::advance(&mut r, &mut lenient, true, 10_000);
+        let view1 = crate::dialogue::view(&mut r).expect("droid_md E0 view");
+        let repair_link = view1
+            .replies
+            .iter()
+            .find(|rp| rp.2.to_ascii_lowercase().contains("repair"))
+            .expect("repair reply R2 must be offered")
+            .0;
+        let owner = crate::dialogue::running(&r).expect("droid_md owner");
+        crate::dialogue::reply(&mut r, &mut lenient, owner, crate::dialogue::PLAYER, repair_link);
+        crate::dialogue::advance(&mut r, &mut lenient, true, 10_000);
+        let view2 = crate::dialogue::view(&mut r).expect("droid_md E3 success view");
+        let exit_link = view2.replies.first().expect("droid_md R4 exit reply").0;
+        let owner = crate::dialogue::running(&r).expect("droid_md owner at E3");
+        crate::dialogue::reply(&mut r, &mut lenient, owner, crate::dialogue::PLAYER, exit_link);
+        crate::dialogue::advance(&mut r, &mut lenient, true, 10_000);
+        crate::dialogue::update(&mut r, &mut lenient);
+
+        assert!(crate::dialogue::running(&r).is_none(), "droid_md.dlg must close cleanly");
+        assert_eq!(
+            r.creature_of(droid).map(|c| c.data.stats.faction),
+            Some(2),
+            "a_md_repaired must switch droid to STANDARD_FACTION_FRIENDLY_1 (2)"
+        );
+        let st = r.server.state(droid).expect("droid state");
+        assert_ne!(
+            locals::value(&st.locals, 50, Kind::Boolean),
+            0,
+            "droid_md R4 a_local_set(50) must activate k_fab_healer_ud heartbeat healing"
+        );
+        assert_eq!(locals::value(&st.locals, 8, Kind::Number), 60, "k_fab_healer_si heal threshold 60%");
+        assert_eq!(locals::value(&st.locals, 9, Kind::Number), 25, "k_fab_healer_si heal pulse 25%");
+
+        // 2. Close-range healing: injured Exile, Atton, and Kreia (< 60% HP) must ALL be healed
+        //    strictly by `g_assassindrd01` with zero VM errors.
+        let pc_start = injure_to_quarter(&mut r, pc);
+        let at_start = injure_to_quarter(&mut r, atton);
+        let kr_start = injure_to_quarter(&mut r, kreia);
+        for _ in 0..240 {
+            r.frame(100_000, &mut lenient);
+        }
+        assert!(hp_of(&mut r, pc).0 > pc_start, "repaired med droid must heal injured Exile");
+        assert!(hp_of(&mut r, atton).0 > at_start, "repaired med droid must heal injured Atton");
+        assert!(hp_of(&mut r, kreia).0 > kr_start, "repaired med droid must heal injured Kreia");
+        assert!(r.stats.errors.is_empty(), "zero NWScript VM errors during 152har med droid healing: {:?}", r.stats.errors);
+
+        // 3. Corridor walk-and-heal (~8.5m away): droid must run over (`ActionMoveToObject`) and heal PC.
+        r.set_position(pc, [21.5, -27.5, dpos0[2]]);
+        let pc_far_start = injure_to_quarter(&mut r, pc);
+        for _ in 0..180 {
+            r.frame(100_000, &mut lenient);
+        }
+        assert!(
+            hp_of(&mut r, pc).0 > pc_far_start,
+            "repaired med droid must pathfind across 152har medbay (~8.5m) to heal injured PC"
+        );
+
+        // 4. Hostile Sith Assassin combat (`FactionID = 1`): droid must continue healing party.
+        let sith_loc = r.new_engine(crate::script::Engine::Location {
+            position: [24.5, -27.5, dpos0[2]],
+            orientation: [-1.0, 0.0, 0.0],
+        });
+        let sith = match r.engine_call(
+            "CreateObject",
+            &[
+                Value::Int(1),
+                Value::String("n_sithsoldier001".into()),
+                Value::Engine(crate::script::ENGINE_LOCATION, sith_loc),
+                Value::Int(0),
+            ],
+            pc,
+        ) {
+            crate::script::Answer::Push(v) => match v.first() {
+                Some(Value::Object(id)) => *id,
+                _ => 0x7f00_0000,
+            },
+            _ => 0x7f00_0000,
+        };
+        let _ = r.engine_call("ChangeToStandardFaction", &[Value::Object(sith), Value::Int(1)], sith);
+        if let Some(Thing::Creature(c)) = r.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(sith)) {
+            c.data.object.max_hp = 500;
+            c.data.object.set_current_hp(500);
+            c.data.current_hit_points_read = 500;
+        }
+        for id in [droid, pc, atton, kreia] {
+            if let Some(Thing::Creature(c)) = r.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(id)) {
+                c.data.object.min_one_hp = 1;
+            }
+        }
+        let dpos_combat = r.thing(droid).unwrap().object().position();
+        r.set_position(pc, [dpos_combat[0] + 1.5, dpos_combat[1], dpos_combat[2]]);
+        let pc_combat_start = injure_to_quarter(&mut r, pc);
+        for _ in 0..150 {
+            r.frame(100_000, &mut lenient);
+        }
+        assert!(
+            hp_of(&mut r, pc).0 > pc_combat_start,
+            "repaired med droid must continue healing party during hostile Sith combat"
+        );
+        assert!(r.stats.errors.is_empty(), "zero NWScript VM errors during hostile combat: {:?}", r.stats.errors);
+
+        // 5. Save & Reload persistence: repaired state (`FactionID = 2`, `AIState = 6`,
+        //    `LocalBoolean(50) != 0`, `LocalNumber(8, 9)`) must survive `save_game` -> `load_save`
+        //    and keep healing injured party members!
+        let _ = r.engine_call(
+            "DestroyObject",
+            &[Value::Object(sith), Value::Float(0.0), Value::Int(1), Value::Float(0.0), Value::Int(0)],
+            pc,
+        );
+        for _ in 0..5 {
+            r.frame(100_000, &mut lenient);
+        }
+        let globalcat = res.read("globalcat", ResType(2017)).ok().flatten();
+        let mut saved = tsl_world::save::game::SavedGame::new_game(
+            globalcat.as_deref(),
+            tsl_world::save::gff::Out::new(0xffffffff),
+            (2, 10),
+        );
+        saved.set_nfo(&tsl_world::save::game::Nfo {
+            last_module: b"152har".to_vec(),
+            name: b"152har_meddroid_regression".to_vec(),
+            number: 1,
+            ..Default::default()
+        });
+        let talk = tsl_world::loc::NoTalk;
+        r.server.save_game(&mut saved, &res, &talk, Some(60)).expect("save_game 152har");
+        let tmp_guard = TempDirGuard(
+            std::env::temp_dir().join(format!("pr_152har_meddroid_reg_{}", std::process::id())),
+        );
+        let _ = std::fs::remove_dir_all(&tmp_guard.0);
+        std::fs::create_dir_all(&tmp_guard.0).expect("mkdir tmp save");
+        for (fname, bytes) in saved.files(&r.server.rules, (2, 10), &|_| true, None) {
+            std::fs::write(tmp_guard.0.join(&fname), &bytes).expect("write save file");
+        }
+
+        let reloaded_server = Server::load_save(&game, &tmp_guard.0).expect("load_save 152har");
+        let defs3 = crate::script::definitions(&game).expect("defs3");
+        let mut r3 = crate::script::Runner::new(reloaded_server, defs3);
+        r3.encounters = true;
+        let mut len3 = crate::script::Lenient::new(&r3.scripts.defs);
+        crate::load::run_load(&mut r3, 0, &mut len3);
+        r3.server.party.disable_regen = 1;
+
+        let droid3 = find_med_droid(&r3);
+        let pc3 = crate::dialogue::player_creature(&r3);
+        let d3pos = r3.thing(droid3).unwrap().object().position();
+        r3.set_position(pc3, [d3pos[0] + 2.0, d3pos[1], d3pos[2]]);
+        assert_eq!(r3.creature_of(droid3).map(|c| c.data.stats.faction), Some(2));
+        assert_eq!(r3.creature_of(droid3).map(|c| c.data.stats.ai_state), Some(6));
+        let st3 = r3.server.state(droid3).expect("reloaded droid state");
+        assert_ne!(locals::value(&st3.locals, 50, Kind::Boolean), 0);
+        assert_eq!(locals::value(&st3.locals, 8, Kind::Number), 60);
+        assert_eq!(locals::value(&st3.locals, 9, Kind::Number), 25);
+
+        let pc_reload_start = injure_to_quarter(&mut r3, pc3);
+        for _ in 0..150 {
+            r3.frame(100_000, &mut len3);
+        }
+        assert!(
+            hp_of(&mut r3, pc3).0 > pc_reload_start,
+            "reloaded 152har repaired med droid must continue healing injured PC"
+        );
+        assert!(r3.stats.errors.is_empty(), "zero NWScript VM errors after save reload: {:?}", r3.stats.errors);
+    }
 }
