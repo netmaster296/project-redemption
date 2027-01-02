@@ -278,7 +278,7 @@ pub const EARLY_CHECKS: &[EarlyCheckSpec] = &[
         exile_mid: "",
         npc_mid: "",
         exile_press: "[Intelligence 13] Pull the command override ID behind that thruster shutdown.",
-        npc_concession_2: "OVERRIDE AUDIT: No Republic bridge officer authorized the cut. The ship was steered into a dead-drift intercept toward Peragus to deliver its passengers straight into an ambush.",
+        npc_concession_2: "OVERRIDE AUDIT: No Republic bridge officer authorized the thruster cut. Helm locked to autopilot at 04:12 after an unlogged freighter undocked, holding a dead-drift vector straight for Peragus.",
     },
     // Slot 3 (0x08): 152har / medcon (Harbinger Medical Computer E4/E9 VAN/RCM, sr=77930/77934) -- WIS 13
     EarlyCheckSpec {
@@ -294,12 +294,12 @@ pub const EARLY_CHECKS: &[EarlyCheckSpec] = &[
         cond_script: "pr_ew_c3",
         act_script: "pr_ew_a3",
         xp_reward: 150,
-        exile_opening: "[Wisdom 13] Check the kolto stasis telemetry against the dead quiet in this medbay.",
-        npc_counter_1: "HARBINGER MEDICAL COMPUTER: Crew vitals dropped to zero across adjacent decks with no weapons fire or hull breach alerts. Stasis bay power stayed nominal throughout.",
+        exile_opening: "[Wisdom 13] Cross-check the kolto stasis telemetry against the crew vitals logs and blast-door seals.",
+        npc_counter_1: "HARBINGER MEDICAL COMPUTER: Deck-by-deck vitals dropped to zero starting from the morgue bay outward. Blast doors stayed unbreached, stasis power held nominal, and zero weapon discharges registered.",
         exile_mid: "",
         npc_mid: "",
-        exile_press: "[Wisdom 13] Pull the timestamp between the Sith survivor's arrival and the last flatline.",
-        npc_concession_2: "AUDIT COMPLETE: Nineteen minutes of zero comm traffic before the last medic logged off mid-sentence.\n\n[No alarms, no struggle -- just a cold quiet in the bay, like something walked through and switched the crew off.]",
+        exile_press: "[Wisdom 13] Pull the timestamps between the lone survivor's intake in kolto bay 2 and the last medic's log.",
+        npc_concession_2: "AUDIT COMPLETE: 03:41 survivor intake; 03:48 morgue doors unsealed from inside; 04:00 final medic flatlined mid-entry with no distress call.\n\n[Nineteen minutes from intake to empty decks -- whatever woke up on that table walked through the crew without tripping a single alarm.]",
     },
     // Slot 4 (0x10): 202tel / 202grenn (Lt. Dol Grenn, TSF Hub E0 VAN/RCM, sr=115817) -- WIS 13
     EarlyCheckSpec {
@@ -869,21 +869,24 @@ fn can_trigger_spec(runner: &Runner, spec: &EarlyCheckSpec) -> bool {
     true
 }
 
-fn drocon_object_id(runner: &Runner, owner: u32) -> u32 {
-    if let Some(area) = runner.server.area.as_ref() {
-        for &oid in &area.list {
-            match area.get(oid) {
-                Some(Thing::Placeable(p)) if p.object.tag.eq_ignore_ascii_case(b"drocon") => {
-                    return oid.0;
-                }
-                Some(Thing::Creature(c)) if c.data.object.tag.eq_ignore_ascii_case(b"drocon") => {
-                    return oid.0;
-                }
-                _ => {}
+/// Locates the `103per` Maintenance Console (`Tag = "Drocon"`) in the current area.
+/// Strictly returns `None` when `"Drocon"` is not present (e.g. in `101per` while talking to Atton),
+/// so we NEVER read Atton's own `LocalBoolean(31)` (set by vanilla `101atton.dlg` R87/R200-R203
+/// `"Who are you?"`!) or `LocalBoolean(51)` as if it belonged to `Drocon`!
+fn drocon_object_id(runner: &Runner) -> Option<u32> {
+    let area = runner.server.area.as_ref()?;
+    for &oid in &area.list {
+        match area.get(oid) {
+            Some(Thing::Placeable(p)) if p.object.tag.eq_ignore_ascii_case(b"drocon") => {
+                return Some(oid.0);
             }
+            Some(Thing::Creature(c)) if c.data.object.tag.eq_ignore_ascii_case(b"drocon") => {
+                return Some(oid.0);
+            }
+            _ => {}
         }
     }
-    owner
+    None
 }
 
 fn get_local_bool(runner: &mut Runner, obj: u32, index: i32) -> bool {
@@ -916,14 +919,18 @@ fn set_local_bool(runner: &mut Runner, obj: u32, index: i32, val: bool) {
     );
 }
 
-fn is_drocon_hk50_smooth(runner: &mut Runner, owner: u32) -> bool {
-    let drocon = drocon_object_id(runner, owner);
-    get_local_bool(runner, drocon, 31) || (owner != drocon && get_local_bool(runner, owner, 31))
+fn is_drocon_hk50_smooth(runner: &mut Runner) -> bool {
+    let Some(drocon) = drocon_object_id(runner) else {
+        return false;
+    };
+    get_local_bool(runner, drocon, 31)
 }
 
-fn is_drocon_voiceprint_spent(runner: &mut Runner, owner: u32) -> bool {
-    let drocon = drocon_object_id(runner, owner);
-    get_local_bool(runner, drocon, 51) || (owner != drocon && get_local_bool(runner, owner, 51))
+fn is_drocon_voiceprint_spent(runner: &mut Runner) -> bool {
+    let Some(drocon) = drocon_object_id(runner) else {
+        return false;
+    };
+    get_local_bool(runner, drocon, 51)
 }
 
 /// Clears `103PER_Voice_Frag_1/2/3 = 0`, keeps `DroCon` local bool `31 = 0` so retail `voice.dlg`
@@ -934,12 +941,11 @@ fn finalize_spliced_voiceprint_playback(runner: &mut Runner, owner: u32) {
     write_raw_u8(runner, "103PER_Voice_Frag_1", 0);
     write_raw_u8(runner, "103PER_Voice_Frag_2", 0);
     write_raw_u8(runner, "103PER_Voice_Frag_3", 0);
-    let drocon = drocon_object_id(runner, owner);
-    set_local_bool(runner, drocon, 31, false);
-    set_local_bool(runner, drocon, 51, true);
-    if owner != 0 && owner != drocon {
-        set_local_bool(runner, owner, 31, false);
-        set_local_bool(runner, owner, 51, true);
+    let target = drocon_object_id(runner)
+        .or_else(|| (module_matches(runner, "103per") && owner != 0).then_some(owner));
+    if let Some(drocon) = target {
+        set_local_bool(runner, drocon, 31, false);
+        set_local_bool(runner, drocon, 51, true);
     }
     if read_global_any(runner, "103PER_Airlock_Code") == 0 {
         write_raw_u8(runner, "103PER_Airlock_Code", 1);
@@ -960,11 +966,11 @@ fn voiceprint_airlock_unlocked(runner: &Runner) -> bool {
     read_global_any(runner, "103PER_Airlock_Code") >= 1
 }
 
-fn voiceprint_splice_pending(runner: &mut Runner, owner: u32) -> bool {
+fn voiceprint_splice_pending(runner: &mut Runner) -> bool {
     has_all_voiceprint_logs(runner)
         && !voiceprint_airlock_unlocked(runner)
-        && !is_drocon_hk50_smooth(runner, owner)
-        && !is_drocon_voiceprint_spent(runner, owner)
+        && !is_drocon_hk50_smooth(runner)
+        && !is_drocon_voiceprint_spent(runner)
         && (get_global(&runner.server, GLOBAL_PERAGUS_EX)
             & (BIT_PER_VP_PC_SPLICE | BIT_PER_VP_ATTON_SPLICE))
             == 0
@@ -1029,8 +1035,8 @@ pub fn run_custom_dialogue_script(
         // --- Entry #100 Voiceprint Splice: Vanilla R54 Guard (HK-50 Smooth Persuade ONLY) ---
         S_CHK_VP_R54_HK50 => {
             let ok = !voiceprint_airlock_unlocked(runner)
-                && !is_drocon_voiceprint_spent(runner, owner)
-                && is_drocon_hk50_smooth(runner, owner);
+                && !is_drocon_voiceprint_spent(runner)
+                && is_drocon_hk50_smooth(runner);
             return Some(Some(i32::from(ok)));
         }
 
@@ -1038,14 +1044,14 @@ pub fn run_custom_dialogue_script(
         S_CHK_VP_PC_OK => {
             let ok = is_exile_controlled(runner)
                 && module_matches(runner, "103per")
-                && voiceprint_splice_pending(runner, owner)
+                && voiceprint_splice_pending(runner)
                 && exile_effective_computer_use(runner) >= VOICEPRINT_SPLICE_COMP_DC;
             return Some(Some(i32::from(ok)));
         }
         S_CHK_VP_PC_LO => {
             let ok = is_exile_controlled(runner)
                 && module_matches(runner, "103per")
-                && voiceprint_splice_pending(runner, owner)
+                && voiceprint_splice_pending(runner)
                 && exile_effective_computer_use(runner) < VOICEPRINT_SPLICE_COMP_DC;
             return Some(Some(i32::from(ok)));
         }
@@ -1054,7 +1060,7 @@ pub fn run_custom_dialogue_script(
                 && module_matches(runner, "103per")
                 && has_all_voiceprint_logs(runner)
                 && !voiceprint_airlock_unlocked(runner)
-                && !is_drocon_hk50_smooth(runner, owner)
+                && !is_drocon_hk50_smooth(runner)
                 && exile_effective_computer_use(runner) >= VOICEPRINT_SPLICE_COMP_DC
                 && mark_peragus_ex_once(runner, BIT_PER_VP_PC_SPLICE)
             {
@@ -1068,7 +1074,7 @@ pub fn run_custom_dialogue_script(
         S_CHK_VP_ATTON => {
             let ok = is_exile_controlled(runner)
                 && module_matches(runner, "101per")
-                && voiceprint_splice_pending(runner, owner);
+                && voiceprint_splice_pending(runner);
             return Some(Some(i32::from(ok)));
         }
         S_ACT_VP_ATTON => {
@@ -1088,8 +1094,8 @@ pub fn run_custom_dialogue_script(
             let ok = is_exile_controlled(runner)
                 && module_matches(runner, "103per")
                 && !voiceprint_airlock_unlocked(runner)
-                && !is_drocon_voiceprint_spent(runner, owner)
-                && !is_drocon_hk50_smooth(runner, owner)
+                && !is_drocon_voiceprint_spent(runner)
+                && !is_drocon_hk50_smooth(runner)
                 && (get_global(&runner.server, GLOBAL_PERAGUS_EX) & BIT_PER_VP_ATTON_SPLICE) != 0;
             return Some(Some(i32::from(ok)));
         }
@@ -1097,7 +1103,7 @@ pub fn run_custom_dialogue_script(
             if is_exile_controlled(runner)
                 && module_matches(runner, "103per")
                 && !voiceprint_airlock_unlocked(runner)
-                && !is_drocon_voiceprint_spent(runner, owner)
+                && !is_drocon_voiceprint_spent(runner)
                 && (get_global(&runner.server, GLOBAL_PERAGUS_EX) & BIT_PER_VP_ATTON_SPLICE) != 0
             {
                 finalize_spliced_voiceprint_playback(runner, owner);
@@ -2061,7 +2067,7 @@ mod tests {
         //    sets BIT_PER_VP_ATTON_SPLICE without forging Frag_1!) -> returns to `103per/drocon`
         //    (vanilla R54 STILL hidden!) -> plays Atton's splice -> clears Frag_1/2/3 = 0,
         //    keeps local bool 31 = 0 (`103voice002`!), sets local bool 51 = 1, Airlock_Code = 1!
-        let (mut r_lo, pc_lo, _, drocon_lo) = build_test_runner("103per", 10, 10, 50);
+        let (mut r_lo, _, _, drocon_lo) = build_test_runner("103per", 10, 10, 50);
         if let Some(Thing::Creature(c)) = r_lo.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(drocon_lo)) {
             c.data.object.tag = b"Drocon".to_vec();
         }
@@ -2072,14 +2078,31 @@ mod tests {
         assert_eq!(run_custom_dialogue_script(&mut r_lo, S_CHK_VP_PC_LO, drocon_lo), Some(Some(1)));
         assert_eq!(run_custom_dialogue_script(&mut r_lo, S_CHK_VP_R54_HK50, drocon_lo), Some(Some(0)));
 
-        r_lo.server.module.name = "101per".into();
-        assert_eq!(run_custom_dialogue_script(&mut r_lo, S_CHK_VP_ATTON, drocon_lo), Some(Some(1)));
-        assert_eq!(run_custom_dialogue_script(&mut r_lo, S_ACT_VP_ATTON, drocon_lo), Some(None));
-        assert_eq!(read_global_any(&r_lo, "103PER_Airlock_Code"), 0);
-        assert_eq!(r_lo.creature_of(pc_lo).unwrap().data.stats.experience, 100);
-        assert_eq!(run_custom_dialogue_script(&mut r_lo, S_CHK_VP_ATTON, drocon_lo), Some(Some(0)));
+        // Switch to `101per` where `"Drocon"` is NOT in the area and Atton (`owner`) has
+        // `LocalBoolean(31) = true` AND `LocalBoolean(51) = true` (matching retail `101atton.dlg`
+        // R87/R200-R203 `"Who are you?"`!). `S_CHK_VP_ATTON` MUST still return `1`!
+        let (mut r_101, pc_101, _, atton_id) = build_test_runner("101per", 10, 10, 50);
+        if let Some(Thing::Creature(c)) = r_101.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(atton_id)) {
+            c.data.object.tag = b"atton".to_vec();
+        }
+        assert_eq!(drocon_object_id(&r_101), None, "101per must NOT resolve Drocon");
+        set_local_bool(&mut r_101, atton_id, 31, true);
+        set_local_bool(&mut r_101, atton_id, 51, true);
+        write_raw_u8(&mut r_101, "103PER_Voice_Frag_1", 1);
+        write_raw_u8(&mut r_101, "103PER_Voice_Frag_2", 1);
+        write_raw_u8(&mut r_101, "103PER_Voice_Frag_3", 1);
+        assert_eq!(
+            run_custom_dialogue_script(&mut r_101, S_CHK_VP_ATTON, atton_id),
+            Some(Some(1)),
+            "Atton's own LocalBoolean(31)/(51) in 101per MUST NEVER block S_CHK_VP_ATTON!"
+        );
+        assert_eq!(run_custom_dialogue_script(&mut r_101, S_ACT_VP_ATTON, atton_id), Some(None));
+        assert_eq!(read_global_any(&r_101, "103PER_Airlock_Code"), 0);
+        assert_eq!(r_101.creature_of(pc_101).unwrap().data.stats.experience, 100);
+        assert_eq!(run_custom_dialogue_script(&mut r_101, S_CHK_VP_ATTON, atton_id), Some(Some(0)));
+        // Mirror Atton's splice bit back into `103per` runner (simulating module transition `101per` -> `103per`)!
+        set_global(&mut r_lo, GLOBAL_PERAGUS_EX, BIT_PER_VP_ATTON_SPLICE);
 
-        r_lo.server.module.name = "103per".into();
         assert_eq!(run_custom_dialogue_script(&mut r_lo, S_CHK_VP_R54_HK50, drocon_lo), Some(Some(0)));
         assert_eq!(run_custom_dialogue_script(&mut r_lo, S_CHK_VP_PLAY_AT, drocon_lo), Some(Some(1)));
         assert_eq!(run_custom_dialogue_script(&mut r_lo, S_ACT_VP_PLAY_AT, drocon_lo), Some(None));
