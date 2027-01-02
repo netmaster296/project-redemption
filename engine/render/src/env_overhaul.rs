@@ -354,6 +354,9 @@ pub fn apply_room_replacements_list(scene: &mut Scene, entries: &[RoomReplacemen
                 client: None,
                 template: entry.resref.clone(),
             };
+            let resref_low = entry.resref.trim().to_ascii_lowercase();
+            let affected_by_fog =
+                !(resref_low.contains("asteroid_drift") || resref_low.contains("_sky"));
             scene.add_synthetic_item(
                 &entry.resref,
                 placed,
@@ -361,7 +364,7 @@ pub fn apply_room_replacements_list(scene: &mut Scene, entries: &[RoomReplacemen
                 Material::default(),
                 false,
                 true,
-                true,
+                affected_by_fog,
             );
         }
     }
@@ -904,6 +907,7 @@ pub fn is_vanilla_skybox_texture_name(tex_name: &str) -> bool {
         || low.contains("ebo_neb")
         || low.contains("nar_skyb")
         || low.contains("ebo_sky")
+        || low.starts_with("per_plnt")
         || low == "tel_plan"
 }
 
@@ -1152,15 +1156,37 @@ fn build_sky_dome_geometry(radius: f32, full_sphere: bool) -> Geometry {
     }
 }
 
-/// Citadel Station interior modules that have exterior orbital viewport rooms (`202TEL06`,
-/// `203TELo`, `204TELo`, `208TELo`, `209TELo`, `221TELc`, `222TEL06`) showing `PER_Stars`/`TEL_plan`
-/// behind 3D Citadel Station towers (`SStn_*`), shuttles, and the *Ravager* (`222tel`).
+/// Station & ship interior/exterior modules sharing panoramic deep-space orbital viewports:
+/// Citadel Station (`202tel..222tel` -> `telos_citadel`) and Peragus + docked *Harbinger*
+/// (`101per`, `104per`, `151har`, `152har`, `153har` -> `peragus_void`, unifying the fractured
+/// molten Peragus II planet and starfield across Peragus and *Harbinger* while strictly excluding
+/// `154har` so `malachor_bridge.rs` remains 100% untouched).
 fn implicit_orbital_sky_dome(module_name: &str) -> Option<&'static str> {
     match module_name.trim().to_ascii_lowercase().as_str() {
+        "101per" | "104per" | "151har" | "152har" | "153har" => Some("peragus_void"),
         "202tel" | "203tel" | "204tel" | "208tel" | "209tel" | "221tel" | "222tel" => {
             Some("telos_citadel")
         }
         _ => None,
+    }
+}
+
+/// Optional Z-axis yaw (radians) aligning a sky dome's hero celestial landmark into a module's
+/// primary exterior viewport sightline.
+///
+/// In `101per`, the Administration Console (`comppnl003` at world `(87.74, -71.76, 9.56)`) looks
+/// straight out the curved South/Southeast windows (`Y = -75.65`, azimuth `-90 deg` / `270 deg`).
+/// `pr_sky_void_peragus.png` places the glowing fractured Peragus II planet near `u = 0.72`
+/// (`phi = 259 deg`, elev `+11 deg`) and the distant star near `u = 0.90` (`phi = 324 deg`);
+/// rotating `+0.16 rad` (`+9.2 deg`) frames the molten planet dead center in the South viewport
+/// with the star shining in the Southeast arc.
+pub fn sky_dome_facing_rad(module_name: &str, sky_dome: &str) -> f32 {
+    let m = module_name.trim().to_ascii_lowercase();
+    let s = sky_dome.trim().to_ascii_lowercase();
+    if m == "101per" && s == "peragus_void" {
+        0.16
+    } else {
+        0.0
     }
 }
 
@@ -1278,12 +1304,18 @@ pub fn apply_sky_dome(scene: &mut Scene, res: &mut Resources, area: &Area) {
     let full_sphere = is_full_sphere_sky_dome(&sky_dome);
     let geom = build_sky_dome_geometry(radius, full_sphere);
 
+    let sky_module = if !scene.area_module.trim().is_empty() {
+        scene.area_module.as_str()
+    } else {
+        area.name.as_str()
+    };
+    let sky_facing = sky_dome_facing_rad(sky_module, &sky_dome);
     let placed = Placed {
         kind: ObjectKind::Room,
         object: None,
         model: "__pr_sky_dome".to_string(),
         position: [center.x, center.y, center.z - 4.0],
-        facing: 0.0,
+        facing: sky_facing,
         head: None,
         head_texture: None,
         texture: None,
@@ -2338,5 +2370,96 @@ colliders = [
             );
         }
         assert!(!is_exempt_custom_creature_override("plc_crate"));
+    }
+
+    #[test]
+    fn peragus_101per_admin_vista_sky_dome_and_unfogged_asteroids() {
+        // Peragus (101per, 104per) and docked Harbinger (151har, 152har, 153har) share the
+        // unified peragus_void full-sphere sky dome, while 154har (Malachor bridge flashback)
+        // stays strictly excluded!
+        for m in ["101per", "101PER", "104per", "151har", "152har", "153har", "151HAR"] {
+            assert_eq!(
+                implicit_orbital_sky_dome(m),
+                Some("peragus_void"),
+                "{m} must map to unified peragus_void orbital sky dome"
+            );
+        }
+        assert_eq!(
+            implicit_orbital_sky_dome("154har"),
+            None,
+            "154har (Malachor bridge) must stay strictly excluded from peragus_void"
+        );
+        assert_eq!(implicit_orbital_sky_dome("154HAR"), None);
+        assert!(is_full_sphere_sky_dome("peragus_void"));
+        let yaw = sky_dome_facing_rad("101per", "peragus_void");
+        assert!(
+            yaw > 0.05 && yaw < 0.35,
+            "101per peragus_void yaw should frame fractured planet into South viewport (got {yaw})"
+        );
+        assert_eq!(sky_dome_facing_rad("104per", "peragus_void"), 0.0);
+
+        // Vanilla 101perbl & 151harSB skybox textures (Space PER_Stars02 / HAR_Stars, Galaxy,
+        // low-poly PeragusPlanet) hide cleanly while exterior station hull trusses, Harbinger
+        // bulkheads, docked Peragus asteroid rock, and windows remain visible!
+        assert!(is_vanilla_skybox_texture_name("PER_Stars02"));
+        assert!(is_vanilla_skybox_texture_name("HAR_Stars"));
+        assert!(is_vanilla_skybox_texture_name("PER_nebula01"));
+        assert!(is_vanilla_skybox_texture_name("PER_Plnt01"));
+        assert!(!is_vanilla_skybox_texture_name("PER_Wn01"));
+        assert!(!is_vanilla_skybox_texture_name("PER_Wl01"));
+        assert!(!is_vanilla_skybox_texture_name("PER_Tr02"));
+        assert!(!is_vanilla_skybox_texture_name("HAR_Wl07"));
+        assert!(!is_vanilla_skybox_texture_name("HAR_Wl09"));
+        assert!(!is_vanilla_skybox_texture_name("PER_Rk01"));
+        assert!(!is_vanilla_skybox_texture_name("V_Hammrhd01"));
+
+        // Exterior asteroid drift replacements must spawn unfogged (`affected_by_fog == false`)
+        let mut scene = Scene::blank();
+        scene.area_module = "101per".to_string();
+        let room_placed = Placed {
+            kind: ObjectKind::Room,
+            object: None,
+            model: "101peri".to_string(),
+            position: [76.76, -56.03, 0.0],
+            facing: 0.0,
+            head: None,
+            head_texture: None,
+            texture: None,
+            tweak_colour: None,
+            animation: None,
+            weapons: Vec::new(),
+            client: None,
+            template: "101peri".to_string(),
+        };
+        scene.add_synthetic_item(
+            "101peri",
+            room_placed,
+            Geometry::default(),
+            Material::default(),
+            false,
+            true,
+            true,
+        );
+        let entries = vec![RoomReplacement {
+            resref: "pr_per_asteroid_drift".to_string(),
+            file: PathBuf::from("models/pr_per_asteroid_drift.glb"),
+            modules: vec!["101per".to_string()],
+            room: Some("101peri".to_string()),
+            room_suffix: None,
+            hide_nodes: Vec::new(),
+            offset: [10.0, -55.0, 14.0],
+            yaw_deg: 25.0,
+            colliders: Vec::new(),
+        }];
+        apply_room_replacements_list(&mut scene, &entries);
+        let ast = scene
+            .instances
+            .iter()
+            .find(|i| i.placed.model == "pr_per_asteroid_drift")
+            .expect("asteroid replacement spawned");
+        assert!(
+            !ast.model.affected_by_fog,
+            "Exterior space asteroids must NEVER be washed out by interior station fog"
+        );
     }
 }

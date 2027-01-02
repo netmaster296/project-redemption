@@ -94,23 +94,155 @@ pub fn classify_peragus_module(module: &str) -> Option<PeragusAtmosphereZone> {
     }
 }
 
+/// Calibrated per-module atmospheric lighting grade applied to `scene.lighting` across Peragus
+/// (`101per..106per`), giving backwater mining decks (`102per`, T3-M4's `103per` Fuel Depot,
+/// `105per` Dormitories) deep, morbid high-contrast shadows & warm industrial amber-rust pools
+/// while keeping gameplay sightlines crisp and `101per` exterior Administration Console windows
+/// 100% fog-free for the deep-space starfield and fractured Peragus vista.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PeragusModuleLightingGrade {
+    pub dyn_ambient: [f32; 3],
+    pub hemi_sky: [f32; 3],
+    pub hemi_ground: [f32; 3],
+    pub fog_on: bool,
+    pub fog_near: f32,
+    pub fog_far: f32,
+    pub fog_colour: [f32; 3],
+    /// Non-zero engages `shader.wgsl`'s energy-conserving interior shading path (`mood_scale`
+    /// shadow contrast + local fixture light pools) while keeping baked emissives at 100%.
+    pub interior_light_boost: f32,
+    /// Optional interior key-fixture tint & intensity applied when `interior_light_boost > 0`.
+    pub interior_key_diffuse: [f32; 3],
+    pub interior_key_intensity: f32,
+    /// Scales `zone_light_palette` dynamic point-light intensity for this module.
+    pub point_light_scale: f32,
+}
+
+/// Returns the calibrated per-module lighting grade for Peragus `101per..106per` (`None` outside
+/// Peragus so `151har..153har` keep their existing naval lighting and `154har` stays untouched).
+pub fn peragus_module_lighting_grade(module: &str) -> Option<PeragusModuleLightingGrade> {
+    match module.trim().to_ascii_lowercase().as_str() {
+        // 101per Administration Level: cool clinical shadows + ZERO fog washout (matching vanilla
+        // 101per.are SunFogOn = 0) so stars, molten Peragus II, and drifting asteroids shine
+        // crisply through the Administration Console panoramic viewport windows!
+        "101per" => Some(PeragusModuleLightingGrade {
+            dyn_ambient: [0.21, 0.24, 0.27],
+            hemi_sky: [0.13, 0.17, 0.20],
+            hemi_ground: [0.09, 0.09, 0.10],
+            fog_on: false,
+            fog_near: 180.0,
+            fog_far: 520.0,
+            fog_colour: [0.02, 0.03, 0.04],
+            interior_light_boost: 0.34,
+            interior_key_diffuse: [0.56, 0.72, 0.82],
+            interior_key_intensity: 0.36,
+            point_light_scale: 0.76,
+        }),
+        // 102per Mining Tunnels: dark morbid backwater basalt shadows with pockets of rusted
+        // industrial amber work-light contrast (readable corridors, zero washed-out grey fill).
+        "102per" => Some(PeragusModuleLightingGrade {
+            dyn_ambient: [0.15, 0.14, 0.15],
+            hemi_sky: [0.08, 0.09, 0.11],
+            hemi_ground: [0.08, 0.05, 0.03],
+            fog_on: true,
+            fog_near: 18.0,
+            fog_far: 115.0,
+            fog_colour: [0.045, 0.042, 0.048],
+            interior_light_boost: 0.42,
+            interior_key_diffuse: [0.76, 0.48, 0.22],
+            interior_key_intensity: 0.44,
+            point_light_scale: 0.68,
+        }),
+        // 103per Fuel Depot (T3-M4's playable Peragus section!): rich dark industrial steel
+        // shadows contrasting smoldering amber-rust fuel sumps so T3-M4's chassis, mining laser,
+        // sonic mines, and patrolling droids pop crisply without bright washed-out fill.
+        "103per" => Some(PeragusModuleLightingGrade {
+            dyn_ambient: [0.14, 0.13, 0.13],
+            hemi_sky: [0.075, 0.078, 0.092],
+            hemi_ground: [0.09, 0.05, 0.025],
+            fog_on: true,
+            fog_near: 22.0,
+            fog_far: 135.0,
+            fog_colour: [0.048, 0.036, 0.032],
+            interior_light_boost: 0.44,
+            interior_key_diffuse: [0.78, 0.44, 0.18],
+            interior_key_intensity: 0.42,
+            point_light_scale: 0.66,
+        }),
+        // 104per Asteroid Exterior: leave `scene.lighting` untouched so Lane C's Burning Core
+        // directional sun/starfield lighting in `planetary_lighting.toml` remains authoritative.
+        "104per" => None,
+        // 105per Dormitories: morbid abandoned quarters under dim emergency slate-blue shadows,
+        // preserving the subtle light cryo fog & fumes from the nonstop MAX-setting fire-suppression
+        // cryo turrets and collapsed-tunnel explosion (#243 / Entry #123)!
+        "105per" => Some(PeragusModuleLightingGrade {
+            dyn_ambient: [0.15, 0.17, 0.21],
+            hemi_sky: [0.09, 0.12, 0.16],
+            hemi_ground: [0.06, 0.07, 0.09],
+            fog_on: true,
+            fog_near: 22.0,
+            fog_far: 135.0,
+            fog_colour: [0.085, 0.115, 0.145],
+            interior_light_boost: 0.36,
+            interior_key_diffuse: [0.46, 0.64, 0.78],
+            interior_key_intensity: 0.34,
+            point_light_scale: 0.74,
+        }),
+        // 106per Hangar Bay: cavernous shadowed bay facing the open Peragus asteroid void.
+        "106per" => Some(PeragusModuleLightingGrade {
+            dyn_ambient: [0.17, 0.19, 0.22],
+            hemi_sky: [0.11, 0.14, 0.18],
+            hemi_ground: [0.08, 0.07, 0.06],
+            fog_on: true,
+            fog_near: 48.0,
+            fog_far: 230.0,
+            fog_colour: [0.048, 0.056, 0.068],
+            interior_light_boost: 0.0,
+            interior_key_diffuse: [0.0, 0.0, 0.0],
+            interior_key_intensity: 0.0,
+            point_light_scale: 0.78,
+        }),
+        _ => None,
+    }
+}
+
+/// Framed exterior deep-space asteroid cluster `(world_pos, yaw_rad, drift_rad_s, bob_amp_m, bob_hz)`
+/// placed strictly behind and framing the docked Republic cruiser *Harbinger* (`101perzc`
+/// `V_Hammrhd01`, `X = [-25.8, 230.1]`, `Y = [-152.1, -85.5]`, `Z = [-42.9, 69.4]`) with
+/// `>= 31 m` behind `Y_min = -152.1` (`>= 39 m` worst-corner Euclidean hull clearance) and
+/// unobstructed sightlines through the `101per` Administration Console South viewport glass
+/// (`PER_Wn01` `X = [71.0, 104.4]`, `Y = [-83.5, -77.9]`, `Z = [7.5, 18.4]`; console `comppnl003`
+/// at `(87.74, -71.76, 9.56)`), zero walkmesh collision, unfogged!
+pub const ADMIN_VISTA_ASTEROID_SPECS: [([f32; 3], f32, f32, f32, f32); 4] = [
+    ([62.0, -186.0, 52.0], 0.42, 0.022, 0.55, 0.06),
+    ([84.0, -214.0, 64.0], 1.85, -0.016, 0.70, 0.045),
+    ([114.0, -194.0, 56.0], 3.10, 0.026, 0.45, 0.075),
+    ([88.0, -184.0, -14.0], 4.60, -0.014, 0.80, 0.04),
+];
+
+/// Exterior molten-Peragus rim light position strictly beyond the *Harbinger* hull (`Y <= -185`,
+/// `53.9 m` behind `Y_min = -152.1`, `64.2 m` clear of `V_Hammrhd01`) illuminating the framed
+/// deep-space asteroid cluster without encroaching on the *Harbinger* hull or interior deck.
+pub const ADMIN_VISTA_RIM_LIGHT_POS: [f32; 3] = [88.0, -206.0, 48.0];
+pub const ADMIN_VISTA_RIM_LIGHT_RADIUS: f32 = 110.0;
+
 /// Returns the calibrated 3951 BBY bloom-safe lighting & particle palette for `zone`.
 pub fn zone_light_palette(zone: PeragusAtmosphereZone) -> PeragusLightPalette {
     match zone {
         PeragusAtmosphereZone::ClinicalMedbay => PeragusLightPalette {
             key_rgb: Vec3::new(0.42, 0.66, 0.74),
             accent_rgb: Vec3::new(0.28, 0.50, 0.66),
-            key_intensity: 0.90,
-            accent_intensity: 0.58,
+            key_intensity: 0.76,
+            accent_intensity: 0.48,
             dust_rgb: [0.54, 0.70, 0.75],
             ember_rgb: [0.38, 0.64, 0.72],
         },
         PeragusAtmosphereZone::VolatileMineShaft => PeragusLightPalette {
-            key_rgb: Vec3::new(0.74, 0.44, 0.14),
-            accent_rgb: Vec3::new(0.32, 0.44, 0.56),
-            key_intensity: 0.94,
-            accent_intensity: 0.62,
-            dust_rgb: [0.68, 0.52, 0.34],
+            key_rgb: Vec3::new(0.74, 0.42, 0.13),
+            accent_rgb: Vec3::new(0.28, 0.40, 0.52),
+            key_intensity: 0.78,
+            accent_intensity: 0.50,
+            dust_rgb: [0.64, 0.48, 0.30],
             ember_rgb: [0.75, 0.38, 0.10],
         },
         PeragusAtmosphereZone::HarbingerDerelict => PeragusLightPalette {
@@ -135,6 +267,17 @@ struct ManagedPeragusLight {
     is_volatile: bool,
 }
 
+#[derive(Clone, Debug)]
+struct DriftingVistaAsteroid {
+    instance: usize,
+    base_pos: Vec3,
+    base_yaw: f32,
+    drift_rad_s: f32,
+    bob_amp_m: f32,
+    bob_hz: f32,
+    phase: f32,
+}
+
 /// Live runtime state handle returned by [`apply_peragus_atmosphere`] and ticked per frame
 /// by [`update_peragus_atmosphere`].
 #[derive(Clone, Debug, Default)]
@@ -143,6 +286,7 @@ pub struct PeragusAtmosphereState {
     pub zone: Option<PeragusAtmosphereZone>,
     lights: Vec<ManagedPeragusLight>,
     emitter_indices: Vec<usize>,
+    vista_asteroids: Vec<DriftingVistaAsteroid>,
     clock_s: f32,
 }
 
@@ -158,6 +302,10 @@ impl PeragusAtmosphereState {
     pub fn emitter_indices(&self) -> &[usize] {
         &self.emitter_indices
     }
+
+    pub fn vista_asteroid_count(&self) -> usize {
+        self.vista_asteroids.len()
+    }
 }
 
 /// Verified landmark anchor sets `(pos, is_accent)` per module derived from retail `.lyt`/`.wok`.
@@ -170,16 +318,17 @@ fn module_anchor_specs(module_low: &str) -> &'static [([f32; 3], bool, f32)] {
             ([84.0, -64.0, 11.2], true, 24.0),
         ],
         // 102per: Mining Tunnels west shaft (102pery), upper hub (102pera), connector (102pergg)
+        // Tighter localized pools so deep basalt shadow corridors separate each industrial work lamp.
         "102per" => &[
-            ([-52.0, -56.0, 6.8], false, 28.0),
-            ([-18.0, 28.0, 6.8], true, 24.0),
-            ([-54.0, -4.0, 6.8], false, 22.0),
+            ([-52.0, -56.0, 6.8], false, 20.0),
+            ([-18.0, 28.0, 6.8], true, 18.0),
+            ([-54.0, -4.0, 6.8], false, 17.0),
         ],
         // 103per: Fuel Depot upper catwalk (103pera), lower fuel floor (103pers), north sump (103perp)
         "103per" => &[
-            ([-46.0, 18.0, 25.8], false, 28.0),
-            ([-28.0, 16.0, 16.5], false, 30.0),
-            ([-30.0, 50.0, 16.2], true, 22.0),
+            ([-46.0, 18.0, 25.8], false, 20.0),
+            ([-28.0, 16.0, 16.5], false, 22.0),
+            ([-30.0, 50.0, 16.2], true, 18.0),
         ],
         // 104per: Asteroid Exterior spacewalk hull catwalk (104pera)
         "104per" => &[
@@ -397,8 +546,102 @@ pub fn apply_peragus_atmosphere(scene: &mut Scene) -> PeragusAtmosphereState {
         zone: Some(zone),
         lights: Vec::new(),
         emitter_indices: Vec::new(),
+        vista_asteroids: Vec::new(),
         clock_s: 0.0,
     };
+
+    let point_light_scale = if let Some(grade) = peragus_module_lighting_grade(&module_low) {
+        scene.lighting.dyn_ambient = grade.dyn_ambient;
+        scene.lighting.hemi_sky = grade.hemi_sky;
+        scene.lighting.hemi_ground = grade.hemi_ground;
+        scene.lighting.fog_on = grade.fog_on;
+        scene.lighting.fog_near = grade.fog_near;
+        scene.lighting.fog_far = grade.fog_far;
+        scene.lighting.fog_colour = grade.fog_colour;
+        if grade.interior_light_boost > 0.001 {
+            scene.lighting.interior_light_boost = grade.interior_light_boost;
+            scene.lighting.diffuse = grade.interior_key_diffuse;
+            scene.lighting.sun_intensity = grade.interior_key_intensity;
+            scene.lighting.sun_map_enabled = false;
+            scene.lighting.shadow_strength = 0.0;
+        }
+        grade.point_light_scale
+    } else {
+        1.0
+    };
+
+    // 101per Administration Console exterior deep-space vista: clear fog flags on exterior
+    // viewport hull/cruiser/asteroid meshes (`101perbl`, `101perzc` *Harbinger*) and frame
+    // slow-drifting backlit Peragus asteroids strictly behind and framing the *Harbinger*
+    // outside the South Administration Console panoramic windows, illuminated by molten Peragus
+    // planetary rim light.
+    if module_low == "101per" {
+        for item in &mut scene.items {
+            let inst_name = scene
+                .instances
+                .get(item.instance)
+                .map(|i| i.model.name.trim().to_ascii_lowercase())
+                .unwrap_or_default();
+            if inst_name == "101perbl"
+                || inst_name == "101perzc"
+                || inst_name.contains("asteroid_drift")
+            {
+                item.affected_by_fog = false;
+            }
+        }
+        for (idx, &(pos_arr, yaw_rad, drift_rad_s, bob_amp_m, bob_hz)) in
+            ADMIN_VISTA_ASTEROID_SPECS.iter().enumerate()
+        {
+            let placed = Placed {
+                kind: ObjectKind::Placeable,
+                object: None,
+                model: "pr_per_asteroid_drift".to_string(),
+                position: pos_arr,
+                facing: yaw_rad,
+                head: None,
+                head_texture: None,
+                texture: None,
+                tweak_colour: None,
+                animation: None,
+                weapons: Vec::new(),
+                client: None,
+                template: "pr_per_asteroid_drift".to_string(),
+            };
+            let inst_idx = scene.add_synthetic_item(
+                "pr_per_asteroid_drift",
+                placed,
+                Geometry::default(),
+                Material::default(),
+                false,
+                true,
+                false,
+            );
+            state.vista_asteroids.push(DriftingVistaAsteroid {
+                instance: inst_idx,
+                base_pos: Vec3::from(pos_arr),
+                base_yaw: yaw_rad,
+                drift_rad_s,
+                bob_amp_m,
+                bob_hz,
+                phase: idx as f32 * 1.45,
+            });
+        }
+        // Dedicated exterior molten-Peragus rim light strictly beyond the *Harbinger* hull
+        // (`Y = -206`, `53.9 m` behind `Y_min = -152.1`, `> 120 m` outside the interior glass)
+        // so the drifting deep-space asteroid silhouettes gleam warmly against the starfield
+        // without touching the *Harbinger* hull interior or brightening the Administration room.
+        push_peragus_light(
+            scene,
+            &mut state.lights,
+            Vec3::from(ADMIN_VISTA_RIM_LIGHT_POS),
+            Vec3::new(0.76, 0.42, 0.16),
+            ADMIN_VISTA_RIM_LIGHT_RADIUS,
+            0.95,
+            0.09,
+            0.4,
+            false,
+        );
+    }
 
     let dust_rgb_u8 = [
         (pal.dust_rgb[0] * 255.0).round() as u8,
@@ -418,13 +661,13 @@ pub fn apply_peragus_atmosphere(scene: &mut Scene) -> PeragusAtmosphereState {
         let (rgb, mult, is_volatile) = if is_accent {
             (
                 pal.accent_rgb,
-                pal.accent_intensity,
+                pal.accent_intensity * point_light_scale,
                 zone == PeragusAtmosphereZone::HarbingerDerelict,
             )
         } else {
             (
                 pal.key_rgb,
-                pal.key_intensity,
+                pal.key_intensity * point_light_scale,
                 zone == PeragusAtmosphereZone::VolatileMineShaft,
             )
         };
@@ -496,6 +739,12 @@ pub fn update_peragus_atmosphere(state: &mut PeragusAtmosphereState, scene: &mut
             light.plain = rgb;
             light.radius = ml.base_radius * (1.0 + 0.03 * wave);
         }
+    }
+    for ast in &state.vista_asteroids {
+        let yaw = ast.base_yaw + t * ast.drift_rad_s;
+        let dz = (t * ast.bob_hz * TAU + ast.phase).sin() * ast.bob_amp_m;
+        let dx = (t * ast.bob_hz * 0.55 * TAU + ast.phase * 1.3).cos() * (ast.bob_amp_m * 0.65);
+        scene.set_transform(ast.instance, ast.base_pos + Vec3::new(dx, 0.0, dz), yaw);
     }
 }
 
@@ -661,6 +910,133 @@ mod tests {
                 .iter()
                 .all(|e| e.modules.len() == 1 && PERAGUS_HARBINGER_MODULES.contains(&e.modules[0].as_str())),
             "every placement must be strictly scoped to 101per..106per or 151har..153har"
+        );
+    }
+
+    #[test]
+    fn t3_fuel_depot_103per_and_mining_tunnels_102per_are_darker_moody_yet_readable() {
+        for m in ["102per", "103per"] {
+            let mut scene = Scene::blank();
+            scene.area_module = m.to_string();
+            let state = apply_peragus_atmosphere(&mut scene);
+            assert!(state.active);
+            // Deeper moody ambient/hemi than old over-bright `[0.26..0.32]` fill, yet strictly
+            // above pitch-black floor so corridors, mines, and T3-M4 remain crisp and readable!
+            let dyn_luma = scene.lighting.dyn_ambient[0] * 0.30
+                + scene.lighting.dyn_ambient[1] * 0.59
+                + scene.lighting.dyn_ambient[2] * 0.11;
+            let hemi_luma = scene.lighting.hemi_sky[0] * 0.30
+                + scene.lighting.hemi_sky[1] * 0.59
+                + scene.lighting.hemi_sky[2] * 0.11;
+            assert!(
+                (0.12..=0.18).contains(&dyn_luma),
+                "{m} dyn_ambient luma {dyn_luma:.3} should be moody yet readable"
+            );
+            assert!(
+                (0.06..=0.12).contains(&hemi_luma),
+                "{m} hemi_sky luma {hemi_luma:.3} should drive deep interior contrast"
+            );
+            assert!(
+                scene.lighting.interior_light_boost >= 0.38,
+                "{m} must enable interior_light_boost for mood_scale contrast + warm fixture pools"
+            );
+            assert!(
+                scene.lighting.fog_on && scene.lighting.fog_colour[0] < 0.06,
+                "{m} fog should be dark industrial haze, not bright grey-cyan"
+            );
+            assert!(
+                scene.lights.iter().all(|l| l.radius <= 24.0),
+                "{m} dynamic lights should form localized industrial pools, not room-wide wash"
+            );
+        }
+        // Verify 105per Dormitories preserves light cryo fire-suppression fog & fumes (#243)
+        let mut s105 = Scene::blank();
+        s105.area_module = "105per".to_string();
+        let st105 = apply_peragus_atmosphere(&mut s105);
+        assert!(st105.active);
+        assert!(
+            s105.lighting.fog_on
+                && s105.lighting.fog_colour[2] > s105.lighting.fog_colour[0]
+                && s105.lighting.fog_colour[2] >= 0.12,
+            "105per must preserve light cool cryo fire-suppression fog ({:?})",
+            s105.lighting.fog_colour
+        );
+        // Verify 154har remains completely untouched (no lighting grade, no state).
+        assert!(peragus_module_lighting_grade("154har").is_none());
+    }
+
+    #[test]
+    fn admin_console_101per_disables_fog_and_frames_unfogged_drifting_asteroids() {
+        let mut scene = Scene::blank();
+        scene.area_module = "101per".to_string();
+        scene.lighting.fog_on = true;
+        scene.lighting.fog_near = 28.0;
+        scene.lighting.fog_far = 165.0;
+        scene.lighting.fog_colour = [0.11, 0.14, 0.13];
+
+        let mut state = apply_peragus_atmosphere(&mut scene);
+        assert!(state.active);
+        assert!(
+            !scene.lighting.fog_on,
+            "101per must disable fog so stars and Peragus outside Admin Console windows never wash out"
+        );
+        assert_eq!(state.vista_asteroid_count(), ADMIN_VISTA_ASTEROID_SPECS.len());
+        let ast_instances: Vec<_> = scene
+            .instances
+            .iter()
+            .filter(|i| i.placed.model == "pr_per_asteroid_drift")
+            .collect();
+        assert_eq!(ast_instances.len(), ADMIN_VISTA_ASTEROID_SPECS.len());
+        // Retail `101perzc` *Harbinger* (`V_Hammrhd01`) outer hull AABB:
+        // X=[-25.8, 230.1], Y=[-152.1, -85.5], Z=[-42.9, 69.4].
+        // Every framed asteroid must clear the *Harbinger* hull envelope by >= 25 m behind
+        // `Y_min = -152.1` (`Y <= -177.1`) and frame cleanly above (`Z >= 46.0`) or below
+        // (`Z <= -10.0`) the cruiser fuselage band (`Z = [-4, 40]`) so zero asteroids impale,
+        // obscure, or hide behind the *Harbinger*.
+        const HARBINGER_Y_MIN: f32 = -152.1;
+        const MIN_HULL_CLEARANCE_M: f32 = 25.0;
+        let rim_pos = Vec3::from(ADMIN_VISTA_RIM_LIGHT_POS);
+        assert!(
+            rim_pos.y <= HARBINGER_Y_MIN - MIN_HULL_CLEARANCE_M && rim_pos.y <= -185.0,
+            "101per exterior rim light {:?} must sit strictly outside the Harbinger hull (Y <= -185)",
+            rim_pos
+        );
+        for inst in &ast_instances {
+            let p = inst.placed.position;
+            assert!(
+                !inst.model.affected_by_fog,
+                "101per vista asteroids must be unfogged in vacuum"
+            );
+            assert!(
+                p[1] <= HARBINGER_Y_MIN - MIN_HULL_CLEARANCE_M,
+                "101per vista asteroid {:?} must sit >= 25 m behind Harbinger Y_min ({HARBINGER_Y_MIN})",
+                p
+            );
+            assert!(
+                p[2] >= 46.0 || p[2] <= -10.0,
+                "101per vista asteroid {:?} must frame cleanly above (Z>=46) or below (Z<=-10) Harbinger fuselage",
+                p
+            );
+            let dist_to_rim = Vec3::from(p).distance(rim_pos);
+            assert!(
+                dist_to_rim < ADMIN_VISTA_RIM_LIGHT_RADIUS,
+                "101per vista asteroid {:?} ({dist_to_rim:.1} m) must lie within exterior rim light radius",
+                p
+            );
+        }
+
+        let first_idx = state.vista_asteroids[0].instance;
+        let yaw_before = scene.instances[first_idx].placed.facing;
+        let pos_before = scene.instances[first_idx].placed.position;
+        update_peragus_atmosphere(&mut state, &mut scene, 0.25);
+        update_peragus_atmosphere(&mut state, &mut scene, 0.25);
+        assert_ne!(
+            scene.instances[first_idx].placed.facing, yaw_before,
+            "101per vista asteroids must gently tumble in space"
+        );
+        assert_ne!(
+            scene.instances[first_idx].placed.position[2], pos_before[2],
+            "101per vista asteroids must drift gently in space"
         );
     }
 }
