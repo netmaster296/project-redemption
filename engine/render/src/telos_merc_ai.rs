@@ -53,6 +53,444 @@ use crate::sound_calls;
 use crate::window::{ClosedDoorObb, SimSolidObstacle};
 
 // ============================================================================
+// 0. Portable Tier-2 Engine Core (Entry #107: Post-Peragus Scaling & Anti-Turtle)
+// ============================================================================
+
+/// Re-exported portable Tier-2 combat scaling & squad anti-turtle coordination core.
+///
+/// KOTOR II campaign mapping:
+/// - `Lv 1..=5` (Peragus): `1.00x` HP across all tiers (preserves `2-3` Mk I / `3-4` Mk II balance).
+/// - `Lv 6..=11` (Telos Citadel / Surface `231tel`/`233tel` / Military Base `232tel` / Polar):
+///   smooth `+0.03/level` ramp (`1.00x -> 1.15x` elites, `1.05x -> 1.20x` bosses).
+/// - `Lv 12+` (Post-Telos Four Worlds / 3-Layer Form Stacking active):
+///   hard-capped `1.20x` elites / `1.25x` bosses (never spongy).
+pub use core::{
+    ANTI_TURTLE_FLANK_TRIGGER_S, ANTI_TURTLE_FLUSH_COOLDOWN_S, ANTI_TURTLE_FLUSH_TRIGGER_S,
+    ANTI_TURTLE_MOVE_EPSILON_M, AntiTurtleState, BOSS_LATE_HP_MULT, BOSS_MID_RAMP_MAX_HP_MULT,
+    BOSS_MID_RAMP_MIN_HP_MULT, COUNTER_PARRY_MIN_REACTION_S, EARLY_GAME_FLAT_MAX_LEVEL,
+    ELITE_LATE_HP_MULT, ELITE_MID_RAMP_MAX_HP_MULT, ELITE_MID_RAMP_MIN_HP_MULT, EnemyScalingTier,
+    LATE_GAME_STACKING_LEVEL, MAX_FAIR_STAGGER_WINDUP_S, MID_GAME_RAMP_END_LEVEL,
+    MID_GAME_RAMP_START_LEVEL, MIN_FAIR_STAGGER_WINDUP_S, SquadFlushDecision, SquadPressureRole,
+    StaggerThreatArchetype, TelosSkillExpressionProfile, post_peragus_hp_scale,
+    sanitize_stagger_window_s, scale_hit_points,
+};
+
+/// Pure, game-agnostic Tier-2 combat balance & squad coordination core (Entry #107).
+///
+/// Contains zero game-specific resource identifiers, external vector math crates, or simulation
+/// bindings so the level-banded HP scaling curve, fair stagger telegraph windowing, and
+/// anti-turtle flank-and-flush timers can be extracted cleanly into `pr-action-combat-core`.
+pub mod core {
+    /// Early-game flat band upper bound (Lv `1..=5` stays strictly `1.00x` HP).
+    pub const EARLY_GAME_FLAT_MAX_LEVEL: u8 = 5;
+    /// Mid-game calibrated ramp start level (Lv `6`).
+    pub const MID_GAME_RAMP_START_LEVEL: u8 = 6;
+    /// Mid-game calibrated ramp end level (Lv `11`).
+    pub const MID_GAME_RAMP_END_LEVEL: u8 = 11;
+    /// Late-game 3-layer stacking threshold (Lv `12+`, hard-capped).
+    pub const LATE_GAME_STACKING_LEVEL: u8 = 12;
+
+    /// Mid-game elite HP multiplier start (`Lv 6`) and peak (`Lv 11`).
+    pub const ELITE_MID_RAMP_MIN_HP_MULT: f32 = 1.00;
+    pub const ELITE_MID_RAMP_MAX_HP_MULT: f32 = 1.15;
+    /// Mid-game boss HP multiplier start (`Lv 6`) and peak (`Lv 11`).
+    pub const BOSS_MID_RAMP_MIN_HP_MULT: f32 = 1.05;
+    pub const BOSS_MID_RAMP_MAX_HP_MULT: f32 = 1.20;
+    /// Hard-capped late-game (`Lv 12+`) elite and boss HP multipliers (never spongy).
+    pub const ELITE_LATE_HP_MULT: f32 = 1.20;
+    pub const BOSS_LATE_HP_MULT: f32 = 1.25;
+
+    /// Hard fair readability floor and ceiling (seconds) for telegraphed stagger threats.
+    pub const MIN_FAIR_STAGGER_WINDUP_S: f32 = 0.45;
+    pub const MAX_FAIR_STAGGER_WINDUP_S: f32 = 0.85;
+    /// Minimum counter-parry reaction window (seconds) guaranteed on every parryable stagger threat.
+    pub const COUNTER_PARRY_MIN_REACTION_S: f32 = 0.24;
+
+    /// Displacement radius (meters) below which a defender is considered camping / holding guard.
+    pub const ANTI_TURTLE_MOVE_EPSILON_M: f32 = 1.35;
+    /// Seconds of camping before flanking units widen crossfire pinch and vanguards crack guard.
+    pub const ANTI_TURTLE_FLANK_TRIGGER_S: f32 = 1.60;
+    /// Seconds of camping before a squad grenadier gets coordinated flush priority.
+    pub const ANTI_TURTLE_FLUSH_TRIGGER_S: f32 = 2.40;
+    /// Per-target cooldown (seconds) after a coordinated flush grenade to prevent grenade spam.
+    pub const ANTI_TURTLE_FLUSH_COOLDOWN_S: f32 = 6.50;
+
+    /// Game-agnostic combatant durability tier driving post-early-game HP scaling.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    pub enum EnemyScalingTier {
+        /// Rank-and-file troopers/droids -- strictly `1.00x` at all levels.
+        Standard,
+        /// Squad veterans, heavy weapons specialists, ridge marksmen, and elites.
+        Elite,
+        /// Named encounter commanders, mini-bosses, and act bosses.
+        Boss,
+    }
+
+    /// Game-agnostic squad pressure archetype coordinating stagger, flanking, and cover flushes.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    pub enum SquadPressureRole {
+        /// Heavy melee vanguard applying close-range guard-break stagger pressure.
+        VanguardStagger,
+        /// Ranged flankers maintaining suppressing crossfire and pinching campers.
+        FlankSuppress,
+        /// Tactical officer/specialist executing coordinated anti-turtle grenade flushes.
+        GrenadeFlush,
+        /// Boss/commander anchor combining high-pressure flanks, cleaves, and cover flushes.
+        CommandAnchor,
+    }
+
+    /// Game-agnostic stagger threat archetype mapping onto readable telegraph timing windows.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+    pub enum StaggerThreatArchetype {
+        /// Heavy repeating suppressive burst (parry/deflect or weave-dodge).
+        HeavyBurst,
+        /// Close-range heavy melee guard-break cleave (parry/Perfect-Parry reversible or dodge).
+        HeavyMeleeCleave,
+        /// High-arc concussion flush grenade (non-parryable AoE, weave-dodge out of blast ring).
+        FlushGrenade,
+        /// High-speed ram / charge shockwave (parryable or dodgeable).
+        ChargeImpact,
+    }
+
+    impl StaggerThreatArchetype {
+        /// Canonical baseline readable windup (seconds), strictly inside `0.45..=0.85 s`.
+        #[inline]
+        pub const fn base_windup_s(self) -> f32 {
+            match self {
+                Self::ChargeImpact => 0.45,
+                Self::HeavyMeleeCleave => 0.55,
+                Self::HeavyBurst => 0.65,
+                Self::FlushGrenade => 0.80,
+            }
+        }
+
+        /// True if a timed parry/deflect can negate (and on perfect parry reverse) this threat.
+        #[inline]
+        pub const fn parryable(self) -> bool {
+            !matches!(self, Self::FlushGrenade)
+        }
+    }
+
+    /// Pure level-banded HP multiplier curve calibrated against multi-layer combat form stacking:
+    /// - `level <= 5` (early-game tutorial band): strictly `1.00x` across all tiers (0% change).
+    /// - `level 6..=11` (mid-game skill-expression ramp):
+    ///   smooth `+0.03/level` ramp (`1.00x -> 1.15x` elites, `1.05x -> 1.20x` bosses).
+    /// - `level >= 12` (late-game multi-layer stacking band):
+    ///   hard-capped `1.20x` elites / `1.25x` bosses (never spongy).
+    /// - `EnemyScalingTier::Standard` remains strictly `1.00x` at all levels.
+    pub fn post_peragus_hp_scale(level: u8, tier: EnemyScalingTier) -> f32 {
+        match tier {
+            EnemyScalingTier::Standard => 1.0,
+            EnemyScalingTier::Elite => {
+                if level <= EARLY_GAME_FLAT_MAX_LEVEL {
+                    1.0
+                } else if level >= LATE_GAME_STACKING_LEVEL {
+                    ELITE_LATE_HP_MULT
+                } else {
+                    let span = f32::from(MID_GAME_RAMP_END_LEVEL - MID_GAME_RAMP_START_LEVEL);
+                    let t = f32::from(level - MID_GAME_RAMP_START_LEVEL) / span;
+                    let raw = ELITE_MID_RAMP_MIN_HP_MULT
+                        + (ELITE_MID_RAMP_MAX_HP_MULT - ELITE_MID_RAMP_MIN_HP_MULT) * t;
+                    (raw * 100.0).round() / 100.0
+                }
+            }
+            EnemyScalingTier::Boss => {
+                if level <= EARLY_GAME_FLAT_MAX_LEVEL {
+                    1.0
+                } else if level >= LATE_GAME_STACKING_LEVEL {
+                    BOSS_LATE_HP_MULT
+                } else {
+                    let span = f32::from(MID_GAME_RAMP_END_LEVEL - MID_GAME_RAMP_START_LEVEL);
+                    let t = f32::from(level - MID_GAME_RAMP_START_LEVEL) / span;
+                    let raw = BOSS_MID_RAMP_MIN_HP_MULT
+                        + (BOSS_MID_RAMP_MAX_HP_MULT - BOSS_MID_RAMP_MIN_HP_MULT) * t;
+                    (raw * 100.0).round() / 100.0
+                }
+            }
+        }
+    }
+
+    /// Applies [`post_peragus_hp_scale`] to `base_hp` with strict zero-NaN, zero-negative, and
+    /// zero-`i32`-overflow guarantees (`base_hp <= 0` returns `0`).
+    pub fn scale_hit_points(base_hp: i32, level: u8, tier: EnemyScalingTier) -> i32 {
+        if base_hp <= 0 {
+            return 0;
+        }
+        let mult = post_peragus_hp_scale(level, tier);
+        let scaled = (f64::from(base_hp) * f64::from(mult)).round();
+        scaled.clamp(1.0, f64::from(i32::MAX)) as i32
+    }
+
+    /// Sanitizes any candidate stagger windup duration into a finite, readable window strictly
+    /// bounded inside `[MIN_FAIR_STAGGER_WINDUP_S, MAX_FAIR_STAGGER_WINDUP_S]` (`0.45..=0.85 s`).
+    #[inline]
+    pub fn sanitize_stagger_window_s(raw_s: f32, fallback_s: f32) -> f32 {
+        let candidate = if raw_s.is_finite() {
+            raw_s
+        } else if fallback_s.is_finite() {
+            fallback_s
+        } else {
+            MIN_FAIR_STAGGER_WINDUP_S
+        };
+        candidate.clamp(MIN_FAIR_STAGGER_WINDUP_S, MAX_FAIR_STAGGER_WINDUP_S)
+    }
+
+    /// Calibrated skill-expression combat profile governing HP scaling, counter-parry telegraph
+    /// windows, and coordinated anti-turtle flank-and-flush timers for an active squad combatant.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct TelosSkillExpressionProfile {
+        pub encounter_level: u8,
+        pub tier: EnemyScalingTier,
+        pub pressure_role: SquadPressureRole,
+        pub hp_scale_mult: f32,
+        /// Readable stagger telegraph duration (seconds, guaranteed inside `0.45..=0.85 s`).
+        pub stagger_window_s: f32,
+        /// Fair counter-parry reaction window (seconds, `>= 0.24 s` for parryable threats; `0.0` for AoE grenades).
+        pub counter_parry_window_s: f32,
+        /// Extra angular spread (degrees) flankers add when pinching a camping/turtling defender.
+        pub anti_turtle_flank_bonus_deg: f32,
+        /// Camping delay (seconds) before flanking pinch & vanguard guard-break activate.
+        pub flank_pinch_delay_s: f32,
+        /// Camping delay (seconds) before coordinated cover-flush grenade triggers.
+        pub grenade_flush_delay_s: f32,
+        /// Reuse cooldown multiplier (`<= 1.0`) for stagger abilities (anti-stunlock floor still enforced).
+        pub stagger_cadence_mult: f32,
+    }
+
+    impl TelosSkillExpressionProfile {
+        /// Builds a calibrated skill-expression profile for `encounter_level`, `tier`, and `pressure_role`.
+        pub fn for_level_and_tier(
+            encounter_level: u8,
+            tier: EnemyScalingTier,
+            pressure_role: SquadPressureRole,
+        ) -> Self {
+            let hp_scale_mult = post_peragus_hp_scale(encounter_level, tier);
+            let default_archetype = match pressure_role {
+                SquadPressureRole::VanguardStagger | SquadPressureRole::CommandAnchor => {
+                    StaggerThreatArchetype::HeavyMeleeCleave
+                }
+                SquadPressureRole::FlankSuppress => StaggerThreatArchetype::HeavyBurst,
+                SquadPressureRole::GrenadeFlush => StaggerThreatArchetype::FlushGrenade,
+            };
+            let stagger_window_s = sanitize_stagger_window_s(
+                default_archetype.base_windup_s(),
+                MIN_FAIR_STAGGER_WINDUP_S,
+            );
+            let (anti_turtle_flank_bonus_deg, flank_pinch_delay_s, grenade_flush_delay_s) =
+                match pressure_role {
+                    SquadPressureRole::CommandAnchor => (
+                        20.0,
+                        (ANTI_TURTLE_FLANK_TRIGGER_S - 0.20).max(1.20),
+                        (ANTI_TURTLE_FLUSH_TRIGGER_S - 0.30).max(1.80),
+                    ),
+                    SquadPressureRole::GrenadeFlush => (
+                        16.0,
+                        ANTI_TURTLE_FLANK_TRIGGER_S,
+                        (ANTI_TURTLE_FLUSH_TRIGGER_S - 0.20).max(1.80),
+                    ),
+                    SquadPressureRole::FlankSuppress => (
+                        18.0,
+                        ANTI_TURTLE_FLANK_TRIGGER_S,
+                        ANTI_TURTLE_FLUSH_TRIGGER_S,
+                    ),
+                    SquadPressureRole::VanguardStagger => (
+                        12.0,
+                        (ANTI_TURTLE_FLANK_TRIGGER_S - 0.15).max(1.20),
+                        ANTI_TURTLE_FLUSH_TRIGGER_S,
+                    ),
+                };
+            let stagger_cadence_mult = if encounter_level <= EARLY_GAME_FLAT_MAX_LEVEL {
+                1.0f32
+            } else {
+                let tier_mult: f32 = match tier {
+                    EnemyScalingTier::Standard => 1.0,
+                    EnemyScalingTier::Elite => 0.92,
+                    EnemyScalingTier::Boss => 0.85,
+                };
+                let late_step: f32 = if encounter_level >= LATE_GAME_STACKING_LEVEL {
+                    0.95
+                } else {
+                    1.0
+                };
+                (tier_mult * late_step).clamp(0.75, 1.0)
+            };
+            let mut profile = Self {
+                encounter_level,
+                tier,
+                pressure_role,
+                hp_scale_mult,
+                stagger_window_s,
+                counter_parry_window_s: 0.0,
+                anti_turtle_flank_bonus_deg,
+                flank_pinch_delay_s,
+                grenade_flush_delay_s,
+                stagger_cadence_mult,
+            };
+            profile.counter_parry_window_s = profile
+                .resolve_counter_parry_window_s(stagger_window_s, default_archetype.parryable());
+            profile
+        }
+
+        /// Resolves the live readable windup duration (`0.45..=0.85 s`) for `archetype`.
+        ///
+        /// Preserves baseline windups (`0.45 / 0.55 / 0.65 / 0.80 s`) on normal Phase-1 openings,
+        /// and sharpens telegraph cadence during anti-turtle flush pressure or Boss Phase-2 surge
+        /// while strictly obeying the `>= 0.45 s` fair reaction floor.
+        pub fn resolve_stagger_window_s(
+            &self,
+            archetype: StaggerThreatArchetype,
+            anti_turtle_active: bool,
+            phase_two: bool,
+        ) -> f32 {
+            let base = archetype.base_windup_s();
+            let turtle_trim = if anti_turtle_active {
+                match archetype {
+                    StaggerThreatArchetype::FlushGrenade => 0.08,
+                    StaggerThreatArchetype::HeavyBurst => 0.05,
+                    StaggerThreatArchetype::HeavyMeleeCleave => 0.04,
+                    StaggerThreatArchetype::ChargeImpact => 0.0,
+                }
+            } else {
+                0.0
+            };
+            let phase_trim = if phase_two { 0.05 } else { 0.0 };
+            let late_trim = if self.encounter_level >= LATE_GAME_STACKING_LEVEL
+                && (anti_turtle_active || phase_two)
+            {
+                0.02
+            } else {
+                0.0
+            };
+            sanitize_stagger_window_s(base - turtle_trim - phase_trim - late_trim, base)
+        }
+
+        /// Resolves the fair counter-parry reaction window (seconds) for a resolved `stagger_window_s`.
+        /// Non-parryable AoE threats (concussion grenades) return `0.0` (weave-dodge reaction only).
+        pub fn resolve_counter_parry_window_s(
+            &self,
+            stagger_window_s: f32,
+            parryable: bool,
+        ) -> f32 {
+            if !parryable {
+                return 0.0;
+            }
+            let clean = sanitize_stagger_window_s(stagger_window_s, self.stagger_window_s);
+            (clean * 0.55).clamp(COUNTER_PARRY_MIN_REACTION_S, clean)
+        }
+    }
+
+    /// Coordinated anti-turtle squad decision evaluated per active target each tick.
+    #[derive(Clone, Copy, Debug, Default, PartialEq)]
+    pub struct SquadFlushDecision {
+        /// True once the target has camped long enough for flankers to widen crossfire pinch.
+        pub flank_pinch_active: bool,
+        /// True once the target has camped in cover/guard long enough for a coordinated grenade flush.
+        pub grenade_flush_ready: bool,
+        /// True once vanguards should prioritize heavy guard-break stagger cleaves against camping.
+        pub vanguard_guard_break_active: bool,
+        /// Effective accumulated camping/cover-hold duration (seconds, finite and `>= 0.0`).
+        pub turtle_duration_s: f32,
+    }
+
+    /// Per-target anti-turtle tracker detecting cover camping & stationary guard holding.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    pub struct AntiTurtleState {
+        pub anchor_xy: [f32; 2],
+        pub stationary_s: f32,
+        pub cover_hold_s: f32,
+        pub flush_cooldown_s: f32,
+    }
+
+    impl AntiTurtleState {
+        /// Creates a fresh anti-turtle tracker anchored at `anchor_xy` (NaN-safe).
+        pub fn new(anchor_xy: [f32; 2]) -> Self {
+            let clean_anchor = if anchor_xy[0].is_finite() && anchor_xy[1].is_finite() {
+                anchor_xy
+            } else {
+                [0.0, 0.0]
+            };
+            Self {
+                anchor_xy: clean_anchor,
+                stationary_s: 0.0,
+                cover_hold_s: 0.0,
+                flush_cooldown_s: 0.0,
+            }
+        }
+
+        /// Advances anti-turtle timers for one tick and returns the coordinated flank/flush decision.
+        ///
+        /// Non-finite or non-positive `dt` and non-finite positions never corrupt state or emit NaN.
+        /// Repositioning further than `ANTI_TURTLE_MOVE_EPSILON_M` immediately rewards active movement
+        /// by re-anchoring and slashing accumulated turtle duration.
+        pub fn step(
+            &mut self,
+            current_xy: [f32; 2],
+            in_cover_no_los: bool,
+            dt: f32,
+            flank_delay_s: f32,
+            flush_delay_s: f32,
+        ) -> SquadFlushDecision {
+            let flank_delay = if flank_delay_s.is_finite() {
+                flank_delay_s.clamp(0.5, 10.0)
+            } else {
+                ANTI_TURTLE_FLANK_TRIGGER_S
+            };
+            let flush_delay = if flush_delay_s.is_finite() {
+                flush_delay_s.clamp(flank_delay, 12.0)
+            } else {
+                ANTI_TURTLE_FLUSH_TRIGGER_S.max(flank_delay)
+            };
+
+            if !current_xy[0].is_finite() || !current_xy[1].is_finite() {
+                return SquadFlushDecision::default();
+            }
+
+            if dt.is_finite() && dt > 0.0 {
+                let step_dt = dt.min(0.25);
+                self.flush_cooldown_s = (self.flush_cooldown_s - step_dt).max(0.0);
+                let dx = current_xy[0] - self.anchor_xy[0];
+                let dy = current_xy[1] - self.anchor_xy[1];
+                let dist_sq = dx * dx + dy * dy;
+                if dist_sq <= ANTI_TURTLE_MOVE_EPSILON_M * ANTI_TURTLE_MOVE_EPSILON_M {
+                    self.stationary_s = (self.stationary_s + step_dt).min(30.0);
+                    if in_cover_no_los {
+                        self.cover_hold_s = (self.cover_hold_s + step_dt).min(30.0);
+                    } else {
+                        self.cover_hold_s = (self.cover_hold_s - step_dt * 1.5).max(0.0);
+                    }
+                } else {
+                    self.anchor_xy = current_xy;
+                    self.stationary_s = (self.stationary_s * 0.25).min(0.5);
+                    self.cover_hold_s = 0.0;
+                }
+            }
+
+            let effective_turtle_s = (self.stationary_s + self.cover_hold_s * 0.25).clamp(0.0, 30.0);
+            let flank_pinch_active = effective_turtle_s >= flank_delay;
+            let grenade_flush_ready =
+                effective_turtle_s >= flush_delay && self.flush_cooldown_s <= 0.0;
+            SquadFlushDecision {
+                flank_pinch_active,
+                grenade_flush_ready,
+                vanguard_guard_break_active: flank_pinch_active,
+                turtle_duration_s: effective_turtle_s,
+            }
+        }
+
+        /// Consumes a coordinated cover-flush grenade slot and arms a fair anti-spam cooldown.
+        pub fn consume_flush(&mut self, cooldown_s: f32) {
+            let clean = if cooldown_s.is_finite() {
+                cooldown_s.clamp(3.5, 20.0)
+            } else {
+                ANTI_TURTLE_FLUSH_COOLDOWN_S
+            };
+            self.flush_cooldown_s = self.flush_cooldown_s.max(clean);
+            self.cover_hold_s = 0.0;
+        }
+    }
+}
+
+// ============================================================================
 // 1. Telos Surface Module, Geography & Verified Roster Metadata (@scout #21/#23)
 // ============================================================================
 
@@ -406,7 +844,38 @@ impl MercCombatRole {
         }
     }
 
-    /// Optional hardened mini-boss / boss combat tuning profile for elites, TSF criminals, and the Mercenary Leader.
+    /// Maps this KOTOR II Telos mercenary role onto the portable Tier-2 durability scaling tier.
+    #[inline]
+    pub const fn scaling_tier(self) -> EnemyScalingTier {
+        match self {
+            Self::MercenaryLeader | Self::TsfBountyCriminal | Self::DroidMaster => {
+                EnemyScalingTier::Boss
+            }
+            Self::CampElite
+            | Self::SquadLeader
+            | Self::VanguardMelee
+            | Self::HeavyGunner
+            | Self::RidgeMarksman => EnemyScalingTier::Elite,
+            Self::Rifleman | Self::Skirmisher | Self::CombatDroid => EnemyScalingTier::Standard,
+        }
+    }
+
+    /// Maps this KOTOR II Telos mercenary role onto the portable Tier-2 squad pressure role.
+    #[inline]
+    pub const fn pressure_role(self) -> SquadPressureRole {
+        match self {
+            Self::VanguardMelee => SquadPressureRole::VanguardStagger,
+            Self::SquadLeader | Self::RidgeMarksman | Self::DroidMaster => {
+                SquadPressureRole::GrenadeFlush
+            }
+            Self::MercenaryLeader | Self::TsfBountyCriminal => SquadPressureRole::CommandAnchor,
+            Self::Rifleman | Self::HeavyGunner | Self::Skirmisher | Self::CampElite | Self::CombatDroid => {
+                SquadPressureRole::FlankSuppress
+            }
+        }
+    }
+
+    /// Optional baseline hardened mini-boss / boss combat tuning profile before post-Peragus HP scaling.
     pub fn boss_tuning(self) -> Option<BossEncounterTuning> {
         match self {
             Self::MercenaryLeader => Some(BossEncounterTuning::mercenary_leader()),
@@ -415,6 +884,22 @@ impl MercCombatRole {
             Self::DroidMaster => Some(BossEncounterTuning::droid_master()),
             _ => None,
         }
+    }
+
+    /// Resolves the live post-Peragus HP-scaled [`BossEncounterTuning`] for `encounter_level`:
+    /// - `encounter_level <= 5` (Peragus): preserves `1.00x` HP (baseline boss tuning only, `None` for non-bosses).
+    /// - `encounter_level >= 6` (Telos Surface & Post-Telos Four Worlds): scales bosses & elites via
+    ///   [`post_peragus_hp_scale`] so `telos_runtime.rs` boosts HP live against 3-layer form stacking.
+    pub fn scaled_boss_tuning(self, encounter_level: u8) -> Option<BossEncounterTuning> {
+        let tier = self.scaling_tier();
+        if let Some(base) = self.boss_tuning() {
+            return Some(base.with_post_peragus_scale(encounter_level, tier));
+        }
+        if tier == EnemyScalingTier::Elite {
+            let mult = post_peragus_hp_scale(encounter_level, tier);
+            return BossEncounterTuning::post_peragus_elite_hp_only(mult);
+        }
+        None
     }
 }
 
@@ -442,6 +927,32 @@ pub struct BossEncounterTuning {
 }
 
 impl BossEncounterTuning {
+    /// Applies [`post_peragus_hp_scale`] onto `self.hp_scale_mult` while keeping all non-HP modifiers intact.
+    pub fn with_post_peragus_scale(mut self, encounter_level: u8, tier: EnemyScalingTier) -> Self {
+        let scale = post_peragus_hp_scale(encounter_level, tier);
+        self.hp_scale_mult *= scale;
+        self
+    }
+
+    /// Creates a pure HP-only post-Peragus elite tuning envelope (`None` when `hp_scale_mult <= 1.0001`
+    /// so Peragus Lv `<= 5` units remain untouched).
+    pub fn post_peragus_elite_hp_only(hp_scale_mult: f32) -> Option<Self> {
+        if !hp_scale_mult.is_finite() || hp_scale_mult <= 1.0001 {
+            return None;
+        }
+        Some(Self {
+            hp_scale_mult,
+            ac_bonus: 0,
+            attack_bonus: 0,
+            damage_mult: 1.0,
+            save_bonus: 0,
+            energy_shield_hp: 0,
+            burst_cadence_mult: 1.0,
+            aggressive_cqc: false,
+            enrage_hp_ratio: 0.0,
+        })
+    }
+
     /// Iconic Telos Mercenary Leader (`233_mercc`) -- terrifying, unforgettable boss-tier commander!
     pub const fn mercenary_leader() -> Self {
         Self {
@@ -729,6 +1240,8 @@ pub struct CampaignAlertStatus {
     pub leader_phase_two_active: bool,
     /// True while the Droid Master (`233_mercdm`) is alive and un-stunned, empowering her war droids.
     pub droid_master_overdrive_active: bool,
+    /// True when the squad has escalated into coordinated anti-turtle flank-and-flush pressure.
+    pub anti_turtle_flush_active: bool,
 }
 
 /// Tunable tactical parameters for Telos Surface military fireteams & escalating blockades.
@@ -2046,26 +2559,27 @@ impl TelosStaggerThreatKind {
         }
     }
 
+    /// Maps this KOTOR II stagger threat onto the portable Tier-2 [`StaggerThreatArchetype`].
+    #[inline]
+    pub const fn as_core_archetype(self) -> StaggerThreatArchetype {
+        match self {
+            Self::HeavyRepeaterFocusBurst => StaggerThreatArchetype::HeavyBurst,
+            Self::VeteranHeavyMeleeCleave => StaggerThreatArchetype::HeavyMeleeCleave,
+            Self::ConcussionGrenadeVolley => StaggerThreatArchetype::FlushGrenade,
+            Self::SwoopRamShockwave => StaggerThreatArchetype::ChargeImpact,
+        }
+    }
+
     /// Readable windup telegraph duration in seconds (strictly inside `0.45..=0.85 s`).
     #[inline]
     pub const fn windup_s(self) -> f32 {
-        match self {
-            Self::SwoopRamShockwave => 0.45,
-            Self::VeteranHeavyMeleeCleave => 0.55,
-            Self::HeavyRepeaterFocusBurst => 0.65,
-            Self::ConcussionGrenadeVolley => 0.80,
-        }
+        self.as_core_archetype().base_windup_s()
     }
 
     /// True if a timed parry / saber deflect can negate (and on perfect parry reverse) this threat.
     #[inline]
     pub const fn parryable(self) -> bool {
-        match self {
-            Self::HeavyRepeaterFocusBurst
-            | Self::VeteranHeavyMeleeCleave
-            | Self::SwoopRamShockwave => true,
-            Self::ConcussionGrenadeVolley => false,
-        }
+        self.as_core_archetype().parryable()
     }
 
     /// True if an evade roll or moving outside impact reach negates this threat cleanly.
@@ -2288,6 +2802,20 @@ impl TelosStaggerThreat {
             telegraph_color_rgb: kind.telegraph_color_rgb(),
             bark_text: kind.bark_text(),
         }
+    }
+
+    /// Applies a resolved skill-expression windup window (`0.45..=0.85 s`, NaN-safe) onto this
+    /// threat event while keeping `time_to_impact_s` clamped safely inside `[0.0, windup_total_s]`.
+    #[inline]
+    pub fn with_stagger_window(mut self, window_s: f32) -> Self {
+        let clean = sanitize_stagger_window_s(window_s, self.kind.windup_s());
+        self.windup_total_s = clean;
+        self.time_to_impact_s = if self.time_to_impact_s.is_finite() {
+            self.time_to_impact_s.clamp(0.0, clean)
+        } else {
+            0.0
+        };
+        self
     }
 
     /// True while this threat is actively telegraphing and accepting a parry / saber deflect.
@@ -2563,6 +3091,8 @@ pub struct MercActorSnapshot {
     pub facing: f32,
     pub hp: i32,
     pub max_hp: i32,
+    /// Creature combat level (`0` = unspecified, resolved via party/role fallback).
+    pub combat_level: u8,
     pub alive: bool,
     /// Authoritative `tsl-sim` hostile faction check (`faction == HOSTILE (1)` / `reputation <= 10`).
     /// HARD QUEST-SAFETY GATE: neutral pre-dialogue actors (`233_mercdm`, `233_mercc`, `rod_killer`,
@@ -2585,6 +3115,8 @@ pub struct PartyThreatSnapshot {
     pub sim_id: u32,
     pub pos: Vec3,
     pub facing: f32,
+    /// Party member combat level (`0` = unspecified, defers to actor level).
+    pub combat_level: u8,
     pub alive: bool,
     pub is_melee_threat: bool,
     pub is_player_leader: bool,
@@ -2626,6 +3158,7 @@ pub enum TacticalCalloutKind {
     HoldTheRidge,
     BountyCriminalTaunt,
     LeaderNoQuarter,
+    FlushCover,
 }
 
 impl TacticalCalloutKind {
@@ -2636,7 +3169,11 @@ impl TacticalCalloutKind {
             Self::FlankLeft | Self::FlankRight | Self::SentryAlarmHunt => 0,
             Self::SuppressingFire | Self::HoldTheRidge | Self::DroidOverdrive => 1,
             Self::TacticalFallback => 2,
-            Self::DrawingBlade | Self::MountingSwoop | Self::BountyCriminalTaunt | Self::LeaderNoQuarter => 15,
+            Self::DrawingBlade
+            | Self::MountingSwoop
+            | Self::BountyCriminalTaunt
+            | Self::LeaderNoQuarter
+            | Self::FlushCover => 15,
         }
     }
 
@@ -2668,6 +3205,7 @@ impl TacticalCalloutKind {
             Self::HoldTheRidge => "Hold the ridge! Force them through the mines!",
             Self::BountyCriminalTaunt => "TSF couldn't hold us -- neither will you!",
             Self::LeaderNoQuarter => "Enough games! Cut them down -- no quarter!",
+            Self::FlushCover => "Flush them out of cover -- concussion out!",
         }
     }
 }
@@ -2720,6 +3258,12 @@ pub struct MercTacticalDirective {
     pub tactical_attack_bonus: i32,
     /// Optional hardened boss/mini-boss tuning profile for this unit (`TsfBountyCriminal`, `MercenaryLeader`, etc.).
     pub boss_tuning: Option<BossEncounterTuning>,
+    /// Live post-Peragus skill-expression HP & counter-parry profile computed for this combatant.
+    pub skill_profile: TelosSkillExpressionProfile,
+    /// Overflow-safe scaled max HP computed via [`scale_hit_points`] for this unit's live tier & level.
+    pub scaled_max_hp: i32,
+    /// True when coordinated anti-turtle flank pinch / guard-break / cover flush pressure is active.
+    pub anti_turtle_flush_active: bool,
     /// True strictly on the frame a boss (`MercenaryLeader` / `TsfBountyCriminal`) triggers Phase-2 Surge.
     pub boss_phase_shift_triggered: bool,
     pub callout: Option<TacticalCalloutKind>,
@@ -2741,6 +3285,8 @@ pub struct TelosMercTickResult {
     /// `tick_campaign` drains `stagger_queue` into this field so callers reading `result.stagger_threats`
     /// never leak queued events and never receive duplicates).
     pub stagger_threats: Vec<TelosStaggerThreat>,
+    /// Total overflow-safe scaled HP budget across all active squad directives on this tick.
+    pub squad_scaled_hp_budget: i64,
     pub alert_status: CampaignAlertStatus,
 }
 
@@ -2815,6 +3361,7 @@ pub struct TelosMercTacticsController {
     sentries: HashMap<u32, SentryAlertState>,
     bike_reservations: HashMap<usize, u32>,
     backpedal_locks: HashMap<u32, f32>,
+    anti_turtle_targets: HashMap<u32, AntiTurtleState>,
     stagger_queue: TelosStaggerThreatQueue,
     engaged_patrol_groups: HashSet<MercGroupId>,
     patrol_search_hunt_active: bool,
@@ -2839,6 +3386,7 @@ impl TelosMercTacticsController {
             sentries: HashMap::new(),
             bike_reservations: HashMap::new(),
             backpedal_locks: HashMap::new(),
+            anti_turtle_targets: HashMap::new(),
             stagger_queue: TelosStaggerThreatQueue::new(),
             engaged_patrol_groups: HashSet::new(),
             patrol_search_hunt_active: false,
@@ -2856,6 +3404,7 @@ impl TelosMercTacticsController {
         self.sentries.clear();
         self.bike_reservations.clear();
         self.backpedal_locks.clear();
+        self.anti_turtle_targets.clear();
         self.stagger_queue.clear();
         self.engaged_patrol_groups.clear();
         self.patrol_search_hunt_active = false;
@@ -2921,19 +3470,22 @@ impl TelosMercTacticsController {
             .filter_map(|(&sim_id, mem)| {
                 let w = mem.active_stagger?;
                 let rem = (w.windup_total_s - w.elapsed_s).max(0.0);
-                Some(TelosStaggerThreat::new(
-                    w.threat_id,
-                    w.kind,
-                    TelosStaggerThreatPhase::Telegraphing,
-                    sim_id,
-                    w.target_sim_id,
-                    w.origin_pos,
-                    w.impact_pos,
-                    w.save_dc,
-                    w.attacker_level,
-                    w.attacker_stat_mod,
-                    rem,
-                ))
+                Some(
+                    TelosStaggerThreat::new(
+                        w.threat_id,
+                        w.kind,
+                        TelosStaggerThreatPhase::Telegraphing,
+                        sim_id,
+                        w.target_sim_id,
+                        w.origin_pos,
+                        w.impact_pos,
+                        w.save_dc,
+                        w.attacker_level,
+                        w.attacker_stat_mod,
+                        rem,
+                    )
+                    .with_stagger_window(w.windup_total_s),
+                )
             })
             .collect()
     }
@@ -3001,7 +3553,8 @@ impl TelosMercTacticsController {
             w.attacker_level,
             w.attacker_stat_mod,
             0.0,
-        );
+        )
+        .with_stagger_window(w.windup_total_s);
         self.stagger_queue.push(ev);
         Some(ev)
     }
@@ -3040,7 +3593,8 @@ impl TelosMercTacticsController {
                 w.attacker_level,
                 w.attacker_stat_mod,
                 0.0,
-            );
+            )
+            .with_stagger_window(w.windup_total_s);
             self.stagger_queue.push(ev);
             negated.push(ev);
         }
@@ -3261,6 +3815,78 @@ impl TelosMercTacticsController {
         let droid_master_overdrive_active =
             droid_master_pos_and_id.is_some() && !living_combat_droids.is_empty();
 
+        // 2b. Resolve party peak combat level & step coordinated anti-turtle flank-and-flush timers.
+        let party_max_level = living_party
+            .iter()
+            .map(|p| p.combat_level)
+            .max()
+            .unwrap_or(0);
+        let active_pressure_mercs: Vec<&MercActorSnapshot> = mercs
+            .iter()
+            .filter(|m| {
+                if !m.alive || m.hp <= 0 || !m.is_faction_hostile || m.force_cc.is_interrupted() {
+                    return false;
+                }
+                let in_punish = self
+                    .mercs
+                    .get(&m.sim_id)
+                    .is_some_and(|mm| mm.stagger_punish_s > 0.0);
+                if in_punish || swoops.is_creature_mounted(m.sim_id) {
+                    return false;
+                }
+                let alert_sentry =
+                    self.patrol_search_hunt_active && m.group.is_forward_patrol_group();
+                let alert_camp =
+                    self.camp_full_alert && m.group == MercGroupId::AlertedEncampment;
+                m.engaged_hostile || alert_sentry || alert_camp
+            })
+            .collect();
+
+        let mut party_flush_decisions: HashMap<u32, SquadFlushDecision> = HashMap::new();
+        if active_pressure_mercs.is_empty() {
+            self.anti_turtle_targets.clear();
+        } else {
+            let living_party_ids: HashSet<u32> = living_party.iter().map(|p| p.sim_id).collect();
+            self.anti_turtle_targets
+                .retain(|pid, _| living_party_ids.contains(pid));
+            let mut min_flank_delay_s = ANTI_TURTLE_FLANK_TRIGGER_S;
+            let mut min_flush_delay_s = ANTI_TURTLE_FLUSH_TRIGGER_S;
+            for &am in &active_pressure_mercs {
+                let eff_lvl = resolve_telos_encounter_level(am.combat_level, party_max_level, am.role);
+                let prof = TelosSkillExpressionProfile::for_level_and_tier(
+                    eff_lvl,
+                    am.role.scaling_tier(),
+                    am.role.pressure_role(),
+                );
+                min_flank_delay_s = min_flank_delay_s.min(prof.flank_pinch_delay_s);
+                min_flush_delay_s = min_flush_delay_s.min(prof.grenade_flush_delay_s);
+            }
+            for &p in &living_party {
+                let has_any_hostile_los = active_pressure_mercs.iter().any(|am| {
+                    am.pos.truncate().distance(p.pos.truncate()) <= self.config.max_engagement_range_m
+                        && walkmesh.has_clear_los(
+                            am.pos + Vec3::Z * self.config.eye_height_m,
+                            p.pos + Vec3::Z * 1.15,
+                        )
+                });
+                let state = self
+                    .anti_turtle_targets
+                    .entry(p.sim_id)
+                    .or_insert_with(|| AntiTurtleState::new([p.pos.x, p.pos.y]));
+                let dec = state.step(
+                    [p.pos.x, p.pos.y],
+                    !has_any_hostile_los,
+                    dt,
+                    min_flank_delay_s,
+                    min_flush_delay_s,
+                );
+                party_flush_decisions.insert(p.sim_id, dec);
+            }
+        }
+        let anti_turtle_flush_active = party_flush_decisions.values().any(|d| {
+            d.flank_pinch_active || d.grenade_flush_ready || d.vanguard_guard_break_active
+        });
+
         result.alert_status = CampaignAlertStatus {
             patrol_search_hunt_active: self.patrol_search_hunt_active,
             blockades_prepared,
@@ -3268,6 +3894,7 @@ impl TelosMercTacticsController {
             leader_command_aura_active: leader_alive_uninterrupted,
             leader_phase_two_active: leader_phase_two,
             droid_master_overdrive_active,
+            anti_turtle_flush_active,
         };
 
         // 3. Query available parked swoop bikes & tick per-merc timers (including anti-backpedal locks).
@@ -3340,7 +3967,16 @@ impl TelosMercTacticsController {
                 continue;
             }
 
-            let boss_tuning = m.role.boss_tuning();
+            let effective_level =
+                resolve_telos_encounter_level(m.combat_level, party_max_level, m.role);
+            let scaling_tier = m.role.scaling_tier();
+            let skill_profile = TelosSkillExpressionProfile::for_level_and_tier(
+                effective_level,
+                scaling_tier,
+                m.role.pressure_role(),
+            );
+            let scaled_max_hp = scale_hit_points(m.max_hp, effective_level, scaling_tier);
+            let boss_tuning = m.role.scaled_boss_tuning(effective_level);
             let aura_bonus = if leader_alive_uninterrupted
                 && m.group == MercGroupId::AlertedEncampment
                 && m.role != MercCombatRole::MercenaryLeader
@@ -3385,6 +4021,9 @@ impl TelosMercTacticsController {
                     is_cornered: false,
                     tactical_attack_bonus: aura_bonus,
                     boss_tuning,
+                    skill_profile,
+                    scaled_max_hp,
+                    anti_turtle_flush_active: false,
                     boss_phase_shift_triggered: false,
                     callout: None,
                     mount_request: None,
@@ -3432,6 +4071,9 @@ impl TelosMercTacticsController {
                     is_cornered: false,
                     tactical_attack_bonus: 0,
                     boss_tuning,
+                    skill_profile,
+                    scaled_max_hp,
+                    anti_turtle_flush_active: false,
                     boss_phase_shift_triggered: false,
                     callout: None,
                     mount_request: None,
@@ -3478,6 +4120,9 @@ impl TelosMercTacticsController {
                     is_cornered: false,
                     tactical_attack_bonus: 0,
                     boss_tuning,
+                    skill_profile,
+                    scaled_max_hp,
+                    anti_turtle_flush_active: false,
                     boss_phase_shift_triggered: false,
                     callout: None,
                     mount_request: None,
@@ -3512,6 +4157,9 @@ impl TelosMercTacticsController {
                     is_cornered: false,
                     tactical_attack_bonus: aura_bonus,
                     boss_tuning,
+                    skill_profile,
+                    scaled_max_hp,
+                    anti_turtle_flush_active: false,
                     boss_phase_shift_triggered: false,
                     callout: None,
                     mount_request: None,
@@ -3549,6 +4197,13 @@ impl TelosMercTacticsController {
                 .filter(|_| nearest_melee_dist <= nearest_dist + 1.5)
                 .unwrap_or(nearest_party);
             let primary_threat_dist = m.pos.truncate().distance(primary_threat.pos.truncate());
+            let primary_flush = party_flush_decisions
+                .get(&primary_threat.sim_id)
+                .copied()
+                .unwrap_or_default();
+            let target_turtle_active = primary_flush.flank_pinch_active
+                || primary_flush.grenade_flush_ready
+                || primary_flush.vanguard_guard_break_active;
 
             // E) Coordinated 3-Group SEARCH & HUNT when Sentry Droid sounded the alarm and party is still distant/out of LOS!
             let has_direct_los = walkmesh.has_clear_los(
@@ -3590,6 +4245,9 @@ impl TelosMercTacticsController {
                     is_cornered: false,
                     tactical_attack_bonus: aura_bonus,
                     boss_tuning,
+                    skill_profile,
+                    scaled_max_hp,
+                    anti_turtle_flush_active: target_turtle_active,
                     boss_phase_shift_triggered: phase_shift_now,
                     callout: phase_callout.or(callout),
                     mount_request: None,
@@ -3644,6 +4302,9 @@ impl TelosMercTacticsController {
                         is_cornered: false,
                         tactical_attack_bonus: aura_bonus + 2, // +2 High-Ground advantage!
                         boss_tuning,
+                        skill_profile,
+                        scaled_max_hp,
+                        anti_turtle_flush_active: target_turtle_active,
                         boss_phase_shift_triggered: phase_shift_now,
                         callout: phase_callout.or(callout),
                         mount_request: None,
@@ -3721,6 +4382,9 @@ impl TelosMercTacticsController {
                         is_cornered: false,
                         tactical_attack_bonus: aura_bonus,
                         boss_tuning,
+                        skill_profile,
+                        scaled_max_hp,
+                        anti_turtle_flush_active: target_turtle_active,
                         boss_phase_shift_triggered: phase_shift_now,
                         callout: phase_callout.or(buff_callout),
                         mount_request: None,
@@ -3774,6 +4438,9 @@ impl TelosMercTacticsController {
                     is_cornered: false,
                     tactical_attack_bonus: aura_bonus,
                     boss_tuning: None,
+                    skill_profile,
+                    scaled_max_hp,
+                    anti_turtle_flush_active: target_turtle_active,
                     boss_phase_shift_triggered: false,
                     callout: None,
                     mount_request: None,
@@ -3792,6 +4459,9 @@ impl TelosMercTacticsController {
                     nearest_dist,
                     nearest_party.pos,
                     effective_backpedal_lock_s,
+                    boss_tuning,
+                    skill_profile,
+                    scaled_max_hp,
                     &living_party,
                     &available_bikes,
                     active_mines,
@@ -3878,6 +4548,9 @@ impl TelosMercTacticsController {
                     is_cornered,
                     tactical_attack_bonus: aura_bonus + if in_phase_two { 2 } else { 0 },
                     boss_tuning,
+                    skill_profile,
+                    scaled_max_hp,
+                    anti_turtle_flush_active: target_turtle_active,
                     boss_phase_shift_triggered: phase_shift_now,
                     callout,
                     mount_request: None,
@@ -3938,6 +4611,9 @@ impl TelosMercTacticsController {
                     is_cornered: false,
                     tactical_attack_bonus: aura_bonus,
                     boss_tuning,
+                    skill_profile,
+                    scaled_max_hp,
+                    anti_turtle_flush_active: target_turtle_active,
                     boss_phase_shift_triggered: phase_shift_now,
                     callout,
                     mount_request: None,
@@ -3970,6 +4646,9 @@ impl TelosMercTacticsController {
                     is_cornered,
                     tactical_attack_bonus: aura_bonus,
                     boss_tuning,
+                    skill_profile,
+                    scaled_max_hp,
+                    anti_turtle_flush_active: target_turtle_active,
                     boss_phase_shift_triggered: phase_shift_now,
                     callout: phase_callout,
                     mount_request: None,
@@ -3985,6 +4664,8 @@ impl TelosMercTacticsController {
             &crossfire_candidates,
             party_centroid,
             &living_party,
+            party_max_level,
+            &party_flush_decisions,
             party_shifted,
             leader_alive_uninterrupted,
             active_mines,
@@ -4086,21 +4767,21 @@ impl TelosMercTacticsController {
             }
         }
 
-        // 6c. Telos Surface Skill-Expression Save-Gated Stagger Windups & Resolution:
-        //   - (a) Heavy Repeater suppressive focus burst (Reflex DC 14+, 0.65 s windup)
-        //   - (b) Veteran / Commander close-range heavy melee cleave (Fortitude DC 16+, 0.55 s windup)
-        //   - (c) Uphill / Blockade concussion grenade volley (Reflex DC 15+, 0.80 s windup)
-        //   - Fair per-target anti-stunlock cooldown (>= 3.5 s), clean Force-CC cancellation,
-        //     and max 1 simultaneous stagger windup targeting the same party member.
+        // 6c. Telos Surface Skill-Expression Save-Gated Stagger Windups & Anti-Turtle Flush:
+        //   - (a) Heavy Repeater suppressive focus burst (Reflex DC 14+, 0.65 s base windup)
+        //   - (b) Veteran / Commander close-range heavy melee cleave (Fortitude DC 16+, 0.55 s base windup)
+        //   - (c) Uphill / Blockade & Anti-Turtle concussion grenade flush (Reflex DC 15+, 0.80 s base / 0.72 s flush)
+        //   - Every stagger telegraph strictly respects >= 0.45 s windup readability, >= 3.5 s per-target
+        //     anti-stunlock immunity, clean Force-CC cancellation, and max 1 active threat per defender.
         let mut active_stagger_targets: HashSet<u32> = self
             .mercs
             .values()
             .filter_map(|mm| mm.active_stagger.map(|w| w.target_sim_id))
             .collect();
 
-        for (idx, dir_opt) in directives.iter().enumerate() {
+        for (idx, dir_opt) in directives.iter_mut().enumerate() {
             let m = &mercs[idx];
-            let Some(d) = dir_opt else {
+            let Some(d) = dir_opt.as_mut() else {
                 if let Some(mem) = self.mercs.get_mut(&m.sim_id) {
                     mem.active_stagger = None;
                 }
@@ -4153,7 +4834,9 @@ impl TelosMercTacticsController {
                 // Windup finished -> resolve impact vs dodge / range / LOS / anti-stunlock cooldown!
                 active_stagger_targets.remove(&w.target_sim_id);
                 if let Some(mem) = self.mercs.get_mut(&m.sim_id) {
-                    mem.stagger_ability_cd_s = w.kind.attacker_reuse_cooldown_s();
+                    mem.stagger_ability_cd_s = (w.kind.attacker_reuse_cooldown_s()
+                        * d.skill_profile.stagger_cadence_mult)
+                        .max(TELOS_STAGGER_ANTI_STUNLOCK_COOLDOWN_S);
                 }
 
                 let evaded_by_space = match w.kind {
@@ -4186,7 +4869,8 @@ impl TelosMercTacticsController {
                         w.attacker_level,
                         w.attacker_stat_mod,
                         0.0,
-                    );
+                    )
+                    .with_stagger_window(w.windup_total_s);
                     self.stagger_queue.push(ev);
                 } else {
                     let _ = self.stagger_queue.emit_impact_or_cooldown(
@@ -4200,6 +4884,9 @@ impl TelosMercTacticsController {
                         w.attacker_level,
                         w.attacker_stat_mod,
                     );
+                    if let Some(last) = self.stagger_queue.events.last_mut() {
+                        *last = last.with_stagger_window(w.windup_total_s);
+                    }
                 }
                 continue;
             }
@@ -4224,6 +4911,13 @@ impl TelosMercTacticsController {
                 continue;
             };
             let dist = m.pos.truncate().distance(tgt.pos.truncate());
+            let flush_dec = party_flush_decisions
+                .get(&tgt_id)
+                .copied()
+                .unwrap_or_default();
+            let anti_turtle_active = flush_dec.flank_pinch_active
+                || flush_dec.grenade_flush_ready
+                || flush_dec.vanguard_guard_break_active;
 
             let has_heavy_repeater = m.role == MercCombatRole::HeavyGunner
                 || matches!(
@@ -4249,8 +4943,9 @@ impl TelosMercTacticsController {
                 && d.allow_ranged_burst
                 && has_heavy_repeater
                 && (4.5..=19.0).contains(&dist);
-            // Gate concussion volleys on active ranged combat state AND attack-token permission
-            // (never firing while kiting backwards or still in out-of-LOS SearchAndHunt).
+            // Gate concussion volleys on active ranged combat state (never while kiting backwards or
+            // still in out-of-LOS SearchAndHunt). High-arc anti-turtle cover flushes can lob over
+            // obstacles when the defender has camped in cover/guard past `grenade_flush_delay_s`!
             let in_grenade_combat_state = matches!(
                 d.state,
                 MercTacticalState::HighGroundHold { .. }
@@ -4259,34 +4954,49 @@ impl TelosMercTacticsController {
                     | MercTacticalState::DroidMasterRearCover { .. }
                     | MercTacticalState::DroidScreenAdvance { .. }
             );
+            let is_grenadier_role = matches!(
+                m.role,
+                MercCombatRole::RidgeMarksman
+                    | MercCombatRole::SquadLeader
+                    | MercCombatRole::DroidMaster
+                    | MercCombatRole::CombatDroid
+                    | MercCombatRole::CampElite
+                    | MercCombatRole::TsfBountyCriminal
+                    | MercCombatRole::MercenaryLeader
+            );
+            let can_anti_turtle_flush_grenade = flush_dec.grenade_flush_ready
+                && d.active_weapon == ActiveWeaponMode::Ranged
+                && in_grenade_combat_state
+                && is_grenadier_role
+                && (4.5..=20.0).contains(&dist);
             let can_concussion_volley = d.active_weapon == ActiveWeaponMode::Ranged
                 && d.allow_ranged_burst
                 && in_grenade_combat_state
                 && !can_repeater_focus
                 && (6.0..=20.0).contains(&dist)
-                && matches!(
-                    m.role,
-                    MercCombatRole::RidgeMarksman
-                        | MercCombatRole::SquadLeader
-                        | MercCombatRole::DroidMaster
-                        | MercCombatRole::CombatDroid
-                        | MercCombatRole::CampElite
-                        | MercCombatRole::TsfBountyCriminal
-                        | MercCombatRole::MercenaryLeader
-                )
+                && is_grenadier_role
                 && walkmesh.has_clear_los(
                     m.pos + Vec3::Z * self.config.eye_height_m,
                     tgt.pos + Vec3::Z * 1.15,
                 );
 
-            let chosen_kind = if can_heavy_cleave {
-                Some(TelosStaggerThreatKind::VeteranHeavyMeleeCleave)
+            let (chosen_kind, used_cover_flush) = if can_heavy_cleave {
+                (Some(TelosStaggerThreatKind::VeteranHeavyMeleeCleave), false)
+            } else if can_anti_turtle_flush_grenade
+                && matches!(
+                    d.skill_profile.pressure_role,
+                    SquadPressureRole::GrenadeFlush | SquadPressureRole::CommandAnchor
+                )
+            {
+                (Some(TelosStaggerThreatKind::ConcussionGrenadeVolley), true)
             } else if can_repeater_focus {
-                Some(TelosStaggerThreatKind::HeavyRepeaterFocusBurst)
+                (Some(TelosStaggerThreatKind::HeavyRepeaterFocusBurst), false)
+            } else if can_anti_turtle_flush_grenade {
+                (Some(TelosStaggerThreatKind::ConcussionGrenadeVolley), true)
             } else if can_concussion_volley {
-                Some(TelosStaggerThreatKind::ConcussionGrenadeVolley)
+                (Some(TelosStaggerThreatKind::ConcussionGrenadeVolley), false)
             } else {
-                None
+                (None, false)
             };
 
             if let Some(kind) = chosen_kind {
@@ -4301,9 +5011,35 @@ impl TelosMercTacticsController {
                 let (attacker_level, attacker_stat_mod) =
                     telos_role_stagger_level(m.role, in_phase_two);
                 let threat_id = self.stagger_queue.next_threat_id();
-                let windup_total_s = kind
-                    .windup_s()
-                    .clamp(TELOS_STAGGER_MIN_WINDUP_S, TELOS_STAGGER_MAX_WINDUP_S);
+                let windup_total_s = d.skill_profile.resolve_stagger_window_s(
+                    kind.as_core_archetype(),
+                    anti_turtle_active,
+                    in_phase_two,
+                );
+                let counter_parry_s = d
+                    .skill_profile
+                    .resolve_counter_parry_window_s(windup_total_s, kind.parryable());
+                d.skill_profile.stagger_window_s = windup_total_s;
+                d.skill_profile.counter_parry_window_s = counter_parry_s;
+                d.anti_turtle_flush_active = d.anti_turtle_flush_active || used_cover_flush;
+
+                if used_cover_flush {
+                    if let Some(t_state) = self.anti_turtle_targets.get_mut(&tgt_id) {
+                        t_state.consume_flush(ANTI_TURTLE_FLUSH_COOLDOWN_S);
+                    }
+                    if let Some(dec) = party_flush_decisions.get_mut(&tgt_id) {
+                        dec.grenade_flush_ready = false;
+                    }
+                    if d.callout.is_none() {
+                        // High-priority telegraph warning (already rate-limited by ANTI_TURTLE_FLUSH_COOLDOWN_S).
+                        d.callout = Some(TacticalCalloutKind::FlushCover);
+                        self.squad_callout_cd_s = self.config.callout_squad_cooldown_s;
+                        if let Some(mem) = self.mercs.get_mut(&m.sim_id) {
+                            mem.callout_cd_s = self.config.callout_merc_cooldown_s;
+                        }
+                    }
+                }
+
                 if let Some(mem) = self.mercs.get_mut(&m.sim_id) {
                     mem.active_stagger = Some(ActiveMercStaggerWindup {
                         threat_id,
@@ -4331,7 +5067,8 @@ impl TelosMercTacticsController {
                     attacker_level,
                     attacker_stat_mod,
                     windup_total_s,
-                );
+                )
+                .with_stagger_window(windup_total_s);
                 self.stagger_queue.push(telegraph_ev);
             }
         }
@@ -4348,6 +5085,9 @@ impl TelosMercTacticsController {
             if let Some(c) = dir.callout {
                 result.callouts.push((dir.sim_id, c));
             }
+            result.squad_scaled_hp_budget = result
+                .squad_scaled_hp_budget
+                .saturating_add(i64::from(dir.scaled_max_hp.max(0)));
             result.directives.push(dir);
         }
 
@@ -4520,6 +5260,9 @@ impl TelosMercTacticsController {
         nearest_threat_dist: f32,
         nearest_threat_pos: Vec3,
         backpedal_lock_s: f32,
+        boss_tuning: Option<BossEncounterTuning>,
+        skill_profile: TelosSkillExpressionProfile,
+        scaled_max_hp: i32,
         party: &[PartyThreatSnapshot],
         available_bikes: &[ParkedSwoopSlot],
         active_mines: &[MineHazard],
@@ -4533,7 +5276,6 @@ impl TelosMercTacticsController {
             return None;
         }
 
-        let boss_tuning = m.role.boss_tuning();
         let to_nearest_threat = (nearest_threat_pos - m.pos).truncate();
 
         // Case A: Already sprinting toward a reserved parked swoop bike.
@@ -4607,6 +5349,9 @@ impl TelosMercTacticsController {
                         is_cornered: false,
                         tactical_attack_bonus: 0,
                         boss_tuning,
+                        skill_profile,
+                        scaled_max_hp,
+                        anti_turtle_flush_active: false,
                         boss_phase_shift_triggered: false,
                         callout: None,
                         mount_request: Some(req),
@@ -4650,6 +5395,9 @@ impl TelosMercTacticsController {
                 is_cornered: false,
                 tactical_attack_bonus: 0,
                 boss_tuning,
+                skill_profile,
+                scaled_max_hp,
+                anti_turtle_flush_active: false,
                 boss_phase_shift_triggered: false,
                 callout: None,
                 mount_request: None,
@@ -4760,6 +5508,9 @@ impl TelosMercTacticsController {
                     is_cornered: false,
                     tactical_attack_bonus: 0,
                     boss_tuning,
+                    skill_profile,
+                    scaled_max_hp,
+                    anti_turtle_flush_active: false,
                     boss_phase_shift_triggered: false,
                     callout,
                     mount_request: Some(req),
@@ -4796,6 +5547,9 @@ impl TelosMercTacticsController {
             is_cornered: false,
             tactical_attack_bonus: 0,
             boss_tuning,
+            skill_profile,
+            scaled_max_hp,
+            anti_turtle_flush_active: false,
             boss_phase_shift_triggered: false,
             callout,
             mount_request: None,
@@ -5019,7 +5773,8 @@ impl TelosMercTacticsController {
         best.map(|(_, p)| p)
     }
 
-    /// Assigns non-clumping `60-140 deg` crossfire flanking arcs around `party_centroid`.
+    /// Assigns non-clumping `60-140 deg` crossfire flanking arcs around `party_centroid`
+    /// (widening into an anti-turtle pinch when defenders camp in cover or hold guard).
     #[allow(clippy::too_many_arguments)]
     fn assign_squad_crossfire<W: TacticalWalkmesh>(
         &mut self,
@@ -5027,6 +5782,8 @@ impl TelosMercTacticsController {
         candidates: &[usize],
         party_centroid: Vec3,
         party: &[PartyThreatSnapshot],
+        party_max_level: u8,
+        party_flush_decisions: &HashMap<u32, SquadFlushDecision>,
         party_shifted: bool,
         leader_aura_active: bool,
         active_mines: &[MineHazard],
@@ -5039,8 +5796,20 @@ impl TelosMercTacticsController {
         }
 
         let mut squad_sum = Vec2::ZERO;
+        let mut pinch_bonus_deg = 0.0f32;
+        let any_flank_pinch = party_flush_decisions.values().any(|d| d.flank_pinch_active);
         for &idx in candidates {
             squad_sum += mercs[idx].pos.truncate();
+            if any_flank_pinch {
+                let m = &mercs[idx];
+                let eff_lvl = resolve_telos_encounter_level(m.combat_level, party_max_level, m.role);
+                let prof = TelosSkillExpressionProfile::for_level_and_tier(
+                    eff_lvl,
+                    m.role.scaling_tier(),
+                    m.role.pressure_role(),
+                );
+                pinch_bonus_deg = pinch_bonus_deg.max(prof.anti_turtle_flank_bonus_deg);
+            }
         }
         let squad_center = squad_sum / candidates.len() as f32;
         let approach_vec = squad_center - party_centroid.truncate();
@@ -5050,10 +5819,12 @@ impl TelosMercTacticsController {
             0.0
         };
 
+        let effective_max_spread_deg =
+            (self.config.crossfire_max_spread_deg + pinch_bonus_deg).min(165.0);
         let slot_offsets_rad = compute_crossfire_slot_offsets(
             candidates.len(),
             self.config.crossfire_min_spread_deg,
-            self.config.crossfire_max_spread_deg,
+            effective_max_spread_deg,
         );
         let desired_angles: Vec<f32> = slot_offsets_rad
             .iter()
@@ -5091,6 +5862,11 @@ impl TelosMercTacticsController {
                 m.pos + Vec3::Z * self.config.eye_height_m,
                 target_party.pos + Vec3::Z * 1.15,
             );
+            let target_flush = party_flush_decisions
+                .get(&target_party.sim_id)
+                .copied()
+                .unwrap_or_default();
+            let pinch_replan = target_flush.flank_pinch_active && !cur_los;
 
             let (keep_existing, prev_target, prev_angle, prev_state, in_phase_two) = {
                 let mem = self.mercs.get_mut(&m.sim_id).unwrap();
@@ -5100,6 +5876,7 @@ impl TelosMercTacticsController {
                     mem.no_los_accum_s += dt;
                 }
                 let can_hold = !party_shifted
+                    && !pinch_replan
                     && mem.flank_commit_s > 0.0
                     && mem.no_los_accum_s < 0.65
                     && mem.flank_target.is_some();
@@ -5193,7 +5970,16 @@ impl TelosMercTacticsController {
             let allow_burst = cur_los
                 && target_dist <= stats.max_range_m
                 && (hold_and_suppress || target_dist <= self.config.optimal_rifle_max_m + 3.0);
-            let boss_tuning = m.role.boss_tuning();
+            let effective_level =
+                resolve_telos_encounter_level(m.combat_level, party_max_level, m.role);
+            let scaling_tier = m.role.scaling_tier();
+            let skill_profile = TelosSkillExpressionProfile::for_level_and_tier(
+                effective_level,
+                scaling_tier,
+                m.role.pressure_role(),
+            );
+            let scaled_max_hp = scale_hit_points(m.max_hp, effective_level, scaling_tier);
+            let boss_tuning = m.role.scaled_boss_tuning(effective_level);
             let aura_bonus = if leader_aura_active
                 && m.group == MercGroupId::AlertedEncampment
                 && m.role != MercCombatRole::MercenaryLeader
@@ -5228,6 +6014,11 @@ impl TelosMercTacticsController {
                 is_cornered: false,
                 tactical_attack_bonus: aura_bonus,
                 boss_tuning,
+                skill_profile,
+                scaled_max_hp,
+                anti_turtle_flush_active: target_flush.flank_pinch_active
+                    || target_flush.grenade_flush_ready
+                    || target_flush.vanguard_guard_break_active,
                 boss_phase_shift_triggered: prior.is_some_and(|d| d.boss_phase_shift_triggered),
                 callout,
                 mount_request: None,
@@ -5602,6 +6393,7 @@ pub fn collect_sim_battlefield_with_locks(
             sim_id: cid,
             pos,
             facing,
+            combat_level: extract_sim_creature_level(&cr.data),
             alive: true,
             is_melee_threat: is_melee,
             is_player_leader: cid == pc_id,
@@ -5735,6 +6527,7 @@ pub fn collect_sim_battlefield_with_locks(
             facing,
             hp,
             max_hp: (c.object.max_hp as i32).max(hp).max(1),
+            combat_level: extract_sim_creature_level(c),
             alive: true,
             is_faction_hostile: is_hostile,
             engaged_hostile,
@@ -5746,6 +6539,32 @@ pub fn collect_sim_battlefield_with_locks(
     }
 
     snap
+}
+
+/// Extracts a creature's effective total combat level from live `tsl-world` class slots
+/// (`0` when uninitialized/blank so downstream resolvers can fall back cleanly).
+pub fn extract_sim_creature_level(creature: &tsl_world::Creature) -> u8 {
+    let count = usize::from(creature.stats.rules.class_count).min(creature.stats.rules.classes.len());
+    let mut sum = 0u32;
+    for slot in &creature.stats.rules.classes[..count] {
+        sum = sum.saturating_add(u32::from(slot.level.saturating_sub(slot.drained)));
+    }
+    sum.min(u32::from(u8::MAX)) as u8
+}
+
+/// Resolves the live encounter level for a Telos combatant from its own level and peak party level,
+/// falling back to the role's nominal Telos Surface tier only when both snapshots report `0`.
+#[inline]
+pub fn resolve_telos_encounter_level(
+    merc_level: u8,
+    party_max_level: u8,
+    role: MercCombatRole,
+) -> u8 {
+    if merc_level == 0 && party_max_level == 0 {
+        telos_role_stagger_level(role, false).0
+    } else {
+        merc_level.max(party_max_level)
+    }
 }
 
 // ============================================================================
@@ -6067,6 +6886,7 @@ mod tests {
             facing: 0.0,
             hp: 120,
             max_hp: 120,
+            combat_level: telos_role_stagger_level(role, false).0,
             alive: true,
             is_faction_hostile: true,
             engaged_hostile: true,
@@ -6082,6 +6902,7 @@ mod tests {
             sim_id: id,
             pos,
             facing: 0.0,
+            combat_level: 0,
             alive: true,
             is_melee_threat: melee,
             is_player_leader: leader,
@@ -6499,7 +7320,11 @@ mod tests {
         assert_eq!(d_lead.callout, Some(TacticalCalloutKind::LeaderNoQuarter));
         assert_eq!(d_lead.active_weapon, ActiveWeaponMode::Melee);
         assert_eq!(d_lead.combat_stats.base_item, telos_roster::BASE_ITEM_VIBROSWORD);
-        assert_eq!(d_lead.boss_tuning, Some(BossEncounterTuning::mercenary_leader()));
+        assert_eq!(
+            d_lead.boss_tuning,
+            Some(BossEncounterTuning::mercenary_leader().with_post_peragus_scale(11, EnemyScalingTier::Boss))
+        );
+        assert!((d_lead.skill_profile.hp_scale_mult - 1.20).abs() < 1e-6);
     }
 
     #[test]
@@ -6680,7 +7505,11 @@ mod tests {
 
         let r = ctrl.tick_campaign("231tel", false, 0.05, &[dev], &[], None, &party, &wm, &mut swoops);
         let d = r.directives[0];
-        assert_eq!(d.boss_tuning, Some(BossEncounterTuning::tsf_bounty_criminal()));
+        assert_eq!(
+            d.boss_tuning,
+            Some(BossEncounterTuning::tsf_bounty_criminal().with_post_peragus_scale(10, EnemyScalingTier::Boss))
+        );
+        assert!((d.skill_profile.hp_scale_mult - 1.17).abs() < 1e-6);
         assert!(d.boss_phase_shift_triggered);
         assert_eq!(d.callout, Some(TacticalCalloutKind::BountyCriminalTaunt));
         // Aggressive CQC at 3.5 m draws Vibrosword instead of waiting for 3.3 m!
@@ -7102,6 +7931,7 @@ mod tests {
             TacticalCalloutKind::HoldTheRidge,
             TacticalCalloutKind::BountyCriminalTaunt,
             TacticalCalloutKind::LeaderNoQuarter,
+            TacticalCalloutKind::FlushCover,
         ];
         for kind in all {
             let text = kind.bark_text();
@@ -7517,5 +8347,416 @@ mod tests {
         assert_eq!(dodged.len(), 1);
         assert_eq!(dodged[0].phase, TelosStaggerThreatPhase::NegatedByDodge);
         let _ = ctrl.drain_stagger_threats();
+    }
+
+    #[test]
+    fn post_peragus_hp_scale_curve_peragus_flat_telos_ramp_and_late_cap() {
+        // 1. Peragus (Lv 0..=5): strictly 1.00x across every tier (0% change).
+        for lv in 0..=5u8 {
+            assert_eq!(post_peragus_hp_scale(lv, EnemyScalingTier::Standard), 1.00);
+            assert_eq!(post_peragus_hp_scale(lv, EnemyScalingTier::Elite), 1.00);
+            assert_eq!(post_peragus_hp_scale(lv, EnemyScalingTier::Boss), 1.00);
+        }
+
+        // 2. Telos Citadel / Surface / Military Base / Polar (Lv 6..=11):
+        //    calibrated smooth +0.03/level ramp (1.00 -> 1.15 Elite, 1.05 -> 1.20 Boss).
+        let expected_telos: [(u8, f32, f32); 6] = [
+            (6, 1.00, 1.05),
+            (7, 1.03, 1.08),
+            (8, 1.06, 1.11),
+            (9, 1.09, 1.14),
+            (10, 1.12, 1.17),
+            (11, 1.15, 1.20),
+        ];
+        for (lv, exp_elite, exp_boss) in expected_telos {
+            assert_eq!(post_peragus_hp_scale(lv, EnemyScalingTier::Standard), 1.00);
+            let e = post_peragus_hp_scale(lv, EnemyScalingTier::Elite);
+            let b = post_peragus_hp_scale(lv, EnemyScalingTier::Boss);
+            assert!(
+                (e - exp_elite).abs() < 1e-6,
+                "Lv {lv} Elite expected {exp_elite}, got {e}"
+            );
+            assert!(
+                (b - exp_boss).abs() < 1e-6,
+                "Lv {lv} Boss expected {exp_boss}, got {b}"
+            );
+        }
+
+        // 3. Post-Telos Four Worlds / 3-Layer Form Stacking (Lv 12..=30 and u8::MAX):
+        //    hard-capped 1.20x Elite / 1.25x Boss, never spongy.
+        for lv in (12..=30u8).chain([50, 100, u8::MAX]) {
+            assert_eq!(post_peragus_hp_scale(lv, EnemyScalingTier::Standard), 1.00);
+            assert!(
+                (post_peragus_hp_scale(lv, EnemyScalingTier::Elite) - 1.20).abs() < 1e-6,
+                "Lv {lv} Elite must cap at 1.20x"
+            );
+            assert!(
+                (post_peragus_hp_scale(lv, EnemyScalingTier::Boss) - 1.25).abs() < 1e-6,
+                "Lv {lv} Boss must cap at 1.25x"
+            );
+        }
+
+        // 4. Strictly monotonic non-decreasing and finite over the entire u8 domain (0..=255).
+        for tier in [
+            EnemyScalingTier::Standard,
+            EnemyScalingTier::Elite,
+            EnemyScalingTier::Boss,
+        ] {
+            let mut prev = 0.0f32;
+            for lv in 0..=u8::MAX {
+                let cur = post_peragus_hp_scale(lv, tier);
+                assert!(cur.is_finite() && cur >= 1.00 && cur <= 1.25);
+                assert!(cur >= prev, "non-monotonic scale at Lv {lv} for {tier:?}: {cur} < {prev}");
+                prev = cur;
+            }
+        }
+    }
+
+    #[test]
+    fn post_peragus_hp_scaling_edge_inputs_zero_nan_negative_or_overflow() {
+        // Negative / zero base HP never revives or goes negative; i32::MAX saturates without overflow.
+        for tier in [
+            EnemyScalingTier::Standard,
+            EnemyScalingTier::Elite,
+            EnemyScalingTier::Boss,
+        ] {
+            for lv in [0u8, 1, 5, 8, 10, 12, 30, u8::MAX] {
+                assert_eq!(scale_hit_points(i32::MIN, lv, tier), 0);
+                assert_eq!(scale_hit_points(-100, lv, tier), 0);
+                assert_eq!(scale_hit_points(0, lv, tier), 0);
+                assert!(scale_hit_points(1, lv, tier) >= 1);
+                assert_eq!(scale_hit_points(i32::MAX, lv, tier), i32::MAX);
+            }
+        }
+
+        // Peragus Mk I (16 HP, Lv 2) & Mk II (22 HP, Lv 3) stay bit-exact 1.00x.
+        assert_eq!(scale_hit_points(16, 2, EnemyScalingTier::Elite), 16);
+        assert_eq!(scale_hit_points(22, 3, EnemyScalingTier::Boss), 22);
+        // Post-Telos Lv 12+ exact integer scaling (100 -> 120 Elite / 125 Boss).
+        assert_eq!(scale_hit_points(100, 12, EnemyScalingTier::Elite), 120);
+        assert_eq!(scale_hit_points(100, 12, EnemyScalingTier::Boss), 125);
+        assert_eq!(scale_hit_points(100, 30, EnemyScalingTier::Elite), 120);
+        assert_eq!(scale_hit_points(100, 30, EnemyScalingTier::Boss), 125);
+
+        // Stagger window sanitizer & TelosStaggerThreat::with_stagger_window reject NaN / +/-INF / sub-floor.
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -5.0, 0.0, 0.20, 4.0] {
+            let clean = sanitize_stagger_window_s(bad, 0.55);
+            assert!(clean.is_finite());
+            assert!(
+                (MIN_FAIR_STAGGER_WINDUP_S..=MAX_FAIR_STAGGER_WINDUP_S).contains(&clean),
+                "sanitized window {clean} out of 0.45..=0.85 for raw={bad}"
+            );
+            let ev = TelosStaggerThreat::new(
+                1,
+                TelosStaggerThreatKind::VeteranHeavyMeleeCleave,
+                TelosStaggerThreatPhase::Telegraphing,
+                10,
+                1,
+                Vec3::ZERO,
+                Vec3::X * 2.0,
+                16,
+                9,
+                2,
+                bad,
+            )
+            .with_stagger_window(bad);
+            assert!(ev.windup_total_s.is_finite());
+            assert!((0.45..=0.85).contains(&ev.windup_total_s));
+            assert!(ev.time_to_impact_s.is_finite());
+            assert!((0.0..=ev.windup_total_s).contains(&ev.time_to_impact_s));
+        }
+
+        // AntiTurtleState rejects NaN / +/-INF / negative inputs cleanly with >= 3.5 s flush cooldown.
+        let mut t = AntiTurtleState::new([f32::NAN, f32::INFINITY]);
+        assert_eq!(t.anchor_xy, [0.0, 0.0]);
+        let d_bad_pos = t.step([f32::NAN, 1.0], true, 0.1, 1.6, 2.4);
+        assert!(!d_bad_pos.flank_pinch_active && !d_bad_pos.grenade_flush_ready);
+        for bad_dt in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, -2.0, 0.0] {
+            let d = t.step([0.0, 0.0], true, bad_dt, f32::NAN, f32::NEG_INFINITY);
+            assert!(d.turtle_duration_s.is_finite() && d.turtle_duration_s >= 0.0);
+        }
+        t.consume_flush(f32::NAN);
+        assert!(t.flush_cooldown_s.is_finite() && t.flush_cooldown_s >= 3.5);
+        t.consume_flush(-10.0);
+        assert!(t.flush_cooldown_s >= 3.5);
+    }
+
+    #[test]
+    fn skill_expression_profile_and_live_boss_elite_hp_scaling_in_tick_campaign() {
+        let mut ctrl = TelosMercTacticsController::default();
+        let wm = MockWalkmesh { ground_z: 102.0, ..MockWalkmesh::default() };
+        let mut swoops = NullSwoopBridge;
+
+        // Verify live `extract_sim_creature_level` across default, zero-class, and multi-class + drained slots.
+        let mut cr = tsl_world::Creature::new(ObjectId(55));
+        assert_eq!(extract_sim_creature_level(&cr), 1);
+        cr.stats.rules.class_count = 0;
+        assert_eq!(extract_sim_creature_level(&cr), 0);
+        cr.stats.rules.class_count = 2;
+        cr.stats.rules.classes[0].level = 10;
+        cr.stats.rules.classes[0].drained = 1;
+        cr.stats.rules.classes[1].level = 6;
+        assert_eq!(extract_sim_creature_level(&cr), 15);
+
+        // 1. Peragus-tier encounter (Lv 4 party + Lv 4 mercs): strictly 1.00x HP, no elite HP-only tuning.
+        let mut party_p = mk_party_member(1, Vec3::new(0.0, 0.0, 102.0), true, true);
+        party_p.combat_level = 4;
+        let mut vanguard_p = mk_merc(10, MercCombatRole::VanguardMelee, telos_roster::BASE_ITEM_FORCE_PIKE, Vec3::new(5.0, 0.0, 102.0));
+        vanguard_p.combat_level = 4;
+        vanguard_p.max_hp = 100;
+        vanguard_p.hp = 100;
+        let mut leader_p = mk_merc(11, MercCombatRole::MercenaryLeader, telos_roster::BASE_ITEM_DISRUPTOR_RIFLE, Vec3::new(11.0, 2.0, 102.0));
+        leader_p.combat_level = 4;
+        leader_p.max_hp = 100;
+        leader_p.hp = 100;
+
+        let rp = ctrl.tick("231tel", false, 0.05, &[vanguard_p, leader_p], &[party_p], &wm, &mut swoops);
+        let d_vp = rp.directives.iter().find(|d| d.sim_id == 10).unwrap();
+        let d_lp = rp.directives.iter().find(|d| d.sim_id == 11).unwrap();
+        assert_eq!(d_vp.skill_profile.hp_scale_mult, 1.00);
+        assert_eq!(d_vp.scaled_max_hp, 100);
+        assert_eq!(d_vp.boss_tuning, None, "Lv <= 5 Peragus elites must stay at 1.00x");
+        assert_eq!(d_lp.skill_profile.hp_scale_mult, 1.00);
+        assert_eq!(d_lp.boss_tuning, Some(BossEncounterTuning::mercenary_leader()));
+        assert_eq!(rp.squad_scaled_hp_budget, 200);
+
+        // 2. Telos Surface Lv 9 ramp (Elite 1.09x, Boss 1.14x, Standard 1.00x).
+        ctrl.reset();
+        let mut party_t = mk_party_member(1, Vec3::new(0.0, 0.0, 102.0), true, true);
+        party_t.combat_level = 9;
+        let mut grunt_t = mk_merc(20, MercCombatRole::Rifleman, telos_roster::BASE_ITEM_BLASTER_RIFLE, Vec3::new(11.0, -3.0, 102.0));
+        grunt_t.combat_level = 8;
+        grunt_t.max_hp = 100;
+        let mut vanguard_t = mk_merc(21, MercCombatRole::VanguardMelee, telos_roster::BASE_ITEM_FORCE_PIKE, Vec3::new(5.0, 0.0, 102.0));
+        vanguard_t.combat_level = 9;
+        vanguard_t.max_hp = 100;
+        let mut elite_t = mk_merc(22, MercCombatRole::CampElite, telos_roster::BASE_ITEM_BLASTER_RIFLE, Vec3::new(11.0, 3.0, 102.0));
+        elite_t.combat_level = 9;
+        elite_t.max_hp = 100;
+        let mut leader_t = mk_merc(23, MercCombatRole::MercenaryLeader, telos_roster::BASE_ITEM_DISRUPTOR_RIFLE, Vec3::new(12.0, 0.0, 102.0));
+        leader_t.combat_level = 9;
+        leader_t.max_hp = 100;
+
+        let rt = ctrl.tick("233tel", false, 0.05, &[grunt_t, vanguard_t, elite_t, leader_t], &[party_t], &wm, &mut swoops);
+        let d_gt = rt.directives.iter().find(|d| d.sim_id == 20).unwrap();
+        let d_vt = rt.directives.iter().find(|d| d.sim_id == 21).unwrap();
+        let d_et = rt.directives.iter().find(|d| d.sim_id == 22).unwrap();
+        let d_lt = rt.directives.iter().find(|d| d.sim_id == 23).unwrap();
+        assert_eq!(d_gt.skill_profile.hp_scale_mult, 1.00);
+        assert_eq!(d_gt.boss_tuning, None);
+        assert_eq!(d_gt.scaled_max_hp, 100);
+        assert!((d_vt.skill_profile.hp_scale_mult - 1.09).abs() < 1e-6);
+        assert_eq!(d_vt.scaled_max_hp, 109);
+        let vt_tuning = d_vt.boss_tuning.expect("Telos Lv 9 elite vanguard gets live HP-only scaling");
+        assert!((vt_tuning.hp_scale_mult - 1.09).abs() < 1e-6);
+        assert_eq!(vt_tuning.ac_bonus, 0);
+        assert!((d_et.boss_tuning.unwrap().hp_scale_mult - (1.55 * 1.09)).abs() < 1e-5);
+        assert!((d_lt.boss_tuning.unwrap().hp_scale_mult - (2.85 * 1.14)).abs() < 1e-5);
+        assert_eq!(rt.squad_scaled_hp_budget, 100 + 109 + 109 + 114);
+
+        // 3. Post-Telos / 3-Layer Stacking Lv 15 & Lv 28: hard-capped 1.20x Elite / 1.25x Boss.
+        for late_lv in [15u8, 28u8] {
+            ctrl.reset();
+            let mut party_l = mk_party_member(1, Vec3::new(0.0, 0.0, 102.0), true, true);
+            party_l.combat_level = late_lv;
+            let mut elite_l = mk_merc(30, MercCombatRole::CampElite, telos_roster::BASE_ITEM_BLASTER_RIFLE, Vec3::new(11.0, 2.0, 102.0));
+            elite_l.max_hp = 100;
+            let mut leader_l = mk_merc(31, MercCombatRole::MercenaryLeader, telos_roster::BASE_ITEM_DISRUPTOR_RIFLE, Vec3::new(11.0, -2.0, 102.0));
+            leader_l.max_hp = 100;
+            let rl = ctrl.tick("233tel", false, 0.05, &[elite_l, leader_l], &[party_l], &wm, &mut swoops);
+            let de = rl.directives.iter().find(|d| d.sim_id == 30).unwrap();
+            let dl = rl.directives.iter().find(|d| d.sim_id == 31).unwrap();
+            assert!((de.skill_profile.hp_scale_mult - 1.20).abs() < 1e-6);
+            assert_eq!(de.scaled_max_hp, 120);
+            assert!((de.boss_tuning.unwrap().hp_scale_mult - (1.55 * 1.20)).abs() < 1e-5);
+            assert!((dl.skill_profile.hp_scale_mult - 1.25).abs() < 1e-6);
+            assert_eq!(dl.scaled_max_hp, 125);
+            assert!((dl.boss_tuning.unwrap().hp_scale_mult - (2.85 * 1.25)).abs() < 1e-5);
+        }
+    }
+
+    #[test]
+    fn fair_telegraph_windows_and_counter_parry_invariants_across_all_roles_and_levels() {
+        let archetypes = [
+            StaggerThreatArchetype::HeavyBurst,
+            StaggerThreatArchetype::HeavyMeleeCleave,
+            StaggerThreatArchetype::FlushGrenade,
+            StaggerThreatArchetype::ChargeImpact,
+        ];
+        let roles = [
+            SquadPressureRole::VanguardStagger,
+            SquadPressureRole::FlankSuppress,
+            SquadPressureRole::GrenadeFlush,
+            SquadPressureRole::CommandAnchor,
+        ];
+        let tiers = [
+            EnemyScalingTier::Standard,
+            EnemyScalingTier::Elite,
+            EnemyScalingTier::Boss,
+        ];
+
+        for lv in [0u8, 1, 5, 6, 8, 10, 11, 12, 20, 30, u8::MAX] {
+            for &tier in &tiers {
+                for &role in &roles {
+                    let profile = TelosSkillExpressionProfile::for_level_and_tier(lv, tier, role);
+                    assert!((MIN_FAIR_STAGGER_WINDUP_S..=MAX_FAIR_STAGGER_WINDUP_S).contains(&profile.stagger_window_s));
+                    assert!(profile.flank_pinch_delay_s >= 1.20);
+                    assert!(profile.grenade_flush_delay_s >= profile.flank_pinch_delay_s);
+                    assert!((0.75..=1.00).contains(&profile.stagger_cadence_mult));
+
+                    for &arch in &archetypes {
+                        for anti_turtle in [false, true] {
+                            for phase_two in [false, true] {
+                                let w = profile.resolve_stagger_window_s(arch, anti_turtle, phase_two);
+                                assert!(
+                                    w.is_finite() && (0.45..=0.85).contains(&w),
+                                    "unfair stagger window {w} for lv={lv} tier={tier:?} arch={arch:?} turtle={anti_turtle} p2={phase_two}"
+                                );
+                                let cp = profile.resolve_counter_parry_window_s(w, arch.parryable());
+                                if arch.parryable() {
+                                    assert!(
+                                        cp >= COUNTER_PARRY_MIN_REACTION_S && cp <= w,
+                                        "parry window {cp} out of [0.24, {w}] for {arch:?}"
+                                    );
+                                } else {
+                                    assert_eq!(cp, 0.0, "non-parryable FlushGrenade must report 0.0 parry window");
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Phase-2 Mercenary Leader sharpens cleave from 0.55 s -> 0.50 s while staying strictly >= 0.45 s!
+        let boss_prof = TelosSkillExpressionProfile::for_level_and_tier(
+            11,
+            EnemyScalingTier::Boss,
+            SquadPressureRole::CommandAnchor,
+        );
+        let p1 = boss_prof.resolve_stagger_window_s(StaggerThreatArchetype::HeavyMeleeCleave, false, false);
+        let p2 = boss_prof.resolve_stagger_window_s(StaggerThreatArchetype::HeavyMeleeCleave, false, true);
+        assert!((p1 - 0.55).abs() < 1e-6);
+        assert!((p2 - 0.50).abs() < 1e-6);
+        assert!(p2 >= TELOS_STAGGER_MIN_WINDUP_S);
+    }
+
+    #[test]
+    fn coordinated_anti_turtle_flank_pinch_vanguard_pressure_and_cover_grenade_flush() {
+        let mut ctrl = TelosMercTacticsController::default();
+        // Player camps behind cover (`los_blocked = true`) while a Telos Surface squad pressures them!
+        let wm_cover = MockWalkmesh {
+            ground_z: 102.0,
+            los_blocked: true,
+            ..MockWalkmesh::default()
+        };
+        let mut swoops = NullSwoopBridge;
+        let mut party = [mk_party_member(1, Vec3::new(0.0, 0.0, 102.0), true, true)];
+        party[0].combat_level = 9;
+
+        // 1. Out of combat (`mercs = &[]`): standing still must NEVER falsely arm anti-turtle flush!
+        for _ in 0..30 {
+            let r = ctrl.tick("231tel", false, 0.10, &[], &party, &wm_cover, &mut swoops);
+            assert!(!r.alert_status.anti_turtle_flush_active);
+        }
+
+        // 2. Squad engages while player camps in cover: SquadLeader (GrenadeFlush) + CampElite + Rifleman.
+        let mut leader = mk_merc(
+            990,
+            MercCombatRole::SquadLeader,
+            telos_roster::BASE_ITEM_DISRUPTOR_RIFLE,
+            Vec3::new(11.0, 2.0, 102.0),
+        );
+        leader.combat_level = 9;
+        let mut elite = mk_merc(
+            991,
+            MercCombatRole::CampElite,
+            telos_roster::BASE_ITEM_BLASTER_RIFLE,
+            Vec3::new(11.0, -2.0, 102.0),
+        );
+        elite.combat_level = 9;
+        let mut flanker = mk_merc(
+            992,
+            MercCombatRole::Rifleman,
+            telos_roster::BASE_ITEM_BLASTER_RIFLE,
+            Vec3::new(12.0, 0.0, 102.0),
+        );
+        flanker.combat_level = 9;
+        let squad = [leader.clone(), elite.clone(), flanker.clone()];
+
+        // Step 2.4 s while player camps behind cover without moving -> anti-turtle flank pinch activates,
+        // then SquadLeader lobs a high-arc ConcussionGrenadeVolley flush EVEN WITHOUT direct LOS!
+        let mut saw_pinch = false;
+        let mut flush_tele: Option<TelosStaggerThreat> = None;
+        let mut flush_callouts = 0usize;
+        for _ in 0..26 {
+            let r = ctrl.tick("231tel", false, 0.10, &squad, &party, &wm_cover, &mut swoops);
+            if r.alert_status.anti_turtle_flush_active {
+                saw_pinch = true;
+            }
+            let gren_teles: Vec<TelosStaggerThreat> = r
+                .stagger_threats
+                .iter()
+                .copied()
+                .filter(|e| {
+                    e.kind == TelosStaggerThreatKind::ConcussionGrenadeVolley
+                        && e.phase == TelosStaggerThreatPhase::Telegraphing
+                })
+                .collect();
+            // Strictly max 1 coordinated flush grenade per cycle (no grenade carpet-bombing!).
+            assert!(gren_teles.len() <= 1, "squad must not stack simultaneous flush grenades");
+            if let Some(ev) = gren_teles.first().copied() {
+                flush_tele = Some(ev);
+                flush_callouts += r
+                    .callouts
+                    .iter()
+                    .filter(|&&(_, c)| c == TacticalCalloutKind::FlushCover)
+                    .count();
+                break;
+            }
+        }
+        assert!(saw_pinch, "camping behind cover must trigger anti-turtle flank pinch");
+        let ftele = flush_tele.expect("camping behind cover must trigger coordinated ConcussionGrenadeVolley flush");
+        assert_eq!(ftele.attacker_sim_id, 990, "GrenadeFlush SquadLeader takes coordinated cover flush lead");
+        assert!(
+            ftele.windup_total_s >= TELOS_STAGGER_MIN_WINDUP_S && ftele.windup_total_s < 0.80,
+            "anti-turtle cover flush sharpens windup fairly inside [0.45, 0.80), got {}",
+            ftele.windup_total_s
+        );
+        assert!(!ftele.parryable && ftele.dodgeable);
+        assert!(flush_callouts >= 1, "cover flush should emit pure-ASCII FlushCover callout");
+
+        // 3. Player actively weave-dodges 5.5 m away from the locked ground ring ->
+        //    immediately clears anti-turtle pressure AND negates the grenade cleanly (`NegatedByDodge`)!
+        party[0].pos = Vec3::new(-5.5, 0.0, 102.0);
+        let mut saw_dodge = false;
+        for _ in 0..10 {
+            let r = ctrl.tick("231tel", false, 0.10, &squad, &party, &wm_cover, &mut swoops);
+            assert!(
+                !r.alert_status.anti_turtle_flush_active,
+                "active player movement (> 1.35 m) must immediately clear anti-turtle pressure"
+            );
+            if r.stagger_threats
+                .iter()
+                .any(|e| e.phase == TelosStaggerThreatPhase::NegatedByDodge)
+            {
+                saw_dodge = true;
+                break;
+            }
+        }
+        assert!(saw_dodge, "weave-dodging out of cover-flush blast ring must emit NegatedByDodge");
+
+        // 4. Force-stunned squad must NOT build anti-turtle pressure while player punishes them!
+        let mut stunned_squad = squad;
+        for m in &mut stunned_squad {
+            m.force_cc.stunned = true;
+        }
+        for _ in 0..25 {
+            let r = ctrl.tick("231tel", false, 0.10, &stunned_squad, &party, &wm_cover, &mut swoops);
+            assert!(
+                !r.alert_status.anti_turtle_flush_active,
+                "Force-stunned enemies must never build anti-turtle camping pressure"
+            );
+        }
     }
 }
