@@ -1091,3 +1091,41 @@ fn spawn_mine_lays_a_trigger_from_the_handlers_arguments() {
     let Call::TriggerFields { fields: f, .. } = &m.calls[1] else { panic!() };
     assert_eq!((f.trap_type, f.faction), (4, 1));
 }
+
+// --- 106per T3-M4 Deadly Sonic Mine on the welded BlastDoor ----------------------------------
+
+/// 106per: T3-M4 must set the Deadly Sonic Mine (traps.2da row 16 TRAP_SONIC_DEADLY, SetDC 25) ON the
+/// welded BlastDoor. On Difficult (+5) the DC is 30: a door target always takes 20 (even mid-fight), so
+/// T3-M4's effective Demolitions 10 (raw ranks + INT modifier, as the Character Sheet shows it) arms the
+/// door; only a short rank (the raw rank without the INT modifier) fails, which was the softlock.
+#[test]
+fn t3m4_sets_the_deadly_sonic_mine_on_the_106per_blast_door_on_difficult() {
+    let p = set_node(DOOR, [0.0; 3]);
+    for fighting in [false, true] {
+        let mut m = if fighting { Mock::new().working().fighting(&[0]) } else { Mock::new().working() };
+        m.difficulty = 2;
+        m.subtype = 0x10;
+        m.rank = 10;
+        m.ints.insert("SetDC", 25);
+        m.traps.insert(DOOR, Trap { flag: 0, ..trap(TrapOn::Door, 0, INVALID) });
+        ai_action_set_mine(&mut m, &node(&p)).unwrap();
+        assert!(
+            m.calls.iter().any(|c| matches!(c, Call::ArmTrap { target: DOOR, on: TrapOn::Door, .. })),
+            "fighting={fighting}: 20 + 10 meets SetDC 25 + 5 on Difficult and arms the BlastDoor: {:?}",
+            m.calls
+        );
+        assert_eq!(integers(&m.calls), [0x5fa, 20, 10, 30, 1, 1, 0x144].map(Some), "fighting={fighting}: a taken 20, rank 10, DC 30, success");
+        assert!(!m.rands.is_empty() || !fighting, "a door target never draws a d20, even in combat");
+    }
+    // One rank short (the raw rank without the INT modifier): nothing armed, the mine kept for a retry.
+    let mut m = Mock::new().working();
+    m.difficulty = 2;
+    m.subtype = 0x10;
+    m.rank = 9;
+    m.ints.insert("SetDC", 25);
+    m.traps.insert(DOOR, Trap { flag: 0, ..trap(TrapOn::Door, 0, INVALID) });
+    ai_action_set_mine(&mut m, &node(&p)).unwrap();
+    assert!(!m.calls.iter().any(|c| matches!(c, Call::ArmTrap { .. } | Call::SetStackSize { .. } | Call::DestroyItemMessage { .. })));
+    // (A taken-20 miss reports result 3: nothing laid, the item kept.)
+    assert_eq!(integers(&m.calls)[5], Some(3));
+}

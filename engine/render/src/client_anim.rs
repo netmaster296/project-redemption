@@ -1132,13 +1132,25 @@ impl Animator {
                 }
             }
             let current = self.current;
+            // When CloseDialog (`keep == true`) explicitly returns a creature to PAUSE/READY,
+            // do not let a long computer-use fire-and-forget clip (`0x278d` usecomp, 5.0 s)
+            // keep typing in mid-air after the terminal closes.
+            if keep && matches!(current, 0x278d) {
+                self.remaining = 0;
+            }
             if !t.looping(current, &set) && t.stationary(current, &set) && self.remaining > 0 {
                 return true;
             }
         }
         if !t.stationary(id, &set) {
-            // Starting locomotion (WALK/RUN) clears any leftover FF timer so stopping never deadlocks.
+            // Starting locomotion (WALK/RUN) clears any leftover FF timer, cancels pending
+            // console/unlock work clips, and drops stationary interaction loops (`0x2789`
+            // usecomplp) from `self.looping` so stopping never snaps back into mid-air typing!
             self.remaining = 0;
+            self.queue.retain(|q| !matches!(q.id, 0x278d | 0x2790 | 0x2793));
+            if matches!(self.looping, 0x2789 | 0x275b) {
+                self.set_looping(pause_ready, t);
+            }
         }
         self.walk_alt = if id == ids::RUN { ids::WALK } else { ids::PAUSE };
         let mut start = 0.0f32;
@@ -1277,10 +1289,19 @@ impl Animator {
     /// deaths come with the combat messages instead.
     pub fn sync<B: AnimBase>(&mut self, id: u16, speed: f32, base: &mut B, t: &AnimTable) {
         self.speed = speed;
+        // 0x275b is a placeable open-container animation (row 0x138 close2open), never a valid
+        // humanoid creature animation; syncing it onto a creature leaves `current = 0x275b`
+        // (out-of-range stationary row) and freezes the player in a contorted pose.
+        if id == 0x275b {
+            return;
+        }
         if matches!(id, 0x2719 | 0x277d | 0x271c | 0x271b | 0x271e | 0x2716 | 0x2718 | 0x27ac) || id == self.current {
             return;
         }
         if t.fire_and_forget(id, &self.set) {
+            if matches!(id, 0x278d | 0x2790 | 0x2793) && self.queue.iter().any(|q| q.id == id) {
+                return;
+            }
             self.add_fire_forget(id, FireForget::Plain, base, t);
         } else {
             self.set_animation(id, false, base, t);
@@ -2256,5 +2277,59 @@ mod tests {
             a.ai_update(33, false, &mut Seq(vec![]), &mut base, &t);
         }
         assert_eq!((a.current, a.queue.len()), (0x27ac, 0));
+    }
+
+    #[test]
+    fn crate_open_0x275b_and_computer_typing_never_freeze_or_stick_player() {
+        // Row 0x2b (usecomp 0x278d): stationary FF; Row 0x2c (usecomplp 0x2789): stationary loop;
+        // Row 0x30 (unlockcntr 0x2793): stationary FF with hideequippeditems=1.
+        let t = table_plus(&[
+            (0x2b, [1, 0, 1, 0, 0]),
+            (0x2c, [1, 1, 0, 0, 0]),
+            (0x30, [1, 0, 1, 0, 1]),
+        ]);
+        let mut base = Base {
+            lengths: vec![(0x278d, 5000.0), (0x2789, 1567.0), (0x2793, 1667.0)],
+            ..Base::default()
+        };
+
+        // 1. Placeable OPEN_ANIMATION (0x275b) synced onto a humanoid creature is ignored so it
+        // never gets stuck as an out-of-range stationary row.
+        let mut a = animator();
+        a.sync(0x275b, 1.0, &mut base, &t);
+        assert_eq!(a.current, ids::PAUSE);
+        assert_eq!(a.looping, ids::PAUSE);
+
+        // 2. Computer typing loop (0x2789 usecomplp) clears out of `looping` when the player
+        // walks away so stopping or finishing an FF clip never snaps back into mid-air typing!
+        a.sync(0x2789, 1.0, &mut base, &t);
+        assert_eq!((a.current, a.looping), (0x2789, 0x2789));
+        assert!(a.set_animation(ids::RUN, false, &mut base, &t));
+        assert_eq!(a.current, ids::RUN);
+        assert_eq!(a.looping, ids::PAUSE, "locomotion must clear usecomplp from looping");
+        a.abort_fire_forget(false, &mut base, &t);
+        assert_eq!(a.current, ids::PAUSE, "stopping after walking must return to PAUSE, not usecomplp");
+
+        // 3. CloseDialog reset (`keep = true`) immediately aborts active 5s `usecomp` (0x278d).
+        a.sync(0x278d, 1.0, &mut base, &t);
+        a.animate_fire_and_forget(16, &mut base, &t);
+        assert_eq!(a.current, 0x278d);
+        assert!(a.remaining > 0);
+        assert!(a.set_animation(ids::PAUSE, true, &mut base, &t));
+        assert_eq!(a.current, ids::PAUSE);
+        assert_eq!(a.remaining, 0);
+
+        // 4. Duplicate `unlockcntr` (0x2793) syncs do not stack, and starting locomotion clears
+        // the unlock timer/queue and restores hidden equipped items cleanly.
+        a.sync(0x2793, 1.0, &mut base, &t);
+        a.sync(0x2793, 1.0, &mut base, &t);
+        assert_eq!(a.queue.len(), 1, "repeated unlockcntr syncs must not duplicate");
+        a.animate_fire_and_forget(16, &mut base, &t);
+        assert_eq!(a.current, 0x2793);
+        assert!(a.items_hidden, "unlockcntr hides equipped items while unlocking");
+        assert!(a.set_animation(ids::WALK, false, &mut base, &t));
+        assert_eq!(a.current, ids::WALK);
+        assert_eq!(a.remaining, 0);
+        assert!(!a.items_hidden, "walking out of unlockcntr must restore equipped items");
     }
 }

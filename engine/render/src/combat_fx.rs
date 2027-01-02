@@ -637,6 +637,95 @@ fn node_world(scene: &Scene, at: (usize, usize)) -> Option<[f32; 3]> {
     scene.instances.get(at.0)?.world.get(at.1).map(|m| m.w_axis.truncate().to_array())
 }
 
+/// Droid and humanoid fallback weapon/hand/blaster-tip node names when a creature lacks a
+/// direct `rbullet`/`lbullet` node or attached weapon `bullethook` (for example single-gun
+/// Peragus mining droids `c_drdminesm`/`c_drdminelg`/`c_mk2_drd`/`c_drdmkone`/`c_drdwar`
+/// firing off-hand or hookless droids `c_drdmktwo`/`c_drdprot`).
+const RIGHT_MUZZLE_FALLBACKS: &[&str] = &[
+    "rhand",
+    "rhand_g",
+    "rgun",
+    "blaster_r",
+    "blaster1",
+    "blastr03",
+    "rhanddrd",
+    "r_fcylndr_02",
+    "forearmr",
+    "r_lowerarm",
+    "rhnd",
+    "r_arm",
+    "lhand",
+    "lhand_g",
+    "lgun",
+    "blaster_l",
+    "blaster02",
+    "l_fcylndr_03",
+    "l_arm",
+    "handconjure",
+    "handconjur",
+];
+
+const LEFT_MUZZLE_FALLBACKS: &[&str] = &[
+    "lhand",
+    "lhand_g",
+    "lgun",
+    "blaster_l",
+    "blaster02",
+    "l_fcylndr_03",
+    "l_arm",
+    "rhand",
+    "rhand_g",
+    "rgun",
+    "blaster_r",
+    "blaster1",
+    "blastr03",
+    "rhanddrd",
+    "r_fcylndr_02",
+    "forearmr",
+    "r_lowerarm",
+    "rhnd",
+    "r_arm",
+    "handconjure",
+    "handconjur",
+];
+
+/// Resolves the best projectile muzzle node `(instance, node)` for `attacker` and `hand`:
+/// 1. Vanilla `origin_hook` (`lbullet`/`rbullet`/`impact` or attached weapon `bullethook`).
+/// 2. Cross-fallback to the other bullet hook or held weapon `bullethook` so single-blaster
+///    mining droids (`c_drdminesm`, `c_drdminelg`, `c_mk2_drd`, `c_drdmkone`, `c_drdwar`)
+///    still fire from their gun muzzle on off-hand shots instead of bounding-box center.
+/// 3. Retail droid/humanoid blaster/hand/arm tip nodes (`c_drdmktwo` `R_FCylndr_02`/`L_FCylndr_03`,
+///    `c_drdprot` `RHnd`/`LHand`, `rhand`/`lhand`, `handconjure`).
+fn resolve_muzzle_node(scene: &Scene, attacker: usize, hand: u32) -> (Hook, Option<(usize, usize)>) {
+    let has = |n: &str| node_of(scene, attacker, n).is_some();
+    let hook = origin_hook(hand, has("lbullet"), has("rbullet"));
+    let primary = match hook {
+        Hook::Creature(n) => node_of(scene, attacker, n),
+        Hook::Item { right } => held_item(scene, attacker, right).and_then(|i| node_of(scene, i, "bullethook")),
+        Hook::None => None,
+    };
+    if primary.is_some() {
+        return (hook, primary);
+    }
+    if matches!(hand, 0 | 1) {
+        let other_bullet = if hand == 1 { "rbullet" } else { "lbullet" };
+        if let Some(at) = node_of(scene, attacker, other_bullet) {
+            return (Hook::Creature(other_bullet), Some(at));
+        }
+        let other_right = hand == 1;
+        if let Some(at) = held_item(scene, attacker, other_right).and_then(|i| node_of(scene, i, "bullethook")) {
+            return (Hook::Item { right: other_right }, Some(at));
+        }
+        let fallbacks = if hand == 1 { LEFT_MUZZLE_FALLBACKS } else { RIGHT_MUZZLE_FALLBACKS };
+        for &name in fallbacks {
+            if let Some(at) = node_of(scene, attacker, name) {
+                return (Hook::Creature(name), Some(at));
+            }
+        }
+    }
+    (hook, None)
+}
+
 /// The item in a creature's hand: the visible item instance attached at its "rhand" / "lhand".
 fn held_item(scene: &Scene, creature: usize, right: bool) -> Option<usize> {
     let hand = if right { "rhand" } else { "lhand" };
@@ -669,6 +758,15 @@ impl Scene {
     /// Where an instance's node stands (its model's node of that name, in the world).
     pub(crate) fn node_position(&self, instance: usize, name: &str) -> Option<[f32; 3]> {
         node_of(self, instance, name).and_then(|a| node_world(self, a))
+    }
+
+    /// World-space projectile muzzle origin for a creature's weapon/blaster/hand (`hand`:
+    /// `0` = right, `1` = left, `2` = impact), resolving weapon `bullethook`, creature
+    /// `rbullet`/`lbullet` (with single-blaster droid cross-fallback), and droid/humanoid
+    /// hand/blaster tip nodes so mining droids never fire from model bounding-box center.
+    pub fn creature_muzzle_world(&self, instance: usize, hand: u32) -> Option<[f32; 3]> {
+        let (_, at) = resolve_muzzle_node(self, instance, hand);
+        at.and_then(|a| node_world(self, a))
     }
 
     /// A model for a bolt, a flash or sparks: a pooled one, else a new instance, hidden.
@@ -1170,13 +1268,7 @@ impl Scene {
             return;
         }
         self.fx_res();
-        let has = |s: &Scene, n: &str| node_of(s, attacker, n).is_some();
-        let hook = origin_hook(hand, has(self, "lbullet"), has(self, "rbullet"));
-        let at = match hook {
-            Hook::Creature(n) => node_of(self, attacker, n),
-            Hook::Item { right } => held_item(self, attacker, right).and_then(|i| node_of(self, i, "bullethook")),
-            Hook::None => None,
-        };
+        let (hook, at) = resolve_muzzle_node(self, attacker, hand);
         let start = at.and_then(|a| node_world(self, a)).unwrap_or(origin);
         let Some(table) = self.combat_fx.ammunition.clone() else { return };
         let ammo_row = ammunition(&table, ammo, sniper);
@@ -3004,5 +3096,84 @@ mod tests {
         // 3. Verify 1-line external trigger hook (`trigger_surface_footstep_at_instance`).
         assert!(scene.trigger_surface_footstep_at_instance(player));
         assert!(!scene.drain_water_ripples().is_empty());
+    }
+
+    #[test]
+    fn mining_droids_resolve_blaster_and_hand_muzzles_instead_of_center() {
+        use std::rc::Rc;
+
+        let make_droid = |name: &str, nodes: &[(&str, [f32; 3])]| {
+            let mut src = format!(
+                "newmodel {name}\nbeginmodelgeom {name}\nnode dummy {name}\n  parent NULL\nendnode\n"
+            );
+            for &(n, pos) in nodes {
+                src.push_str(&format!(
+                    "node dummy {n}\n  parent {name}\n  position {} {} {}\nendnode\n",
+                    pos[0], pos[1], pos[2]
+                ));
+            }
+            src.push_str(&format!("endmodelgeom {name}\ndonemodel {name}\n"));
+            Rc::new(
+                tsl_formats::mdl::parse_ascii(src.as_bytes(), tsl_formats::mdl::AsciiOptions::default())
+                    .expect("valid droid ascii mdl"),
+            )
+        };
+        let make_placed = |oid: u32, model: &str, pos: [f32; 3]| crate::area::Placed {
+            kind: ObjectKind::Creature,
+            object: Some(tsl_world::ObjectId(oid)),
+            model: model.into(),
+            position: pos,
+            facing: 0.0,
+            head: None,
+            head_texture: None,
+            texture: None,
+            tweak_colour: None,
+            animation: None,
+            template: model.into(),
+            weapons: Vec::new(),
+            client: None,
+        };
+
+        let mut scene = Scene::blank();
+        // 1. Dual-gun mining droid (c_mk1_drd): distinct rbullet and lbullet muzzle tips.
+        let mk1 = scene.add_instance_for_test(
+            make_droid("c_mk1_drd", &[("rbullet", [0.45, 0.85, 1.15]), ("lbullet", [-0.45, 0.85, 1.15])]),
+            make_placed(101, "c_mk1_drd", [10.0, 20.0, 0.0]),
+            None,
+            false,
+        );
+        // 2. Single-blaster Peragus mining droid (c_drdminesm): only rbullet; off-hand (hand=1)
+        // must cross-fallback to rbullet instead of returning None / bounding-box center!
+        let small = scene.add_instance_for_test(
+            make_droid("c_drdminesm", &[("forearmR", [0.35, 0.40, 0.95]), ("rbullet", [0.40, 0.92, 1.02])]),
+            make_placed(102, "c_drdminesm", [30.0, 40.0, 0.0]),
+            None,
+            false,
+        );
+        // 3. Hookless droid (c_drdmktwo): no rbullet/lbullet, fires from R_FCylndr_02 / L_FCylndr_03.
+        let mktwo = scene.add_instance_for_test(
+            make_droid("c_drdmktwo", &[("R_FCylndr_02", [0.52, 0.78, 1.25]), ("L_FCylndr_03", [-0.52, 0.78, 1.25])]),
+            make_placed(103, "c_drdmktwo", [50.0, 60.0, 0.0]),
+            None,
+            false,
+        );
+        scene.instances[mk1].base = glam::Mat4::from_translation(Vec3::new(10.0, 20.0, 0.0));
+        scene.instances[small].base = glam::Mat4::from_translation(Vec3::new(30.0, 40.0, 0.0));
+        scene.instances[mktwo].base = glam::Mat4::from_translation(Vec3::new(50.0, 60.0, 0.0));
+        scene.update(0.016);
+
+        let near = |a: Option<[f32; 3]>, b: [f32; 3]| {
+            let a = a.expect("muzzle node must resolve");
+            (Vec3::from(a) - Vec3::from(b)).length() < 1e-3
+        };
+        assert!(near(scene.creature_muzzle_world(mk1, 0), [10.45, 20.85, 1.15]));
+        assert!(near(scene.creature_muzzle_world(mk1, 1), [9.55, 20.85, 1.15]));
+        assert!(near(scene.creature_muzzle_world(small, 0), [30.40, 40.92, 1.02]));
+        assert!(
+            near(scene.creature_muzzle_world(small, 1), [30.40, 40.92, 1.02]),
+            "single-blaster mining droid off-hand shot must fall back to rbullet, not center"
+        );
+        assert!(near(scene.creature_muzzle_world(mktwo, 0), [50.52, 60.78, 1.25]));
+        assert!(near(scene.creature_muzzle_world(mktwo, 1), [49.48, 60.78, 1.25]));
     }
 }

@@ -1105,9 +1105,22 @@ pub fn equip(runner: &mut Runner, creature: u32, item: u32, slot: u32) -> bool {
 
 /// on tsl-sim: the actions cleared first when `clear`, then AddUnequipActions(item
 /// invalid, instant) (UNEQUIP_ITEM at the front), run by the action queue.
+/// Repairs any stale `possessor` on a legitimately worn item (e.g. from saves or module
+/// transitions) so `tsl_items::equip::run_unequip` never falsely cancels unequipping to "None",
+/// and falls back directly to `Runner::run_unequip` if a paused/held queue blocked `run_actions`.
 pub fn unequip_with(runner: &mut Runner, creature: u32, item: u32, clear: bool) -> bool {
     if runner.creature_of(creature).is_none() {
         return false;
+    }
+    if let Some(tsl_sim::area::Thing::Creature(c)) = runner
+        .server
+        .area
+        .as_mut()
+        .and_then(|a| a.objects.get_mut(&tsl_world::ObjectId(creature)))
+        && let Some((_, worn)) = c.data.equipment.iter_mut().find(|(_, i)| i.object.id.0 == item)
+        && worn.possessor.0 != creature
+    {
+        worn.possessor = tsl_world::ObjectId(creature);
     }
     if clear {
         runner.clear_all_actions(creature, true);
@@ -1115,6 +1128,10 @@ pub fn unequip_with(runner: &mut Runner, creature: u32, item: u32, clear: bool) 
     runner.queue_mut(creature).add_to_front(kind::UNEQUIP_ITEM, GROUP_NEW, vec![Param::Object(item), Param::Object(INVALID), Param::Int(1), Param::Int(0), Param::Int(0)]);
     resume_attack(runner, creature);
     runner.run_actions(creature, &mut Quiet);
+    let still_worn = menu_data::creature(runner, creature).is_some_and(|c| c.equipment.iter().any(|(_, i)| i.object.id.0 == item));
+    if still_worn {
+        let _ = runner.run_unequip(creature, item, INVALID, 0, 1, 0);
+    }
     menu_data::creature(runner, creature).is_some_and(|c| !c.equipment.iter().any(|(_, i)| i.object.id.0 == item))
 }
 
@@ -1258,10 +1275,26 @@ impl Screen for Equip {
                 Ok(Act::Done)
             }
             gui_menu::EV_UP | gui_menu::EV_DOWN if self.selecting => {
-                let prev = self.hot.or_else(|| gui_menu::selected(w, self.items.list).ok().flatten().map(|(i, _)| i));
+                let prev = gui_menu::selected(w, self.items.list)?.map(|(i, _)| i).or(self.hot);
                 w.tcall(gui_menu::F_PANEL_HANDLE_INPUT, self.p.panel, &[event, 1])?;
                 w.reset_scratch();
-                if let Some((i, _)) = gui_menu::selected(w, self.items.list)? {
+                let mut cur = gui_menu::selected(w, self.items.list)?.map(|(i, _)| i);
+                // Guarantee D-Pad / Left-Stick Up & Down step cleanly onto row 0 ("None") and
+                // every candidate row even when the panel's own handler leaves selection unchanged.
+                if cur == prev && !self.items.shown.is_empty() {
+                    let max_idx = self.items.shown.len() - 1;
+                    let from = prev.unwrap_or(0);
+                    let next = if event == gui_menu::EV_UP {
+                        from.saturating_sub(1)
+                    } else {
+                        (from + 1).min(max_idx)
+                    };
+                    if next != from {
+                        gui_menu::select(w, self.items.list, next as i32)?;
+                        cur = Some(next);
+                    }
+                }
+                if let Some(i) = cur {
                     if prev != Some(i)
                         && let Some(old) = prev
                     {
@@ -2066,5 +2099,54 @@ pub(crate) mod tests {
             "3-6",
             "swapping from Bowcaster to bare fists must display authentic unarmed damage (3-6), never 2-11"
         );
+    }
+
+    /// Regression for Entry #103 #1 (Cannot Unequip Gear):
+    /// 1. A worn item carrying a stale `possessor` (from saves or cross-module transfers) must
+    ///    still unequip cleanly via `unequip_with` and return to party inventory.
+    /// 2. In the Equip choosing view, stepping Up to row 0 ("None") and pressing Gamepad `A`
+    ///    (`EV_ACCEPT`) or clicking `BTN_EQUIP` must unequip the worn item cleanly.
+    #[test]
+    fn unequip_to_none_works_with_stale_possessor_via_pad_and_button() {
+        let Some((mut w, mut r, player, mut menu)) = setup_at("__REDEMPTION_TEST_SAVES__/301NAR-party", "301nar") else { return };
+        menu.open(&mut w, &mut r, &player, Some(ScreenId::Equip)).expect("open");
+        let me = menu_data::party(&r)[0];
+        let worn_id = right(&r, me).expect("right-hand weapon equipped");
+
+        // Corrupt the worn item's possessor to a stale pre-transition ObjectId (not INVALID and not `me`),
+        // which previously caused `tsl_items::equip::run_unequip` to silently cancel unequipping!
+        if let Some(tsl_sim::area::Thing::Creature(c)) = r.server.area.as_mut().and_then(|a| a.objects.get_mut(&tsl_world::ObjectId(me)))
+            && let Some((_, it)) = c.data.equipment.iter_mut().find(|(_, i)| i.object.id.0 == worn_id)
+        {
+            it.possessor = tsl_world::ObjectId(0x0000_9999);
+        }
+
+        // Open right-hand slot choosing view -> starts on row 1 (worn item), step Up to row 0 ("None"),
+        // then press EV_ACCEPT (Gamepad A / Enter) to unequip!
+        assert!(menu.click_control(&mut w, &mut r, &player, "BTN_INV_WEAP_R").expect("click slot"));
+        menu.input(&mut w, &mut r, &player, crate::gui_menu::EV_UP).expect("up to None");
+        menu.input(&mut w, &mut r, &player, crate::gui_menu::EV_ACCEPT).expect("accept None");
+        assert_eq!(
+            right(&r, me),
+            None,
+            "selecting None and pressing EV_ACCEPT must unequip worn gear even with stale possessor"
+        );
+        assert!(
+            r.server.party.items.iter().any(|i| i.object.id.0 == worn_id),
+            "unequipped item must return to party inventory"
+        );
+
+        // Re-equip the weapon, corrupt possessor again, and verify clicking row 0 + BTN_EQUIP also unequips!
+        assert!(equip(&mut r, me, worn_id, 0x10));
+        if let Some(tsl_sim::area::Thing::Creature(c)) = r.server.area.as_mut().and_then(|a| a.objects.get_mut(&tsl_world::ObjectId(me)))
+            && let Some((_, it)) = c.data.equipment.iter_mut().find(|(_, i)| i.object.id.0 == worn_id)
+        {
+            it.possessor = tsl_world::ObjectId(0);
+        }
+        menu.frame(&mut w, &mut r, &player).expect("refresh");
+        assert!(menu.click_control(&mut w, &mut r, &player, "BTN_INV_WEAP_R").expect("click slot 2"));
+        menu.input(&mut w, &mut r, &player, crate::gui_menu::EV_UP).expect("up to None 2");
+        assert!(menu.click_control(&mut w, &mut r, &player, "BTN_EQUIP").expect("click BTN_EQUIP"));
+        assert_eq!(right(&r, me), None, "clicking BTN_EQUIP on None must unequip worn gear");
     }
 }

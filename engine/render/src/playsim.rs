@@ -18,6 +18,8 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use glam::Vec3;
 use tsl_nwscript::commands::INVALID;
@@ -287,6 +289,24 @@ pub struct PlaySim {
     pub(crate) telos: crate::telos_runtime::TelosOverhaulRuntime,
 }
 
+/// Vanilla `CClientExoApp::StartServices` seeds the CRT RNG from `GetTickCount()` so every live
+/// playthrough rolls fresh dice instead of repeating a fixed `0` sequence (Entry #105).
+fn entropy_seed() -> u32 {
+    static COUNTER: AtomicU64 = AtomicU64::new(1);
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0u128, |d| d.as_nanos());
+    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let mut x = (nanos as u64)
+        ^ ((nanos >> 64) as u64).rotate_left(17)
+        ^ (u64::from(std::process::id()).wrapping_mul(0x9e37_79b9_7f4a_7c15))
+        ^ seq.wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    // SplitMix64 finalizer for crisp bit dispersion on adjacent millisecond calls.
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    x ^= x >> 31;
+    let seed = (x as u32) ^ ((x >> 32) as u32);
+    if seed == 0 { 1 } else { seed }
+}
+
 impl PlaySim {
     /// Synthetic `PlaySim` constructor for unit tests in sibling modules (`hud_frame::tests`).
     #[cfg(test)]
@@ -384,12 +404,10 @@ impl PlaySim {
     }
 
     fn with_server(game: &Path, mut server: Server, save: Option<&Path>, scene: &Scene, pc_instance: Option<usize>, client: bool, seed: Option<u32>) -> Result<PlaySim, String> {
-        // --seed: rand's seed is written once, before the first frame (the load's scripts already draw from it). the engine
-        // seeds the game thread's CRT seed from a clock, GetTickCount, in CClientExoApp::StartServices ( call
-        // srand ); no value is the game's, so none is given unless the player of this run asks for one.
-        if let Some(seed) = seed {
-            server.rand_seed = seed;
-        }
+        // --seed: deterministic seed when explicitly provided; otherwise mirror vanilla KOTOR II's
+        // `CClientExoApp::StartServices` `srand(GetTickCount())` with non-zero wall-clock entropy
+        // so live playthroughs never replay identical RNG sequences (Entry #105).
+        server.rand_seed = seed.unwrap_or_else(entropy_seed);
         let pack_mounted = Self::pack_mounted_for(scene);
         server.classic_vanilla_only = !pack_mounted;
         let defs = tsl_sim::script::definitions(game)?;
@@ -2730,6 +2748,148 @@ impl PlaySim {
         whole
     }
 
+    /// Whether Redeemed Action Combat currently owns live creature-vs-creature combat in this area
+    /// (excluding turret/swoop minigames and active dialogue/cutscene sequences).
+    fn redeemed_owns_live_combat(&self) -> bool {
+        if !self.redeemed_live_active || self.runner.server.area_header.has_mini_game != 0 {
+            return false;
+        }
+        let in_dialog = self.runner.server.dialogue.gui_state != 0
+            || (self.runner.server.dialogue.gui_owner != 0 && self.runner.server.dialogue.gui_owner != INVALID)
+            || self.runner.server.cutscene.camera_mode != 0;
+        !in_dialog
+    }
+
+    /// Suppresses colliding classic `tsl-sim` turn-based creature-vs-creature combat rounds and
+    /// `in_combat` flags while Redeemed Action Combat is live (e.g. when a Peragus terminal
+    /// activates an allied/patrolling mining or repair droid alongside hostile droids), while
+    /// strictly preserving door/placeable Bash actions!
+    fn suppress_classic_combat_for_redeemed(&mut self) {
+        use tsl_nwscript::commands::actions::kind;
+        if !self.redeemed_owns_live_combat() {
+            return;
+        }
+        let Some(area) = self.runner.server.area.as_ref() else {
+            return;
+        };
+        let is_door_or_placeable = |tid: u32| -> bool {
+            tid != INVALID
+                && matches!(
+                    area.objects.get(&ObjectId(tid)),
+                    Some(Thing::Door(_) | Thing::Placeable(_))
+                )
+        };
+        let creature_ids: Vec<u32> = area
+            .list
+            .iter()
+            .filter_map(|oid| match area.objects.get(oid) {
+                Some(Thing::Creature(_)) => Some(oid.0),
+                _ => None,
+            })
+            .collect();
+
+        // First collect per-creature combat action status while `area` is borrowed immutably.
+        let mut to_clear: Vec<(u32, bool)> = Vec::new();
+        for id in creature_ids {
+            let has_bash_round = area
+                .creature(ObjectId(id))
+                .is_some_and(|c| c.data.combat_round.actions.iter().any(|a| is_door_or_placeable(a.target)));
+            let has_bash_queue = self.runner.server.state(id).is_some_and(|s| {
+                s.actions.nodes.iter().any(|n| {
+                    matches!(n.kind, kind::ATTACK | kind::COMBAT) && is_door_or_placeable(n.object(0))
+                })
+            });
+            let bashing_object = has_bash_round || has_bash_queue;
+            let has_classic_creature_round = area
+                .creature(ObjectId(id))
+                .is_some_and(|c| c.data.combat_round.actions.iter().any(|a| !is_door_or_placeable(a.target)));
+            let has_classic_queue = self.runner.server.state(id).is_some_and(|s| {
+                s.actions.nodes.iter().any(|n| {
+                    matches!(n.kind, kind::WAIT_FOR_END_OF_ROUND)
+                        || (matches!(n.kind, kind::ATTACK | kind::COMBAT) && !is_door_or_placeable(n.object(0)))
+                })
+            });
+            let in_classic_combat = tsl_sim::combat::in_combat(&self.runner, id);
+            if has_classic_creature_round || has_classic_queue || (in_classic_combat && !bashing_object) {
+                to_clear.push((id, bashing_object));
+            }
+        }
+
+        for (id, bashing_object) in to_clear {
+            let door_or_plc_targets: HashSet<u32> = self
+                .runner
+                .server
+                .area
+                .as_ref()
+                .and_then(|a| a.creature(ObjectId(id)))
+                .map(|c| {
+                    c.data
+                        .combat_round
+                        .actions
+                        .iter()
+                        .map(|act| act.target)
+                        .filter(|&tid| {
+                            tid != INVALID
+                                && matches!(
+                                    self.runner.server.area.as_ref().and_then(|a| a.objects.get(&ObjectId(tid))),
+                                    Some(Thing::Door(_) | Thing::Placeable(_))
+                                )
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+
+            if let Some(st) = self.runner.server.state(id)
+                && !st.actions.nodes.is_empty()
+            {
+                let keep_targets: HashSet<u32> = st
+                    .actions
+                    .nodes
+                    .iter()
+                    .filter(|n| matches!(n.kind, kind::ATTACK | kind::COMBAT))
+                    .map(|n| n.object(0))
+                    .filter(|&tid| {
+                        tid != INVALID
+                            && matches!(
+                                self.runner.server.area.as_ref().and_then(|a| a.objects.get(&ObjectId(tid))),
+                                Some(Thing::Door(_) | Thing::Placeable(_))
+                            )
+                    })
+                    .collect();
+                self.runner.server.state_mut(id).actions.nodes.retain(|n| {
+                    if n.kind == kind::WAIT_FOR_END_OF_ROUND {
+                        return false;
+                    }
+                    if matches!(n.kind, kind::ATTACK | kind::COMBAT) {
+                        return keep_targets.contains(&n.object(0));
+                    }
+                    true
+                });
+            }
+
+            if let Some(area) = self.runner.server.area.as_mut()
+                && let Some(Thing::Creature(c)) = area.objects.get_mut(&ObjectId(id))
+            {
+                c.data.combat_round.actions.retain(|a| door_or_plc_targets.contains(&a.target));
+                if !bashing_object {
+                    c.data.combat_round.taken = None;
+                    c.data.combat_round.set(0xa84, 4, 0);
+                    c.data.combat_round.set(0xaa8, 4, 0);
+                    let clear_field = |fields: &mut Vec<(u16, u32)>, off: u16, val: u32| {
+                        if let Some(f) = fields.iter_mut().find(|f| f.0 == off) {
+                            f.1 = val;
+                        } else if val != 0 {
+                            fields.push((off, val));
+                        }
+                    };
+                    clear_field(&mut c.data.combat_round.creature_fields, tsl_combat::creature_field::IN_COMBAT.0, 0);
+                    clear_field(&mut c.data.combat_round.creature_fields, tsl_combat::creature_field::LAST_ATTACK_TARGET.0, INVALID);
+                    clear_field(&mut c.data.combat_round.creature_fields, tsl_combat::creature_field::SECOND_TARGET.0, INVALID);
+                }
+            }
+        }
+    }
+
     /// One frame of the simulation, the scene following it.
     pub fn frame(&mut self, dt: f32, scene: &mut Scene) {
         static WALK_PROF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
@@ -2747,7 +2907,9 @@ impl PlaySim {
         if crate::coop::is_guest() {
             self.runner.frame_paused(dt_us, &mut self.lenient);
         } else {
+            self.suppress_classic_combat_for_redeemed();
             self.runner.frame(dt_us, &mut self.lenient);
+            self.suppress_classic_combat_for_redeemed();
         }
         let ts2 = prof.then(std::time::Instant::now);
         crate::coop::after_runner_frame(self, dt);
@@ -3626,6 +3788,13 @@ impl PlaySim {
         // dispatch table : client_update.rs); the server's pick of each attack's row (asked of the attacker's client creature)
         // is kept for them, and neither the rounds nor a swing alone are played from the server's side here.
         let client_rounds = self.client.is_some();
+        let suppress_classic_fx = self.redeemed_owns_live_combat();
+        let target_is_object = |tid: u32| -> bool {
+            matches!(
+                self.runner.server.area.as_ref().and_then(|a| a.objects.get(&ObjectId(tid))),
+                Some(Thing::Door(_) | Thing::Placeable(_))
+            )
+        };
         if let Some(side) = self.client.as_mut() {
             for &(attacker, row, ms) in &picks {
                 if row > 0 {
@@ -3634,6 +3803,9 @@ impl PlaySim {
             }
         }
         for round in combat.rounds.iter().filter(|_| !client_rounds) {
+            if suppress_classic_fx && !round.attacks.iter().any(|a| target_is_object(a.target.server().raw())) {
+                continue;
+            }
             let Some(instance) = self.instance_of(round.attacker) else { continue };
             let Some(&(_, row, _)) = picks.iter().rev().find(|p| p.0 == round.attacker && p.1 > 0) else { continue };
             with_round.push(round.attacker);
@@ -3646,7 +3818,7 @@ impl PlaySim {
             let instance_of = |id: u32| self.instance_of_object(id);
             scene.client_attack_round(instance, round.animation, row as u16, &attacks, &appearance_of, &instance_of);
         }
-        for (attacker, row, ms) in picks.into_iter().filter(|_| !client_rounds) {
+        for (attacker, row, ms) in picks.into_iter().filter(|_| !client_rounds && !suppress_classic_fx) {
             if let Some(instance) = self.instance_of(attacker)
                 && row > 0
                 && !with_round.contains(&attacker)
@@ -3656,6 +3828,9 @@ impl PlaySim {
         }
         let pc_at = self.position(self.pc);
         for s in &combat.shots {
+            if suppress_classic_fx && !target_is_object(s.target) {
+                continue;
+            }
             // : only players within 250 m of where the bolt starts or lands.
             let far = |p: [f32; 3]| pc_at.is_some_and(|c| c.distance_squared(Vec3::from(p)) > 62500.0);
             if far(s.origin) && far(s.point) {
@@ -3882,7 +4057,7 @@ impl PlaySim {
                 .or_else(|| by_update.then(|| scene.client_last_server(instance).map(u32::from)).flatten());
             let running = state.map(|s| s.motion.running);
             if self.client.is_none() {
-                scene.client_combat(instance, tsl_sim::combat::in_combat(&self.runner, id));
+                scene.client_combat(instance, !suppress_classic_fx && tsl_sim::combat::in_combat(&self.runner, id));
             }
             scene.client_facing_view(instance, self.facing_view(id));
             // A party member in the follow mode (the follow action, movement state 3) at place 1
@@ -4190,7 +4365,7 @@ impl PlaySim {
             && self.pc != INVALID
         {
             if self.client.is_none() {
-                scene.client_combat(instance, tsl_sim::combat::in_combat(&self.runner, self.pc));
+                scene.client_combat(instance, !self.redeemed_owns_live_combat() && tsl_sim::combat::in_combat(&self.runner, self.pc));
             }
             scene.client_movement_state(instance, self.runner.server.state(self.pc).map(|s| s.motion.movement_state));
             self.player_animation(scene, instance);
@@ -4244,7 +4419,7 @@ impl PlaySim {
                 };
                 let by_update = self.client.is_some()
                     && changed.is_some_and(|a| matches!(a, 0x2716 | 0x2718 | 0x27ac) || tsl_render::client_update::brings_attacks(a as u16));
-                if let Some(a) = changed.filter(|_| !by_update) {
+                if let Some(a) = changed.filter(|&a| !by_update && a != 0x275b) {
                     scene.client_sync(instance, a as u16, 1.0);
                 }
             }
@@ -5501,12 +5676,13 @@ mod tests {
             let seed = sim.runner.server.rand_seed;
             (seed, tsl_nwscript::commands::random::rand_step(seed).1)
         };
-        let (one, two, one_again, none, zero) = (first(Some(1)), first(Some(2)), first(Some(1)), first(None), first(Some(0)));
+        let (one, two, one_again, none_a, none_b) = (first(Some(1)), first(Some(2)), first(Some(1)), first(None), first(None));
         assert_ne!(one.0, two.0, "seeds 1 and 2 start different seeds");
         assert_ne!(one.1, two.1, "seeds 1 and 2 give different first draws");
-        assert_eq!(one, one_again, "the same seed gives the same start");
-        assert_eq!(none, zero, "no --seed is the load's 0: today's dice");
-        assert_ne!(none, one, "a seed moves the start");
+        assert_eq!(one, one_again, "the same explicit seed gives the same deterministic start");
+        assert_ne!(none_a.0, 0, "unseeded live runs must seed from entropy, never frozen 0 (Entry #105)");
+        assert_ne!(none_b.0, 0, "unseeded live runs must seed from entropy, never frozen 0 (Entry #105)");
+        assert_ne!(none_a.0, none_b.0, "consecutive unseeded runs must draw distinct entropy seeds");
     }
 
     /// Verifies `bootstrap_redeemed_party` and `redeemed_sim_snapshot` invariants on a live KOTOR II module:
@@ -7908,6 +8084,116 @@ mod tests {
         assert!(
             scene.instances[door_inst].sight.visible,
             "pr_tel_ring_dr must have sight.visible = true"
+        );
+    }
+
+    /// Regression for Entry #87 #1: when a Peragus console activates a patrolling/allied droid
+    /// while Redeemed Action Combat is live, classic `tsl-sim` creature-vs-creature combat rounds
+    /// and `in_combat` must be suppressed so they never collide with Redeemed combat, while
+    /// door/placeable Bash actions remain untouched!
+    #[test]
+    fn activated_droid_classic_combat_is_suppressed_while_redeemed_live_is_active() {
+        use tsl_nwscript::commands::actions::kind;
+        use tsl_sim::actions::Param;
+        let Some(game) = install() else { return };
+        let Ok(mut res) = Resources::new(&game, Some("101per"), tsl_render::resources::DEFAULT_TEXTURE_PACK) else { return };
+        let area = Area::load(&mut res, "101per", true).unwrap();
+        let scene = Scene::build(&mut res, &area, 0.0);
+        let mut sim = PlaySim::new_seeded(&game, None, "101per", &scene, None, false, Some(7)).unwrap();
+        sim.redeemed_live_active = true;
+        sim.runner.server.dialogue.gui_state = 0;
+        sim.runner.server.dialogue.gui_owner = INVALID;
+        sim.runner.server.cutscene.camera_mode = 0;
+
+        let pc = sim.pc;
+        let droid_id = 0x7001_0010u32;
+        let hostile_id = 0x7001_0011u32;
+        let door_id = sim
+            .runner
+            .server
+            .area
+            .as_ref()
+            .unwrap()
+            .list
+            .iter()
+            .find_map(|oid| match sim.runner.server.area.as_ref()?.objects.get(oid) {
+                Some(Thing::Door(_)) => Some(oid.0),
+                _ => None,
+            })
+            .expect("101per door");
+
+        if let Some(area) = sim.runner.server.area.as_mut() {
+            for (cid, tag) in [(droid_id, b"per_console_drd".as_slice()), (hostile_id, b"per_mine_drd".as_slice())] {
+                let mut cr = tsl_world::Creature::new(ObjectId(cid));
+                cr.object.tag = tag.to_vec();
+                cr.object.current_hp = 30;
+                cr.object.max_hp = 30;
+                cr.combat_round.actions.push_back(tsl_world::round::RoundAction {
+                    target: if cid == droid_id { hostile_id } else { droid_id },
+                    ..Default::default()
+                });
+                cr.combat_round.creature_fields.push((tsl_combat::creature_field::IN_COMBAT.0, 1));
+                area.list.push(ObjectId(cid));
+                area.objects.insert(
+                    ObjectId(cid),
+                    Thing::Creature(Box::new(tsl_sim::area::Creature {
+                        data: cr,
+                        pathfind: tsl_walkmesh::Walker::new(cid, 0.4, 0.4, 1.8),
+                    })),
+                );
+            }
+            // Give the PC a classic door-bash attack action to prove non-creature Bash survives!
+            if !area.objects.contains_key(&ObjectId(pc)) {
+                let mut cr = tsl_world::Creature::new(ObjectId(pc));
+                cr.object.tag = b"PLAYER".to_vec();
+                cr.object.current_hp = 50;
+                cr.object.max_hp = 50;
+                area.list.push(ObjectId(pc));
+                area.objects.insert(
+                    ObjectId(pc),
+                    Thing::Creature(Box::new(tsl_sim::area::Creature {
+                        data: cr,
+                        pathfind: tsl_walkmesh::Walker::new(pc, 0.4, 0.4, 1.8),
+                    })),
+                );
+            }
+            if let Some(Thing::Creature(p)) = area.objects.get_mut(&ObjectId(pc)) {
+                p.data.combat_round.actions.push_back(tsl_world::round::RoundAction {
+                    target: door_id,
+                    ..Default::default()
+                });
+                p.data.combat_round.creature_fields.push((tsl_combat::creature_field::IN_COMBAT.0, 1));
+            }
+        }
+        sim.runner.queue_mut(droid_id).add(kind::ATTACK, 1, vec![Param::Object(hostile_id)]);
+        sim.runner.queue_mut(droid_id).add(kind::WAIT_FOR_END_OF_ROUND, 1, Vec::new());
+        sim.runner.queue_mut(pc).add(kind::ATTACK, 2, vec![Param::Object(door_id)]);
+
+        sim.suppress_classic_combat_for_redeemed();
+
+        assert!(
+            !tsl_sim::combat::in_combat(&sim.runner, droid_id),
+            "activated console droid classic in_combat must be cleared under Redeemed combat"
+        );
+        assert!(
+            !tsl_sim::combat::in_combat(&sim.runner, hostile_id),
+            "hostile droid classic in_combat must be cleared under Redeemed combat"
+        );
+        assert!(
+            sim.runner.creature_of(droid_id).unwrap().data.combat_round.actions.is_empty(),
+            "activated droid classic creature-vs-creature round actions must be cleared"
+        );
+        assert!(
+            sim.runner.server.state(droid_id).unwrap().actions.nodes.is_empty(),
+            "activated droid classic ATTACK/WAIT_FOR_END_OF_ROUND queue nodes must be stripped"
+        );
+        assert!(
+            sim.runner.creature_of(pc).unwrap().data.combat_round.actions.iter().any(|a| a.target == door_id),
+            "PC door-bash round action must be preserved"
+        );
+        assert!(
+            sim.runner.server.state(pc).unwrap().actions.nodes.iter().any(|n| n.kind == kind::ATTACK && n.object(0) == door_id),
+            "PC door-bash ATTACK action must be preserved"
         );
     }
 }
