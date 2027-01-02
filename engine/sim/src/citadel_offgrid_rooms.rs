@@ -797,6 +797,78 @@ fn pick_walkable_mat(walkmesh: &tsl_walkmesh::Area) -> u32 {
     }
 }
 
+/// Collects all boundary half-edges (`adjs[fi][side] < 0`) and chains them head-to-tail into
+/// cyclically ordered closed perimeter loops (`edge[i].v == edge[next].u`), recording each loop's
+/// cumulative end index in `perimeters`.
+///
+/// `tsl_walkmesh::RoomMesh::perimeter_crossings` walks each perimeter loop by connecting
+/// `edge_start(e) -> edge_start(next)`. Unchained edges create phantom diagonal chords across the
+/// room interior that make `clip_segment` / `test_direct_line` return `Blocked` / `OffWalkmesh` on
+/// valid walkable floors. Any pre-populated `transition` values in `edges` are preserved by edge
+/// id; unmatched boundary edges default to `-1`.
+pub fn chain_walkmesh_perimeter_edges(
+    faces: &[[u32; 3]],
+    adjs: &[[i32; 3]],
+    edges: &mut Vec<tsl_formats::bwm::PerimeterEdge>,
+    perimeters: &mut Vec<u32>,
+) {
+    let saved_transitions: Vec<(u32, i32)> = edges
+        .iter()
+        .filter(|e| e.transition >= 0)
+        .map(|e| (e.edge, e.transition))
+        .collect();
+    edges.clear();
+    perimeters.clear();
+
+    let mut boundary: Vec<(u32, u32, u32, i32)> = Vec::new();
+    let f_cnt = faces.len().min(adjs.len());
+    for fi in 0..f_cnt {
+        for side in 0..3 {
+            if adjs[fi][side] < 0 {
+                let u = faces[fi][side];
+                let v = faces[fi][(side + 1) % 3];
+                let edge_id = (fi * 3 + side) as u32;
+                let transition = saved_transitions
+                    .iter()
+                    .find(|&&(id, _)| id == edge_id)
+                    .map_or(-1, |&(_, t)| t);
+                boundary.push((u, v, edge_id, transition));
+            }
+        }
+    }
+
+    let mut used = vec![false; boundary.len()];
+    for start_idx in 0..boundary.len() {
+        if used[start_idx] {
+            continue;
+        }
+        used[start_idx] = true;
+        let (loop_start_u, mut cur_v, edge_id, transition) = boundary[start_idx];
+        edges.push(tsl_formats::bwm::PerimeterEdge {
+            edge: edge_id,
+            transition,
+        });
+        while cur_v != loop_start_u {
+            let next_idx = boundary
+                .iter()
+                .enumerate()
+                .find(|&(j, &(u, _, _, _))| !used[j] && u == cur_v)
+                .map(|(j, _)| j);
+            let Some(j) = next_idx else {
+                break;
+            };
+            used[j] = true;
+            let (_, next_v, next_edge, next_tr) = boundary[j];
+            edges.push(tsl_formats::bwm::PerimeterEdge {
+                edge: next_edge,
+                transition: next_tr,
+            });
+            cur_v = next_v;
+        }
+        perimeters.push(edges.len() as u32);
+    }
+}
+
 fn finalize_room_walkmesh(
     room_name: &str,
     vertices: Vec<[f32; 3]>,
@@ -810,7 +882,6 @@ fn finalize_room_walkmesh(
     let distances = vec![-z; f_cnt];
 
     let mut adjacency = vec![[-1i32; 3]; f_cnt];
-    let mut edges = Vec::new();
     for fi in 0..f_cnt {
         for side in 0..3 {
             let u = faces[fi][side];
@@ -828,15 +899,11 @@ fn finalize_room_walkmesh(
                 }
             }
             adjacency[fi][side] = found;
-            if found < 0 {
-                edges.push(tsl_formats::bwm::PerimeterEdge {
-                    edge: (fi * 3 + side) as u32,
-                    transition: -1,
-                });
-            }
         }
     }
-    let perimeters = vec![edges.len() as u32];
+    let mut edges = Vec::new();
+    let mut perimeters = Vec::new();
+    chain_walkmesh_perimeter_edges(&faces, &adjacency, &mut edges, &mut perimeters);
     let mut all_indices: Vec<usize> = (0..f_cnt).collect();
     let mut aabbs = Vec::with_capacity(f_cnt * 2);
     let aabb_root = build_3d_aabb_tree(&faces, &vertices, &mut all_indices, &mut aabbs) as u32;
@@ -2729,5 +2796,166 @@ mod tests {
                 assert!(r.server.states.get(&cid).is_some_and(|s| s.spawned && s.commandable));
             }
         }
+    }
+
+    fn assert_walkmesh_perimeter_cycles_closed(room_name: &str, wm: &tsl_formats::bwm::Walkmesh) {
+        assert!(!wm.edges.is_empty(), "{room_name}: missing perimeter edges");
+        assert!(!wm.perimeters.is_empty(), "{room_name}: missing perimeter loop ends");
+        assert_eq!(
+            *wm.perimeters.last().unwrap() as usize,
+            wm.edges.len(),
+            "{room_name}: final perimeter end must match total edge count"
+        );
+        let mut loop_start = 0usize;
+        for &end in &wm.perimeters {
+            let loop_end = end as usize;
+            assert!(loop_end > loop_start + 2, "{room_name}: degenerate loop {loop_start}..{loop_end}");
+            for idx in loop_start..loop_end {
+                let next = if idx + 1 == loop_end { loop_start } else { idx + 1 };
+                let e_cur = wm.edges[idx].edge as usize;
+                let e_nxt = wm.edges[next].edge as usize;
+                let v_cur = wm.faces[e_cur / 3][(e_cur % 3 + 1) % 3];
+                let u_nxt = wm.faces[e_nxt / 3][e_nxt % 3];
+                assert_eq!(
+                    v_cur, u_nxt,
+                    "{room_name}: broken perimeter chain at edge {idx}->{next} (v={v_cur} != u={u_nxt})"
+                );
+                assert!(
+                    wm.adjacency[e_cur / 3][e_cur % 3] < 0,
+                    "{room_name}: interior edge {e_cur} placed on perimeter"
+                );
+            }
+            loop_start = loop_end;
+        }
+    }
+
+    #[test]
+    fn offgrid_walkmesh_perimeters_chain_cyclically_and_allow_unobstructed_direct_line() {
+        let mut wm_area = tsl_walkmesh::test_mesh::two_rooms();
+        append_offgrid_rooms_walkmesh(&mut wm_area);
+
+        // 1. Verify exact cyclic head-to-tail perimeter chaining across ALL 4 off-grid rooms
+        //    (single-zone Mod 099/118 AND 2-zone welded Mod 132/063 with zero diagonal chords!).
+        for (room, expected_edges, pts) in [
+            (
+                OffgridModuleRoom::Mod099,
+                4usize,
+                [MOD099_ENTRY_POS, MOD099_ANCHOR, MOD099_NPC_POS, MOD099_TERM_POS, MOD099_LAUNCH_POS],
+            ),
+            (
+                OffgridModuleRoom::Mod118,
+                4usize,
+                [MOD118_ENTRY_POS, MOD118_ANCHOR, MOD118_NPC_POS, MOD118_TERM_POS, MOD118_LAUNCH_POS],
+            ),
+            (
+                OffgridModuleRoom::Mod132,
+                10usize,
+                [MOD132_ENTRY_POS, MOD132_ANCHOR, MOD132_NPC_POS, MOD132_TERM_POS, MOD132_LAUNCH_POS],
+            ),
+            (
+                OffgridModuleRoom::Mod063,
+                10usize,
+                [MOD063_ENTRY_POS, MOD063_ANCHOR, MOD063_NPC_POS, MOD063_TERM_POS, MOD063_LAUNCH_POS],
+            ),
+        ] {
+            let name = room.room_name();
+            let room_idx = wm_area
+                .rooms
+                .iter()
+                .position(|r| r.model.as_str().eq_ignore_ascii_case(name))
+                .expect("offgrid room appended");
+            let wm = wm_area.rooms[room_idx].walkmesh.as_ref().expect("room walkmesh");
+            assert_eq!(wm.edges.len(), expected_edges, "{name} expected {expected_edges} boundary edges");
+            assert_eq!(wm.perimeters, vec![expected_edges as u32], "{name} expected single closed loop");
+            assert_walkmesh_perimeter_cycles_closed(name, wm);
+
+            // Verify RoomMesh::clip_segment reports `inside == true` at the room's entry, anchor,
+            // NPC, terminal, and launch deck coordinates!
+            let rmesh = wm_area.room_mesh(room_idx).expect("RoomMesh");
+            for pt in pts {
+                let clipped = rmesh.clip_segment(pt, pt).expect("point clip");
+                assert!(
+                    clipped.inside,
+                    "{name}: RoomMesh::clip_segment({pt:?}) returned outside (broken perimeter!)"
+                );
+            }
+        }
+
+        // 2. Verify full unobstructed `tsl_walkmesh::Area::test_direct_line` traversal across
+        //    every interior pair & cross-zone seam in Mod 099, 118, 132, and 063!
+        let walks: [(&str, [f32; 3], [f32; 3]); 14] = [
+            // Mod 099
+            ("099 entry->npc", MOD099_ENTRY_POS, MOD099_NPC_POS),
+            ("099 entry->term", MOD099_ENTRY_POS, MOD099_TERM_POS),
+            ("099 entry->launch", MOD099_ENTRY_POS, MOD099_LAUNCH_POS),
+            ("099 sw->ne diag", [-249.0, -168.0, OFFGRID_Z], [-231.0, -150.0, OFFGRID_Z]),
+            // Mod 118
+            ("118 entry->npc", MOD118_ENTRY_POS, MOD118_NPC_POS),
+            ("118 entry->launch", MOD118_ENTRY_POS, MOD118_LAUNCH_POS),
+            ("118 nw->se diag", [-249.0, 219.0, OFFGRID_Z], [-231.0, 201.0, OFFGRID_Z]),
+            // Mod 132 (2-zone welded: South Command Deck -> North Patrol Gantry Bay)
+            ("132 entry->npc", MOD132_ENTRY_POS, MOD132_NPC_POS),
+            ("132 entry->term", MOD132_ENTRY_POS, MOD132_TERM_POS),
+            ("132 cross-zone entry->launch", MOD132_ENTRY_POS, MOD132_LAUNCH_POS),
+            ("132 z2 west->east apron", [228.0, 218.0, OFFGRID_Z], [252.0, 218.0, OFFGRID_Z]),
+            // Mod 063 (2-zone welded: Wide South Bonded Vault -> Narrow North Stasis Lab)
+            ("063 entry->npc", MOD063_ENTRY_POS, MOD063_NPC_POS),
+            ("063 z1 west->east vault", [348.0, -164.0, OFFGRID_Z], [372.0, -164.0, OFFGRID_Z]),
+            ("063 cross-zone entry->launch", MOD063_ENTRY_POS, MOD063_LAUNCH_POS),
+        ];
+        for (lbl, start, end) in walks {
+            let verdict = wm_area
+                .test_direct_line(start, end, 0.4, 1.8)
+                .expect("test_direct_line");
+            assert_eq!(
+                verdict,
+                tsl_walkmesh::DirectLine::Clear,
+                "{lbl}: expected DirectLine::Clear from {start:?} to {end:?}, got {verdict:?}"
+            );
+        }
+
+        // 3. Verify `chain_walkmesh_perimeter_edges` handles multi-loop meshes (outer loop +
+        //    inner hole) AND preserves explicit transition ids!
+        let donut_faces: Vec<[u32; 3]> = vec![
+            // Bottom ring strip (outer 0-1, inner 4-5)
+            [0, 1, 5], [0, 5, 4],
+            // Right ring strip (outer 1-2, inner 5-6)
+            [1, 2, 6], [1, 6, 5],
+            // Top ring strip (outer 2-3, inner 6-7)
+            [2, 3, 7], [2, 7, 6],
+            // Left ring strip (outer 3-0, inner 7-4)
+            [3, 0, 4], [3, 4, 7],
+        ];
+        let f_cnt = donut_faces.len();
+        let mut donut_adj = vec![[-1i32; 3]; f_cnt];
+        for fi in 0..f_cnt {
+            for side in 0..3 {
+                let u = donut_faces[fi][side];
+                let v = donut_faces[fi][(side + 1) % 3];
+                'find_adj: for fj in 0..f_cnt {
+                    if fj == fi {
+                        continue;
+                    }
+                    for sj in 0..3 {
+                        if donut_faces[fj][sj] == v && donut_faces[fj][(sj + 1) % 3] == u {
+                            donut_adj[fi][side] = (fj * 3 + sj) as i32;
+                            break 'find_adj;
+                        }
+                    }
+                }
+            }
+        }
+        let mut d_edges = vec![tsl_formats::bwm::PerimeterEdge {
+            edge: 0, // outer bottom edge 0->1
+            transition: 7,
+        }];
+        let mut d_perims = Vec::new();
+        chain_walkmesh_perimeter_edges(&donut_faces, &donut_adj, &mut d_edges, &mut d_perims);
+        assert_eq!(d_perims, vec![4, 8], "donut mesh must produce 2 closed 4-edge loops");
+        assert_eq!(
+            d_edges.iter().find(|e| e.edge == 0).map(|e| e.transition),
+            Some(7),
+            "existing edge transition must be preserved across chaining"
+        );
     }
 }

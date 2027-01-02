@@ -513,7 +513,13 @@ impl Screen for Map {
     }
 
     fn opened(&mut self, w: &mut MemWorld<ResHost>, cx: &mut Ctx) -> Res<()> {
-        let area = menu_data::loc_text(&w.host, &cx.runner.server.area_header.name);
+        let in_m074 = crate::map_hider::runner_in_module_074(cx.runner);
+        let area = if in_m074 {
+            crate::map_hider::ensure_m074_minimap_texture(w);
+            b"Citadel Station - Module 074 Hangar".to_vec()
+        } else {
+            menu_data::loc_text(&w.host, &cx.runner.server.area_header.name)
+        };
         gui_menu::set_text(w, &self.p, "LBL_Area", &area)?;
         let entry = cx.runner.server.module.entry_area.trim();
         let module = if entry.is_empty() {
@@ -522,9 +528,13 @@ impl Screen for Map {
             entry.to_ascii_lowercase()
         };
         // The module's CSWSAreaMap has data exactly when LoadAreaHeader found its picture.
-        let has_map = w.host.texture_exists(&format!("lbl_map{module}"));
+        let has_map = if in_m074 { true } else { w.host.texture_exists(&format!("lbl_map{module}")) };
         let disabled = crate::map_return::map_disabled(cx.runner);
-        let (resref, flag) = map_picture_resref(disabled, has_map, module.as_bytes());
+        let (resref, flag) = if in_m074 {
+            map_picture_resref(disabled, true, b"_m074")
+        } else {
+            map_picture_resref(disabled, has_map, module.as_bytes())
+        };
         let picture = String::from_utf8_lossy(&resref[..resref.iter().position(|&b| b == 0).unwrap_or(16)]).into_owned();
         crate::map_hider::set_picture(w, self.image, &resref)?;
         if let Some(m) = self.p.get("LBL_Map")
@@ -774,5 +784,84 @@ impl Screen for Options {
             cx.log.push("options: quit to the main menu".into());
         }
         Ok(Act::Done)
+    }
+}
+
+#[cfg(test)]
+mod m074_map_screen_tests {
+    use super::*;
+
+    #[test]
+    fn full_area_map_switches_to_lbl_map_m074_inside_module_074_and_restores_outside() {
+        let Some(game) = tsl_render::steam_install() else { return };
+        let server = tsl_sim::server::Server::load_module(&game, "201tel").expect("load 201tel");
+        let defs = tsl_sim::script::definitions(&game).expect("nwscript defs");
+        let mut runner = tsl_sim::script::Runner::new(server, defs);
+        let Some(&leader_id) = runner.server.party.creatures.first() else { return };
+        let mut w = crate::gui::Gui::world(&game, None, 800, 600).expect("gui world");
+        let mut map_screen = Map::new(&mut w).expect("build map screen");
+
+        // Move leader into Module 074 Outer Trade Concourse & open full Area Map (`M`).
+        if let Some(area) = runner.server.area.as_mut() {
+            area.set_position(
+                tsl_world::ObjectId(leader_id),
+                tsl_sim::citadel_hangar_shop::YARD_ENTRY_POS.map(f32::to_bits),
+                false,
+            );
+        }
+        let mut tables = menu_data::Tables::default();
+        let player = crate::gui_dialog::Player::default();
+        let mut options = crate::client_options::ClientOptions::default();
+        let mut log = Vec::new();
+        let mut requests = Vec::new();
+        let mut cx = Ctx {
+            runner: &mut runner,
+            tables: &mut tables,
+            player: &player,
+            member: leader_id,
+            log: &mut log,
+            requests: &mut requests,
+            options: &mut options,
+        };
+        map_screen.opened(&mut w, &mut cx).expect("open M074 area map");
+        assert!(map_screen.hider.map.as_ref().is_some_and(|m| m.has_map()));
+        assert_eq!(map_screen.hider.notes.len(), 5, "Module 074 full Area Map must expose 5 POI notes");
+        assert!(log.iter().any(|l| l.contains("lbl_map_m074")), "expected lbl_map_m074 in log: {log:?}");
+        let draws = map_screen.overlay(&mut w);
+        assert!(
+            draws.iter().any(|d| matches!(d, tsl_gui::mem::Draw::Image { name, .. } if name == crate::map_hider::M074_MAP_TEXTURE.as_bytes())),
+            "full Area Map overlay must draw lbl_map_m074"
+        );
+        assert!(
+            draws.iter().any(|d| matches!(d, tsl_gui::mem::Draw::Image { name, .. } if name == b"mm_barrow")),
+            "full Area Map overlay must draw party leader arrow inside Module 074"
+        );
+
+        // Return leader to retail 201tel Docking Module 126 & re-open full Area Map (`M`).
+        if let Some(area) = runner.server.area.as_mut() {
+            area.set_position(
+                tsl_world::ObjectId(leader_id),
+                tsl_sim::citadel_hangar_shop::PORT_201_RETURN.map(f32::to_bits),
+                false,
+            );
+        }
+        log.clear();
+        requests.clear();
+        let mut cx2 = Ctx {
+            runner: &mut runner,
+            tables: &mut tables,
+            player: &player,
+            member: leader_id,
+            log: &mut log,
+            requests: &mut requests,
+            options: &mut options,
+        };
+        map_screen.opened(&mut w, &mut cx2).expect("open retail 201tel area map");
+        assert!(log.iter().any(|l| l.contains("lbl_map201tel")), "expected lbl_map201tel after exiting M074: {log:?}");
+        let draws2 = map_screen.overlay(&mut w);
+        assert!(
+            draws2.iter().any(|d| matches!(d, tsl_gui::mem::Draw::Image { name, .. } if name == b"lbl_map201tel")),
+            "full Area Map overlay must restore lbl_map201tel outside Module 074"
+        );
     }
 }
