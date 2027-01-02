@@ -2113,23 +2113,23 @@ pub fn custom_journal_entry(plot_id: &str, state: i64) -> Option<(&'static str, 
     if plot_id.eq_ignore_ascii_case(JRL_UFC_CIRCUIT) {
         let (text, done) = match state {
             5 => (
-                "You defeated Iron-Knuckle Torv inside the Citadel Station Cantina Dueling Ring on Telos!\n\n\
+                "You defeated Iron-Jaw Torv inside the Citadel Station Cantina Dueling Ring on Telos!\n\n\
                  Next up on the Telos Cantina Dueling Ladder:\n\
-                 - Bout 2: Vexx the Bruiser (Rodian Docks Scrapper)\n\
-                 - Bout 3: Tala Ren (Ex-Czerka Shock-Boxer)\n\
-                 - Bout 4: Korr \"The Anvil\" (Telos Cantina Ring Champion)\n\n\
+                 - Bout 2: Switchblade Vexx (Rodian Docks Scrapper)\n\
+                 - Bout 3: Tala the Viper (Echani-Trained Striker)\n\
+                 - Bout 4: Crusher Korr (Telos Cantina Ring Champion)\n\n\
                  Speak with Ring Announcer Jax Vorn or the challengers by the Cantina viewscreens to step back into the ring.",
                 false,
             ),
             6 => (
-                "You dropped Vexx the Bruiser in the Telos Cantina Dueling Ring! Two fighters remain before you hold the Telos Belt:\n\
-                 - Bout 3: Tala Ren (Ex-Czerka Shock-Boxer)\n\
-                 - Bout 4: Korr \"The Anvil\" (Telos Cantina Ring Champion)",
+                "You dropped Switchblade Vexx in the Telos Cantina Dueling Ring! Two fighters remain before you hold the Telos Belt:\n\
+                 - Bout 3: Tala the Viper (Echani-Trained Striker)\n\
+                 - Bout 4: Crusher Korr (Telos Cantina Ring Champion)",
                 false,
             ),
             7 => (
-                "You outlasted former Czerka shock-boxer Tala Ren in the Telos Cantina Dueling Ring! \
-                 Only reigning Telos Ring Champion Korr \"The Anvil\" stands between you and the Citadel Belt.",
+                "You outlasted Tala the Viper in the Telos Cantina Dueling Ring! \
+                 Only reigning Telos Ring Champion Crusher Korr stands between you and the Citadel Belt.",
                 false,
             ),
             10 => (
@@ -2160,7 +2160,7 @@ pub fn custom_journal_entry(plot_id: &str, state: i64) -> Option<(&'static str, 
             ),
             _ => (
                 "An underground bare-knuckle dueling ring operates inside the Citadel Station Cantina on Telos. \
-                 Speak with Iron-Knuckle Torv or Ring Announcer Jax Vorn by the Cantina viewscreens to enter.",
+                 Speak with Iron-Jaw Torv or Ring Announcer Jax Vorn by the Cantina viewscreens to enter.",
                 false,
             ),
         };
@@ -3782,7 +3782,9 @@ pub fn walk_into_telos_dueling_ring(runner: &mut Runner) {
     if let Some(exile) = crate::disturbances::exile_pc(runner) {
         teleport_creature(runner, exile, TEL_RING_ENTRY_LAND, FRAC_PI_2);
     }
-    emit_ufc_announcer_cue(runner, AnnouncerCue::BoutOpening);
+    if is_unarmed_ring_bout(runner) {
+        emit_ufc_announcer_cue(runner, AnnouncerCue::BoutOpening);
+    }
 }
 
 /// Stages ONLY the Exile + the active Telos challenger onto the central octagonal fighting marks
@@ -4287,7 +4289,7 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
             spawn_npc(
                 runner,
                 TAG_TORV,
-                "Iron-Knuckle Torv",
+                "Iron-Jaw Torv",
                 APP_THUG_TORV,
                 DLG_TORV,
                 TEL_RING_TORV_HOME,
@@ -4301,7 +4303,7 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
             spawn_npc(
                 runner,
                 TAG_TEL_VEXX,
-                "Vexx the Bruiser",
+                "Switchblade Vexx",
                 APP_RODIAN_BRAXO,
                 DLG_TEL_VEXX,
                 TEL_RING_VEXX_HOME,
@@ -4315,7 +4317,7 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
             spawn_npc(
                 runner,
                 TAG_TEL_TALA,
-                "Tala Ren (Shock-Boxer)",
+                "Tala the Viper",
                 APP_TWILEK_FEMALE_VEXXA,
                 DLG_TEL_TALA,
                 TEL_RING_TALA_HOME,
@@ -4329,7 +4331,7 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
             spawn_npc(
                 runner,
                 TAG_TEL_KORR,
-                "Korr \"The Anvil\"",
+                "Crusher Korr",
                 APP_TRANDOSHAN_KRAG,
                 DLG_TEL_KORR,
                 TEL_RING_KORR_HOME,
@@ -5010,12 +5012,12 @@ pub fn build_pickpocket_dlg() -> Dlg {
     )
 }
 
-/// 6. Qualifier #1 — *Iron-Knuckle Torv* (`pr_ufc_torv`, Telos Cantina `207tel`).
+/// 6. Qualifier #1 -- *Iron-Jaw Torv* (`pr_ufc_torv`, Telos Cantina `207tel`).
 pub fn build_torv_dlg() -> Dlg {
     let entries = vec![
         voiced_entry(
-            "Ugh... heavy hands, spacer. You earned the win and the purse. If you want the Citadel belt, step back into the ring with Vexx the Bruiser, Tala Ren, and Korr the Anvil--then take on Dantooine, Onderon, and Nar Shaddaa.",
-            "pr_ufc_tel_win",
+            "Hah... alright, you hit harder than you look. Next round's on me at the cantina bar.",
+            "pr_ufc_ftr_02",
             "",
             vec![rlink(3), rlink(2), rlink(0)],
         ),
@@ -5162,12 +5164,12 @@ pub fn build_announcer_intro_dlg(vo: &str, callout: &str, start_fight_script: &s
     dlg
 }
 
-/// 6d. Telos Ladder Bout 2 — *Vexx the Bruiser* (`pr_tel_vexx`, `207tel`).
+/// 6d. Telos Ladder Bout 2 -- *Switchblade Vexx* (`pr_tel_vexx`, `207tel`).
 pub fn build_telos_vexx_dlg() -> Dlg {
     let entries = vec![
         voiced_entry(
-            "Alright, alright--yield! You read my footwork cold. Tala Ren is up next on the slate, and she hits twice as hard as I do.",
-            "pr_tel_vex_win",
+            "Okay, okay, you've got fast hands. Keep fighting like that and the bookies are gonna lose their shirts.",
+            "pr_ufc_ftr_04",
             "",
             vec![rlink(3), rlink(2), rlink(0)],
         ),
@@ -5188,7 +5190,7 @@ pub fn build_telos_vexx_dlg() -> Dlg {
         reply_node("[Enter Dueling Ring - Bare-Handed] Step inside the circle, Vexx.", "", vec![rlink(2)]),
         reply_node("Maybe after I beat Torv first.", "", vec![]),
         reply_node("Good fight, Vexx. Back to the cantina.", S_UFC_RING_RET, vec![]),
-        reply_node("Good fight, Vexx. I'm ready for Tala Ren next.", "", vec![]),
+        reply_node("Good fight, Vexx. I'm ready for Tala the Viper next.", "", vec![]),
         reply_node("[Raise Fists - FIGHT!]", S_UFC_GO_T2, vec![]),
     ];
     let mut dlg = wrap_dlg(vec![link(0, S_UFC_IS_T2), rlink(1)], entries, replies);
@@ -5197,12 +5199,14 @@ pub fn build_telos_vexx_dlg() -> Dlg {
     dlg
 }
 
-/// 6e. Telos Ladder Bout 3 — *Tala Ren* (`pr_tel_tala`, `207tel`).
+/// 6e. Telos Ladder Bout 3 -- *Tala the Viper* (`pr_tel_tala`, `207tel`).
 pub fn build_telos_tala_dlg() -> Dlg {
     let entries = vec![
+        // Synced to live spoken moniker "Crusher Korr" (Entry #178 Major #1); kept empty-sound per
+        // Rule 10 rather than referencing untracked legacy `pr_tel_tal_win` (spoke old moniker).
         voiced_entry(
-            "Clean strike... you earned that decision. Only Korr the Anvil stands between you and the Telos belt now. Don't let him corner you.",
-            "pr_tel_tal_win",
+            "Clean strike... you earned that decision. Only Crusher Korr stands between you and the Telos belt now. Don't let him corner you.",
+            "",
             "",
             vec![rlink(3), rlink(2), rlink(0)],
         ),
@@ -5232,7 +5236,7 @@ pub fn build_telos_tala_dlg() -> Dlg {
     dlg
 }
 
-/// 6f. Telos Ladder Bout 4 (Telos Cantina Championship) — *Korr "The Anvil"* (`pr_tel_korr`, `207tel`).
+/// 6f. Telos Ladder Bout 4 (Telos Cantina Championship) -- *Crusher Korr* (`pr_tel_korr`, `207tel`).
 pub fn build_telos_korr_dlg() -> Dlg {
     let entries = vec![
         voiced_entry(
@@ -5432,10 +5436,10 @@ mod tests {
             let vo = String::from_utf8_lossy(&e.sound);
             let vo = vo.trim_end_matches('\0');
             assert!(vo.len() <= 16, "{name} E{ei}: VO resref >16 bytes: {vo}");
-            // Wave 6 Rule 10 staged entry (Jax Vorn E6 Party Relay rules) stays strictly empty-sound
-            // until Lane C synthesizes pr_w6_ufc_09.{wav,lip}; all legacy Phase A entries stay voiced.
-            if name == DLG_TEL_ANN && ei == 6 {
-                assert!(vo.is_empty(), "{name} E{ei}: Wave 6 Rule 10 entry must have empty sound");
+            // Rule 10 clean empty-sound staged entries: Jax Vorn E6 (Party Relay rules -> pr_w6_ufc_09)
+            // and Tala E0 (synced to "Crusher Korr" per Entry #178 Major #1; no untracked legacy mismatch).
+            if (name == DLG_TEL_ANN && ei == 6) || (name == DLG_TEL_TALA && ei == 0) {
+                assert!(vo.is_empty(), "{name} E{ei}: Rule 10 staged entry must have empty sound");
                 assert_eq!(e.no_vo, 1, "{name} E{ei}: Rule 10 staged entry must have no_vo == 1");
                 assert_eq!(e.sound_exists, 0, "{name} E{ei}: Rule 10 staged entry must have sound_exists == 0");
             } else {
@@ -7203,14 +7207,45 @@ mod tests {
             crate::barks::Said::Bubble { text, sound }
                 if String::from_utf8_lossy(text) == AnnouncerCue::CrowdWarmup.line() && sound == "pr_ufc_ann_02"
         )));
-        // Stepping into the ring hall via `walk_into_telos_dueling_ring` broadcasts live `pr_ufc_ann_03`!
+        // Stepping into the ring hall via legacy `walk_into_telos_dueling_ring` when NO bout is
+        // scheduled MUST skip `AnnouncerCue::BoutOpening` (Entry #178 Minor #2)!
         r.server.barks.said.clear();
+        assert!(!is_unarmed_ring_bout(&r));
         walk_into_telos_dueling_ring(&mut r);
-        assert!(r.server.barks.said.iter().any(|s| matches!(
-            s,
-            crate::barks::Said::Bubble { text, sound }
-                if String::from_utf8_lossy(text) == AnnouncerCue::BoutOpening.line() && sound == "pr_ufc_ann_03"
-        )));
+        assert!(
+            r.server.barks.said.is_empty(),
+            "walk_into_telos_dueling_ring must skip BoutOpening when no bout is scheduled"
+        );
+
+        // Verify all 4 Fight Dojo fighters & journal states match Jax Vorn's live VO monikers
+        // while keeping creature tags (`pr_ufc_torv`/`pr_tel_vexx`/`pr_tel_tala`/`pr_tel_korr`) intact!
+        for (tag, exp_name) in [
+            (TAG_TORV, "Iron-Jaw Torv"),
+            (TAG_TEL_VEXX, "Switchblade Vexx"),
+            (TAG_TEL_TALA, "Tala the Viper"),
+            (TAG_TEL_KORR, "Crusher Korr"),
+        ] {
+            let fid = find_creature_by_tag(&r, tag).expect("fighter spawned");
+            let name = r
+                .creature_of(fid)
+                .unwrap()
+                .data
+                .stats
+                .first_name
+                .strings
+                .first()
+                .map(|s| String::from_utf8_lossy(&s.1).into_owned())
+                .unwrap_or_default();
+            assert_eq!(name, exp_name, "fighter {:?} display name mismatch", String::from_utf8_lossy(tag));
+        }
+        let (_, j5, _, _) = custom_journal_entry(JRL_UFC_CIRCUIT, 5).unwrap();
+        assert!(j5.contains("Iron-Jaw Torv") && j5.contains("Switchblade Vexx") && j5.contains("Tala the Viper") && j5.contains("Crusher Korr"));
+        let (_, j6, _, _) = custom_journal_entry(JRL_UFC_CIRCUIT, 6).unwrap();
+        assert!(j6.contains("Switchblade Vexx") && j6.contains("Tala the Viper") && j6.contains("Crusher Korr"));
+        let (_, j7, _, _) = custom_journal_entry(JRL_UFC_CIRCUIT, 7).unwrap();
+        assert!(j7.contains("Tala the Viper") && j7.contains("Crusher Korr"));
+        let (_, j0, _, _) = custom_journal_entry(JRL_UFC_CIRCUIT, 0).unwrap();
+        assert!(j0.contains("Iron-Jaw Torv"));
     }
 
     #[test]
