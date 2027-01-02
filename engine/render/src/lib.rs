@@ -27,6 +27,7 @@ pub mod player_speeder;
 pub mod force_wheel;
 pub mod combo_hitbox_preview;
 pub mod gui_combo_builder;
+pub mod damage_numbers;
 pub mod faction_reputation;
 pub mod telos_base_deathtrap;
 pub mod telos_tank_boss;
