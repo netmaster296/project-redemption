@@ -1566,11 +1566,11 @@ def main() -> int:
                     "pr_polar_conduit",
                     tmp,
                     conduit_alb,
-                    emissive=conduit_em,
-                    emissive_strength=0.82,
+                    emissive=np.clip(conduit_em, 0.0, 0.72),
+                    emissive_strength=0.72,
                     metallic=0.10,
                     roughness=0.22,
-                    extras={"pulse_hz": 0.35, "emissive_boost": 1.05},
+                    extras={"pulse_hz": 0.35, "emissive_boost": 0.72},
                 ),
             }
 
