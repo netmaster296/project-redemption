@@ -61,7 +61,7 @@ pub const GLOBAL_UFC_RANK: &str = "PR_UFC_RANK";
 /// - `bits 3..=4` (`0x18`, `>> 3`): active relay fighter slot (`0..=2`)
 /// - `bit 5` (`0x20`): secret bookcase door trigger revealed/toggled
 /// - `bit 6` (`0x40`): live `207tel` Party Relay cage bout flag
-/// - `bit 7` (`0x80`): one-shot `AnnouncerCue::MidBoutHype` (`pr_ufc_ann_08`) fired for current bout
+/// - `bit 7` (`0x80`): one-shot `AnnouncerCue::MidBoutHype` (`pr_w6_ufc_08`) fired for current bout
 pub const GLOBAL_UFC_RLY_MASK: &str = "PR_UFC_RLY_MASK";
 /// Last emitted `207tel` off-duty Fight Dojo ambient banter cadence bucket (`u8` in `Image::extended`, `0` vanilla slots).
 pub const GLOBAL_UFC_DOJO_IDX: &str = "PR_UFC_DOJO_IDX";
@@ -340,14 +340,16 @@ pub enum AnnouncerCue {
 impl AnnouncerCue {
     pub const fn proposed_resref(self) -> &'static str {
         match self {
-            Self::IntroTorv => "pr_ufc_ann_01",
-            Self::IntroVexx => "pr_ufc_ann_02",
-            Self::IntroTala => "pr_ufc_ann_03",
-            Self::IntroKorr => "pr_ufc_ann_04",
-            Self::NextContestant => "pr_ufc_ann_05",
-            Self::SquadDown => "pr_ufc_ann_06",
-            Self::ChallengerWins => "pr_ufc_ann_07",
-            Self::MidBoutHype => "pr_ufc_ann_08",
+            Self::IntroTorv => "pr_w6_ufc_01",
+            Self::IntroVexx => "pr_w6_ufc_02",
+            Self::IntroTala => "pr_w6_ufc_03",
+            Self::IntroKorr => "pr_w6_ufc_04",
+            // Text matches Lane C Entry #112's `pr_ufc_ann_05` verbatim for post-merge binding
+            // once `pack/override/pr_ufc_ann_05.{wav,lip}` lands on `main`.
+            Self::NextContestant => "pr_w6_ufc_05",
+            Self::SquadDown => "pr_w6_ufc_06",
+            Self::ChallengerWins => "pr_w6_ufc_07",
+            Self::MidBoutHype => "pr_w6_ufc_08",
         }
     }
 
@@ -465,7 +467,7 @@ pub const DOJO_VO_ACTING_NOTES: &[DojoVoActingNote] = &[
         module: "207tel",
         dlg_resref: DLG_TEL_ANN,
         node_id: "BARK_ANN_01",
-        proposed_vo_resref: "pr_ufc_ann_01",
+        proposed_vo_resref: "pr_w6_ufc_01",
         speaker_name: "Jax Vorn (Ring Announcer)",
         canonical_no_clone: false,
         dramatic_stakes: "high_stakes",
@@ -476,7 +478,7 @@ pub const DOJO_VO_ACTING_NOTES: &[DojoVoActingNote] = &[
         module: "207tel",
         dlg_resref: DLG_TEL_ANN,
         node_id: "BARK_ANN_02",
-        proposed_vo_resref: "pr_ufc_ann_02",
+        proposed_vo_resref: "pr_w6_ufc_02",
         speaker_name: "Jax Vorn (Ring Announcer)",
         canonical_no_clone: false,
         dramatic_stakes: "high_stakes",
@@ -487,7 +489,7 @@ pub const DOJO_VO_ACTING_NOTES: &[DojoVoActingNote] = &[
         module: "207tel",
         dlg_resref: DLG_TEL_ANN,
         node_id: "BARK_ANN_03",
-        proposed_vo_resref: "pr_ufc_ann_03",
+        proposed_vo_resref: "pr_w6_ufc_03",
         speaker_name: "Jax Vorn (Ring Announcer)",
         canonical_no_clone: false,
         dramatic_stakes: "high_stakes",
@@ -498,18 +500,20 @@ pub const DOJO_VO_ACTING_NOTES: &[DojoVoActingNote] = &[
         module: "207tel",
         dlg_resref: DLG_TEL_ANN,
         node_id: "BARK_ANN_04",
-        proposed_vo_resref: "pr_ufc_ann_04",
+        proposed_vo_resref: "pr_w6_ufc_04",
         speaker_name: "Jax Vorn (Ring Announcer)",
         canonical_no_clone: false,
         dramatic_stakes: "climactic",
         acting_direction: "Peak campy championship main-event howl over cantina PA mic; dramatic pause before slamming down KORR THE ANVIL like a heavyweight bell.",
         line_text: AnnouncerCue::IntroKorr.line(),
     },
+    // Note: text `"AND NOW -- THE NEXT CONTESTANT!!"` matches Lane C Entry #112's `pr_ufc_ann_05`
+    // verbatim for post-merge binding once `pack/override/pr_ufc_ann_05.{wav,lip}` lands on `main`.
     DojoVoActingNote {
         module: "207tel",
         dlg_resref: DLG_TEL_ANN,
         node_id: "BARK_ANN_05",
-        proposed_vo_resref: "pr_ufc_ann_05",
+        proposed_vo_resref: "pr_w6_ufc_05",
         speaker_name: "Jax Vorn (Ring Announcer)",
         canonical_no_clone: false,
         dramatic_stakes: "climactic",
@@ -520,7 +524,7 @@ pub const DOJO_VO_ACTING_NOTES: &[DojoVoActingNote] = &[
         module: "207tel",
         dlg_resref: DLG_TEL_ANN,
         node_id: "BARK_ANN_06",
-        proposed_vo_resref: "pr_ufc_ann_06",
+        proposed_vo_resref: "pr_w6_ufc_06",
         speaker_name: "Jax Vorn (Ring Announcer)",
         canonical_no_clone: false,
         dramatic_stakes: "high_stakes",
@@ -531,7 +535,7 @@ pub const DOJO_VO_ACTING_NOTES: &[DojoVoActingNote] = &[
         module: "207tel",
         dlg_resref: DLG_TEL_ANN,
         node_id: "BARK_ANN_07",
-        proposed_vo_resref: "pr_ufc_ann_07",
+        proposed_vo_resref: "pr_w6_ufc_07",
         speaker_name: "Jax Vorn (Ring Announcer)",
         canonical_no_clone: false,
         dramatic_stakes: "climactic",
@@ -542,7 +546,7 @@ pub const DOJO_VO_ACTING_NOTES: &[DojoVoActingNote] = &[
         module: "207tel",
         dlg_resref: DLG_TEL_ANN,
         node_id: "BARK_ANN_08",
-        proposed_vo_resref: "pr_ufc_ann_08",
+        proposed_vo_resref: "pr_w6_ufc_08",
         speaker_name: "Jax Vorn (Ring Announcer)",
         canonical_no_clone: false,
         dramatic_stakes: "tense",
@@ -553,7 +557,7 @@ pub const DOJO_VO_ACTING_NOTES: &[DojoVoActingNote] = &[
         module: "207tel",
         dlg_resref: DLG_TEL_ANN,
         node_id: "E6",
-        proposed_vo_resref: "pr_ufc_ann_09",
+        proposed_vo_resref: "pr_w6_ufc_09",
         speaker_name: "Jax Vorn (Ring Announcer)",
         canonical_no_clone: false,
         dramatic_stakes: "routine",
@@ -4771,7 +4775,7 @@ pub fn build_telos_announcer_dlg() -> Dlg {
             S_UFC_STAGE4,
             vec![rlink(8)],
         ),
-        // E6: Party Relay Cage-Match Rules (Rule 10 staged empty sound for pr_ufc_ann_09; Rule 12/13 concise 2 sentences)
+        // E6: Party Relay Cage-Match Rules (Rule 10 staged empty sound for pr_w6_ufc_09; Rule 12/13 concise 2 sentences)
         voiced_entry(
             DOJO_RELAY_RULES_LINE,
             "",
@@ -5086,7 +5090,7 @@ mod tests {
             let vo = vo.trim_end_matches('\0');
             assert!(vo.len() <= 16, "{name} E{ei}: VO resref >16 bytes: {vo}");
             // Wave 6 Rule 10 staged entry (Jax Vorn E6 Party Relay rules) stays strictly empty-sound
-            // until Lane C synthesizes pr_ufc_ann_09.{wav,lip}; all legacy Phase A entries stay voiced.
+            // until Lane C synthesizes pr_w6_ufc_09.{wav,lip}; all legacy Phase A entries stay voiced.
             if name == DLG_TEL_ANN && ei == 6 {
                 assert!(vo.is_empty(), "{name} E{ei}: Wave 6 Rule 10 entry must have empty sound");
                 assert_eq!(e.no_vo, 1, "{name} E{ei}: Rule 10 staged entry must have no_vo == 1");
@@ -6655,7 +6659,12 @@ mod tests {
         for note in DOJO_VO_ACTING_NOTES {
             assert!(!note.canonical_no_clone);
             assert!(seen.insert(note.proposed_vo_resref), "duplicate {}", note.proposed_vo_resref);
-            assert!(note.proposed_vo_resref.starts_with("pr_ufc_ann_") || note.proposed_vo_resref.starts_with("pr_ufc_bn_"));
+            assert!(note.proposed_vo_resref.starts_with("pr_w6_ufc_") || note.proposed_vo_resref.starts_with("pr_ufc_bn_"));
+            assert!(
+                !note.proposed_vo_resref.starts_with("pr_ufc_ann_")
+                    && !note.proposed_vo_resref.starts_with("pr_ufc_ftr_"),
+                "must stay disjoint from Lane C Entry #112 reserved pr_ufc_ann_01..12 / pr_ufc_ftr_01..08"
+            );
             assert!(matches!(note.dramatic_stakes, "routine" | "tense" | "high_stakes" | "climactic"));
             assert!(note.acting_direction.is_ascii() && note.acting_direction.len() >= 40);
             assert!(note.line_text.is_ascii() && !note.line_text.trim().is_empty());
