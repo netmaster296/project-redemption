@@ -40,6 +40,48 @@ use crate::script::Runner;
 use crate::server::Server;
 
 // =================================================================================================
+// 0. Engine-Agnostic Portable Milestone Bitmask Core (Entry #181 Tier 2 Core)
+// =================================================================================================
+
+/// Pure engine-agnostic stance milestone tracker.
+/// Zero engine crate imports, zero setting-specific literals, and 100% live-called by the host adapter.
+pub mod core {
+    /// Returns `true` once any refusal milestone bit has been seeded.
+    pub const fn is_active(mask: u8) -> bool {
+        mask != 0
+    }
+
+    /// Returns `true` when `bit` is already set in `mask`.
+    pub const fn has_milestone(mask: u8, bit: u8) -> bool {
+        (mask & bit) != 0
+    }
+
+    /// Counts committed progression milestones (`0..=8`).
+    pub const fn milestone_tier(mask: u8) -> u8 {
+        mask.count_ones() as u8
+    }
+
+    /// Checks whether a protagonist at a valid location may trigger or commit milestone `bit`.
+    pub const fn can_commit_milestone(
+        is_protagonist: bool,
+        location_matches: bool,
+        mask: u8,
+        bit: u8,
+    ) -> bool {
+        is_protagonist && location_matches && is_active(mask) && !has_milestone(mask, bit)
+    }
+
+    /// Idempotently sets `bit` inside `mask`, returning `Some(updated)` only when newly recorded.
+    pub const fn record_milestone(mask: u8, bit: u8) -> Option<u8> {
+        if bit == 0 || has_milestone(mask, bit) {
+            None
+        } else {
+            Some(mask | bit)
+        }
+    }
+}
+
+// =================================================================================================
 // 1. Reserved Extended Global (`<= 21` ASCII Bytes, `Image::extended`, 0 Vanilla Slots)
 // =================================================================================================
 
@@ -243,7 +285,7 @@ pub const OPPOSE_FORCE_VO_NOTES: &[OpposeVoNote] = &[
         speaker_name: "Kreia",
         canonical_no_clone: true,
         dramatic_stakes: "tense",
-        acting_direction: "Unhurried, sardonic disdain for the Jedi Masters shifting to crisp, practical cadence on 'it is sense'.",
+        acting_direction: "Unhurried, sardonic disdain for the Jedi Masters shifting to crisp, practical delivery on 'it is sense'.",
         line_text: OPPOSE_FOLLOWUPS[1].npc_counter_1,
     },
     OpposeVoNote {
@@ -381,17 +423,17 @@ pub fn get_oppose_force_mask(server: &Server) -> u8 {
 
 /// Returns `true` once the Exile has seeded the "Oppose the Force" path (bit 0 or higher).
 pub fn is_opposing_force(server: &Server) -> bool {
-    get_oppose_force_mask(server) != 0
+    core::is_active(get_oppose_force_mask(server))
 }
 
 /// Returns `true` if a specific milestone bit inside `PR_OPPOSE_FORCE` has been recorded.
 pub fn has_oppose_bit(server: &Server, bit: u8) -> bool {
-    (get_oppose_force_mask(server) & bit) != 0
+    core::has_milestone(get_oppose_force_mask(server), bit)
 }
 
 /// Progression tier (`0..=6`) counting committed "Oppose the Force" stances across the campaign.
 pub fn oppose_force_tier(server: &Server) -> u8 {
-    get_oppose_force_mask(server).count_ones() as u8
+    core::milestone_tier(get_oppose_force_mask(server))
 }
 
 /// Concise diegetic label for logs / downstream Cycles & Postgame hooks.
@@ -408,13 +450,13 @@ pub fn oppose_force_stance_label(server: &Server) -> &'static str {
 fn mark_oppose_bit_once(runner: &mut Runner, bit: u8) -> bool {
     ensure_globals(runner);
     let cur = get_oppose_force_mask(&runner.server);
-    if (cur & bit) != 0 {
+    let Some(next) = core::record_milestone(cur, bit) else {
         return false;
-    }
+    };
     globals::set_value_number(
         &mut runner.server.globals,
         GLOBAL_OPPOSE_FORCE.as_bytes(),
-        cur | bit,
+        next,
     );
     true
 }
@@ -493,10 +535,12 @@ fn adjust_kreia_influence(runner: &mut Runner, delta: i32) {
 }
 
 fn can_trigger_followup(runner: &Runner, spec: &OpposeFollowupSpec) -> bool {
-    is_exile_controlled(runner)
-        && module_matches(runner, spec.required_module)
-        && is_opposing_force(&runner.server)
-        && !has_oppose_bit(&runner.server, spec.bit)
+    core::can_commit_milestone(
+        is_exile_controlled(runner),
+        module_matches(runner, spec.required_module),
+        get_oppose_force_mask(&runner.server),
+        spec.bit,
+    )
 }
 
 // =================================================================================================
@@ -522,9 +566,12 @@ pub fn run_custom_dialogue_script(
             return Some(None);
         }
         S_CHK_CYCLES => {
-            let ok = is_exile_controlled(runner)
-                && is_opposing_force(&runner.server)
-                && !has_oppose_bit(&runner.server, BIT_OF_CYCLES_REFUSE);
+            let ok = core::can_commit_milestone(
+                is_exile_controlled(runner),
+                true,
+                get_oppose_force_mask(&runner.server),
+                BIT_OF_CYCLES_REFUSE,
+            );
             return Some(Some(i32::from(ok)));
         }
         S_ACT_CYCLES => {
@@ -1083,5 +1130,90 @@ mod tests {
                 assert_eq!(patched.entries[base_entries].speaker, b"Vrook");
             }
         }
+    }
+
+    #[test]
+    fn core_logic_and_hardened_rule12_13_invariants() {
+        // 1. Portable Tier-2 core invariants (Entry #181)
+        assert!(!core::is_active(0));
+        assert!(core::is_active(0x01));
+        assert!(!core::has_milestone(0x01, 0x02));
+        assert!(core::has_milestone(0x03, 0x02));
+        assert_eq!(core::milestone_tier(0b0010_1101), 4);
+        assert!(core::can_commit_milestone(true, true, 0x01, 0x02));
+        assert!(!core::can_commit_milestone(false, true, 0x01, 0x02));
+        assert!(!core::can_commit_milestone(true, false, 0x01, 0x02));
+        assert!(!core::can_commit_milestone(true, true, 0x00, 0x02));
+        assert!(!core::can_commit_milestone(true, true, 0x03, 0x02));
+        assert_eq!(core::record_milestone(0x01, 0x02), Some(0x03));
+        assert_eq!(core::record_milestone(0x03, 0x02), None);
+        assert_eq!(core::record_milestone(0x01, 0x00), None);
+
+        // 2. Entry #138 hardened Rule 12 + Rule 13 (<= 190 chars, <= 2 sentences) across ALL lines
+        let banned_slop = [
+            "echo",
+            "wound",
+            "fractur",
+            "hollow",
+            "cadence",
+            "pendulum",
+            "ghost",
+            "whisper",
+            "shadow",
+            "rhythm",
+            "shattering",
+            "veil",
+            "tapestry",
+            "symphony",
+            "choir",
+            "embalmed",
+            "palindrome",
+            "chiasmus",
+        ];
+        let check_line = |label: &str, text: &str| {
+            assert!(text.is_ascii(), "Rule 5 ASCII failed on {label}");
+            assert!(!text.contains("\n\n"), "Rule 13 wall on {label}");
+            assert!(
+                text.len() <= 190,
+                "Rule 13 chunk length ({}) > 190 on {label}: {text}",
+                text.len()
+            );
+            let sentences = text
+                .replace("...", ".")
+                .split(['.', '!', '?'])
+                .filter(|s| !s.trim().is_empty())
+                .count();
+            assert!(sentences <= 2, "Rule 13 sentences ({sentences}) > 2 on {label}: {text}");
+            let lower = text.to_ascii_lowercase();
+            for bad in banned_slop {
+                assert!(
+                    !lower.contains(bad),
+                    "Entry #138 Rule 12 slop `{bad}` in {label}: {text}"
+                );
+            }
+        };
+
+        for spec in OPPOSE_FOLLOWUPS {
+            check_line(&format!("{}.opening", spec.id), spec.exile_opening);
+            check_line(&format!("{}.counter1", spec.id), spec.npc_counter_1);
+            check_line(&format!("{}.press", spec.id), spec.exile_press);
+            check_line(&format!("{}.concession2", spec.id), spec.npc_concession_2);
+        }
+        for note in OPPOSE_FORCE_VO_NOTES {
+            check_line(&format!("vo.{}.line", note.node_id), note.line_text);
+            let lower_dir = note.acting_direction.to_ascii_lowercase();
+            for bad in banned_slop {
+                assert!(
+                    !lower_dir.contains(bad),
+                    "Entry #138 Rule 12 slop `{bad}` in VO direction {}: {}",
+                    note.node_id,
+                    note.acting_direction
+                );
+            }
+        }
+        // Entry #91 Trayus Core Kreia HOLD intact check
+        assert_eq!(OPPOSE_FOLLOWUPS[3].id, "trayus_kreia_final_refusal");
+        assert_eq!(OPPOSE_FOLLOWUPS[3].required_module, "907mal");
+        assert_eq!(OPPOSE_FOLLOWUPS[3].dlg_resref, "904kreia");
     }
 }

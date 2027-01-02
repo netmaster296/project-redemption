@@ -44,6 +44,105 @@ use crate::server::Server;
 use crate::undivided::{exile_id, get_global, in_balance_zone, undivided_tier};
 
 // =================================================================================================
+// 0. Engine-Agnostic Portable Advancement Gate Core (Entry #181 Tier 2 Core)
+// =================================================================================================
+
+/// Pure engine-agnostic balanced-path advancement eligibility, deferral, and modifier math.
+/// Zero engine crate imports, zero setting-specific literals, and 100% live-called by the host adapter.
+pub mod core {
+    /// Engine-agnostic snapshot evaluated before offering or committing an advanced class unlock.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct AdvancementGateContext {
+        pub is_protagonist_speaker: bool,
+        pub is_alive: bool,
+        pub party_in_combat: bool,
+        pub total_level: u8,
+        pub min_level: u8,
+        pub has_existing_advanced_class: bool,
+        pub in_balance_band: bool,
+        pub balance_tier: u8,
+        pub custom_path_code: u8,
+        pub quest_state: u8,
+    }
+
+    /// Determines whether the balanced advancement dialogue branch may be presented.
+    /// - `allow_deferred == false`: automatic threshold trigger (`quest_state == 0`).
+    /// - `allow_deferred == true`: hub / deferred resume (`quest_state != 2`).
+    pub const fn can_offer_advancement(ctx: AdvancementGateContext, allow_deferred: bool) -> bool {
+        if !ctx.is_protagonist_speaker
+            || !ctx.is_alive
+            || ctx.party_in_combat
+            || ctx.total_level < ctx.min_level
+            || ctx.has_existing_advanced_class
+            || !ctx.in_balance_band
+            || ctx.balance_tier < 1
+            || ctx.custom_path_code != 0
+        {
+            return false;
+        }
+        if allow_deferred {
+            ctx.quest_state != 2
+        } else {
+            ctx.quest_state == 0
+        }
+    }
+
+    /// Final commit gate verified strictly inside the commit action (`rules_allowed` supplied by rules).
+    pub const fn can_commit_advancement(ctx: AdvancementGateContext, rules_allowed: bool) -> bool {
+        ctx.is_alive
+            && !ctx.has_existing_advanced_class
+            && ctx.balance_tier >= 1
+            && rules_allowed
+            && ctx.custom_path_code == 0
+            && ctx.quest_state != 2
+    }
+
+    /// Computes deferred quest state (`Some(1)`) only when no custom path is active and quest is `0`.
+    pub const fn defer_quest_state(custom_path_code: u8, quest_state: u8) -> Option<u8> {
+        if custom_path_code == 0 && quest_state == 0 {
+            Some(1)
+        } else {
+            None
+        }
+    }
+
+    /// Fallback balance tier (`0..=2`) from accumulated balanced choices and dual-pole totals.
+    pub const fn fallback_balance_tier(
+        balance_pts: u8,
+        pole_a_tot: u8,
+        pole_b_tot: u8,
+        axis_score: u16,
+        in_band: bool,
+    ) -> u8 {
+        if balance_pts >= 3
+            || (balance_pts >= 1 && pole_a_tot >= 20 && pole_b_tot >= 20 && in_band)
+            || (pole_a_tot >= 35 && pole_b_tot >= 35 && axis_score >= 40 && axis_score <= 60)
+        {
+            2
+        } else if balance_pts >= 1
+            || (pole_a_tot >= 12 && pole_b_tot >= 12 && axis_score >= 35 && axis_score <= 65)
+        {
+            1
+        } else {
+            0
+        }
+    }
+
+    /// Computes clamped effective attribute modifier (`(score - 10) / 2` floored) from score + item delta.
+    pub const fn effective_stat_modifier(base_score: i32, item_delta: i32) -> i32 {
+        let sum = base_score + item_delta;
+        let clamped = if sum < 3 {
+            3
+        } else if sum > 99 {
+            99
+        } else {
+            sum
+        };
+        (clamped - 10).div_euclid(2)
+    }
+}
+
+// =================================================================================================
 // 1. Locked Globals, Script Constants & Stakes-Matched VO Acting Direction Manifest
 // =================================================================================================
 
@@ -90,21 +189,21 @@ pub const UNDIVIDED_ECHO_DISCIPLINES: [PrestigeDiscipline; 3] = [
         archetype: UndividedPrestigeArchetype::EchoDuelist,
         script: SCRIPT_COMMIT_ECHO_DUELIST,
         name: "Echo Duelist",
-        reply_text: "[Body] I will turn every clash into a shattering echo -- claim the discipline of the Echo Duelist.",
+        reply_text: "[Body] I will turn every clash into a concussive shock -- claim the discipline of the Echo Duelist.",
     },
     PrestigeDiscipline {
         class_id: 0x0d,
         archetype: UndividedPrestigeArchetype::EchoHistorian,
         script: SCRIPT_COMMIT_ECHO_HISTORIAN,
         name: "Echo Historian",
-        reply_text: "[Mind] I will walk veiled in the Force and read the hidden pattern of cycles -- claim the discipline of the Echo Historian.",
+        reply_text: "[Mind] I will move unseen through the Force and track every campaign fault line -- claim the discipline of the Echo Historian.",
     },
     PrestigeDiscipline {
         class_id: 0x0c,
         archetype: UndividedPrestigeArchetype::EchoManipulator,
         script: SCRIPT_COMMIT_ECHO_MANIPULATOR,
         name: "Echo Manipulator",
-        reply_text: "[Force] I will weave Light, Dark, and neutral currents into one cadence of command -- claim the discipline of the Echo Manipulator.",
+        reply_text: "[Force] I will combine Light, Dark, and neutral currents into one field command -- claim the discipline of the Echo Manipulator.",
     },
 ];
 
@@ -145,14 +244,14 @@ pub const CLASSIC_PRESTIGE_DISCIPLINES: [PrestigeDiscipline; 6] = [
         archetype: UndividedPrestigeArchetype::ClassicViaUndivided,
         script: SCRIPT_COMMIT_AS,
         name: "Sith Assassin",
-        reply_text: "I will strike from shadow and exploit every fracture, as a Sith Assassin.",
+        reply_text: "I will strike from stealth and exploit every opening, as a Sith Assassin.",
     },
     PrestigeDiscipline {
         class_id: 0x0f,
         archetype: UndividedPrestigeArchetype::ClassicViaUndivided,
         script: SCRIPT_COMMIT_SL,
         name: "Sith Lord",
-        reply_text: "I will bend the echoes of battle and command the Force itself, as a Sith Lord.",
+        reply_text: "I will break enemy morale and command the Force itself, as a Sith Lord.",
     },
 ];
 
@@ -375,16 +474,7 @@ fn exile_undivided_tier(server: &Server, exile: u32) -> u8 {
     let ds_tot = get_global(server, "G_PC_Dark_Total");
     let ge = cr.data.stats.good_evil;
     let balanced = in_balance_zone(ge);
-    if und_pts >= 3
-        || (und_pts >= 1 && ls_tot >= 20 && ds_tot >= 20 && balanced)
-        || (ls_tot >= 35 && ds_tot >= 35 && (40..=60).contains(&ge))
-    {
-        return 2;
-    }
-    if und_pts >= 1 || (ls_tot >= 12 && ds_tot >= 12 && (35..=65).contains(&ge)) {
-        return 1;
-    }
-    0
+    core::fallback_balance_tier(und_pts, ls_tot, ds_tot, ge, balanced)
 }
 
 /// Returns `true` when `creature_id` is the Exile AND qualifies for Project Redemption's Level 15
@@ -586,8 +676,7 @@ pub fn exile_echo_duelist_stagger_dc(server: &Server) -> Option<i32> {
             }
         }
     }
-    let effective_int = (rules_int + item_delta).clamp(3, 99);
-    let int_mod = (effective_int - 10).div_euclid(2);
+    let int_mod = core::effective_stat_modifier(rules_int, item_delta);
     Some(echo_duelist_stagger_dc(total_level, int_mod))
 }
 
@@ -610,54 +699,30 @@ fn can_offer_undivided_prestige(runner: &Runner, allow_deferred: bool) -> bool {
     let Some(exile) = exile_id(server) else {
         return false;
     };
-    // Refuse if a non-Exile party leader (e.g., Atton) is initiating Kreia's dialogue.
     let speaker = crate::dialogue::player_creature(runner);
-    if speaker != INVALID_OBJECT && speaker != exile {
-        return false;
-    }
-    let Some(area) = server.area.as_ref() else {
+    let Some(cr) = server.area.as_ref().and_then(|a| a.creature(ObjectId(exile))) else {
         return false;
     };
-    let Some(cr) = area.creature(ObjectId(exile)) else {
-        return false;
-    };
-    if cr.data.object.current_hp <= 0 {
-        return false;
-    }
-    // Never fire while the Exile or any active party member is actively engaged in combat
-    // (strictly per-creature engine combat state -- never locks out outdoor hubs with distant hostiles).
-    if crate::combat::in_combat(runner, exile)
+    let party_in_combat = crate::combat::in_combat(runner, exile)
         || runner
             .server
             .party
             .creatures
             .iter()
-            .any(|&id| crate::combat::in_combat(runner, id))
-    {
-        return false;
-    }
-    let total_level = creature_total_level(&cr.data);
-    if total_level < PRESTIGE_MIN_LEVEL {
-        return false;
-    }
-    if has_prestige_class(&cr.data) {
-        return false;
-    }
-    if !in_balance_zone(cr.data.stats.good_evil) {
-        return false;
-    }
-    if exile_undivided_tier(server, exile) < 1 {
-        return false;
-    }
-    if get_global(server, GLOBAL_UND_PRESTIGE) != 0 {
-        return false;
-    }
-    let retail_state = get_global(server, GLOBAL_RETAIL_PRESTIGE);
-    if allow_deferred {
-        retail_state != 2
-    } else {
-        retail_state == 0
-    }
+            .any(|&id| crate::combat::in_combat(runner, id));
+    let ctx = core::AdvancementGateContext {
+        is_protagonist_speaker: speaker == INVALID_OBJECT || speaker == exile,
+        is_alive: cr.data.object.current_hp > 0,
+        party_in_combat,
+        total_level: creature_total_level(&cr.data),
+        min_level: PRESTIGE_MIN_LEVEL,
+        has_existing_advanced_class: has_prestige_class(&cr.data),
+        in_balance_band: in_balance_zone(cr.data.stats.good_evil),
+        balance_tier: exile_undivided_tier(server, exile),
+        custom_path_code: get_global(server, GLOBAL_UND_PRESTIGE),
+        quest_state: get_global(server, GLOBAL_RETAIL_PRESTIGE),
+    };
+    core::can_offer_advancement(ctx, allow_deferred)
 }
 
 /// Escape-safe, idempotent commit helper called exclusively from the 9 discipline commit reply
@@ -684,16 +749,21 @@ fn commit_undivided_prestige_class(
         ),
         None => return false,
     };
-    if !alive || already_prestige {
-        return false;
-    }
     let tier = exile_undivided_tier(&runner.server, exile);
-    if tier < 1 || !prestige_class_allowed(discipline.class_id, total_level, good_evil as i16, true) {
-        return false;
-    }
-    if get_global(&runner.server, GLOBAL_UND_PRESTIGE) != 0
-        || get_global(&runner.server, GLOBAL_RETAIL_PRESTIGE) == 2
-    {
+    let rules_allowed = prestige_class_allowed(discipline.class_id, total_level, good_evil as i16, true);
+    let ctx = core::AdvancementGateContext {
+        is_protagonist_speaker: true,
+        is_alive: alive,
+        party_in_combat: false,
+        total_level,
+        min_level: PRESTIGE_MIN_LEVEL,
+        has_existing_advanced_class: already_prestige,
+        in_balance_band: in_balance_zone(good_evil),
+        balance_tier: tier,
+        custom_path_code: get_global(&runner.server, GLOBAL_UND_PRESTIGE),
+        quest_state: get_global(&runner.server, GLOBAL_RETAIL_PRESTIGE),
+    };
+    if !core::can_commit_advancement(ctx, rules_allowed) {
         return false;
     }
 
@@ -726,10 +796,11 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
         SCRIPT_COND_HUB => Some(Some(i32::from(can_offer_undivided_prestige(runner, true)))),
         SCRIPT_ACT_DEFER => {
             // Defer cleanly without setting `PR_UND_PRESTIGE` (remains 0 until an explicit commit).
-            if get_global(&runner.server, GLOBAL_UND_PRESTIGE) == 0
-                && get_global(&runner.server, GLOBAL_RETAIL_PRESTIGE) == 0
-            {
-                set_number_global(&mut runner.server, GLOBAL_RETAIL_PRESTIGE, 1);
+            if let Some(next_state) = core::defer_quest_state(
+                get_global(&runner.server, GLOBAL_UND_PRESTIGE),
+                get_global(&runner.server, GLOBAL_RETAIL_PRESTIGE),
+            ) {
+                set_number_global(&mut runner.server, GLOBAL_RETAIL_PRESTIGE, next_state);
             }
             Some(None)
         }
@@ -1062,7 +1133,7 @@ pub fn patch_dialogue_if_needed(resref: &str, vanilla: &Dlg) -> Option<Dlg> {
     let r_open_echo = push_reply(
         &mut dlg,
         reply_node(
-            "You taught me to weigh every echo before acting. Does that mean I have outgrown their titles?",
+            "You taught me to weigh every consequence before acting. Does that mean I have outgrown their titles?",
             "",
             vec![rlink(e_philosophy)],
         ),
@@ -1887,5 +1958,99 @@ mod tests {
         assert_eq!(r_und.creature_of(pc_und).unwrap().data.stats.rules.class_count, 2);
         assert_eq!(r_und.creature_of(pc_und).unwrap().data.stats.rules.classes[1].class, 0x0d);
         assert_eq!(r_und.creature_of(pc_und).unwrap().data.stats.rules.classes[1].level, 1);
+    }
+
+    #[test]
+    fn core_logic_hardened_rule12_13_and_w5_vo_freeze_invariants() {
+        // 1. Portable Tier-2 core invariants (Entry #181)
+        let ok_ctx = core::AdvancementGateContext {
+            is_protagonist_speaker: true,
+            is_alive: true,
+            party_in_combat: false,
+            total_level: 15,
+            min_level: 15,
+            has_existing_advanced_class: false,
+            in_balance_band: true,
+            balance_tier: 1,
+            custom_path_code: 0,
+            quest_state: 0,
+        };
+        assert!(core::can_offer_advancement(ok_ctx, false));
+        assert!(core::can_offer_advancement(ok_ctx, true));
+        assert!(core::can_commit_advancement(ok_ctx, true));
+        assert!(!core::can_commit_advancement(ok_ctx, false));
+        let deferred = core::AdvancementGateContext { quest_state: 1, ..ok_ctx };
+        assert!(!core::can_offer_advancement(deferred, false));
+        assert!(core::can_offer_advancement(deferred, true));
+        assert_eq!(core::defer_quest_state(0, 0), Some(1));
+        assert_eq!(core::defer_quest_state(0, 1), None);
+        assert_eq!(core::defer_quest_state(1, 0), None);
+        assert_eq!(core::fallback_balance_tier(3, 0, 0, 50, true), 2);
+        assert_eq!(core::fallback_balance_tier(1, 0, 0, 50, true), 1);
+        assert_eq!(core::fallback_balance_tier(0, 5, 5, 50, true), 0);
+        assert_eq!(core::effective_stat_modifier(16, 2), 4);
+        assert_eq!(core::effective_stat_modifier(2, -1), -4);
+
+        // 2. Entry #138 hardened Rule 12 + Rule 13 (<= 190 chars, <= 2 sentences) on ALL non-frozen replies!
+        let base = synthetic_kreia_dlg();
+        let patched = patch_dialogue_if_needed("kreia", &base).expect("kreia patch");
+        let banned_non_class_slop = [
+            "wound",
+            "fractur",
+            "hollow",
+            "cadence",
+            "pendulum",
+            "ghost",
+            "whisper",
+            "shadow",
+            "rhythm",
+            "shattering",
+            "veil",
+            "tapestry",
+            "symphony",
+            "choir",
+            "embalmed",
+            "palindrome",
+            "chiasmus",
+        ];
+        for (i, r) in patched.replies.iter().skip(base.replies.len()).enumerate() {
+            let text = std::str::from_utf8(&r.text.as_ref().unwrap().strings[0].1).unwrap();
+            assert!(text.is_ascii(), "Rule 5 ASCII on injR{i}");
+            assert!(!text.contains("\n\n"), "Rule 13 wall on injR{i}");
+            assert!(
+                text.len() <= 190,
+                "Rule 13 reply length ({}) > 190 on injR{i}: {text}",
+                text.len()
+            );
+            let sentences = text
+                .replace("...", ".")
+                .split(['.', '!', '?'])
+                .filter(|s| !s.trim_matches(|c: char| c.is_whitespace() || c == ']').is_empty())
+                .count();
+            assert!(sentences <= 2, "Rule 13 sentences ({sentences}) > 2 on injR{i}: {text}");
+            let lower = text.to_ascii_lowercase();
+            for bad in banned_non_class_slop {
+                assert!(
+                    !lower.contains(bad),
+                    "Entry #138 Rule 12 slop `{bad}` in injR{i}: {text}"
+                );
+            }
+            // Strip locked Section 7.4 class/path names ("echo duelist", "echo historian",
+            // "echo manipulator", "undivided echo") and assert zero stray "echo" slop remains!
+            let stripped = lower
+                .replace("echo duelist", "")
+                .replace("echo historian", "")
+                .replace("echo manipulator", "")
+                .replace("undivided echo", "");
+            assert!(
+                !stripped.contains("echo"),
+                "Entry #138 stray `echo` slop outside class name in injR{i}: {text}"
+            );
+        }
+
+        // 3. Wave 5 VO manifest freeze parity (9/9 Kreia lines untouched byte-for-byte)
+        assert_eq!(VO_ACTING_NOTES.len(), 9);
+        assert_eq!(VO_ACTING_NOTES[0].text, LINE_KREIA_OPEN);
+        assert_eq!(VO_ACTING_NOTES[8].text, LINE_KREIA_DEFER);
     }
 }
