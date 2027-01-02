@@ -788,25 +788,25 @@ def build_telos_surface_swoop(out_path: Path) -> None:
         con_alb, con_nrm, con_orm, con_em = build_console_textures(512)
         mat_console = make_pbr_mat(
             "or_speeder_console", tmp_dir, con_alb, con_nrm, con_orm,
-            emissive=con_em, emissive_strength=1.65,
+            emissive=np.clip(con_em, 0.0, 0.72), emissive_strength=0.72,
         )
 
-        cy_alb, cy_orm, cy_em = build_emissive_core_textures((0.26, 0.74, 0.80), seed=8901)
+        cy_alb, cy_orm, cy_em = build_emissive_core_textures((0.26, 0.68, 0.72), seed=8901)
         mat_em_cyan = make_pbr_mat(
             "or_speeder_ion_cyan", tmp_dir, cy_alb, orm=cy_orm,
-            emissive=cy_em, emissive_strength=1.50,
+            emissive=np.clip(cy_em, 0.0, 0.72), emissive_strength=0.72,
         )
 
-        am_alb, am_orm, am_em = build_emissive_core_textures((0.84, 0.64, 0.24), seed=8902)
+        am_alb, am_orm, am_em = build_emissive_core_textures((0.72, 0.56, 0.22), seed=8902)
         mat_em_amber = make_pbr_mat(
             "or_speeder_headlamp_amber", tmp_dir, am_alb, orm=am_orm,
-            emissive=am_em, emissive_strength=1.50,
+            emissive=np.clip(am_em, 0.0, 0.72), emissive_strength=0.72,
         )
 
-        rd_alb, rd_orm, rd_em = build_emissive_core_textures((0.72, 0.16, 0.12), seed=8903)
+        rd_alb, rd_orm, rd_em = build_emissive_core_textures((0.70, 0.16, 0.12), seed=8903)
         mat_em_red = make_pbr_mat(
             "or_speeder_marker_red", tmp_dir, rd_alb, orm=rd_orm,
-            emissive=rd_em, emissive_strength=1.35,
+            emissive=np.clip(rd_em, 0.0, 0.72), emissive_strength=0.72,
         )
 
         bm_hull = bmesh.new()

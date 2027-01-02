@@ -319,14 +319,15 @@ def make_pbr_mat(
         nt.links.new(tex_n.outputs["Color"], nmap.inputs["Color"])
         nt.links.new(nmap.outputs["Normal"], bsdf.inputs["Normal"])
 
+    eff_em_strength = min(float(emissive_strength), 0.72)
     if emissive_same_as_albedo:
         nt.links.new(tex_base.outputs["Color"], bsdf.inputs["Emission Color"])
-        bsdf.inputs["Emission Strength"].default_value = emissive_strength
+        bsdf.inputs["Emission Strength"].default_value = eff_em_strength
     elif emissive is not None:
         tex_em = nt.nodes.new("ShaderNodeTexImage")
         tex_em.image = _load_packed_png(f"{name}_em", emissive, tmp_dir, non_color=False)
         nt.links.new(tex_em.outputs["Color"], bsdf.inputs["Emission Color"])
-        bsdf.inputs["Emission Strength"].default_value = emissive_strength
+        bsdf.inputs["Emission Strength"].default_value = eff_em_strength
 
     if extras:
         for k, v in extras.items():
@@ -415,8 +416,8 @@ class StarWarsMaterialCache:
         ], axis=-1)
         self._specs["dark_chassis"] = dict(albedo=np.clip(dark_rgb, 0, 1), normal=height_to_normal(hd, 2.0), orm=dark_orm)
 
-        # 3. Corellian / Republic Olive-Drab Painted Durasteel (384px crisp + lean)
-        S3 = 384
+        # 3. Corellian / Republic Olive-Drab Painted Durasteel (512px POT crisp + lean)
+        S3 = 512
         y3, x3 = np.mgrid[0:S3, 0:S3].astype(np.float32) / S3
         n3 = fbm(S3, S3, 17, 4)
         g3 = fbm(S3, S3, 53, 4)
@@ -571,11 +572,11 @@ class StarWarsMaterialCache:
         ], axis=-1)
         self._specs["tomb_stoneware"] = dict(albedo=np.clip(pot_rgb, 0, 1), normal=height_to_normal(h_pot, 2.8), orm=pot_orm)
 
-        # 11. Restrained Deep Sith Inscription Glow (Warm Molten-Amber / Dark-Crimson, NEVER neon pink!)
+        # 11. Restrained Deep Sith Inscription Glow (Warm Molten-Amber / Dark-Crimson, bloom-safe <= 0.72!)
         s_em = np.broadcast_to(np.array([0.85, 0.22, 0.07], dtype=np.float32), (32, 32, 3)).copy()
         self._specs["sith_rune_glow"] = dict(
-            albedo=s_em, emissive=s_em, emissive_strength=1.35, metallic=0.10, roughness=0.35,
-            extras={"pulse_hz": 0.45, "emissive_boost": 1.15},
+            albedo=s_em, emissive=s_em, emissive_strength=0.70, metallic=0.10, roughness=0.35,
+            extras={"pulse_hz": 0.45, "emissive_boost": 1.0},
         )
 
         # 12. Authentic 3951 BBY Old Republic Tactical Console Screen (Canon Aurebesh + Schematic + CRT Scanlines)
@@ -610,7 +611,7 @@ class StarWarsMaterialCache:
         ], axis=-1) * (scan * vig)[:, :, None]
         scr_c = np.clip(scr_c, 0.0, 1.0)
         self._specs["comp_screen"] = dict(
-            albedo=scr_c, emissive=scr_c, emissive_strength=1.65, metallic=0.05, roughness=0.14, double_sided=True,
+            albedo=scr_c, emissive=scr_c, emissive_strength=0.72, metallic=0.05, roughness=0.14, double_sided=True,
         )
 
         # 13. Subspace Comm / Info Terminal Screen (Warm Amber-Gold & Cyan Aurebesh Directory)
@@ -628,7 +629,7 @@ class StarWarsMaterialCache:
         ], axis=-1) * (scan * vig)[:, :, None]
         comm_rgb = np.clip(comm_rgb, 0.0, 1.0)
         self._specs["comm_screen"] = dict(
-            albedo=comm_rgb, emissive=comm_rgb, emissive_strength=1.60, metallic=0.05, roughness=0.14, double_sided=True,
+            albedo=comm_rgb, emissive=comm_rgb, emissive_strength=0.72, metallic=0.05, roughness=0.14, double_sided=True,
         )
 
         # 14. Clinical Translucent Manaan Kolto Fluid Core (`BLEND`, submerged hardware visible!) & Glass
@@ -644,9 +645,9 @@ class StarWarsMaterialCache:
         k_alpha = np.clip(0.50 + 0.38 * bubbles, 0.46, 0.90)[:, :, None].astype(np.float32)
         self._specs["kolto_core"] = dict(
             albedo=np.concatenate([np.clip(k_rgb, 0, 1), k_alpha], axis=-1),
-            emissive_same_as_albedo=True, emissive_strength=1.55,
+            emissive_same_as_albedo=True, emissive_strength=0.70,
             metallic=0.0, roughness=0.14, alpha_mode="BLEND", double_sided=True,
-            extras={"uv_scroll": [0.0, 0.04], "pulse_hz": 0.35, "emissive_boost": 1.12},
+            extras={"uv_scroll": [0.0, 0.04], "pulse_hz": 0.35, "emissive_boost": 1.0},
         )
         g_rgb = np.broadcast_to(np.array([0.52, 0.88, 0.94], dtype=np.float32), (64, 64, 3)).copy()
         g_alpha = np.full((64, 64, 1), 0.18, dtype=np.float32)
@@ -656,18 +657,36 @@ class StarWarsMaterialCache:
             alpha_mode="BLEND", double_sided=True,
         )
 
-        # 15. Compact 32x32 Indicator LEDs & Ale Liquid (Ultra-Lean)
+        # 15. Compact 32x32 Indicator LEDs & Procedural Frothy Ale Liquid (Bloom-Safe <= 0.72)
         for k, rgb, st in [
-            ("led_cyan", (0.24, 0.84, 0.90), 1.65),
-            ("led_amber", (0.94, 0.66, 0.18), 1.60),
-            ("led_crimson", (0.86, 0.20, 0.14), 1.55),
-            ("led_emerald", (0.22, 0.82, 0.46), 1.50),
+            ("led_cyan", (0.24, 0.84, 0.90), 0.72),
+            ("led_amber", (0.94, 0.66, 0.18), 0.72),
+            ("led_crimson", (0.86, 0.20, 0.14), 0.72),
+            ("led_emerald", (0.22, 0.82, 0.46), 0.72),
         ]:
             arr = np.broadcast_to(np.array(rgb, dtype=np.float32), (32, 32, 3)).copy()
             self._specs[k] = dict(albedo=arr, emissive=arr, emissive_strength=st, metallic=0.05, roughness=0.20)
 
-        ale_rgb = np.broadcast_to(np.array([0.74, 0.46, 0.12], dtype=np.float32), (32, 32, 3)).copy()
-        self._specs["cantina_ale"] = dict(albedo=ale_rgb, metallic=0.02, roughness=0.14)
+        Sa = 128
+        ya, xa = np.mgrid[0:Sa, 0:Sa].astype(np.float32) / Sa
+        na = fbm(Sa, Sa, 193, 4)
+        rad_a = np.sqrt((xa - 0.5) ** 2 + (ya - 0.5) ** 2)
+        foam = np.clip((rad_a - 0.26) * 2.8 + (na - 0.48) * 1.6, 0.0, 1.0)
+        ale_rgb = np.stack([
+            np.clip(0.68 + 0.10 * na + 0.18 * foam, 0.0, 0.92),
+            np.clip(0.40 + 0.08 * na + 0.34 * foam, 0.0, 0.86),
+            np.clip(0.10 + 0.04 * na + 0.48 * foam, 0.0, 0.74),
+        ], axis=-1).astype(np.float32)
+        ale_orm = np.stack([
+            np.clip(0.88 + 0.10 * na, 0.70, 1.0),
+            np.clip(0.12 + 0.38 * foam + 0.08 * na, 0.10, 0.62),
+            np.full((Sa, Sa), 0.02, dtype=np.float32),
+        ], axis=-1).astype(np.float32)
+        self._specs["cantina_ale"] = dict(
+            albedo=ale_rgb,
+            normal=height_to_normal(np.clip(0.45 + 0.35 * foam + 0.20 * na, 0.0, 1.0), 2.2),
+            orm=ale_orm,
+        )
 
         # 16. Clean Republic Med-Bay Ceramic-Alloy Casing (384px — matches sleek pr_env_comp_pnl polish!)
         mc_stripe = ((y3 > 0.74) & (y3 < 0.79)).astype(np.float32) * (1.0 - seams3)
@@ -686,8 +705,8 @@ class StarWarsMaterialCache:
             orm=mc_orm,
         )
 
-        # 17. Cool Clinical Cyan/Emerald Republic Medical & Bio-Lab Screen (384px, shared albedo+emissive!)
-        S4 = 384
+        # 17. Cool Clinical Cyan/Emerald Republic Medical & Bio-Lab Screen (512px POT, shared albedo+emissive!)
+        S4 = 512
         y4, x4 = np.mgrid[0:S4, 0:S4].astype(np.float32) / S4
         v4 = 1.0 - y4
         sc4 = 0.88 + 0.12 * np.sin(v4 * math.tau * 96.0)
@@ -715,7 +734,7 @@ class StarWarsMaterialCache:
         ], axis=-1) * (sc4 * vg4)[:, :, None]
         lab_rgb = np.clip(lab_rgb, 0.0, 1.0)
         self._specs["lab_screen"] = dict(
-            albedo=lab_rgb, emissive_same_as_albedo=True, emissive_strength=1.65,
+            albedo=lab_rgb, emissive_same_as_albedo=True, emissive_strength=0.72,
             metallic=0.04, roughness=0.14, double_sided=True,
         )
 
@@ -742,7 +761,7 @@ class StarWarsMaterialCache:
         ], axis=-1) * (sc4 * vg4)[:, :, None]
         wb_rgb = np.clip(wb_rgb, 0.0, 1.0)
         self._specs["wb_screen"] = dict(
-            albedo=wb_rgb, emissive_same_as_albedo=True, emissive_strength=1.70,
+            albedo=wb_rgb, emissive_same_as_albedo=True, emissive_strength=0.72,
             metallic=0.05, roughness=0.14, double_sided=True,
         )
 
@@ -764,12 +783,13 @@ def ensure_positive_uvs(bm: bmesh.types.BMesh) -> None:
         loops = list(face.loops)
         if len(loops) < 3:
             continue
+        u0, v0 = loops[0][uv_layer].uv
         area2 = 0.0
-        for i in range(len(loops)):
-            u0, v0 = loops[i][uv_layer].uv
-            u1, v1 = loops[(i + 1) % len(loops)][uv_layer].uv
-            area2 += u0 * v1 - u1 * v0
-        if area2 < -1e-9:
+        for i in range(1, len(loops) - 1):
+            u1, v1 = loops[i][uv_layer].uv
+            u2, v2 = loops[i + 1][uv_layer].uv
+            area2 += (u1 - u0) * (v2 - v0) - (v1 - v0) * (u2 - u0)
+        if area2 < -1e-13:
             for loop in loops:
                 u, v = loop[uv_layer].uv
                 loop[uv_layer].uv = (-u, v)
@@ -1217,6 +1237,7 @@ def make_hinged_lid_obj(
         if len(sub.faces) > 2:
             bmesh.ops.recalc_face_normals(sub, faces=sub.faces)
         bmesh.ops.triangulate(sub, faces=sub.faces)
+        ensure_positive_uvs(sub)
         mat_idx = len(mats)
         mats.append(mat)
         for v in sub.verts:
@@ -1717,6 +1738,27 @@ def _patch_odyssey_z_up_and_extras(
                 m["doubleSided"] = True
             elif props.get("doubleSided") is False:
                 m.pop("doubleSided", None)
+
+        # Entry #153 Class C bloom clamp safety net: emissiveFactor <= 0.72 & emissiveStrength <= 1.0
+        if "emissiveFactor" in m and isinstance(m["emissiveFactor"], list):
+            m["emissiveFactor"] = [round(min(float(c), 0.72), 4) for c in m["emissiveFactor"]]
+        exts = m.get("extensions")
+        if isinstance(exts, dict) and "KHR_materials_emissive_strength" in exts:
+            es = exts["KHR_materials_emissive_strength"]
+            if isinstance(es, dict) and float(es.get("emissiveStrength", 1.0)) > 1.0:
+                exts.pop("KHR_materials_emissive_strength", None)
+                if not exts:
+                    m.pop("extensions", None)
+
+    if "extensionsUsed" in g and isinstance(g["extensionsUsed"], list):
+        still_used = any(
+            isinstance(m.get("extensions"), dict) and "KHR_materials_emissive_strength" in m["extensions"]
+            for m in g.get("materials", [])
+        )
+        if not still_used and "KHR_materials_emissive_strength" in g["extensionsUsed"]:
+            g["extensionsUsed"] = [e for e in g["extensionsUsed"] if e != "KHR_materials_emissive_strength"]
+            if not g["extensionsUsed"]:
+                g.pop("extensionsUsed", None)
 
     # Propagate deterministic `pr_lid` extras (`pr_lid`, `hinge_axis`, `open_deg`, `open_offset`) onto glTF nodes
     if node_extras:

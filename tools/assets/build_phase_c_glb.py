@@ -11,15 +11,75 @@ Cycles studio beauty sheet for mandatory visual QA before live engine verificati
 import argparse
 import math
 import os
+import struct
 import sys
+import tempfile
+import zlib
 from pathlib import Path
 import bpy
 import bmesh
+import numpy as np
 from mathutils import Matrix, Vector, Euler
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 OUT_DIR = str(REPO_ROOT / "pack" / "models")
 QA_DIR = None
+_TEX_TMP_DIR: Path | None = None
+
+
+def _save_png(path: Path, arr: np.ndarray) -> None:
+    arr_u8 = np.clip(np.rint(arr * 255.0), 0, 255).astype(np.uint8)
+    h, w, c = arr_u8.shape
+    raw = np.concatenate([np.zeros((h, 1), dtype=np.uint8), arr_u8.reshape(h, w * c)], axis=1).tobytes()
+    def chunk(tag: bytes, data: bytes) -> bytes:
+        crc = zlib.crc32(tag + data) & 0xFFFFFFFF
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", crc)
+    ihdr = struct.pack(">IIBBBBB", w, h, 8, 6 if c == 4 else 2, 0, 0, 0)
+    path.write_bytes(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", zlib.compress(raw, 6)) + chunk(b"IEND", b""))
+
+
+def make_pbr_image_np(name: str, arr: np.ndarray, non_color: bool = False):
+    assert _TEX_TMP_DIR is not None
+    p = _TEX_TMP_DIR / f"{name}.png"
+    _save_png(p, np.clip(arr, 0.0, 1.0))
+    img = bpy.data.images.load(str(p), check_existing=False)
+    img.name = name
+    img.colorspace_settings.name = "Non-Color" if non_color else "sRGB"
+    img.pack()
+    return img
+
+
+def np_fbm(size: int, freq: int, seed: int) -> np.ndarray:
+    rng = np.random.default_rng(seed)
+    out = np.zeros((size, size), dtype=np.float32)
+    amp, norm = 0.55, 0.0
+    for k, mult in enumerate((1, 2, 4)):
+        f = max(2, freq * mult)
+        grid = rng.random((f, f), dtype=np.float32)
+        ys = np.linspace(0.0, f, size, endpoint=False, dtype=np.float32)
+        xs = np.linspace(0.0, f, size, endpoint=False, dtype=np.float32)
+        y0 = np.floor(ys).astype(np.int32) % f
+        x0 = np.floor(xs).astype(np.int32) % f
+        y1 = (y0 + 1) % f
+        x1 = (x0 + 1) % f
+        fy = (ys - np.floor(ys))[:, None]
+        fx = (xs - np.floor(xs))[None, :]
+        fy = fy * fy * (3.0 - 2.0 * fy)
+        fx = fx * fx * (3.0 - 2.0 * fx)
+        v00, v10 = grid[y0[:, None], x0[None, :]], grid[y0[:, None], x1[None, :]]
+        v01, v11 = grid[y1[:, None], x0[None, :]], grid[y1[:, None], x1[None, :]]
+        out += ((v00 * (1.0 - fx) + v10 * fx) * (1.0 - fy) + (v01 * (1.0 - fx) + v11 * fx) * fy) * amp
+        norm += amp
+        amp *= 0.52
+    return out / max(norm, 1e-6)
+
+
+def height_to_normal_np(height: np.ndarray, strength: float = 2.8) -> np.ndarray:
+    gx = (np.roll(height, -1, axis=1) - np.roll(height, 1, axis=1)) * 0.5 * strength
+    gy = (np.roll(height, -1, axis=0) - np.roll(height, 1, axis=0)) * 0.5 * strength
+    nx, ny, nz = -gx, -gy, np.ones_like(height)
+    inv = 1.0 / np.sqrt(nx * nx + ny * ny + nz * nz + 1e-8)
+    return np.clip(np.stack([nx * inv * 0.5 + 0.5, ny * inv * 0.5 + 0.5, nz * inv * 0.5 + 0.5], axis=-1), 0.0, 1.0).astype(np.float32)
 
 
 def clear_scene():
@@ -30,47 +90,7 @@ def clear_scene():
         bpy.data.materials.remove(mat)
 
 
-def make_pbr_image(name, size, fn):
-    img = bpy.data.images.new(name, width=size, height=size, alpha=True)
-    px = [0.0] * (size * size * 4)
-    for y in range(size):
-        v = y / float(size)
-        for x in range(size):
-            u = x / float(size)
-            r, g, b, a = fn(u, v)
-            idx = (y * size + x) * 4
-            px[idx] = max(0.0, min(1.0, r))
-            px[idx + 1] = max(0.0, min(1.0, g))
-            px[idx + 2] = max(0.0, min(1.0, b))
-            px[idx + 3] = max(0.0, min(1.0, a))
-    img.pixels.foreach_set(px)
-    img.pack()
-    return img
-
-
-def hash2(x, y):
-    n = math.sin(x * 127.1 + y * 311.7) * 43758.5453123
-    return n - math.floor(n)
-
-
-def vnoise(u, v, freq=8.0):
-    x, y = u * freq, v * freq
-    ix, iy = math.floor(x), math.floor(y)
-    fx, fy = x - ix, y - iy
-    sx = fx * fx * (3.0 - 2.0 * fx)
-    sy = fy * fy * (3.0 - 2.0 * fy)
-    a = hash2(ix % freq, iy % freq)
-    b = hash2((ix + 1) % freq, iy % freq)
-    c = hash2(ix % freq, (iy + 1) % freq)
-    d = hash2((ix + 1) % freq, (iy + 1) % freq)
-    return (a * (1 - sx) + b * sx) * (1 - sy) + (c * (1 - sx) + d * sx) * sy
-
-
-def fbm(u, v, freq=6.0):
-    return 0.55 * vnoise(u, v, freq) + 0.30 * vnoise(u, v, freq * 2.0) + 0.15 * vnoise(u, v, freq * 4.0)
-
-
-def build_material(name, base_fn, mr_fn, emit_fn=None, emit_strength=1.0, size=128):
+def build_material_np(name: str, base_rgb: np.ndarray, mr_rgb: np.ndarray, height: np.ndarray, emit_rgb: np.ndarray | None = None, emit_strength: float = 0.72, norm_strength: float = 2.8):
     mat = bpy.data.materials.new(name=name)
     mat.use_nodes = True
     nt = mat.node_tree
@@ -80,137 +100,75 @@ def build_material(name, base_fn, mr_fn, emit_fn=None, emit_strength=1.0, size=1
     bsdf = nt.nodes.new("ShaderNodeBsdfPrincipled")
     nt.links.new(bsdf.outputs["BSDF"], out.inputs["Surface"])
 
-    # Base color
-    img_base = make_pbr_image(f"{name}_base", size, base_fn)
     tex_base = nt.nodes.new("ShaderNodeTexImage")
-    tex_base.image = img_base
+    tex_base.image = make_pbr_image_np(f"{name}_base", base_rgb, non_color=False)
     nt.links.new(tex_base.outputs["Color"], bsdf.inputs["Base Color"])
 
-    # Metallic / Roughness packed glTF standard (G=roughness, B=metallic)
-    img_mr = make_pbr_image(f"{name}_mr", size, mr_fn)
-    img_mr.colorspace_settings.name = "Non-Color"
     tex_mr = nt.nodes.new("ShaderNodeTexImage")
-    tex_mr.image = img_mr
+    tex_mr.image = make_pbr_image_np(f"{name}_mr", mr_rgb, non_color=True)
     sep = nt.nodes.new("ShaderNodeSeparateColor")
     nt.links.new(tex_mr.outputs["Color"], sep.inputs["Color"])
     nt.links.new(sep.outputs["Green"], bsdf.inputs["Roughness"])
     nt.links.new(sep.outputs["Blue"], bsdf.inputs["Metallic"])
 
-    # Subtle height -> tangent normal map
-    def norm_fn(u, v):
-        eps = 1.0 / size
-        h0 = fbm(u, v, 10.0)
-        hx = fbm((u + eps) % 1.0, v, 10.0)
-        hy = fbm(u, (v + eps) % 1.0, 10.0)
-        dx = (h0 - hx) * 1.8
-        dy = (h0 - hy) * 1.8
-        dz = 1.0
-        inv = 1.0 / math.sqrt(dx * dx + dy * dy + dz * dz)
-        return (dx * inv * 0.5 + 0.5, dy * inv * 0.5 + 0.5, dz * inv * 0.5 + 0.5, 1.0)
-
-    img_n = make_pbr_image(f"{name}_norm", size, norm_fn)
-    img_n.colorspace_settings.name = "Non-Color"
     tex_n = nt.nodes.new("ShaderNodeTexImage")
-    tex_n.image = img_n
+    tex_n.image = make_pbr_image_np(f"{name}_norm", height_to_normal_np(height, norm_strength), non_color=True)
     nmap = nt.nodes.new("ShaderNodeNormalMap")
-    nmap.inputs["Strength"].default_value = 0.55
+    nmap.inputs["Strength"].default_value = 1.0
     nt.links.new(tex_n.outputs["Color"], nmap.inputs["Color"])
     nt.links.new(nmap.outputs["Normal"], bsdf.inputs["Normal"])
 
-    if emit_fn is not None:
-        img_e = make_pbr_image(f"{name}_emit", size, emit_fn)
+    if emit_rgb is not None:
         tex_e = nt.nodes.new("ShaderNodeTexImage")
-        tex_e.image = img_e
+        tex_e.image = make_pbr_image_np(f"{name}_emit", emit_rgb, non_color=False)
         nt.links.new(tex_e.outputs["Color"], bsdf.inputs["Emission Color"])
-        bsdf.inputs["Emission Strength"].default_value = emit_strength
+        bsdf.inputs["Emission Strength"].default_value = min(float(emit_strength), 0.72)
 
     return mat
 
 
 def make_shared_materials(prefix):
-    # Weathered ancient Sith Nathema/Korriban stone, tarnished bronze, and restrained ritual glow (AO R=1.0).
-    mat_obsidian = build_material(
-        f"{prefix}_obsidian",
-        lambda u, v: (
-            0.075 + 0.055 * fbm(u, v, 8.0) + (0.025 if abs((u * 8) % 1.0 - 0.5) < 0.04 else 0.0),
-            0.072 + 0.048 * fbm(u, v, 8.0),
-            0.092 + 0.060 * fbm(u, v, 8.0),
-            1.0,
-        ),
-        lambda u, v: (1.0, 0.48 + 0.20 * fbm(u, v, 10.0), 0.14, 1.0),
-    )
+    # Weathered 512x512 ancient Sith Nathema/Korriban stone, tarnished bronze, and bloom-safe ritual glow.
+    S = 512
+    yy, xx = np.mgrid[0:S, 0:S].astype(np.float32) / float(S)
+    n8 = np_fbm(S, 8, 701)
+    n10 = np_fbm(S, 10, 709)
+    n12 = np_fbm(S, 12, 719)
+    n14 = np_fbm(S, 14, 727)
+    n6 = np_fbm(S, 6, 733)
 
-    mat_gold = build_material(
-        f"{prefix}_sith_gold",
-        lambda u, v: (
-            0.46 + 0.12 * fbm(u, v, 12.0),
-            0.34 + 0.09 * fbm(u, v, 12.0),
-            0.14 + 0.05 * fbm(u, v, 12.0),
-            1.0,
-        ),
-        lambda u, v: (1.0, 0.38 + 0.16 * fbm(u, v, 12.0), 0.80, 1.0),
-    )
+    flute = (np.abs((xx * 8.0) % 1.0 - 0.5) < 0.04).astype(np.float32)
+    obs_base = np.stack([0.075 + 0.055 * n8 + 0.025 * flute, 0.072 + 0.048 * n8, 0.092 + 0.060 * n8], axis=-1)
+    obs_mr = np.stack([np.clip(0.84 + 0.16 * n10, 0.50, 1.0), np.clip(0.46 + 0.22 * n10, 0.26, 0.84), np.clip(0.12 + 0.10 * flute, 0.06, 0.30)], axis=-1)
+    mat_obsidian = build_material_np(f"{prefix}_obsidian", obs_base, obs_mr, np.clip(0.42 + 0.36 * n10 + 0.22 * flute, 0.0, 1.0), norm_strength=3.0)
 
-    mat_steel = build_material(
-        f"{prefix}_dark_steel",
-        lambda u, v: (
-            0.16 + 0.06 * fbm(u, v, 10.0),
-            0.15 + 0.06 * fbm(u, v, 10.0),
-            0.18 + 0.07 * fbm(u, v, 10.0),
-            1.0,
-        ),
-        lambda u, v: (1.0, 0.42 + 0.15 * fbm(u, v, 10.0), 0.74, 1.0),
-    )
+    gold_base = np.stack([0.46 + 0.14 * n12, 0.34 + 0.10 * n12, 0.14 + 0.05 * n12], axis=-1)
+    gold_mr = np.stack([np.clip(0.86 + 0.14 * n12, 0.55, 1.0), np.clip(0.32 + 0.22 * n12, 0.18, 0.68), np.clip(0.76 + 0.14 * (1.0 - n12), 0.55, 0.94)], axis=-1)
+    mat_gold = build_material_np(f"{prefix}_sith_gold", gold_base, gold_mr, np.clip(0.40 + 0.40 * n12 + 0.18 * flute, 0.0, 1.0), norm_strength=2.8)
 
-    mat_rift_violet = build_material(
-        f"{prefix}_rift_violet",
-        lambda u, v: (0.48, 0.18, 0.72, 1.0),
-        lambda u, v: (1.0, 0.24, 0.10, 1.0),
-        emit_fn=lambda u, v: (
-            0.46 + 0.24 * fbm(u, v, 6.0),
-            0.12 + 0.16 * fbm(u, v, 8.0),
-            0.74,
-            1.0,
-        ),
-        emit_strength=1.85,
-    )
+    steel_base = np.stack([0.16 + 0.07 * n10, 0.15 + 0.07 * n10, 0.18 + 0.08 * n10], axis=-1)
+    steel_mr = np.stack([np.clip(0.85 + 0.15 * n10, 0.50, 1.0), np.clip(0.38 + 0.20 * n10, 0.20, 0.72), np.clip(0.70 + 0.16 * (1.0 - n10), 0.48, 0.92)], axis=-1)
+    mat_steel = build_material_np(f"{prefix}_dark_steel", steel_base, steel_mr, np.clip(0.45 + 0.40 * n10, 0.0, 1.0), norm_strength=2.8)
 
-    mat_crimson = build_material(
-        f"{prefix}_crimson_glow",
-        lambda u, v: (0.72, 0.14, 0.18, 1.0),
-        lambda u, v: (1.0, 0.24, 0.10, 1.0),
-        emit_fn=lambda u, v: (
-            0.78,
-            0.14 + 0.14 * fbm(u, v, 8.0),
-            0.18 + 0.12 * fbm(u, v, 8.0),
-            1.0,
-        ),
-        emit_strength=1.95,
-    )
+    vio_base = np.stack([0.42 + 0.18 * n6, 0.14 + 0.12 * n8, 0.66 + 0.18 * n6], axis=-1)
+    vio_mr = np.stack([np.clip(0.86 + 0.14 * n8, 0.60, 1.0), np.clip(0.16 + 0.26 * (1.0 - n6), 0.10, 0.56), np.clip(0.08 + 0.16 * n8, 0.04, 0.30)], axis=-1)
+    vio_em = np.stack([0.52 + 0.28 * n6, 0.14 + 0.18 * n8, 0.78 + 0.14 * n6], axis=-1)
+    mat_rift_violet = build_material_np(f"{prefix}_rift_violet", vio_base, vio_mr, np.clip(0.35 + 0.45 * n6 + 0.20 * n8, 0.0, 1.0), emit_rgb=vio_em, emit_strength=0.72, norm_strength=2.8)
 
-    mat_void = build_material(
-        f"{prefix}_void_core",
-        lambda u, v: (0.020, 0.014, 0.036, 1.0),
-        lambda u, v: (1.0, 0.16, 0.22, 1.0),
-        emit_fn=lambda u, v: (
-            0.10 * fbm(u, v, 12.0),
-            0.02 * fbm(u, v, 12.0),
-            0.22 * fbm(u, v, 12.0),
-            1.0,
-        ),
-        emit_strength=1.15,
-    )
+    crim_base = np.stack([0.66 + 0.18 * n8, 0.12 + 0.10 * n8, 0.16 + 0.10 * n8], axis=-1)
+    crim_mr = np.stack([np.clip(0.84 + 0.16 * n8, 0.58, 1.0), np.clip(0.16 + 0.26 * (1.0 - n8), 0.10, 0.54), np.clip(0.08 + 0.18 * n8, 0.04, 0.32)], axis=-1)
+    crim_em = np.stack([0.84 + 0.12 * n8, 0.14 + 0.16 * n8, 0.18 + 0.14 * n8], axis=-1)
+    mat_crimson = build_material_np(f"{prefix}_crimson_glow", crim_base, crim_mr, np.clip(0.35 + 0.45 * n8 + 0.20 * n12, 0.0, 1.0), emit_rgb=crim_em, emit_strength=0.72, norm_strength=2.8)
 
-    mat_velvet = build_material(
-        f"{prefix}_imp_velvet",
-        lambda u, v: (
-            0.26 + 0.06 * fbm(u, v, 14.0),
-            0.045 + 0.02 * fbm(u, v, 14.0),
-            0.065 + 0.025 * fbm(u, v, 14.0),
-            1.0,
-        ),
-        lambda u, v: (1.0, 0.82 + 0.10 * fbm(u, v, 14.0), 0.04, 1.0),
-    )
+    void_base = np.stack([0.020 + 0.025 * n12, 0.014 + 0.018 * n12, 0.036 + 0.040 * n12], axis=-1)
+    void_mr = np.stack([np.clip(0.82 + 0.18 * n12, 0.55, 1.0), np.clip(0.12 + 0.24 * n12, 0.08, 0.48), np.clip(0.16 + 0.22 * (1.0 - n12), 0.08, 0.46)], axis=-1)
+    void_em = np.stack([0.14 * n12, 0.03 * n12, 0.30 * n12], axis=-1)
+    mat_void = build_material_np(f"{prefix}_void_core", void_base, void_mr, np.clip(0.40 + 0.45 * n12, 0.0, 1.0), emit_rgb=void_em, emit_strength=0.68, norm_strength=2.6)
+
+    weave = (np.sin(xx * math.tau * 48.0) * np.sin(yy * math.tau * 48.0)) * 0.5 + 0.5
+    vel_base = np.stack([0.26 + 0.07 * n14, 0.045 + 0.022 * n14, 0.065 + 0.028 * n14], axis=-1)
+    vel_mr = np.stack([np.clip(0.82 + 0.18 * n14, 0.52, 1.0), np.clip(0.76 + 0.18 * (1.0 - weave * 0.4) * n14, 0.66, 0.96), np.full((S, S), 0.04, dtype=np.float32)], axis=-1)
+    mat_velvet = build_material_np(f"{prefix}_imp_velvet", vel_base, vel_mr, np.clip(0.40 + 0.32 * weave + 0.24 * n14, 0.0, 1.0), norm_strength=3.0)
 
     return {
         "obsidian": mat_obsidian,
@@ -238,6 +196,17 @@ def add_uv_box_projection(mesh_obj):
                 loop[uv_layer].uv = (co.y * 0.5 + 0.5, co.z * 0.5 + 0.5)
             else:
                 loop[uv_layer].uv = (co.x * 0.5 + 0.5, co.z * 0.5 + 0.5)
+        loops = list(face.loops)
+        if len(loops) >= 3:
+            area2 = 0.0
+            for i in range(len(loops)):
+                u0, v0 = loops[i][uv_layer].uv
+                u1, v1 = loops[(i + 1) % len(loops)][uv_layer].uv
+                area2 += u0 * v1 - u1 * v0
+            if area2 < -1e-9:
+                for loop in loops:
+                    u, v = loop[uv_layer].uv
+                    loop[uv_layer].uv = (-u, v)
     bm.to_mesh(mesh_obj.data)
     bm.free()
 
@@ -554,19 +523,25 @@ def export_and_render(parts, stem, cam_pos, cam_target):
 
 
 def main():
-    global OUT_DIR, QA_DIR
+    global OUT_DIR, QA_DIR, _TEX_TMP_DIR
     argv = sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else []
     ap = argparse.ArgumentParser(description="Build Phase C-2 PBR GLB assets in headless Blender")
     ap.add_argument("--out-dir", default=str(REPO_ROOT / "pack" / "models"), help="Output directory for .glb files")
     ap.add_argument("--qa-dir", default=None, help="Optional output directory for Cycles studio QA renders")
+    ap.add_argument("--only", default="", help="Optional comma-separated stems to build (e.g. pr_emp_throne)")
     args = ap.parse_args(argv)
     OUT_DIR = args.out_dir
     QA_DIR = args.qa_dir
+    only_set = {s.strip() for s in args.only.split(",") if s.strip()}
     os.makedirs(OUT_DIR, exist_ok=True)
     if QA_DIR:
         os.makedirs(QA_DIR, exist_ok=True)
-    build_disturbance_rift()
-    build_emperor_throne()
+    with tempfile.TemporaryDirectory(prefix="pr_phase_c_tex_") as td:
+        _TEX_TMP_DIR = Path(td)
+        if not only_set or "pr_dist_rift" in only_set:
+            build_disturbance_rift()
+        if not only_set or "pr_emp_throne" in only_set:
+            build_emperor_throne()
 
 
 if __name__ == "__main__":

@@ -309,25 +309,41 @@ class WeaponMaterialCache:
             extras={"pulse_hz": 0.0, "emissive_boost": 0.0},
         )
 
-        # Subtle Power-Cell Indicators & Plasma/Arc Emitter Cores (Bloom-Safe!)
+        # Subtle Power-Cell Indicators & Plasma/Arc Emitter Cores (Bloom-Safe <= 0.70, Full PBR!)
+        Sc = 64
+        yc, xc = np.mgrid[0:Sc, 0:Sc].astype(np.float32) / Sc
+        c_rib = 0.5 + 0.5 * np.sin(yc * math.tau * 8.0)
+        c_cage = ((xc < 0.10) | (xc > 0.90) | (np.abs((yc * 4.0) % 1.0 - 0.5) > 0.42)).astype(np.float32)
+        c_h = np.clip(0.40 + 0.18 * c_rib * (1.0 - c_cage) + 0.36 * c_cage, 0.0, 1.0)
+        c_nrm = height_to_normal(c_h, 2.4)
+        c_orm = np.stack([
+            np.clip(0.94 - 0.20 * c_cage, 0.65, 1.0),
+            np.clip(0.18 + 0.34 * c_cage + 0.08 * (1.0 - c_rib), 0.14, 0.64),
+            np.clip(0.06 + 0.68 * c_cage, 0.04, 0.82),
+        ], axis=-1).astype(np.float32)
         for k, rgb, st, hz in [
-            ("cell_cyan",    (0.24, 0.82, 0.94), 1.45, 1.6),
-            ("cell_amber",   (0.95, 0.60, 0.14), 1.45, 2.0),
-            ("cell_crimson", (0.90, 0.22, 0.12), 1.45, 1.5),
-            ("cell_violet",  (0.56, 0.46, 0.92), 1.40, 1.4),
-            ("plasma_core",  (0.96, 0.54, 0.14), 1.75, 3.2),
+            ("cell_cyan",    (0.22, 0.74, 0.80), 0.70, 1.6),
+            ("cell_amber",   (0.80, 0.54, 0.14), 0.70, 2.0),
+            ("cell_crimson", (0.78, 0.20, 0.12), 0.70, 1.5),
+            ("cell_violet",  (0.52, 0.42, 0.80), 0.70, 1.4),
+            ("plasma_core",  (0.80, 0.48, 0.14), 0.70, 3.2),
         ]:
-            arr = np.broadcast_to(np.array(rgb, dtype=np.float32), (32, 32, 3)).copy()
+            glow_mod = (0.82 + 0.18 * c_rib) * (1.0 - 0.68 * c_cage)
+            arr = np.clip(np.stack([
+                rgb[0] * glow_mod + 0.18 * c_cage,
+                rgb[1] * glow_mod + 0.19 * c_cage,
+                rgb[2] * glow_mod + 0.21 * c_cage,
+            ], axis=-1), 0.04, 0.80).astype(np.float32)
             self._specs[k] = dict(
                 albedo=arr,
+                normal=c_nrm,
+                orm=c_orm,
                 emissive_same_as_albedo=True,
                 emissive_strength=st,
-                metallic=0.05,
-                roughness=0.18,
                 extras={"pulse_hz": hz, "emissive_boost": 1.0},
             )
 
-        # Translucent Crackling Electro-Arc Coil Sheath (Stun Baton & Force Pike)
+        # Translucent Crackling Electro-Arc Coil Sheath (Stun Baton & Force Pike, Bloom-Safe <= 0.70!)
         Sa = 128
         ya, xa = np.mgrid[0:Sa, 0:Sa].astype(np.float32) / Sa
         na1 = fbm(Sa, Sa, 307, 4)
@@ -335,17 +351,23 @@ class WeaponMaterialCache:
         bolt1 = np.exp(-((np.sin((ya * 5.0 + xa * 2.0 + na1 * 1.8) * math.tau)) / 0.18) ** 2)
         bolt2 = np.exp(-((np.sin((ya * 8.0 - xa * 3.0 + na2 * 2.2) * math.tau)) / 0.20) ** 2)
         arc = np.clip(bolt1 * 0.72 + bolt2 * 0.62, 0.0, 1.0)
-        arc_rgb = np.stack([0.18 + 0.62 * arc, 0.58 + 0.36 * arc, 0.94 + 0.06 * arc], axis=-1)
+        arc_rgb = np.stack([0.16 + 0.56 * arc, 0.52 + 0.28 * arc, 0.74 + 0.06 * arc], axis=-1)
         arc_a = np.clip(0.14 + 0.64 * arc, 0.12, 0.80)[:, :, None].astype(np.float32)
+        arc_h = np.clip(0.35 + 0.52 * arc + 0.10 * na1, 0.0, 1.0)
+        arc_orm = np.stack([
+            np.clip(0.84 + 0.16 * arc, 0.68, 1.0),
+            np.clip(0.14 + 0.34 * (1.0 - arc), 0.12, 0.56),
+            np.clip(0.04 + 0.28 * arc, 0.02, 0.38),
+        ], axis=-1).astype(np.float32)
         self._specs["stun_arc"] = dict(
-            albedo=np.concatenate([np.clip(arc_rgb, 0.0, 1.0), arc_a], axis=-1),
+            albedo=np.concatenate([np.clip(arc_rgb, 0.0, 0.80), arc_a], axis=-1),
+            normal=height_to_normal(arc_h, 2.2),
+            orm=arc_orm,
             emissive_same_as_albedo=True,
-            emissive_strength=1.55,
-            metallic=0.0,
-            roughness=0.16,
+            emissive_strength=0.70,
             alpha_mode="BLEND",
             double_sided=True,
-            extras={"uv_scroll": [0.15, 0.85], "pulse_hz": 3.4, "emissive_boost": 1.15},
+            extras={"uv_scroll": [0.15, 0.85], "pulse_hz": 3.4, "emissive_boost": 1.0},
         )
 
 
@@ -1634,6 +1656,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description="Build Project Redemption 3951 BBY Melee Weapons PBR GLB Suite")
     parser.add_argument("--pack-dir", type=Path, default=REPO_ROOT / "pack", help="Output pack directory")
     parser.add_argument("--only", type=str, default="", help="Comma-separated stems to build")
+    parser.add_argument("--no-manifest", action="store_true", help="Skip rewriting pack/weapon_models.toml")
     args = parser.parse_args(argv)
 
     pack_dir: Path = args.pack_dir.resolve()
@@ -1661,8 +1684,9 @@ def main() -> int:
                 f"X=[{bmin[0]:+.3f},{bmax[0]:+.3f}] Y=[{bmin[1]:+.3f},{bmax[1]:+.3f}] Z=[{bmin[2]:+.3f},{bmax[2]:+.3f}]"
             )
 
-    manifest = write_weapon_manifest(pack_dir)
-    print(f"[melee-weapons] Wrote manifest: {manifest} ({len(WEAPON_MANIFEST_ENTRIES)} melee weapons mapped)")
+    if not args.no_manifest:
+        manifest = write_weapon_manifest(pack_dir)
+        print(f"[melee-weapons] Wrote manifest: {manifest} ({len(WEAPON_MANIFEST_ENTRIES)} melee weapons mapped)")
     return 0
 
 

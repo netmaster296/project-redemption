@@ -475,7 +475,7 @@ def build_pr_ebon_sec_cctv(cams_dir: Path, out_path: Path) -> None:
         feed = _process_cctv_feed(cams_dir / spec["file"], x1 - x0, y1 - y0, spec)
         img.paste(feed, (x0, y0))
 
-    arr = _add_noise_grain(np.asarray(img), seed=312, strength=2.0)
+    arr = np.minimum(_add_noise_grain(np.asarray(img), seed=312, strength=2.0), np.uint8(204))
     out_path.parent.mkdir(parents=True, exist_ok=True)
     Image.fromarray(arr, mode="RGB").save(out_path, compress_level=6)
     print(f"Wrote {out_path} ({out_path.stat().st_size / 1024:.1f} KB)")

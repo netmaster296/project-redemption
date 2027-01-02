@@ -16,6 +16,7 @@ Usage:
 
 from __future__ import annotations
 
+import argparse
 import json
 import math
 import os
@@ -234,12 +235,12 @@ def make_pbr_material(
     nt.links.new(t_nrm.outputs["Color"], nmap.inputs["Color"])
     nt.links.new(nmap.outputs["Normal"], bsdf.inputs["Normal"])
 
-    # Emissive
+    # Emissive (Entry #153 bloom-safe clamp <= 0.72)
     if emissive is not None:
         t_em = nt.nodes.new("ShaderNodeTexImage")
         t_em.image = write_png_and_load(f"{name}_emissive", emissive, tmp_dir, non_color=False)
         nt.links.new(t_em.outputs["Color"], bsdf.inputs["Emission Color"])
-        bsdf.inputs["Emission Strength"].default_value = emissive_strength
+        bsdf.inputs["Emission Strength"].default_value = min(float(emissive_strength), 0.72)
 
     return mat
 
@@ -363,7 +364,7 @@ def build_materials(tmp_dir: Path) -> dict[str, bpy.types.Material]:
     flute_grooves = 0.5 + 0.5 * np.sin((xd * 12.0 + yd * 6.0) * math.tau)
     nrm_d = height_to_normal(0.40 * nd + 0.22 * flute_grooves, strength=2.6)
     mats["drill_carbide"] = make_pbr_material(
-        "M_Drill_Carbide", tmp_dir, np.clip(alb_d, 0, 1), orm_d, nrm_d, emissive=np.clip(em_d, 0, 1), emissive_strength=2.4
+        "M_Drill_Carbide", tmp_dir, np.clip(alb_d, 0, 1), orm_d, nrm_d, emissive=np.clip(em_d, 0, 1), emissive_strength=0.72
     )
 
     # 5. M_Copper_Coils (512x512): burnished oxidized copper/bronze Tesla induction windings & verdigris patina
@@ -418,7 +419,7 @@ def build_materials(tmp_dir: Path) -> dict[str, bpy.types.Material]:
     orm_m = np.stack([np.ones_like(heat), np.clip(0.86 - 0.42 * heat, 0.28, 0.90), np.full_like(heat, 0.10)], axis=-1)
     nrm_m = height_to_normal((1.0 - fissures) * 0.72 + 0.28 * nm2, strength=3.4)
     mats["furnace_magma"] = make_pbr_material(
-        "M_Furnace_Magma", tmp_dir, np.clip(alb_m, 0, 1), orm_m, nrm_m, emissive=np.clip(em_m, 0, 1), emissive_strength=2.2
+        "M_Furnace_Magma", tmp_dir, np.clip(alb_m, 0, 1), orm_m, nrm_m, emissive=np.clip(em_m, 0, 1), emissive_strength=0.72
     )
 
     # 8. M_Ion_Nozzle_Glow (256x256): recessed twin-ion turbine glow with dark concentric stator rings & deep blue rim!
@@ -435,10 +436,14 @@ def build_materials(tmp_dir: Path) -> dict[str, bpy.types.Material]:
         np.clip(core * 1.25, 0.14, 1.0),
     ], axis=-1)
     alb_i = np.clip(em_i * 0.55 + 0.06, 0.0, 1.0)
-    orm_i = np.stack([np.ones_like(ni), np.full_like(ni, 0.24), np.full_like(ni, 0.55)], axis=-1)
-    nrm_i = height_to_normal(rings * 0.6 + ni * 0.4, strength=2.2)
+    orm_i = np.stack([
+        np.clip(0.82 + 0.18 * rings, 0.55, 1.0),
+        np.clip(0.16 + 0.22 * (1.0 - core) + 0.08 * ni, 0.10, 0.50),
+        np.clip(0.38 + 0.32 * (1.0 - core), 0.22, 0.78),
+    ], axis=-1)
+    nrm_i = height_to_normal(rings * 0.6 + ni * 0.4, strength=2.6)
     mats["ion_glow"] = make_pbr_material(
-        "M_Ion_Nozzle_Glow", tmp_dir, alb_i, orm_i, nrm_i, emissive=np.clip(em_i, 0, 1), emissive_strength=2.2
+        "M_Ion_Nozzle_Glow", tmp_dir, alb_i, orm_i, nrm_i, emissive=np.clip(em_i, 0, 1), emissive_strength=0.72
     )
 
     # 9. M_Optic_Red (256x256): blazing crimson photoreceptor visor lens with molten amber-white center!
@@ -449,9 +454,13 @@ def build_materials(tmp_dir: Path) -> dict[str, bpy.types.Material]:
         np.clip(0.06 + 0.22 * (ro ** 3), 0.0, 1.0),
     ], axis=-1)
     alb_o = np.clip(em_o * 0.78, 0.0, 1.0)
-    orm_o = np.stack([np.ones_like(ni), np.full_like(ni, 0.12), np.full_like(ni, 0.10)], axis=-1)
+    orm_o = np.stack([
+        np.clip(0.86 + 0.14 * ro, 0.60, 1.0),
+        np.clip(0.08 + 0.18 * (1.0 - ro) + 0.08 * ni, 0.06, 0.34),
+        np.clip(0.06 + 0.12 * (1.0 - ro), 0.04, 0.24),
+    ], axis=-1)
     mats["optic_red"] = make_pbr_material(
-        "M_Optic_Red", tmp_dir, alb_o, orm_o, nrm_i, emissive=em_o, emissive_strength=3.2
+        "M_Optic_Red", tmp_dir, alb_o, orm_o, nrm_i, emissive=em_o, emissive_strength=0.72
     )
 
     return mats
@@ -1202,6 +1211,21 @@ def build_and_export():
         sub_bm.free()
 
     bmesh.ops.triangulate(merged_bm, faces=merged_bm.faces)
+    # Ensure 0.0% inverted UV winding across every triangle (mirror U -> 1.0 - U to stay in [0,1]).
+    for face in merged_bm.faces:
+        loops = list(face.loops)
+        if len(loops) < 3:
+            continue
+        u0, v0 = loops[0][uv_dst].uv
+        area2 = 0.0
+        for i in range(1, len(loops) - 1):
+            u1, v1 = loops[i][uv_dst].uv
+            u2, v2 = loops[i + 1][uv_dst].uv
+            area2 += (u1 - u0) * (v2 - v0) - (v1 - v0) * (u2 - u0)
+        if area2 < -1e-13:
+            for loop in loops:
+                u, v = loop[uv_dst].uv
+                loop[uv_dst].uv = (1.0 - u, v)
 
     mesh = bpy.data.meshes.new("pr_furnace_boss_mesh")
     merged_bm.to_mesh(mesh)
@@ -1346,6 +1370,25 @@ def patch_glb_exact_odyssey_skin(src: Path, dst: Path):
     g["buffers"][0]["byteLength"] = len(bin_buf)
     g.setdefault("asset", {}).setdefault("extras", {})["odyssey_z_up"] = True
     g.setdefault("extras", {})["odyssey_z_up"] = True
+    for m in g.get("materials", []):
+        ef = m.get("emissiveFactor")
+        if isinstance(ef, list):
+            m["emissiveFactor"] = [min(float(v), 0.72) for v in ef]
+        exts = m.get("extensions")
+        if isinstance(exts, dict) and "KHR_materials_emissive_strength" in exts:
+            es = exts["KHR_materials_emissive_strength"]
+            if isinstance(es, dict) and float(es.get("emissiveStrength", 1.0)) > 1.0:
+                del exts["KHR_materials_emissive_strength"]
+            if not exts:
+                del m["extensions"]
+    if isinstance(g.get("extensionsUsed"), list):
+        if not any(
+            isinstance(m.get("extensions"), dict) and "KHR_materials_emissive_strength" in m["extensions"]
+            for m in g.get("materials", [])
+        ):
+            g["extensionsUsed"] = [e for e in g["extensionsUsed"] if e != "KHR_materials_emissive_strength"]
+            if not g["extensionsUsed"]:
+                del g["extensionsUsed"]
 
     json_bytes = json.dumps(g, separators=(",", ":")).encode("utf-8")
     while len(json_bytes) % 4 != 0:
@@ -1362,4 +1405,9 @@ def patch_glb_exact_odyssey_skin(src: Path, dst: Path):
 
 
 if __name__ == "__main__":
+    argv = sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else []
+    ap = argparse.ArgumentParser(description="Build Prototype Mining Droid hero GLB (pr_furnace_boss.glb)")
+    ap.add_argument("--pack-dir", type=Path, default=REPO_ROOT / "pack")
+    args = ap.parse_args(argv)
+    OUT_GLB = args.pack_dir.resolve() / "models" / "pr_furnace_boss.glb"
     build_and_export()

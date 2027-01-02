@@ -153,9 +153,13 @@ def _make_comp_3screen_materials(tmp_dir: Path) -> dict[str, bpy.types.Material]
     mats["dark"] = _clean_metal("pr_sw_comp_citadel_dark", (0.17, 0.19, 0.23), 6102, 0.74, 0.34)
     mats["brass"] = _clean_metal("pr_sw_comp_citadel_brass", (0.72, 0.58, 0.30), 6103, 0.88, 0.24)
 
-    # --- 1536x512 3-Screen Star Wars 3951 BBY Emissive UI Atlas ---
+    # --- 1024x1024 POT 2x2 3-Screen Star Wars 3951 BBY Emissive UI Atlas ---
+    # Quadrants (row 0 = top PNG = Blender V in [0.5..1.0], row 512 = bottom PNG = Blender V in [0.0..0.5]):
+    #   Top-Left     [0:512,   0:512]   -> Panel 1 (Left wing: Aurebesh Corporate Ledger)
+    #   Top-Right    [0:512,   512:1024]-> Panel 2 (Center: Telos IV Orbital Tactical Projection)
+    #   Bottom-Left  [512:1024,0:512]   -> Panel 3 (Right wing: Subspace Frequency / Power / Bars)
     H, TW = 512, 512
-    atlas = np.zeros((H, TW * 3, 3), dtype=np.float32)
+    atlas = np.zeros((H * 2, TW * 2, 3), dtype=np.float32)
     yy, xx = np.mgrid[0:H, 0:TW].astype(np.float32)
     u = xx / TW
     v = 1.0 - (yy / H)  # v=0 bottom, v=1 top (upright!)
@@ -211,7 +215,7 @@ def _make_comp_3screen_materials(tmp_dir: Path) -> dict[str, bpy.types.Material]
         p1_g + 0.40 * border + 0.52 * corners + 0.48 * hdr1 * (1.0 - 0.82 * t_hdr1) + 0.50 * amber_pills + 0.68 * cyan_pills + 0.58 * ledger_txt + 0.46 * data_bars + 0.12 * ftr1 + 0.52 * t_ftr1 + 0.18 * col_rule + 0.14 * row_rules,
         p1_b + 0.12 * border + 0.16 * corners + 0.10 * hdr1 * (1.0 - 0.82 * t_hdr1) + 0.10 * amber_pills + 0.74 * cyan_pills + 0.22 * ledger_txt + 0.14 * data_bars + 0.10 * ftr1 + 0.18 * t_ftr1 + 0.10 * col_rule + 0.08 * row_rules,
     ], axis=-1) * (scan * vig)[:, :, None]
-    atlas[:, 0:TW, :] = np.clip(p1, 0.0, 0.86)
+    atlas[0:H, 0:TW, :] = np.clip(p1, 0.0, 0.86)
 
     # ===== PANEL 2 (CENTER): Wireframe Orbital Tactical Projection of Telos IV & Citadel Station =====
     p2_r = np.full((H, TW), 0.018, dtype=np.float32)
@@ -286,7 +290,7 @@ def _make_comp_3screen_materials(tmp_dir: Path) -> dict[str, bpy.types.Material]
         p2_g + grid2 * 0.55 + 0.58 * hdr2 * (1.0 - 0.80 * t_hdr2) + 0.72 * cy_sig + 0.56 * beacons + 0.72 * orbit_ring + 0.48 * atmo + 0.55 * rest_patch,
         p2_b + grid2 * 0.80 + 0.74 * hdr2 * (1.0 - 0.80 * t_hdr2) + 0.82 * cy_sig + 0.14 * beacons + 0.68 * orbit_ring + 0.68 * atmo + 0.34 * rest_patch,
     ], axis=-1) * (scan * vig)[:, :, None]
-    atlas[:, TW : 2 * TW, :] = np.clip(p2, 0.0, 0.86)
+    atlas[0:H, TW : 2 * TW, :] = np.clip(p2, 0.0, 0.86)
 
     # ===== PANEL 3 (RIGHT): Subspace Frequency Spectrum, Power-Conduit Schematic & Security Bar Graphs =====
     p3_r = np.full((H, TW), 0.018, dtype=np.float32)
@@ -341,15 +345,15 @@ def _make_comp_3screen_materials(tmp_dir: Path) -> dict[str, bpy.types.Material]
         p3_g + 0.62 * border + 0.72 * corners + 0.68 * hdr3 * (1.0 - 0.82 * t_hdr3) + 0.78 * wave_cy + 0.54 * wave_am + 0.68 * conduit + 0.78 * nodes_cy + 0.54 * nodes_am + 0.74 * bars_em + 0.54 * bars_pk + 0.42 * div3 + 0.12 * osc_grid,
         p3_b + 0.56 * border + 0.68 * corners + 0.58 * hdr3 * (1.0 - 0.82 * t_hdr3) + 0.80 * wave_cy + 0.12 * wave_am + 0.52 * conduit + 0.72 * nodes_cy + 0.12 * nodes_am + 0.56 * bars_em + 0.12 * bars_pk + 0.42 * div3 + 0.16 * osc_grid,
     ], axis=-1) * (scan * vig)[:, :, None]
-    atlas[:, 2 * TW : 3 * TW, :] = np.clip(p3, 0.0, 0.86)
+    atlas[H : 2 * H, 0:TW, :] = np.clip(p3, 0.0, 0.86)
 
-    emissive = np.clip(atlas * 0.74, 0.0, 0.66).astype(np.float32)
+    emissive = np.clip(atlas * 0.88, 0.0, 0.82).astype(np.float32)
     mats["screens"] = make_pbr_mat(
         "pr_sw_comp_3screen_atlas",
         tmp_dir,
         atlas,
         emissive=emissive,
-        emissive_strength=0.95,
+        emissive_strength=0.72,
         metallic=0.06,
         roughness=0.14,
         double_sided=False,
@@ -391,16 +395,16 @@ def build_env_comp_pnl(c: StarWarsMaterialCache) -> list[bpy.types.Object]:
     add_beveled_box(bm_ds, (0.0, 0.13, 1.405), (0.78, 0.32, 0.055), bevel=0.012, rot_xyz=(tilt, 0.0, 0.0))
     for sx in (-0.365, 0.365):
         add_beveled_box(bm_ds, (sx, 0.145, 1.19), (0.05, 0.30, 0.44), bevel=0.010, rot_xyz=(tilt, 0.0, 0.0))
-    # CENTER SCREEN (Panel 2: Wireframe Telos IV Orbital Tactical Projection!)
+    # CENTER SCREEN (Panel 2: Wireframe Telos IV Orbital Tactical Projection -> Top-Right quadrant!)
     _add_uv_quad_panel(
         bm_scr, (0.0, 0.056, 1.198), 0.62, 0.34,
-        rot_xyz=(tilt, 0.0, 0.0), uv_rect=(1.0 / 3.0 + 0.004, 0.008, 2.0 / 3.0 - 0.004, 0.992),
+        rot_xyz=(tilt, 0.0, 0.0), uv_rect=(0.504, 0.504, 0.996, 0.996),
     )
 
-    # Sweeping tapered lateral telemetry wings — Left = Ledger/Manifest, Right = Subspace/Power/Bars!
+    # Sweeping tapered lateral telemetry wings -- Left = Ledger/Manifest (Top-Left), Right = Subspace/Power/Bars (Bottom-Left)!
     wing_uvs = {
-        -1.0: (0.004, 0.008, 1.0 / 3.0 - 0.004, 0.992),           # Left wing: Aurebesh Ledger
-        +1.0: (2.0 / 3.0 + 0.004, 0.008, 1.0 - 0.004, 0.992),     # Right wing: Subspace + Power + Bars
+        -1.0: (0.004, 0.504, 0.496, 0.996),   # Left wing: Aurebesh Ledger
+        +1.0: (0.004, 0.004, 0.496, 0.496),   # Right wing: Subspace + Power + Bars
     }
     for sign in (-1.0, 1.0):
         add_tapered_box(
@@ -493,9 +497,10 @@ def build_env_crate(c: StarWarsMaterialCache) -> list[bpy.types.Object]:
 
     # === ANIMATED LID (`pr_lid`, hinged at long rear +X spine X=+0.188, Z=0.446, swings +95 deg around +Y) ===
     # Hollow tapered upper olive clamshell lid (rotated Rx(pi) so open cavity faces -Z into the tub!)
+    # Inner cavity (0.21 x 0.56) stays strictly inside the tapered 0.26 x 0.64 top cap (0 backface poke-through).
     add_hollow_prism(
         lid_ol, lid_dk, (0.0, 0.0, 0.573),
-        rect_pts_2d(0.26, 0.64), rect_pts_2d(0.35, 0.78), rect_pts_2d(0.265, 0.685),
+        rect_pts_2d(0.26, 0.64), rect_pts_2d(0.35, 0.78), rect_pts_2d(0.21, 0.56),
         height=0.254, floor_thick=0.042, bevel=0.010, rot_xyz=(math.pi, 0.0, 0.0), uv_scale=1.1,
     )
     # Upper rim lip collar on lid (open-center frame so lid cavity stays wide open!)
