@@ -58,9 +58,10 @@ use crate::polar_vision::{GLOBAL_DISTURB_261TEL, STATE_RESOLVED as POLAR_SILENCE
 use crate::script::Runner;
 use crate::server::Server;
 use crate::torment_philosophy::{
-    CYCLE_A_BIT_POLAR_CRUSADES, GLOBAL_ALIGN_CHOICE_M, GLOBAL_CYCLE_MASK_A, GLOBAL_CYCLE_MASK_B,
-    GLOBAL_PHIL_TIER, exile_effective_intelligence, exile_effective_wisdom, record_cycle_mask_a_bit,
-    record_cycle_mask_b_bit,
+    BeliefCreed, CYCLE_A_BIT_POLAR_CRUSADES, ChiasmicVoNote, ForgedBeliefProfile,
+    GLOBAL_ALIGN_CHOICE_M, GLOBAL_CYCLE_MASK_A, GLOBAL_CYCLE_MASK_B, GLOBAL_PHIL_TIER,
+    evaluate_forged_belief, exile_effective_intelligence, exile_effective_wisdom, is_opposing_force,
+    record_cycle_mask_a_bit, record_cycle_mask_b_bit,
 };
 
 // =================================================================================================
@@ -184,6 +185,8 @@ const S_C_ATRIS_WIS15: &str = "pr_p6_c_atw15";
 const S_C_ATRIS_WIS16: &str = "pr_p6_c_atw16";
 const S_C_ATRIS_FSIGHT: &str = "pr_p6_c_atfs";
 const S_C_ATRIS_WSIL: &str = "pr_p6_c_atws";
+const S_C_ATRIS_OPP: &str = "pr_p6_c_atopp";
+const S_A_ATRIS_OPP: &str = "pr_p6_a_atopp";
 const S_A_ATRIS_DISM: &str = "pr_p6_a_atdism";
 const S_A_ATRIS_CYC: &str = "pr_p6_a_atcyc";
 const S_A_ATRIS_LS: &str = "pr_p6_a_at_ls";
@@ -263,12 +266,14 @@ pub const ALL_PALINDROME_RESREFS: [&str; 32] = [
     S_C_MAL_TRIUMPH,
 ];
 
-const EXTRA_PALINDROME_RESREFS: [&str; 10] = [
+const EXTRA_PALINDROME_RESREFS: [&str; 12] = [
     S_C_MAL_INT17,
     S_A_MAL_TRIUMPH,
     S_A_MAL_INT17,
     S_C_ATRIS_WIS15,
     S_C_ATRIS_WIS16,
+    S_C_ATRIS_OPP,
+    S_A_ATRIS_OPP,
     S_A_ATRIS_CYC,
     S_A_SIEGE_COMMIT,
     S_C_GOTO_CYCLE,
@@ -346,6 +351,103 @@ const FACTION_HOSTILE_1: u32 = 1;
 // =================================================================================================
 // 3. Convergence Data Structures & Evaluation Engine
 // =================================================================================================
+
+/// Entry #91 #3 Hard Creative Hold: Trayus Core post-combat Kreia redemption dialogue MUST NOT
+/// be finalized without Jack's explicit sign-off (preserving canonical Oracle Prophecy +
+/// abandoning lies for truth invariants).
+pub const TRAYUS_CORE_KREIA_REDEMPTION_HOLD: bool = true;
+
+/// Entry #91 #1: Darth Nihilus (*Ravager* Bridge `B'`) Silent "Final Crucible" plan.
+///
+/// Locked invariants:
+/// - `combat_mandatory` is ALWAYS `true` (never speech-skips Nihilus).
+/// - If redeemed, Nihilus fights **HARDER** (`silent_escalation_tier = 1`) -- **wordlessly,
+///   with ZERO UI prompt and ZERO spoken exposition** (`show_ui_prompt == false`,
+///   `spoken_exposition == false`) to temper the Exile for the rest of the Triumvirate.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct NihilusCruciblePlan {
+    pub combat_mandatory: bool,
+    pub redeemable_crucible_active: bool,
+    pub silent_escalation_tier: u8,
+    pub show_ui_prompt: bool,
+    pub spoken_exposition: bool,
+    pub exile_creed: BeliefCreed,
+}
+
+/// Pure, KOTOR-decoupled evaluator for Nihilus's Silent Final Crucible (Entries #90, #91, #107).
+pub const fn evaluate_nihilus_crucible_core(
+    belief: &ForgedBeliefProfile,
+    has_sight: bool,
+    visas_ack: bool,
+    eff_wis: u8,
+    eff_int: u8,
+) -> NihilusCruciblePlan {
+    let redeemable = belief.creed.is_forged()
+        && belief.fulcrum_reached
+        && belief.conviction_strength >= 2
+        && has_sight
+        && visas_ack
+        && (eff_wis >= 16 || eff_int >= 16);
+    NihilusCruciblePlan {
+        combat_mandatory: true,
+        redeemable_crucible_active: redeemable,
+        silent_escalation_tier: if redeemable { 1 } else { 0 },
+        show_ui_prompt: false,
+        spoken_exposition: false,
+        exile_creed: belief.creed,
+    }
+}
+
+/// Live KOTOR II adapter for Nihilus's *Ravager* Bridge Silent Final Crucible (read-only).
+pub fn evaluate_nihilus_crucible(runner: &Runner) -> NihilusCruciblePlan {
+    let belief = evaluate_forged_belief(runner);
+    let has_sight = has_early_golem_force_sight(&runner.server) || has_force_sight(runner);
+    let visas_ack = (get_global(&runner.server, GLOBAL_TEL_PALINDROME) & PAL_BIT_VISAS_ACK) != 0;
+    let wis = exile_effective_wisdom(runner);
+    let int = exile_effective_intelligence(runner);
+    evaluate_nihilus_crucible_core(&belief, has_sight, visas_ack, wis, int)
+}
+
+/// Entry #91 #2: Darth Sion (`A'` Malachor V) eroding-will redemption plan.
+///
+/// Locked invariants:
+/// - `combat_mandatory` is ALWAYS `true` (multi-phase combat required; preserves vanilla + TSLRCM).
+/// - `dies_immediately_on_redemption` is ALWAYS `true` (Sion dies the instant his rage lets go).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SionErosionPlan {
+    pub combat_mandatory: bool,
+    pub dies_immediately_on_redemption: bool,
+    pub preserves_vanilla_tslrcm_erosion: bool,
+    pub creed_erosion_ready: bool,
+    pub exile_creed: BeliefCreed,
+}
+
+/// Pure, KOTOR-decoupled evaluator for Sion's eroding-will confrontation (Entries #90, #91, #107).
+pub const fn evaluate_sion_erosion_core(
+    belief: &ForgedBeliefProfile,
+    eff_wis: u8,
+    eff_int: u8,
+) -> SionErosionPlan {
+    let creed_ready = belief.creed.is_forged()
+        && belief.fulcrum_reached
+        && belief.conviction_strength >= 2
+        && (eff_wis >= 15 || eff_int >= 15);
+    SionErosionPlan {
+        combat_mandatory: true,
+        dies_immediately_on_redemption: true,
+        preserves_vanilla_tslrcm_erosion: true,
+        creed_erosion_ready: creed_ready,
+        exile_creed: belief.creed,
+    }
+}
+
+/// Live KOTOR II adapter for Darth Sion's Malachor V eroding-will duel (read-only).
+pub fn evaluate_sion_erosion(runner: &Runner) -> SionErosionPlan {
+    let belief = evaluate_forged_belief(runner);
+    let wis = exile_effective_wisdom(runner);
+    let int = exile_effective_intelligence(runner);
+    evaluate_sion_erosion_core(&belief, wis, int)
+}
 
 /// Verdict reached over Atris during Act I (`262tel` Polar Academy return).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -426,6 +528,10 @@ pub struct PalindromeConvergence {
     pub siege_mask_b: u8,
     pub total_score: i32,
     pub tier: PalindromeTier,
+    /// Entry #91 #1: Live silent Nihilus Crucible plan (never surfaced as UI/spoken text!).
+    pub nihilus_crucible: NihilusCruciblePlan,
+    /// Entry #91 #2: Live Darth Sion eroding-will plan (mandatory combat, immediate death).
+    pub sion_erosion: SionErosionPlan,
     pub allied_assets: Vec<SiegeAsset>,
     pub hostile_complications: Vec<SiegeAsset>,
 }
@@ -974,6 +1080,9 @@ pub fn evaluate_palindrome_convergence(runner: &Runner) -> PalindromeConvergence
         PalindromeTier::Catastrophic
     };
 
+    let nihilus_crucible = evaluate_nihilus_crucible(runner);
+    let sion_erosion = evaluate_sion_erosion(runner);
+
     PalindromeConvergence {
         atris_verdict,
         atris_morale_shift,
@@ -992,6 +1101,8 @@ pub fn evaluate_palindrome_convergence(runner: &Runner) -> PalindromeConvergence
         siege_mask_b: mask_b,
         total_score,
         tier,
+        nihilus_crucible,
+        sion_erosion,
         allied_assets: allied,
         hostile_complications: hostile,
     }
@@ -1388,6 +1499,21 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
         }
         S_C_ATRIS_FSIGHT => Some(Some(i32::from(has_early_golem_force_sight(&runner.server)))),
         S_C_ATRIS_WSIL => Some(Some(i32::from(has_resolved_white_silence(&runner.server)))),
+        S_C_ATRIS_OPP => {
+            let not_done = (get_global(&runner.server, GLOBAL_TEL_PALINDROME) & PAL_BIT_ATRIS_DISMANTLED) == 0;
+            Some(Some(i32::from(not_done && is_opposing_force(&runner.server))))
+        }
+        S_A_ATRIS_OPP => {
+            if is_opposing_force(&runner.server) {
+                record_cycle_mask_a_bit(runner, CYCLE_A_BIT_POLAR_CRUSADES);
+                if set_palindrome_bit(runner, PAL_BIT_ATRIS_DISMANTLED) {
+                    // Entry #85 / Blueprint Sec 2.1: PR_OPPOSE_FORCE is strictly alignment-orthogonal
+                    // (ZERO award_undivided_alignment and ZERO shift_alignment!).
+                    award_xp(runner, owner, 450);
+                }
+            }
+            Some(None)
+        }
         S_A_ATRIS_DISM | S_A_ATRIS_CYC => {
             record_cycle_mask_a_bit(runner, CYCLE_A_BIT_POLAR_CRUSADES);
             if set_palindrome_bit(runner, PAL_BIT_ATRIS_DISMANTLED) {
@@ -1877,13 +2003,26 @@ fn patch_atrend2(vanilla: &Dlg) -> Dlg {
             &mut dlg,
             e9,
             &orig_e9,
+            S_C_ATRIS_OPP,
+            S_A_ATRIS_OPP,
+            "You still think the Force is what makes a Jedi, Atris. I walked away from it at Malachor and stood upright -- look what clinging to it did to you.",
+            "Atris",
+            "Blasphemy! You surrendered to emptiness and call it strength while I held the last vigil of the Order!",
+            Some("Your vigil was a dark room full of Sith holocrons. You do not serve the Force, Atris -- you hide behind it."),
+            Some("Enough! Draw your saber and show me what your defiance is worth!"),
+            true,
+        );
+        inject_preserving_exchange(
+            &mut dlg,
+            e9,
+            &orig_e9,
             S_C_ATRIS_WSIL,
             S_A_ATRIS_DISM,
-            "I already faced the shadow of what you became out in the white silence on the plateau, Atris. The Sith holocrons did not break you -- they merely gave your fear a voice.",
+            "I already faced what you became out on the ice, Atris. Those holocrons did not break you -- they just gave your fear a voice.",
             "Atris",
-            "Lies! What you felt on the ice was your own emptiness echoing back at you! I alone kept the flame of the Jedi alive while the galaxy rotted!",
-            Some("No. You locked the galaxy out so no living Jedi could ever contradict the story you tell yourself about Malachor."),
-            Some("Silence! Draw your weapon, Exile -- let the Force decide which of us is the true monument to ruin!"),
+            "Lies! What you felt on the plateau was your own emptiness -- I kept the Jedi alive while the galaxy rotted!",
+            Some("No. You locked everyone out so nobody could challenge your story about Malachor."),
+            Some("Silence! Draw your weapon, Exile!"),
             true,
         );
         inject_preserving_exchange(
@@ -1892,11 +2031,11 @@ fn patch_atrend2(vanilla: &Dlg) -> Dlg {
             &orig_e9,
             S_C_ATRIS_FSIGHT,
             S_A_ATRIS_DISM,
-            "[Force Sight] Even the broken war-machine beneath Telos saw clearer than your holocrons, Atris. Your chamber burns crimson with the exact rot you claim to hate.",
+            "[Force Sight] Even a broken droid beneath Telos saw clearer than your holocrons, Atris. This whole hall burns red with what you claim to hate.",
             "Atris",
-            "How dare you turn Miraluka tricks and Sith sight upon this sanctum! I studied the darkness only to forge a weapon against it!",
-            Some("A weapon that turned inward the moment you hid behind walls of ice. Look at yourself before you swing that blade."),
-            Some("Enough of your riddles! I will not be lectured by the wound that broke our Order!"),
+            "How dare you turn Miraluka tricks on this chamber! I studied the dark only to fight it!",
+            Some("A weapon that turned inward the day you hid behind these walls. Look at yourself before you swing."),
+            Some("Enough! I will not be lectured by the wound that broke our Order!"),
             true,
         );
         inject_preserving_exchange(
@@ -1905,11 +2044,11 @@ fn patch_atrend2(vanilla: &Dlg) -> Dlg {
             &orig_e9,
             S_C_ATRIS_INT16,
             S_A_ATRIS_DISM,
-            "[Intelligence 16] Look at what you built here, Atris. You did not preserve the Jedi -- you embalmed them inside an archive of dead voices so your certainty could never be tested again.",
+            "[Intelligence 16] Look at what you built here, Atris. You did not save the Jedi -- you sealed yourself in with dead records so nothing could test your certainty.",
             "Atris",
-            "You stand in the last refuge of the Jedi Order and call endurance cowardice? I saved what little truth survived the wars you started!",
-            Some("You stole my lightsaber, hoarded Sith relics, and judged a galaxy you refused to step into. You did not fear the Sith -- you feared finding out I was right to leave."),
-            Some("Stop talking! Every word out of your mouth is the same poison Kreia whispered!"),
+            "You stand in the last refuge of the Order and call survival cowardice? I saved what little truth was left!",
+            Some("You stole my saber, hoarded Sith relics, and judged a war you refused to fight. You feared finding out I was right."),
+            Some("Stop talking! Every word out of you sounds like Kreia!"),
             true,
         );
         inject_preserving_exchange(
@@ -1918,11 +2057,11 @@ fn patch_atrend2(vanilla: &Dlg) -> Dlg {
             &orig_e9,
             S_C_ATRIS_WIS15,
             S_A_ATRIS_CYC,
-            "[Wisdom 15] Listen to the choir humming inside your holocrons, Atris. Every war from Exar Kun to Malachor echoes through this chamber because you let fear wear the mask of purity.",
+            "[Wisdom 15] Listen to what is whispering through your holocrons, Atris. Every fall since Exar Kun starts right here -- fear pretending to be purity.",
             "Atris",
-            "You hear nothing! Those holocrons hold the secrets needed to hunt the true Sith back into the dark!",
-            Some("No -- they hold the exact Cycle that creates them. Every Jedi who hides behind secrecy to fight the dark ends up repeating the fall they swore to end."),
-            Some("Enough! Draw your blade, Exile, and silence your own voice if you dare!"),
+            "You hear nothing! These records hold what we need to hunt the Sith down!",
+            Some("No -- they hold the exact trap that makes more Sith. Hide in the dark long enough and you become what you hunt."),
+            Some("Enough! Draw your blade, Exile!"),
             true,
         );
     }
@@ -1939,9 +2078,9 @@ fn patch_atrend3(vanilla: &Dlg) -> Dlg {
                 e2,
                 "",
                 S_A_ATRIS_PU,
-                "Death is an easy acquittal, Atris. You will remain alive in this ruined hall, stripped of every excuse, until you face what your pride cost the Order.",
+                "Death is too easy, Atris. Stay alive in this empty hall with nothing left to hide behind.",
                 "",
-                "You would leave me breathing among these broken holocrons... with nothing left to hide behind? That is colder than any Sith blade.",
+                "You would leave me here among these broken holocrons with no excuses left? That is colder than any blade.",
                 e31,
             );
         }
@@ -1952,9 +2091,9 @@ fn patch_atrend3(vanilla: &Dlg) -> Dlg {
                 e2,
                 "",
                 S_A_ATRIS_LS,
-                "I will not grant you martyrdom, Atris. Lay down the pride that drove you into the dark and answer to the living galaxy instead.",
+                "I will not make you a martyr, Atris. Drop the pride and answer to the people still alive out there.",
                 "",
-                "After everything I did to you... you still speak of mending what I shattered?",
+                "After everything I did to you... you still talk of mending what I broke?",
                 3,
             );
         }
@@ -1965,9 +2104,9 @@ fn patch_atrend3(vanilla: &Dlg) -> Dlg {
                 e2,
                 "",
                 S_A_ATRIS_DS,
-                "You fed the Jedi to the Sith while hiding behind stolen relics and passing sentence from an ivory vault. Hypocrites do not earn exile -- they earn an ending.",
+                "You fed the Jedi to the Sith while hiding behind stolen relics. Hypocrites do not get exile, Atris -- they get finished.",
                 "",
-                "Then strike, Exile... and prove to the holocrons that nothing of the Jedi was ever worth saving.",
+                "Then strike, Exile, and finish what Malachor started.",
                 4,
             );
         }
@@ -1980,11 +2119,11 @@ fn patch_atrend3(vanilla: &Dlg) -> Dlg {
             &orig_e31,
             S_C_ATRIS_INT17,
             S_A_ATRIS_DISM,
-            "[Intelligence 17] Do you see the symmetry now, Atris? You exiled me to preserve an illusion of purity, and in doing so you trapped yourself in the very same silence I walked away from at Malachor.",
+            "[Intelligence 17] You cast me out to stay clean, Atris. Now you are sitting in the same cold silence I walked away from at Malachor.",
             "",
-            "I... I told myself someone had to remain untouched by the war. Every holocron I opened only whispered that the Council was too weak to survive.",
-            Some("The Council fell because it treated certainty as armor. Remember that while Telos burns overhead -- and decide whether anything in you still deserves to be called a Jedi."),
-            Some("Go, then. Find Kreia before the hunger above Telos devours everything I failed to guard."),
+            "I told myself someone had to stay untouched by the war. Every holocron only whispered that the Council was too weak to live.",
+            Some("The Council fell because it mistook certainty for armor. Remember that while Telos burns overhead."),
+            Some("Go, then. Find Kreia before Nihilus swallows what is left above us."),
             true,
         );
         inject_preserving_exchange(
@@ -1993,11 +2132,11 @@ fn patch_atrend3(vanilla: &Dlg) -> Dlg {
             &orig_e31,
             S_C_ATRIS_WIS16,
             S_A_ATRIS_CYC,
-            "[Wisdom 16] Feel the cold stillness left in this hall now that the holocrons have fallen quiet. Every Jedi schism repeats the same echo until someone refuses to pass the fear forward.",
+            "[Wisdom 16] Feel how quiet this hall is now that the holocrons stopped talking. Jedi keep repeating the same fall until someone refuses to pass the fear on.",
             "",
-            "All those years I believed I was the last wall holding back the Sith... yet I only built another chamber for their whispers to multiply.",
-            Some("Then let that realization end the cycle inside these walls. Telos is burning above us, and what waits beyond the Rim is already listening to the echoes we leave behind."),
-            Some("Go, Exile. Stop Nihilus, and break whatever Kreia is summoning at the end of this trail."),
+            "All these years I thought I was the last wall against the Sith. I only built another room for their voices.",
+            Some("Then let it stop in this room. Telos is burning overhead, and we are out of time."),
+            Some("Go, Exile. Stop Nihilus, and end whatever Kreia is planning."),
             true,
         );
     }
@@ -2014,11 +2153,11 @@ fn patch_221_grenn(vanilla: &Dlg) -> Dlg {
             &orig_e28,
             S_C_SIEGE_TRIUMPH,
             S_A_SIEGE_COMMIT,
-            "Give me the full coalition tally, Lieutenant -- every fleet, shield grid, and orbital wing answering our transponder.",
+            "Give me the count, Lieutenant. Who actually answered our distress signal?",
             "",
-            "Against all odds, the station is not standing alone. TSF shuttles are scrambling out of Entertainment 081, orbital fuel reserves are holding, and every ally you forged across the Rim is throwing fire into the Sith flank.",
-            Some("Keep every docking corridor open and hold the residential bulkheads. I am going to cut the head off that dreadnought."),
-            Some("Understood. Citadel Station owes its survival to the coalition you built before the Ravager ever dropped out of hyperspace."),
+            "More than I dared hope. TSF cutters are up from Entertainment 081, fuel is holding, and every ally you pulled together is hitting their flank.",
+            Some("Keep the docks open and hold the residential bulkheads. I am going after their flagship."),
+            Some("Understood. Citadel is still standing because of the coalition you built before they dropped out of hyperspace."),
             true,
         );
         inject_preserving_exchange(
@@ -2027,9 +2166,9 @@ fn patch_221_grenn(vanilla: &Dlg) -> Dlg {
             &orig_e28,
             S_C_SIEGE_NEMESIS,
             S_A_SIEGE_COMMIT,
-            "What about internal sabotage? Half the syndicates and corporate outfits on this ring have old scores to settle.",
+            "What about trouble inside the station? Half the syndicates on this ring hold grudges.",
             "",
-            "You called it -- hostile saboteurs are using the Sith boarding chaos to cut auxiliary relays and ambush our rear squads. Watch the flank corridors before you push toward the docks.",
+            "Right on cue -- hostile saboteurs are cutting relays and ambushing our rear squads in the flank corridors. Watch your back before you push for the docks.",
             None,
             None,
             false,
@@ -2050,9 +2189,9 @@ fn patch_221_habat(vanilla: &Dlg) -> Dlg {
             e4,
             "",
             S_A_HABAT_PU,
-            "Despair will not hold the orbital shields, Chodo. Route every spare kilowatt from the surface restoration pylons upward and keep your herd alive until I break that warship.",
+            "Grief will not hold the shields, Chodo. Push every spare kilowatt from the surface pylons up to the station until I end that warship.",
             "",
-            "Your resolve steadies us even in the shadow of annihilation. My technicians are diverting every surface shield conduit we can spare to Citadel's deflectors.",
+            "Your resolve steadies us. My technicians are routing every surface conduit we can spare to Citadel's deflectors.",
             5,
         );
         inject_chaining_reply(
@@ -2060,9 +2199,9 @@ fn patch_221_habat(vanilla: &Dlg) -> Dlg {
             e4,
             "",
             S_A_HABAT_DS,
-            "Save the mourning for the dead, Chodo. I did not break Czerka and hold this station together just to watch Nihilus swallow what is mine to settle.",
+            "Save the mourning, Chodo. I did not break Czerka just to watch Nihilus swallow what I kept standing.",
             "",
-            "Cold words... yet your wrath stands between Telos and oblivion. We will hold the restoration relays as long as we draw breath.",
+            "Cold words, yet you still stand between Telos and ruin. We will hold the relays as long as we breathe.",
             5,
         );
     }
@@ -2079,9 +2218,9 @@ fn patch_221_mand(vanilla: &Dlg) -> Dlg {
             &orig_e0,
             S_C_MAND_WING,
             S_A_MAND_WING,
-            "You have earned the clans' full loyalty, Mandalore. Bring an expanded Clan Ordo breaching wing -- I want Sith corridors cleared deck by deck.",
+            "The clans trust you now, Mandalore. Bring double breaching teams -- I want those Sith decks cleared fast.",
             "",
-            "Every veteran who rode with us from Dxun is already strapping on breaching charges. When we hit the Ravager's hull, Nihilus will remember what Mandalorian iron feels like.",
+            "Every veteran from Dxun is already strapping on charges. When we hit the Ravager's hull, they will feel it.",
             None,
             None,
             true,
@@ -2100,9 +2239,9 @@ fn patch_222_mand(vanilla: &Dlg) -> Dlg {
             &orig_e0,
             S_C_MAND_WING,
             S_A_MAND_WING,
-            "Confirm Clan Ordo's expanded boarding roster before we launch.",
+            "Confirm Clan Ordo's extra breaching squads before we launch.",
             "",
-            "Double breaching teams are locked in the dropships and ready to tear straight into the Ravager's main deck alongside us. Give the word and we fly.",
+            "Double teams are locked in the dropships and ready to hit the main deck beside us. Say the word and we fly.",
             None,
             None,
             false,
@@ -2121,9 +2260,9 @@ fn patch_852_visas(vanilla: &Dlg) -> Dlg {
             &orig_e0,
             S_C_VISAS_FSIGHT,
             S_A_VISAS_FSIGHT,
-            "[Force Sight] I first learned to see through the Force from a fractured war-machine beneath Telos, long before this deck. Look at Nihilus with clear eyes, Visas -- not as his servant, and not as his prey.",
+            "[Force Sight] I learned to see through the Force back under Telos, Visas. Look at Nihilus without bowing and without running.",
             "VisasMarr",
-            "You pierced that veil before my blade ever touched yours... then you already know how hollow his hunger truly is. Stand beside me, and we will sever what remains of Katarr's nightmare.",
+            "Then you already see how hollow he really is. Stand beside me, and we end Katarr's ghost.",
             None,
             None,
             true,
@@ -2134,9 +2273,9 @@ fn patch_852_visas(vanilla: &Dlg) -> Dlg {
             &orig_e0,
             S_C_VISAS_PURPLE,
             S_A_VISAS_PURPLE,
-            "Hold to the stillness between light and shadow, Visas. Neither blinding dogma nor hatred can starve a wound -- only unshaken clarity.",
+            "Stay steady, Visas. Neither panic nor hatred starves a wound -- only clear sight.",
             "VisasMarr",
-            "The quiet violet current around you does not flinch even at his bridge door. For the first time since Katarr burned, I feel no fear looking upon my former Master.",
+            "You do not flinch even at his bridge door. For the first time since Katarr, neither do I.",
             None,
             None,
             true,
@@ -2145,6 +2284,10 @@ fn patch_852_visas(vanilla: &Dlg) -> Dlg {
     dlg
 }
 
+/// Pre-combat arrival/mirror exchanges on `904mal/904kreia.dlg` (`E02`, `E15` ONLY).
+///
+/// **Entry #91 #3 HARD CREATIVE HOLD:** Strictly does NOT touch post-combat Trayus Core Kreia
+/// redemption or Oracle Prophecy branches (held open pending Jack's explicit sign-off).
 fn patch_904_kreia(vanilla: &Dlg) -> Dlg {
     let mut dlg = vanilla.clone();
     if let Some(e2) = find_entry_by_strref_or_fallback(&dlg, STRREF_904KREIA_E02, 2) {
@@ -2155,11 +2298,11 @@ fn patch_904_kreia(vanilla: &Dlg) -> Dlg {
             &orig_e2,
             S_C_MAL_TRIUMPH,
             S_A_MAL_TRIUMPH,
-            "Peragus died in isolation, Kreia, yet when Nihilus returned to Telos to close your circle, Citadel Station stood. Not because the Force willed it -- because imperfect allies chose to hold the line.",
+            "Peragus died alone, Kreia, yet when Nihilus hit Telos, Citadel Station held. Not because the Force willed it -- because people chose to hold the line.",
             "",
-            "So you noticed the shape of the return. Yes -- Telos endured where Peragus burned, held aloft by fragile truces, smugglers' fuel, and desperate fleets. Yet how long before those same hands turn upon one another once the shadow passes?",
-            Some("Long enough for them to choose their own fate without a Sith Lord or a hidden mentor pulling the wire. That was all your lesson ever proved."),
-            Some("Then step forward and defend that frail conviction against the echoes of Malachor itself."),
+            "Telos held where Peragus burned, propped up by smugglers' fuel and fragile truces. How long before those hands turn on each other again?",
+            Some("Long enough to make their own choices without a Sith Lord or a mentor pulling the wire."),
+            Some("Then step forward and defend that conviction here."),
             true,
         );
     }
@@ -2171,11 +2314,11 @@ fn patch_904_kreia(vanilla: &Dlg) -> Dlg {
             &orig_e15,
             S_C_MAL_INT17,
             S_A_MAL_INT17,
-            "[Intelligence 17] Look at the palindrome you tried to write, Kreia: Peragus's silence, Telos's fracture, Atris's tomb of pride, and now Malachor's core. You claim to hate the Force for robbing sentients of choice, yet you engineered an entire war to strip the galaxy of the Force without asking a single soul.",
+            "[Intelligence 17] Peragus, Telos, Atris, and now this core. You say you hate the Force for choosing for us, yet you built a war to strip it away without asking anyone.",
             "",
-            "At last... you see the entire board without flinching. If a surgeon cuts a parasite from a dying body, does she ask the fever for consent?",
-            Some("A parasite does not live in the choices people make when they refuse both Jedi dogma and Sith appetite. You did not transcend the Force's tyranny, Kreia -- you merely tried to replace it with your own."),
-            Some("Good. Never have I had a student strike so cleanly at the root. Now prove that your sovereign will can survive the blade."),
+            "At last you look at the whole board without flinching. Does a surgeon ask a fever for permission before cutting?",
+            Some("People are not a disease, Kreia. You did not end the Force's tyranny -- you tried to replace it with your own."),
+            Some("Good -- you struck straight at the root. Now prove your will can survive a blade."),
             true,
         );
         inject_preserving_exchange(
@@ -2184,13 +2327,17 @@ fn patch_904_kreia(vanilla: &Dlg) -> Dlg {
             &orig_e15,
             S_C_MAL_WIS17,
             S_A_MAL_WIS17,
-            "[Wisdom 17] Listen past the core, Kreia -- past Malachor, past the Outer Rim. The Great Hyperspace War, Exar Kun, the Mandalorians, the Jedi Civil War, and this Purge were never separate fires. Something waiting in Unknown Space has turned every wound in the Force into a clangorous rapture of echoes.",
+            "[Wisdom 17] Listen past this core, Kreia -- past Malachor and the Rim. Every war since Exar Kun rings outward, and something in Unknown Space is feeding on it.",
             "",
-            "You hear it... even through the deafening roar of Malachor's heart. Yes. Beyond the edge of the Republic's maps, the True Sith do not merely wait in silence -- they listen to every agony this galaxy repeats, and tune the chord louder with every age.",
-            Some("Then silencing the Force here would never have freed the galaxy -- it would only have answered an empire built on echoed ruin with a larger tomb. Whatever waits beyond the Rim will meet a mind that sees the Cycle whole, and refuses to repeat it."),
-            Some("If you truly mean to cross into that dark after this chamber, Exile, then prove here that your will can outlast the loudest echo ever struck. Raise your blade."),
+            "You hear it even over Malachor's roar. Beyond our charts, the True Sith listen to every wound this galaxy repeats.",
+            Some("Then deafening the Force here would just leave a quiet tomb. Whatever waits past the Rim will meet someone who sees the pattern and refuses it."),
+            Some("If you mean to cross into that dark after this room, prove your will can outlast Malachor first. Raise your blade."),
             true,
         );
+    }
+    // Entry #91 #3 HARD CREATIVE HOLD: guard post-combat Trayus Core Kreia redemption branches.
+    if TRAYUS_CORE_KREIA_REDEMPTION_HOLD {
+        return dlg;
     }
     dlg
 }
@@ -2200,30 +2347,43 @@ fn patch_904_kreia(vanilla: &Dlg) -> Dlg {
 // =================================================================================================
 
 /// Builds the live Citadel Station Siege Convergence Tactical Briefing (`pr_pal_brief`).
+/// Chunked per Rule 13 (crisp 1-2 sentence feeds per channel, zero wall-of-text dumps).
 pub fn build_siege_briefing_dlg(conv: &PalindromeConvergence) -> Dlg {
-    let summary = conv.tactical_briefing();
+    let summary = format!(
+        "Citadel Defense Convergence: {} ({}/100). Defense {}/100, Fuel {}/100, Orbital Grid {}/100.",
+        conv.tier.label(),
+        conv.total_score,
+        conv.citadel_defense_rating,
+        conv.orbital_fuel_readiness,
+        conv.orbital_grid_readiness,
+    );
     let ally_detail = if conv.allied_assets.is_empty() {
-        "No external coalition wings have answered Citadel Station's distress transponder. Local defenders are fighting alone.".to_string()
+        "No outside coalition wings answered the distress call. Local defenders are holding alone.".to_string()
     } else {
-        conv.allied_assets
-            .iter()
-            .take(5)
-            .map(|a| format!("{} ({:+}): {}", a.title, a.impact_points, a.detail))
-            .collect::<Vec<_>>()
-            .join(" | ")
+        let names: Vec<&str> = conv.allied_assets.iter().take(4).map(|a| a.title).collect();
+        format!(
+            "Allied forces answering ({}): {}.",
+            conv.allied_assets.len(),
+            names.join(", ")
+        )
     };
     let comp_detail = if conv.hostile_complications.is_empty() {
-        "No internal syndicate sabotage cells or corporate blackouts detected across the docking perimeter.".to_string()
+        "No syndicate sabotage cells or corporate blackouts on the perimeter.".to_string()
     } else {
-        conv.hostile_complications
+        let names: Vec<&str> = conv
+            .hostile_complications
             .iter()
-            .take(4)
-            .map(|h| format!("{} ({:+}): {}", h.title, h.impact_points, h.detail))
-            .collect::<Vec<_>>()
-            .join(" | ")
+            .take(3)
+            .map(|h| h.title)
+            .collect();
+        format!(
+            "Active fractures ({}): {}.",
+            conv.hostile_complications.len(),
+            names.join(", ")
+        )
     };
     let goto_detail = format!(
-        "Shadow Network telemetry reports {}% dorsal battery degradation aboard the Ravager from {} active covert directives and {} resonant fault lines.",
+        "Shadow Network telemetry shows {}% Ravager dorsal degradation from {} directives and {} fault lines.",
         conv.goto_sabotage_factor, conv.goto_directives_count, conv.active_resonance_count
     );
 
@@ -2272,48 +2432,48 @@ pub fn build_siege_briefing_dlg(conv: &PalindromeConvergence) -> Dlg {
 /// Builds the Expanded Clan Ordo Boarding Wing dialogue aboard the Ravager (`pr_pal_mand`).
 pub fn build_clan_ordo_wing_dlg(conv: &PalindromeConvergence) -> Dlg {
     let opener = if conv.clan_ordo_expanded_wing {
-        "Clan Ordo Assault Vanguard reporting, General. Mandalore committed double breaching squads because you earned the clans' iron trust. Our flank teams are holding the hull breach while you cut toward the bridge."
+        "Clan Ordo Vanguard reporting, General. Mandalore sent double breaching squads -- our flanks hold the breach while you push for the bridge."
     } else {
-        "Mandalorian breaching point secured. Push forward toward the proton charge sites while we pin the Sith troopers."
+        "Breach point secured. Push for the proton charge sites while we pin the Sith troopers."
     };
     // Escape-safe commit: `S_A_MAND_WING` runs strictly on player command replies, never on E0 open!
     let entries = vec![
         entry_node("", opener, "", vec![rlink(0), rlink(1)]),
         entry_node(
             "",
-            "Understood. No Sith trooper passes this bulkhead while a single warrior of Clan Ordo still stands.",
+            "Understood. No Sith trooper passes this bulkhead while Clan Ordo stands.",
             "",
             vec![],
         ),
     ];
     let replies = vec![
-        reply_node("Hold the breach and cover the proton-core teams until we drop Nihilus.", S_A_MAND_WING, vec![rlink(1)]),
-        reply_node("Stay sharp. We finish this deck fast.", S_A_MAND_WING, vec![rlink(1)]),
+        reply_node("Hold the breach and cover the proton teams until Nihilus drops.", S_A_MAND_WING, vec![rlink(1)]),
+        reply_node("Stay sharp. We clear this deck fast.", S_A_MAND_WING, vec![rlink(1)]),
     ];
     make_dlg(DLG_CLAN_ORDO_WING, vec![rlink(0)], entries, replies)
 }
 
-/// Builds G0-T0's cold strategic reckoning over the Telos Palindrome (`pr_pal_goto`).
+/// Builds G0-T0's cold strategic reckoning over Citadel Station (`pr_pal_goto`).
 pub fn build_goto_reckoning_dlg(conv: &PalindromeConvergence) -> Dlg {
     let opening = format!(
-        "[G0-T0 -- ENCRYPTED SHADOW CHANNEL] Observe the symmetry, Jedi. You arrived in this sector after destroying Peragus and crippling Republic fuel logistics. Today Citadel Station faces Darth Nihilus with {}/100 defense readiness, {}/100 fuel stability, and {}% dorsal battery interference from my network.",
+        "[G0-T0] You arrived after destroying Peragus and crippling Rim fuel lines. Today Citadel faces Nihilus at {}/100 defense, {}/100 fuel, and {}% battery interference.",
         conv.citadel_defense_rating, conv.orbital_fuel_readiness, conv.goto_sabotage_factor
     );
     let verdict_reply = match conv.tier {
         PalindromeTier::TriumphantConvergence => {
-            "[G0-T0] A statistically improbable triumph. Force perception identified the fractures; covert infrastructure converted them into survival. Even I must record that outcome as optimal."
+            "[G0-T0] Statistically improbable, yet optimal. Force perception mapped the cracks and covert logistics kept the station standing."
         }
         PalindromeTier::HardFoughtDefense => {
-            "[G0-T0] Acceptable margins. Citadel Station will bleed, yet the Republic's restoration hub survives -- provided you neutralize Nihilus before auxiliary shields fail."
+            "[G0-T0] Acceptable margins. Citadel will bleed, yet it survives if you kill Nihilus before auxiliary shields drop."
         }
         PalindromeTier::BatteredSurvival => {
-            "[G0-T0] Marginal solvency. Too many factions remain fractured or hostile; Telos will survive only as a crippled shell unless you close the breach immediately."
+            "[G0-T0] Marginal solvency. Too many factions remain hostile -- close the breach before the station folds."
         }
         PalindromeTier::Catastrophic => {
-            "[G0-T0] Catastrophic insolvency. Every bridge burned across the Rim has arrived on one invoice at Citadel Station. I strongly advise destroying the Ravager before the debt becomes permanent."
+            "[G0-T0] Catastrophic insolvency. Every bridge burned across the Rim just arrived on one invoice -- destroy the Ravager immediately."
         }
     };
-    let cycle_reply = "[G0-T0] Unwelcome deduction, Jedi... yet my long-horizon models confirm an anomalous perturbation beyond the Outer Rim. Republic wars repeat on a cadence no internal economy explains. Break Nihilus here, and if you survive Malachor, prepare for an older variable waiting outside charted space.";
+    let cycle_reply = "[G0-T0] Unwelcome deduction, Jedi, yet my models confirm an outside disturbance past the Rim. Kill Nihilus here, and if you survive Malachor, expect an older problem.";
     // Escape-safe commit: `S_A_GOTO_RECKON` runs strictly on player replies, never blindly on E0 open!
     let entries = vec![
         entry_node("", &opening, "", vec![rlink(0), link(2, S_C_GOTO_CYCLE), rlink(1)]),
@@ -2321,11 +2481,71 @@ pub fn build_goto_reckoning_dlg(conv: &PalindromeConvergence) -> Dlg {
         entry_node("", cycle_reply, "", vec![]),
     ];
     let replies = vec![
-        reply_node("Peragus was a warning; Telos is the proof that survival takes more than ideology.", S_A_GOTO_RECKON, vec![rlink(1)]),
-        reply_node("Keep spoofing their dorsal batteries, G0-T0. I will handle Nihilus.", S_A_GOTO_RECKON, vec![rlink(1)]),
-        reply_node("[Wisdom 16 / Intelligence 16] Your models only measure known space, G0-T0. Admit it -- the repeating collapses from the Mandalorian Wars to Telos carry an external cadence coming from beyond the Outer Rim.", S_A_GOTO_RECKON, vec![rlink(2)]),
+        reply_node("Peragus was a warning. Telos proves survival takes more than speeches.", S_A_GOTO_RECKON, vec![rlink(1)]),
+        reply_node("Keep spoofing their batteries, G0-T0. I will handle Nihilus.", S_A_GOTO_RECKON, vec![rlink(1)]),
+        reply_node("[Wisdom 16 / Intelligence 16] Admit it, G0-T0 -- the repeating collapses from the Mandalorian Wars to Telos come from outside Republic space.", S_A_GOTO_RECKON, vec![rlink(2)]),
     ];
     make_dlg(DLG_GOTO_RECKONING, vec![rlink(0)], entries, replies)
+}
+
+/// Wave 6 Rule 10 VO acting-direction notes for `telos_palindrome.rs` (`canonical_no_clone: true`
+/// on every retail character; `canonical_no_clone: false` on custom Clan Ordo Assault Vanguard).
+pub const VO_ACTING_NOTES: &[ChiasmicVoNote] = &[
+    ChiasmicVoNote {
+        resref: "pr_w6_pal_mnd01",
+        dlg_resref: DLG_CLAN_ORDO_WING,
+        node_id: "pr_pal_mand::E0_expanded",
+        speaker_name: "Clan Ordo Assault Vanguard",
+        canonical_no_clone: false,
+        dramatic_stakes: "high_stakes",
+        acting_direction: "Terse battle-hardened Mandalorian shock-trooper over helmet comms amidst hull breach gunfire -- crisp discipline and iron resolve.",
+        text: "Clan Ordo Vanguard reporting, General. Mandalore sent double breaching squads -- our flanks hold the breach while you push for the bridge.",
+    },
+    ChiasmicVoNote {
+        resref: "pr_w6_pal_mnd02",
+        dlg_resref: DLG_CLAN_ORDO_WING,
+        node_id: "pr_pal_mand::E0_standard",
+        speaker_name: "Clan Ordo Assault Vanguard",
+        canonical_no_clone: false,
+        dramatic_stakes: "high_stakes",
+        acting_direction: "Clipped, urgent combat comm check-in -- keeping it short while pinning down Sith troopers at the Ravager breach.",
+        text: "Breach point secured. Push for the proton charge sites while we pin the Sith troopers.",
+    },
+    ChiasmicVoNote {
+        resref: "pr_w6_pal_mnd03",
+        dlg_resref: DLG_CLAN_ORDO_WING,
+        node_id: "pr_pal_mand::E1",
+        speaker_name: "Clan Ordo Assault Vanguard",
+        canonical_no_clone: false,
+        dramatic_stakes: "high_stakes",
+        acting_direction: "Grim, resolute veteran sign-off -- low growl of pride and steel, ready to die holding the corridor.",
+        text: "Understood. No Sith trooper passes this bulkhead while Clan Ordo stands.",
+    },
+    ChiasmicVoNote {
+        resref: "pr_w6_pal_atr01",
+        dlg_resref: "atrend2",
+        node_id: "atrend2::E09_oppose_counter",
+        speaker_name: "Atris",
+        canonical_no_clone: true,
+        dramatic_stakes: "climactic",
+        acting_direction: "Sharp, furious outrage breaking through Atris's icy composure as the Exile's refusal of the Force hits a raw nerve.",
+        text: "Blasphemy! You surrendered to emptiness and call it strength while I held the last vigil of the Order!",
+    },
+    ChiasmicVoNote {
+        resref: "pr_w6_pal_vis01",
+        dlg_resref: "852visas",
+        node_id: "852visas::E00_purple",
+        speaker_name: "Visas Marr",
+        canonical_no_clone: true,
+        dramatic_stakes: "high_stakes",
+        acting_direction: "Quiet, breathless steadiness outside Darth Nihilus's bridge -- stripped of fear for the first time since Katarr.",
+        text: "You do not flinch even at his bridge door. For the first time since Katarr, neither do I.",
+    },
+];
+
+/// Public accessor for `@vo-director` and tests inspecting Rule 10 Wave 6 acting notes.
+pub const fn vo_acting_notes() -> &'static [ChiasmicVoNote] {
+    VO_ACTING_NOTES
 }
 
 // =================================================================================================
@@ -2923,10 +3143,10 @@ mod tests {
                 r.text.as_ref().is_some_and(|lt| {
                     lt.strings
                         .iter()
-                        .any(|(_, b)| String::from_utf8_lossy(b).contains("clangorous rapture of echoes"))
+                        .any(|(_, b)| String::from_utf8_lossy(b).contains("Unknown Space is feeding on it"))
                 })
             })
-            .expect("904kreia must inject Wisdom 17 Clangorous Rapture exchange");
+            .expect("904kreia must inject Wisdom 17 Unknown Space exchange");
         assert_eq!(k_patched.replies[wis_r_open].script, [0; 16], "opening reply must be Escape-safe");
         let e1 = k_patched.replies[wis_r_open].links[0].index as usize;
         let r_press = k_patched.entries[e1].links[0].index as usize;
@@ -2934,6 +3154,173 @@ mod tests {
         let e2 = k_patched.replies[r_press].links[0].index as usize;
         for l in &k_patched.entries[e2].links {
             assert!((l.index as usize) < orig_r, "904kreia WIS Beat 2 must not leak sibling replies");
+        }
+    }
+
+    #[test]
+    fn triumvirate_redemption_contracts_oppose_force_and_rules_12_13_hold() {
+        // 1. Entry #91 #3 HARD CREATIVE HOLD asserted explicitly
+        assert!(TRAYUS_CORE_KREIA_REDEMPTION_HOLD);
+
+        // 2. Entry #91 #1: Nihilus Silent Final Crucible (mandatory combat, fights HARDER wordlessly,
+        //    STRICTLY zero UI prompt and zero spoken exposition!)
+        let (mut r_nih, pc_nih) = test_runner("852nih", 17, 50);
+        if let Some(Thing::Creature(c)) = r_nih.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(pc_nih)) {
+            c.data.stats.abilities[3] = 16; // WIS 16
+        }
+        let pre = evaluate_nihilus_crucible(&r_nih);
+        assert!(pre.combat_mandatory);
+        assert!(!pre.redeemable_crucible_active);
+        assert_eq!(pre.silent_escalation_tier, 0);
+        assert!(!pre.show_ui_prompt && !pre.spoken_exposition);
+
+        set_global(&mut r_nih, GLOBAL_TEL_GOLEM_FSIGHT, 1);
+        set_global(&mut r_nih, GLOBAL_PHIL_TIER, 2);
+        set_global(&mut r_nih, GLOBAL_UNDIVIDED_PTS, 3);
+        set_global(&mut r_nih, GLOBAL_TEL_PALINDROME, PAL_BIT_VISAS_ACK);
+        set_global(&mut r_nih, "650DAN_Jedi_End", 1);
+        let crucible = evaluate_nihilus_crucible(&r_nih);
+        assert!(crucible.combat_mandatory, "Entry #90: boss combat MUST remain mandatory");
+        assert!(crucible.redeemable_crucible_active);
+        assert_eq!(crucible.silent_escalation_tier, 1, "Entry #91 #1: redeemed Nihilus fights HARDER");
+        assert!(!crucible.show_ui_prompt, "Entry #91 #1: ZERO UI prompt for Nihilus crucible");
+        assert!(!crucible.spoken_exposition, "Entry #91 #1: ZERO spoken exposition for Nihilus crucible");
+
+        // 3. Entry #91 #2: Sion eroding-will redemption (mandatory combat, dies immediately on redemption)
+        let sion = evaluate_sion_erosion(&r_nih);
+        assert!(sion.combat_mandatory);
+        assert!(sion.dies_immediately_on_redemption);
+        assert!(sion.preserves_vanilla_tslrcm_erosion);
+        assert!(sion.creed_erosion_ready);
+
+        // 4. Read-only `PR_OPPOSE_FORCE` gate + strictly alignment-orthogonal `S_A_ATRIS_OPP` on Act I Atris Return
+        for start_align in [95u16, 5u16] {
+            let (mut r_opp, pc_opp) = test_runner("262tel", 10, start_align);
+            assert_eq!(run_custom_dialogue_script(&mut r_opp, S_C_ATRIS_OPP, pc_opp), Some(Some(0)));
+            // Without PR_OPPOSE_FORCE, S_A_ATRIS_OPP MUST be a strict no-op.
+            assert_eq!(run_custom_dialogue_script(&mut r_opp, S_A_ATRIS_OPP, pc_opp), Some(None));
+            assert_eq!(get_global(&r_opp.server, GLOBAL_TEL_PALINDROME) & PAL_BIT_ATRIS_DISMANTLED, 0);
+
+            set_global(&mut r_opp, crate::torment_philosophy::GLOBAL_OPPOSE_FORCE, 1);
+            assert_eq!(run_custom_dialogue_script(&mut r_opp, S_C_ATRIS_OPP, pc_opp), Some(Some(1)));
+            assert_eq!(evaluate_forged_belief(&r_opp).creed, BeliefCreed::OpposeTheForce);
+            assert_eq!(run_custom_dialogue_script(&mut r_opp, S_A_ATRIS_OPP, pc_opp), Some(None));
+            assert_ne!(get_global(&r_opp.server, GLOBAL_TEL_PALINDROME) & PAL_BIT_ATRIS_DISMANTLED, 0);
+            assert_ne!(get_global(&r_opp.server, GLOBAL_CYCLE_MASK_A) & CYCLE_A_BIT_POLAR_CRUSADES, 0);
+            assert_eq!(
+                r_opp.creature_of(pc_opp).unwrap().data.stats.good_evil,
+                start_align,
+                "S_A_ATRIS_OPP must NOT pull good_evil={start_align} toward center"
+            );
+            assert_eq!(
+                get_global(&r_opp.server, GLOBAL_UNDIVIDED_PTS),
+                0,
+                "S_A_ATRIS_OPP must NOT mutate PR_UNDIVIDED_PTS"
+            );
+        }
+        // Confirm `atrend2` E09 wires `S_C_ATRIS_OPP` strictly to alignment-orthogonal `S_A_ATRIS_OPP`.
+        let at2_patched = patch_dialogue_if_needed("atrend2", &synthetic_dlg("atrend2", 12, 8)).unwrap();
+        let opp_link = at2_patched.entries[9]
+            .links
+            .iter()
+            .find(|l| l.active == res(S_C_ATRIS_OPP))
+            .expect("atrend2 E09 must expose S_C_ATRIS_OPP");
+        let r_opp_open = opp_link.index as usize;
+        let e_opp_mid = at2_patched.replies[r_opp_open].links[0].index as usize;
+        let r_opp_press = at2_patched.entries[e_opp_mid].links[0].index as usize;
+        assert_eq!(
+            at2_patched.replies[r_opp_press].script,
+            res(S_A_ATRIS_OPP),
+            "atrend2 E09 [Oppose the Force] commit MUST use S_A_ATRIS_OPP, never S_A_ATRIS_DISM"
+        );
+
+        // 5. Rule 12 (Anti-AI-Slop + NEVER announce the chiasmus/palindrome!) & Rule 13 (1-2 sentences)
+        let banned_slop = [
+            "palindrome",
+            "chiasmus",
+            "clangorous rapture",
+            "symphony",
+            "pendulum",
+            "choir",
+            "embalmed",
+            "monument to ruin",
+            "ivory vault",
+            "quiet violet current",
+            "shadow of annihilation",
+        ];
+        let conv = evaluate_palindrome_convergence(&r_nih);
+        assert_eq!(conv.nihilus_crucible, crucible);
+        assert_eq!(conv.sion_erosion, sion);
+        assert!(
+            !conv.tactical_briefing().to_ascii_lowercase().contains("crucible"),
+            "Entry #91 #1: Nihilus Silent Crucible must NEVER surface in tactical briefing or UI"
+        );
+        let check_rule_12_13 = |label: &str, text: &str| {
+            let lower = text.to_ascii_lowercase();
+            for bad in banned_slop {
+                assert!(!lower.contains(bad), "Rule 12 slop `{bad}` in {label}: {text}");
+            }
+            assert!(!text.contains("\n\n"), "Rule 13 multi-paragraph wall in {label}: {text}");
+            assert!(
+                text.len() <= 230,
+                "Rule 13 chunk len ({}) > 230 in {label}: {text}",
+                text.len()
+            );
+            let sentences = text
+                .replace("...", ".")
+                .split(['.', '!', '?'])
+                .filter(|s| !s.trim().is_empty())
+                .count();
+            assert!(
+                sentences <= 2,
+                "Rule 13 > 2 sentences ({sentences}) in {label}: {text}"
+            );
+        };
+        for (label, dlg) in [
+            ("pr_pal_brief", build_siege_briefing_dlg(&conv)),
+            ("pr_pal_mand", build_clan_ordo_wing_dlg(&conv)),
+            ("pr_pal_goto", build_goto_reckoning_dlg(&conv)),
+        ] {
+            for (i, e) in dlg.entries.iter().enumerate() {
+                let s = std::str::from_utf8(&e.text.as_ref().unwrap().strings[0].1).unwrap();
+                check_rule_12_13(&format!("{label}.E{i}"), s);
+            }
+            for (i, rp) in dlg.replies.iter().enumerate() {
+                let s = std::str::from_utf8(&rp.text.as_ref().unwrap().strings[0].1).unwrap();
+                if !s.is_empty() {
+                    check_rule_12_13(&format!("{label}.R{i}"), s);
+                }
+            }
+        }
+        for (name, ec, rc) in [
+            ("atrend2", 22, 24),
+            ("atrend3", 40, 40),
+            ("grenn", 40, 40),
+            ("habat", 11, 11),
+            ("221mand", 5, 6),
+            ("222mand", 10, 12),
+            ("852visas", 4, 6),
+            ("904kreia", 60, 60),
+        ] {
+            let patched = patch_dialogue_if_needed(name, &synthetic_dlg(name, ec, rc)).unwrap();
+            for (i, e) in patched.entries.iter().skip(ec).enumerate() {
+                let s = std::str::from_utf8(&e.text.as_ref().unwrap().strings[0].1).unwrap();
+                check_rule_12_13(&format!("{name}.injE{i}"), s);
+            }
+            for (i, rp) in patched.replies.iter().skip(rc).enumerate() {
+                let s = std::str::from_utf8(&rp.text.as_ref().unwrap().strings[0].1).unwrap();
+                if !s.is_empty() {
+                    check_rule_12_13(&format!("{name}.injR{i}"), s);
+                }
+            }
+        }
+
+        // 6. Rule 10 Wave 6 VO acting notes verified pure ASCII & anti-cloning compliant!
+        assert!(!vo_acting_notes().is_empty());
+        for note in vo_acting_notes() {
+            assert!(note.resref.len() <= 16 && note.resref.is_ascii());
+            assert!(note.acting_direction.len() >= 40 && note.acting_direction.is_ascii());
+            assert!(note.text.is_ascii());
         }
     }
 
