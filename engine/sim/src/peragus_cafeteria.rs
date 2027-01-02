@@ -3,9 +3,9 @@
 //!
 //! Structured cleanly per Entry #107 along two decoupled boundaries:
 //! 1. [`core`] -- Generic, engine-portable hardened-droid encounter specification,
-//!    Lane C barricade geometric clearance solver, hivemind identity contract,
-//!    forensic check / salvage eligibility rules, and Hardened Rule 12 (Entry #138)
-//!    prose lint with zero KOTOR II ResRefs or `tsl-sim` globals.
+//!    Lane C barricade geometric clearance solver, progress bitmask packing, and
+//!    forensic check / salvage eligibility rules with zero KOTOR II ResRefs or
+//!    `tsl-sim` globals.
 //! 2. Simulation Adapter -- Wires [`core`] into `tsl-sim` exclusively on `105per`:
 //!    - Spawns 3 hardened / battle-scarred mining droids (`pr_105_hdroid1..3`) grounded
 //!      on live `105per.wok` around the Cafeteria (`105PERo`) sunken pit and upper
@@ -249,57 +249,6 @@ pub mod core {
             }
         }
         best
-    }
-
-    /// Pure contract check mirroring `tsl_render::hivemind_ai::is_mining_droid_creature` so our
-    /// cafeteria droids always link into Lane A's `MiningDroidHivemind` automatically.
-    #[must_use]
-    pub fn is_hivemind_compatible_identity(tag: &str, display_name: &str) -> bool {
-        let tl = tag.trim().to_ascii_lowercase();
-        let nl = display_name.trim().to_ascii_lowercase();
-        let excluded = [tl.as_str(), nl.as_str()].into_iter().any(|s| {
-            s.contains("pr_106_boss")
-                || s.contains("prototype mining droid")
-                || s.contains("hk47")
-                || s.contains("hk50")
-                || s.contains("turret")
-                || s.contains("fire suppression")
-                || s.contains("freeze ray")
-                || s.contains("floating")
-                || s.contains("telos")
-                || s.contains("holo")
-        });
-        if excluded {
-            return false;
-        }
-        nl.contains("mining droid")
-            || nl.contains("excavator droid")
-            || nl.contains("maintenance droid")
-    }
-
-    /// Entry #138 Hardened Rule 12 banned-slop and raw-module-code lint tokens.
-    pub const BANNED_SLOP_TOKENS: [&str; 11] = [
-        "echo",
-        "wound",
-        "fracture",
-        "hollow pull",
-        "unbroken chain",
-        "palindrome",
-        "symphony",
-        "pendulum",
-        "ghosts do not",
-        "105per",
-        "101per",
-    ];
-
-    /// Returns `true` if `text` contains any non-ASCII byte or Entry #138 banned slop token.
-    #[must_use]
-    pub fn violates_hardened_rule12(text: &str) -> bool {
-        if !text.is_ascii() {
-            return true;
-        }
-        let lower = text.to_ascii_lowercase();
-        BANNED_SLOP_TOKENS.iter().any(|tok| lower.contains(tok))
     }
 }
 
@@ -578,19 +527,19 @@ pub fn build_barricade_case_dlg() -> Dlg {
         ),
         // E2: Shift-3 Log 04:18.
         dlg_node(
-            "SHIFT-3 LOG [04:18]: Six Mark I and II excavators cut straight through Dormitory Bulkhead C with mining lasers. Twelve miners dragged mess tables into a kill-box and welded the joints shut.",
+            "SHIFT-3 LOG [04:18]: Six Mark I and II excavators cut through Dormitory Bulkhead C with mining lasers. Twelve miners dragged mess tables into a kill-box and welded the joints.",
             "",
             vec![link_to(1, ""), link_to(5, "")],
         ),
         // E3: Shift-3 Log 04:31.
         dlg_node(
-            "SHIFT-3 LOG [04:31]: Three droids took heavy blaster hits and kept advancing with welded hull patches. Turbolift recall failed -- power shunted to the dormitory gas dampers under Maintenance Admin.",
+            "SHIFT-3 LOG [04:31]: Three droids took blaster fire and kept advancing with welded hull patches. Turbolift recall failed -- power shunted to the gas dampers via Maintenance Admin.",
             "",
             vec![link_to(2, ""), link_to(5, "")],
         ),
         // E4: Shift-3 Log 04:44.
         dlg_node(
-            "SHIFT-3 LOG [04:44]: Vent seals locked from outside; gas pressure rising in the dorm wing. Leaving spare power cells and medpacs in the case behind the south line -- if rescue reaches us, aim for the joints.",
+            "SHIFT-3 LOG [04:44]: Vent seals locked outside; gas pressure rising in the dorm wing. Spare cells and medpacs are in the south-line case -- if rescue arrives, aim for the joints.",
             "",
             vec![
                 link_to(3, S_CHK_FORENSIC),
@@ -600,7 +549,7 @@ pub fn build_barricade_case_dlg() -> Dlg {
         ),
         // E5: Exile-only Maintenance Admin routing audit readout (Escape-safe preview).
         dlg_node(
-            "ROUTING AUDIT: The damper override did not originate from the automated safety relay. A manual voice-authenticated command rerouted the dormitory gas vents while keeping the cafeteria laser-droids active.",
+            "ROUTING AUDIT: The damper override bypassed the safety relay. A manual voice-authenticated command rerouted the dorm gas vents while keeping the cafeteria laser-droids active.",
             "",
             vec![link_to(6, S_CHK_FORENSIC), link_to(7, "")],
         ),
@@ -1101,6 +1050,54 @@ mod tests {
             .unwrap_or_default()
     }
 
+    /// Mirrors `tsl_render::hivemind_ai::is_mining_droid_creature` so tests prove our cafeteria
+    /// droids automatically link into Lane A's `MiningDroidHivemind`.
+    fn is_hivemind_compatible_identity(tag: &str, display_name: &str) -> bool {
+        let tl = tag.trim().to_ascii_lowercase();
+        let nl = display_name.trim().to_ascii_lowercase();
+        let excluded = [tl.as_str(), nl.as_str()].into_iter().any(|s| {
+            s.contains("pr_106_boss")
+                || s.contains("prototype mining droid")
+                || s.contains("hk47")
+                || s.contains("hk50")
+                || s.contains("turret")
+                || s.contains("fire suppression")
+                || s.contains("freeze ray")
+                || s.contains("floating")
+                || s.contains("telos")
+                || s.contains("holo")
+        });
+        if excluded {
+            return false;
+        }
+        nl.contains("mining droid")
+            || nl.contains("excavator droid")
+            || nl.contains("maintenance droid")
+    }
+
+    /// Entry #138 Hardened Rule 12 banned-slop and raw-module-code lint tokens.
+    const BANNED_SLOP_TOKENS: [&str; 11] = [
+        "echo",
+        "wound",
+        "fracture",
+        "hollow pull",
+        "unbroken chain",
+        "palindrome",
+        "symphony",
+        "pendulum",
+        "ghosts do not",
+        "105per",
+        "101per",
+    ];
+
+    fn violates_hardened_rule12(text: &str) -> bool {
+        if !text.is_ascii() {
+            return true;
+        }
+        let lower = text.to_ascii_lowercase();
+        BANNED_SLOP_TOKENS.iter().any(|tok| lower.contains(tok))
+    }
+
     fn synthetic_runner_for(module_name: &str) -> Runner {
         let mut server = Server::blank_for_test();
         server.module.name = module_name.to_string();
@@ -1148,7 +1145,7 @@ mod tests {
                 spec.tag
             );
             assert!(
-                core::is_hivemind_compatible_identity(spec.tag, spec.display_name),
+                is_hivemind_compatible_identity(spec.tag, spec.display_name),
                 "droid {} / '{}' must match MiningDroidHivemind classifier",
                 spec.tag,
                 spec.display_name
@@ -1235,12 +1232,12 @@ mod tests {
                 "E{idx} must have empty script so Escape never commits rewards"
             );
             assert!(
-                txt.len() <= 230,
-                "E{idx} exceeds Rule 13 concise limit ({} chars)",
+                txt.len() <= 190,
+                "E{idx} exceeds Rule 13 <= 190 char limit ({} chars): {txt}",
                 txt.len()
             );
             assert!(
-                !core::violates_hardened_rule12(&txt),
+                !violates_hardened_rule12(&txt),
                 "E{idx} failed Hardened Rule 12 / ASCII lint: {txt}"
             );
             assert!(
@@ -1253,7 +1250,12 @@ mod tests {
             assert!(!txt.is_empty(), "R{idx} must carry non-empty English text");
             assert_eq!(r.sound, [0; 16]);
             assert!(
-                !core::violates_hardened_rule12(&txt),
+                txt.len() <= 190,
+                "R{idx} exceeds Rule 13 <= 190 char limit ({} chars): {txt}",
+                txt.len()
+            );
+            assert!(
+                !violates_hardened_rule12(&txt),
                 "R{idx} failed Hardened Rule 12 / ASCII lint: {txt}"
             );
         }
