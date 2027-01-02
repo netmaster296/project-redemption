@@ -226,12 +226,69 @@ impl MoveStyleRequirement {
 pub const GLOBAL_UNLOCK_WING_CHUN: &str = "PR_STYLE_WING_CHUN";
 pub const GLOBAL_UNLOCK_CAPOEIRA: &str = "PR_STYLE_CAPOEIRA";
 pub const GLOBAL_UNLOCK_TERAS_KASI: &str = "PR_STYLE_TERAS_KASI";
-pub const GLOBAL_RING_CHAMPION: &str = "PR_207TEL_RING_WIN";
+/// Real Galactic Unarmed Fighting Circuit globals from `engine/sim/src/phase_a.rs`.
+pub const GLOBAL_UFC_TEL: &str = "PR_UFC_TEL";
+pub const GLOBAL_UFC_TEL_TIER: &str = "PR_UFC_TEL_TIER";
+pub const GLOBAL_UFC_DAN: &str = "PR_UFC_DAN";
+pub const GLOBAL_UFC_OND: &str = "PR_UFC_OND";
+pub const GLOBAL_UFC_NAR: &str = "PR_UFC_NAR";
+pub const GLOBAL_UFC_RANK: &str = "PR_UFC_RANK";
+/// Real Handmaiden (Brianna) companion recruitment global from `engine/sim/src/dual_companions.rs`.
+pub const GLOBAL_HAND_JOINED: &str = "PR_HAND_JOINED";
+/// Read-only retail KOTOR II Handmaiden sparring progression global (`GLOBALVARS.res`).
+pub const RETAIL_HANDMAIDEN_FIGHT: &str = "000_Handmaiden_Fight";
 
-const _: () = assert!(GLOBAL_UNLOCK_WING_CHUN.len() <= 21);
-const _: () = assert!(GLOBAL_UNLOCK_CAPOEIRA.len() <= 21);
-const _: () = assert!(GLOBAL_UNLOCK_TERAS_KASI.len() <= 21);
-const _: () = assert!(GLOBAL_RING_CHAMPION.len() <= 21);
+const _: () = {
+    let keys = [
+        GLOBAL_UNLOCK_WING_CHUN,
+        GLOBAL_UNLOCK_CAPOEIRA,
+        GLOBAL_UNLOCK_TERAS_KASI,
+        GLOBAL_UFC_TEL,
+        GLOBAL_UFC_TEL_TIER,
+        GLOBAL_UFC_DAN,
+        GLOBAL_UFC_OND,
+        GLOBAL_UFC_NAR,
+        GLOBAL_UFC_RANK,
+        GLOBAL_HAND_JOINED,
+    ];
+    let mut i = 0;
+    while i < keys.len() {
+        let b = keys[i].as_bytes();
+        assert!(!b.is_empty() && b.len() <= 21);
+        assert!(b.len() >= 3 && b[0] == b'P' && b[1] == b'R' && b[2] == b'_');
+        i += 1;
+    }
+    assert!(RETAIL_HANDMAIDEN_FIGHT.len() <= 21);
+};
+
+/// Authentic KOTOR II lightsaber form & combat feat IDs (`redeemed_classes.rs`, `tsl-rules/src/combat.rs`).
+pub const FORM_ID_SHII_CHO: u16 = 0x102;
+pub const FORM_ID_MAKASHI: u16 = 0x103;
+pub const FORM_ID_SORESU: u16 = 0x104;
+pub const FORM_ID_ATARU: u16 = 0x105;
+pub const FORM_ID_SHIEN: u16 = 0x106;
+pub const FORM_ID_NIMAN: u16 = 0x107;
+pub const FORM_ID_JUYO: u16 = 0x108;
+
+pub const FEAT_ID_CRITICAL_STRIKE: u16 = 0x08;
+pub const FEAT_ID_IMPROVED_CRITICAL_STRIKE: u16 = 0x13;
+pub const FEAT_ID_MASTER_CRITICAL_STRIKE: u16 = 0x51;
+pub const FEAT_ID_IMPROVED_POWER_ATTACK: u16 = 0x11;
+pub const FEAT_ID_MASTER_POWER_ATTACK: u16 = 0x53;
+pub const FEAT_ID_IMPROVED_TWF: u16 = 0x09;
+pub const FEAT_ID_MASTER_TWF: u16 = 0x55;
+pub const FEAT_ID_INCREASE_COMBAT_DMG_1: u16 = 0x99;
+pub const FEAT_ID_INCREASE_COMBAT_DMG_3: u16 = 0x9b;
+pub const FEAT_ID_SUPERIOR_TWF_1: u16 = 0x9f;
+pub const FEAT_ID_SUPERIOR_TWF_3: u16 = 0xa1;
+pub const FEAT_ID_INCREASE_MELEE_DMG_1: u16 = 0xac;
+pub const FEAT_ID_INCREASE_MELEE_DMG_3: u16 = 0xae;
+pub const FEAT_ID_ECHANI_STRIKE_1: u16 = 0xd1;
+pub const FEAT_ID_ECHANI_STRIKE_3: u16 = 0xd3;
+pub const FEAT_ID_UNARMED_SPECIALIST_7: u16 = 0xda;
+pub const FEAT_ID_UNARMED_SPECIALIST_8: u16 = 0xdb;
+pub const FEAT_ID_BATTLE_PRECOGNITION: u16 = 0xf9;
+pub const FEAT_ID_CANTINA_BRAWLER: u16 = 0x10e;
 
 /// Tracks which martial arts disciplines, lightsaber forms, and weapon techniques the Exile has unlocked.
 ///
@@ -283,30 +340,101 @@ impl CombatUnlockFlags {
         }
     }
 
-    /// Reads earned martial-style unlock globals from `GLOBALVARS.res` (`Image::extended` / vanilla).
+    /// Reads earned martial-style unlock globals from `GLOBALVARS.res` (`Image::extended` / vanilla),
+    /// integrating real `207tel` Fight Ring (`PR_UFC_*`) and Handmaiden (`PR_HAND_JOINED` /
+    /// `000_Handmaiden_Fight`) progression alongside explicit `PR_STYLE_*` flags.
     /// Always guarantees `echani_boxing = true` and `ShiiCho = true`.
     pub fn from_globals(globals: &nw_globals::Image) -> Self {
         let mut flags = Self::starter_default();
-        let read_flag = |key: &str| -> bool {
+        let read_u8 = |key: &str| -> u8 {
             let b = key.as_bytes();
             let Some(slot) = nw_globals::find(globals, b) else {
-                return false;
+                return 0;
             };
             let (kind, _) = nw_globals::kind_and_index(globals, slot);
             match kind {
-                nw_globals::KIND_BOOLEAN => nw_globals::get_value_boolean(globals, b).1 != 0,
-                nw_globals::KIND_NUMBER => nw_globals::get_value_number(globals, b).1 != 0,
-                _ => false,
+                nw_globals::KIND_BOOLEAN => u8::from(nw_globals::get_value_boolean(globals, b).1 != 0),
+                nw_globals::KIND_NUMBER => nw_globals::get_value_number(globals, b).1,
+                _ => 0,
             }
         };
-        if read_flag(GLOBAL_UNLOCK_WING_CHUN) {
+
+        let ufc_tel = read_u8(GLOBAL_UFC_TEL);
+        let ufc_tel_tier = read_u8(GLOBAL_UFC_TEL_TIER);
+        let ufc_dan = read_u8(GLOBAL_UFC_DAN);
+        let ufc_ond = read_u8(GLOBAL_UFC_OND);
+        let ufc_nar = read_u8(GLOBAL_UFC_NAR);
+        let ufc_rank = read_u8(GLOBAL_UFC_RANK);
+        let hand_joined = read_u8(GLOBAL_HAND_JOINED);
+        let hand_fight = read_u8(RETAIL_HANDMAIDEN_FIGHT);
+
+        // Wing Chun Centerline: explicit style flag OR Brianna / Handmaiden sparring progression.
+        if read_u8(GLOBAL_UNLOCK_WING_CHUN) != 0 || hand_joined >= 1 || hand_fight >= 1 {
             flags.wing_chun = true;
         }
-        if read_flag(GLOBAL_UNLOCK_CAPOEIRA) || read_flag(GLOBAL_RING_CHAMPION) {
+        // Tempest Capoeira: explicit style flag OR winning Telos 207tel Ring / circuit qualifier.
+        if read_u8(GLOBAL_UNLOCK_CAPOEIRA) != 0
+            || ufc_tel >= 1
+            || ufc_tel_tier >= 1
+            || ufc_rank >= 1
+        {
             flags.tempest_capoeira = true;
         }
-        if read_flag(GLOBAL_UNLOCK_TERAS_KASI) {
+        // Teras Kasi Eight Limbs: explicit style flag OR Telos Champion / Galactic Circuit mastery.
+        if read_u8(GLOBAL_UNLOCK_TERAS_KASI) != 0
+            || ufc_tel >= 4
+            || ufc_tel_tier >= 4
+            || ufc_dan >= 1
+            || ufc_ond >= 1
+            || ufc_nar >= 2
+            || ufc_rank >= 2
+        {
             flags.teras_kasi = true;
+        }
+        flags
+    }
+
+    /// Reads earned unlocks from BOTH `GLOBALVARS.res` and the Exile's known KOTOR II feat/form IDs
+    /// (`0x102..=0x108` lightsaber forms, Critical Strike `0x08`/`0x13`/`0x51`, melee/polearm mastery
+    /// feats, and unarmed discipline feats).
+    pub fn from_globals_and_feats(globals: &nw_globals::Image, known_feats_and_forms: &[u16]) -> Self {
+        let mut flags = Self::from_globals(globals);
+        for &id in known_feats_and_forms {
+            match id {
+                FORM_ID_SHII_CHO => flags.unlock_form(LightsaberForm::ShiiCho),
+                FORM_ID_MAKASHI => flags.unlock_form(LightsaberForm::Makashi),
+                FORM_ID_SORESU => flags.unlock_form(LightsaberForm::Soresu),
+                FORM_ID_ATARU => flags.unlock_form(LightsaberForm::Ataru),
+                FORM_ID_SHIEN => flags.unlock_form(LightsaberForm::Shien),
+                FORM_ID_NIMAN => flags.unlock_form(LightsaberForm::Niman),
+                FORM_ID_JUYO => {
+                    flags.unlock_form(LightsaberForm::Juyo);
+                    flags.critical_strike_mastery = true;
+                }
+                FEAT_ID_CRITICAL_STRIKE
+                | FEAT_ID_IMPROVED_CRITICAL_STRIKE
+                | FEAT_ID_MASTER_CRITICAL_STRIKE => {
+                    flags.critical_strike_mastery = true;
+                }
+                FEAT_ID_IMPROVED_POWER_ATTACK
+                | FEAT_ID_MASTER_POWER_ATTACK
+                | FEAT_ID_IMPROVED_TWF
+                | FEAT_ID_MASTER_TWF
+                | FEAT_ID_INCREASE_COMBAT_DMG_1..=FEAT_ID_INCREASE_COMBAT_DMG_3
+                | FEAT_ID_SUPERIOR_TWF_1..=FEAT_ID_SUPERIOR_TWF_3
+                | FEAT_ID_INCREASE_MELEE_DMG_1..=FEAT_ID_INCREASE_MELEE_DMG_3 => {
+                    flags.polearm_mastery = true;
+                }
+                FEAT_ID_BATTLE_PRECOGNITION
+                | FEAT_ID_ECHANI_STRIKE_1..=FEAT_ID_ECHANI_STRIKE_3 => {
+                    flags.wing_chun = true;
+                }
+                FEAT_ID_CANTINA_BRAWLER
+                | FEAT_ID_UNARMED_SPECIALIST_7..=FEAT_ID_UNARMED_SPECIALIST_8 => {
+                    flags.teras_kasi = true;
+                }
+                _ => {}
+            }
         }
         flags
     }
@@ -453,6 +581,9 @@ impl MoveFlags {
 #[derive(Clone, Debug, PartialEq)]
 pub struct MoveSpec {
     pub clip_id: String,
+    /// Stable 1-based persistence ID (`1..=254`, unique per [`ComboStyleCategory`]) used by the
+    /// compact 20-key `PR_CMB_*` `Image::extended` save schema (`0` = default slot, `255` = empty).
+    pub stable_persist_id: u8,
     pub display_name: String,
     pub short_name: String,
     pub category: ComboStyleCategory,
@@ -527,6 +658,7 @@ impl MoveSpec {
 pub struct MoveCatalog {
     moves: Vec<MoveSpec>,
     by_clip: HashMap<String, usize>,
+    by_persist_id: [HashMap<u8, usize>; 4],
 }
 
 impl Default for MoveCatalog {
@@ -538,7 +670,10 @@ impl Default for MoveCatalog {
 impl MoveCatalog {
     /// Builds a [`MoveCatalog`] by starting from Project Redemption's authentic combat move table,
     /// applying any live [`ClipMetadataCatalog`] timing/event/root-motion metadata, and overlaying
-    /// any `redeemed_combat.toml` moveset declarations (including newly authored clips!).
+    /// any `redeemed_combat.toml` moveset declarations (including newly authored melee/unarmed clips!).
+    ///
+    /// Strictly hydrates every move in a single idempotent pass (dividing unscaled base duration by
+    /// `tempo` at most once) and filters auto-ingested clips through a genuine melee/unarmed allowlist.
     pub fn from_catalog_and_toml(
         anim_catalog: Option<&ClipMetadataCatalog>,
         moveset_toml: Option<&str>,
@@ -549,55 +684,64 @@ impl MoveCatalog {
         }
 
         let mut moves = builtin_redeemed_moves();
+        let mut base_durations: Vec<f32> = moves.iter().map(|m| m.duration_s).collect();
         let mut by_clip: HashMap<String, usize> = moves
             .iter()
             .enumerate()
             .map(|(i, m)| (m.clip_id.clone(), i))
             .collect();
-
-        // 1. Hydrate all built-in moves with real ClipMeta timings, windows, hitstop, and root motion.
-        for mv in &mut moves {
-            if let Some(meta) = merged_anim.get(&mv.clip_id) {
-                hydrate_move_from_clip_meta(mv, meta);
+        let mut next_persist_id = [1u8; 4];
+        for mv in &moves {
+            let ci = mv.category.index();
+            if mv.stable_persist_id >= next_persist_id[ci] {
+                next_persist_id[ci] = mv.stable_persist_id.saturating_add(1);
             }
         }
 
-        // 2. Apply optional extended combat attributes from `redeemed_combat.toml`, and ingest any
-        //    newly declared `[clip."..."]` combat strikes (e.g. new Teras Kasi animations!).
+        // 1. Apply optional extended combat attributes from `redeemed_combat.toml` BEFORE hydration,
+        //    and collect any newly declared genuine melee/unarmed `[clip."..."]` strikes deterministically.
         if let Some(toml_str) = moveset_toml
             && let Ok(doc) = Document::parse(toml_str)
             && let Some(clip_tbl) = doc.as_table().get("clip").and_then(Item::as_table_like)
         {
+            let mut sorted_entries: Vec<(String, &dyn TableLike)> = Vec::new();
             for (raw_name, item) in clip_tbl.iter() {
                 let Some(spec_tbl) = item.as_table_like() else {
                     continue;
                 };
                 let key = raw_name.trim().to_ascii_lowercase();
-                if key.is_empty() || is_non_attack_clip(&key) {
+                if key.is_empty() || !is_allowed_melee_attack_clip(&key) {
                     continue;
                 }
+                sorted_entries.push((key, spec_tbl));
+            }
+            sorted_entries.sort_by(|a, b| a.0.cmp(&b.0));
+
+            for (key, spec_tbl) in sorted_entries {
                 if let Some(&idx) = by_clip.get(&key) {
-                    apply_extended_toml_fields(&mut moves[idx], spec_tbl);
-                    if let Some(meta) = merged_anim.get(&key) {
-                        hydrate_move_from_clip_meta(&mut moves[idx], meta);
+                    if let Some(override_len) = apply_extended_toml_fields(&mut moves[idx], spec_tbl) {
+                        base_durations[idx] = override_len;
                     }
                 } else {
-                    let mut extra = synthesize_move_from_toml(&key, spec_tbl);
-                    if let Some(meta) = merged_anim.get(&key) {
-                        hydrate_move_from_clip_meta(&mut extra, meta);
+                    let (mut extra, unscaled_len) = synthesize_move_from_toml(&key, spec_tbl);
+                    let ci = extra.category.index();
+                    if next_persist_id[ci] <= 254 {
+                        extra.stable_persist_id = next_persist_id[ci];
+                        next_persist_id[ci] = next_persist_id[ci].saturating_add(1);
                     }
                     let idx = moves.len();
                     moves.push(extra);
+                    base_durations.push(unscaled_len);
                     by_clip.insert(key, idx);
                 }
             }
         }
 
-        // 3. Also auto-ingest any additional attack clips present in a loaded MDL `ClipMetadataCatalog`
-        //    (e.g. future `rk_tk_*` Teras Kasi clips added on sibling animation branches!).
+        // 2. Also auto-ingest any additional genuine melee/unarmed attack clips present in a loaded
+        //    MDL `ClipMetadataCatalog` (e.g. future `rk_tk_*` Teras Kasi clips added on sibling lanes!).
         for clip_name in merged_anim.clip_names() {
             let key = clip_name.to_ascii_lowercase();
-            if by_clip.contains_key(&key) || is_non_attack_clip(&key) {
+            if by_clip.contains_key(&key) || !is_allowed_melee_attack_clip(&key) {
                 continue;
             }
             let Some(meta) = merged_anim.get(&key) else {
@@ -606,15 +750,34 @@ impl MoveCatalog {
             if meta.hit_windows.is_empty() && meta.hit_times_s.is_empty() {
                 continue;
             }
-            if let Some(mut extra) = synthesize_move_from_clip_meta(&key, meta) {
-                hydrate_move_from_clip_meta(&mut extra, meta);
+            if let Some((mut extra, unscaled_len)) = synthesize_move_from_clip_meta(&key, meta) {
+                let ci = extra.category.index();
+                if next_persist_id[ci] <= 254 {
+                    extra.stable_persist_id = next_persist_id[ci];
+                    next_persist_id[ci] = next_persist_id[ci].saturating_add(1);
+                }
                 let idx = moves.len();
                 moves.push(extra);
+                base_durations.push(unscaled_len);
                 by_clip.insert(key, idx);
             }
         }
 
-        Self { moves, by_clip }
+        // 3. Single idempotent hydration pass over ALL moves from their unscaled base durations.
+        for (idx, mv) in moves.iter_mut().enumerate() {
+            if let Some(meta) = merged_anim.get(&mv.clip_id) {
+                hydrate_move_from_clip_meta(mv, base_durations[idx], meta);
+            }
+        }
+
+        let mut by_persist_id: [HashMap<u8, usize>; 4] = Default::default();
+        for (idx, mv) in moves.iter().enumerate() {
+            if mv.stable_persist_id >= 1 && mv.stable_persist_id <= 254 {
+                by_persist_id[mv.category.index()].insert(mv.stable_persist_id, idx);
+            }
+        }
+
+        Self { moves, by_clip, by_persist_id }
     }
 
     /// Discovers `pack/movesets/redeemed_combat.toml` and `pack/s_redeemed_combat.mdl` if present on disk
@@ -663,6 +826,16 @@ impl MoveCatalog {
     pub fn get(&self, clip_id: &str) -> Option<&MoveSpec> {
         let key = clip_id.trim().to_ascii_lowercase();
         self.by_clip.get(&key).and_then(|&i| self.moves.get(i))
+    }
+
+    /// Resolves a move within `category` from its compact 1-based `stable_persist_id` (`1..=254`).
+    pub fn get_by_persist_id(&self, category: ComboStyleCategory, persist_id: u8) -> Option<&MoveSpec> {
+        if persist_id == 0 || persist_id == 255 {
+            return None;
+        }
+        self.by_persist_id[category.index()]
+            .get(&persist_id)
+            .and_then(|&i| self.moves.get(i))
     }
 
     /// Returns all moves belonging to `category` (both unlocked and locked, unlocked ordered first
@@ -739,6 +912,9 @@ impl MoveCatalog {
 }
 
 fn is_non_attack_clip(lower: &str) -> bool {
+    if !lower.starts_with("rk_") {
+        return true;
+    }
     lower.ends_with("tran")
         || lower.starts_with("rk_stance")
         || lower.ends_with("_stance")
@@ -747,39 +923,98 @@ fn is_non_attack_clip(lower: &str) -> bool {
         || lower.starts_with("rk_run_")
         || lower.starts_with("rk_evade")
         || lower.contains("stagger")
+        || lower.starts_with("rk_force_")
+        || lower.starts_with("rk_gf_")
         || lower.starts_with("rk_blaster_")
         || lower.starts_with("rk_gunkata_")
+        || lower.starts_with("rk_hvy_rep_")
+        || lower.ends_with("_parry")
+        || lower.ends_with("_throw")
+        || lower.ends_with("_dodge_atk")
         || matches!(
             lower,
-            "g2r1" | "g2r2" | "g2r3" | "g2r4" | "g2r5" | "g2r6" | "g2r7"
-                | "g3r1" | "g4r1" | "g8r1" | "g10r1" | "walk" | "run" | "pause1"
+            "rk_wrist_rocket"
+                | "rk_throw_grenade"
+                | "rk_ls_parry"
+                | "rk_ls_throw"
+                | "rk_ls_dodge_atk"
         )
 }
 
-fn hydrate_move_from_clip_meta(mv: &mut MoveSpec, meta: &ClipMeta) {
+/// Strict allowlist ensuring only genuine Redeemed melee and unarmed attack clips ever auto-ingest
+/// into the Combo Builder catalog (rejecting all ranged, explosive, Force, stance, parry, and raw
+/// vanilla Odyssey `c*a*`/`f*a*`/`g*a*`/`g*r*` clips).
+fn is_allowed_melee_attack_clip(lower: &str) -> bool {
+    if is_non_attack_clip(lower) {
+        return false;
+    }
+    lower.starts_with("rk_tk_")
+        || lower.starts_with("rk_wc_")
+        || lower.starts_with("rk_cap_")
+        || lower.starts_with("rk_echani_")
+        || lower.starts_with("rk_ua_")
+        || lower.starts_with("rk_ls_")
+        || lower.starts_with("rk_mak_")
+        || lower.starts_with("rk_sor_")
+        || lower.starts_with("rk_ata_")
+        || lower.starts_with("rk_djm_")
+        || lower.starts_with("rk_nim_")
+        || lower.starts_with("rk_juyo_")
+        || lower.starts_with("rk_baton_")
+        || lower.starts_with("rk_axe_")
+        || lower.starts_with("rk_dw_")
+        || lower.starts_with("rk_dwm_")
+        || lower.starts_with("rk_st_")
+        || lower.starts_with("rk_pole_")
+        || matches!(
+            lower,
+            "rk_jab"
+                | "rk_cross"
+                | "rk_elbow"
+                | "rk_backfist"
+                | "rk_low_sweep"
+                | "rk_roundhouse"
+                | "rk_knee"
+                | "rk_spin_heel"
+        )
+}
+
+/// Hydrates `mv` from `meta` in a single idempotent pass, always dividing the unscaled source
+/// duration (`meta.length_s` when an MDL clip is loaded, else `unscaled_base_duration_s`) by
+/// `tempo` at most once.
+fn hydrate_move_from_clip_meta(mv: &mut MoveSpec, unscaled_base_duration_s: f32, meta: &ClipMeta) {
     let tempo = if meta.tempo.is_finite() && meta.tempo > 0.05 {
         meta.tempo
+    } else if mv.tempo.is_finite() && mv.tempo > 0.05 {
+        mv.tempo
     } else {
-        mv.tempo.max(0.25)
+        1.0
     };
     mv.tempo = tempo;
-    if meta.length_s.is_finite() && meta.length_s > 0.05 {
-        mv.duration_s = (meta.length_s / tempo).clamp(0.18, 4.0);
-    } else if (tempo - 1.0).abs() > 1e-4 {
-        // TOML override without MDL clip length: scale authored base duration by tempo.
-        mv.duration_s = (mv.duration_s / tempo).clamp(0.18, 4.0);
-    }
 
+    let raw_len = if meta.length_s.is_finite() && meta.length_s > 0.05 {
+        meta.length_s
+    } else if unscaled_base_duration_s.is_finite() && unscaled_base_duration_s > 0.05 {
+        unscaled_base_duration_s
+    } else {
+        0.56
+    };
+    mv.duration_s = (raw_len / tempo).clamp(0.18, 4.0);
+
+    let has_mdl_len = meta.length_s.is_finite() && meta.length_s > 0.05;
     let scale_window = |start_s: f32, end_s: f32| -> (f32, f32) {
-        if meta.length_s > 0.05 {
+        if !start_s.is_finite() || !end_s.is_finite() {
+            return (mv.duration_s * 0.25, mv.duration_s * 0.55);
+        }
+        if has_mdl_len {
             let s = (start_s / tempo).clamp(0.0, mv.duration_s);
             let e = (end_s / tempo).clamp(s, mv.duration_s);
             (s, e)
         } else if start_s >= 0.0 && end_s <= 1.0 && end_s >= start_s {
             (start_s * mv.duration_s, end_s * mv.duration_s)
         } else {
-            let s = start_s.clamp(0.0, mv.duration_s);
-            let e = end_s.clamp(s, mv.duration_s);
+            let s = (start_s / tempo).clamp(0.0, mv.duration_s);
+            let e = (end_s / tempo).clamp(s, mv.duration_s);
             (s, e)
         }
     };
@@ -790,7 +1025,7 @@ fn hydrate_move_from_clip_meta(mv: &mut MoveSpec, meta: &ClipMeta) {
             .iter()
             .map(|w| {
                 let (s, e) = scale_window(w.start_s, w.end_s);
-                HitWindow { index: w.index, start_s: s, end_s: e.max(s + 0.016) }
+                HitWindow { index: w.index, start_s: s, end_s: e.max(s + 0.016).min(mv.duration_s) }
             })
             .collect();
         if mv.hit_windows.len() > 1 {
@@ -803,7 +1038,11 @@ fn hydrate_move_from_clip_meta(mv: &mut MoveSpec, meta: &ClipMeta) {
             .iter()
             .enumerate()
             .map(|(idx, &t)| {
-                let center = if meta.length_s > 0.05 { t / tempo } else { t };
+                let center = if t.is_finite() {
+                    if has_mdl_len { t / tempo } else { t }
+                } else {
+                    mv.duration_s * 0.4
+                };
                 let s = (center - half * 0.6).clamp(0.0, mv.duration_s);
                 let e = (center + half * 1.1).clamp(s + 0.02, mv.duration_s);
                 HitWindow { index: (idx + 1) as u16, start_s: s, end_s: e }
@@ -812,10 +1051,22 @@ fn hydrate_move_from_clip_meta(mv: &mut MoveSpec, meta: &ClipMeta) {
         if mv.hit_windows.len() > 1 {
             mv.flags.multi_hit = true;
         }
+    } else {
+        // Scale built-in hit windows proportionally to the tempo-adjusted duration.
+        let ratio = (mv.duration_s / unscaled_base_duration_s.max(0.05)).clamp(0.25, 4.0);
+        for w in &mut mv.hit_windows {
+            w.start_s = (w.start_s * ratio).clamp(0.0, mv.duration_s);
+            w.end_s = (w.end_s * ratio).clamp(w.start_s + 0.016, mv.duration_s);
+        }
     }
 
     if let Some(cw) = meta.cancel_windows.iter().find(|w| w.kind == CancelKind::Combo) {
         mv.cancel_combo_window = scale_window(cw.start_s, cw.end_s);
+    } else {
+        let ratio = (mv.duration_s / unscaled_base_duration_s.max(0.05)).clamp(0.25, 4.0);
+        let c0 = (mv.cancel_combo_window.0 * ratio).clamp(0.0, mv.duration_s);
+        let c1 = (mv.cancel_combo_window.1 * ratio).clamp(c0, mv.duration_s);
+        mv.cancel_combo_window = (c0, c1);
     }
     if let Some(dw) = meta.cancel_windows.iter().find(|w| w.kind == CancelKind::Dodge) {
         mv.cancel_dodge_window = scale_window(dw.start_s, dw.end_s);
@@ -824,17 +1075,17 @@ fn hydrate_move_from_clip_meta(mv: &mut MoveSpec, meta: &ClipMeta) {
     if let Some(hs) = meta.hitstop_ms {
         mv.hitstop_ms = hs;
     }
-    if meta.split_chain.buffer_crossfade_s > 0.0 {
+    if meta.split_chain.buffer_crossfade_s.is_finite() && meta.split_chain.buffer_crossfade_s > 0.0 {
         mv.buffer_crossfade_s = meta.split_chain.buffer_crossfade_s;
     }
     match &meta.root_motion {
-        RootMotionSpec::RootDummy(curve) => {
+        RootMotionSpec::RootDummy(curve) if curve.max_xy_reach.is_finite() => {
             mv.lunge_m = curve.max_xy_reach.clamp(0.0, 2.5);
         }
-        RootMotionSpec::ParametricCurve { distance, .. } => {
+        RootMotionSpec::ParametricCurve { distance, .. } if distance.is_finite() => {
             mv.lunge_m = distance.abs().clamp(0.0, 2.5);
         }
-        RootMotionSpec::None => {}
+        _ => {}
     }
     mv.from_catalog = true;
 }
@@ -851,7 +1102,9 @@ fn opt_toml_bool(table: &dyn TableLike, key: &str) -> Option<bool> {
     table.get(key).and_then(Item::as_bool)
 }
 
-fn apply_extended_toml_fields(mv: &mut MoveSpec, spec: &dyn TableLike) {
+/// Applies optional extended TOML combat fields without dividing `duration_s` by `tempo`.
+/// Returns `Some(unscaled_length_s)` if `length_s` was explicitly specified in TOML.
+fn apply_extended_toml_fields(mv: &mut MoveSpec, spec: &dyn TableLike) -> Option<f32> {
     if let Some(name) = spec.get("display_name").and_then(Item::as_str)
         && name.is_ascii()
         && !name.trim().is_empty()
@@ -870,10 +1123,11 @@ fn apply_extended_toml_fields(mv: &mut MoveSpec, spec: &dyn TableLike) {
     {
         mv.unlock_hint = hint.trim().to_string();
     }
-    if let Some(len) = opt_toml_f32(spec, "length_s")
-        && len > 0.05
-    {
-        mv.duration_s = (len / mv.tempo.max(0.25)).clamp(0.18, 4.0);
+    let override_length_s = opt_toml_f32(spec, "length_s")
+        .filter(|&len| len > 0.05)
+        .map(|len| len.clamp(0.18, 4.0));
+    if let Some(len) = override_length_s {
+        mv.duration_s = len;
     }
     if let Some(r) = opt_toml_f32(spec, "reach_m")
         && r > 0.2
@@ -920,45 +1174,113 @@ fn apply_extended_toml_fields(mv: &mut MoveSpec, spec: &dyn TableLike) {
     if let Some(b) = opt_toml_bool(spec, "guard_break") {
         mv.flags.guard_break = b;
     }
+    override_length_s
 }
 
 fn classify_extra_clip(clip_id: &str) -> (ComboStyleCategory, &'static str, MoveStyleRequirement, bool) {
-    if clip_id.starts_with("rk_tk_") || clip_id.contains("teras") {
+    if clip_id.starts_with("rk_tk_") || clip_id.contains("teras") || clip_id == "rk_ua_low_punish" {
         (
             ComboStyleCategory::Unarmed,
             "Teras Kasi Eight Limbs",
             MoveStyleRequirement::Unarmed(UnarmedSubStyle::TerasKasiEightLimbs),
             false,
         )
-    } else if clip_id.starts_with("rk_wc_") {
+    } else if clip_id.starts_with("rk_wc_")
+        || matches!(clip_id, "rk_ua_chain" | "rk_ua_palm" | "rk_ua_teep" | "rk_backfist")
+    {
         (
             ComboStyleCategory::Unarmed,
             "Wing Chun Centerline",
             MoveStyleRequirement::Unarmed(UnarmedSubStyle::WingChunCenterline),
             false,
         )
-    } else if clip_id.starts_with("rk_cap_") {
+    } else if clip_id.starts_with("rk_cap_")
+        || matches!(clip_id, "rk_low_sweep" | "rk_ua_sidekick" | "rk_spin_heel")
+    {
         (
             ComboStyleCategory::Unarmed,
             "Tempest Capoeira",
             MoveStyleRequirement::Unarmed(UnarmedSubStyle::TempestCapoeira),
             false,
         )
-    } else if clip_id.starts_with("rk_ua_") {
+    } else if clip_id.starts_with("rk_ua_") || clip_id.starts_with("rk_echani_") {
         (
             ComboStyleCategory::Unarmed,
             "Echani Boxing",
             MoveStyleRequirement::Unarmed(UnarmedSubStyle::EchaniBoxing),
             false,
         )
+    } else if clip_id.starts_with("rk_mak_") {
+        (
+            ComboStyleCategory::SingleBlade,
+            "Form II Makashi",
+            MoveStyleRequirement::LightsaberForm(LightsaberForm::Makashi),
+            false,
+        )
+    } else if clip_id.starts_with("rk_sor_") {
+        (
+            ComboStyleCategory::SingleBlade,
+            "Form III Soresu",
+            MoveStyleRequirement::LightsaberForm(LightsaberForm::Soresu),
+            false,
+        )
+    } else if clip_id.starts_with("rk_ata_") {
+        (
+            ComboStyleCategory::SingleBlade,
+            "Form IV Ataru",
+            MoveStyleRequirement::LightsaberForm(LightsaberForm::Ataru),
+            false,
+        )
+    } else if clip_id.starts_with("rk_djm_") {
+        (
+            ComboStyleCategory::SingleBlade,
+            "Form V Djem So",
+            MoveStyleRequirement::LightsaberForm(LightsaberForm::Shien),
+            false,
+        )
+    } else if clip_id.starts_with("rk_nim_") {
+        (
+            ComboStyleCategory::SingleBlade,
+            "Form VI Niman",
+            MoveStyleRequirement::LightsaberForm(LightsaberForm::Niman),
+            false,
+        )
+    } else if clip_id.starts_with("rk_juyo_") {
+        (
+            ComboStyleCategory::SingleBlade,
+            "Form VII Juyo",
+            MoveStyleRequirement::LightsaberForm(LightsaberForm::Juyo),
+            false,
+        )
+    } else if clip_id.starts_with("rk_baton_") {
+        (
+            ComboStyleCategory::SingleBlade,
+            "Stun Baton Melee",
+            MoveStyleRequirement::AlwaysUnlocked,
+            false,
+        )
+    } else if clip_id.starts_with("rk_axe_") {
+        (
+            ComboStyleCategory::SingleBlade,
+            "Heavy Vibro-Axe",
+            MoveStyleRequirement::AlwaysUnlocked,
+            false,
+        )
     } else if clip_id.starts_with("rk_dw_crit_") {
         (
             ComboStyleCategory::DualWield,
-            "Jar'Kai Assassin Crit",
+            "Assassin Crit",
             MoveStyleRequirement::MeleeDiscipline(MeleeDiscipline::CriticalStrike),
             true,
         )
-    } else if clip_id.starts_with("rk_dw") || clip_id.starts_with("f4a") || clip_id.starts_with("g4a") {
+    } else if clip_id.starts_with("rk_dwm_") {
+        (
+            ComboStyleCategory::DualWield,
+            "Twin Vibroblade",
+            MoveStyleRequirement::AlwaysUnlocked,
+            true,
+        )
+    } else if clip_id.starts_with("rk_dw_") {
         (
             ComboStyleCategory::DualWield,
             "Jar'Kai Dual",
@@ -972,7 +1294,7 @@ fn classify_extra_clip(clip_id: &str) -> (ComboStyleCategory, &'static str, Move
             MoveStyleRequirement::PolearmMastery,
             false,
         )
-    } else if clip_id.starts_with("rk_st_") || clip_id.starts_with("f3a") || clip_id.starts_with("g3a") {
+    } else if clip_id.starts_with("rk_st_") {
         (
             ComboStyleCategory::DoubleBlade,
             "Saberstaff",
@@ -1017,7 +1339,7 @@ fn prettify_clip_id(clip_id: &str) -> (String, String) {
     (display, short)
 }
 
-fn synthesize_move_from_toml(clip_id: &str, spec: &dyn TableLike) -> MoveSpec {
+fn synthesize_move_from_toml(clip_id: &str, spec: &dyn TableLike) -> (MoveSpec, f32) {
     let (category, sub_style, req, dual_segment) = classify_extra_clip(clip_id);
     let (display_name, short_name) = prettify_clip_id(clip_id);
     let is_heavy = clip_id.contains("hvy") || clip_id.contains("spin") || clip_id.contains("crush");
@@ -1027,15 +1349,17 @@ fn synthesize_move_from_toml(clip_id: &str, spec: &dyn TableLike) -> MoveSpec {
         ComboStyleCategory::DualWield => 1.16,
         ComboStyleCategory::DoubleBlade => 1.32,
     };
+    let default_len = if is_heavy { 0.72 } else { 0.56 };
     let mut mv = MoveSpec {
         clip_id: clip_id.to_string(),
+        stable_persist_id: 0,
         display_name,
         short_name,
         category,
         sub_style_label: sub_style.to_string(),
         requirement: req,
         unlock_hint: req.default_unlock_hint().to_string(),
-        duration_s: if is_heavy { 0.72 } else { 0.56 },
+        duration_s: default_len,
         tempo: 1.0,
         hit_windows: vec![HitWindow { index: 1, start_s: 0.16, end_s: 0.34 }],
         cancel_combo_window: (0.35, 0.52),
@@ -1070,70 +1394,82 @@ fn synthesize_move_from_toml(clip_id: &str, spec: &dyn TableLike) -> MoveSpec {
         dual_segment,
         from_catalog: true,
     };
-    apply_extended_toml_fields(&mut mv, spec);
-    mv
+    let unscaled_len = apply_extended_toml_fields(&mut mv, spec).unwrap_or(default_len);
+    (mv, unscaled_len)
 }
 
-fn synthesize_move_from_clip_meta(clip_id: &str, meta: &ClipMeta) -> Option<MoveSpec> {
-    if !clip_id.starts_with("rk_") {
+fn synthesize_move_from_clip_meta(clip_id: &str, meta: &ClipMeta) -> Option<(MoveSpec, f32)> {
+    if !is_allowed_melee_attack_clip(clip_id) {
         return None;
     }
     let (category, sub_style, req, dual_segment) = classify_extra_clip(clip_id);
     let (display_name, short_name) = prettify_clip_id(clip_id);
     let is_heavy = clip_id.contains("hvy") || clip_id.contains("spin") || clip_id.contains("crush");
-    let dur = meta.effective_duration_s().clamp(0.25, 3.0);
-    Some(MoveSpec {
-        clip_id: clip_id.to_string(),
-        display_name,
-        short_name,
-        category,
-        sub_style_label: sub_style.to_string(),
-        requirement: req,
-        unlock_hint: req.default_unlock_hint().to_string(),
-        duration_s: dur,
-        tempo: meta.tempo,
-        hit_windows: vec![HitWindow { index: 1, start_s: dur * 0.25, end_s: dur * 0.52 }],
-        cancel_combo_window: (dur * 0.54, dur * 0.92),
-        cancel_dodge_window: (0.0, dur * 0.22),
-        hitstop_ms: meta.hitstop_ms.unwrap_or(if is_heavy { 65 } else { 42 }),
-        buffer_crossfade_s: meta.split_chain.buffer_crossfade_s,
-        reach_m: match category {
-            ComboStyleCategory::Unarmed => 0.94,
-            ComboStyleCategory::SingleBlade => 1.24,
-            ComboStyleCategory::DualWield => 1.18,
-            ComboStyleCategory::DoubleBlade => 1.34,
+    let unscaled_len = if meta.length_s.is_finite() && meta.length_s > 0.05 {
+        meta.length_s
+    } else if is_heavy {
+        0.72
+    } else {
+        0.56
+    };
+    let dur = unscaled_len.clamp(0.25, 3.0);
+    Some((
+        MoveSpec {
+            clip_id: clip_id.to_string(),
+            stable_persist_id: 0,
+            display_name,
+            short_name,
+            category,
+            sub_style_label: sub_style.to_string(),
+            requirement: req,
+            unlock_hint: req.default_unlock_hint().to_string(),
+            duration_s: dur,
+            tempo: 1.0,
+            hit_windows: vec![HitWindow { index: 1, start_s: dur * 0.25, end_s: dur * 0.52 }],
+            cancel_combo_window: (dur * 0.54, dur * 0.92),
+            cancel_dodge_window: (0.0, dur * 0.22),
+            hitstop_ms: meta.hitstop_ms.unwrap_or(if is_heavy { 65 } else { 42 }),
+            buffer_crossfade_s: meta.split_chain.buffer_crossfade_s,
+            reach_m: match category {
+                ComboStyleCategory::Unarmed => 0.94,
+                ComboStyleCategory::SingleBlade => 1.24,
+                ComboStyleCategory::DualWield => 1.18,
+                ComboStyleCategory::DoubleBlade => 1.34,
+            },
+            capsule_radius_m: if category == ComboStyleCategory::Unarmed { 0.23 } else { 0.19 },
+            sweep_arc_deg: if clip_id.contains("spin") { 320.0 } else { 115.0 },
+            sweep_start_yaw_deg: -58.0,
+            height_band: if clip_id.contains("low") {
+                HitHeightBand::Low
+            } else if clip_id.contains("leap") || clip_id.contains("air") {
+                HitHeightBand::Aerial
+            } else {
+                HitHeightBand::Mid
+            },
+            damage_mult: if is_heavy { 1.50 } else { 1.10 },
+            base_damage: 25.0,
+            stamina_cost: if is_heavy { 16.0 } else { 9.0 },
+            lunge_m: 0.35,
+            flags: MoveFlags {
+                is_heavy,
+                is_finisher: clip_id.contains("spin"),
+                stagger: is_heavy,
+                interrupt: false,
+                aoe_cleave: clip_id.contains("spin") || clip_id.contains("sweep"),
+                guard_break: is_heavy,
+                multi_hit: meta.hit_windows.len() > 1 || meta.hit_times_s.len() > 1,
+                evade_cancelable: true,
+            },
+            dual_segment,
+            from_catalog: true,
         },
-        capsule_radius_m: if category == ComboStyleCategory::Unarmed { 0.23 } else { 0.19 },
-        sweep_arc_deg: if clip_id.contains("spin") { 320.0 } else { 115.0 },
-        sweep_start_yaw_deg: -58.0,
-        height_band: if clip_id.contains("low") {
-            HitHeightBand::Low
-        } else if clip_id.contains("leap") || clip_id.contains("air") {
-            HitHeightBand::Aerial
-        } else {
-            HitHeightBand::Mid
-        },
-        damage_mult: if is_heavy { 1.50 } else { 1.10 },
-        base_damage: 25.0,
-        stamina_cost: if is_heavy { 16.0 } else { 9.0 },
-        lunge_m: 0.35,
-        flags: MoveFlags {
-            is_heavy,
-            is_finisher: clip_id.contains("spin"),
-            stagger: is_heavy,
-            interrupt: false,
-            aoe_cleave: clip_id.contains("spin") || clip_id.contains("sweep"),
-            guard_break: is_heavy,
-            multi_hit: meta.hit_windows.len() > 1 || meta.hit_times_s.len() > 1,
-            evade_cancelable: true,
-        },
-        dual_segment,
-        from_catalog: true,
-    })
+        unscaled_len,
+    ))
 }
 
 #[allow(clippy::too_many_arguments)]
 fn mv(
+    stable_persist_id: u8,
     clip_id: &str,
     display_name: &str,
     short_name: &str,
@@ -1156,6 +1492,7 @@ fn mv(
 ) -> MoveSpec {
     MoveSpec {
         clip_id: clip_id.to_string(),
+        stable_persist_id,
         display_name: display_name.to_string(),
         short_name: short_name.to_string(),
         category,
@@ -1246,82 +1583,104 @@ fn builtin_redeemed_moves() -> Vec<MoveSpec> {
     };
 
     vec![
-        // ==================== UNARMED: ECHANI BOXING (UNLOCKED DEFAULT) ====================
-        mv("rk_jab", "Echani Snap Jab", "SNAP JAB", Unarmed, "Echani Boxing", Req::Unarmed(EchaniBoxing), 0.46, (0.12, 0.23), (0.24, 0.43), 0.86, 36.0, -18.0, Mid, 0.90, 18.0, 6.0, 0.26, lgt_int, false),
-        mv("rk_cross", "Straight Power Cross", "PWR CROSS", Unarmed, "Echani Boxing", Req::Unarmed(EchaniBoxing), 0.52, (0.15, 0.28), (0.29, 0.48), 0.94, 46.0, -20.0, Mid, 1.08, 21.0, 8.0, 0.34, lgt, false),
-        mv("rk_ua_hook", "Echani Lead Hook", "LEAD HOOK", Unarmed, "Echani Boxing", Req::Unarmed(EchaniBoxing), 0.56, (0.17, 0.31), (0.33, 0.52), 0.84, 102.0, -56.0, Mid, 1.18, 23.0, 9.0, 0.28, lgt_stg, false),
-        mv("rk_ua_upper", "Rising Uppercut", "UPPERCUT", Unarmed, "Echani Boxing", Req::Unarmed(EchaniBoxing), 0.64, (0.19, 0.35), (0.37, 0.59), 0.82, 64.0, -32.0, High, 1.38, 26.0, 13.0, 0.32, hvy_gbr, false),
-        mv("rk_roundhouse", "Echani Roundhouse", "ROUNDHOUSE", Unarmed, "Echani Boxing", Req::Unarmed(EchaniBoxing), 0.74, (0.23, 0.42), (0.44, 0.68), 1.14, 152.0, -76.0, High, 1.56, 28.0, 16.0, 0.42, fin_aoe, false),
+        // ==================== UNARMED: ECHANI BOXING (UNLOCKED DEFAULT, IDs 1..=5) ====================
+        mv(1, "rk_jab", "Echani Snap Jab", "SNAP JAB", Unarmed, "Echani Boxing", Req::Unarmed(EchaniBoxing), 0.46, (0.12, 0.23), (0.24, 0.43), 0.86, 36.0, -18.0, Mid, 0.90, 18.0, 6.0, 0.26, lgt_int, false),
+        mv(2, "rk_cross", "Straight Power Cross", "PWR CROSS", Unarmed, "Echani Boxing", Req::Unarmed(EchaniBoxing), 0.52, (0.15, 0.28), (0.29, 0.48), 0.94, 46.0, -20.0, Mid, 1.08, 21.0, 8.0, 0.34, lgt, false),
+        mv(3, "rk_ua_hook", "Echani Lead Hook", "LEAD HOOK", Unarmed, "Echani Boxing", Req::Unarmed(EchaniBoxing), 0.56, (0.17, 0.31), (0.33, 0.52), 0.84, 102.0, -56.0, Mid, 1.18, 23.0, 9.0, 0.28, lgt_stg, false),
+        mv(4, "rk_ua_upper", "Rising Uppercut", "UPPERCUT", Unarmed, "Echani Boxing", Req::Unarmed(EchaniBoxing), 0.64, (0.19, 0.35), (0.37, 0.59), 0.82, 64.0, -32.0, High, 1.38, 26.0, 13.0, 0.32, hvy_gbr, false),
+        mv(5, "rk_roundhouse", "Echani Roundhouse", "ROUNDHOUSE", Unarmed, "Echani Boxing", Req::Unarmed(EchaniBoxing), 0.74, (0.23, 0.42), (0.44, 0.68), 1.14, 152.0, -76.0, High, 1.56, 28.0, 16.0, 0.42, fin_aoe, false),
 
-        // ==================== UNARMED: WING CHUN CENTERLINE ====================
-        mv("rk_ua_palm", "Centerline Palm", "CNTR PALM", Unarmed, "Wing Chun Centerline", Req::Unarmed(WingChunCenterline), 0.44, (0.11, 0.22), (0.23, 0.41), 0.84, 38.0, -19.0, Mid, 0.96, 19.0, 6.0, 0.25, lgt_int, false),
-        mv("rk_ua_teep", "Centerline Stop-Kick", "STOP TEEP", Unarmed, "Wing Chun Centerline", Req::Unarmed(WingChunCenterline), 0.58, (0.17, 0.31), (0.33, 0.53), 1.12, 42.0, -21.0, Mid, 1.30, 24.0, 11.0, 0.30, hvy_int, false),
-        mv("rk_backfist", "Whip Backfist", "BACKFIST", Unarmed, "Wing Chun Centerline", Req::Unarmed(WingChunCenterline), 0.50, (0.14, 0.27), (0.28, 0.46), 0.90, 118.0, 52.0, High, 1.10, 21.0, 8.0, 0.32, lgt, false),
+        // ==================== UNARMED: WING CHUN CENTERLINE (IDs 6..=9) ====================
+        mv(6, "rk_ua_palm", "Centerline Palm", "CNTR PALM", Unarmed, "Wing Chun Centerline", Req::Unarmed(WingChunCenterline), 0.44, (0.11, 0.22), (0.23, 0.41), 0.84, 38.0, -19.0, Mid, 0.96, 19.0, 6.0, 0.25, lgt_int, false),
+        mv(7, "rk_ua_chain", "Wing Chun Chain Punch", "CHAIN PNCH", Unarmed, "Wing Chun Centerline", Req::Unarmed(WingChunCenterline), 0.56, (0.12, 0.36), (0.38, 0.52), 0.86, 40.0, -20.0, Mid, 1.24, 22.0, 9.0, 0.30, lgt_multi, false),
+        mv(8, "rk_ua_teep", "Centerline Stop-Kick", "STOP TEEP", Unarmed, "Wing Chun Centerline", Req::Unarmed(WingChunCenterline), 0.58, (0.17, 0.31), (0.33, 0.53), 1.12, 42.0, -21.0, Mid, 1.30, 24.0, 11.0, 0.30, hvy_int, false),
+        mv(9, "rk_backfist", "Whip Backfist", "BACKFIST", Unarmed, "Wing Chun Centerline", Req::Unarmed(WingChunCenterline), 0.50, (0.14, 0.27), (0.28, 0.46), 0.90, 118.0, 52.0, High, 1.10, 21.0, 8.0, 0.32, lgt, false),
 
-        // ==================== UNARMED: TEMPEST CAPOEIRA ====================
-        mv("rk_low_sweep", "Rasteira Low Sweep", "LOW SWEEP", Unarmed, "Tempest Capoeira", Req::Unarmed(TempestCapoeira), 0.62, (0.19, 0.37), (0.39, 0.57), 1.16, 176.0, -88.0, Low, 1.20, 22.0, 11.0, 0.40, lgt_aoe, false),
-        mv("rk_ua_sidekick", "Chapa Side Kick", "SIDE KICK", Unarmed, "Tempest Capoeira", Req::Unarmed(TempestCapoeira), 0.60, (0.18, 0.34), (0.36, 0.56), 1.18, 54.0, -27.0, Mid, 1.28, 24.0, 11.0, 0.45, lgt_stg, false),
-        mv("rk_spin_heel", "Meia Lua Spin Heel", "SPIN HEEL", Unarmed, "Tempest Capoeira", Req::Unarmed(TempestCapoeira), 0.78, (0.25, 0.47), (0.49, 0.72), 1.20, 215.0, -108.0, High, 1.68, 30.0, 18.0, 0.50, fin_aoe, false),
+        // ==================== UNARMED: TEMPEST CAPOEIRA (IDs 10..=12) ====================
+        mv(10, "rk_low_sweep", "Rasteira Low Sweep", "LOW SWEEP", Unarmed, "Tempest Capoeira", Req::Unarmed(TempestCapoeira), 0.62, (0.19, 0.37), (0.39, 0.57), 1.16, 176.0, -88.0, Low, 1.20, 22.0, 11.0, 0.40, lgt_aoe, false),
+        mv(11, "rk_ua_sidekick", "Chapa Side Kick", "SIDE KICK", Unarmed, "Tempest Capoeira", Req::Unarmed(TempestCapoeira), 0.60, (0.18, 0.34), (0.36, 0.56), 1.18, 54.0, -27.0, Mid, 1.28, 24.0, 11.0, 0.45, lgt_stg, false),
+        mv(12, "rk_spin_heel", "Meia Lua Spin Heel", "SPIN HEEL", Unarmed, "Tempest Capoeira", Req::Unarmed(TempestCapoeira), 0.78, (0.25, 0.47), (0.49, 0.72), 1.20, 215.0, -108.0, High, 1.68, 30.0, 18.0, 0.50, fin_aoe, false),
 
-        // ==================== UNARMED: TERAS KASI EIGHT LIMBS ====================
-        mv("rk_elbow", "Slashing Sok Elbow", "SOK ELBOW", Unarmed, "Teras Kasi Eight Limbs", Req::Unarmed(TerasKasiEightLimbs), 0.48, (0.13, 0.25), (0.27, 0.45), 0.74, 108.0, -54.0, Mid, 1.24, 24.0, 9.0, 0.30, lgt_int, false),
-        mv("rk_knee", "Clinch Spear Knee", "SPEAR KNEE", Unarmed, "Teras Kasi Eight Limbs", Req::Unarmed(TerasKasiEightLimbs), 0.56, (0.16, 0.31), (0.33, 0.52), 0.76, 48.0, -24.0, Mid, 1.38, 26.0, 12.0, 0.38, hvy_gbr, false),
-        mv("rk_ua_low_punish", "Teras Kasi Crush", "TK CRUSH", Unarmed, "Teras Kasi Eight Limbs", Req::Unarmed(TerasKasiEightLimbs), 0.72, (0.22, 0.42), (0.44, 0.66), 0.88, 92.0, -46.0, Low, 1.82, 30.0, 19.0, 0.44, fin_crush, false),
+        // ==================== UNARMED: TERAS KASI EIGHT LIMBS (IDs 13..=15) ====================
+        mv(13, "rk_elbow", "Slashing Sok Elbow", "SOK ELBOW", Unarmed, "Teras Kasi Eight Limbs", Req::Unarmed(TerasKasiEightLimbs), 0.48, (0.13, 0.25), (0.27, 0.45), 0.74, 108.0, -54.0, Mid, 1.24, 24.0, 9.0, 0.30, lgt_int, false),
+        mv(14, "rk_knee", "Clinch Spear Knee", "SPEAR KNEE", Unarmed, "Teras Kasi Eight Limbs", Req::Unarmed(TerasKasiEightLimbs), 0.56, (0.16, 0.31), (0.33, 0.52), 0.76, 48.0, -24.0, Mid, 1.38, 26.0, 12.0, 0.38, hvy_gbr, false),
+        mv(15, "rk_ua_low_punish", "Teras Kasi Crush", "TK CRUSH", Unarmed, "Teras Kasi Eight Limbs", Req::Unarmed(TerasKasiEightLimbs), 0.72, (0.22, 0.42), (0.44, 0.66), 0.88, 92.0, -46.0, Low, 1.82, 30.0, 19.0, 0.44, fin_crush, false),
 
-        // ==================== SINGLE BLADE (FORMS I..VII) ====================
-        mv("rk_ls_l1", "Shii-Cho Diagonal Cut", "DIAG CUT", SingleBlade, "Form I Shii-Cho", Req::LightsaberForm(ShiiCho), 0.58, (0.16, 0.32), (0.34, 0.54), 1.22, 118.0, -59.0, Mid, 1.00, 26.0, 8.0, 0.36, lgt, false),
-        mv("rk_ls_l2", "Reverse Cross-Slash", "REV SLASH", SingleBlade, "Form I Shii-Cho", Req::LightsaberForm(ShiiCho), 0.56, (0.15, 0.31), (0.33, 0.52), 1.22, 124.0, 62.0, Mid, 1.06, 26.0, 8.0, 0.34, lgt, false),
-        mv("rk_ls_l3", "Obi-Ani Flourish Cut", "OBI-ANI", SingleBlade, "Form I Shii-Cho", Req::LightsaberForm(ShiiCho), 0.64, (0.18, 0.38), (0.40, 0.59), 1.25, 148.0, -74.0, Mid, 1.14, 27.0, 10.0, 0.42, lgt_multi, false),
-        mv("rk_ls_l4", "Rising Sarlacc Arc", "RISING ARC", SingleBlade, "Form I Shii-Cho", Req::LightsaberForm(ShiiCho), 0.62, (0.18, 0.36), (0.38, 0.58), 1.24, 132.0, -66.0, High, 1.22, 28.0, 11.0, 0.38, lgt_stg, false),
-        mv("rk_ls_hvy_cleave", "Sundering Overhead", "HVY CLEAVE", SingleBlade, "Form I Shii-Cho", Req::LightsaberForm(ShiiCho), 0.78, (0.25, 0.45), (0.47, 0.72), 1.32, 130.0, -65.0, High, 1.64, 32.0, 16.0, 0.48, fin_crush, false),
-        mv("rk_ls_hvy_thrust", "Centerline Piercer", "PIERCER", SingleBlade, "Form I Shii-Cho", Req::LightsaberForm(ShiiCho), 0.68, (0.20, 0.37), (0.39, 0.63), 1.38, 34.0, -17.0, Mid, 1.46, 30.0, 14.0, 0.56, hvy_int, false),
-        mv("rk_ls_hvy_spin", "Cyclone Blade Sweep", "SPIN CLEAVE", SingleBlade, "Form I Shii-Cho", Req::LightsaberForm(ShiiCho), 0.80, (0.24, 0.50), (0.52, 0.74), 1.34, 315.0, -158.0, Mid, 1.60, 31.0, 18.0, 0.44, fin_aoe, false),
+        // ==================== SINGLE BLADE (FORMS I..VII + MELEE, IDs 1..=36) ====================
+        mv(1, "rk_ls_l1", "Shii-Cho Diagonal Cut", "DIAG CUT", SingleBlade, "Form I Shii-Cho", Req::LightsaberForm(ShiiCho), 0.58, (0.16, 0.32), (0.34, 0.54), 1.22, 118.0, -59.0, Mid, 1.00, 26.0, 8.0, 0.36, lgt, false),
+        mv(2, "rk_ls_l2", "Reverse Cross-Slash", "REV SLASH", SingleBlade, "Form I Shii-Cho", Req::LightsaberForm(ShiiCho), 0.56, (0.15, 0.31), (0.33, 0.52), 1.22, 124.0, 62.0, Mid, 1.06, 26.0, 8.0, 0.34, lgt, false),
+        mv(3, "rk_ls_l3", "Obi-Ani Flourish Cut", "OBI-ANI", SingleBlade, "Form I Shii-Cho", Req::LightsaberForm(ShiiCho), 0.64, (0.18, 0.38), (0.40, 0.59), 1.25, 148.0, -74.0, Mid, 1.14, 27.0, 10.0, 0.42, lgt_multi, false),
+        mv(4, "rk_ls_l4", "Rising Sarlacc Arc", "RISING ARC", SingleBlade, "Form I Shii-Cho", Req::LightsaberForm(ShiiCho), 0.62, (0.18, 0.36), (0.38, 0.58), 1.24, 132.0, -66.0, High, 1.22, 28.0, 11.0, 0.38, lgt_stg, false),
+        mv(5, "rk_ls_hvy_cleave", "Sundering Overhead", "HVY CLEAVE", SingleBlade, "Form I Shii-Cho", Req::LightsaberForm(ShiiCho), 0.78, (0.25, 0.45), (0.47, 0.72), 1.32, 130.0, -65.0, High, 1.64, 32.0, 16.0, 0.48, fin_crush, false),
+        mv(6, "rk_ls_hvy_thrust", "Centerline Piercer", "PIERCER", SingleBlade, "Form I Shii-Cho", Req::LightsaberForm(ShiiCho), 0.68, (0.20, 0.37), (0.39, 0.63), 1.38, 34.0, -17.0, Mid, 1.46, 30.0, 14.0, 0.56, hvy_int, false),
+        mv(7, "rk_ls_hvy_spin", "Cyclone Blade Sweep", "SPIN CLEAVE", SingleBlade, "Form I Shii-Cho", Req::LightsaberForm(ShiiCho), 0.80, (0.24, 0.50), (0.52, 0.74), 1.34, 315.0, -158.0, Mid, 1.60, 31.0, 18.0, 0.44, fin_aoe, false),
+        mv(8, "rk_ls_hvy_up", "Shii-Cho Rising Rend", "RISING REND", SingleBlade, "Form I Shii-Cho", Req::LightsaberForm(ShiiCho), 0.74, (0.22, 0.42), (0.44, 0.68), 1.30, 122.0, -61.0, High, 1.54, 31.0, 15.0, 0.44, hvy_gbr, false),
 
-        mv("rk_mak_l1", "Makashi Fencing Flick", "MAK FLICK", SingleBlade, "Form II Makashi", Req::LightsaberForm(Makashi), 0.50, (0.13, 0.26), (0.28, 0.46), 1.28, 68.0, -34.0, Mid, 1.12, 27.0, 8.0, 0.40, lgt_int, false),
-        mv("rk_mak_lunge", "Makashi Needle Lunge", "NEEDLE LUNG", SingleBlade, "Form II Makashi", Req::LightsaberForm(Makashi), 0.60, (0.17, 0.33), (0.35, 0.55), 1.42, 28.0, -14.0, Mid, 1.42, 29.0, 12.0, 0.68, hvy_int, false),
-        mv("rk_mak_heartpiercer", "Heart Piercer", "HRT PIERCE", SingleBlade, "Form II Makashi", Req::LightsaberForm(Makashi), 0.74, (0.22, 0.43), (0.45, 0.69), 1.44, 32.0, -16.0, Mid, 1.80, 34.0, 18.0, 0.72, fin_crush, false),
+        mv(9, "rk_mak_l1", "Makashi Fencing Flick", "MAK FLICK", SingleBlade, "Form II Makashi", Req::LightsaberForm(Makashi), 0.50, (0.13, 0.26), (0.28, 0.46), 1.28, 68.0, -34.0, Mid, 1.12, 27.0, 8.0, 0.40, lgt_int, false),
+        mv(10, "rk_mak_l2", "Makashi Needle Lunge", "NEEDLE LUNG", SingleBlade, "Form II Makashi", Req::LightsaberForm(Makashi), 0.60, (0.17, 0.33), (0.35, 0.55), 1.42, 28.0, -14.0, Mid, 1.42, 29.0, 12.0, 0.68, hvy_int, false),
+        mv(11, "rk_mak_heartpiercer", "Heart Piercer", "HRT PIERCE", SingleBlade, "Form II Makashi", Req::LightsaberForm(Makashi), 0.74, (0.22, 0.43), (0.45, 0.69), 1.44, 32.0, -16.0, Mid, 1.80, 34.0, 18.0, 0.72, fin_crush, false),
 
-        mv("rk_sor_l1", "Soresu Ward Cut", "WARD CUT", SingleBlade, "Form III Soresu", Req::LightsaberForm(Soresu), 0.58, (0.17, 0.33), (0.35, 0.54), 1.18, 108.0, -54.0, Mid, 0.98, 25.0, 7.0, 0.24, lgt_int, false),
-        mv("rk_sor_l2", "Soresu Orbit Riposte", "ORBIT CUT", SingleBlade, "Form III Soresu", Req::LightsaberForm(Soresu), 0.62, (0.18, 0.36), (0.38, 0.57), 1.20, 140.0, -70.0, Mid, 1.08, 26.0, 8.0, 0.26, lgt_stg, false),
-        mv("rk_sor_hvy", "Resilient Counter Hew", "CNTR HEW", SingleBlade, "Form III Soresu", Req::LightsaberForm(Soresu), 0.74, (0.23, 0.43), (0.45, 0.68), 1.26, 136.0, -68.0, High, 1.48, 30.0, 14.0, 0.34, hvy_int, false),
+        mv(12, "rk_sor_l1", "Soresu Ward Cut", "WARD CUT", SingleBlade, "Form III Soresu", Req::LightsaberForm(Soresu), 0.58, (0.17, 0.33), (0.35, 0.54), 1.18, 108.0, -54.0, Mid, 0.98, 25.0, 7.0, 0.24, lgt_int, false),
+        mv(13, "rk_sor_l2", "Soresu Orbit Riposte", "ORBIT CUT", SingleBlade, "Form III Soresu", Req::LightsaberForm(Soresu), 0.62, (0.18, 0.36), (0.38, 0.57), 1.20, 140.0, -70.0, Mid, 1.08, 26.0, 8.0, 0.26, lgt_stg, false),
+        mv(14, "rk_sor_hvy", "Resilient Counter Hew", "CNTR HEW", SingleBlade, "Form III Soresu", Req::LightsaberForm(Soresu), 0.74, (0.23, 0.43), (0.45, 0.68), 1.26, 136.0, -68.0, High, 1.48, 30.0, 14.0, 0.34, hvy_int, false),
+        mv(15, "rk_sor_orbit", "Soresu Aegis Orbit", "AEGIS ORBT", SingleBlade, "Form III Soresu", Req::LightsaberForm(Soresu), 0.76, (0.21, 0.48), (0.50, 0.70), 1.24, 280.0, -140.0, Mid, 1.44, 29.0, 14.0, 0.28, fin_aoe, false),
 
-        mv("rk_ata_leap", "Hawk-Bat Aerial Leap", "HAWK LEAP", SingleBlade, "Form IV Ataru", Req::LightsaberForm(Ataru), 0.70, (0.22, 0.43), (0.45, 0.65), 1.28, 165.0, -82.0, Aerial, 1.44, 29.0, 15.0, 0.76, lgt_aoe, false),
-        mv("rk_ata_somersault", "Hawk-Bat Somersault", "HAWK FLIP", SingleBlade, "Form IV Ataru", Req::LightsaberForm(Ataru), 0.82, (0.26, 0.52), (0.54, 0.76), 1.32, 220.0, -110.0, Aerial, 1.84, 34.0, 20.0, 0.82, fin_aoe, false),
+        mv(16, "rk_ata_leap", "Hawk-Bat Aerial Leap", "HAWK LEAP", SingleBlade, "Form IV Ataru", Req::LightsaberForm(Ataru), 0.70, (0.22, 0.43), (0.45, 0.65), 1.28, 165.0, -82.0, Aerial, 1.44, 29.0, 15.0, 0.76, lgt_aoe, false),
+        mv(17, "rk_ata_spin", "Ataru Cyclone Rend", "ATA SPIN", SingleBlade, "Form IV Ataru", Req::LightsaberForm(Ataru), 0.68, (0.19, 0.43), (0.45, 0.63), 1.28, 300.0, -150.0, Mid, 1.48, 30.0, 15.0, 0.56, lgt_aoe, false),
+        mv(18, "rk_ata_somersault", "Hawk-Bat Somersault", "HAWK FLIP", SingleBlade, "Form IV Ataru", Req::LightsaberForm(Ataru), 0.82, (0.26, 0.52), (0.54, 0.76), 1.32, 220.0, -110.0, Aerial, 1.84, 34.0, 20.0, 0.82, fin_aoe, false),
+        mv(19, "rk_ata_butterfly", "Ataru Butterfly Twist", "BFLY TWIST", SingleBlade, "Form IV Ataru", Req::LightsaberForm(Ataru), 0.76, (0.22, 0.48), (0.50, 0.70), 1.30, 260.0, -130.0, Aerial, 1.66, 32.0, 18.0, 0.74, fin_aoe, false),
+        mv(20, "rk_ata_backflip", "Ataru Vault Reversal", "VAULT FLIP", SingleBlade, "Form IV Ataru", Req::LightsaberForm(Ataru), 0.72, (0.20, 0.42), (0.44, 0.66), 1.26, 180.0, -90.0, Aerial, 1.50, 30.0, 16.0, 0.62, lgt_int, false),
 
-        mv("rk_djm_l1", "Djem So Shoulder Hew", "KRAYT HEW", SingleBlade, "Form V Djem So", Req::LightsaberForm(Shien), 0.66, (0.21, 0.39), (0.41, 0.61), 1.28, 128.0, -64.0, High, 1.32, 30.0, 12.0, 0.40, lgt_stg, false),
-        mv("rk_djm_avalanche", "Falling Avalanche", "AVALANCHE", SingleBlade, "Form V Djem So", Req::LightsaberForm(Shien), 0.88, (0.30, 0.54), (0.56, 0.81), 1.36, 118.0, -59.0, High, 1.95, 36.0, 22.0, 0.58, fin_crush, false),
+        mv(21, "rk_djm_l1", "Djem So Shoulder Hew", "KRAYT HEW", SingleBlade, "Form V Djem So", Req::LightsaberForm(Shien), 0.66, (0.21, 0.39), (0.41, 0.61), 1.28, 128.0, -64.0, High, 1.32, 30.0, 12.0, 0.40, lgt_stg, false),
+        mv(22, "rk_djm_hvy", "Djem So Sunder Cleave", "DJM CLEAVE", SingleBlade, "Form V Djem So", Req::LightsaberForm(Shien), 0.78, (0.25, 0.47), (0.49, 0.72), 1.34, 134.0, -67.0, High, 1.72, 33.0, 17.0, 0.48, hvy_gbr, false),
+        mv(23, "rk_djm_avalanche", "Falling Avalanche", "AVALANCHE", SingleBlade, "Form V Djem So", Req::LightsaberForm(Shien), 0.88, (0.30, 0.54), (0.56, 0.81), 1.36, 118.0, -59.0, High, 1.95, 36.0, 22.0, 0.58, fin_crush, false),
+        mv(24, "rk_djm_counter", "Shien Riposte Drive", "DJM CNTR", SingleBlade, "Form V Djem So", Req::LightsaberForm(Shien), 0.64, (0.18, 0.36), (0.38, 0.59), 1.30, 116.0, -58.0, Mid, 1.56, 31.0, 13.0, 0.46, hvy_int, false),
 
-        mv("rk_nim_l1", "Niman Weave Cut", "WEAVE CUT", SingleBlade, "Form VI Niman", Req::LightsaberForm(Niman), 0.56, (0.16, 0.31), (0.33, 0.52), 1.22, 126.0, -63.0, Mid, 1.06, 26.0, 8.0, 0.34, lgt, false),
-        mv("rk_nim_hvy", "Draw Closer Cleave", "DRAW CLOSE", SingleBlade, "Form VI Niman", Req::LightsaberForm(Niman), 0.72, (0.21, 0.42), (0.44, 0.66), 1.30, 168.0, -84.0, Mid, 1.54, 30.0, 14.0, 0.46, fin_aoe, false),
+        mv(25, "rk_nim_l1", "Niman Weave Cut", "WEAVE CUT", SingleBlade, "Form VI Niman", Req::LightsaberForm(Niman), 0.56, (0.16, 0.31), (0.33, 0.52), 1.22, 126.0, -63.0, Mid, 1.06, 26.0, 8.0, 0.34, lgt, false),
+        mv(26, "rk_nim_l2", "Niman Flow Reversal", "FLOW REV", SingleBlade, "Form VI Niman", Req::LightsaberForm(Niman), 0.58, (0.17, 0.33), (0.35, 0.54), 1.24, 138.0, 69.0, Mid, 1.14, 27.0, 9.0, 0.36, lgt_stg, false),
+        mv(27, "rk_nim_hvy", "Draw Closer Cleave", "DRAW CLOSE", SingleBlade, "Form VI Niman", Req::LightsaberForm(Niman), 0.72, (0.21, 0.42), (0.44, 0.66), 1.30, 168.0, -84.0, Mid, 1.54, 30.0, 14.0, 0.46, fin_aoe, false),
 
-        mv("rk_juyo_l1", "Vaapad Savage Slash", "SAVAGE RIP", SingleBlade, "Form VII Juyo", Req::LightsaberForm(Juyo), 0.52, (0.14, 0.29), (0.31, 0.48), 1.26, 142.0, -71.0, Mid, 1.20, 28.0, 10.0, 0.44, lgt_stg, false),
-        mv("rk_juyo_flurry", "Juyo Double-Rend", "DBL REND", SingleBlade, "Form VII Juyo", Req::LightsaberForm(Juyo), 0.64, (0.16, 0.42), (0.44, 0.60), 1.26, 175.0, -88.0, Mid, 1.44, 30.0, 13.0, 0.48, lgt_multi, false),
-        mv("rk_juyo_hvy", "Vornskr Overhead", "VORNSKR", SingleBlade, "Form VII Juyo", Req::LightsaberForm(Juyo), 0.74, (0.22, 0.44), (0.46, 0.68), 1.34, 150.0, -75.0, High, 1.72, 33.0, 17.0, 0.54, hvy_gbr, false),
-        mv("rk_juyo_spin", "Vaapad Vortex", "VAAPAD SPN", SingleBlade, "Form VII Juyo", Req::LightsaberForm(Juyo), 0.82, (0.22, 0.56), (0.58, 0.76), 1.36, 360.0, -180.0, Mid, 1.88, 35.0, 21.0, 0.52, fin_aoe, false),
+        mv(28, "rk_juyo_l1", "Vaapad Savage Slash", "SAVAGE RIP", SingleBlade, "Form VII Juyo", Req::LightsaberForm(Juyo), 0.52, (0.14, 0.29), (0.31, 0.48), 1.26, 142.0, -71.0, Mid, 1.20, 28.0, 10.0, 0.44, lgt_stg, false),
+        mv(29, "rk_juyo_flurry", "Juyo Double-Rend", "DBL REND", SingleBlade, "Form VII Juyo", Req::LightsaberForm(Juyo), 0.64, (0.16, 0.42), (0.44, 0.60), 1.26, 175.0, -88.0, Mid, 1.44, 30.0, 13.0, 0.48, lgt_multi, false),
+        mv(30, "rk_juyo_hvy", "Vornskr Overhead", "VORNSKR", SingleBlade, "Form VII Juyo", Req::LightsaberForm(Juyo), 0.74, (0.22, 0.44), (0.46, 0.68), 1.34, 150.0, -75.0, High, 1.72, 33.0, 17.0, 0.54, hvy_gbr, false),
+        mv(31, "rk_juyo_spin", "Vaapad Vortex", "VAAPAD SPN", SingleBlade, "Form VII Juyo", Req::LightsaberForm(Juyo), 0.82, (0.22, 0.56), (0.58, 0.76), 1.36, 360.0, -180.0, Mid, 1.88, 35.0, 21.0, 0.52, fin_aoe, false),
 
-        // ==================== DUAL WIELD (JAR'KAI / TWIN STEEL / ASSASSIN CRIT) ====================
-        mv("rk_dw_l1", "Jar'Kai Twin Slash", "TWIN SLASH", DualWield, "Jar'Kai Dual", Req::AlwaysUnlocked, 0.54, (0.14, 0.30), (0.32, 0.50), 1.18, 128.0, -64.0, Mid, 1.08, 25.0, 9.0, 0.36, lgt_multi, true),
-        mv("rk_dw_l2", "Cross-Scissor Rend", "SCISSOR", DualWield, "Jar'Kai Dual", Req::AlwaysUnlocked, 0.56, (0.15, 0.32), (0.34, 0.52), 1.18, 136.0, -68.0, Mid, 1.16, 26.0, 10.0, 0.38, lgt_multi, true),
-        mv("rk_dw_l3", "Twin-Arc Flurry", "TWIN ARC", DualWield, "Jar'Kai Dual", Req::AlwaysUnlocked, 0.62, (0.16, 0.38), (0.40, 0.58), 1.20, 162.0, -81.0, Mid, 1.28, 27.0, 12.0, 0.42, lgt_multi, true),
-        mv("rk_dw_l4", "Jar'Kai Rising Cross", "RISING X", DualWield, "Jar'Kai Dual", Req::AlwaysUnlocked, 0.60, (0.17, 0.35), (0.37, 0.56), 1.20, 140.0, -70.0, High, 1.32, 28.0, 12.0, 0.40, lgt_stg, true),
-        mv("rk_dw_hvy", "Twin X-Cleave", "X-CLEAVE", DualWield, "Jar'Kai Dual", Req::AlwaysUnlocked, 0.72, (0.22, 0.42), (0.44, 0.67), 1.24, 150.0, -75.0, High, 1.62, 31.0, 16.0, 0.46, hvy_gbr, true),
-        mv("rk_dw_spin", "Jar'Kai Vortex", "TWIN VORTX", DualWield, "Jar'Kai Dual", Req::AlwaysUnlocked, 0.78, (0.22, 0.52), (0.54, 0.72), 1.26, 345.0, -172.0, Mid, 1.76, 33.0, 19.0, 0.48, fin_aoe, true),
-        mv("rk_dwm_l1", "Twin-Steel Cleave", "STEEL CUT", DualWield, "Twin Vibroblade", Req::AlwaysUnlocked, 0.58, (0.17, 0.33), (0.35, 0.54), 1.12, 118.0, -59.0, Mid, 1.14, 26.0, 10.0, 0.34, lgt_stg, true),
-        mv("rk_dwm_hvy", "Twin-Steel Executioner", "STEEL EXEC", DualWield, "Twin Vibroblade", Req::AlwaysUnlocked, 0.76, (0.24, 0.45), (0.47, 0.70), 1.16, 134.0, -67.0, High, 1.70, 32.0, 17.0, 0.44, fin_crush, true),
-        mv("rk_dw_crit_l1", "Viper Throat Slash", "VIPER CUT", DualWield, "Assassin Crit", Req::MeleeDiscipline(MeleeDiscipline::CriticalStrike), 0.50, (0.13, 0.27), (0.29, 0.46), 1.16, 106.0, -53.0, High, 1.28, 28.0, 10.0, 0.44, lgt_int, true),
-        mv("rk_dw_crit_hvy", "Predator X-Execution", "PREDATOR X", DualWield, "Assassin Crit", Req::MeleeDiscipline(MeleeDiscipline::CriticalStrike), 0.70, (0.20, 0.40), (0.42, 0.64), 1.22, 146.0, -73.0, High, 1.82, 34.0, 18.0, 0.52, fin_crush, true),
-        mv("rk_dw_crit_spin", "Corkscrew Assassination", "CRIT SPIN", DualWield, "Assassin Crit", Req::MeleeDiscipline(MeleeDiscipline::CriticalStrike), 0.78, (0.21, 0.52), (0.54, 0.73), 1.26, 360.0, -180.0, Mid, 1.92, 35.0, 20.0, 0.56, fin_aoe, true),
+        mv(32, "rk_baton_l1", "Stun Baton Snap", "BATON SNAP", SingleBlade, "Stun Baton Melee", Req::AlwaysUnlocked, 0.52, (0.14, 0.28), (0.30, 0.48), 1.06, 106.0, -53.0, Mid, 0.98, 22.0, 7.0, 0.30, lgt_int, false),
+        mv(33, "rk_baton_l2", "Stun Baton Cross", "BATON X", SingleBlade, "Stun Baton Melee", Req::AlwaysUnlocked, 0.54, (0.15, 0.30), (0.32, 0.50), 1.08, 114.0, 57.0, Mid, 1.04, 23.0, 8.0, 0.32, lgt_stg, false),
+        mv(34, "rk_baton_hvy", "Shock Baton Smash", "BATON SMH", SingleBlade, "Stun Baton Melee", Req::AlwaysUnlocked, 0.70, (0.21, 0.40), (0.42, 0.64), 1.12, 120.0, -60.0, High, 1.44, 27.0, 14.0, 0.38, hvy_gbr, false),
+        mv(35, "rk_axe_l1", "Vibro-Axe Cleave", "AXE CLEAVE", SingleBlade, "Heavy Vibro-Axe", Req::AlwaysUnlocked, 0.66, (0.20, 0.38), (0.40, 0.61), 1.24, 132.0, -66.0, Mid, 1.26, 28.0, 12.0, 0.36, lgt_stg, false),
+        mv(36, "rk_axe_hvy", "Executioner Axe Hew", "AXE HEW", SingleBlade, "Heavy Vibro-Axe", Req::AlwaysUnlocked, 0.84, (0.28, 0.52), (0.54, 0.77), 1.30, 142.0, -71.0, High, 1.78, 34.0, 19.0, 0.46, fin_crush, false),
 
-        // ==================== DOUBLE BLADE (SABERSTAFF / POLEARM) ====================
-        mv("rk_st_l1", "Saberstaff Sweep", "STF SWEEP", DoubleBlade, "Saberstaff", Req::AlwaysUnlocked, 0.58, (0.16, 0.34), (0.36, 0.54), 1.34, 152.0, -76.0, Mid, 1.08, 27.0, 10.0, 0.36, lgt_aoe, true),
-        mv("rk_st_l2", "Reverse Pinwheel", "PINWHEEL", DoubleBlade, "Saberstaff", Req::AlwaysUnlocked, 0.60, (0.17, 0.36), (0.38, 0.56), 1.34, 168.0, 84.0, Mid, 1.16, 27.0, 10.0, 0.38, lgt_multi, true),
-        mv("rk_st_l3", "Figure-8 Twin Orbit", "FIGURE-8", DoubleBlade, "Saberstaff", Req::AlwaysUnlocked, 0.66, (0.18, 0.42), (0.44, 0.61), 1.36, 210.0, -105.0, Mid, 1.28, 28.0, 12.0, 0.40, lgt_multi, true),
-        mv("rk_st_l4", "Rising Pole Vault Cut", "VAULT CUT", DoubleBlade, "Saberstaff", Req::AlwaysUnlocked, 0.64, (0.19, 0.38), (0.40, 0.59), 1.34, 142.0, -71.0, High, 1.32, 29.0, 13.0, 0.44, lgt_stg, true),
-        mv("rk_st_hvy", "Staff Guard-Crush", "STF CRUSH", DoubleBlade, "Saberstaff", Req::AlwaysUnlocked, 0.76, (0.24, 0.46), (0.48, 0.70), 1.38, 156.0, -78.0, High, 1.66, 32.0, 17.0, 0.48, hvy_gbr, true),
-        mv("rk_st_spin", "Maul Whirlwind", "WHIRLWIND", DoubleBlade, "Saberstaff", Req::AlwaysUnlocked, 0.84, (0.24, 0.58), (0.60, 0.78), 1.40, 360.0, -180.0, Mid, 1.84, 34.0, 21.0, 0.50, fin_aoe, true),
-        mv("rk_pole_l1", "Force Pike Thrust", "PIKE THRUST", DoubleBlade, "Polearm Mastery", Req::PolearmMastery, 0.56, (0.15, 0.31), (0.33, 0.52), 1.44, 32.0, -16.0, Mid, 1.24, 29.0, 10.0, 0.56, lgt_int, false),
-        mv("rk_pole_l2", "Glaive Halberd Sweep", "GLAIVE SWP", DoubleBlade, "Polearm Mastery", Req::PolearmMastery, 0.66, (0.20, 0.40), (0.42, 0.61), 1.42, 165.0, -82.0, Mid, 1.34, 30.0, 13.0, 0.42, lgt_aoe, false),
-        mv("rk_pole_hvy", "Halberd Execution", "HALB EXEC", DoubleBlade, "Polearm Mastery", Req::PolearmMastery, 0.82, (0.27, 0.50), (0.52, 0.76), 1.46, 148.0, -74.0, High, 1.86, 35.0, 20.0, 0.54, fin_crush, false),
+        // ==================== DUAL WIELD (JAR'KAI / TWIN STEEL / ASSASSIN CRIT, IDs 1..=17) ====================
+        mv(1, "rk_dw_l1", "Jar'Kai Twin Slash", "TWIN SLASH", DualWield, "Jar'Kai Dual", Req::AlwaysUnlocked, 0.54, (0.14, 0.30), (0.32, 0.50), 1.18, 128.0, -64.0, Mid, 1.08, 25.0, 9.0, 0.36, lgt_multi, true),
+        mv(2, "rk_dw_l2", "Cross-Scissor Rend", "SCISSOR", DualWield, "Jar'Kai Dual", Req::AlwaysUnlocked, 0.56, (0.15, 0.32), (0.34, 0.52), 1.18, 136.0, -68.0, Mid, 1.16, 26.0, 10.0, 0.38, lgt_multi, true),
+        mv(3, "rk_dw_l3", "Twin-Arc Flurry", "TWIN ARC", DualWield, "Jar'Kai Dual", Req::AlwaysUnlocked, 0.62, (0.16, 0.38), (0.40, 0.58), 1.20, 162.0, -81.0, Mid, 1.28, 27.0, 12.0, 0.42, lgt_multi, true),
+        mv(4, "rk_dw_l4", "Jar'Kai Rising Cross", "RISING X", DualWield, "Jar'Kai Dual", Req::AlwaysUnlocked, 0.60, (0.17, 0.35), (0.37, 0.56), 1.20, 140.0, -70.0, High, 1.32, 28.0, 12.0, 0.40, lgt_stg, true),
+        mv(5, "rk_dw_hvy", "Twin X-Cleave", "X-CLEAVE", DualWield, "Jar'Kai Dual", Req::AlwaysUnlocked, 0.72, (0.22, 0.42), (0.44, 0.67), 1.24, 150.0, -75.0, High, 1.62, 31.0, 16.0, 0.46, hvy_gbr, true),
+        mv(6, "rk_dw_spin", "Jar'Kai Vortex", "TWIN VORTX", DualWield, "Jar'Kai Dual", Req::AlwaysUnlocked, 0.78, (0.22, 0.52), (0.54, 0.72), 1.26, 345.0, -172.0, Mid, 1.76, 33.0, 19.0, 0.48, fin_aoe, true),
+        mv(7, "rk_dwm_l1", "Twin-Steel Cleave", "STEEL CUT", DualWield, "Twin Vibroblade", Req::AlwaysUnlocked, 0.58, (0.17, 0.33), (0.35, 0.54), 1.12, 118.0, -59.0, Mid, 1.14, 26.0, 10.0, 0.34, lgt_stg, true),
+        mv(8, "rk_dwm_l2", "Twin-Steel Reversal", "STEEL REV", DualWield, "Twin Vibroblade", Req::AlwaysUnlocked, 0.58, (0.16, 0.33), (0.35, 0.54), 1.12, 126.0, 63.0, Mid, 1.18, 26.0, 10.0, 0.36, lgt_multi, true),
+        mv(9, "rk_dwm_l3", "Twin-Steel Ripper", "STEEL RIP", DualWield, "Twin Vibroblade", Req::AlwaysUnlocked, 0.64, (0.18, 0.39), (0.41, 0.59), 1.14, 148.0, -74.0, Mid, 1.28, 28.0, 12.0, 0.38, lgt_multi, true),
+        mv(10, "rk_dwm_l4", "Twin-Steel Rising", "STEEL RISE", DualWield, "Twin Vibroblade", Req::AlwaysUnlocked, 0.62, (0.18, 0.36), (0.38, 0.57), 1.14, 134.0, -67.0, High, 1.32, 28.0, 12.0, 0.40, lgt_stg, true),
+        mv(11, "rk_dwm_hvy", "Twin-Steel Executioner", "STEEL EXEC", DualWield, "Twin Vibroblade", Req::AlwaysUnlocked, 0.76, (0.24, 0.45), (0.47, 0.70), 1.16, 134.0, -67.0, High, 1.70, 32.0, 17.0, 0.44, fin_crush, true),
+        mv(12, "rk_dwm_spin", "Twin-Steel Cyclone", "STEEL SPN", DualWield, "Twin Vibroblade", Req::AlwaysUnlocked, 0.80, (0.23, 0.54), (0.56, 0.74), 1.18, 340.0, -170.0, Mid, 1.74, 33.0, 19.0, 0.46, fin_aoe, true),
+        mv(13, "rk_dw_crit_l1", "Viper Throat Slash", "VIPER CUT", DualWield, "Assassin Crit", Req::MeleeDiscipline(MeleeDiscipline::CriticalStrike), 0.50, (0.13, 0.27), (0.29, 0.46), 1.16, 106.0, -53.0, High, 1.28, 28.0, 10.0, 0.44, lgt_int, true),
+        mv(14, "rk_dw_crit_l2", "Viper Artery Cross", "VIPER X", DualWield, "Assassin Crit", Req::MeleeDiscipline(MeleeDiscipline::CriticalStrike), 0.52, (0.14, 0.29), (0.31, 0.48), 1.16, 118.0, 59.0, High, 1.34, 29.0, 11.0, 0.46, lgt_multi, true),
+        mv(15, "rk_dw_crit_l3", "Assassin Twin Sting", "TWIN STING", DualWield, "Assassin Crit", Req::MeleeDiscipline(MeleeDiscipline::CriticalStrike), 0.58, (0.15, 0.35), (0.37, 0.54), 1.18, 132.0, -66.0, Mid, 1.44, 30.0, 12.0, 0.48, lgt_int, true),
+        mv(16, "rk_dw_crit_hvy", "Predator X-Execution", "PREDATOR X", DualWield, "Assassin Crit", Req::MeleeDiscipline(MeleeDiscipline::CriticalStrike), 0.70, (0.20, 0.40), (0.42, 0.64), 1.22, 146.0, -73.0, High, 1.82, 34.0, 18.0, 0.52, fin_crush, true),
+        mv(17, "rk_dw_crit_spin", "Corkscrew Assassination", "CRIT SPIN", DualWield, "Assassin Crit", Req::MeleeDiscipline(MeleeDiscipline::CriticalStrike), 0.78, (0.21, 0.52), (0.54, 0.73), 1.26, 360.0, -180.0, Mid, 1.92, 35.0, 20.0, 0.56, fin_aoe, true),
+
+        // ==================== DOUBLE BLADE (SABERSTAFF / POLEARM, IDs 1..=10) ====================
+        mv(1, "rk_st_l1", "Saberstaff Sweep", "STF SWEEP", DoubleBlade, "Saberstaff", Req::AlwaysUnlocked, 0.58, (0.16, 0.34), (0.36, 0.54), 1.34, 152.0, -76.0, Mid, 1.08, 27.0, 10.0, 0.36, lgt_aoe, true),
+        mv(2, "rk_st_l2", "Reverse Pinwheel", "PINWHEEL", DoubleBlade, "Saberstaff", Req::AlwaysUnlocked, 0.60, (0.17, 0.36), (0.38, 0.56), 1.34, 168.0, 84.0, Mid, 1.16, 27.0, 10.0, 0.38, lgt_multi, true),
+        mv(3, "rk_st_l3", "Figure-8 Twin Orbit", "FIGURE-8", DoubleBlade, "Saberstaff", Req::AlwaysUnlocked, 0.66, (0.18, 0.42), (0.44, 0.61), 1.36, 210.0, -105.0, Mid, 1.28, 28.0, 12.0, 0.40, lgt_multi, true),
+        mv(4, "rk_st_l4", "Rising Pole Vault Cut", "VAULT CUT", DoubleBlade, "Saberstaff", Req::AlwaysUnlocked, 0.64, (0.19, 0.38), (0.40, 0.59), 1.34, 142.0, -71.0, High, 1.32, 29.0, 13.0, 0.44, lgt_stg, true),
+        mv(5, "rk_st_hvy", "Staff Guard-Crush", "STF CRUSH", DoubleBlade, "Saberstaff", Req::AlwaysUnlocked, 0.76, (0.24, 0.46), (0.48, 0.70), 1.38, 156.0, -78.0, High, 1.66, 32.0, 17.0, 0.48, hvy_gbr, true),
+        mv(6, "rk_st_spin", "Maul Whirlwind", "WHIRLWIND", DoubleBlade, "Saberstaff", Req::AlwaysUnlocked, 0.84, (0.24, 0.58), (0.60, 0.78), 1.40, 360.0, -180.0, Mid, 1.84, 34.0, 21.0, 0.50, fin_aoe, true),
+        mv(7, "rk_pole_l1", "Force Pike Thrust", "PIKE THRUST", DoubleBlade, "Polearm Mastery", Req::PolearmMastery, 0.56, (0.15, 0.31), (0.33, 0.52), 1.44, 32.0, -16.0, Mid, 1.24, 29.0, 10.0, 0.56, lgt_int, false),
+        mv(8, "rk_pole_l2", "Glaive Halberd Sweep", "GLAIVE SWP", DoubleBlade, "Polearm Mastery", Req::PolearmMastery, 0.66, (0.20, 0.40), (0.42, 0.61), 1.42, 165.0, -82.0, Mid, 1.34, 30.0, 13.0, 0.42, lgt_aoe, false),
+        mv(9, "rk_pole_l3", "Pike Rising Reap", "PIKE REAP", DoubleBlade, "Polearm Mastery", Req::PolearmMastery, 0.64, (0.19, 0.38), (0.40, 0.59), 1.44, 154.0, -77.0, High, 1.42, 31.0, 14.0, 0.46, lgt_stg, false),
+        mv(10, "rk_pole_hvy", "Halberd Execution", "HALB EXEC", DoubleBlade, "Polearm Mastery", Req::PolearmMastery, 0.82, (0.27, 0.50), (0.52, 0.76), 1.46, 148.0, -74.0, High, 1.86, 35.0, 20.0, 0.54, fin_crush, false),
     ]
 }
 
@@ -1498,12 +1857,19 @@ impl PreviewClock {
     }
 
     pub fn advance(&mut self, dt_s: f32, total_duration_s: f32) {
-        let total = total_duration_s.max(1e-4);
+        let total = sanitize_positive_finite(total_duration_s, 1.0);
+        if !self.time_s.is_finite() {
+            self.time_s = 0.0;
+        }
         if self.paused || !dt_s.is_finite() || dt_s <= 0.0 {
             self.time_s = self.time_s.clamp(0.0, total);
             return;
         }
         let next = self.time_s + dt_s * self.speed.multiplier();
+        if !next.is_finite() {
+            self.time_s = 0.0;
+            return;
+        }
         if self.looping {
             self.time_s = next.rem_euclid(total);
         } else {
@@ -1513,25 +1879,63 @@ impl PreviewClock {
 
     /// Pauses playback and steps forward or backward by `delta_frames` at `frame_hz` (60 Hz).
     pub fn step_frame(&mut self, delta_frames: i32, total_duration_s: f32) {
-        let total = total_duration_s.max(1e-4);
-        self.paused = true;
-        let step_s = delta_frames as f32 / self.frame_hz.max(1.0);
-        if self.looping {
-            self.time_s = (self.time_s + step_s).rem_euclid(total);
+        let total = sanitize_positive_finite(total_duration_s, 1.0);
+        let hz = if self.frame_hz.is_finite() {
+            self.frame_hz.max(1.0)
         } else {
-            self.time_s = (self.time_s + step_s).clamp(0.0, total);
+            PREVIEW_FRAME_HZ
+        };
+        if !self.time_s.is_finite() {
+            self.time_s = 0.0;
+        }
+        self.paused = true;
+        let step_s = delta_frames as f32 / hz;
+        let next = self.time_s + step_s;
+        if !next.is_finite() {
+            self.time_s = 0.0;
+            return;
+        }
+        if self.looping {
+            self.time_s = next.rem_euclid(total);
+        } else {
+            self.time_s = next.clamp(0.0, total);
         }
     }
 
-    /// Scrubs directly to normalized progress `u01` in `[0.0, 1.0]`.
+    /// Scrubs directly to normalized progress `u01` in `[0.0, 1.0]` (non-finite inputs sanitized safely).
     pub fn scrub_normalized(&mut self, u01: f32, total_duration_s: f32) {
-        let total = total_duration_s.max(1e-4);
-        self.time_s = u01.clamp(0.0, 1.0) * total;
+        let total = sanitize_positive_finite(total_duration_s, 1.0);
+        let u = sanitize_clamped(u01, 0.0, 1.0);
+        self.time_s = u * total;
     }
 
     #[inline]
     pub fn current_frame(&self) -> u32 {
-        (self.time_s * self.frame_hz.max(1.0)).round().max(0.0) as u32
+        if !self.time_s.is_finite() {
+            return 0;
+        }
+        let hz = if self.frame_hz.is_finite() {
+            self.frame_hz.max(1.0)
+        } else {
+            PREVIEW_FRAME_HZ
+        };
+        (self.time_s * hz).round().max(0.0) as u32
+    }
+}
+
+#[inline]
+fn sanitize_positive_finite(v: f32, fallback: f32) -> f32 {
+    if v.is_finite() { v.max(1e-4) } else { fallback }
+}
+
+#[inline]
+fn sanitize_clamped(v: f32, lo: f32, hi: f32) -> f32 {
+    if v.is_finite() {
+        v.clamp(lo, hi)
+    } else if v.is_infinite() && v.is_sign_positive() {
+        hi
+    } else {
+        lo
     }
 }
 
@@ -1601,23 +2005,26 @@ pub struct HitboxRenderMesh3D {
 }
 
 /// Classifies the exact [`PlaybackPhase`] and optional active [`HitWindow`] index at `clip_time_s`.
+/// Non-finite `clip_time_s` values are safely sanitized (`NaN` / `-Inf` -> `0.0`, `+Inf` -> `duration_s`).
 pub fn classify_move_phase(mv: &MoveSpec, clip_time_s: f32) -> (PlaybackPhase, Option<u16>) {
-    let t = clip_time_s.clamp(0.0, mv.duration_s.max(1e-4));
+    let dur = sanitize_positive_finite(mv.duration_s, 0.56);
+    let t = sanitize_clamped(clip_time_s, 0.0, dur);
     for w in &mv.hit_windows {
-        if t >= w.start_s && t <= w.end_s {
+        if w.start_s.is_finite() && w.end_s.is_finite() && t >= w.start_s && t <= w.end_s {
             return (PlaybackPhase::ActiveHitbox, Some(w.index));
         }
     }
     let (first_start, _) = mv.primary_active_span_s();
+    let first_start = sanitize_clamped(first_start, 0.0, dur);
     if t < first_start {
         return (PlaybackPhase::Windup, None);
     }
     // Between multi-hit active windows before cancel window opens -> brief re-chamber windup.
-    if mv.hit_windows.iter().any(|w| t < w.start_s) {
+    if mv.hit_windows.iter().any(|w| w.start_s.is_finite() && t < w.start_s) {
         return (PlaybackPhase::Windup, None);
     }
     let (c0, c1) = mv.cancel_combo_window;
-    if c1 > c0 && t >= c0 && t <= c1 {
+    if c0.is_finite() && c1.is_finite() && c1 > c0 && t >= c0 && t <= c1 {
         return (PlaybackPhase::CancelWindow, None);
     }
     (PlaybackPhase::Recovery, None)
@@ -1625,30 +2032,44 @@ pub fn classify_move_phase(mv: &MoveSpec, clip_time_s: f32) -> (PlaybackPhase, O
 
 /// Solves exact 3D swept hitbox geometry for `mv` at playback time `clip_time_s`, positioned at
 /// `actor_origin` facing `actor_yaw_rad` (`0` faces `+Y` forward in KOTOR world space).
+/// All non-finite numeric inputs are sanitized cleanly so output geometry is guaranteed finite.
 pub fn solve_move_hitbox(
     mv: &MoveSpec,
     clip_time_s: f32,
     actor_origin: Vec3,
     actor_yaw_rad: f32,
 ) -> HitboxPreviewShape {
-    let dur = mv.duration_s.max(1e-4);
-    let t = clip_time_s.clamp(0.0, dur);
-    let (phase, active_window_index) = classify_move_phase(mv, t);
-    let active_window_s = mv.primary_active_span_s();
+    let dur = sanitize_positive_finite(mv.duration_s, 0.56);
+    let t = sanitize_clamped(clip_time_s, 0.0, dur);
+    let safe_origin = if actor_origin.is_finite() { actor_origin } else { Vec3::ZERO };
+    let safe_yaw = if actor_yaw_rad.is_finite() { actor_yaw_rad } else { 0.0 };
+    let safe_reach = if mv.reach_m.is_finite() { mv.reach_m.clamp(0.3, 4.0) } else { 1.0 };
+    let safe_arc_deg = if mv.sweep_arc_deg.is_finite() { mv.sweep_arc_deg.clamp(10.0, 360.0) } else { 90.0 };
+    let safe_start_yaw_deg = if mv.sweep_start_yaw_deg.is_finite() { mv.sweep_start_yaw_deg } else { -45.0 };
+    let safe_lunge = if mv.lunge_m.is_finite() { mv.lunge_m.clamp(0.0, 3.0) } else { 0.0 };
+    let safe_radius = if mv.capsule_radius_m.is_finite() { mv.capsule_radius_m.clamp(0.05, 1.0) } else { 0.20 };
 
-    // Smooth forward lunge translation along actor forward (`+Y` rotated by `actor_yaw_rad`).
-    let forward_angle = FRAC_PI_2 + actor_yaw_rad;
+    let (phase, active_window_index) = classify_move_phase(mv, t);
+    let raw_span = mv.primary_active_span_s();
+    let active_window_s = (
+        sanitize_clamped(raw_span.0, 0.0, dur),
+        sanitize_clamped(raw_span.1, 0.0, dur),
+    );
+    let active_window_s = (active_window_s.0, active_window_s.1.max(active_window_s.0));
+
+    // Smooth forward lunge translation along actor forward (`+Y` rotated by `safe_yaw`).
+    let forward_angle = FRAC_PI_2 + safe_yaw;
     let forward_dir = Vec3::new(forward_angle.cos(), forward_angle.sin(), 0.0);
     let lunge_u = smoothstep01((t / active_window_s.1.max(0.08)).clamp(0.0, 1.0));
-    let actor_pos = actor_origin + forward_dir * (mv.lunge_m * lunge_u);
+    let actor_pos = safe_origin + forward_dir * (safe_lunge * lunge_u);
 
     let (z_low_rel, z_high_rel) = mv.height_band.z_range_m();
     let z_low_m = actor_pos.z + z_low_rel;
     let z_high_m = actor_pos.z + z_high_rel;
     let z_mid_m = actor_pos.z + mv.height_band.center_z_m();
 
-    let sweep_start_rad = forward_angle + mv.sweep_start_yaw_deg.to_radians();
-    let sweep_span_rad = mv.sweep_arc_deg.to_radians();
+    let sweep_start_rad = forward_angle + safe_start_yaw_deg.to_radians();
+    let sweep_span_rad = safe_arc_deg.to_radians();
     let sweep_end_rad = sweep_start_rad + sweep_span_rad;
 
     let active_dur = (active_window_s.1 - active_window_s.0).max(1e-4);
@@ -1678,31 +2099,31 @@ pub fn solve_move_hitbox(
     };
 
     let dir_xy = Vec3::new(cur_angle.cos(), cur_angle.sin(), 0.0);
-    let inner_r = (mv.reach_m * 0.24).clamp(0.16, 0.36);
+    let inner_r = (safe_reach * 0.24).clamp(0.16, 0.36);
     let origin = Vec3::new(actor_pos.x, actor_pos.y, z_mid_m) + dir_xy * (inner_r * 0.65);
     let tip = Vec3::new(
-        actor_pos.x + dir_xy.x * (mv.reach_m * ext_scale),
-        actor_pos.y + dir_xy.y * (mv.reach_m * ext_scale),
+        actor_pos.x + dir_xy.x * (safe_reach * ext_scale),
+        actor_pos.y + dir_xy.y * (safe_reach * ext_scale),
         tip_z,
     );
     let primary_capsule = HitboxSegment3D {
         origin,
         tip,
-        radius_m: mv.capsule_radius_m,
+        radius_m: safe_radius,
     };
 
     let secondary_capsule = if mv.dual_segment {
         if mv.category == ComboStyleCategory::DoubleBlade {
             // Opposite-end symmetric saberstaff emitter along -dir_xy.
             let opp_tip = Vec3::new(
-                actor_pos.x - dir_xy.x * (mv.reach_m * 0.90 * ext_scale),
-                actor_pos.y - dir_xy.y * (mv.reach_m * 0.90 * ext_scale),
+                actor_pos.x - dir_xy.x * (safe_reach * 0.90 * ext_scale),
+                actor_pos.y - dir_xy.y * (safe_reach * 0.90 * ext_scale),
                 (z_low_m + z_high_m) - tip_z,
             );
             Some(HitboxSegment3D {
                 origin: Vec3::new(actor_pos.x, actor_pos.y, z_mid_m) - dir_xy * (inner_r * 0.50),
                 tip: opp_tip,
-                radius_m: mv.capsule_radius_m,
+                radius_m: safe_radius,
             })
         } else {
             // Dual-wield off-hand blade sweeping in tight scissor mirror.
@@ -1710,14 +2131,14 @@ pub fn solve_move_hitbox(
             let off_dir = Vec3::new(off_angle.cos(), off_angle.sin(), 0.0);
             let off_origin = Vec3::new(actor_pos.x, actor_pos.y, z_mid_m - 0.06) + off_dir * (inner_r * 0.65);
             let off_tip = Vec3::new(
-                actor_pos.x + off_dir.x * (mv.reach_m * 0.92 * ext_scale),
-                actor_pos.y + off_dir.y * (mv.reach_m * 0.92 * ext_scale),
+                actor_pos.x + off_dir.x * (safe_reach * 0.92 * ext_scale),
+                actor_pos.y + off_dir.y * (safe_reach * 0.92 * ext_scale),
                 z_mid_m - 0.04,
             );
             Some(HitboxSegment3D {
                 origin: off_origin,
                 tip: off_tip,
-                radius_m: mv.capsule_radius_m * 0.95,
+                radius_m: safe_radius * 0.95,
             })
         }
     } else {
@@ -1729,7 +2150,7 @@ pub fn solve_move_hitbox(
         sweep_wedges.push(SweepArcWedge {
             center: Vec3::new(actor_pos.x, actor_pos.y, z_mid_m),
             inner_radius_m: inner_r,
-            outer_radius_m: mv.reach_m,
+            outer_radius_m: safe_reach,
             start_angle_rad: sweep_start_rad,
             end_angle_rad: sweep_end_rad,
             z_low_m,
@@ -1739,8 +2160,10 @@ pub fn solve_move_hitbox(
     } else {
         let count = mv.hit_windows.len();
         for (idx, w) in mv.hit_windows.iter().enumerate() {
-            let w_dur = (w.end_s - w.start_s).max(1e-4);
-            let prog = ((t - w.start_s) / w_dur).clamp(0.0, 1.0);
+            let ws = sanitize_clamped(w.start_s, 0.0, dur);
+            let we = sanitize_clamped(w.end_s, ws, dur);
+            let w_dur = (we - ws).max(1e-4);
+            let prog = ((t - ws) / w_dur).clamp(0.0, 1.0);
             let flip = if idx % 2 == 1 { -1.0 } else { 1.0 };
             let (a0, a1) = if count == 1 || flip > 0.0 {
                 (sweep_start_rad, sweep_end_rad)
@@ -1750,7 +2173,7 @@ pub fn solve_move_hitbox(
             sweep_wedges.push(SweepArcWedge {
                 center: Vec3::new(actor_pos.x, actor_pos.y, z_mid_m),
                 inner_radius_m: inner_r,
-                outer_radius_m: mv.reach_m,
+                outer_radius_m: safe_reach,
                 start_angle_rad: a0,
                 end_angle_rad: a1,
                 z_low_m,
@@ -1770,8 +2193,8 @@ pub fn solve_move_hitbox(
         primary_capsule,
         secondary_capsule,
         sweep_wedges,
-        reach_m: mv.reach_m,
-        sweep_angle_deg: mv.sweep_arc_deg,
+        reach_m: safe_reach,
+        sweep_angle_deg: safe_arc_deg,
         height_band: mv.height_band,
         phase_color_rgba: phase.color_rgba(),
     }
@@ -2139,6 +2562,7 @@ pub fn evaluate_combo_chain(chain: &ComboChainSpec, catalog: &MoveCatalog) -> Co
 
 /// Samples the full assembled combo chain at `chain_time_s`, returning the active clip, local time,
 /// clip-to-clip crossfade blend state, and live 3D swept hitbox geometry!
+/// All non-finite numeric inputs are sanitized cleanly so output geometry is guaranteed finite.
 pub fn sample_combo_chain_at(
     chain: &ComboChainSpec,
     catalog: &MoveCatalog,
@@ -2150,8 +2574,10 @@ pub fn sample_combo_chain_at(
     if metrics.segments.is_empty() {
         return None;
     }
-    let total = metrics.total_duration_s.max(1e-4);
-    let clamped_t = chain_time_s.clamp(0.0, total);
+    let total = sanitize_positive_finite(metrics.total_duration_s, 0.56);
+    let clamped_t = sanitize_clamped(chain_time_s, 0.0, total);
+    let safe_origin = if actor_origin.is_finite() { actor_origin } else { Vec3::ZERO };
+    let safe_yaw = if actor_yaw_rad.is_finite() { actor_yaw_rad } else { 0.0 };
 
     let active_idx = metrics
         .segments
@@ -2160,7 +2586,7 @@ pub fn sample_combo_chain_at(
         .unwrap_or(metrics.segments.len() - 1);
     let seg = &metrics.segments[active_idx];
     let mv = catalog.get(&seg.clip_id)?;
-    let local_t = (clamped_t - seg.chain_start_s).clamp(0.0, mv.duration_s);
+    let local_t = sanitize_clamped(clamped_t - seg.chain_start_s, 0.0, mv.duration_s);
 
     let (blend_from_clip_id, blend_alpha_01) =
         if active_idx > 0 && seg.crossfade_in_s > 1e-4 && local_t < seg.crossfade_in_s {
@@ -2172,7 +2598,7 @@ pub fn sample_combo_chain_at(
             (None, 1.0)
         };
 
-    let hitbox = solve_move_hitbox(mv, local_t, actor_origin, actor_yaw_rad);
+    let hitbox = solve_move_hitbox(mv, local_t, safe_origin, safe_yaw);
     Some(ChainPlaybackSample {
         chain_time_s: clamped_t,
         total_duration_s: total,
@@ -2523,5 +2949,267 @@ display_name = "Teras Kasi Steel Palm"
             MoveStyleRequirement::Unarmed(UnarmedSubStyle::TerasKasiEightLimbs)
         );
         assert!(steel_palm.flags.guard_break);
+    }
+
+    #[test]
+    fn toml_tempo_divides_base_duration_exactly_once_without_double_division() {
+        let base_jab_dur = MoveCatalog::default().get("rk_jab").unwrap().duration_s;
+        let toml = r#"
+[clip."rk_jab"]
+tempo = 1.24
+hit_window = [0.22, 0.56]
+cancel_combo = [0.58, 0.92]
+
+[clip."rk_tk_single_div"]
+tempo = 1.25
+length_s = 0.75
+hit_window = [0.20, 0.50]
+cancel_combo = [0.55, 0.90]
+"#;
+        let catalog = MoveCatalog::from_catalog_and_toml(None, Some(toml));
+
+        // Must be base_jab_dur / 1.24 (NOT base_jab_dur / (1.24 * 1.24))!
+        let jab = catalog.get("rk_jab").expect("rk_jab");
+        let expected_jab = base_jab_dur / 1.24;
+        assert!(
+            (jab.duration_s - expected_jab).abs() < 1e-4,
+            "rk_jab duration={} expected={} (double-div would be {})",
+            jab.duration_s,
+            expected_jab,
+            base_jab_dur / (1.24 * 1.24)
+        );
+        let (a0, a1) = jab.primary_active_span_s();
+        assert!((a0 - expected_jab * 0.22).abs() < 1e-3);
+        assert!((a1 - expected_jab * 0.56).abs() < 1e-3);
+
+        // Extra TOML clip with explicit length_s + tempo also divides exactly once: 0.75 / 1.25 = 0.60 s
+        let extra = catalog.get("rk_tk_single_div").expect("rk_tk_single_div");
+        assert!(
+            (extra.duration_s - 0.60).abs() < 1e-4,
+            "extra duration={} expected=0.60",
+            extra.duration_s
+        );
+    }
+
+    #[test]
+    fn real_repo_redeemed_combat_toml_has_zero_phantom_clips_ranged_flood_or_lock_leaks() {
+        let candidates = [
+            std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../pack/movesets/redeemed_combat.toml"),
+            std::path::PathBuf::from(r"C:\Users\Jack\project-redemption\pack\movesets\redeemed_combat.toml"),
+        ];
+        let Some(toml_path) = candidates.into_iter().find(|p| p.is_file()) else {
+            return;
+        };
+        let toml_text = fs::read_to_string(&toml_path).expect("read real redeemed_combat.toml");
+        let doc = Document::parse(&toml_text).expect("parse real redeemed_combat.toml");
+        let clip_tbl = doc
+            .as_table()
+            .get("clip")
+            .and_then(Item::as_table_like)
+            .expect("[clip] table in redeemed_combat.toml");
+        let real_clips: std::collections::HashSet<String> = clip_tbl
+            .iter()
+            .map(|(k, _)| k.trim().to_ascii_lowercase())
+            .collect();
+
+        // 1. 100% of builtin_redeemed_moves() clip IDs MUST exist in real redeemed_combat.toml!
+        let builtin = builtin_redeemed_moves();
+        for mv in &builtin {
+            assert!(
+                real_clips.contains(&mv.clip_id),
+                "phantom builtin clip '{}' missing from real {}",
+                mv.clip_id,
+                toml_path.display()
+            );
+        }
+
+        // 2. Full ingestion of real redeemed_combat.toml must reject ALL ranged/Force/stance/parry/vanilla clips!
+        let catalog = MoveCatalog::from_catalog_and_toml(None, Some(&toml_text));
+        for forbidden in [
+            "rk_force_push",
+            "rk_force_storm",
+            "rk_force_wave",
+            "rk_gf_pistol_stance",
+            "rk_gf_dual_run_shoot",
+            "rk_blaster_pistol_snap",
+            "rk_gunkata_pistol_whip",
+            "rk_hvy_rep_burst",
+            "rk_wrist_rocket",
+            "rk_throw_grenade",
+            "rk_ls_parry",
+            "rk_ls_throw",
+            "rk_ls_dodge_atk",
+            "rk_stance_unarmed",
+            "rk_run_saber",
+            "rk_evade_fwd",
+            "rk_echo_stagger",
+            "g1r1",
+            "g2r1",
+            "g1a1",
+            "g2a1",
+            "f2a1a",
+            "c2a5",
+            "g3a1",
+            "f4a1a",
+            "c4a5",
+            "rk_mak_lunge",
+        ] {
+            assert!(
+                catalog.get(forbidden).is_none(),
+                "non-melee/phantom clip '{forbidden}' leaked into MoveCatalog"
+            );
+        }
+        assert!(catalog.get("rk_mak_l2").is_some(), "real rk_mak_l2 must exist");
+        assert!(catalog.get("rk_ua_chain").is_some(), "real rk_ua_chain must exist");
+
+        // 3. ZERO locked Form II..VII / Wing Chun / Capoeira / Teras Kasi / Crit / Polearm moves
+        //    may leak into starter_default() unlocked sets!
+        let starter = CombatUnlockFlags::starter_default();
+        for cat in ComboStyleCategory::ALL {
+            for unlocked_mv in catalog.unlocked_moves_for_category(cat, &starter) {
+                let id = unlocked_mv.clip_id.as_str();
+                assert!(
+                    !id.starts_with("rk_mak_")
+                        && !id.starts_with("rk_sor_")
+                        && !id.starts_with("rk_ata_")
+                        && !id.starts_with("rk_djm_")
+                        && !id.starts_with("rk_nim_")
+                        && !id.starts_with("rk_juyo_")
+                        && !id.starts_with("rk_dw_crit_")
+                        && !id.starts_with("rk_pole_")
+                        && !matches!(
+                            id,
+                            "rk_ua_palm"
+                                | "rk_ua_chain"
+                                | "rk_ua_teep"
+                                | "rk_backfist"
+                                | "rk_low_sweep"
+                                | "rk_ua_sidekick"
+                                | "rk_spin_heel"
+                                | "rk_elbow"
+                                | "rk_knee"
+                                | "rk_ua_low_punish"
+                        ),
+                    "locked move '{id}' leaked into starter_default() unlocked list for {cat:?}"
+                );
+            }
+        }
+
+        // 4. Every move has a unique stable_persist_id in 1..=254 per style category.
+        for cat in ComboStyleCategory::ALL {
+            let mut seen = std::collections::HashSet::new();
+            for mv in catalog.moves_for_category(cat) {
+                assert!(
+                    (1..=254).contains(&mv.stable_persist_id),
+                    "invalid persist_id {} for {}",
+                    mv.stable_persist_id,
+                    mv.clip_id
+                );
+                assert!(
+                    seen.insert(mv.stable_persist_id),
+                    "duplicate persist_id {} in {cat:?}",
+                    mv.stable_persist_id
+                );
+                assert_eq!(
+                    catalog.get_by_persist_id(cat, mv.stable_persist_id).map(|m| m.clip_id.as_str()),
+                    Some(mv.clip_id.as_str())
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn real_ufc_handmaiden_globals_and_kotor2_feats_unlock_expected_disciplines() {
+        // 1. Telos 207tel Fight Ring (`PR_UFC_TEL` / `PR_UFC_TEL_TIER` / `PR_UFC_RANK`) unlocks Capoeira
+        let mut g_tel = nw_globals::Image::default();
+        nw_globals::add(&mut g_tel, GLOBAL_UFC_TEL.as_bytes(), nw_globals::KIND_NUMBER);
+        nw_globals::set_value_number(&mut g_tel, GLOBAL_UFC_TEL.as_bytes(), 1);
+        let f_tel = CombatUnlockFlags::from_globals(&g_tel);
+        assert!(f_tel.echani_boxing);
+        assert!(f_tel.tempest_capoeira);
+        assert!(!f_tel.wing_chun);
+        assert!(!f_tel.teras_kasi);
+
+        // 2. Handmaiden recruitment (`PR_HAND_JOINED = 1`) unlocks Wing Chun Centerline
+        let mut g_hand = nw_globals::Image::default();
+        nw_globals::add(&mut g_hand, GLOBAL_HAND_JOINED.as_bytes(), nw_globals::KIND_NUMBER);
+        nw_globals::set_value_number(&mut g_hand, GLOBAL_HAND_JOINED.as_bytes(), 1);
+        let f_hand = CombatUnlockFlags::from_globals(&g_hand);
+        assert!(f_hand.wing_chun);
+        assert!(!f_hand.tempest_capoeira);
+        assert!(!f_hand.teras_kasi);
+
+        // 3. Galactic Circuit mastery (`PR_UFC_DAN`, `PR_UFC_OND`, `PR_UFC_NAR = 2`) unlocks Teras Kasi
+        let mut g_nar = nw_globals::Image::default();
+        nw_globals::add(&mut g_nar, GLOBAL_UFC_NAR.as_bytes(), nw_globals::KIND_NUMBER);
+        nw_globals::set_value_number(&mut g_nar, GLOBAL_UFC_NAR.as_bytes(), 2);
+        let f_nar = CombatUnlockFlags::from_globals(&g_nar);
+        assert!(f_nar.teras_kasi);
+
+        // 4. Real KOTOR II lightsaber form & combat feat IDs unlock forms[1..7], Crit, and Polearm!
+        let empty = nw_globals::Image::default();
+        let feat_flags = CombatUnlockFlags::from_globals_and_feats(
+            &empty,
+            &[
+                FORM_ID_MAKASHI,
+                FORM_ID_SORESU,
+                FORM_ID_ATARU,
+                FORM_ID_SHIEN,
+                FORM_ID_NIMAN,
+                FORM_ID_JUYO,
+                FEAT_ID_IMPROVED_CRITICAL_STRIKE,
+                FEAT_ID_MASTER_POWER_ATTACK,
+            ],
+        );
+        assert_eq!(feat_flags.lightsaber_forms, [true; 7]);
+        assert!(feat_flags.critical_strike_mastery);
+        assert!(feat_flags.polearm_mastery);
+    }
+
+    #[test]
+    fn non_finite_nan_and_inf_inputs_never_poison_clock_solver_or_chain_sampler() {
+        let catalog = MoveCatalog::default();
+        let mv = catalog.get("rk_roundhouse").unwrap();
+        let chain = catalog.default_chain_for(
+            ComboStyleCategory::Unarmed,
+            &CombatUnlockFlags::starter_default(),
+        );
+
+        let mut clock = PreviewClock::default();
+        for bad in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            clock.scrub_normalized(bad, bad);
+            assert!(clock.time_s.is_finite(), "scrub_normalized poisoned time_s");
+            clock.advance(bad, bad);
+            assert!(clock.time_s.is_finite(), "advance poisoned time_s");
+            clock.step_frame(1, bad);
+            assert!(clock.time_s.is_finite(), "step_frame poisoned time_s");
+            clock.step_frame(-1, bad);
+            assert!(clock.time_s.is_finite(), "step_frame(-1) poisoned time_s");
+
+            let (phase, _) = classify_move_phase(mv, bad);
+            assert!(matches!(
+                phase,
+                PlaybackPhase::Windup
+                    | PlaybackPhase::ActiveHitbox
+                    | PlaybackPhase::CancelWindow
+                    | PlaybackPhase::Recovery
+            ));
+
+            let shape = solve_move_hitbox(mv, bad, Vec3::splat(bad), bad);
+            assert!(shape.clip_time_s.is_finite());
+            assert!(shape.primary_capsule.origin.is_finite());
+            assert!(shape.primary_capsule.tip.is_finite());
+            let mesh = build_hitbox_mesh_3d(&shape);
+            assert!(mesh.ribbon_triangles.iter().all(|v| v.pos.iter().all(|f| f.is_finite())));
+            assert!(mesh.wireframe_lines.iter().all(|v| v.pos.iter().all(|f| f.is_finite())));
+
+            let sample = sample_combo_chain_at(&chain, &catalog, bad, Vec3::splat(bad), bad)
+                .expect("sample must still succeed on sanitized input");
+            assert!(sample.chain_time_s.is_finite());
+            assert!(sample.clip_local_time_s.is_finite());
+            assert!(sample.hitbox.primary_capsule.origin.is_finite());
+            assert!(sample.hitbox.primary_capsule.tip.is_finite());
+        }
     }
 }

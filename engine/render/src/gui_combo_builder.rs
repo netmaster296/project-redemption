@@ -4,7 +4,8 @@
 //! `SINGLE BLADE`, `DUAL WIELD`, `DOUBLE BLADE`), inspect real-time swept hitboxes (windup /
 //! active / cancel / recovery) on a rotatable 3D Exile turntable with slow-mo & frame-step,
 //! assemble custom 5-slot combat combos (`4 Light + 1 Heavy/Finisher`), and persist loadouts
-//! deterministically under Rule 5 (`PR_COMBO_LOADOUT`, 16 bytes <= 21, 0 vanilla `KIND_NUMBER` slots).
+//! deterministically under Rule 5 via 20 compact 9-byte `Image::extended` keys (`PR_CMB_*`,
+//! `<= 21` ASCII bytes, `0` vanilla `KIND_NUMBER` / `KIND_STRING` slots).
 
 use std::f32::consts::{FRAC_PI_2, TAU};
 
@@ -36,18 +37,42 @@ pub const COMBO_UI_H_16_9: f32 = 720.0;
 pub const COMBO_UI_W_4_3: f32 = 960.0;
 pub const COMBO_UI_H_4_3: f32 = 720.0;
 
-/// Rule 5 global variable key (`16` ASCII bytes `<= 21`, compile-time asserted) storing the
-/// custom combo loadout payload with `0` vanilla `KIND_NUMBER` slots consumed.
-pub const GLOBAL_COMBO_LOADOUT: &str = "PR_COMBO_LOADOUT";
+/// Compact Rule 5 persistence schema: 20 fixed 9-byte `Image::extended` keys (`<= 21` ASCII bytes),
+/// consuming `0` vanilla `KIND_NUMBER` slots and `0` vanilla `KIND_STRING` slots, with zero dynamic
+/// orphan keys. Each `u8` stores:
+/// - `0`: use default starter slot move for `(category, slot_index)`
+/// - `1..=254`: stable deterministic catalog move ID (`MoveSpec::stable_persist_id`)
+/// - `255`: explicitly cleared (`None`) slot
+pub const COMBO_EXT_KEYS: [[&str; COMBO_TOTAL_SLOTS]; 4] = [
+    ["PR_CMB_U0", "PR_CMB_U1", "PR_CMB_U2", "PR_CMB_U3", "PR_CMB_U4"],
+    ["PR_CMB_S0", "PR_CMB_S1", "PR_CMB_S2", "PR_CMB_S3", "PR_CMB_S4"],
+    ["PR_CMB_D0", "PR_CMB_D1", "PR_CMB_D2", "PR_CMB_D3", "PR_CMB_D4"],
+    ["PR_CMB_B0", "PR_CMB_B1", "PR_CMB_B2", "PR_CMB_B3", "PR_CMB_B4"],
+];
 
-const EXT_COMBO_LEN_HI: &str = "PR_CL_HI";
-const EXT_COMBO_LEN_LO: &str = "PR_CL_LO";
-const EXT_COMBO_MAX_BYTES: usize = 512;
+/// Slot byte value meaning "fall back to the default starter move for this slot".
+pub const COMBO_SLOT_DEFAULT_BYTE: u8 = 0;
+/// Slot byte value meaning "slot explicitly cleared to empty (`None`)".
+pub const COMBO_SLOT_EMPTY_BYTE: u8 = 255;
 
-const _: () = assert!(GLOBAL_COMBO_LOADOUT.len() == 16);
-const _: () = assert!(GLOBAL_COMBO_LOADOUT.len() <= 21);
-const _: () = assert!(EXT_COMBO_LEN_HI.len() <= 21);
-const _: () = assert!(EXT_COMBO_LEN_LO.len() <= 21);
+const _: () = {
+    let mut c = 0;
+    while c < 4 {
+        let mut s = 0;
+        while s < COMBO_TOTAL_SLOTS {
+            let b = COMBO_EXT_KEYS[c][s].as_bytes();
+            assert!(b.len() == 9 && b.len() <= 21);
+            assert!(b[0] == b'P' && b[1] == b'R' && b[2] == b'_');
+            let mut k = 0;
+            while k < b.len() {
+                assert!(b[k] >= 0x20 && b[k] <= 0x7E);
+                k += 1;
+            }
+            s += 1;
+        }
+        c += 1;
+    }
+};
 
 /// Analog trigger press/release hysteresis thresholds matching `force_wheel.rs`.
 const TRIGGER_PRESS_THRESHOLD: f32 = 0.35;
@@ -273,110 +298,89 @@ fn is_safe_clip_token(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
-/// Persists `loadout` directly into `Image::extended` under `PR_*` `KIND_NUMBER` keys
-/// (`PR_COMBO_LOADOUT` version/active marker + length + ASCII bytes), consuming **0** vanilla
-/// `KIND_NUMBER` slots and **0** vanilla `KIND_STRING` slots!
-pub fn save_combo_loadout_to_extended(
+/// Persists `loadout` into `GLOBALVARS.res` (`nw_globals::Image`) using strictly the 20 compact
+/// fixed 9-byte `Image::extended` `KIND_NUMBER` keys (`PR_CMB_U0..4`, `PR_CMB_S0..4`,
+/// `PR_CMB_D0..4`, `PR_CMB_B0..4`), consuming **0** vanilla `KIND_NUMBER` slots, **0** vanilla
+/// `KIND_STRING` slots, and creating **0** orphan keys!
+pub fn save_combo_loadout_to_globals(
     globals: &mut nw_globals::Image,
     loadout: &ComboLoadout,
+    catalog: &MoveCatalog,
 ) -> bool {
-    let payload = encode_combo_loadout(loadout);
-    let bytes = payload.as_bytes();
-    if bytes.len() > EXT_COMBO_MAX_BYTES {
-        return false;
-    }
-
-    let write_ext_byte = |img: &mut nw_globals::Image, key: &str, val: u8| -> bool {
-        let kb = key.as_bytes();
-        if nw_globals::find(img, kb).is_none()
-            && nw_globals::add(img, kb, nw_globals::KIND_NUMBER).is_none()
-        {
-            return false;
-        }
-        matches!(
-            nw_globals::set_value_number(img, kb, val),
-            nw_globals::Found::Index(i) if i >= nw_globals::EXTENDED_INDEX_BASE
-        )
-    };
-
-    let len = bytes.len() as u16;
-    if !write_ext_byte(globals, GLOBAL_COMBO_LOADOUT, 1)
-        || !write_ext_byte(globals, EXT_COMBO_LEN_HI, (len >> 8) as u8)
-        || !write_ext_byte(globals, EXT_COMBO_LEN_LO, (len & 0xff) as u8)
-    {
-        return false;
-    }
-    for (idx, &b) in bytes.iter().enumerate() {
-        let key = format!("PR_CL_{idx:03}");
-        if !write_ext_byte(globals, &key, b) {
-            return false;
+    for cat in ComboStyleCategory::ALL {
+        let ci = cat.index();
+        let chain = loadout.chain(cat);
+        for slot_idx in 0..COMBO_TOTAL_SLOTS {
+            let key = COMBO_EXT_KEYS[ci][slot_idx].as_bytes();
+            let code: u8 = match chain.slots[slot_idx].as_deref() {
+                None => COMBO_SLOT_EMPTY_BYTE,
+                Some(clip) => match catalog.get(clip) {
+                    Some(mv) if mv.category == cat && (1..=254).contains(&mv.stable_persist_id) => {
+                        mv.stable_persist_id
+                    }
+                    _ => COMBO_SLOT_EMPTY_BYTE,
+                },
+            };
+            if nw_globals::find(globals, key).is_none()
+                && nw_globals::add(globals, key, nw_globals::KIND_NUMBER).is_none()
+            {
+                return false;
+            }
+            let wrote = matches!(
+                nw_globals::set_value_number(globals, key, code),
+                nw_globals::Found::Index(i) if i >= nw_globals::EXTENDED_INDEX_BASE
+            );
+            if !wrote {
+                return false;
+            }
         }
     }
     true
 }
 
-/// Restores a [`ComboLoadout`] stored in `Image::extended` by [`save_combo_loadout_to_extended`].
-pub fn load_combo_loadout_from_extended(
-    globals: &nw_globals::Image,
-    catalog: &MoveCatalog,
-) -> Option<ComboLoadout> {
-    let (found, ver) = nw_globals::get_value_number(globals, GLOBAL_COMBO_LOADOUT.as_bytes());
-    if !matches!(found, nw_globals::Found::Index(i) if i >= nw_globals::EXTENDED_INDEX_BASE) || ver == 0 {
-        return None;
-    }
-    let (_, hi) = nw_globals::get_value_number(globals, EXT_COMBO_LEN_HI.as_bytes());
-    let (_, lo) = nw_globals::get_value_number(globals, EXT_COMBO_LEN_LO.as_bytes());
-    let len = ((hi as usize) << 8) | (lo as usize);
-    if len == 0 || len > EXT_COMBO_MAX_BYTES {
-        return None;
-    }
-    let mut bytes = Vec::with_capacity(len);
-    for idx in 0..len {
-        let key = format!("PR_CL_{idx:03}");
-        let (f, b) = nw_globals::get_value_number(globals, key.as_bytes());
-        if !matches!(f, nw_globals::Found::Index(i) if i >= nw_globals::EXTENDED_INDEX_BASE) {
-            return None;
-        }
-        bytes.push(b);
-    }
-    let text = std::str::from_utf8(&bytes).ok()?;
-    decode_combo_loadout(text, catalog)
-}
-
-/// Saves `loadout` into `GLOBALVARS.res` (`nw_globals::Image`) using `PR_*` `Image::extended`
-/// compact ASCII serialization (`PR_COMBO_LOADOUT`, 16 bytes `<= 21`, consuming **0** vanilla
-/// `KIND_NUMBER` slots AND **0** vanilla `KIND_STRING` slots!).
+/// Restores a [`ComboLoadout`] stored across the 20 compact `PR_CMB_*` `Image::extended` keys.
 ///
-/// If an older save already holds `PR_COMBO_LOADOUT` as a `KIND_STRING`, updates it in place cleanly.
-pub fn save_combo_loadout_to_globals(
-    globals: &mut nw_globals::Image,
-    loadout: &ComboLoadout,
-) -> bool {
-    let key = GLOBAL_COMBO_LOADOUT.as_bytes();
-    if let nw_globals::Found::Index(idx) = nw_globals::lookup(globals, key, nw_globals::KIND_STRING)
-        && idx < nw_globals::STRING_SLOTS
-    {
-        let encoded = encode_combo_loadout(loadout);
-        return matches!(
-            nw_globals::set_value_string(globals, key, encoded.as_bytes()),
-            nw_globals::Found::Index(i) if i < nw_globals::STRING_SLOTS
-        );
-    }
-    save_combo_loadout_to_extended(globals, loadout)
-}
-
-/// Reads a saved [`ComboLoadout`] from `GLOBALVARS.res` (`Image::extended` or legacy `KIND_STRING`).
+/// Returns `None` if no `PR_CMB_*` keys exist in `globals` (fresh save).
+/// - Byte `0`: resolves to the default starter slot move for `(cat, slot_idx)`
+/// - Byte `1..=254`: resolves via [`MoveCatalog::get_by_persist_id`] (unknown IDs gracefully become `None`)
+/// - Byte `255`: explicitly cleared (`None`) slot
 pub fn load_combo_loadout_from_globals(
     globals: &nw_globals::Image,
     catalog: &MoveCatalog,
 ) -> Option<ComboLoadout> {
-    if let Some(ext) = load_combo_loadout_from_extended(globals, catalog) {
-        return Some(ext);
+    let mut found_any = false;
+    let defaults = ComboLoadout::default_for(catalog, &CombatUnlockFlags::starter_default());
+    let mut loadout = ComboLoadout {
+        active_category: ComboStyleCategory::Unarmed,
+        chains: [
+            ComboChainSpec::empty(ComboStyleCategory::Unarmed),
+            ComboChainSpec::empty(ComboStyleCategory::SingleBlade),
+            ComboChainSpec::empty(ComboStyleCategory::DualWield),
+            ComboChainSpec::empty(ComboStyleCategory::DoubleBlade),
+        ],
+    };
+
+    for cat in ComboStyleCategory::ALL {
+        let ci = cat.index();
+        for slot_idx in 0..COMBO_TOTAL_SLOTS {
+            let key = COMBO_EXT_KEYS[ci][slot_idx].as_bytes();
+            let (found, val) = nw_globals::get_value_number(globals, key);
+            if !matches!(found, nw_globals::Found::Index(i) if i >= nw_globals::EXTENDED_INDEX_BASE) {
+                loadout.chains[ci].slots[slot_idx] = defaults.chains[ci].slots[slot_idx].clone();
+                continue;
+            }
+            found_any = true;
+            loadout.chains[ci].slots[slot_idx] = match val {
+                COMBO_SLOT_DEFAULT_BYTE => defaults.chains[ci].slots[slot_idx].clone(),
+                COMBO_SLOT_EMPTY_BYTE => None,
+                id => catalog
+                    .get_by_persist_id(cat, id)
+                    .map(|mv| mv.clip_id.clone()),
+            };
+        }
     }
-    let (_, bytes_opt) = nw_globals::get_value_string(globals, GLOBAL_COMBO_LOADOUT.as_bytes());
-    let bytes = bytes_opt?;
-    let text = std::str::from_utf8(&bytes).ok()?;
-    decode_combo_loadout(text, catalog)
+
+    found_any.then_some(loadout)
 }
 
 // ============================================================================
@@ -412,6 +416,12 @@ impl Default for ComboPreviewCamera {
 impl ComboPreviewCamera {
     /// Rotates turntable azimuth/pitch smoothly (clamping pitch so camera never flips under floor).
     pub fn rotate(&mut self, delta_yaw_rad: f32, delta_pitch_rad: f32) {
+        if !self.orbit_yaw_rad.is_finite() {
+            self.orbit_yaw_rad = Self::default().orbit_yaw_rad;
+        }
+        if !self.orbit_pitch_rad.is_finite() {
+            self.orbit_pitch_rad = Self::default().orbit_pitch_rad;
+        }
         if delta_yaw_rad.is_finite() {
             self.orbit_yaw_rad = (self.orbit_yaw_rad + delta_yaw_rad).rem_euclid(TAU);
         }
@@ -426,20 +436,29 @@ impl ComboPreviewCamera {
 
     /// World-space camera eye position on the turntable orbit sphere.
     pub fn eye_position(&self) -> Vec3 {
-        let cos_p = self.orbit_pitch_rad.cos();
-        let sin_p = self.orbit_pitch_rad.sin();
-        let ang = -FRAC_PI_2 + self.orbit_yaw_rad;
+        let yaw = if self.orbit_yaw_rad.is_finite() { self.orbit_yaw_rad } else { 0.48 };
+        let pitch = if self.orbit_pitch_rad.is_finite() {
+            self.orbit_pitch_rad.clamp(-0.10, 0.78)
+        } else {
+            0.24
+        };
+        let dist = if self.distance_m.is_finite() { self.distance_m.clamp(0.8, 12.0) } else { 3.05 };
+        let tgt = if self.target.is_finite() { self.target } else { Vec3::new(0.0, 0.20, 0.92) };
+        let cos_p = pitch.cos();
+        let sin_p = pitch.sin();
+        let ang = -FRAC_PI_2 + yaw;
         Vec3::new(
-            self.target.x + ang.cos() * cos_p * self.distance_m,
-            self.target.y + ang.sin() * cos_p * self.distance_m,
-            (self.target.z + sin_p * self.distance_m).max(0.28),
+            tgt.x + ang.cos() * cos_p * dist,
+            tgt.y + ang.sin() * cos_p * dist,
+            (tgt.z + sin_p * dist).max(0.28),
         )
     }
 
     /// Builds a [`crate::camera::Camera`] ready for the 3D Exile preview viewport pass.
     pub fn to_render_camera(&self) -> Camera {
-        let mut cam = Camera::looking_at(self.eye_position(), self.target);
-        cam.fov = self.fov_deg;
+        let tgt = if self.target.is_finite() { self.target } else { Vec3::new(0.0, 0.20, 0.92) };
+        let mut cam = Camera::looking_at(self.eye_position(), tgt);
+        cam.fov = if self.fov_deg.is_finite() { self.fov_deg.clamp(20.0, 90.0) } else { 46.0 };
         cam.near = 0.1;
         cam.far = 40.0;
         cam
@@ -447,7 +466,8 @@ impl ComboPreviewCamera {
 
     pub fn view_projection(&self, aspect: f32) -> Mat4 {
         let cam = self.to_render_camera();
-        cam.projection(aspect.max(0.25)) * cam.view()
+        let safe_aspect = if aspect.is_finite() { aspect.clamp(0.25, 4.0) } else { 1.33 };
+        cam.projection(safe_aspect) * cam.view()
     }
 }
 
@@ -501,9 +521,23 @@ pub struct ComboBuilderLayout {
 }
 
 impl ComboBuilderLayout {
+    /// Computes the non-overlapping virtual UI layout.
+    ///
+    /// Tiny or non-finite physical windows (e.g. `320x200`, `1x1`, `NaN`) clamp cleanly into the
+    /// safe virtual coordinate canvas `(layout.canvas_w, layout.canvas_h)` (`>= 640x480`), and
+    /// callers should project both rendering (`draw_combo_builder`) and mouse input
+    /// ([`Self::map_window_to_canvas`]) using `(layout.canvas_w, layout.canvas_h)`.
     pub fn compute(canvas_w: f32, canvas_h: f32) -> Self {
-        let w = canvas_w.max(640.0);
-        let h = canvas_h.max(480.0);
+        let w = if canvas_w.is_finite() {
+            canvas_w.clamp(640.0, 8192.0)
+        } else {
+            COMBO_UI_W_16_9
+        };
+        let h = if canvas_h.is_finite() {
+            canvas_h.clamp(480.0, 8192.0)
+        } else {
+            COMBO_UI_H_16_9
+        };
         let compact_h = h < 660.0;
 
         let mx = 16.0;
@@ -699,6 +733,36 @@ impl ComboBuilderLayout {
     #[inline]
     pub fn visible_tile_capacity(&self) -> usize {
         self.grid_cols * self.grid_rows
+    }
+
+    /// Authoritative virtual coordinate dimensions `(canvas_w, canvas_h)` for projection & rendering.
+    #[inline]
+    pub const fn virtual_size(&self) -> (f32, f32) {
+        (self.canvas_w, self.canvas_h)
+    }
+
+    /// Maps physical window pixel coordinates `(px, py)` in `[0..window_w, 0..window_h]` cleanly
+    /// into this layout's virtual canvas coordinates `(layout.canvas_w, layout.canvas_h)`.
+    pub fn map_window_to_canvas(
+        &self,
+        px: f32,
+        py: f32,
+        window_w: f32,
+        window_h: f32,
+    ) -> Option<(f32, f32)> {
+        if !px.is_finite()
+            || !py.is_finite()
+            || !window_w.is_finite()
+            || !window_h.is_finite()
+            || window_w <= 0.0
+            || window_h <= 0.0
+        {
+            return None;
+        }
+        Some((
+            (px / window_w) * self.canvas_w,
+            (py / window_h) * self.canvas_h,
+        ))
     }
 }
 
@@ -944,13 +1008,13 @@ impl ComboBuilderState {
         true
     }
 
-    /// Persists the current custom combo loadout into `GLOBALVARS.res` under `PR_COMBO_LOADOUT`.
+    /// Persists the current custom combo loadout into `GLOBALVARS.res` across the 20 `PR_CMB_*` keys.
     pub fn save_to_globals(&mut self, globals: &mut nw_globals::Image) -> bool {
-        let ok = save_combo_loadout_to_globals(globals, &self.loadout);
+        let ok = save_combo_loadout_to_globals(globals, &self.loadout, &self.catalog);
         if ok {
             self.dirty = false;
             self.status_banner = Some((
-                "LOADOUT SAVED TO PR_COMBO_LOADOUT".into(),
+                "LOADOUT SAVED (PR_CMB_*)".into(),
                 rgba(gui_colours::GOLD, 1.0),
                 2.4,
             ));
@@ -1209,8 +1273,10 @@ impl ComboBuilderState {
         };
 
         // 1. Right Stick rotates the 3D Exile preview turntable smoothly
-        let rx = if frame.right.0.abs() >= RIGHT_STICK_DEADZONE { frame.right.0 } else { 0.0 };
-        let ry = if frame.right.1.abs() >= RIGHT_STICK_DEADZONE { frame.right.1 } else { 0.0 };
+        let rx_raw = if frame.right.0.is_finite() { frame.right.0 } else { 0.0 };
+        let ry_raw = if frame.right.1.is_finite() { frame.right.1 } else { 0.0 };
+        let rx = if rx_raw.abs() >= RIGHT_STICK_DEADZONE { rx_raw } else { 0.0 };
+        let ry = if ry_raw.abs() >= RIGHT_STICK_DEADZONE { ry_raw } else { 0.0 };
         if rx != 0.0 || ry != 0.0 {
             self.camera.rotate(rx * 2.35 * dt, ry * 1.40 * dt);
         }
@@ -1271,11 +1337,13 @@ impl ComboBuilderState {
                 _ => {}
             }
         } else if self.stick_repeat_cd_s <= 0.0 {
-            if frame.left.0.abs() >= STICK_NAV_DEADZONE || frame.left.1.abs() >= STICK_NAV_DEADZONE {
-                if frame.left.0.abs() >= frame.left.1.abs() {
-                    dir_dx = if frame.left.0 > 0.0 { 1 } else { -1 };
+            let lx = if frame.left.0.is_finite() { frame.left.0 } else { 0.0 };
+            let ly = if frame.left.1.is_finite() { frame.left.1 } else { 0.0 };
+            if lx.abs() >= STICK_NAV_DEADZONE || ly.abs() >= STICK_NAV_DEADZONE {
+                if lx.abs() >= ly.abs() {
+                    dir_dx = if lx > 0.0 { 1 } else { -1 };
                 } else {
-                    dir_dy = if frame.left.1 > 0.0 { -1 } else { 1 };
+                    dir_dy = if ly > 0.0 { -1 } else { 1 };
                 }
                 self.stick_repeat_cd_s = 0.18;
             }
@@ -1343,7 +1411,7 @@ impl ComboBuilderState {
         layout: &ComboBuilderLayout,
     ) -> ComboBuilderStepOutput {
         let mut out = ComboBuilderStepOutput::default();
-        if !self.open {
+        if !self.open || !vx.is_finite() || !vy.is_finite() {
             return out;
         }
         out.consumed_input = true;
@@ -1452,7 +1520,7 @@ impl ComboBuilderState {
 
     /// Handles mouse pointer motion `(vx, vy)` for turntable drag and timeline scrubbing.
     pub fn handle_mouse_move(&mut self, vx: f32, vy: f32, mouse_down: bool, layout: &ComboBuilderLayout) {
-        if !self.open {
+        if !self.open || !vx.is_finite() || !vy.is_finite() {
             return;
         }
         if !mouse_down {
@@ -1469,6 +1537,8 @@ impl ComboBuilderState {
             self.clock.scrub_normalized(u, dur);
         } else if self.dragging_viewport
             && let Some((px, py)) = self.last_mouse_xy
+            && px.is_finite()
+            && py.is_finite()
         {
             let dx = vx - px;
             let dy = vy - py;
@@ -1668,11 +1738,19 @@ pub fn draw_combo_builder(
     // 2. Top Header Bar + Save/Back buttons
     push_chamfered_rect(&mut out.under, layout.header_rect, 4.0, panel_bg);
     push_chamfered_border(&mut out.over, layout.header_rect, 4.0, 1.1, teal_dim);
+    let title_max_w = (layout.btn_save_rect[0] - layout.header_rect[0] - 18.0).max(40.0);
+    let hdr_title = truncate_text(
+        font,
+        "COMBO BUILDER // COMBAT CHOREOGRAPHY",
+        12.0,
+        0.35,
+        title_max_w,
+    );
     draw_text(
         &mut out.text,
         &mut out.over,
         font,
-        "COMBO BUILDER // COMBAT CHOREOGRAPHY",
+        &hdr_title,
         layout.header_rect[0] + 10.0,
         layout.header_rect[1] + 8.0,
         12.0,
@@ -1681,19 +1759,24 @@ pub fn draw_combo_builder(
     );
 
     if let Some((ref msg, col, _)) = state.status_banner {
-        let mw = measure_text(font, msg, 9.4, 0.22);
-        let max_x = layout.btn_save_rect[0] - 14.0;
-        draw_text(
-            &mut out.text,
-            &mut out.over,
-            font,
-            msg,
-            (max_x - mw).max(layout.header_rect[0] + 310.0),
-            layout.header_rect[1] + 10.0,
-            9.4,
-            col,
-            0.22,
-        );
+        let title_end = layout.header_rect[0] + 16.0 + measure_text(font, &hdr_title, 12.0, 0.35);
+        let max_x = layout.btn_save_rect[0] - 10.0;
+        let avail_w = max_x - title_end;
+        if avail_w > 48.0 {
+            let banner_fit = truncate_text(font, msg, 9.4, 0.22, avail_w);
+            let mw = measure_text(font, &banner_fit, 9.4, 0.22);
+            draw_text(
+                &mut out.text,
+                &mut out.over,
+                font,
+                &banner_fit,
+                (max_x - mw).max(title_end),
+                layout.header_rect[1] + 10.0,
+                9.4,
+                col,
+                0.22,
+            );
+        }
     }
 
     let save_border = if state.dirty { amber_hi } else { teal_border };
@@ -1743,11 +1826,17 @@ pub fn draw_combo_builder(
 
     let moves = state.visible_category_moves();
     let unlocked_count = moves.iter().filter(|m| state.is_move_unlocked(m)).count();
-    let grid_hdr = format!(
-        "{} MOVES ({} UNLOCKED / {})",
-        state.active_category().label(),
-        unlocked_count,
-        moves.len()
+    let grid_hdr = truncate_text(
+        font,
+        &format!(
+            "{} MOVES ({} UNLOCKED / {})",
+            state.active_category().label(),
+            unlocked_count,
+            moves.len()
+        ),
+        9.4,
+        0.22,
+        (layout.grid_panel_rect[2] - 20.0).max(40.0),
     );
     draw_text(
         &mut out.text,
@@ -2045,25 +2134,34 @@ fn draw_preview_viewport(
         push_chamfered_border(&mut out.over, badge_r, 3.0, 1.3, phase_col);
         draw_centered_text(out, font, phase.label(), badge_r, 8.4, phase_col);
 
-        let tele = format!(
-            "REACH {:.2}M | ARC {:.0} DEG | {} | {}",
-            req.hitbox_shape.reach_m,
-            req.hitbox_shape.sweep_angle_deg,
-            req.hitbox_shape.height_band.label(),
-            req.active_clip_id.to_ascii_uppercase()
-        );
-        let tw = measure_text(font, &tele, 8.4, 0.14);
-        draw_text(
-            &mut out.text,
-            &mut out.over,
-            font,
-            &tele,
-            (vp[0] + vp[2] - tw - 8.0).max(badge_r[0] + badge_r[2] + 8.0),
-            vp[1] + vp[3] - 20.0,
-            8.4,
-            rgba(gui_colours::HIGHLIGHT, 0.95),
-            0.14,
-        );
+        let tele_max_w = (vp[0] + vp[2] - 8.0) - (badge_r[0] + badge_r[2] + 8.0);
+        if tele_max_w > 32.0 {
+            let tele = truncate_text(
+                font,
+                &format!(
+                    "REACH {:.2}M | ARC {:.0} DEG | {} | {}",
+                    req.hitbox_shape.reach_m,
+                    req.hitbox_shape.sweep_angle_deg,
+                    req.hitbox_shape.height_band.label(),
+                    req.active_clip_id.to_ascii_uppercase()
+                ),
+                8.4,
+                0.14,
+                tele_max_w,
+            );
+            let tw = measure_text(font, &tele, 8.4, 0.14);
+            draw_text(
+                &mut out.text,
+                &mut out.over,
+                font,
+                &tele,
+                (vp[0] + vp[2] - tw - 8.0).max(badge_r[0] + badge_r[2] + 8.0),
+                vp[1] + vp[3] - 20.0,
+                8.4,
+                rgba(gui_colours::HIGHLIGHT, 0.95),
+                0.14,
+            );
+        }
     }
 
     // 3. Top Viewport Quick-Toggle Pills (`[Y] MODE`, `[X] HITBOX`, `[LT/RT] SPEED`, `[R3] PAUSE`)
@@ -2286,9 +2384,15 @@ fn draw_combo_chain_strip(
         if strip_active { rgba(gui_colours::GOLD, 0.98) } else { rgba(gui_colours::NORMAL, 0.88) },
     );
 
-    let hdr = format!(
-        "ACTIVE {} COMBO CHAIN  (SLOTS 1-4 LIGHT CHAIN + SLOT 5 HEAVY / FINISHER)",
-        state.active_category().label()
+    let hdr = truncate_text(
+        font,
+        &format!(
+            "ACTIVE {} COMBO CHAIN  (SLOTS 1-4 LIGHT CHAIN + SLOT 5 HEAVY / FINISHER)",
+            state.active_category().label()
+        ),
+        8.6,
+        0.16,
+        (strip[2] - 20.0).max(40.0),
     );
     draw_text(&mut out.text, &mut out.over, font, &hdr, strip[0] + 10.0, strip[1] + 5.0, 8.6, rgba(gui_colours::CYAN, 0.96), 0.16);
 
@@ -2976,14 +3080,47 @@ mod tests {
         assert_eq!(decode_combo_loadout("v1|A=U|U=non_ascii_\u{00e9}", &catalog), None);
         assert_eq!(decode_combo_loadout("v1|Z=unknown_only", &catalog), None);
 
-        // GLOBALVARS.res Image::extended persistence uses ZERO vanilla KIND_NUMBER & KIND_STRING slots!
+        // GLOBALVARS.res compact 20-key Image::extended persistence + REAL binary GFF round-trip!
         let mut globals = nw_globals::Image::default();
-        assert!(save_combo_loadout_to_globals(&mut globals, &loadout));
+        assert!(save_combo_loadout_to_globals(&mut globals, &loadout, &catalog));
         assert_eq!(globals.counts()[nw_globals::KIND_NUMBER as usize], 0, "must consume 0 vanilla KIND_NUMBER slots");
         assert_eq!(globals.counts()[nw_globals::KIND_STRING as usize], 0, "must consume 0 vanilla KIND_STRING slots");
+        assert_eq!(globals.counts()[nw_globals::KIND_BOOLEAN as usize], 0, "must consume 0 vanilla KIND_BOOLEAN slots");
+        assert!(
+            globals.extended.len() <= 20,
+            "must write <= 20 compact extended entries, got {}",
+            globals.extended.len()
+        );
         assert_eq!(globals.outside, 0);
-        let restored = load_combo_loadout_from_globals(&globals, &catalog).expect("load from Image::extended");
-        assert_eq!(restored, loadout);
+
+        // Real GLOBALVARS.res GFF binary write_table -> load round-trip!
+        let gff_bytes = tsl_world::save::globals::write_table(&globals);
+        assert!(gff_bytes.len() > 64, "valid GVT GFF payload expected");
+        let mut reloaded_globals = nw_globals::Image::default();
+        let report = tsl_world::save::globals::load(&mut reloaded_globals, &gff_bytes)
+            .expect("GFF load must succeed");
+        assert_eq!(report.past_buffers, 0);
+        assert_eq!(report.past_strings, 0);
+        assert_eq!(reloaded_globals.counts()[nw_globals::KIND_NUMBER as usize], 0);
+        assert_eq!(reloaded_globals.counts()[nw_globals::KIND_STRING as usize], 0);
+        assert!(reloaded_globals.extended.len() <= 20);
+
+        let restored = load_combo_loadout_from_globals(&reloaded_globals, &catalog)
+            .expect("load from binary round-tripped Image::extended");
+        assert_eq!(restored.chains, loadout.chains);
+
+        // Byte 0 in a PR_CMB_* slot resolves to the default starter slot move!
+        nw_globals::set_value_number(
+            &mut reloaded_globals,
+            COMBO_EXT_KEYS[ComboStyleCategory::Unarmed.index()][0].as_bytes(),
+            COMBO_SLOT_DEFAULT_BYTE,
+        );
+        let with_default_slot = load_combo_loadout_from_globals(&reloaded_globals, &catalog)
+            .expect("reload with default slot byte 0");
+        assert_eq!(
+            with_default_slot.chain(ComboStyleCategory::Unarmed).slots[0].as_deref(),
+            Some("rk_jab")
+        );
 
         // Also verifies ComboBuilderState::load_from_globals prunes locked moves safely on starter profile!
         let mut starter_ui = ComboBuilderState::new(catalog, CombatUnlockFlags::starter_default());
@@ -3095,5 +3232,60 @@ mod tests {
         let rclick = ui.handle_mouse_click(s0[0] + 10.0, s0[1] + 10.0, true, &layout);
         assert!(rclick.actions.iter().any(|a| matches!(a, ComboBuilderAction::SlotCleared { slot_index: 0, .. })));
         assert_eq!(ui.active_chain().slots[0], None);
+    }
+
+    #[test]
+    fn tiny_window_and_nan_inputs_stay_finite_without_panics() {
+        for (w, h) in [
+            (320.0, 200.0),
+            (1.0, 1.0),
+            (0.0, 0.0),
+            (f32::NAN, f32::INFINITY),
+        ] {
+            let layout = ComboBuilderLayout::compute(w, h);
+            let (cw, ch) = layout.virtual_size();
+            assert!(cw.is_finite() && cw >= 640.0);
+            assert!(ch.is_finite() && ch >= 480.0);
+            let canvas = [0.0, 0.0, cw, ch];
+            assert!(rect_inside(layout.frame_rect, canvas));
+            assert!(rect_inside(layout.viewport_rect, layout.preview_panel_rect));
+            assert!(rect_inside(layout.chain_strip_rect, layout.frame_rect));
+
+            // Physical window coordinate mapping into virtual canvas space
+            if w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0 {
+                let mapped = layout
+                    .map_window_to_canvas(w * 0.5, h * 0.5, w, h)
+                    .expect("valid physical window mapping");
+                assert!((mapped.0 - cw * 0.5).abs() < 1e-3);
+                assert!((mapped.1 - ch * 0.5).abs() < 1e-3);
+            } else {
+                assert_eq!(layout.map_window_to_canvas(10.0, 10.0, w, h), None);
+            }
+
+            let catalog = MoveCatalog::default();
+            let mut ui = ComboBuilderState::new(catalog, CombatUnlockFlags::all_unlocked());
+            let _ = ui.open();
+
+            // Non-finite mouse drags/clicks must early-return without poisoning camera or clock!
+            let yaw0 = ui.camera().orbit_yaw_rad;
+            let time0 = ui.clock().time_s;
+            let vp = layout.viewport_rect;
+            let _ = ui.handle_mouse_click(vp[0] + 40.0, vp[1] + 40.0, false, &layout);
+            ui.handle_mouse_move(f32::NAN, f32::INFINITY, true, &layout);
+            ui.handle_mouse_move(f32::NEG_INFINITY, f32::NAN, false, &layout);
+            let _ = ui.handle_mouse_click(f32::NAN, 10.0, false, &layout);
+            assert!(ui.camera().orbit_yaw_rad.is_finite());
+            assert!(ui.camera().orbit_pitch_rad.is_finite());
+            assert!((ui.camera().orbit_yaw_rad - yaw0).abs() < 1e-6);
+            assert!(ui.clock().time_s.is_finite());
+            assert!((ui.clock().time_s - time0).abs() < 1e-6);
+
+            // Full draw pass emits zero NaN vertices and zero panics!
+            let mut bufs = ComboUiDrawBuffers::default();
+            draw_combo_builder(&ui, &layout, None, &mut bufs);
+            assert!(bufs.total_vertices() > 200);
+            assert!(bufs.under.iter().all(|v| v.pos[0].is_finite() && v.pos[1].is_finite()));
+            assert!(bufs.over.iter().all(|v| v.pos[0].is_finite() && v.pos[1].is_finite()));
+        }
     }
 }
