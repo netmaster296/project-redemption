@@ -1394,6 +1394,8 @@ mod tests {
     fn three_undivided_archetypes_encode_cleanly_in_pr_und_prestige_and_drive_live_helpers() {
         // 1. Echo Duelist (`PR_UND_PRESTIGE = 1`, chassis `0x0b`, Mastery `+3 INT` + Base `+3 CHA` = `+6`).
         let (mut r_ed, pc_ed, kreia_ed) = make_runner(15, 50, 3); // Tier 2 Undivided
+        set_number_global(&mut r_ed.server, "G_PC_Light_Total", 15);
+        set_number_global(&mut r_ed.server, "G_PC_Dark_Total", 15);
         let vanilla_before = r_ed.server.globals.dword(globals::COUNTS + 4);
         assert_eq!(run_custom_dialogue_script(&mut r_ed, SCRIPT_COMMIT_ECHO_DUELIST, kreia_ed), Some(None));
         assert_eq!(get_global(&r_ed.server, GLOBAL_UND_PRESTIGE), 1);
@@ -1445,6 +1447,8 @@ mod tests {
 
         // Major #2 class-slot guard: setting PR_UND_PRESTIGE = 1 without class slot 0x0b yields 0 Prestige Mastery!
         let (mut r_noslot, pc_noslot, _) = make_runner(15, 50, 3);
+        set_number_global(&mut r_noslot.server, "G_PC_Light_Total", 15);
+        set_number_global(&mut r_noslot.server, "G_PC_Dark_Total", 15);
         set_number_global(&mut r_noslot.server, GLOBAL_UND_PRESTIGE, UndividedPrestigeArchetype::EchoDuelist.as_global());
         assert_eq!(exile_undivided_mastery(&r_noslot.server).total_int(), 0);
         assert_eq!(exile_undivided_mastery(&r_noslot.server).total_cha(), 3);
@@ -1457,6 +1461,8 @@ mod tests {
 
         // 2. Echo Historian (`PR_UND_PRESTIGE = 2`, chassis `0x0d`, Mastery `+3 WIS`, AI-safe Force-Veil).
         let (mut r_eh, pc_eh, kreia_eh) = make_runner(15, 50, 3);
+        set_number_global(&mut r_eh.server, "G_PC_Light_Total", 15);
+        set_number_global(&mut r_eh.server, "G_PC_Dark_Total", 15);
         assert_eq!(run_custom_dialogue_script(&mut r_eh, SCRIPT_COMMIT_ECHO_HISTORIAN, kreia_eh), Some(None));
         assert_eq!(get_global(&r_eh.server, GLOBAL_UND_PRESTIGE), 2);
         assert_eq!(active_undivided_prestige(&r_eh.server), Some(UndividedPrestigeArchetype::EchoHistorian));
@@ -1481,6 +1487,8 @@ mod tests {
         // 3. Echo Manipulator (`PR_UND_PRESTIGE = 3`, chassis `0x0c`, Mastery `+3 CHA` -> `+6 CHA` total,
         //    Polarity Cadence Neutral=Both, Manipulate Others I-V stacking w/ Battle Meditation).
         let (mut r_em, pc_em, kreia_em) = make_runner(15, 50, 3);
+        set_number_global(&mut r_em.server, "G_PC_Light_Total", 15);
+        set_number_global(&mut r_em.server, "G_PC_Dark_Total", 15);
         assert_eq!(run_custom_dialogue_script(&mut r_em, SCRIPT_COMMIT_ECHO_MANIPULATOR, kreia_em), Some(None));
         assert_eq!(get_global(&r_em.server, GLOBAL_UND_PRESTIGE), 3);
         assert_eq!(active_undivided_prestige(&r_em.server), Some(UndividedPrestigeArchetype::EchoManipulator));

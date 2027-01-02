@@ -20,6 +20,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{self, SyncSender};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -36,6 +37,500 @@ pub const HITCH_MIN_INTERVAL_MS: f64 = 250.0;
 const MAX_LOG_BYTES: u64 = 8 * 1024 * 1024;
 /// Bounded async channel depth so telemetry can never grow memory or stall frames.
 const WRITER_CHANNEL_CAPACITY: usize = 64;
+/// Bounded async channel depth for per-session playtest event logging (`logs/sessions/`).
+const SESSION_LOG_CHANNEL_CAPACITY: usize = 256;
+
+static SESSION_SEQ_COUNTER: AtomicU32 = AtomicU32::new(1);
+static GLOBAL_SESSION_LOGGER: Mutex<Option<SyncSender<SessionWriterMsg>>> = Mutex::new(None);
+
+/// One traceable modifier chip on a [`CombatStrikeEvent`] (feeds BG3 Combat Ledger & crit audits).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CombatModifierTag {
+    pub label: String,
+    pub source: String,
+    pub value: String,
+}
+
+impl CombatModifierTag {
+    pub fn new(label: impl Into<String>, source: impl Into<String>, value: impl Into<String>) -> Self {
+        Self {
+            label: label.into(),
+            source: source.into(),
+            value: value.into(),
+        }
+    }
+}
+
+/// Typed equipment equip/unequip audit event (`type: "equip_attempt"`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EquipAttemptEvent {
+    pub actor: String,
+    pub slot: String,
+    pub item_resref: String,
+    pub action: String,
+    pub allowed: bool,
+    pub refusal_reason: String,
+    pub module: String,
+}
+
+/// Typed combat strike audit event (`type: "combat_strike"`) with d20 roll, crit & modifier trail.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct CombatStrikeEvent {
+    pub attacker: String,
+    pub target: String,
+    pub weapon: String,
+    pub style: String,
+    pub d20_roll: i32,
+    pub attack_bonus: i32,
+    pub target_ac: i32,
+    pub threat_min_d20: i32,
+    pub hit: bool,
+    pub is_crit: bool,
+    pub is_heavy: bool,
+    pub damage: i32,
+    pub crit_mult: f32,
+    pub attacker_level: u8,
+    pub module: String,
+    pub modifiers: Vec<CombatModifierTag>,
+}
+
+/// Typed dialogue progression audit event (`type: "dialogue_node"`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DialogueNodeEvent {
+    pub dlg_resref: String,
+    pub node_index: u32,
+    pub speaker: String,
+    pub is_reply: bool,
+    pub script: String,
+    pub module: String,
+    pub line_preview: String,
+}
+
+/// Typed runtime warning/anomaly event (`type: "warning"`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PlaytestWarningEvent {
+    pub subsystem: String,
+    pub code: String,
+    pub message: String,
+    pub module: String,
+}
+
+/// Unified typed playtest event written as single-line JSONL to `logs/sessions/playtest_<ts>.jsonl`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PlaytestEvent {
+    SessionStart { session_id: String, log_path: String },
+    EquipAttempt(EquipAttemptEvent),
+    CombatStrike(CombatStrikeEvent),
+    DialogueNode(DialogueNodeEvent),
+    Warning(PlaytestWarningEvent),
+}
+
+/// Aggregated combat crit-rate audit summary parsed from a session JSONL log.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct CritAuditSummary {
+    pub total_strikes: u32,
+    pub total_hits: u32,
+    pub total_crits: u32,
+    pub total_damage: i64,
+}
+
+impl CritAuditSummary {
+    /// Observed hit rate (`0.0..=1.0`).
+    #[inline]
+    pub fn hit_rate(&self) -> f32 {
+        if self.total_strikes == 0 {
+            0.0
+        } else {
+            self.total_hits as f32 / self.total_strikes as f32
+        }
+    }
+
+    /// Observed critical hit rate across all strikes (`0.0..=1.0`).
+    #[inline]
+    pub fn crit_rate_all(&self) -> f32 {
+        if self.total_strikes == 0 {
+            0.0
+        } else {
+            self.total_crits as f32 / self.total_strikes as f32
+        }
+    }
+
+    /// Observed critical hit rate among landed hits (`0.0..=1.0`).
+    #[inline]
+    pub fn crit_rate_on_hits(&self) -> f32 {
+        if self.total_hits == 0 {
+            0.0
+        } else {
+            self.total_crits as f32 / self.total_hits as f32
+        }
+    }
+}
+
+enum SessionWriterMsg {
+    Event { unix_ms: u64, event: PlaytestEvent },
+    Shutdown,
+}
+
+/// Resolves the non-clobbering per-session logs directory (`logs/sessions`, overridable via
+/// `REDEMPTION_SESSION_LOG_DIR`, with `%LOCALAPPDATA%\ProjectRedemption\logs\sessions` fallback).
+pub fn default_session_logs_dir() -> PathBuf {
+    if let Ok(p) = std::env::var("REDEMPTION_SESSION_LOG_DIR")
+        && !p.is_empty()
+    {
+        return PathBuf::from(p);
+    }
+    if let Ok(cwd) = std::env::current_dir()
+        && (cwd.join("logs").is_dir() || cwd.join("pack").is_dir())
+    {
+        return cwd.join("logs").join("sessions");
+    }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+        && (dir.join("logs").is_dir() || dir.join("pack").is_dir())
+    {
+        return dir.join("logs").join("sessions");
+    }
+    #[cfg(windows)]
+    if let Ok(local) = std::env::var("LOCALAPPDATA")
+        && !local.is_empty()
+    {
+        return PathBuf::from(local)
+            .join("ProjectRedemption")
+            .join("logs")
+            .join("sessions");
+    }
+    if let Ok(xdg) = std::env::var("XDG_DATA_HOME")
+        && !xdg.is_empty()
+    {
+        return PathBuf::from(xdg)
+            .join("project-redemption")
+            .join("logs")
+            .join("sessions");
+    }
+    if let Ok(home) = std::env::var("HOME")
+        && !home.is_empty()
+    {
+        return PathBuf::from(home)
+            .join(".local")
+            .join("share")
+            .join("project-redemption")
+            .join("logs")
+            .join("sessions");
+    }
+    std::env::temp_dir().join("project-redemption-sessions")
+}
+
+/// Converts UNIX epoch seconds into pure-ASCII UTC timestamp `YYYYMMDD_HHMMSS` (Howard Hinnant
+/// civil-from-days algorithm, zero external dependencies).
+pub fn format_utc_timestamp_compact(unix_secs: u64) -> String {
+    let days = (unix_secs / 86_400) as i64;
+    let secs_of_day = unix_secs % 86_400;
+    let hour = secs_of_day / 3600;
+    let minute = (secs_of_day % 3600) / 60;
+    let second = secs_of_day % 60;
+
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + if month <= 2 { 1 } else { 0 };
+    format!("{year:04}{month:02}{day:02}_{hour:02}{minute:02}{second:02}")
+}
+
+/// Creates a guaranteed-unique, non-clobbering session file (`playtest_<ts>_p<pid>_s<seq>.jsonl`)
+/// inside `dir` using `create_new(true)` so prior playtest sessions are NEVER overwritten!
+fn create_unique_session_file(dir: &Path) -> Option<(PathBuf, String, File)> {
+    fs::create_dir_all(dir).ok()?;
+    let now_s = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or(Duration::ZERO)
+        .as_secs();
+    let ts = format_utc_timestamp_compact(now_s);
+    let pid = std::process::id();
+    for _ in 0..1024 {
+        let seq = SESSION_SEQ_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let session_id = format!("{ts}_p{pid}_s{seq:03}");
+        let path = dir.join(format!("playtest_{session_id}.jsonl"));
+        match OpenOptions::new().create_new(true).write(true).open(&path) {
+            Ok(file) => return Some((path, session_id, file)),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(_) => return None,
+        }
+    }
+    None
+}
+
+/// Serializes any [`PlaytestEvent`] to a single valid pure-ASCII JSONL line (never panics).
+pub fn serialize_playtest_event_jsonl(unix_ms: u64, event: &PlaytestEvent) -> String {
+    let mut out = String::with_capacity(320);
+    match event {
+        PlaytestEvent::SessionStart { session_id, log_path } => {
+            let _ = write!(out, "{{\"type\":\"session_start\",\"ts_ms\":{unix_ms},\"session_id\":");
+            push_json_str(&mut out, session_id);
+            out.push_str(",\"log_path\":");
+            push_json_str(&mut out, log_path);
+            out.push('}');
+        }
+        PlaytestEvent::EquipAttempt(e) => {
+            let _ = write!(out, "{{\"type\":\"equip_attempt\",\"ts_ms\":{unix_ms},\"module\":");
+            push_json_str(&mut out, &e.module);
+            out.push_str(",\"actor\":");
+            push_json_str(&mut out, &e.actor);
+            out.push_str(",\"slot\":");
+            push_json_str(&mut out, &e.slot);
+            out.push_str(",\"item\":");
+            push_json_str(&mut out, &e.item_resref);
+            out.push_str(",\"action\":");
+            push_json_str(&mut out, &e.action);
+            let _ = write!(out, ",\"allowed\":{},\"refusal\":", e.allowed);
+            push_json_str(&mut out, &e.refusal_reason);
+            out.push('}');
+        }
+        PlaytestEvent::CombatStrike(c) => {
+            let _ = write!(out, "{{\"type\":\"combat_strike\",\"ts_ms\":{unix_ms},\"module\":");
+            push_json_str(&mut out, &c.module);
+            out.push_str(",\"attacker\":");
+            push_json_str(&mut out, &c.attacker);
+            out.push_str(",\"target\":");
+            push_json_str(&mut out, &c.target);
+            out.push_str(",\"weapon\":");
+            push_json_str(&mut out, &c.weapon);
+            out.push_str(",\"style\":");
+            push_json_str(&mut out, &c.style);
+            let _ = write!(
+                out,
+                ",\"d20\":{},\"ab\":{},\"ac\":{},\"threat_min\":{},\"hit\":{},\"crit\":{},\"heavy\":{},\"damage\":{},\"crit_mult\":{:.2},\"level\":{},\"modifiers\":[",
+                c.d20_roll,
+                c.attack_bonus,
+                c.target_ac,
+                c.threat_min_d20,
+                c.hit,
+                c.is_crit,
+                c.is_heavy,
+                c.damage,
+                sanitize_f32(c.crit_mult),
+                c.attacker_level,
+            );
+            for (i, m) in c.modifiers.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                out.push_str("{\"label\":");
+                push_json_str(&mut out, &m.label);
+                out.push_str(",\"source\":");
+                push_json_str(&mut out, &m.source);
+                out.push_str(",\"value\":");
+                push_json_str(&mut out, &m.value);
+                out.push('}');
+            }
+            out.push_str("]}");
+        }
+        PlaytestEvent::DialogueNode(d) => {
+            let _ = write!(out, "{{\"type\":\"dialogue_node\",\"ts_ms\":{unix_ms},\"module\":");
+            push_json_str(&mut out, &d.module);
+            out.push_str(",\"dlg\":");
+            push_json_str(&mut out, &d.dlg_resref);
+            let _ = write!(out, ",\"node\":{},\"is_reply\":{},\"speaker\":", d.node_index, d.is_reply);
+            push_json_str(&mut out, &d.speaker);
+            out.push_str(",\"script\":");
+            push_json_str(&mut out, &d.script);
+            out.push_str(",\"preview\":");
+            push_json_str(&mut out, &d.line_preview);
+            out.push('}');
+        }
+        PlaytestEvent::Warning(w) => {
+            let _ = write!(out, "{{\"type\":\"warning\",\"ts_ms\":{unix_ms},\"module\":");
+            push_json_str(&mut out, &w.module);
+            out.push_str(",\"subsystem\":");
+            push_json_str(&mut out, &w.subsystem);
+            out.push_str(",\"code\":");
+            push_json_str(&mut out, &w.code);
+            out.push_str(",\"message\":");
+            push_json_str(&mut out, &w.message);
+            out.push('}');
+        }
+    }
+    out
+}
+
+/// Parses `combat_strike` lines from a session JSONL log to audit hit rate, crit rate, and damage.
+pub fn summarize_crit_audit_from_jsonl(jsonl: &str) -> CritAuditSummary {
+    let mut out = CritAuditSummary::default();
+    for line in jsonl.lines() {
+        if !line.contains("\"type\":\"combat_strike\"") {
+            continue;
+        }
+        out.total_strikes = out.total_strikes.saturating_add(1);
+        if line.contains("\"hit\":true") {
+            out.total_hits = out.total_hits.saturating_add(1);
+        }
+        if line.contains("\"crit\":true") {
+            out.total_crits = out.total_crits.saturating_add(1);
+        }
+        if let Some(pos) = line.find("\"damage\":") {
+            let rest = &line[pos + "\"damage\":".len()..];
+            let end = rest
+                .find(|ch: char| !ch.is_ascii_digit() && ch != '-')
+                .unwrap_or(rest.len());
+            if let Ok(dmg) = rest[..end].parse::<i64>() {
+                out.total_damage = out.total_damage.saturating_add(dmg);
+            }
+        }
+    }
+    out
+}
+
+/// Lightweight, non-blocking, non-clobbering per-session playtest JSONL event writer.
+pub struct SessionEventLogger {
+    path: PathBuf,
+    session_id: String,
+    sender: Option<SyncSender<SessionWriterMsg>>,
+    worker: Option<JoinHandle<()>>,
+    registered_global: bool,
+}
+
+impl SessionEventLogger {
+    /// Starts a new per-session JSONL event log inside `dir` (never overwrites existing files).
+    pub fn in_dir(dir: &Path) -> Option<Self> {
+        let (path, session_id, file) = create_unique_session_file(dir)?;
+        let (tx, rx) = mpsc::sync_channel::<SessionWriterMsg>(SESSION_LOG_CHANNEL_CAPACITY);
+        let worker = thread::Builder::new()
+            .name("pr-session-log".into())
+            .spawn(move || session_writer_loop(file, rx))
+            .ok()?;
+        let logger = Self {
+            path: path.clone(),
+            session_id: session_id.clone(),
+            sender: Some(tx),
+            worker: Some(worker),
+            registered_global: false,
+        };
+        logger.record(PlaytestEvent::SessionStart {
+            session_id,
+            log_path: path.display().to_string(),
+        });
+        Some(logger)
+    }
+
+    /// Registers this session logger as the active process-global target for [`record_playtest_event`]
+    /// and its typed helpers (`record_equip_attempt`, `record_combat_strike`, etc.).
+    pub fn register_global(&mut self) {
+        if let Some(tx) = &self.sender
+            && let Ok(mut guard) = GLOBAL_SESSION_LOGGER.lock()
+        {
+            *guard = Some(tx.clone());
+            self.registered_global = true;
+        }
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn session_id(&self) -> &str {
+        &self.session_id
+    }
+
+    /// Enqueues a typed [`PlaytestEvent`] without blocking gameplay frames.
+    pub fn record(&self, event: PlaytestEvent) {
+        if let Some(tx) = &self.sender {
+            let _ = tx.try_send(SessionWriterMsg::Event {
+                unix_ms: unix_now_ms(),
+                event,
+            });
+        }
+    }
+
+    pub fn record_equip_attempt(&self, event: EquipAttemptEvent) {
+        self.record(PlaytestEvent::EquipAttempt(event));
+    }
+
+    pub fn record_combat_strike(&self, event: CombatStrikeEvent) {
+        self.record(PlaytestEvent::CombatStrike(event));
+    }
+
+    pub fn record_dialogue_node(&self, event: DialogueNodeEvent) {
+        self.record(PlaytestEvent::DialogueNode(event));
+    }
+
+    pub fn record_warning(&self, event: PlaytestWarningEvent) {
+        self.record(PlaytestEvent::Warning(event));
+    }
+
+    /// Flushes and cleanly stops the session writer thread (safe to call multiple times).
+    pub fn flush_and_shutdown(&mut self) {
+        if self.registered_global {
+            if let Ok(mut guard) = GLOBAL_SESSION_LOGGER.lock() {
+                *guard = None;
+            }
+            self.registered_global = false;
+        }
+        if let Some(tx) = self.sender.take() {
+            let _ = tx.send(SessionWriterMsg::Shutdown);
+        }
+        if let Some(handle) = self.worker.take() {
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Drop for SessionEventLogger {
+    fn drop(&mut self) {
+        self.flush_and_shutdown();
+    }
+}
+
+fn session_writer_loop(file: File, rx: mpsc::Receiver<SessionWriterMsg>) {
+    let mut writer = BufWriter::with_capacity(16 * 1024, file);
+    for msg in rx {
+        match msg {
+            SessionWriterMsg::Event { unix_ms, event } => {
+                let line = serialize_playtest_event_jsonl(unix_ms, &event);
+                if writeln!(writer, "{line}").is_ok() {
+                    let _ = writer.flush();
+                }
+            }
+            SessionWriterMsg::Shutdown => break,
+        }
+    }
+    let _ = writer.flush();
+}
+
+/// Records a typed [`PlaytestEvent`] into the currently active live playtest session log (no-op if disabled).
+pub fn record_playtest_event(event: PlaytestEvent) {
+    let tx = GLOBAL_SESSION_LOGGER.lock().ok().and_then(|g| g.clone());
+    if let Some(tx) = tx {
+        let _ = tx.try_send(SessionWriterMsg::Event {
+            unix_ms: unix_now_ms(),
+            event,
+        });
+    }
+}
+
+/// Records an equipment equip/unequip attempt & refusal reason into the active session log.
+pub fn record_equip_attempt(event: EquipAttemptEvent) {
+    record_playtest_event(PlaytestEvent::EquipAttempt(event));
+}
+
+/// Records a combat strike (d20 roll, hit/crit, damage, modifiers) into the active session log.
+pub fn record_combat_strike(event: CombatStrikeEvent) {
+    record_playtest_event(PlaytestEvent::CombatStrike(event));
+}
+
+/// Records a dialogue node/script transition into the active session log.
+pub fn record_dialogue_node(event: DialogueNodeEvent) {
+    record_playtest_event(PlaytestEvent::DialogueNode(event));
+}
+
+/// Records a runtime warning/anomaly into the active session log.
+pub fn record_playtest_warning(event: PlaytestWarningEvent) {
+    record_playtest_event(PlaytestEvent::Warning(event));
+}
 
 /// Fixed-capacity stack UTF-8 string (`Copy`, zero heap allocations).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -791,6 +1286,7 @@ pub struct PerfTelemetry {
     path: PathBuf,
     sender: Option<SyncSender<TelemetryEvent>>,
     worker: Option<JoinHandle<()>>,
+    session_log: Option<SessionEventLogger>,
 }
 
 impl Default for PerfTelemetry {
@@ -801,15 +1297,43 @@ impl Default for PerfTelemetry {
 
 impl PerfTelemetry {
     /// Creates a telemetry instance configured from environment variables (`PR_TELEMETRY`,
-    /// `PR_HITCH_MS`, `REDEMPTION_TELEMETRY_PATH`).
+    /// `PR_HITCH_MS`, `REDEMPTION_TELEMETRY_PATH`, `REDEMPTION_SESSION_LOG_DIR`) and automatically
+    /// opens a non-clobbering per-session playtest event log (`logs/sessions/playtest_<ts>.jsonl`).
     pub fn new() -> Self {
         let cfg = env_config();
-        Self::with_config(default_telemetry_path(), cfg.enabled, cfg.verbose_stderr, cfg.hitch_threshold_ms, cfg.summary_interval_s)
+        Self::with_config_and_session_dir(
+            default_telemetry_path(),
+            Some(default_session_logs_dir()),
+            cfg.enabled,
+            cfg.verbose_stderr,
+            cfg.hitch_threshold_ms,
+            cfg.summary_interval_s,
+        )
     }
 
     /// Creates a telemetry instance targeting an explicit path & thresholds (for tests & tools).
     pub fn with_config(
         path: PathBuf,
+        enabled: bool,
+        verbose_stderr: bool,
+        hitch_threshold_ms: f32,
+        summary_interval_s: f64,
+    ) -> Self {
+        Self::with_config_and_session_dir(
+            path,
+            None,
+            enabled,
+            verbose_stderr,
+            hitch_threshold_ms,
+            summary_interval_s,
+        )
+    }
+
+    /// Creates a telemetry instance with both a perf JSONL path and an optional per-session event
+    /// log directory (`logs/sessions/`).
+    pub fn with_config_and_session_dir(
+        path: PathBuf,
+        session_dir: Option<PathBuf>,
         enabled: bool,
         verbose_stderr: bool,
         hitch_threshold_ms: f32,
@@ -826,6 +1350,15 @@ impl PerfTelemetry {
         } else {
             (None, None)
         };
+        let session_log = if enabled {
+            session_dir.and_then(|dir| {
+                let mut log = SessionEventLogger::in_dir(&dir)?;
+                log.register_global();
+                Some(log)
+            })
+        } else {
+            None
+        };
         Self {
             enabled,
             verbose_stderr,
@@ -841,11 +1374,24 @@ impl PerfTelemetry {
             path,
             sender,
             worker,
+            session_log,
         }
     }
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// Path to the active non-clobbering per-session playtest event log, if enabled.
+    pub fn session_log_path(&self) -> Option<&Path> {
+        self.session_log.as_ref().map(SessionEventLogger::path)
+    }
+
+    /// Writes a typed [`PlaytestEvent`] directly to this instance's per-session JSONL log.
+    pub fn record_playtest_event(&self, event: PlaytestEvent) {
+        if let Some(log) = &self.session_log {
+            log.record(event);
+        }
     }
 
     pub fn hitch_threshold_ms(&self) -> f32 {
@@ -902,6 +1448,16 @@ impl PerfTelemetry {
                 event.files_count,
             );
         }
+        if !event.ok
+            && let Some(log) = &self.session_log
+        {
+            log.record_warning(PlaytestWarningEvent {
+                subsystem: "save".into(),
+                code: "save_failed".into(),
+                message: format!("save mode={} failed in module={}", event.mode, event.module),
+                module: event.module.clone(),
+            });
+        }
         if let Some(tx) = &self.sender {
             let _ = tx.try_send(TelemetryEvent::Save { unix_ms: unix_now_ms(), event });
         }
@@ -942,6 +1498,21 @@ impl PerfTelemetry {
                 report.mounted_pbr_templates,
                 report.pbr_vram_mb,
             );
+        }
+        if !report.mismatches.is_empty()
+            && let Some(log) = &self.session_log
+        {
+            log.record_warning(PlaytestWarningEvent {
+                subsystem: "asset_integrity".into(),
+                code: "pbr_mismatch".into(),
+                message: format!(
+                    "{}/{} placeables mismatched (reason={})",
+                    report.mismatches.len(),
+                    report.placeable_count,
+                    report.reason
+                ),
+                module: report.module.clone(),
+            });
         }
         if let Some(tx) = &self.sender {
             let _ = tx.try_send(TelemetryEvent::AssetIntegrity { unix_ms: unix_now_ms(), report });
@@ -1088,8 +1659,11 @@ impl PerfTelemetry {
         )
     }
 
-    /// Cleanly flushes and shuts down the background writer thread (safe to call multiple times).
+    /// Cleanly flushes and shuts down the background writer threads (safe to call multiple times).
     pub fn flush_and_shutdown(&mut self) {
+        if let Some(mut log) = self.session_log.take() {
+            log.flush_and_shutdown();
+        }
         if let Some(tx) = self.sender.take() {
             let _ = tx.send(TelemetryEvent::Shutdown);
         }
@@ -1615,5 +2189,157 @@ mod tests {
         assert!(placeable_pbr_key_is_consistent("plc_desk1", "plc_desk1", ""));
         assert!(!placeable_pbr_key_is_consistent("plc_bench", "bench01", "plc_bed1"));
         assert!(!placeable_pbr_key_is_consistent("plc_fntnmrbl", "fntnmrbl", "plc_armoire"));
+    }
+
+    #[test]
+    fn session_event_logger_is_non_clobbering_grepable_and_audits_crit_rates() {
+        let dir = std::env::temp_dir().join(format!(
+            "pr_session_log_test_{}_{}",
+            std::process::id(),
+            unix_now_ms()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+
+        // 1. Two back-to-back sessions in the exact same directory MUST produce distinct files
+        //    and NEVER overwrite each other!
+        let p1: PathBuf;
+        let p2: PathBuf;
+        {
+            let mut s1 = SessionEventLogger::in_dir(&dir).expect("session 1");
+            p1 = s1.path().to_path_buf();
+            s1.record_equip_attempt(EquipAttemptEvent {
+                actor: "exile".into(),
+                slot: "armor".into(),
+                item_resref: "".into(),
+                action: "unequip".into(),
+                allowed: false,
+                refusal_reason: "spacesuit_locked_105per".into(),
+                module: "105per".into(),
+            });
+            s1.record_dialogue_node(DialogueNodeEvent {
+                dlg_resref: "101atton".into(),
+                node_index: 14,
+                speaker: "atton".into(),
+                is_reply: false,
+                script: "pr_e_wi_a1".into(),
+                module: "101per".into(),
+                line_preview: "Blame the protocol droid first.".into(),
+            });
+            s1.record_warning(PlaytestWarningEvent {
+                subsystem: "combat".into(),
+                code: "overheat".into(),
+                message: "blaster hit 100% thermal lockout".into(),
+                module: "101per".into(),
+            });
+            s1.flush_and_shutdown();
+
+            let mut s2 = SessionEventLogger::in_dir(&dir).expect("session 2");
+            p2 = s2.path().to_path_buf();
+            for i in 0..20 {
+                let d20 = i + 1;
+                let hit = d20 >= 8;
+                let is_crit = d20 == 20;
+                s2.record_combat_strike(CombatStrikeEvent {
+                    attacker: "exile".into(),
+                    target: "mining_droid_mk2".into(),
+                    weapon: "unarmed".into(),
+                    style: "echani_boxing".into(),
+                    d20_roll: d20,
+                    attack_bonus: 5,
+                    target_ac: 13,
+                    threat_min_d20: 20,
+                    hit,
+                    is_crit,
+                    is_heavy: false,
+                    damage: if !hit { 0 } else if is_crit { 14 } else { 7 },
+                    crit_mult: if is_crit { 2.0 } else { 1.0 },
+                    attacker_level: 2,
+                    module: "101per".into(),
+                    modifiers: vec![
+                        CombatModifierTag::new("STR", "Attribute", "+2 AB / +2 Dmg"),
+                        CombatModifierTag::new("Echani Boxing", "Style", "+2 AB / +2 Dmg"),
+                    ],
+                });
+            }
+            s2.flush_and_shutdown();
+        }
+
+        assert_ne!(p1, p2, "Consecutive sessions must NEVER overwrite prior session logs!");
+        assert!(p1.file_name().unwrap().to_string_lossy().starts_with("playtest_"));
+        assert!(p2.file_name().unwrap().to_string_lossy().starts_with("playtest_"));
+
+        let b1 = fs::read_to_string(&p1).expect("read session 1");
+        let b2 = fs::read_to_string(&p2).expect("read session 2");
+        assert!(b1.contains("\"type\":\"session_start\""));
+        assert!(b1.contains("\"type\":\"equip_attempt\"") && b1.contains("spacesuit_locked_105per"));
+        assert!(b1.contains("\"type\":\"dialogue_node\"") && b1.contains("101atton"));
+        assert!(b1.contains("\"type\":\"warning\"") && b1.contains("overheat"));
+
+        let audit = summarize_crit_audit_from_jsonl(&b2);
+        assert_eq!(audit.total_strikes, 20);
+        assert_eq!(audit.total_hits, 13);
+        assert_eq!(audit.total_crits, 1);
+        assert!((audit.crit_rate_all() - 0.05).abs() < 1e-4, "Starter unarmed crit rate must be 5%");
+        assert!(b2.contains("\"modifiers\":[{\"label\":\"STR\""));
+
+        // 2. Live PerfTelemetry integration: global helpers & AssetIntegrity mismatches route into session log!
+        let perf_path = dir.join("perf.jsonl");
+        let session_path: PathBuf;
+        {
+            let mut pt = PerfTelemetry::with_config_and_session_dir(
+                perf_path.clone(),
+                Some(dir.clone()),
+                true,
+                false,
+                25.0,
+                60.0,
+            );
+            session_path = pt.session_log_path().expect("session log active").to_path_buf();
+            record_equip_attempt(EquipAttemptEvent {
+                actor: "exile".into(),
+                slot: "right_hand".into(),
+                item_resref: "w_blaste_01".into(),
+                action: "equip".into(),
+                allowed: true,
+                refusal_reason: String::new(),
+                module: "101per".into(),
+            });
+            pt.record_asset_integrity(AssetIntegrityReport {
+                module: "101per".into(),
+                reason: "load".into(),
+                mounted_pbr_templates: 1,
+                pbr_vram_mb: 10.0,
+                placeable_count: 2,
+                pbr_matched_placeables: 1,
+                mismatches: vec![PlaceableMismatch {
+                    instance_idx: 0,
+                    object_id: None,
+                    model_name: "a".into(),
+                    placed_template: "a".into(),
+                    resolved_pbr_key: "b".into(),
+                    position: [0.0; 3],
+                }],
+            });
+            pt.flush_and_shutdown();
+        }
+        let b3 = fs::read_to_string(&session_path).expect("read perf-backed session log");
+        assert!(b3.contains("\"type\":\"equip_attempt\"") && b3.contains("w_blaste_01"));
+        assert!(b3.contains("\"type\":\"warning\"") && b3.contains("pbr_mismatch"));
+
+        // 3. UTC compact timestamp format sanity (2027-01-01 00:00:00 UTC = 1798761600).
+        assert_eq!(format_utc_timestamp_compact(1_798_761_600), "20270101_000000");
+
+        // 4. Adversarial serialization: quotes/newlines/NaN never panic or break single-line JSONL.
+        let weird = serialize_playtest_event_jsonl(
+            42,
+            &PlaytestEvent::CombatStrike(CombatStrikeEvent {
+                attacker: "exile\"\\bad\n".into(),
+                crit_mult: f32::NAN,
+                ..Default::default()
+            }),
+        );
+        assert!(!weird.contains('\n') && !weird.contains("NaN") && weird.contains("\\\""));
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

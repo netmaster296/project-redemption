@@ -1249,7 +1249,7 @@ impl ActiveStyle {
                 art_subtitle: "High-Crit Precision Weaver Aim & Deadeye Killshots",
                 superpower: "1.14x Ranged Dmg, +4 Accuracy, +14% Crit, 2.35x Headshot Crit & Instant [Y] Sniper Shot",
                 restriction: "Deliberate 0.76x aimed draw & -2 Crowd Defense",
-                single_style_tip: "Plant your feet for pinpoint shots — tap [Y] for piercing Deadeye killshots & crit stuns",
+                single_style_tip: "Plant your feet for pinpoint shots -- tap [Y] for piercing Deadeye killshots & crit stuns",
                 tempo: 0.76,
                 atk_bonus: 4,
                 atk_vs_saber_bonus: 0,
@@ -1308,7 +1308,7 @@ impl ActiveStyle {
             // ---------------- Non-Jedi Melee Disciplines ----------------
             Self::NonJediMelee(NonJediDiscipline::VanguardPower) => StyleDescriptor {
                 name: "MELEE // VANGUARD POWER",
-                art_subtitle: "Heavy Damage Build — Guard-Crushing Cleaves",
+                art_subtitle: "Heavy Damage Build -- Guard-Crushing Cleaves",
                 superpower: "+32% Raw Damage, +6 Flat Dmg, 1.75x Guard Crush, Heavy Knockback & -28% Posture Drain",
                 restriction: "Deliberate 0.80x weighty swings; trades speed for devastating impact",
                 single_style_tip: "Shatter shields and guards in heavy cleaves with massive raw damage per blow",
@@ -1338,7 +1338,7 @@ impl ActiveStyle {
             },
             Self::NonJediMelee(NonJediDiscipline::SkirmisherFlurry) => StyleDescriptor {
                 name: "MELEE // SKIRMISHER FLURRY",
-                art_subtitle: "Fast Attack Build — Blazing Multi-Strike Flurry",
+                art_subtitle: "Fast Attack Build -- Blazing Multi-Strike Flurry",
                 superpower: "1.24x Attack Speed, +1 Extra Flurry Strike per Swing, +2 Atk & +2 1v1 Def",
                 restriction: "Lighter per-hit damage (0.76x x2 strikes); shines via relentless attack speed",
                 single_style_tip: "Overwhelm enemies with blazing double-hits, fast cancels & rapid Flurry Shred",
@@ -1368,7 +1368,7 @@ impl ActiveStyle {
             },
             Self::NonJediMelee(NonJediDiscipline::DirtyDuelistCrit) => StyleDescriptor {
                 name: "MELEE // DIRTY DUELIST",
-                art_subtitle: "Crit Build — Surgical Weakpoints & Crit Stun",
+                art_subtitle: "Crit Build -- Surgical Weakpoints & Crit Stun",
                 superpower: "+16% Crit Threat, 2.40x Crit Multiplier, Crit-Triggered Stun & Precision Strikes",
                 restriction: "-1 Crowd Defense; spikes dramatically on crits, flanks & stunned foes",
                 single_style_tip: "Fish for frequent 2.40x surgical crits and stun-lock duelists on flank openings",
@@ -1457,11 +1457,414 @@ impl ActiveStyle {
 }
 
 // ============================================================================
+// 3b. 3-Layer Simultaneous Form Stacking (`LayeredStyleState`)
+// ============================================================================
+
+/// Layer 1 of [`LayeredStyleState`]: primary weapon or martial form.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum WeaponFormLayer {
+    Lightsaber(LightsaberForm),
+    Unarmed(UnarmedDiscipline),
+    Blaster(BlasterDiscipline),
+    NonJediMelee(NonJediDiscipline),
+}
+
+impl WeaponFormLayer {
+    #[inline]
+    pub const fn as_active_style(self) -> ActiveStyle {
+        match self {
+            Self::Lightsaber(f) => ActiveStyle::Lightsaber(f),
+            Self::Unarmed(d) => ActiveStyle::Unarmed(d),
+            Self::Blaster(d) => ActiveStyle::Blaster(d),
+            Self::NonJediMelee(d) => ActiveStyle::NonJediMelee(d),
+        }
+    }
+
+    #[inline]
+    pub const fn descriptor(self) -> StyleDescriptor {
+        self.as_active_style().descriptor()
+    }
+}
+
+/// Layer 2 of [`LayeredStyleState`]: optional Feat Discipline form stacking cleanly with
+/// Lightsaber Forms, Unarmed Disciplines, Non-Jedi Melee, and Blasters.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum FeatFormKind {
+    /// Power Attack / Power Blast discipline: poise shatter, flat damage, heavy-only crit burst.
+    Power,
+    /// Flurry / Rapid Shot discipline: faster tempo and extra attack cadence.
+    Flurry,
+    /// Critical Strike / Sniper Shot discipline: expanded crit threat & bounded crit mult bonus.
+    Critical,
+}
+
+impl FeatFormKind {
+    pub const ALL: [Self; 3] = [Self::Power, Self::Flurry, Self::Critical];
+
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Power => "FEAT FORM // POWER",
+            Self::Flurry => "FEAT FORM // FLURRY",
+            Self::Critical => "FEAT FORM // CRITICAL",
+        }
+    }
+
+    /// Weapon-aware display label for 3-Page Style Wheel Page 1 (`FEAT FORMS`).
+    pub const fn weapon_label(self, weapon: WeaponKind) -> &'static str {
+        match (self, weapon.is_blaster()) {
+            (Self::Power, false) => "POWER ATTACK",
+            (Self::Flurry, false) => "FLURRY",
+            (Self::Critical, false) => "CRITICAL STRIKE",
+            (Self::Power, true) => "POWER BLAST",
+            (Self::Flurry, true) => "RAPID SHOT",
+            (Self::Critical, true) => "SNIPER SHOT",
+        }
+    }
+
+    pub const fn from_non_jedi(disc: NonJediDiscipline) -> Self {
+        match disc {
+            NonJediDiscipline::VanguardPower => Self::Power,
+            NonJediDiscipline::SkirmisherFlurry => Self::Flurry,
+            NonJediDiscipline::DirtyDuelistCrit => Self::Critical,
+        }
+    }
+
+    pub const fn from_blaster(disc: BlasterDiscipline) -> Self {
+        match disc {
+            BlasterDiscipline::VanguardSuppress => Self::Power,
+            BlasterDiscipline::GunslingerFan => Self::Flurry,
+            BlasterDiscipline::MarksmanSniper => Self::Critical,
+        }
+    }
+
+    /// Returns the character's owned feat chain tier (`0..=3`) for this feat form & weapon.
+    #[inline]
+    pub const fn feat_tier_for(self, weapon: WeaponKind, passives: &ClassPassives) -> u8 {
+        if weapon.is_blaster() {
+            match self {
+                Self::Power => passives.power_blast_tier,
+                Self::Flurry => passives.rapid_shot_tier,
+                Self::Critical => passives.sniper_shot_tier,
+            }
+        } else {
+            match self {
+                Self::Power => passives.power_attack_tier,
+                Self::Flurry => passives.flurry_tier,
+                Self::Critical => passives.critical_strike_tier,
+            }
+        }
+    }
+}
+
+/// Composable 3-Layer Simultaneous Form Stack:
+/// 1. `weapon_form`: active Lightsaber Form I-VII, Unarmed Discipline, Blaster Discipline, or Melee Discipline.
+/// 2. `feat_form`: optional active Feat Form (`Power` / `Flurry` / `Critical`) gated by feat tier (`1..=3`).
+/// 3. `force_form`: optional active Force Form (`Channel` / `Affinity` / `Potency` / `Mastery`) running
+///    simultaneously with a Lightsaber or Unarmed form without mutating/replacing it!
+///
+/// Overlapping multipliers (`crit_mult`, `crit_threat_delta`, `guard_break_mult`, `fp_regen_mult`,
+/// `tempo`, `ranged_dmg_mult`) normalize cleanly with diminishing overlap so every layer stays
+/// genuinely impactful while eliminating exponential multiplier blowout.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct LayeredStyleState {
+    pub weapon_form: WeaponFormLayer,
+    pub feat_form: Option<FeatFormKind>,
+    /// Owned feat tier (`1..=3`) backing `feat_form`; clamped to `1..=3` when `feat_form.is_some()`.
+    pub feat_tier: u8,
+    pub force_form: Option<ForceFormKind>,
+}
+
+impl LayeredStyleState {
+    /// Builds a 1-layer stack containing only `weapon_form`.
+    #[inline]
+    pub const fn weapon_only(weapon_form: WeaponFormLayer) -> Self {
+        Self {
+            weapon_form,
+            feat_form: None,
+            feat_tier: 0,
+            force_form: None,
+        }
+    }
+
+    /// Converts any legacy single-slot [`ActiveStyle`] cleanly into a [`LayeredStyleState`].
+    #[inline]
+    pub const fn from_active_style(style: ActiveStyle, fallback_weapon: WeaponFormLayer) -> Self {
+        match style {
+            ActiveStyle::Lightsaber(f) => Self::weapon_only(WeaponFormLayer::Lightsaber(f)),
+            ActiveStyle::Unarmed(d) => Self::weapon_only(WeaponFormLayer::Unarmed(d)),
+            ActiveStyle::Blaster(d) => Self::weapon_only(WeaponFormLayer::Blaster(d)),
+            ActiveStyle::NonJediMelee(d) => Self::weapon_only(WeaponFormLayer::NonJediMelee(d)),
+            ActiveStyle::Force(ff) => Self {
+                weapon_form: fallback_weapon,
+                feat_form: None,
+                feat_tier: 0,
+                force_form: Some(ff),
+            },
+        }
+    }
+
+    /// Attaches an optional Feat Form layer (`tier` clamped to `1..=3`).
+    #[inline]
+    pub const fn with_feat_form(mut self, feat: FeatFormKind, tier: u8) -> Self {
+        self.feat_form = Some(feat);
+        self.feat_tier = if tier == 0 { 1 } else if tier > 3 { 3 } else { tier };
+        self
+    }
+
+    /// Attaches an optional simultaneous Force Form layer.
+    #[inline]
+    pub const fn with_force_form(mut self, force: ForceFormKind) -> Self {
+        self.force_form = Some(force);
+        self
+    }
+
+    /// Returns the primary legacy [`ActiveStyle`] for backwards-compatible HUD/animation callers.
+    #[inline]
+    pub const fn primary_active_style(self) -> ActiveStyle {
+        self.weapon_form.as_active_style()
+    }
+
+    /// Extra heavy-only critical multiplier contribution from `FeatFormKind::Power` (`0.0` on light hits!).
+    #[inline]
+    pub const fn feat_heavy_only_crit_add(self) -> f32 {
+        match self.feat_form {
+            Some(FeatFormKind::Power) => match self.feat_tier {
+                0 | 1 => 0.15,
+                2 => 0.25,
+                _ => 0.35,
+            },
+            _ => 0.0,
+        }
+    }
+
+    /// Computes the combined, normalized [`StyleDescriptor`] across all active layers without
+    /// exponential multiplier blowout!
+    pub fn combined_descriptor(self) -> StyleDescriptor {
+        let mut out = self.weapon_form.descriptor();
+
+        // Layer 2: Optional Feat Form (Power / Flurry / Critical), scaled by feat_tier (1..=3).
+        if let Some(feat) = self.feat_form {
+            let t = self.feat_tier.clamp(1, 3);
+            // Authentic KOTOR II Feat Form trade-offs (never free stacking without real AB/AC cost!):
+            // - Power Attack: -3 AB across all tiers (plus lighter guard penalty), heavy-only crit burst
+            // - Flurry: -4 AB/-4 AC (I), -2 AB/-2 AC (II), -1 AB/-1 AC (III) for faster cadence/extra APR
+            // - Critical Strike: -5 AC across all tiers, zero free flat dmg, diminishing crit overlap
+            let (
+                tempo_delta,
+                atk_delta,
+                dmg_delta,
+                crit_threat_add,
+                crit_mult_add,
+                gb_excess,
+                def_1v1_delta,
+                def_crowd_delta,
+                posture_delta,
+                apr_add,
+                ranged_excess,
+            ) = match feat {
+                FeatFormKind::Power => {
+                    let (dmg, gb, def_pen, ranged) = match t {
+                        1 => (2, 0.18f32, -2, 0.06f32),
+                        2 => (4, 0.26f32, -1, 0.10f32),
+                        _ => (6, 0.34f32, -1, 0.14f32),
+                    };
+                    (-0.06f32, -3, dmg, 0.0f32, 0.0f32, gb, def_pen, def_pen, -0.05f32, 0u8, ranged)
+                }
+                FeatFormKind::Flurry => {
+                    let (tempo, atk, def_pen, apr) = match t {
+                        1 => (0.08f32, -4, -4, 0u8),
+                        2 => (0.12f32, -2, -2, 1u8),
+                        _ => (0.15f32, -1, -1, 1u8),
+                    };
+                    (tempo, atk, 0, 0.0f32, 0.0f32, -0.05f32, def_pen, def_pen, 0.05f32, apr, 0.0f32)
+                }
+                FeatFormKind::Critical => {
+                    let (ct, cm) = match t {
+                        1 => (0.05f32, 0.15f32),
+                        2 => (0.08f32, 0.25f32),
+                        _ => (0.12f32, 0.35f32),
+                    };
+                    (0.0f32, 0, 0, ct, cm, 0.04f32, -5, -5, 0.08f32, 0u8, 0.04f32)
+                }
+            };
+
+            out.tempo = (out.tempo + tempo_delta).clamp(0.68, 1.32);
+            out.atk_bonus += atk_delta;
+            out.dmg_bonus += dmg_delta;
+            out.def_1v1 += def_1v1_delta;
+            out.def_crowd += def_crowd_delta;
+            out.bonus_apr = out.bonus_apr.saturating_add(apr_add).min(2);
+
+            // Diminishing overlap on positive crit threat so stacked crit builds stay bounded.
+            let threat_blend = if out.crit_threat_delta > 0.0 && crit_threat_add > 0.0 {
+                crit_threat_add * 0.65
+            } else {
+                crit_threat_add
+            };
+            out.crit_threat_delta = (out.crit_threat_delta + threat_blend).clamp(-0.10, 0.28);
+
+            // Normalized crit multiplier: excess over 2.0x diminishes when overlapping (never multiplies!).
+            let base_crit_excess = (out.crit_mult - 2.0).max(0.0);
+            let add_crit_excess = if base_crit_excess > 0.0 {
+                crit_mult_add * 0.50
+            } else {
+                crit_mult_add
+            };
+            out.crit_mult = (2.0 + base_crit_excess + add_crit_excess).min(3.50);
+
+            // Additive normalized guard-break & ranged multipliers (capped, zero exponential compounding).
+            let gb_blend = if out.guard_break_mult > 1.0 && gb_excess > 0.0 {
+                gb_excess * 0.70
+            } else {
+                gb_excess
+            };
+            out.guard_break_mult = (out.guard_break_mult + gb_blend).clamp(0.75, 2.05);
+            out.posture_drain_mult = (out.posture_drain_mult + posture_delta).clamp(0.50, 1.55);
+
+            let ranged_blend = if out.ranged_dmg_mult > 1.0 && ranged_excess > 0.0 {
+                ranged_excess * 0.60
+            } else {
+                ranged_excess
+            };
+            out.ranged_dmg_mult = (out.ranged_dmg_mult + ranged_blend).clamp(0.80, 1.45);
+        }
+
+        // Layer 3: Optional simultaneous Force Form (Channel / Affinity / Potency / Mastery).
+        if let Some(force) = self.force_form {
+            let f = ActiveStyle::Force(force).descriptor();
+            out.atk_bonus += f.atk_bonus;
+            out.def_1v1 += f.def_1v1;
+            out.def_crowd += f.def_crowd;
+            out.force_save_bonus += f.force_save_bonus;
+            out.force_dmg_flat += f.force_dmg_flat;
+            out.opp_force_save_delta += f.opp_force_save_delta;
+            out.fp_siphon_on_hit += f.fp_siphon_on_hit;
+            out.posture_drain_mult =
+                (out.posture_drain_mult + (f.posture_drain_mult - 1.0)).clamp(0.50, 1.55);
+
+            // Normalized FP regen: Niman (3.0x) + Affinity (6.0x) blends cleanly (6.70x) instead of 18x!
+            let hi_fp = out.fp_regen_mult.max(f.fp_regen_mult);
+            let lo_fp = out.fp_regen_mult.min(f.fp_regen_mult);
+            out.fp_regen_mult = if lo_fp > 1.0 {
+                hi_fp + (lo_fp - 1.0) * 0.35
+            } else {
+                hi_fp
+            };
+
+            out.force_dmg_mult =
+                (1.0 + (out.force_dmg_mult - 1.0) + (f.force_dmg_mult - 1.0)).clamp(0.80, 1.45);
+            out.force_cost_mult =
+                (1.0 + (out.force_cost_mult - 1.0) + (f.force_cost_mult - 1.0)).clamp(0.75, 1.40);
+            out.force_dur_mult = out.force_dur_mult.max(f.force_dur_mult);
+        }
+
+        out
+    }
+}
+
+/// Validates all 3 layers of [`LayeredStyleState`] against `(weapon_kind, eligibility, passives)`.
+pub fn can_use_layered_style(
+    layered: &LayeredStyleState,
+    weapon_kind: WeaponKind,
+    eligibility: &FormEligibility,
+    passives: &ClassPassives,
+) -> Result<(), &'static str> {
+    can_use_style(layered.weapon_form.as_active_style(), weapon_kind, eligibility)?;
+    if let Some(feat) = layered.feat_form {
+        if feat.feat_tier_for(weapon_kind, passives) == 0 {
+            return Err("Feat Form requires at least Tier I of the matching combat feat chain");
+        }
+    }
+    if let Some(force) = layered.force_form {
+        can_use_style(ActiveStyle::Force(force), weapon_kind, eligibility)?;
+    }
+    Ok(())
+}
+
+// ============================================================================
 // 4. Authentic KOTOR II Form Unlock & Gating Engine (`FormEligibility`)
 // ============================================================================
 
+/// Earned unarmed martial arts progression inputs (feats + live combat milestones).
+///
+/// A fresh Lv1 Exile starts with **ONLY `UnarmedDiscipline::EchaniBoxing` unlocked**;
+/// `WingChunCenterline`, `TempestCapoeira`, and `TerasKasiEightLimbs` unlock through
+/// Unarmed Specialist tiers, Cantina Brawler, Echani Strike, Handmaiden sparring bouts,
+/// the `207tel` Underground Boxing Ring, or the Mandalorian Battle Circle!
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UnarmedMilestones {
+    /// Unarmed Specialist tier (`0..=8`: Jedi auto-progression at L2,6,10,14,18,22,26,30 or feats).
+    pub unarmed_specialist_tier: u8,
+    /// Echani Strike feat rank (`0..=3`: feats `0xd1..=0xd3`).
+    pub echani_strike_tier: u8,
+    /// Project Redemption `Cantina Brawler` feat (`0x10e`).
+    pub has_cantina_brawler: bool,
+    /// Completed Handmaiden (Brianna) Ebon Hawk sparring bouts (`0..=3`).
+    pub handmaiden_sparring_tier: u8,
+    /// Completed `207tel` Underground Boxing Ring / Dojo bouts (`0..=3`).
+    pub telos_boxing_ring_tier: u8,
+    /// Completed Dxun Mandalorian Battle Circle trial.
+    pub battle_circle_completed: bool,
+}
+
+/// Decoded boolean mask of all 4 Unarmed Martial Arts disciplines unlocked by a character.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct UnlockedUnarmedSet {
+    /// Indexed by `UnarmedDiscipline::ALL` (`0=Echani, 1=WingChun, 2=Capoeira, 3=TerasKasi`).
+    pub disciplines: [bool; 4],
+}
+
+impl Default for UnlockedUnarmedSet {
+    /// Starter Exile begins with ONLY `UnarmedDiscipline::EchaniBoxing` unlocked!
+    fn default() -> Self {
+        Self {
+            disciplines: [true, false, false, false],
+        }
+    }
+}
+
+impl UnlockedUnarmedSet {
+    #[inline]
+    pub const fn from_milestones(m: UnarmedMilestones) -> Self {
+        let wing_chun = m.unarmed_specialist_tier >= 2
+            || m.has_cantina_brawler
+            || m.echani_strike_tier >= 2
+            || m.handmaiden_sparring_tier >= 1
+            || m.telos_boxing_ring_tier >= 1
+            || m.battle_circle_completed;
+        let capoeira = m.unarmed_specialist_tier >= 4
+            || (m.has_cantina_brawler
+                && (m.unarmed_specialist_tier >= 2
+                    || m.echani_strike_tier >= 2
+                    || m.handmaiden_sparring_tier >= 1
+                    || m.telos_boxing_ring_tier >= 1))
+            || m.echani_strike_tier >= 3
+            || m.handmaiden_sparring_tier >= 2
+            || m.telos_boxing_ring_tier >= 2
+            || m.battle_circle_completed;
+        let teras_kasi = m.unarmed_specialist_tier >= 6
+            || (m.has_cantina_brawler && m.unarmed_specialist_tier >= 4)
+            || m.handmaiden_sparring_tier >= 3
+            || m.telos_boxing_ring_tier >= 3
+            || m.battle_circle_completed;
+        Self {
+            disciplines: [true, wing_chun, capoeira, teras_kasi],
+        }
+    }
+
+    #[inline]
+    pub const fn has(&self, disc: UnarmedDiscipline) -> bool {
+        self.disciplines[match disc {
+            UnarmedDiscipline::EchaniBoxing => 0,
+            UnarmedDiscipline::WingChunCenterline => 1,
+            UnarmedDiscipline::TempestCapoeira => 2,
+            UnarmedDiscipline::TerasKasiEightLimbs => 3,
+        }]
+    }
+}
+
 /// Inputs determining exact KOTOR II Tier 1 (Jedi L11..14), Tier 2 (Jedi Masters 1..3),
-/// and savegame spell-table (`0x102..=0x10c`) form eligibility.
+/// earned Unarmed martial-arts progression, and savegame spell-table (`0x102..=0x10c`) form eligibility.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FormEligibility {
     pub base_class: KotorClass,
@@ -1474,12 +1877,14 @@ pub struct FormEligibility {
     ///
     /// Enables authentic KOTOR II multiclass hybrids (e.g., Consular 15 -> Marauder 15 with
     /// `masters_before_prestige = 1`, `masters_completed = 3`, DS `< 50` learns Force Potency
-    /// from Master 1 + Ataru & Juyo from Masters 2–3!).
+    /// from Master 1 + Ataru & Juyo from Masters 2-3!).
     pub masters_before_prestige: u8,
     /// Character alignment (`0` = pure Dark Side, `50` = Neutral, `100` = pure Light Side).
     pub alignment: u8,
     /// Explicit form spells already present in the sim's known-spell list (`0x102..=0x10c`).
     pub known_form_spells: Vec<u16>,
+    /// Earned unarmed discipline milestones & feat progression (defaults to Echani Boxing only at Lv1!).
+    pub unarmed_milestones: UnarmedMilestones,
 }
 
 /// Decoded boolean mask of all 7 Lightsaber Forms and 4 Force Forms unlocked by a character.
@@ -1568,6 +1973,14 @@ impl FormEligibility {
         alignment: u8,
         known_form_spells: &[u16],
     ) -> Self {
+        let auto_unarmed_tier = if (base_class.is_jedi()
+            || matches!(prestige_class, Some(p) if p.is_jedi()))
+            && jedi_level >= 2
+        {
+            (((jedi_level - 2) / 4) + 1).min(8)
+        } else {
+            0
+        };
         Self {
             base_class,
             prestige_class,
@@ -1576,7 +1989,72 @@ impl FormEligibility {
             masters_before_prestige: masters_before_prestige.min(masters_completed.min(3)),
             alignment: alignment.min(100),
             known_form_spells: known_form_spells.to_vec(),
+            unarmed_milestones: UnarmedMilestones {
+                unarmed_specialist_tier: auto_unarmed_tier,
+                ..UnarmedMilestones::default()
+            },
         }
+    }
+
+    /// Applies explicit unarmed combat milestones (Handmaiden sparring, `207tel` Boxing Ring,
+    /// Dxun Battle Circle, etc.), keeping the highest tier across feats and class progression.
+    pub fn with_unarmed_milestones(mut self, milestones: UnarmedMilestones) -> Self {
+        self.unarmed_milestones.unarmed_specialist_tier = self
+            .unarmed_milestones
+            .unarmed_specialist_tier
+            .max(milestones.unarmed_specialist_tier.min(8));
+        self.unarmed_milestones.echani_strike_tier = self
+            .unarmed_milestones
+            .echani_strike_tier
+            .max(milestones.echani_strike_tier.min(3));
+        self.unarmed_milestones.has_cantina_brawler |= milestones.has_cantina_brawler;
+        self.unarmed_milestones.handmaiden_sparring_tier = self
+            .unarmed_milestones
+            .handmaiden_sparring_tier
+            .max(milestones.handmaiden_sparring_tier.min(3));
+        self.unarmed_milestones.telos_boxing_ring_tier = self
+            .unarmed_milestones
+            .telos_boxing_ring_tier
+            .max(milestones.telos_boxing_ring_tier.min(3));
+        self.unarmed_milestones.battle_circle_completed |= milestones.battle_circle_completed;
+        self
+    }
+
+    /// Extracts Unarmed Specialist I-VIII, Echani Strike I-III, and Cantina Brawler (`0x10e`)
+    /// feats into [`Self::unarmed_milestones`].
+    pub fn with_feats(mut self, feats: &[u16]) -> Self {
+        let mut feat_unarmed = 0u8;
+        for (i, fid) in (feat_id::UNARMED_SPECIALIST_1..=feat_id::UNARMED_SPECIALIST_8).enumerate() {
+            if feats.contains(&fid) {
+                feat_unarmed = (i as u8) + 1;
+            }
+        }
+        let echani = if feats.contains(&feat_id::ECHANI_STRIKE_3) {
+            3
+        } else if feats.contains(&feat_id::ECHANI_STRIKE_2) {
+            2
+        } else if feats.contains(&feat_id::ECHANI_STRIKE_1) {
+            1
+        } else {
+            0
+        };
+        self.unarmed_milestones.unarmed_specialist_tier =
+            self.unarmed_milestones.unarmed_specialist_tier.max(feat_unarmed);
+        self.unarmed_milestones.echani_strike_tier =
+            self.unarmed_milestones.echani_strike_tier.max(echani);
+        self.unarmed_milestones.has_cantina_brawler |= feats.contains(&feat_id::CANTINA_BRAWLER);
+        self
+    }
+
+    /// Computes which of the 4 Unarmed Martial Arts disciplines are unlocked for this character.
+    #[inline]
+    pub const fn unlocked_unarmed(&self) -> UnlockedUnarmedSet {
+        UnlockedUnarmedSet::from_milestones(self.unarmed_milestones)
+    }
+
+    #[inline]
+    pub const fn has_unarmed_discipline(&self, disc: UnarmedDiscipline) -> bool {
+        self.unlocked_unarmed().has(disc)
     }
 
     /// True if either `base_class` or `prestige_class` is Force-sensitive (`KotorClass::is_jedi`).
@@ -1720,8 +2198,11 @@ impl FormEligibility {
         }
 
         if weapon.is_unarmed() {
+            let unarmed = self.unlocked_unarmed();
             for disc in UnarmedDiscipline::ALL {
-                out.push(ActiveStyle::Unarmed(disc));
+                if unarmed.has(disc) {
+                    out.push(ActiveStyle::Unarmed(disc));
+                }
             }
         } else if weapon.is_blaster() {
             for disc in BlasterDiscipline::ALL {
@@ -1799,9 +2280,12 @@ pub fn can_use_style(
             }
             Ok(())
         }
-        ActiveStyle::Unarmed(_) => {
+        ActiveStyle::Unarmed(disc) => {
             if !weapon_kind.is_unarmed() {
                 return Err("Unarmed martial arts disciplines require empty hands");
+            }
+            if !eligibility.has_unarmed_discipline(disc) {
+                return Err("Unarmed discipline is not yet unlocked via feats or martial milestones");
             }
             Ok(())
         }
@@ -3003,16 +3487,49 @@ pub struct BalancedStrikeOutput {
     pub crit_stun_dc: i32,
 }
 
+/// Returns the Heavy / Power Attack critical multiplier bonus (`+1.0x`), strictly gated to actual
+/// Heavy or Power Attack swings (`0.0` on light strikes -- even inside heavy/power styles like
+/// Teras Kasi or Vanguard Power!).
+#[inline]
+pub const fn power_attack_crit_bonus(is_heavy_or_power_attack: bool) -> f32 {
+    if is_heavy_or_power_attack { 1.0 } else { 0.0 }
+}
+
 /// Additive + Crit Burst strike calculator replacing runaway `9.66x` multiplicative compounding.
 ///
 /// Formula:
 /// - `additive_mult = 1.0 + combo_delta + guard_break_bonus + flank_bonus + (zone.damage_mult - 1.0)`
-/// - `crit_mult = style.crit_mult + (1.0 if heavy/power_attack) + int_weakpoint_crit_mult_bonus`
+/// - `crit_mult = style.crit_mult + (1.0 ONLY when is_heavy_or_power_attack) + int_weakpoint_crit_mult_bonus`
 /// - `raw = base_damage * additive_mult * (crit_mult if is_crit else 1.0) + flat_bonuses + sneak_attack`
 /// - Mitigated cleanly by percentage DR and reworked Energy Resistance (Energy/Blaster only).
 /// - Blocked Heavy strikes deal **`1.65x`** posture damage scaled by STR & Style guard-break (NEVER instant `= enemy.guard`!).
 pub fn compute_balanced_strike(input: &BalancedStrikeInput) -> BalancedStrikeOutput {
-    let desc = input.style.descriptor();
+    compute_balanced_strike_with_descriptor(input, input.style.descriptor(), 0.0)
+}
+
+/// Computes a balanced strike using a 3-layer simultaneous [`LayeredStyleState`] (Weapon/Martial Form
+/// + optional Feat Form + optional Force Form) with bounded, normalized crit & posture scaling.
+///
+/// `FeatFormKind::Power`'s extra crit burst applies ONLY on actual Heavy / Power Attacks
+/// (`input.is_heavy_or_power_attack == true`), NEVER on light strikes!
+pub fn compute_balanced_strike_layered(
+    input: &BalancedStrikeInput,
+    layered: &LayeredStyleState,
+) -> BalancedStrikeOutput {
+    let desc = layered.combined_descriptor();
+    let feat_heavy_crit = if input.is_heavy_or_power_attack {
+        layered.feat_heavy_only_crit_add()
+    } else {
+        0.0
+    };
+    compute_balanced_strike_with_descriptor(input, desc, feat_heavy_crit)
+}
+
+fn compute_balanced_strike_with_descriptor(
+    input: &BalancedStrikeInput,
+    desc: StyleDescriptor,
+    extra_heavy_only_crit: f32,
+) -> BalancedStrikeOutput {
     let zone = input.hit_zone.modifiers();
 
     // Additive multiplier stack (bounded, transparent, no 9.66x exponential blowout).
@@ -3030,11 +3547,17 @@ pub fn compute_balanced_strike(input: &BalancedStrikeInput) -> BalancedStrikeOut
         + ranged_delta)
         .max(0.25);
 
-    // Effective critical multiplier (e.g. Shien 3.0x -> 4.0x on Power Attack + INT weakpoint bonus).
-    let power_crit_add = if input.is_heavy_or_power_attack { 1.0 } else { 0.0 };
+    // Effective critical multiplier: `+1.0x` Heavy/Power crit bonus applies strictly on actual
+    // Heavy/Power Attacks (NEVER on light strikes in power styles!), capped safely at `4.60x`.
+    let power_crit_add = power_attack_crit_bonus(input.is_heavy_or_power_attack)
+        + if input.is_heavy_or_power_attack {
+            extra_heavy_only_crit.max(0.0)
+        } else {
+            0.0
+        };
     let int_weakpoint_add = int_weakpoint_crit_mult_bonus(input.int_score, input.hit_zone, input.is_flank);
     let effective_crit_mult = if input.is_crit {
-        desc.crit_mult + power_crit_add + int_weakpoint_add
+        (desc.crit_mult + power_crit_add + int_weakpoint_add).min(4.60)
     } else {
         1.0
     };
@@ -3633,7 +4156,8 @@ impl ClassBuildProfile {
         a.saturating_add(b)
     }
 
-    /// Builds exact KOTOR II [`FormEligibility`] for this build profile.
+    /// Builds exact KOTOR II [`FormEligibility`] for this build profile, including feat-driven
+    /// Unarmed Martial Arts discipline unlocks.
     pub fn eligibility(&self) -> FormEligibility {
         FormEligibility::new(
             self.base_class,
@@ -3644,6 +4168,52 @@ impl ClassBuildProfile {
             self.alignment,
             &self.known_form_spells,
         )
+        .with_feats(&self.feats)
+    }
+
+    /// Builds a legal default 3-layer [`LayeredStyleState`] for this profile (automatically
+    /// pairing its primary weapon/martial form with an owned Feat Form and unlocked Force Form).
+    pub fn default_layered_style(&self) -> LayeredStyleState {
+        let elig = self.eligibility();
+        let passives = self.passives();
+        let fallback_weapon = match elig.default_style_for(self.weapon_kind) {
+            ActiveStyle::Lightsaber(f) => WeaponFormLayer::Lightsaber(f),
+            ActiveStyle::Unarmed(d) => WeaponFormLayer::Unarmed(d),
+            ActiveStyle::Blaster(d) => WeaponFormLayer::Blaster(d),
+            ActiveStyle::NonJediMelee(d) => WeaponFormLayer::NonJediMelee(d),
+            ActiveStyle::Force(_) => WeaponFormLayer::Unarmed(UnarmedDiscipline::EchaniBoxing),
+        };
+        let mut layered = LayeredStyleState::from_active_style(self.default_style, fallback_weapon);
+        if let Some((feat, tier)) = [
+            (FeatFormKind::Power, FeatFormKind::Power.feat_tier_for(self.weapon_kind, &passives)),
+            (FeatFormKind::Critical, FeatFormKind::Critical.feat_tier_for(self.weapon_kind, &passives)),
+            (FeatFormKind::Flurry, FeatFormKind::Flurry.feat_tier_for(self.weapon_kind, &passives)),
+        ]
+        .into_iter()
+        .filter(|&(_, t)| t > 0)
+        .max_by_key(|&(_, t)| t)
+        {
+            layered = layered.with_feat_form(feat, tier);
+        }
+        if layered.force_form.is_none() && elig.is_jedi() {
+            for preferred in [
+                ForceFormKind::Mastery,
+                ForceFormKind::Potency,
+                ForceFormKind::Affinity,
+                ForceFormKind::Channel,
+            ] {
+                if elig.has_force_form(preferred) {
+                    layered = layered.with_force_form(preferred);
+                    break;
+                }
+            }
+        }
+        layered
+    }
+
+    /// Validates a 3-layer [`LayeredStyleState`] against this profile's weapon, forms, and feats.
+    pub fn can_use_layered_style(&self, layered: &LayeredStyleState) -> Result<(), &'static str> {
+        can_use_layered_style(layered, self.weapon_kind, &self.eligibility(), &self.passives())
     }
 
     /// Computes authentic derived [`ClassPassives`] for this build profile (honoring live
@@ -5213,5 +5783,375 @@ mod tests {
         assert_eq!(ab.str_score, profile.base_abilities.str_score);
         let p_und = profile.passives();
         assert_eq!((p_und.alignment_mastery_bonus.int_bonus, p_und.alignment_mastery_bonus.cha_bonus), (3, 3));
+    }
+
+    #[test]
+    fn earned_unarmed_progression_starts_with_echani_only_and_unlocks_via_feats_or_milestones() {
+        // 1. Fresh Lv 1-5 Exile (Jedi or Non-Jedi, 0 feats, 0 milestones): ONLY EchaniBoxing unlocked!
+        for (cls, lvl) in [
+            (KotorClass::JediGuardian, 1u8),
+            (KotorClass::JediConsular, 3),
+            (KotorClass::JediSentinel, 5),
+            (KotorClass::Soldier, 10),
+            (KotorClass::Scoundrel, 20),
+        ] {
+            let elig = FormEligibility::new(cls, None, if cls.is_jedi() { lvl } else { 0 }, 0, 0, 50, &[]);
+            assert!(elig.has_unarmed_discipline(UnarmedDiscipline::EchaniBoxing));
+            assert!(!elig.has_unarmed_discipline(UnarmedDiscipline::WingChunCenterline));
+            assert!(!elig.has_unarmed_discipline(UnarmedDiscipline::TempestCapoeira));
+            assert!(!elig.has_unarmed_discipline(UnarmedDiscipline::TerasKasiEightLimbs));
+            assert_eq!(
+                elig.available_styles(WeaponKind::Unarmed),
+                vec![ActiveStyle::Unarmed(UnarmedDiscipline::EchaniBoxing)]
+            );
+            assert!(can_use_style(
+                ActiveStyle::Unarmed(UnarmedDiscipline::TerasKasiEightLimbs),
+                WeaponKind::Unarmed,
+                &elig
+            )
+            .is_err());
+        }
+
+        // 2. Unlock via Handmaiden sparring tiers (1 -> Wing Chun, 2 -> Capoeira, 3 -> Teras Kasi).
+        let base = FormEligibility::new(KotorClass::JediSentinel, None, 3, 0, 0, 50, &[]);
+        let sp1 = base.clone().with_unarmed_milestones(UnarmedMilestones {
+            handmaiden_sparring_tier: 1,
+            ..Default::default()
+        });
+        assert!(sp1.has_unarmed_discipline(UnarmedDiscipline::WingChunCenterline));
+        assert!(!sp1.has_unarmed_discipline(UnarmedDiscipline::TempestCapoeira));
+        assert!(!sp1.has_unarmed_discipline(UnarmedDiscipline::TerasKasiEightLimbs));
+
+        let sp2 = base.clone().with_unarmed_milestones(UnarmedMilestones {
+            handmaiden_sparring_tier: 2,
+            ..Default::default()
+        });
+        assert!(sp2.has_unarmed_discipline(UnarmedDiscipline::TempestCapoeira));
+        assert!(!sp2.has_unarmed_discipline(UnarmedDiscipline::TerasKasiEightLimbs));
+
+        let sp3 = base.clone().with_unarmed_milestones(UnarmedMilestones {
+            handmaiden_sparring_tier: 3,
+            ..Default::default()
+        });
+        assert!(sp3.has_unarmed_discipline(UnarmedDiscipline::TerasKasiEightLimbs));
+
+        // 3. Unlock via 207tel Boxing Ring tiers & Dxun Battle Circle.
+        let ring3 = base.clone().with_unarmed_milestones(UnarmedMilestones {
+            telos_boxing_ring_tier: 3,
+            ..Default::default()
+        });
+        for disc in UnarmedDiscipline::ALL {
+            assert!(ring3.has_unarmed_discipline(disc));
+        }
+
+        let battle_circle = base.clone().with_unarmed_milestones(UnarmedMilestones {
+            battle_circle_completed: true,
+            ..Default::default()
+        });
+        assert!(battle_circle.has_unarmed_discipline(UnarmedDiscipline::TerasKasiEightLimbs));
+
+        // 4. Unlock via Feats (Cantina Brawler + Unarmed Specialist tiers).
+        let brawler = base.clone().with_feats(&[feat_id::CANTINA_BRAWLER]);
+        assert!(brawler.has_unarmed_discipline(UnarmedDiscipline::WingChunCenterline));
+        assert!(!brawler.has_unarmed_discipline(UnarmedDiscipline::TerasKasiEightLimbs));
+
+        let spec6 = base.with_feats(&[feat_id::UNARMED_SPECIALIST_7]);
+        assert!(spec6.has_unarmed_discipline(UnarmedDiscipline::TerasKasiEightLimbs));
+    }
+
+    #[test]
+    fn three_layer_form_stacking_combines_cleanly_without_multiplier_blowout_and_fixes_light_power_crit() {
+        // 1. Lightsaber Form (Shien) + Feat Form (Critical III) + Force Form (Potency) run simultaneously!
+        let hybrid_profile = build_preset(BuildPresetId::ConsularMarauderHybrid);
+        let hybrid_elig = hybrid_profile.eligibility();
+        let hybrid_passives = hybrid_profile.passives();
+        let stacked = LayeredStyleState::weapon_only(WeaponFormLayer::Lightsaber(LightsaberForm::Ataru))
+            .with_feat_form(FeatFormKind::Critical, hybrid_passives.critical_strike_tier)
+            .with_force_form(ForceFormKind::Potency);
+        assert!(can_use_layered_style(&stacked, WeaponKind::LightsaberSingle, &hybrid_elig, &hybrid_passives).is_ok());
+
+        let d_base = ActiveStyle::Lightsaber(LightsaberForm::Ataru).descriptor();
+        let d_stack = stacked.combined_descriptor();
+        assert!(d_stack.crit_threat_delta > d_base.crit_threat_delta, "Feat layer boosts crit threat");
+        assert!(d_stack.crit_mult > d_base.crit_mult && d_stack.crit_mult <= 3.50, "Crit mult stays bounded");
+        assert!((d_stack.force_dmg_mult - 1.30).abs() < 1e-4, "Simultaneous Force Potency applies +30% Force dmg");
+        assert!((d_stack.force_cost_mult - 1.20).abs() < 1e-4, "Force Potency +20% FP cost drawback still applies");
+        assert_eq!(d_stack.atk_bonus, d_base.atk_bonus - 2, "Critical Strike adds 0 AB while Potency applies -2 AB");
+        assert_eq!(d_stack.def_1v1, d_base.def_1v1 - 5, "Critical Strike enforces authentic KOTOR II -5 AC trade-off");
+        assert_eq!(d_stack.def_crowd, d_base.def_crowd - 5, "Critical Strike enforces authentic -5 crowd AC trade-off");
+        assert_eq!(FeatFormKind::Power.weapon_label(WeaponKind::Unarmed), "POWER ATTACK");
+        assert_eq!(FeatFormKind::Power.weapon_label(WeaponKind::BlasterRifle), "POWER BLAST");
+        assert_eq!(FeatFormKind::Flurry.weapon_label(WeaponKind::BlasterPistol), "RAPID SHOT");
+        assert_eq!(FeatFormKind::Critical.weapon_label(WeaponKind::BlasterRifle), "SNIPER SHOT");
+
+        // 2. Niman (3.0x FP regen) + Force Affinity (6.0x FP regen) normalizes to 6.70x (NEVER 18.0x!).
+        let niman_aff = LayeredStyleState::weapon_only(WeaponFormLayer::Lightsaber(LightsaberForm::Niman))
+            .with_force_form(ForceFormKind::Affinity);
+        let d_na = niman_aff.combined_descriptor();
+        assert!((d_na.fp_regen_mult - 6.70).abs() < 1e-4, "Expected 6.70x normalized FP regen, got {}", d_na.fp_regen_mult);
+        assert!((d_na.fp_siphon_on_hit - 6.0).abs() < 1e-4);
+        assert!((d_na.saber_to_force_cost_mult - 0.85).abs() < 1e-4);
+
+        // 3. Shien (3.0x crit) + Critical III (+0.35x) normalizes overlapping excess (3.175x, NEVER 3.0 * 1.35 = 4.05x!).
+        let shien_crit = LayeredStyleState::weapon_only(WeaponFormLayer::Lightsaber(LightsaberForm::Shien))
+            .with_feat_form(FeatFormKind::Critical, 3);
+        let d_sc = shien_crit.combined_descriptor();
+        assert!((d_sc.crit_mult - 3.175).abs() < 1e-4, "Expected 3.175x normalized crit mult, got {}", d_sc.crit_mult);
+
+        // 4. Unarmed Form (EchaniBoxing) + Feat Form (Flurry) + Force Form (Channel) stacks legally for Jedi!
+        let early_jedi_elig = FormEligibility::new(KotorClass::JediConsular, None, 12, 0, 0, 50, &[]);
+        let early_passives = ClassPassives::compute(
+            KotorClass::JediConsular,
+            12,
+            None,
+            0,
+            50,
+            &[feat_id::FLURRY],
+        );
+        let unarmed_stack = LayeredStyleState::weapon_only(WeaponFormLayer::Unarmed(UnarmedDiscipline::EchaniBoxing))
+            .with_feat_form(FeatFormKind::Flurry, 1)
+            .with_force_form(ForceFormKind::Channel);
+        assert!(can_use_layered_style(&unarmed_stack, WeaponKind::Unarmed, &early_jedi_elig, &early_passives).is_ok());
+
+        // Without owning the feat chain, Feat Form is rejected!
+        let no_feat_passives = ClassPassives::compute(KotorClass::JediConsular, 12, None, 0, 50, &[]);
+        assert!(can_use_layered_style(&unarmed_stack, WeaponKind::Unarmed, &early_jedi_elig, &no_feat_passives).is_err());
+
+        // 5. Light strikes in power styles (TerasKasi / VanguardPower / Power Feat Form) MUST NOT
+        //    receive the +1.0x Heavy/Power Attack crit multiplier!
+        let light_tk = compute_balanced_strike(&BalancedStrikeInput {
+            base_damage: 10.0,
+            flat_bonuses: 2.0,
+            combo_delta: 0.0,
+            guard_break_bonus: 0.0,
+            flank_bonus: 0.0,
+            hit_zone: HitZone::Torso,
+            style: ActiveStyle::Unarmed(UnarmedDiscipline::TerasKasiEightLimbs),
+            damage_kind: DamageKind::PhysicalMelee,
+            str_score: 14,
+            int_score: 10,
+            is_crit: true,
+            is_heavy_or_power_attack: false,
+            is_flank: false,
+            is_target_debilitated: false,
+            is_attacker_stealthed: false,
+            sneak_attack_dice: 0,
+            sneak_attack_roll_override: None,
+            critical_strike_tier: 0,
+            attacker_level: 3,
+            base_posture_damage: 14.0,
+            is_blocked_by_target: false,
+            target_dr_pct: 0.0,
+            target_energy_res_tier: 0,
+        });
+        assert!(
+            (light_tk.effective_crit_mult - 2.5).abs() < 1e-4,
+            "Light strike in Teras Kasi must use base 2.5x crit (NO +1.0x heavy bonus!), got {}",
+            light_tk.effective_crit_mult
+        );
+
+        let heavy_tk = compute_balanced_strike(&BalancedStrikeInput {
+            base_damage: 10.0,
+            flat_bonuses: 2.0,
+            combo_delta: 0.0,
+            guard_break_bonus: 0.0,
+            flank_bonus: 0.0,
+            hit_zone: HitZone::Torso,
+            style: ActiveStyle::Unarmed(UnarmedDiscipline::TerasKasiEightLimbs),
+            damage_kind: DamageKind::PhysicalMelee,
+            str_score: 14,
+            int_score: 10,
+            is_crit: true,
+            is_heavy_or_power_attack: true,
+            is_flank: false,
+            is_target_debilitated: false,
+            is_attacker_stealthed: false,
+            sneak_attack_dice: 0,
+            sneak_attack_roll_override: None,
+            critical_strike_tier: 0,
+            attacker_level: 3,
+            base_posture_damage: 28.0,
+            is_blocked_by_target: false,
+            target_dr_pct: 0.0,
+            target_energy_res_tier: 0,
+        });
+        assert!(
+            (heavy_tk.effective_crit_mult - 3.5).abs() < 1e-4,
+            "Actual Heavy/Power strike in Teras Kasi gets +1.0x (3.5x), got {}",
+            heavy_tk.effective_crit_mult
+        );
+
+        // Layered Power Feat Form also gates its extra crit burst strictly to Heavy/Power Attacks!
+        let echani_power = LayeredStyleState::weapon_only(WeaponFormLayer::Unarmed(UnarmedDiscipline::EchaniBoxing))
+            .with_feat_form(FeatFormKind::Power, 3);
+        let layered_light = compute_balanced_strike_layered(
+            &BalancedStrikeInput {
+                base_damage: 8.0,
+                flat_bonuses: 2.0,
+                combo_delta: 0.0,
+                guard_break_bonus: 0.0,
+                flank_bonus: 0.0,
+                hit_zone: HitZone::Torso,
+                style: ActiveStyle::Unarmed(UnarmedDiscipline::EchaniBoxing),
+                damage_kind: DamageKind::PhysicalMelee,
+                str_score: 14,
+                int_score: 10,
+                is_crit: true,
+                is_heavy_or_power_attack: false,
+                is_flank: false,
+                is_target_debilitated: false,
+                is_attacker_stealthed: false,
+                sneak_attack_dice: 0,
+                sneak_attack_roll_override: None,
+                critical_strike_tier: 0,
+                attacker_level: 3,
+                base_posture_damage: 14.0,
+                is_blocked_by_target: false,
+                target_dr_pct: 0.0,
+                target_energy_res_tier: 0,
+            },
+            &echani_power,
+        );
+        assert!(
+            (layered_light.effective_crit_mult - 2.0).abs() < 1e-4,
+            "Light strike in Echani + Power Feat Form must stay 2.0x crit, got {}",
+            layered_light.effective_crit_mult
+        );
+    }
+
+    #[test]
+    fn peragus_lv1_to_3_balance_audit_prevents_early_oneshot_and_rewards_late_mastery() {
+        // Lv2 Peragus Exile (Jedi Sentinel, STR 14 (+2), DEX 14 (+2), INT 12 (+1), Unarmed 1d4+1 avg 3.5 + Echani +2 + STR +2 = 7.5 base/flat).
+        // Mk I Mining Droid (~16 HP, AC 12), Mk II Mining Droid (~24 HP, AC 14).
+        let lv2_elig = FormEligibility::new(KotorClass::JediSentinel, None, 2, 0, 0, 50, &[]);
+        assert_eq!(
+            lv2_elig.available_styles(WeaponKind::Unarmed),
+            vec![ActiveStyle::Unarmed(UnarmedDiscipline::EchaniBoxing)],
+            "Lv2 Exile starts with ONLY EchaniBoxing (no free Teras Kasi on Peragus!)"
+        );
+
+        // Authentic single-d20 threat (20 on unarmed, +1 INT step -> 19-20 => 10% crit rate, 5% at INT 10).
+        let mut hits_int10 = 0u32;
+        let mut crits_int10 = 0u32;
+        for roll in 1..=20 {
+            let out = resolve_redeemed_d20_attack(RedeemedD20AttackInput {
+                d20_roll: roll,
+                attack_bonus: 5, // BAB 1 + STR 2 + Echani 2
+                target_ac: 14,   // Mk II AC 14
+                threat_min_d20: 20,
+            });
+            if out.is_hit() {
+                hits_int10 += 1;
+            }
+            if out.is_crit() {
+                crits_int10 += 1;
+            }
+        }
+        assert_eq!(hits_int10, 12, "Needs 9+ on d20 (12/20 = 60% hit rate vs AC 14)");
+        assert_eq!(crits_int10, 1, "Un-itemized INT 10 starter unarmed crits strictly on nat 20 (5% of swings / 8.3% of hits)");
+
+        // Compare Echani light hit & crit vs Mk II (24 HP):
+        // Normal light hit: base 3.5 + flat 4.0 = 7.5 -> 3.2 hits to kill (NEVER 1-shot!).
+        // Crit light hit: base 3.5 * 2.0 + flat 4.0 = 11.0 -> still 2-3 hits (NEVER 1-shot 24 HP Mk II!).
+        let echani_normal = compute_balanced_strike(&BalancedStrikeInput {
+            base_damage: 3.5,
+            flat_bonuses: 4.0,
+            combo_delta: 0.0,
+            guard_break_bonus: 0.0,
+            flank_bonus: 0.0,
+            hit_zone: HitZone::Torso,
+            style: ActiveStyle::Unarmed(UnarmedDiscipline::EchaniBoxing),
+            damage_kind: DamageKind::PhysicalMelee,
+            str_score: 14,
+            int_score: 10,
+            is_crit: false,
+            is_heavy_or_power_attack: false,
+            is_flank: false,
+            is_target_debilitated: false,
+            is_attacker_stealthed: false,
+            sneak_attack_dice: 0,
+            sneak_attack_roll_override: None,
+            critical_strike_tier: 0,
+            attacker_level: 2,
+            base_posture_damage: 14.0,
+            is_blocked_by_target: false,
+            target_dr_pct: 0.0,
+            target_energy_res_tier: 0,
+        });
+        let echani_crit = compute_balanced_strike(&BalancedStrikeInput {
+            base_damage: 3.5,
+            flat_bonuses: 4.0,
+            combo_delta: 0.0,
+            guard_break_bonus: 0.0,
+            flank_bonus: 0.0,
+            hit_zone: HitZone::Torso,
+            style: ActiveStyle::Unarmed(UnarmedDiscipline::EchaniBoxing),
+            damage_kind: DamageKind::PhysicalMelee,
+            str_score: 14,
+            int_score: 10,
+            is_crit: true,
+            is_heavy_or_power_attack: false,
+            is_flank: false,
+            is_target_debilitated: false,
+            is_attacker_stealthed: false,
+            sneak_attack_dice: 0,
+            sneak_attack_roll_override: None,
+            critical_strike_tier: 0,
+            attacker_level: 2,
+            base_posture_damage: 14.0,
+            is_blocked_by_target: false,
+            target_dr_pct: 0.0,
+            target_energy_res_tier: 0,
+        });
+        assert!((echani_normal.final_damage - 7.5).abs() < 1e-4);
+        assert!((echani_crit.effective_crit_mult - 2.0).abs() < 1e-4);
+        assert!((echani_crit.final_damage - 11.0).abs() < 1e-4);
+        assert!(echani_crit.final_damage < 24.0, "Starter crit must NOT one-shot a 24 HP Mk II Mining Droid!");
+
+        // Lv3 Exile 3-layer check: NO Force Forms unlocked yet (Force Channel starts at Jedi L12-14!),
+        // and stacked Unarmed (EchaniBoxing) + Feat Forms enforce authentic KOTOR II trade-offs:
+        // Power Attack = -3 AB, Flurry = -4/-2/-1 AB & AC, Critical Strike = -5 AC!
+        assert!(!lv2_elig.has_force_form(ForceFormKind::Channel));
+        let lv3_power = LayeredStyleState::weapon_only(WeaponFormLayer::Unarmed(UnarmedDiscipline::EchaniBoxing))
+            .with_feat_form(FeatFormKind::Power, 1)
+            .combined_descriptor();
+        assert!((lv3_power.crit_mult - 2.0).abs() < 1e-4);
+        assert_eq!(lv3_power.dmg_bonus, 4); // Echani +2 + Power I +2
+        assert_eq!(lv3_power.atk_bonus, -1); // Echani +2 + Power Attack -3 AB
+        assert_eq!(lv3_power.def_1v1, 0); // Echani +2 + Power I -2 AC
+        assert!((lv3_power.fp_regen_mult - 1.0).abs() < 1e-4);
+
+        let lv3_flurry2 = LayeredStyleState::weapon_only(WeaponFormLayer::Unarmed(UnarmedDiscipline::EchaniBoxing))
+            .with_feat_form(FeatFormKind::Flurry, 2)
+            .combined_descriptor();
+        assert_eq!(lv3_flurry2.atk_bonus, 0); // Echani +2 + Improved Flurry -2 AB
+        assert_eq!(lv3_flurry2.def_1v1, 0); // Echani +2 + Improved Flurry -2 AC
+
+        let lv3_crit1 = LayeredStyleState::weapon_only(WeaponFormLayer::Unarmed(UnarmedDiscipline::EchaniBoxing))
+            .with_feat_form(FeatFormKind::Critical, 1)
+            .combined_descriptor();
+        assert_eq!(lv3_crit1.atk_bonus, 2); // Echani +2 + Critical Strike 0 AB
+        assert_eq!(lv3_crit1.def_1v1, -3); // Echani +2 + Critical Strike -5 AC
+        assert_eq!(lv3_crit1.dmg_bonus, 2); // Zero free flat damage inflation from Critical Strike
+        assert!((lv3_crit1.crit_mult - 2.15).abs() < 1e-4);
+
+        // Late-game Teras Kasi + Critical III stays bounded (2.675x light crit) and pays full -5 AC!
+        let tk_crit3 = LayeredStyleState::weapon_only(WeaponFormLayer::Unarmed(UnarmedDiscipline::TerasKasiEightLimbs))
+            .with_feat_form(FeatFormKind::Critical, 3)
+            .combined_descriptor();
+        assert!((tk_crit3.crit_mult - 2.675).abs() < 1e-4);
+        assert_eq!(tk_crit3.def_1v1, -5);
+        assert_eq!(tk_crit3.def_crowd, -6);
+
+        // Late-game Lv28 Weapon Master 3-layer stack (Shien + Critical III + Force Channel):
+        // Bounded 3.175x light crit (4.175x heavy Power Attack) + 3.5x FP regen + +2 Force Save + -5 AC!
+        let wm_stack = LayeredStyleState::weapon_only(WeaponFormLayer::Lightsaber(LightsaberForm::Shien))
+            .with_feat_form(FeatFormKind::Critical, 3)
+            .with_force_form(ForceFormKind::Channel);
+        let wm_desc = wm_stack.combined_descriptor();
+        assert!((wm_desc.crit_mult - 3.175).abs() < 1e-4);
+        assert!((wm_desc.fp_regen_mult - 3.5).abs() < 1e-4);
+        assert_eq!(wm_desc.force_save_bonus, 2);
+        assert_eq!(wm_desc.def_1v1, -10); // Shien -5 + Critical -5 AC (true glass-cannon trade-off!)
     }
 }
