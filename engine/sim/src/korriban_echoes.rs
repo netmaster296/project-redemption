@@ -47,6 +47,60 @@ use crate::faction_bridge::{
 use crate::script::Runner;
 
 // ====================================================================================================
+// Entry #107 Engine-Portable Pure Core (Zero KOTOR II ResRefs or Engine Globals)
+// ====================================================================================================
+
+pub mod core {
+    /// Resolution outcome for the Korriban Academy Datavault decoded from a generic bitmask.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum KorribanVaultDisposition {
+        Pending,
+        CzerkaAcquisitions,
+        ScavengerArchive,
+        ShadowSeizure,
+    }
+
+    /// Pure-Rust Korriban expedition snapshot decoupled from KOTOR II `GLOBALVARS.res`.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct KorribanArchiveState {
+        pub czerka_briefed: bool,
+        pub scavenger_briefed: bool,
+        pub disposition: KorribanVaultDisposition,
+        pub wis_cycle_done: bool,
+        pub int_cycle_done: bool,
+        pub debrief_claimed: bool,
+    }
+
+    impl KorribanArchiveState {
+        pub const fn from_mask(mask: u8) -> Self {
+            let disposition = if (mask & super::KOR_BIT_RES_CZERKA) != 0 {
+                KorribanVaultDisposition::CzerkaAcquisitions
+            } else if (mask & super::KOR_BIT_RES_ARCHIVE) != 0 {
+                KorribanVaultDisposition::ScavengerArchive
+            } else if (mask & super::KOR_BIT_RES_SHADOW) != 0 {
+                KorribanVaultDisposition::ShadowSeizure
+            } else {
+                KorribanVaultDisposition::Pending
+            };
+            Self {
+                czerka_briefed: (mask & super::KOR_BIT_CZK_BRIEF) != 0,
+                scavenger_briefed: (mask & super::KOR_BIT_SCAV_BRIEF) != 0,
+                disposition,
+                wis_cycle_done: (mask & super::KOR_BIT_WIS_CYCLE) != 0,
+                int_cycle_done: (mask & super::KOR_BIT_INT_CYCLE) != 0,
+                debrief_claimed: (mask & super::KOR_BIT_DEBRIEF_CLAIMED) != 0,
+            }
+        }
+
+        pub const fn vault_open(self) -> bool {
+            matches!(self.disposition, KorribanVaultDisposition::Pending)
+        }
+    }
+}
+
+pub use core::{KorribanArchiveState, KorribanVaultDisposition};
+
+// ====================================================================================================
 // Persistent Globals (Strictly <= 21 ASCII Bytes, Image::extended Only) & ResRefs (<= 16 Lowercase)
 // ====================================================================================================
 
@@ -905,12 +959,12 @@ pub fn build_kor_czerka_dlg() -> Dlg {
             vec![rlink(7)],
         ),
         node(
-            "[Wisdom 16] Stop pretending this is an ordinary salvage dig, Velor. You feel the Valley's cold stillness pressing at your spine -- Revan left this crucible echoing toward a hungrier dark waiting beyond Unknown Space.",
+            "[Wisdom 16] Drop the routine-dig act, Velor -- your guards are watching the ridge, not the tombs. Revan left this Academy intact because a far older threat is massing beyond Unknown Space.",
             S_A_KOR_WIS16,
             vec![rlink(5)],
         ),
         node(
-            "[Intelligence 16] Check the war damage across Korriban: Revan broke rival Sith cults yet deliberately preserved the Academy's infrastructure and war vaults. He treated Korriban as a strategic inoculation against an older empire beyond the Rim.",
+            "[Intelligence 16] Check the strike maps: Revan wiped out rival Sith cults yet spared Korriban's pads, supply vaults, and Academy. He kept this post to harden the Rim.",
             S_A_KOR_INT16,
             vec![rlink(6)],
         ),
@@ -1055,12 +1109,12 @@ pub fn build_kor_scav_dlg() -> Dlg {
             vec![rlink(7)],
         ),
         node(
-            "[Wisdom 16] Listen past the tomb whispers, Nera. Revan did not preserve Korriban out of vanity -- he left a stark crucible echoing outward because an older, hungrier choir of echoes is listening beyond Unknown Space.",
+            "[Wisdom 16] Look past the looted tombs, Nera -- you know why this valley feels wrong. Revan spared Korriban as a warning post against an older threat past Unknown Space.",
             S_A_KOR_WIS16,
             vec![rlink(5)],
         ),
         node(
-            "[Intelligence 16] Compare the Great Hyperspace War, Exar Kun's tombs, and Revan's intact Academy vaults: Revan spared Korriban's infrastructure as a brutal inoculation, trying to harden the galaxy before an external Cycle broke it.",
+            "[Intelligence 16] Cross-check Exar Kun's campaigns and Revan's intact Academy vaults. Revan preserved Korriban's logistics spine to harden the Republic before an empire struck.",
             S_A_KOR_INT16,
             vec![rlink(6)],
         ),
@@ -1131,12 +1185,11 @@ pub fn build_kor_vault_dlg() -> Dlg {
             "",
             vec![link(6, S_C_KOR_WIS16), link(7, S_C_KOR_INT16), rlink(8)],
         ),
-        // E3: WIS 16 Revan's Necessary Shadow perception inside the Academy
+        // E3: WIS 16 concrete Academy log audit (Entry #138, <= 190c Rule 13)
         node(
-            "[FORCE ECHO PERCEIVED -- REVAN'S NECESSARY SHADOW]\n\
-             Even stripped of living masters, the cracked obsidian hall hums with austere, deliberate \
-             resolve. Revan did not conquer Korriban to sit upon a throne of dust -- he tempered it \
-             against an older, colder storm gathering in Unknown Space.",
+            "[ACADEMY AUDIT -- DEMOLITION EXCLUSIONS]\n\
+             Revan's 3958 BBY purge razed rival cult shrines while sparing the landing pad, \
+             supply cisterns, and deep-Rim relay as a forward redoubt.",
             "",
             vec![
                 link(0, S_VLT_OPEN),
@@ -1149,13 +1202,11 @@ pub fn build_kor_vault_dlg() -> Dlg {
                 rlink(8),
             ],
         ),
-        // E4: INT 16 Revan's Inoculation Cycle structural proof inside the Academy
+        // E4: INT 16 concrete logistics correlation (Entry #138, <= 190c Rule 13)
         node(
-            "[HISTORICAL CADENCE VERIFIED -- THE INOCULATION STRATEGY]\n\
-             Cross-referencing Great Hyperspace War, Exar Kun, and Mandalorian War timestamps against \
-             Revan's preserved Academy supply chains reveals a stark pattern: every galactic schism \
-             fed an unseen adversary beyond the Rim. Revan spared Korriban's infrastructure to forge \
-             a hardened weapon before the Cycle could finish the Republic.",
+            "[LOGISTICS AUDIT -- INOCULATION STRATEGY]\n\
+             3996 BBY Exar Kun manifests, 3960 BBY Mandalorian routes, and Revan's ledgers \
+             show one pattern: every war drained garrisons on this Rim vector.",
             "",
             vec![
                 link(0, S_VLT_OPEN),
@@ -1196,17 +1247,17 @@ pub fn build_kor_vault_dlg() -> Dlg {
             vec![rlink(2)],
         ),
         node(
-            "[Computer Use 12 / Intelligence 16 -- Shadow Seizure] Spoof both surface relays: feed Czerka scrubbed metallurgy decoys, send Nera the historical abstracts, and extract Revan's intact Rim vectors exclusively into your Shadow Network.",
+            "[Computer Use 12 / INT 16 -- Shadow Seizure] Spoof both relays: feed Czerka dummy metallurgy, send Nera the abstracts, and pull Revan's Rim vectors into your Shadow Network.",
             S_A_VLT_SHAD,
             vec![rlink(2)],
         ),
         node(
-            "[Wisdom 16] Reach past the scorched circuits and feel the intent Revan pressed into this Academy -- why he left a crucible standing rather than reducing Korriban to slag.",
+            "[Wisdom 16] Pull Revan's 3958 BBY demolition exclusions beside the intact Rim astrogation relay -- trace why he left this Academy standing instead of glassing it.",
             S_A_KOR_WIS16,
             vec![rlink(3)],
         ),
         node(
-            "[Intelligence 16] Correlate the Academy's preserved supply ledgers against Exar Kun and the Mandalorian Wars to reconstruct Revan's strategic inoculation against Unknown Space.",
+            "[Intelligence 16] Correlate the Academy's preserved supply ledgers against Exar Kun and Mandalorian staging routes to verify Revan's Rim defense strategy.",
             S_A_KOR_INT16,
             vec![rlink(4)],
         ),
@@ -1250,7 +1301,7 @@ pub fn run_custom_object_script(runner: &mut Runner, name: &str, self_object: u3
 }
 
 fn can_resolve_vault(runner: &Runner) -> bool {
-    (kor_mask(runner) & KOR_BIT_RES_MASK) == 0
+    KorribanArchiveState::from_mask(kor_mask(runner)).vault_open()
 }
 
 pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -> Option<Option<i32>> {
@@ -1258,9 +1309,18 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
         // --- Conditionals ---
         S_VLT_OPEN => Some(Some(i32::from(can_resolve_vault(runner)))),
         S_VLT_DONE => Some(Some(i32::from(!can_resolve_vault(runner)))),
-        S_VLT_IS_CZK => Some(Some(i32::from((kor_mask(runner) & KOR_BIT_RES_CZERKA) != 0))),
-        S_VLT_IS_ARC => Some(Some(i32::from((kor_mask(runner) & KOR_BIT_RES_ARCHIVE) != 0))),
-        S_VLT_IS_SHD => Some(Some(i32::from((kor_mask(runner) & KOR_BIT_RES_SHADOW) != 0))),
+        S_VLT_IS_CZK => Some(Some(i32::from(
+            KorribanArchiveState::from_mask(kor_mask(runner)).disposition
+                == KorribanVaultDisposition::CzerkaAcquisitions,
+        ))),
+        S_VLT_IS_ARC => Some(Some(i32::from(
+            KorribanArchiveState::from_mask(kor_mask(runner)).disposition
+                == KorribanVaultDisposition::ScavengerArchive,
+        ))),
+        S_VLT_IS_SHD => Some(Some(i32::from(
+            KorribanArchiveState::from_mask(kor_mask(runner)).disposition
+                == KorribanVaultDisposition::ShadowSeizure,
+        ))),
         S_VLT_SHAD_OK => Some(Some(i32::from(
             controlled_exile(runner).is_some()
                 && can_resolve_vault(runner)
@@ -1268,19 +1328,17 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
                     || exile_effective_intelligence(runner) >= 16),
         ))),
         S_DEB_OPEN => {
-            let m = kor_mask(runner);
-            Some(Some(i32::from(
-                (m & KOR_BIT_RES_MASK) != 0 && (m & KOR_BIT_DEBRIEF_CLAIMED) == 0,
-            )))
+            let st = KorribanArchiveState::from_mask(kor_mask(runner));
+            Some(Some(i32::from(!st.vault_open() && !st.debrief_claimed)))
         }
         S_C_KOR_WIS16 => Some(Some(i32::from(
             controlled_exile(runner).is_some()
-                && (kor_mask(runner) & KOR_BIT_WIS_CYCLE) == 0
+                && !KorribanArchiveState::from_mask(kor_mask(runner)).wis_cycle_done
                 && exile_effective_wisdom(runner) >= 16,
         ))),
         S_C_KOR_INT16 => Some(Some(i32::from(
             controlled_exile(runner).is_some()
-                && (kor_mask(runner) & KOR_BIT_INT_CYCLE) == 0
+                && !KorribanArchiveState::from_mask(kor_mask(runner)).int_cycle_done
                 && exile_effective_intelligence(runner) >= 16,
         ))),
 
@@ -1456,7 +1514,7 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
                     runner,
                     FactionId::GotoShadowNetwork,
                     4,
-                    "Perceived Revan's Rim-Crucible Echo on Korriban",
+                    "Verified Revan's Outer Rim Staging Logs on Korriban",
                 );
                 award_xp(runner, owner, 400);
             }
@@ -2179,5 +2237,103 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn entry138_hardened_rule12_non_frozen_lint_core_state_and_live_vo_assets() {
+        const BANNED_NON_FROZEN_SLOP: &[&str] = &[
+            "force echo perceived",
+            "choir of echoes",
+            "echoing outward",
+            "cold stillness",
+            "tomb whispers",
+            "hums with austere",
+            "reach past the scorched circuits",
+            "hollow pull",
+            "unbroken chain",
+            "ask permission",
+            "symphony",
+            "tapestry",
+            "pendulum",
+        ];
+
+        let dlgs = [
+            ("pr_ke_czk", build_kor_czerka_dlg(), false),
+            ("pr_ke_scav", build_kor_scav_dlg(), false),
+            ("pr_ke_vlt", build_kor_vault_dlg(), true),
+        ];
+        let override_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..")
+            .join("pack")
+            .join("override");
+
+        for (name, dlg, check_entries_for_slop) in dlgs {
+            for (idx, e) in dlg.entries.iter().enumerate() {
+                let text = e
+                    .text
+                    .as_ref()
+                    .and_then(|t| t.strings.first())
+                    .map(|(_, b)| std::str::from_utf8(b).expect("ascii"))
+                    .unwrap_or("");
+                assert!(text.is_ascii(), "{name} E{idx} must be pure ASCII");
+                let snd = tsl_dialogue::model::res_text(&e.sound);
+                if !snd.is_empty() {
+                    assert!(
+                        override_dir.join(format!("{snd}.wav")).exists()
+                            && override_dir.join(format!("{snd}.lip")).exists(),
+                        "{name} E{idx} live VO {snd} missing .wav/.lip in pack/override"
+                    );
+                }
+                if check_entries_for_slop {
+                    let low = text.to_ascii_lowercase();
+                    for banned in BANNED_NON_FROZEN_SLOP {
+                        assert!(
+                            !low.contains(banned),
+                            "{name} E{idx} violates Entry #138 banned phrase '{banned}': {text}"
+                        );
+                    }
+                }
+            }
+            for (idx, rep) in dlg.replies.iter().enumerate() {
+                let text = rep
+                    .text
+                    .as_ref()
+                    .and_then(|t| t.strings.first())
+                    .map(|(_, b)| std::str::from_utf8(b).expect("ascii"))
+                    .unwrap_or("");
+                assert!(text.is_ascii(), "{name} R{idx} must be pure ASCII");
+                assert!(
+                    text.len() <= 190,
+                    "{name} R{idx} exceeds Rule 13 reply ceiling ({} > 190): {text}",
+                    text.len()
+                );
+                let low = text.to_ascii_lowercase();
+                for banned in BANNED_NON_FROZEN_SLOP {
+                    assert!(
+                        !low.contains(banned),
+                        "{name} R{idx} violates Entry #138 banned phrase '{banned}': {text}"
+                    );
+                }
+            }
+        }
+
+        for stage in [10i64, 20, 30] {
+            let (_, body, _, _) = custom_journal_entry(JRL_KOR_ECHOES, stage).expect("journal");
+            assert!(body.is_ascii());
+            let low = body.to_ascii_lowercase();
+            for banned in BANNED_NON_FROZEN_SLOP {
+                assert!(!low.contains(banned), "journal {stage} hit banned '{banned}'");
+            }
+        }
+
+        // Entry #107 pure-core verification
+        let open = KorribanArchiveState::from_mask(KOR_BIT_CZK_BRIEF);
+        assert!(open.vault_open());
+        assert_eq!(open.disposition, KorribanVaultDisposition::Pending);
+        let shadow = KorribanArchiveState::from_mask(KOR_BIT_RES_SHADOW | KOR_BIT_INT_CYCLE);
+        assert!(!shadow.vault_open());
+        assert_eq!(shadow.disposition, KorribanVaultDisposition::ShadowSeizure);
+        assert!(shadow.int_cycle_done);
     }
 }
