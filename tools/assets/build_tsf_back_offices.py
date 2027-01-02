@@ -254,6 +254,48 @@ def _run_blender_build(pack_dir: Path, only: set[str] | None) -> None:
             uv_scale=uv_scale,
         )
 
+    def add_screen_box(
+        bm: bmesh.types.BMesh,
+        center: tuple[float, float, float],
+        size: tuple[float, float, float],
+        rot_deg: tuple[float, float, float] = (0.0, 0.0, 0.0),
+    ) -> None:
+        """Creates a display/sign box with exact [0..1] x [0..1] UVs on every face so Aurebesh graphics align cleanly."""
+        sx, sy, sz_d = size
+        rot_m = Euler(tuple(math.radians(a) for a in rot_deg), "XYZ").to_matrix().to_4x4()
+        xf = Matrix.Translation(center) @ rot_m
+        prev_verts = set(bm.verts)
+        res = bmesh.ops.create_cube(bm, size=1.0)
+        new_verts = [v for v in res["verts"] if v not in prev_verts]
+        new_set = set(new_verts)
+        for v in new_verts:
+            v.co.x *= sx
+            v.co.y *= sy
+            v.co.z *= sz_d
+        new_faces = [f for f in bm.faces if all(v in new_set for v in f.verts)]
+        uv_layer = bm.loops.layers.uv.verify()
+        for f in new_faces:
+            f.normal_update()
+            ax, ay, az = abs(f.normal.x), abs(f.normal.y), abs(f.normal.z)
+            for loop in f.loops:
+                lx, ly, lz = loop.vert.co.x, loop.vert.co.y, loop.vert.co.z
+                if ay >= ax and ay >= az:
+                    u = (lx / max(sx, 1e-4)) + 0.5
+                    v_c = (lz / max(sz_d, 1e-4)) + 0.5
+                    if f.normal.y > 0.0:
+                        u = 1.0 - u
+                elif ax >= az:
+                    u = (ly / max(sy, 1e-4)) + 0.5
+                    v_c = (lz / max(sz_d, 1e-4)) + 0.5
+                    if f.normal.x < 0.0:
+                        u = 1.0 - u
+                else:
+                    u = (lx / max(sx, 1e-4)) + 0.5
+                    v_c = (ly / max(sy, 1e-4)) + 0.5
+                loop[uv_layer].uv = (u, v_c)
+        for v in new_verts:
+            v.co = xf @ v.co
+
     def add_rot_cyl(
         bm: bmesh.types.BMesh,
         center: tuple[float, float, float],
@@ -309,32 +351,45 @@ def _run_blender_build(pack_dir: Path, only: set[str] | None) -> None:
 
         # 2. Citadel Station Burnt-Ochre TSF Architectural Trim (`tel_hw10` accent!)
         bn_o = brushed_noise(sz, sz, seed=4081, horiz=True)
-        h_ochre = np.clip(0.5 + 0.12 * bn_o, 0.0, 1.0)
+        nf_o = fbm(sz, sz, seed=4089, octaves=5)
+        ox = (xx * 2.0) % 1.0
+        oy = (yy * 2.0) % 1.0
+        o_bev = np.clip(np.minimum(ox, 1.0 - ox) / 0.08, 0.0, 1.0) * np.clip(
+            np.minimum(oy, 1.0 - oy) / 0.08, 0.0, 1.0
+        )
+        o_flute = 0.5 + 0.5 * np.sin(yy * math.tau * 10.0)
+        h_ochre = np.clip(0.36 + 0.28 * o_bev + 0.18 * o_flute + 0.12 * bn_o + 0.10 * nf_o, 0.0, 1.0)
         alb_ochre = np.stack(
             [
-                np.clip(0.54 + 0.08 * bn_o, 0.10, 0.76),
-                np.clip(0.35 + 0.06 * bn_o, 0.08, 0.68),
-                np.clip(0.15 + 0.04 * bn_o, 0.05, 0.40),
+                np.clip(0.54 + 0.08 * bn_o - 0.07 * (1.0 - o_bev), 0.10, 0.72),
+                np.clip(0.35 + 0.06 * bn_o - 0.05 * (1.0 - o_bev), 0.08, 0.66),
+                np.clip(0.15 + 0.04 * bn_o - 0.03 * (1.0 - o_bev), 0.05, 0.40),
             ],
             axis=-1,
         )
         orm_ochre = np.stack(
             [
-                np.full((sz, sz), 0.94, dtype=np.float32),
-                np.clip(0.44 + 0.12 * bn_o, 0.34, 0.72),
-                np.full((sz, sz), 0.58, dtype=np.float32),
+                np.clip(0.78 + 0.20 * o_bev, 0.52, 1.0),
+                np.clip(0.40 + 0.16 * bn_o + 0.14 * (1.0 - o_bev), 0.28, 0.78),
+                np.clip(0.58 - 0.16 * (1.0 - o_bev) + 0.08 * nf_o, 0.32, 0.78),
             ],
             axis=-1,
         )
         mat_ochre = make_pbr_mat(
-            "TSF_Citadel_Ochre", tmp_dir, alb_ochre, normal=height_to_normal(h_ochre, 1.8), orm=orm_ochre
+            "TSF_Citadel_Ochre", tmp_dir, alb_ochre, normal=height_to_normal(h_ochre, 4.0), orm=orm_ochre
         )
 
-        # 3. Industrial Hangar & Office Deck Grating (dark gunmetal steel with tread grid)
-        fn = fbm(sz, sz, seed=2021, octaves=4)
-        gx = ((xx * 8.0) % 1.0 < 0.08) | ((yy * 8.0) % 1.0 < 0.08)
+        # 3. Industrial Hangar & Office Deck Grating (dark gunmetal steel with beveled tread grid)
+        fn = fbm(sz, sz, seed=2021, octaves=5)
+        tx_g = (xx * 8.0) % 1.0
+        ty_g = (yy * 8.0) % 1.0
+        gx = (tx_g < 0.08) | (ty_g < 0.08)
+        g_bev = np.clip(np.minimum(tx_g, 1.0 - tx_g) / 0.14, 0.0, 1.0) * np.clip(
+            np.minimum(ty_g, 1.0 - ty_g) / 0.14, 0.0, 1.0
+        )
+        tread_wave = 0.5 + 0.5 * np.sin((xx + yy) * math.tau * 18.0) * np.sin((xx - yy) * math.tau * 18.0)
         tread = (((xx * 32.0) % 1.0 < 0.22) & ((yy * 32.0) % 1.0 < 0.22)).astype(np.float32)
-        h_deck = np.clip(0.50 - 0.30 * gx.astype(np.float32) + 0.12 * tread + 0.06 * fn, 0.0, 1.0)
+        h_deck = np.clip(0.32 + 0.28 * g_bev + 0.22 * tread_wave + 0.10 * fn - 0.18 * gx.astype(np.float32), 0.0, 1.0)
         alb_deck = np.stack(
             [
                 np.clip(0.16 + 0.05 * fn - 0.06 * gx + 0.03 * tread, 0.04, 0.50),
@@ -345,61 +400,70 @@ def _run_blender_build(pack_dir: Path, only: set[str] | None) -> None:
         )
         orm_deck = np.stack(
             [
-                np.clip(1.0 - 0.35 * gx.astype(np.float32), 0.55, 1.0),
-                np.clip(0.52 + 0.14 * fn, 0.38, 0.80),
-                np.full((sz, sz), 0.68, dtype=np.float32),
+                np.clip(0.74 + 0.24 * g_bev - 0.22 * gx.astype(np.float32), 0.45, 1.0),
+                np.clip(0.46 + 0.18 * fn + 0.12 * (1.0 - g_bev), 0.30, 0.84),
+                np.clip(0.70 - 0.18 * (1.0 - g_bev) + 0.08 * tread_wave, 0.36, 0.86),
             ],
             axis=-1,
         )
         mat_deck = make_pbr_mat(
-            "TSF_Deck_Grate", tmp_dir, alb_deck, normal=height_to_normal(h_deck, 2.5), orm=orm_deck
+            "TSF_Deck_Grate", tmp_dir, alb_deck, normal=height_to_normal(h_deck, 4.2), orm=orm_deck
         )
 
-        # 4. Hangar Hazard Striping (charcoal + warm Republic ochre-yellow chevrons)
+        # 4. Hangar Hazard Striping (charcoal + warm Republic ochre-yellow treadplate chevrons)
         diag = (((xx + yy) * 6.0) % 1.0 < 0.45).astype(np.float32)
+        diag_wave = 0.5 + 0.5 * np.sin((xx + yy) * math.tau * 6.0)
+        scuff_h = np.clip((fn - 0.50) * 2.6, 0.0, 1.0)
         alb_haz = np.stack(
             [
-                0.14 + 0.54 * diag,
-                0.14 + 0.38 * diag,
-                0.15 - 0.05 * diag,
+                np.clip((0.14 + 0.54 * diag) * (1.0 - 0.28 * scuff_h) + 0.22 * scuff_h, 0.05, 0.70),
+                np.clip((0.14 + 0.38 * diag) * (1.0 - 0.28 * scuff_h) + 0.20 * scuff_h, 0.05, 0.56),
+                np.clip((0.15 - 0.05 * diag) * (1.0 - 0.20 * scuff_h) + 0.18 * scuff_h, 0.05, 0.30),
             ],
             axis=-1,
         )
         orm_haz = np.stack(
             [
-                np.full((sz, sz), 0.92, dtype=np.float32),
-                np.full((sz, sz), 0.58, dtype=np.float32),
-                np.full((sz, sz), 0.18, dtype=np.float32),
+                np.clip(0.86 + 0.14 * tread_wave, 0.65, 1.0),
+                np.clip(0.52 + 0.18 * fn - 0.16 * scuff_h, 0.28, 0.82),
+                np.clip(0.18 + 0.34 * scuff_h + 0.10 * tread_wave, 0.12, 0.68),
             ],
             axis=-1,
         )
+        h_haz = np.clip(0.42 + 0.22 * tread_wave + 0.14 * diag_wave + 0.10 * fn, 0.0, 1.0)
         mat_hazard = make_pbr_mat(
-            "TSF_Hazard_Stripe", tmp_dir, alb_haz, normal=height_to_normal(0.5 + 0.08 * diag, 1.2), orm=orm_haz
+            "TSF_Hazard_Stripe", tmp_dir, alb_haz, normal=height_to_normal(h_haz, 4.0), orm=orm_haz
         )
 
         # 5. TSF Patrol Shuttle Armored Hull (clean pearl-grey & slate military durasteel)
         bn_s = brushed_noise(sz, sz, seed=4126, horiz=False)
-        panel_line = ((np.abs((xx * 4.0) % 1.0 - 0.5) > 0.48) | (np.abs((yy * 4.0) % 1.0 - 0.5) > 0.48)).astype(
-            np.float32
+        nf_s = fbm(sz, sz, seed=4133, octaves=5)
+        sx_h = (xx * 4.0) % 1.0
+        sy_h = (yy * 4.0) % 1.0
+        panel_line = ((np.abs(sx_h - 0.5) > 0.48) | (np.abs(sy_h - 0.5) > 0.48)).astype(np.float32)
+        hull_bev = np.clip(np.minimum(sx_h, 1.0 - sx_h) / 0.09, 0.0, 1.0) * np.clip(
+            np.minimum(sy_h, 1.0 - sy_h) / 0.09, 0.0, 1.0
         )
+        hull_rib = 0.5 + 0.5 * np.sin(xx * math.tau * 8.0) * np.sin(yy * math.tau * 8.0)
+        h_hull = np.clip(0.36 + 0.28 * hull_bev + 0.14 * hull_rib + 0.12 * bn_s + 0.08 * nf_s - 0.18 * panel_line, 0.0, 1.0)
         alb_hull = np.stack(
             [
-                np.clip(0.38 + 0.07 * bn_s - 0.14 * panel_line, 0.08, 0.72),
-                np.clip(0.41 + 0.07 * bn_s - 0.14 * panel_line, 0.08, 0.74),
-                np.clip(0.44 + 0.07 * bn_s - 0.14 * panel_line, 0.09, 0.76),
+                np.clip(0.38 + 0.07 * bn_s - 0.14 * panel_line - 0.04 * (1.0 - hull_bev), 0.08, 0.72),
+                np.clip(0.41 + 0.07 * bn_s - 0.14 * panel_line - 0.04 * (1.0 - hull_bev), 0.08, 0.72),
+                np.clip(0.44 + 0.07 * bn_s - 0.14 * panel_line - 0.04 * (1.0 - hull_bev), 0.09, 0.72),
             ],
             axis=-1,
         )
         orm_hull = np.stack(
             [
-                np.clip(1.0 - 0.25 * panel_line, 0.70, 1.0),
-                np.clip(0.36 + 0.10 * bn_s, 0.28, 0.60),
-                np.full((sz, sz), 0.82, dtype=np.float32),
+                np.clip(0.76 + 0.22 * hull_bev - 0.20 * panel_line, 0.52, 1.0),
+                np.clip(0.32 + 0.16 * (1.0 - bn_s) + 0.14 * (1.0 - hull_bev), 0.22, 0.72),
+                np.clip(0.84 - 0.18 * (1.0 - hull_bev) - 0.10 * panel_line, 0.52, 0.92),
             ],
             axis=-1,
         )
         mat_shuttle_hull = make_pbr_mat(
-            "TSF_Shuttle_Hull", tmp_dir, alb_hull, normal=height_to_normal(0.5 - 0.25 * panel_line, 2.0), orm=orm_hull
+            "TSF_Shuttle_Hull", tmp_dir, alb_hull, normal=height_to_normal(h_hull, 4.0), orm=orm_hull
         )
 
         # 6. Tinted Armored Cockpit Glazing
@@ -423,78 +487,95 @@ def _run_blender_build(pack_dir: Path, only: set[str] | None) -> None:
         # 7. Citadel Transit Topology Holo-Schematic (`082 <-> 081 TSF HQ <-> 126` + Aurebesh!)
         canvas = np.full((sz, sz, 3), [0.03, 0.08, 0.14], dtype=np.float32)
         canvas[::4, :, :] *= 1.35
-        canvas[:10, :, :] = [0.16, 0.62, 0.76]
-        canvas[-10:, :, :] = [0.16, 0.62, 0.76]
-        canvas[:, :10, :] = [0.16, 0.62, 0.76]
-        canvas[:, -10:, :] = [0.16, 0.62, 0.76]
+        canvas[:10, :, :] = [0.16, 0.60, 0.72]
+        canvas[-10:, :, :] = [0.16, 0.60, 0.72]
+        canvas[:, :10, :] = [0.16, 0.60, 0.72]
+        canvas[:, -10:, :] = [0.16, 0.60, 0.72]
         # Draw 2 orbital transit spines: Left (082 Residential) <-> Center (081 TSF HQ) <-> Right (126 Docking)
         seg_a = np.zeros((sz, sz), dtype=np.float32)
         _draw_seg(seg_a, xx, yy, (0.20, 0.52), (0.50, 0.52), 0.012)
-        canvas[seg_a > 0.4] = [0.20, 0.74, 0.86]
+        canvas[seg_a > 0.4] = [0.20, 0.68, 0.72]
         seg_b = np.zeros((sz, sz), dtype=np.float32)
         _draw_seg(seg_b, xx, yy, (0.50, 0.52), (0.80, 0.52), 0.012)
-        canvas[seg_b > 0.4] = [0.78, 0.54, 0.18]
+        canvas[seg_b > 0.4] = [0.72, 0.50, 0.18]
         # Module rings
         for cx_m, cy_m, r_m, col in [
-            (0.20, 0.52, 0.09, (0.22, 0.68, 0.78)),  # 082 Residential
-            (0.50, 0.52, 0.12, (0.78, 0.52, 0.16)),  # 081 Entertainment + TSF HQ (Central Hub!)
-            (0.80, 0.52, 0.09, (0.22, 0.74, 0.62)),  # 126 Docking
+            (0.20, 0.52, 0.09, (0.22, 0.64, 0.72)),  # 082 Residential
+            (0.50, 0.52, 0.12, (0.72, 0.48, 0.16)),  # 081 Entertainment + TSF HQ (Central Hub!)
+            (0.80, 0.52, 0.09, (0.22, 0.70, 0.60)),  # 126 Docking
         ]:
             dist = np.sqrt((xx - cx_m) ** 2 + (yy - cy_m) ** 2)
             canvas[np.abs(dist - r_m) < 0.012] = col
         # Aurebesh header banner: "TSF OPS"
         mask_txt = render_aurebesh_text(sz, sz, "TSF OPS", 0.14, 0.86, 0.74, 0.90, stroke=0.008)
-        canvas[mask_txt > 0.4] = [0.76, 0.58, 0.22]
+        canvas[mask_txt > 0.4] = [0.72, 0.54, 0.20]
+        scan_h = 0.5 + 0.5 * np.sin(yy * math.tau * 30.0)
         orm_holo = np.stack(
             [
-                np.ones((sz, sz), dtype=np.float32),
-                np.full((sz, sz), 0.30, dtype=np.float32),
-                np.full((sz, sz), 0.10, dtype=np.float32),
+                np.clip(0.88 + 0.12 * scan_h, 0.72, 1.0),
+                np.clip(0.22 + 0.16 * fn + 0.08 * scan_h, 0.14, 0.52),
+                np.clip(0.06 + 0.14 * (1.0 - scan_h), 0.04, 0.26),
             ],
             axis=-1,
         )
         mat_holo = make_pbr_mat(
             "TSF_Holo_Topology",
             tmp_dir,
-            np.clip(canvas, 0.0, 0.78),
-            normal=height_to_normal(np.full((sz, sz), 0.5, dtype=np.float32), 0.2),
+            np.clip(canvas, 0.0, 0.72),
+            normal=height_to_normal(np.clip(0.5 + 0.14 * scan_h + 0.12 * mask_txt, 0.0, 1.0), 2.8),
             orm=orm_holo,
-            emissive=np.clip(canvas * 0.95, 0.0, 0.78),
-            emissive_strength=1.25,
+            emissive=np.clip(canvas * 0.94, 0.0, 0.72),
+            emissive_strength=0.68,
         )
 
-        # 8. Glowing Cyan Containment Field / TSF Status Beacon
+        # 8. Glowing Cyan Containment Field / TSF Status Beacon (bloom-safe + wave/grid micro-relief)
         wave = 0.5 + 0.5 * np.sin(yy * math.tau * 10.0)
+        wave_x = 0.5 + 0.5 * np.sin(xx * math.tau * 8.0 + np.cos(yy * math.tau * 4.0) * 0.5)
+        grid_c = np.clip((np.maximum(np.abs((xx * 8.0) % 1.0 - 0.5), np.abs((yy * 8.0) % 1.0 - 0.5)) - 0.36) / 0.14, 0.0, 1.0)
         alb_cyan = np.stack(
             [
-                np.full((sz, sz), 0.12, dtype=np.float32),
-                np.clip(0.56 + 0.14 * wave, 0.0, 0.76),
-                np.clip(0.68 + 0.10 * wave, 0.0, 0.78),
+                np.clip(0.12 + 0.06 * grid_c, 0.04, 0.72),
+                np.clip(0.54 + 0.14 * wave + 0.06 * grid_c, 0.0, 0.72),
+                np.clip(0.62 + 0.10 * wave + 0.06 * grid_c, 0.0, 0.72),
             ],
             axis=-1,
         )
+        orm_cyan = np.stack(
+            [
+                np.clip(0.86 + 0.14 * wave, 0.70, 1.0),
+                np.clip(0.16 + 0.20 * (1.0 - wave) + 0.12 * grid_c, 0.12, 0.56),
+                np.clip(0.06 + 0.16 * grid_c + 0.06 * wave_x, 0.04, 0.30),
+            ],
+            axis=-1,
+        )
+        h_cyan = np.clip(0.46 + 0.24 * wave + 0.16 * wave_x + 0.14 * grid_c, 0.0, 1.0)
         mat_cyan = make_pbr_mat(
             "TSF_Cyan_Field",
             tmp_dir,
             alb_cyan,
-            normal=height_to_normal(0.5 + 0.05 * wave, 0.4),
-            orm=orm_holo,
-            emissive=alb_cyan,
-            emissive_strength=1.35,
+            normal=height_to_normal(h_cyan, 3.8),
+            orm=orm_cyan,
+            emissive=np.clip(alb_cyan * 0.96, 0.0, 0.72),
+            emissive_strength=0.70,
         )
 
-        # 9. Aurebesh Sign Header ("TSF HANGAR")
-        sign = np.full((sz, sz, 3), [0.08, 0.11, 0.14], dtype=np.float32)
-        sign_mask = render_aurebesh_text(sz, sz, "TSF HANGAR", 0.08, 0.92, 0.28, 0.72, stroke=0.008)
-        sign[sign_mask > 0.4] = [0.76, 0.54, 0.18]
+        # 9. Aurebesh Sign Header ("TSF HANGAR") with crisp border & scanlines
+        sign = np.full((sz, sz, 3), [0.05, 0.09, 0.14], dtype=np.float32)
+        sign[::4, :, :] *= 1.25
+        sign[:14, :, :] = [0.64, 0.44, 0.16]
+        sign[-14:, :, :] = [0.64, 0.44, 0.16]
+        sign[:, :14, :] = [0.64, 0.44, 0.16]
+        sign[:, -14:, :] = [0.64, 0.44, 0.16]
+        sign_mask = render_aurebesh_text(sz, sz, "TSF HANGAR", 0.06, 0.94, 0.24, 0.76, stroke=0.011)
+        sign[sign_mask > 0.35] = [0.72, 0.56, 0.20]
         mat_sign = make_pbr_mat(
             "TSF_Aurebesh_Sign",
             tmp_dir,
             sign,
-            normal=height_to_normal(np.full((sz, sz), 0.5, dtype=np.float32), 0.2),
+            normal=height_to_normal(np.clip(0.5 + 0.14 * scan_h + 0.14 * sign_mask, 0.0, 1.0), 2.8),
             orm=orm_holo,
-            emissive=sign * 0.85,
-            emissive_strength=1.10,
+            emissive=np.clip(sign * 0.92, 0.0, 0.72),
+            emissive_strength=0.68,
         )
 
         return {
@@ -633,16 +714,16 @@ def _run_blender_build(pack_dir: Path, only: set[str] | None) -> None:
         # Officer Mei-Lin Korr's Dispatch Command Desk (`local [+5.85, -3.55]`, clear of TSF_KORR_POS!)
         add_rot_box(bms["bulkhead"], (5.85, -3.55, 0.52), (2.75, 1.30, 1.04), (0, 0, -25.0), 0.04)
         add_rot_box(bms["ochre"], (5.85, -3.55, 1.06), (2.82, 1.36, 0.08), (0, 0, -25.0), 0.02)
-        add_rot_box(bms["holo"], (5.92, -3.40, 1.38), (1.80, 0.10, 0.52), (0, 0, -25.0), 0.01)
+        add_screen_box(bms["holo"], (5.92, -3.40, 1.38), (1.80, 0.10, 0.52), (0, 0, -25.0))
 
         # West Wall Citadel Station Transit Topology Holo-Board (`082 <-> 081 <-> 126`)
         add_rot_box(bms["ochre"], (-8.88, -6.20, 2.35), (0.18, 5.40, 2.55), bevel=0.03)
-        add_rot_box(bms["holo"], (-8.76, -6.20, 2.35), (0.08, 5.00, 2.20), bevel=0.01)
+        add_screen_box(bms["holo"], (-8.76, -6.20, 2.35), (0.08, 5.00, 2.20))
 
         # Analyst Desk Banks (West) & Duty Lockers (East)
         for dy in (-8.50, -4.50):
             add_rot_box(bms["bulkhead"], (-6.90, dy, 0.45), (2.40, 1.45, 0.90), bevel=0.03)
-            add_rot_box(bms["holo"], (-6.90, dy, 1.12), (1.40, 0.16, 0.44), bevel=0.01)
+            add_screen_box(bms["holo"], (-6.90, dy, 1.12), (1.40, 0.16, 0.44))
         add_rot_box(bms["bulkhead"], (7.60, -9.50, 1.15), (1.15, 3.30, 2.30), bevel=0.03)
         add_rot_box(bms["ochre"], (6.98, -9.50, 2.18), (0.12, 3.32, 0.18), bevel=0.02)
 
@@ -653,7 +734,7 @@ def _run_blender_build(pack_dir: Path, only: set[str] | None) -> None:
         add_rot_box(bms["bulkhead"], (+3.20, 3.0, 2.10), (0.40, 4.4, 4.20), bevel=0.02)
         # Chamfered Citadel blast portal header + hazard stripe threshold + Aurebesh "TSF HANGAR" sign
         add_rot_box(bms["ochre"], (0.0, 1.15, 3.72), (6.10, 0.50, 0.95), bevel=0.04)
-        add_rot_box(bms["sign"], (0.0, 0.88, 3.72), (3.80, 0.08, 0.58), bevel=0.01)
+        add_screen_box(bms["sign"], (0.0, 0.88, 3.72), (3.80, 0.08, 0.58))
         add_rot_box(bms["hazard"], (0.0, 4.85, 0.015), (5.80, 0.55, 0.03), bevel=0.005)
 
         # --- ZONE 3: TSF Patrol Shuttle Hangar Bay (local X in [-13..+13], Y in [+5..+27], H = 9.2 m) ---
@@ -713,7 +794,7 @@ def _run_blender_build(pack_dir: Path, only: set[str] | None) -> None:
         add_rot_box(bms["bulkhead"], (-0.92, 0.0, 1.48), (0.40, 0.54, 2.95), bevel=0.03)
         add_rot_box(bms["bulkhead"], (+0.92, 0.0, 1.48), (0.40, 0.54, 2.95), bevel=0.03)
         add_rot_box(bms["ochre"], (0.0, 0.0, 2.74), (2.30, 0.60, 0.46), bevel=0.03)
-        add_rot_box(bms["sign"], (0.0, -0.31, 2.74), (1.52, 0.06, 0.30), bevel=0.01)
+        add_screen_box(bms["sign"], (0.0, -0.31, 2.74), (1.52, 0.06, 0.30))
         # Cyan clearance indicator strips along left/right jambs
         add_rot_box(bms["cyan"], (-0.72, -0.27, 1.35), (0.06, 0.08, 1.95), bevel=0.01)
         add_rot_box(bms["cyan"], (+0.72, -0.27, 1.35), (0.06, 0.08, 1.95), bevel=0.01)

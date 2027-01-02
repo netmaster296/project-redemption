@@ -631,6 +631,8 @@ def _run_blender_build(pack_dir: Path, only: set[str] | None) -> None:
         border_rgb: tuple[float, float, float],
     ) -> bpy.types.Material:
         sz = 512
+        yy, xx = np.mgrid[0:sz, 0:sz].astype(np.float32) / float(sz)
+        nf = fbm(sz, sz, seed=(abs(hash(name)) % 9000) + 101, octaves=4)
         img = np.full((sz, sz, 3), bg_rgb, dtype=np.float32)
         img[::4, :, :] *= 1.18
         img[:12, :, :] = border_rgb
@@ -639,12 +641,15 @@ def _run_blender_build(pack_dir: Path, only: set[str] | None) -> None:
         img[:, -12:, :] = border_rgb
         mask = render_text(sz, sz, label, 0.07, 0.93, 0.26, 0.74, stroke=0.009)
         img[mask > 0.35] = fg_rgb
-        img = np.clip(img, 0.0, 0.75)
+        img = np.clip(img, 0.0, 0.72)
+        bezel = np.clip(np.minimum(np.minimum(xx, 1.0 - xx), np.minimum(yy, 1.0 - yy)) / 0.06, 0.0, 1.0)
+        scan = 0.5 + 0.5 * np.sin(yy * math.tau * 32.0)
+        h_s = np.clip(0.45 + 0.16 * (1.0 - bezel) + 0.12 * mask + 0.08 * scan + 0.08 * nf, 0.0, 1.0)
         orm = np.stack(
             [
-                np.ones((sz, sz), dtype=np.float32),
-                np.full((sz, sz), 0.32, dtype=np.float32),
-                np.full((sz, sz), 0.14, dtype=np.float32),
+                np.clip(0.86 + 0.14 * bezel, 0.65, 1.0),
+                np.clip(0.24 + 0.18 * (1.0 - bezel) + 0.12 * nf - 0.08 * mask, 0.14, 0.62),
+                np.clip(0.08 + 0.24 * (1.0 - bezel), 0.04, 0.42),
             ],
             axis=-1,
         )
@@ -652,10 +657,10 @@ def _run_blender_build(pack_dir: Path, only: set[str] | None) -> None:
             name,
             tmp_dir,
             img,
-            normal=height_to_normal(np.full((sz, sz), 0.5, dtype=np.float32), 0.2),
+            normal=height_to_normal(h_s, 2.6),
             orm=orm,
-            emissive=np.clip(img * 0.90, 0.0, 0.74),
-            emissive_strength=1.15,
+            emissive=np.clip(img * 0.92, 0.0, 0.72),
+            emissive_strength=0.68,
         )
 
     def make_emissive_field_mat(
@@ -670,21 +675,26 @@ def _run_blender_build(pack_dir: Path, only: set[str] | None) -> None:
         sz = 256
         yy, xx = np.mgrid[0:sz, 0:sz].astype(np.float32) / float(sz)
         w = 0.5 + 0.5 * np.sin(yy * math.tau * bands + np.sin(xx * math.tau * 3.0) * 0.6)
-        grid = ((np.abs((xx * 8.0) % 1.0 - 0.5) > 0.46) | (np.abs((yy * 8.0) % 1.0 - 0.5) > 0.46)).astype(np.float32)
+        w_x = 0.5 + 0.5 * np.sin(xx * math.tau * 8.0 + np.cos(yy * math.tau * 4.0) * 0.5)
+        gx = np.abs((xx * 8.0) % 1.0 - 0.5)
+        gy = np.abs((yy * 8.0) % 1.0 - 0.5)
+        grid = ((gx > 0.46) | (gy > 0.46)).astype(np.float32)
+        grid_soft = np.clip((np.maximum(gx, gy) - 0.36) / 0.14, 0.0, 1.0)
         rgb = np.stack(
             [
-                np.clip(rgb_a[c] * (1.0 - w) + rgb_b[c] * w + 0.08 * grid, 0.02, 0.75)
+                np.clip(rgb_a[c] * (1.0 - w) + rgb_b[c] * w + 0.08 * grid, 0.02, 0.72)
                 for c in range(3)
             ],
             axis=-1,
         )
         a_chan = np.clip(alpha + 0.14 * w + 0.16 * grid, 0.18, 0.85)[..., None]
         rgba = np.concatenate([rgb, a_chan], axis=-1).astype(np.float32)
+        h_field = np.clip(0.50 + 0.22 * w + 0.14 * w_x + 0.14 * grid_soft, 0.0, 1.0)
         orm = np.stack(
             [
-                np.ones((sz, sz), dtype=np.float32),
-                np.full((sz, sz), 0.18, dtype=np.float32),
-                np.full((sz, sz), 0.05, dtype=np.float32),
+                np.clip(0.88 + 0.12 * w, 0.72, 1.0),
+                np.clip(0.14 + 0.18 * (1.0 - w) + 0.12 * grid_soft, 0.10, 0.54),
+                np.clip(0.04 + 0.16 * grid_soft + 0.06 * w_x, 0.02, 0.30),
             ],
             axis=-1,
         )
@@ -692,10 +702,10 @@ def _run_blender_build(pack_dir: Path, only: set[str] | None) -> None:
             name,
             tmp_dir,
             rgba,
-            normal=height_to_normal(0.5 + 0.06 * w, 0.5),
+            normal=height_to_normal(h_field, 3.6),
             orm=orm,
-            emissive=np.clip(rgb * 0.94, 0.0, 0.74),
-            emissive_strength=1.20,
+            emissive=np.clip(rgb * 0.94, 0.0, 0.72),
+            emissive_strength=0.70,
             alpha_mode="BLEND",
             double_sided=double_sided,
         )
@@ -704,12 +714,13 @@ def _run_blender_build(pack_dir: Path, only: set[str] | None) -> None:
         sz = 128
         yy, xx = np.mgrid[0:sz, 0:sz].astype(np.float32) / float(sz)
         glow = 0.78 + 0.22 * np.cos((xx - 0.5) * math.pi) * np.cos((yy - 0.5) * math.pi)
-        alb = np.stack([np.clip(rgb[c] * glow, 0.04, 0.75) for c in range(3)], axis=-1).astype(np.float32)
+        flute = 0.5 + 0.5 * np.sin(xx * math.tau * 10.0)
+        alb = np.stack([np.clip(rgb[c] * glow, 0.04, 0.72) for c in range(3)], axis=-1).astype(np.float32)
         orm = np.stack(
             [
-                np.ones((sz, sz), dtype=np.float32),
-                np.full((sz, sz), 0.25, dtype=np.float32),
-                np.full((sz, sz), 0.10, dtype=np.float32),
+                np.clip(0.88 + 0.12 * glow, 0.70, 1.0),
+                np.clip(0.18 + 0.16 * (1.0 - glow) + 0.08 * flute, 0.12, 0.48),
+                np.clip(0.06 + 0.10 * (1.0 - glow), 0.04, 0.24),
             ],
             axis=-1,
         )
@@ -717,10 +728,10 @@ def _run_blender_build(pack_dir: Path, only: set[str] | None) -> None:
             name,
             tmp_dir,
             alb,
-            normal=height_to_normal(np.full((sz, sz), 0.5, dtype=np.float32), 0.2),
+            normal=height_to_normal(np.clip(0.5 + 0.20 * flute + 0.12 * glow, 0.0, 1.0), 3.0),
             orm=orm,
-            emissive=np.clip(alb * 0.96, 0.0, 0.75),
-            emissive_strength=1.25,
+            emissive=np.clip(alb * 0.96, 0.0, 0.72),
+            emissive_strength=0.72,
         )
 
     # =========================================================================
@@ -770,6 +781,8 @@ def _run_blender_build(pack_dir: Path, only: set[str] | None) -> None:
         mat_rust = make_pbr_mat("M099_RustIron", tmp_dir, alb_rust, nrm_rust, orm_rust)
 
         stripe = (((xx * 10.0 + yy * 10.0) % 1.0) < 0.5).astype(np.float32)
+        stripe_wave = 0.5 + 0.5 * np.sin((xx + yy) * math.tau * 10.0)
+        tread_99 = 0.5 + 0.5 * np.sin((xx + yy) * math.tau * 16.0) * np.sin((xx - yy) * math.tau * 16.0)
         scuff = np.clip((n_oil - 0.52) * 3.0, 0.0, 1.0)
         alb_haz = np.stack(
             [
@@ -780,25 +793,42 @@ def _run_blender_build(pack_dir: Path, only: set[str] | None) -> None:
             axis=-1,
         )
         orm_haz = np.stack(
-            [np.ones((sz, sz), dtype=np.float32), np.clip(0.56 + 0.18 * n_fine, 0.34, 0.88), np.clip(0.24 + 0.38 * scuff, 0.15, 0.72)],
+            [
+                np.clip(0.92 - 0.12 * (1.0 - tread_99), 0.65, 1.0),
+                np.clip(0.56 + 0.18 * n_fine - 0.14 * scuff, 0.30, 0.88),
+                np.clip(0.24 + 0.38 * scuff + 0.10 * tread_99, 0.15, 0.76),
+            ],
             axis=-1,
         )
-        mat_hazard = make_pbr_mat("M099_Hazard", tmp_dir, alb_haz, height_to_normal(0.5 + 0.08 * n_fine, 1.2), orm_haz)
+        h_haz99 = np.clip(0.45 + 0.22 * tread_99 + 0.10 * stripe_wave + 0.12 * n_fine - 0.10 * scuff, 0.0, 1.0)
+        mat_hazard = make_pbr_mat("M099_Hazard", tmp_dir, alb_haz, height_to_normal(h_haz99, 4.0), orm_haz)
 
         heat = np.clip(np.sin(yy * math.pi) ** 2, 0.0, 1.0)
+        br_sk = brushed_noise(sz, sz, seed=9915, horiz=False)
+        sx_sk = (xx * 4.0) % 1.0
+        sy_sk = (yy * 4.0) % 1.0
+        bevel_sk = np.clip(np.minimum(sx_sk, 1.0 - sx_sk) / 0.08, 0.0, 1.0) * np.clip(
+            np.minimum(sy_sk, 1.0 - sy_sk) / 0.08, 0.0, 1.0
+        )
+        rib_sk = 0.5 + 0.5 * np.sin(xx * math.tau * 8.0) * np.sin(yy * math.tau * 6.0)
+        h_skiff = np.clip(0.38 + 0.28 * bevel_sk + 0.14 * br_sk + 0.12 * rib_sk + 0.10 * n_fine, 0.0, 1.0)
         alb_skiff = np.stack(
             [
-                np.clip(0.24 - 0.06 * heat + 0.05 * n_fine, 0.08, 0.42),
-                np.clip(0.25 - 0.03 * heat + 0.05 * n_fine, 0.08, 0.44),
-                np.clip(0.30 + 0.08 * heat + 0.05 * n_fine, 0.10, 0.52),
+                np.clip(0.24 - 0.06 * heat + 0.05 * n_fine - 0.06 * (1.0 - bevel_sk), 0.08, 0.42),
+                np.clip(0.25 - 0.03 * heat + 0.05 * n_fine - 0.06 * (1.0 - bevel_sk), 0.08, 0.44),
+                np.clip(0.30 + 0.08 * heat + 0.05 * n_fine - 0.05 * (1.0 - bevel_sk), 0.10, 0.52),
             ],
             axis=-1,
         )
         orm_skiff = np.stack(
-            [np.ones((sz, sz), dtype=np.float32), np.clip(0.30 + 0.15 * n_fine, 0.18, 0.56), np.full((sz, sz), 0.88, dtype=np.float32)],
+            [
+                np.clip(0.76 + 0.24 * bevel_sk, 0.52, 1.0),
+                np.clip(0.28 + 0.18 * (1.0 - br_sk) + 0.16 * (1.0 - bevel_sk), 0.16, 0.68),
+                np.clip(0.88 - 0.18 * (1.0 - bevel_sk) - 0.08 * heat, 0.58, 0.94),
+            ],
             axis=-1,
         )
-        mat_skiff = make_pbr_mat("M099_SkiffHull", tmp_dir, alb_skiff, height_to_normal(0.5 + 0.10 * n_fine, 1.8), orm_skiff)
+        mat_skiff = make_pbr_mat("M099_SkiffHull", tmp_dir, alb_skiff, height_to_normal(h_skiff, 3.8), orm_skiff)
 
         mat_placard = make_sign_mat("M099_ExchangePlacard", tmp_dir, "SLIP 099", (0.12, 0.03, 0.03), (0.74, 0.24, 0.18), (0.68, 0.20, 0.14))
         mat_tuner_holo = make_sign_mat("M099_TunerHolo", tmp_dir, "TUNE ECM", (0.04, 0.08, 0.11), (0.72, 0.48, 0.18), (0.64, 0.22, 0.16))
@@ -978,21 +1008,31 @@ def _run_blender_build(pack_dir: Path, only: set[str] | None) -> None:
         )
         mat_bronze = make_pbr_mat("M118_BioBronze", tmp_dir, alb_brz, nrm_brz, orm_brz)
 
-        tile_s = (((xx * 4.0) % 1.0 < 0.022) | ((yy * 4.0) % 1.0 < 0.022)).astype(np.float32)
-        h_fl = np.clip(0.55 + 0.09 * nf - 0.24 * tile_s, 0.0, 1.0)
+        tx_fl = (xx * 4.0) % 1.0
+        ty_fl = (yy * 4.0) % 1.0
+        tile_s = ((tx_fl < 0.022) | (ty_fl < 0.022)).astype(np.float32)
+        tile_bev = np.clip(np.minimum(tx_fl, 1.0 - tx_fl) / 0.10, 0.0, 1.0) * np.clip(
+            np.minimum(ty_fl, 1.0 - ty_fl) / 0.10, 0.0, 1.0
+        )
+        stone_grain = 0.5 + 0.5 * np.sin(xx * math.tau * 20.0 + nf * 4.0) * np.sin(yy * math.tau * 20.0 + nm * 4.0)
+        h_fl = np.clip(0.34 + 0.30 * tile_bev + 0.18 * stone_grain + 0.12 * nf - 0.20 * tile_s, 0.0, 1.0)
         alb_fl = np.stack(
             [
-                np.clip(0.29 + 0.06 * nm - 0.08 * tile_s, 0.06, 0.52),
-                np.clip(0.32 + 0.06 * nm - 0.08 * tile_s, 0.07, 0.54),
-                np.clip(0.30 + 0.05 * nm - 0.07 * tile_s, 0.06, 0.50),
+                np.clip(0.29 + 0.06 * nm - 0.08 * tile_s - 0.03 * (1.0 - tile_bev), 0.06, 0.52),
+                np.clip(0.32 + 0.06 * nm - 0.08 * tile_s - 0.03 * (1.0 - tile_bev), 0.07, 0.54),
+                np.clip(0.30 + 0.05 * nm - 0.07 * tile_s - 0.03 * (1.0 - tile_bev), 0.06, 0.50),
             ],
             axis=-1,
         )
         orm_fl = np.stack(
-            [np.clip(0.96 - 0.32 * tile_s, 0.50, 1.0), np.clip(0.44 + 0.16 * nf, 0.24, 0.82), np.clip(0.28 + 0.30 * tile_s, 0.12, 0.65)],
+            [
+                np.clip(0.80 + 0.18 * tile_bev - 0.24 * tile_s, 0.44, 1.0),
+                np.clip(0.42 + 0.18 * nf + 0.12 * (1.0 - tile_bev), 0.24, 0.84),
+                np.clip(0.26 + 0.26 * (1.0 - tile_bev), 0.12, 0.65),
+            ],
             axis=-1,
         )
-        mat_deck = make_pbr_mat("M118_ConservatoryFloor", tmp_dir, alb_fl, height_to_normal(h_fl, 2.2), orm_fl)
+        mat_deck = make_pbr_mat("M118_ConservatoryFloor", tmp_dir, alb_fl, height_to_normal(h_fl, 4.2), orm_fl)
 
         leaf_n = fbm(sz, sz, seed=1189, octaves=5)
         vein = np.abs(np.sin(xx * math.tau * 8.0 + leaf_n * 3.0))
@@ -1036,17 +1076,21 @@ def _run_blender_build(pack_dir: Path, only: set[str] | None) -> None:
         )
         globe_rgba = np.concatenate([globe_rgb, np.clip(0.68 + 0.20 * grid_t, 0.55, 0.90)[..., None]], axis=-1).astype(np.float32)
         orm_gl = np.stack(
-            [np.ones((sz, sz), dtype=np.float32), np.full((sz, sz), 0.20, dtype=np.float32), np.full((sz, sz), 0.06, dtype=np.float32)],
+            [
+                np.clip(0.86 + 0.14 * is_land, 0.70, 1.0),
+                np.clip(0.16 + 0.20 * is_land + 0.08 * grid_t, 0.12, 0.52),
+                np.clip(0.04 + 0.14 * grid_t, 0.02, 0.26),
+            ],
             axis=-1,
         )
         mat_telos_globe = make_pbr_mat(
             "M118_TelosPlanetHolo",
             tmp_dir,
             globe_rgba,
-            normal=height_to_normal(0.5 + 0.12 * p_cont, 1.2),
+            normal=height_to_normal(np.clip(0.45 + 0.26 * p_cont + 0.14 * grid_t, 0.0, 1.0), 3.4),
             orm=orm_gl,
-            emissive=np.clip(globe_rgb * 0.95, 0.0, 0.74),
-            emissive_strength=1.25,
+            emissive=np.clip(globe_rgb * 0.94, 0.0, 0.72),
+            emissive_strength=0.70,
             alpha_mode="BLEND",
             double_sided=True,
         )
@@ -1245,6 +1289,8 @@ def _run_blender_build(pack_dir: Path, only: set[str] | None) -> None:
         mat_deck = make_pbr_mat("M132_CommandDeck", tmp_dir, alb_dk, height_to_normal(h_dk, 2.4), orm_dk)
 
         stripe = (((xx * 10.0 + yy * 10.0) % 1.0) < 0.5).astype(np.float32)
+        stripe_w132 = 0.5 + 0.5 * np.sin((xx + yy) * math.tau * 10.0)
+        tread_132 = 0.5 + 0.5 * np.sin((xx + yy) * math.tau * 16.0) * np.sin((xx - yy) * math.tau * 16.0)
         alb_haz = np.stack(
             [
                 np.clip(0.64 * stripe + 0.08 * (1.0 - stripe), 0.06, 0.68),
@@ -1254,10 +1300,15 @@ def _run_blender_build(pack_dir: Path, only: set[str] | None) -> None:
             axis=-1,
         )
         orm_haz = np.stack(
-            [np.ones((sz, sz), dtype=np.float32), np.clip(0.54 + 0.16 * nf, 0.32, 0.84), np.full((sz, sz), 0.28, dtype=np.float32)],
+            [
+                np.clip(0.90 + 0.10 * tread_132, 0.70, 1.0),
+                np.clip(0.52 + 0.18 * nf - 0.10 * tread_132, 0.28, 0.84),
+                np.clip(0.24 + 0.20 * (1.0 - stripe) + 0.10 * tread_132, 0.14, 0.64),
+            ],
             axis=-1,
         )
-        mat_hazard = make_pbr_mat("M132_Hazard", tmp_dir, alb_haz, height_to_normal(0.5 + 0.06 * nf, 1.1), orm_haz)
+        h_haz132 = np.clip(0.45 + 0.22 * tread_132 + 0.12 * stripe_w132 + 0.10 * nf, 0.0, 1.0)
+        mat_hazard = make_pbr_mat("M132_Hazard", tmp_dir, alb_haz, height_to_normal(h_haz132, 4.0), orm_haz)
 
         radar = np.full((sz, sz, 3), [0.02, 0.07, 0.12], dtype=np.float32)
         radar[::4, :, :] *= 1.25
@@ -1265,13 +1316,24 @@ def _run_blender_build(pack_dir: Path, only: set[str] | None) -> None:
         for rr in (0.14, 0.26, 0.38):
             radar[np.abs(dist_r - rr) < 0.008] = [0.16, 0.58, 0.74]
         txt_r = render_text(sz, sz, "TSF 132", 0.14, 0.86, 0.08, 0.24, stroke=0.009)
-        radar[txt_r > 0.35] = [0.74, 0.54, 0.18]
+        radar[txt_r > 0.35] = [0.72, 0.52, 0.18]
+        scan_r = 0.5 + 0.5 * np.sin(yy * math.tau * 32.0)
         orm_em = np.stack(
-            [np.ones((sz, sz), dtype=np.float32), np.full((sz, sz), 0.26, dtype=np.float32), np.full((sz, sz), 0.10, dtype=np.float32)],
+            [
+                np.clip(0.88 + 0.12 * scan_r, 0.72, 1.0),
+                np.clip(0.22 + 0.16 * nf + 0.06 * scan_r, 0.14, 0.54),
+                np.clip(0.08 + 0.12 * (1.0 - scan_r), 0.04, 0.28),
+            ],
             axis=-1,
         )
         mat_radar = make_pbr_mat(
-            "M132_RadarScreen", tmp_dir, np.clip(radar, 0, 0.75), height_to_normal(np.full((sz, sz), 0.5, dtype=np.float32), 0.2), orm_em, emissive=np.clip(radar * 0.92, 0, 0.74), emissive_strength=1.20
+            "M132_RadarScreen",
+            tmp_dir,
+            np.clip(radar, 0, 0.72),
+            height_to_normal(np.clip(0.5 + 0.14 * scan_r + 0.12 * txt_r, 0.0, 1.0), 2.8),
+            orm_em,
+            emissive=np.clip(radar * 0.92, 0, 0.72),
+            emissive_strength=0.68,
         )
         mat_sign = make_sign_mat("M132_TsfSign", tmp_dir, "TSF 132", (0.04, 0.08, 0.13), (0.24, 0.68, 0.76), (0.72, 0.50, 0.16))
         mat_amber = make_lamp_mat("M132_AmberAlertBeacon", tmp_dir, (0.75, 0.48, 0.14))
@@ -1454,6 +1516,8 @@ def _run_blender_build(pack_dir: Path, only: set[str] | None) -> None:
         mat_deck = make_pbr_mat("M063_VaultFloor", tmp_dir, alb_dk, height_to_normal(h_dk, 2.0), orm_dk)
 
         stripe = (((xx * 10.0 + yy * 10.0) % 1.0) < 0.5).astype(np.float32)
+        stripe_w63 = 0.5 + 0.5 * np.sin((xx + yy) * math.tau * 10.0)
+        tread_63 = 0.5 + 0.5 * np.sin((xx + yy) * math.tau * 16.0) * np.sin((xx - yy) * math.tau * 16.0)
         alb_rg = np.stack(
             [
                 np.clip(0.64 * stripe + 0.58 * (1.0 - stripe) - 0.05 * nf, 0.12, 0.70),
@@ -1463,10 +1527,15 @@ def _run_blender_build(pack_dir: Path, only: set[str] | None) -> None:
             axis=-1,
         )
         orm_rg = np.stack(
-            [np.ones((sz, sz), dtype=np.float32), np.clip(0.42 + 0.14 * nf, 0.26, 0.72), np.full((sz, sz), 0.38, dtype=np.float32)],
+            [
+                np.clip(0.90 + 0.10 * tread_63, 0.70, 1.0),
+                np.clip(0.40 + 0.16 * nf - 0.10 * tread_63, 0.24, 0.74),
+                np.clip(0.32 + 0.24 * (1.0 - stripe) + 0.10 * tread_63, 0.18, 0.72),
+            ],
             axis=-1,
         )
-        mat_redgold = make_pbr_mat("M063_RedGoldHazard", tmp_dir, alb_rg, height_to_normal(0.5 + 0.06 * nf, 1.1), orm_rg)
+        h_rg63 = np.clip(0.45 + 0.22 * tread_63 + 0.12 * stripe_w63 + 0.10 * nf, 0.0, 1.0)
+        mat_redgold = make_pbr_mat("M063_RedGoldHazard", tmp_dir, alb_rg, height_to_normal(h_rg63, 4.0), orm_rg)
 
         alb_cr, nrm_cr, orm_cr = make_panel_tex(
             sz, 634, (0.37, 0.36, 0.31), 2.0, (0.54, 0.46, 0.32), 0.48, 0.50, grime_bottom=0.20
