@@ -1,0 +1,15 @@
+# Copyright (c) 2026-2027 Jack Thomas Mann, Jr. All Rights Reserved.
+# SPDX-License-Identifier: LicenseRef-Proprietary
+
+[workspace]
+
+[package]
+name = "pr-thought-cabinet"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "LicenseRef-Proprietary"
+publish = false
+description = "Game-agnostic thought processing, ideological dissonance, dialectical clash, and shattered-will combat consequence engine"
+
+[dependencies]
