@@ -1,12 +1,16 @@
 use tsl_gui::mem::MemWorld;
+use tsl_gui::obj::{border, button, control, listbox, manager, navigable, panel};
 use tsl_gui::snapshot::Class;
 use tsl_gui::world::{Mem, Res};
 
-use crate::gui::ResHost;
+use crate::gui::{Controls, ResHost};
 use crate::gui_chargen::flow::{self, FlowList, Handlers};
 use crate::gui_menu::{self, Act, Ctx, Panel, Rows, Screen, TextBox, by_difference, signed};
 use crate::menu_data;
 use tsl_render::flow_screens as screens;
+use tsl_render::gui_combat_ledger::{
+    self, LedgerFilter, LedgerUiState, MAX_VISIBLE_MOD_CHIPS, TAG_BTN_COMBAT_LEDGER,
+};
 
 /// CSWGuiInGameCharacter's constructor's loads, in order (LBL_ADORN and LBL_MORE aren't in
 /// character_p.gui).
@@ -26,6 +30,269 @@ const DARK_MASTERY: u16 = 0x6d;
 /// The text of box: "This will automatically level you up from level <CUSTOM0> to level <CUSTOM1>...".
 pub const AUTO_LEVEL_TEXT: u32 = 0x8fcb;
 
+const LEDGER_PANEL_LOADS: [&str; 15] = [
+    "LBL_TITLE",
+    "LB_ITEMS",
+    "LBL_ITEM_DESCRIPTION",
+    "BTN_SWAPTEXT",
+    "BTN_EXIT",
+    "BTN_FILTER_TIME",
+    "BTN_FILTER_NAME",
+    "BTN_FILTER_PRIORITY",
+    "BTN_FILTER_PLANET",
+    "BTN_MESSAGES",
+    "LBL_BAR1",
+    "LBL_BAR2",
+    "LBL_BAR3",
+    "LBL_BAR4",
+    "LBL_BAR5",
+];
+
+const CHIP_TAGS: [&str; MAX_VISIBLE_MOD_CHIPS] = [
+    "BTN_MOD_CHIP_0",
+    "BTN_MOD_CHIP_1",
+    "BTN_MOD_CHIP_2",
+    "BTN_MOD_CHIP_3",
+    "BTN_MOD_CHIP_4",
+    "BTN_MOD_CHIP_5",
+    "BTN_MOD_CHIP_6",
+    "BTN_MOD_CHIP_7",
+];
+
+/// Child BG3-style Combat Ledger overlay panel hosted inside [`Character`].
+struct CombatLedgerOverlay {
+    p: Panel,
+    rows: Rows,
+    inspector: TextBox,
+    summary_ext: Option<[i32; 4]>,
+    chip_exts: Vec<[i32; 4]>,
+    state: LedgerUiState,
+}
+
+impl CombatLedgerOverlay {
+    fn new(w: &mut MemWorld<ResHost>, title_ext: Option<[i32; 4]>) -> Res<CombatLedgerOverlay> {
+        let loads: Vec<(&str, u32)> = LEDGER_PANEL_LOADS.iter().map(|t| (*t, 1)).collect();
+        let mut p = gui_menu::build(w, "journal_p", &loads)?;
+        // Clamp lazily constructed LBL_TITLE to match Character's shortened LBL_SECTITLE pill
+        // so "COMBAT LEDGER" never overlaps the shifted BTN_EQU tab.
+        if let (Some(ext), Some(title_ctrl)) = (title_ext, p.get("LBL_TITLE")) {
+            let at = gui_menu::put_extent(w, ext)?;
+            w.vcall(title_ctrl, gui_menu::V_SET_EXTENT, &[at])?;
+            w.reset_scratch();
+        }
+        gui_menu::set_text(w, &p, "LBL_TITLE", b"COMBAT LEDGER")?;
+        gui_menu::set_visible(w, &p, "BTN_FILTER_PLANET", false)?;
+        gui_menu::set_text(w, &p, "BTN_MESSAGES", b"Close Combat Ledger")?;
+        crate::gui_options::hint(w, &p, "BTN_EXIT", 0x62)?;
+        crate::gui_options::clear_highlight(
+            w,
+            &p,
+            &[
+                "BTN_SWAPTEXT",
+                "BTN_EXIT",
+                "BTN_FILTER_TIME",
+                "BTN_FILTER_NAME",
+                "BTN_FILTER_PRIORITY",
+                "BTN_MESSAGES",
+            ],
+        )?;
+
+        let list = p.get("LB_ITEMS").unwrap_or(0);
+        if list != 0 {
+            let proto = w.r32(list + listbox::PROTO)?;
+            if proto != 0 {
+                for (at, colour) in [
+                    (button::BORDER, gui_menu::DARK),
+                    (button::HILIGHT, gui_menu::HIGHLIGHT),
+                ] {
+                    for (i, v) in colour.into_iter().enumerate() {
+                        w.wf32(proto + at + border::COLOR + 4 * i as u32, v)?;
+                    }
+                }
+                w.tcall(
+                    gui_menu::F_BORDER_SET_PULSING,
+                    proto + button::HILIGHT + border::PARAMS,
+                    &[1, 1, 0],
+                )?;
+                w.reset_scratch();
+            }
+            w.wbits(
+                list + listbox::FLAGS,
+                listbox::DRAW_SCROLLBAR,
+                listbox::DRAW_SCROLLBAR,
+            )?;
+        }
+
+        // Partition the right pane (LBL_ITEM_DESCRIPTION) into 3 BG3 zones:
+        // Zone 1 (24%): Roll Equation Summary banner
+        // Zone 2 (42%): 2x4 grid of interactive hoverable/selectable Modifier Chips
+        // Zone 3 (34%): Scrollable Source Trace Inspector (LBL_ITEM_DESCRIPTION)
+        let desc_list = p.get("LBL_ITEM_DESCRIPTION").unwrap_or(0);
+        let mut summary_ext = None;
+        let mut chip_exts = Vec::with_capacity(MAX_VISIBLE_MOD_CHIPS);
+        if desc_list != 0 {
+            let orig = gui_menu::extent_of(w, desc_list + control::EXTENT)?;
+            let gap = 5;
+            let z1_h = ((orig[3] * 25) / 100).clamp(58, 110);
+            let z2_h = ((orig[3] * 41) / 100).clamp(96, 184);
+            let z3_top = orig[1] + z1_h + gap + z2_h + gap;
+            let z3_h = (orig[1] + orig[3] - z3_top).max(76);
+
+            let s_ext = [orig[0], orig[1], orig[2], z1_h];
+            summary_ext = Some(s_ext);
+
+            // Resize LBL_ITEM_DESCRIPTION down to Zone 3 (Source Trace Inspector).
+            let at_z3 = gui_menu::put_extent(w, [orig[0], z3_top, orig[2], z3_h])?;
+            w.vcall(desc_list, gui_menu::V_SET_EXTENT, &[at_z3])?;
+            w.reset_scratch();
+
+            // Zone 1 summary label cloned from LBL_TITLE (same Class::Label; mouse-transparent).
+            if let Some(proto_lbl) = p.get("LBL_TITLE") {
+                let lbl_sum = w.new_control(Class::Label)?;
+                let at_sum = gui_menu::put_extent(w, s_ext)?;
+                w.vcall(lbl_sum, gui_menu::V_INITIALIZE_LIKE, &[at_sum, proto_lbl, 1f32.to_bits()])?;
+                w.tcall(gui_menu::F_SET_ALIGNMENT, gui_menu::text_params(Class::Label, lbl_sum), &[0x09])?;
+                w.wbits(lbl_sum + control::FLAGS, control::MOUSE_TRANSPARENT, control::MOUSE_TRANSPARENT)?;
+                w.tcall(gui_menu::F_PANEL_ADD_CONTROL, p.panel, &[lbl_sum])?;
+                w.reset_scratch();
+                p.controls.push(("LBL_LEDGER_SUMMARY".to_string(), Class::Label, lbl_sum));
+            }
+
+            // Zone 2 interactive modifier chip buttons (2 columns x 4 rows), cloned from BTN_EXIT (Class::Button).
+            if let Some(proto_btn) = p.get("BTN_EXIT") {
+                let col_gap = 4;
+                let row_gap = 4;
+                let chip_w = ((orig[2] - col_gap) / 2).max(60);
+                let chip_h = ((z2_h - row_gap * 3) / 4).max(20);
+                let z2_top = orig[1] + z1_h + gap;
+                for (i, &tag) in CHIP_TAGS.iter().enumerate() {
+                    let col = (i % 2) as i32;
+                    let row = (i / 2) as i32;
+                    let cx = orig[0] + col * (chip_w + col_gap);
+                    let cy = z2_top + row * (chip_h + row_gap);
+                    let ext = [cx, cy, chip_w, chip_h];
+                    let chip = w.new_control(Class::Button)?;
+                    let at_c = gui_menu::put_extent(w, ext)?;
+                    w.vcall(chip, gui_menu::V_INITIALIZE_LIKE, &[at_c, proto_btn, 1f32.to_bits()])?;
+                    w.tcall(gui_menu::F_SET_ALIGNMENT, gui_menu::text_params(Class::Button, chip), &[0x12])?;
+                    w.tcall(gui_menu::F_PANEL_ADD_CONTROL, p.panel, &[chip])?;
+                    w.reset_scratch();
+                    p.controls.push((tag.to_string(), Class::Button, chip));
+                    chip_exts.push(ext);
+                }
+            }
+        }
+
+        let rows = Rows::new(w, list, Class::Button, 0);
+        let inspector = TextBox::new(w, desc_list)?;
+        Ok(CombatLedgerOverlay {
+            p,
+            rows,
+            inspector,
+            summary_ext,
+            chip_exts,
+            state: LedgerUiState::default(),
+        })
+    }
+
+    fn refresh_filters(&self, w: &mut MemWorld<ResHost>) -> Res<()> {
+        let tabs = [
+            ("BTN_SWAPTEXT", LedgerFilter::All),
+            ("BTN_FILTER_TIME", LedgerFilter::Hits),
+            ("BTN_FILTER_NAME", LedgerFilter::Crits),
+            ("BTN_FILTER_PRIORITY", LedgerFilter::Misses),
+        ];
+        for (tag, f) in tabs {
+            gui_menu::set_text(w, &self.p, tag, f.label().as_bytes())?;
+            let col = if self.state.filter == f { gui_menu::HIGHLIGHT } else { gui_menu::NORMAL };
+            gui_menu::set_default_color(w, &self.p, tag, col)?;
+            gui_menu::set_color(w, &self.p, tag, col)?;
+        }
+        Ok(())
+    }
+
+    fn refresh_list(&mut self, w: &mut MemWorld<ResHost>) -> Res<()> {
+        let vis = self.state.visible_indices();
+        let texts: Vec<Vec<u8>> = vis
+            .iter()
+            .filter_map(|&idx| self.state.entries.get(idx))
+            .map(|e| e.format_list_row().into_bytes())
+            .collect();
+        let colors: Vec<[f32; 3]> = vis
+            .iter()
+            .filter_map(|&idx| self.state.entries.get(idx))
+            .map(|e| e.outcome.color_rgb())
+            .collect();
+        self.rows.set(w, &texts)?;
+        for (i, &col) in colors.iter().enumerate() {
+            if let Some(&ctrl) = self.rows.rows.get(i) {
+                gui_menu::set_default_color_at(w, gui_menu::text_params(Class::Button, ctrl), col)?;
+                gui_menu::set_color_at(w, gui_menu::text_params(Class::Button, ctrl), col)?;
+            }
+        }
+        if !vis.is_empty() {
+            gui_menu::select(w, self.rows.list, self.state.selected_entry as i32)?;
+        }
+        Ok(())
+    }
+
+    fn refresh_detail(&mut self, w: &mut MemWorld<ResHost>) -> Res<()> {
+        let active_chip = self.state.active_chip_index();
+        if let Some(entry) = self.state.current_entry().cloned() {
+            gui_menu::set_text(
+                w,
+                &self.p,
+                "LBL_LEDGER_SUMMARY",
+                entry.format_equation_header().as_bytes(),
+            )?;
+            gui_menu::set_color(w, &self.p, "LBL_LEDGER_SUMMARY", entry.outcome.color_rgb())?;
+
+            for (i, &tag) in CHIP_TAGS.iter().enumerate() {
+                if let Some(m) = entry.modifiers.get(i) {
+                    gui_menu::set_visible(w, &self.p, tag, true)?;
+                    gui_menu::set_text(w, &self.p, tag, m.chip_caption().as_bytes())?;
+                    let col = if active_chip == Some(i) {
+                        gui_menu::HIGHLIGHT
+                    } else {
+                        m.category.accent_rgb()
+                    };
+                    gui_menu::set_default_color(w, &self.p, tag, col)?;
+                    gui_menu::set_color(w, &self.p, tag, col)?;
+                } else {
+                    gui_menu::set_visible(w, &self.p, tag, false)?;
+                }
+            }
+        } else {
+            gui_menu::set_text(w, &self.p, "LBL_LEDGER_SUMMARY", b"No combat attacks logged for this filter.")?;
+            gui_menu::set_color(w, &self.p, "LBL_LEDGER_SUMMARY", gui_menu::NORMAL)?;
+            for &tag in &CHIP_TAGS {
+                gui_menu::set_visible(w, &self.p, tag, false)?;
+            }
+        }
+        let trace = self.state.format_inspector_text();
+        self.inspector.set(w, trace.as_bytes())
+    }
+
+    fn sync_and_fill(&mut self, w: &mut MemWorld<ResHost>, cx: &mut Ctx) -> Res<()> {
+        let name = gui_menu::member_name(cx.runner, cx.member);
+        let entries = gui_combat_ledger::sync_entries_for_character(cx.runner, cx.member, &name);
+        self.state.set_entries(entries);
+        self.refresh_filters(w)?;
+        self.refresh_list(w)?;
+        self.refresh_detail(w)?;
+        cx.log.push(format!(
+            "character: combat ledger opened for {name} ({} entries)",
+            self.state.entries.len()
+        ));
+        Ok(())
+    }
+
+    fn chip_index_of(&self, c: u32) -> Option<usize> {
+        let tag = self.p.tag(c)?;
+        CHIP_TAGS.iter().position(|&t| t == tag)
+    }
+}
+
 pub struct Character {
     p: Panel,
     shown: Option<(u32, menu_data::Sheet)>,
@@ -33,6 +300,10 @@ pub struct Character {
     view: Option<(u32, i32, Vec<u32>, u8)>,
     /// The automatic level up's box the menu puts up.
     message: Option<gui_menu::Message>,
+    /// Extent of BTN_COMBAT_LEDGER placed inside the black square next to Saves.
+    ledger_btn_ext: Option<[i32; 4]>,
+    /// Lazily constructed BG3-style Combat Ledger overlay panel.
+    ledger: Option<CombatLedgerOverlay>,
 }
 
 const AUTO_LEVEL_CALLBACK: u32 = 0x0085_0010;
@@ -40,13 +311,84 @@ const AUTO_LEVEL_CALLBACK: u32 = 0x0085_0010;
 impl Character {
     pub fn new(w: &mut MemWorld<ResHost>) -> Res<Character> {
         let loads: Vec<(&str, u32)> = CHARACTER_LOADS.iter().map(|t| (*t, 1)).collect();
-        let p = gui_menu::build(w, "character_p", &loads)?;
+        let mut p = gui_menu::build(w, "character_p", &loads)?;
         if let Some(s) = p.get("SLD_ALIGN") {
             w.tcall(gui_menu::F_SLIDER_SET_MAX, s, &[100])?;
         }
         gui_menu::set_visible(w, &p, "LBL_FORCEMASTERY", false)?;
+
+        // Place clickable/selectable Combat Ledger icon inside the black square next to Saves.
+        let mut ledger_btn_ext = None;
+        if let (Some(stats_border), Some(proto_btn)) = (p.get("LBL_STATSBORDER"), p.get("BTN_EXIT")) {
+            let stats_ext = gui_menu::extent_of(w, stats_border + control::EXTENT)?;
+            let icon_ext = gui_combat_ledger::black_square_icon_rect(stats_ext);
+            let btn = w.new_control(Class::Button)?;
+            let at = gui_menu::put_extent(w, icon_ext)?;
+            w.vcall(btn, gui_menu::V_INITIALIZE_LIKE, &[at, proto_btn, 1f32.to_bits()])?;
+            gui_menu::set_text_at(w, gui_menu::text_params(Class::Button, btn), b"LOG")?;
+            w.tcall(gui_menu::F_SET_ALIGNMENT, gui_menu::text_params(Class::Button, btn), &[0x22])?;
+            gui_menu::set_default_color_at(w, gui_menu::text_params(Class::Button, btn), gui_menu::NORMAL)?;
+            gui_menu::set_color_at(w, gui_menu::text_params(Class::Button, btn), gui_menu::NORMAL)?;
+            w.w32(btn + control::TOOLTIP_STRREF, 0)?;
+            w.w32(btn + control::TOOLTIP_KEY, 0)?;
+            tsl_gui::world::World::exo_set(w, btn + control::TOOLTIP_TEXT, Some(b"Combat Ledger"))?;
+            w.tcall(gui_menu::F_PANEL_ADD_CONTROL, p.panel, &[btn])?;
+            // Link keyboard/gamepad navigation cleanly with Level Up / Auto Level Up / Exit.
+            if let Some(lvl) = p.get("BTN_LEVELUP") {
+                w.w32(lvl + navigable::RIGHT, btn)?;
+                w.w32(btn + navigable::LEFT, lvl)?;
+            }
+            if let Some(auto) = p.get("BTN_AUTO") {
+                w.w32(auto + navigable::RIGHT, btn)?;
+            }
+            if let Some(exit) = p.get("BTN_EXIT") {
+                w.w32(exit + navigable::RIGHT, btn)?;
+                w.w32(btn + navigable::DOWN, exit)?;
+            }
+            p.controls.push((TAG_BTN_COMBAT_LEDGER.to_string(), Class::Button, btn));
+            ledger_btn_ext = Some(icon_ext);
+        }
+
         w.reset_scratch();
-        Ok(Character { p, shown: None, view: None, message: None })
+        Ok(Character { p, shown: None, view: None, message: None, ledger_btn_ext, ledger: None })
+    }
+
+    fn ledger_is_open(&self) -> bool {
+        self.ledger.as_ref().is_some_and(|l| l.state.open)
+    }
+
+    fn open_ledger(&mut self, w: &mut MemWorld<ResHost>, cx: &mut Ctx) -> Res<()> {
+        if self.ledger.is_none() {
+            let title_ext = self
+                .p
+                .get("LBL_TITLE")
+                .and_then(|c| gui_menu::extent_of(w, c + control::EXTENT).ok());
+            self.ledger = Some(CombatLedgerOverlay::new(w, title_ext)?);
+        }
+        let Some(ledger) = self.ledger.as_mut() else { return Ok(()) };
+        if !ledger.state.open {
+            let m = w.manager;
+            let lp = ledger.p.panel;
+            w.tcall(gui_menu::F_ADD_PANEL, m, &[lp, 2, 1])?;
+            w.tcall(gui_menu::F_SEND_PANEL_TO_BACK, m, &[lp])?;
+            w.tcall(gui_menu::F_SEND_PANEL_TO_BACK, m, &[self.p.panel])?;
+            w.reset_scratch();
+            ledger.state.open = true;
+        }
+        ledger.sync_and_fill(w, cx)
+    }
+
+    fn close_ledger(&mut self, w: &mut MemWorld<ResHost>, cx: &mut Ctx) -> Res<()> {
+        let Some(ledger) = self.ledger.as_mut() else { return Ok(()) };
+        if !ledger.state.open {
+            return Ok(());
+        }
+        let m = w.manager;
+        w.tcall(gui_menu::F_REMOVE_PANEL, m, &[ledger.p.panel])?;
+        w.reset_scratch();
+        ledger.state.open = false;
+        cx.log.push("character: combat ledger closed".into());
+        Ok(())
     }
 
     /// : the vitality, defense, Force (a Jedi's), each ability's score and modifier
@@ -183,10 +525,43 @@ impl Screen for Character {
         &self.p
     }
 
+    fn panels(&self) -> Vec<u32> {
+        if let Some(l) = self.ledger.as_ref().filter(|l| l.state.open) {
+            vec![self.p.panel, l.p.panel]
+        } else {
+            vec![self.p.panel]
+        }
+    }
+
+    fn controls(&self) -> Controls {
+        if let Some(l) = self.ledger.as_ref().filter(|l| l.state.open) {
+            l.p.controls.clone()
+        } else {
+            self.p.controls.clone()
+        }
+    }
+
     fn opened(&mut self, w: &mut MemWorld<ResHost>, cx: &mut Ctx) -> Res<()> {
         self.shown = None;
         self.view = None;
-        self.fill(w, cx)
+        self.fill(w, cx)?;
+        // Default gamepad focus to BTN_COMBAT_LEDGER whenever Level Up is not pending so A/Enter
+        // can open the Combat Ledger directly without needing extra steps.
+        let can_lvl = self.shown.as_ref().is_some_and(|(_, s)| s.can_level_up);
+        if !can_lvl && let Some(btn) = self.p.get(TAG_BTN_COMBAT_LEDGER) {
+            w.tcall(gui_menu::F_PANEL_SET_ACTIVE_CONTROL, self.p.panel, &[btn, 0])?;
+            w.reset_scratch();
+        }
+        if self.ledger_is_open()
+            && let Some(l) = self.ledger.as_mut()
+        {
+            l.sync_and_fill(w, cx)?;
+        }
+        Ok(())
+    }
+
+    fn closed(&mut self, w: &mut MemWorld<ResHost>, cx: &mut Ctx) -> Res<()> {
+        self.close_ledger(w, cx)
     }
 
     fn update(&mut self, w: &mut MemWorld<ResHost>, cx: &mut Ctx) -> Res<()> {
@@ -194,6 +569,62 @@ impl Screen for Character {
     }
 
     fn clicked(&mut self, w: &mut MemWorld<ResHost>, cx: &mut Ctx, c: u32) -> Res<Act> {
+        if self.ledger_is_open() {
+            if let Some(l) = self.ledger.as_mut() {
+                match l.p.tag(c).unwrap_or("") {
+                    "BTN_EXIT" | "BTN_MESSAGES" => {
+                        self.close_ledger(w, cx)?;
+                        return Ok(Act::Done);
+                    }
+                    "BTN_SWAPTEXT" => {
+                        l.state.set_filter(LedgerFilter::All);
+                        l.refresh_filters(w)?;
+                        l.refresh_list(w)?;
+                        l.refresh_detail(w)?;
+                        return Ok(Act::Done);
+                    }
+                    "BTN_FILTER_TIME" => {
+                        l.state.set_filter(LedgerFilter::Hits);
+                        l.refresh_filters(w)?;
+                        l.refresh_list(w)?;
+                        l.refresh_detail(w)?;
+                        return Ok(Act::Done);
+                    }
+                    "BTN_FILTER_NAME" => {
+                        l.state.set_filter(LedgerFilter::Crits);
+                        l.refresh_filters(w)?;
+                        l.refresh_list(w)?;
+                        l.refresh_detail(w)?;
+                        return Ok(Act::Done);
+                    }
+                    "BTN_FILTER_PRIORITY" => {
+                        l.state.set_filter(LedgerFilter::Misses);
+                        l.refresh_filters(w)?;
+                        l.refresh_list(w)?;
+                        l.refresh_detail(w)?;
+                        return Ok(Act::Done);
+                    }
+                    _ => {
+                        if let Some(chip_idx) = l.chip_index_of(c) {
+                            l.state.click_chip(chip_idx);
+                            l.refresh_detail(w)?;
+                            if let Some(m) = l.state.active_modifier() {
+                                cx.log.push(format!("character: ledger chip selected: {}", m.chip_caption()));
+                            }
+                            return Ok(Act::Done);
+                        }
+                        if let Some(row_idx) = l.rows.index_of(c) {
+                            l.state.select_visible_entry(row_idx);
+                            gui_menu::select(w, l.rows.list, row_idx as i32)?;
+                            l.refresh_detail(w)?;
+                            return Ok(Act::Done);
+                        }
+                    }
+                }
+            }
+            return Ok(Act::Done);
+        }
+
         match self.p.tag(c).unwrap_or("") {
             "BTN_EXIT" => Ok(Act::Close),
             // : the level up's screens.
@@ -203,21 +634,149 @@ impl Screen for Character {
                 self.auto_level_box(w, cx);
                 Ok(Act::Done)
             }
+            tag if tag == TAG_BTN_COMBAT_LEDGER => {
+                self.open_ledger(w, cx)?;
+                Ok(Act::Done)
+            }
             _ => Ok(Act::Done),
         }
     }
 
-    /// CSWGuiInGameCharacter::virtual method: `0x27` (A / Enter) opens manual Level Up when a level is
-    /// available (`BTN_LEVELUP`), and `0x29` (X) opens the Automatic Level Up box (`BTN_AUTO`).
+    fn hovered(&mut self, w: &mut MemWorld<ResHost>, _cx: &mut Ctx, c: u32) -> Res<()> {
+        if let Some(l) = self.ledger.as_mut().filter(|l| l.state.open) {
+            if let Some(chip_idx) = l.chip_index_of(c) {
+                l.state.hover_chip(Some(chip_idx));
+                l.refresh_detail(w)?;
+            } else if let Some(row_idx) = l.rows.index_of(c) {
+                l.state.select_visible_entry(row_idx);
+                l.refresh_detail(w)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn left(&mut self, w: &mut MemWorld<ResHost>, _cx: &mut Ctx, c: u32) -> Res<()> {
+        if let Some(l) = self.ledger.as_mut().filter(|l| l.state.open)
+            && l.chip_index_of(c).is_some()
+        {
+            l.state.hover_chip(None);
+            l.refresh_detail(w)?;
+        }
+        Ok(())
+    }
+
+    /// CSWGuiInGameCharacter::virtual method:
+    /// - When Combat Ledger overlay is open: Up/Down select attack, Left/Right cycle modifier chips,
+    ///   X cycles filter (All/Hits/Crits/Misses), Back/Esc closes ONLY the Combat Ledger overlay!
+    /// - Otherwise: Right focuses `BTN_COMBAT_LEDGER`, `0x27` (A/Enter) opens Combat Ledger when
+    ///   focused or when no Level Up is pending (preserving Level Up when available and focused),
+    ///   and `0x29` (X) opens Automatic Level Up.
     fn input(&mut self, w: &mut MemWorld<ResHost>, cx: &mut Ctx, event: u32) -> Res<Act> {
-        if event == 0x27 && self.shown.as_ref().is_some_and(|(_, s)| s.can_level_up) {
-            return Ok(Act::LevelUp);
+        if self.ledger_is_open() {
+            if gui_menu::closes(event) {
+                self.close_ledger(w, cx)?;
+                return Ok(Act::Done);
+            }
+            if let Some(l) = self.ledger.as_mut() {
+                match event {
+                    gui_menu::EV_UP | gui_menu::EV_DOWN | gui_menu::EV_WHEEL_UP | gui_menu::EV_WHEEL_DOWN => {
+                        let down = matches!(event, gui_menu::EV_DOWN | gui_menu::EV_WHEEL_DOWN);
+                        l.state.step_entry(down);
+                        gui_menu::select(w, l.rows.list, l.state.selected_entry as i32)?;
+                        l.refresh_detail(w)?;
+                        return Ok(Act::Done);
+                    }
+                    gui_menu::EV_LEFT | gui_menu::EV_RIGHT | 0x2f | 0x30 => {
+                        let right = matches!(event, gui_menu::EV_RIGHT | 0x30);
+                        l.state.step_chip(right);
+                        l.refresh_detail(w)?;
+                        return Ok(Act::Done);
+                    }
+                    0x29 => {
+                        let next = l.state.filter.cycle();
+                        l.state.set_filter(next);
+                        l.refresh_filters(w)?;
+                        l.refresh_list(w)?;
+                        l.refresh_detail(w)?;
+                        return Ok(Act::Done);
+                    }
+                    gui_menu::EV_ACCEPT => {
+                        if let Some(idx) = l.state.active_chip_index() {
+                            l.state.click_chip(idx);
+                            l.refresh_detail(w)?;
+                        }
+                        return Ok(Act::Done);
+                    }
+                    _ => return Ok(Act::Done),
+                }
+            }
+        }
+
+        let ledger_btn = self.p.get(TAG_BTN_COMBAT_LEDGER);
+        let active = w.r32(self.p.panel + panel::ACTIVE).unwrap_or(0);
+        if matches!(event, gui_menu::EV_RIGHT | 0x30)
+            && let Some(btn) = ledger_btn
+        {
+            w.tcall(gui_menu::F_PANEL_SET_ACTIVE_CONTROL, self.p.panel, &[btn, 0])?;
+            w.reset_scratch();
+            return Ok(Act::Done);
+        }
+        if matches!(event, gui_menu::EV_LEFT | 0x2f)
+            && ledger_btn == Some(active)
+            && self.shown.as_ref().is_some_and(|(_, s)| s.can_level_up)
+            && let Some(lvl) = self.p.get("BTN_LEVELUP")
+        {
+            w.tcall(gui_menu::F_PANEL_SET_ACTIVE_CONTROL, self.p.panel, &[lvl, 0])?;
+            w.reset_scratch();
+            return Ok(Act::Done);
+        }
+        if event == 0x27 {
+            if ledger_btn == Some(active) {
+                self.open_ledger(w, cx)?;
+                return Ok(Act::Done);
+            }
+            if self.shown.as_ref().is_some_and(|(_, s)| s.can_level_up) {
+                return Ok(Act::LevelUp);
+            }
+            if ledger_btn.is_some() {
+                self.open_ledger(w, cx)?;
+                return Ok(Act::Done);
+            }
         }
         if event == 0x29 {
             self.auto_level_box(w, cx);
             return Ok(Act::Done);
         }
         Ok(Act::Pass)
+    }
+
+    fn overlay(&self, w: &mut MemWorld<ResHost>) -> Vec<tsl_gui::mem::Draw> {
+        if let Some(l) = self.ledger.as_ref().filter(|l| l.state.open) {
+            let origin = w
+                .rext(l.p.panel + panel::EXTENT)
+                .map_or((0, 0), |e| (e.left, e.top));
+            return gui_combat_ledger::build_ledger_chip_accent_draws(
+                origin,
+                l.summary_ext,
+                &l.chip_exts,
+                &l.state,
+            );
+        }
+        let Some(ext) = self.ledger_btn_ext else { return Vec::new() };
+        let origin = w
+            .rext(self.p.panel + panel::EXTENT)
+            .map_or((0, 0), |e| (e.left, e.top));
+        let btn = self.p.get(TAG_BTN_COMBAT_LEDGER).unwrap_or(0);
+        let m = w.manager;
+        let hover = w.r32(m + manager::HOVER).unwrap_or(0);
+        let active = w.r32(self.p.panel + panel::ACTIVE).unwrap_or(0);
+        let highlighted = btn != 0 && (hover == btn || active == btn);
+        gui_combat_ledger::build_ledger_icon_overlay_draws(
+            origin,
+            ext,
+            highlighted,
+            gui_combat_ledger::entry_count(),
+        )
     }
 
     fn take_message(&mut self) -> Option<gui_menu::Message> {
@@ -1073,5 +1632,230 @@ mod tests {
         }
         assert!(jedi >= 1 && jedi < members.len(), "the exile is a Jedi, the droid is not: {jedi} of {}", members.len());
         eprintln!("{} members, {jedi} with a Jedi last class", members.len());
+    }
+
+    /// Verifies the BG3-style Combat Ledger icon in the Character Screen's black square next to Saves:
+    /// - `BTN_COMBAT_LEDGER` sits strictly inside the empty Saves black square with zero overlap,
+    /// - Clicking `BTN_COMBAT_LEDGER` (and gamepad Right + Accept) opens the Combat Ledger overlay,
+    /// - Live ring buffer hits (`record_attack_summary`) appear with interactive modifier chips,
+    /// - Hovering & gamepad Left/Right stepping trace exact modifier sources (STR, Form V Shien,
+    ///   INT Critical Threat, Flank, Tactical Precognition),
+    /// - Escape / B closes ONLY the Combat Ledger overlay while keeping the Character Screen open.
+    #[test]
+    fn character_black_square_icon_opens_interactive_bg3_combat_ledger() {
+        use tsl_render::gui_combat_ledger::{
+            self, AttackOutcome, ModifierBreakdown, ModifierCategory, ModifierTarget,
+            TAG_BTN_COMBAT_LEDGER,
+        };
+        let Some(game) = tsl_render::steam_install() else { return };
+        let Ok(mut w) = crate::gui::Gui::world(&game, Some("102per"), 1280, 720) else { return };
+        let bic = {
+            let res = tsl_render::resources::Resources::new(&game, None, "").expect("res");
+            let tables = tsl_world::chargen::Tables::load(|name| res.read(name, "2da").ok().flatten()).expect("tables");
+            let mut rand = tsl_world::chargen::Rand(1);
+            let mut ch = tsl_world::chargen::Character::class_selection(&tables, &mut rand).remove(0);
+            ch.quick(&tables);
+            ch.set_name(b"Exile");
+            ch.bic(&tables)
+        };
+        let server = tsl_sim::server::Server::new_game(&game, "102per", &bic, 0).expect("new_game");
+        let defs = tsl_sim::script::definitions(&game).expect("defs");
+        let mut r = tsl_sim::script::Runner::new(server, defs);
+        let mut lenient = tsl_sim::script::Lenient::new(&r.scripts.defs);
+        tsl_sim::load::run_load(&mut r, 0, &mut lenient);
+        let player = crate::menu_data::player_of(&mut r);
+        let mut menu = crate::gui_menu::InGameMenu::new(&mut w).expect("menu");
+
+        // Record a live BG3 combat hit with all canonical modifiers.
+        gui_combat_ledger::record_attack_summary(
+            "Exile",
+            "Peragus Mining Droid",
+            "Lightsaber Strike",
+            19,
+            10,
+            18,
+            17,
+            Some(16),
+            3.0,
+            AttackOutcome::CriticalHit,
+            51,
+            "Energy",
+            vec![
+                ModifierBreakdown::new(
+                    "STR +3",
+                    "Attribute",
+                    "Strength Attribute (16)",
+                    "STR 16 adds +3 melee Attack Bonus and +3 melee Damage.",
+                    ModifierCategory::Attribute,
+                    ModifierTarget::AttackRoll,
+                    3,
+                ),
+                ModifierBreakdown::new(
+                    "Form V Shien",
+                    "3.0x Crit",
+                    "Lightsaber Form V: Shien / Djem So",
+                    "Elevates critical hit damage multiplier to 3.0x.",
+                    ModifierCategory::Form,
+                    ModifierTarget::CritMultiplier,
+                    0,
+                ),
+                ModifierBreakdown::new(
+                    "INT +2",
+                    "Critical Threat",
+                    "Intelligence Critical Threat Scaling",
+                    "INT +3 expands critical threat range by +2 (17-20).",
+                    ModifierCategory::Crit,
+                    ModifierTarget::CritThreat,
+                    2,
+                ),
+                ModifierBreakdown::new(
+                    "Flank",
+                    "+2 AB / +20% Dmg",
+                    "Positional Flanking Advantage",
+                    "Flanking grants +2 AB and +20% damage.",
+                    ModifierCategory::Flank,
+                    ModifierTarget::Damage,
+                    2,
+                ),
+                ModifierBreakdown::new(
+                    "Tactical Precognition",
+                    "+INT AB",
+                    "Feat: Tactical Precognition (0x10f)",
+                    "Mikal's discipline adds +INT modifier to attack rolls.",
+                    ModifierCategory::Tactical,
+                    ModifierTarget::AttackRoll,
+                    3,
+                ),
+            ],
+        );
+
+        menu.open(&mut w, &mut r, &player, Some(ScreenId::Character)).expect("open character");
+
+        // 1. Verify BTN_COMBAT_LEDGER sits strictly inside the black square next to Saves.
+        let ctrl_ext = |w: &mut MemWorld<ResHost>, menu: &crate::gui_menu::InGameMenu, tag: &str| {
+            let c = menu.controls().iter().find(|t| t.0 == tag).map(|t| t.2).unwrap_or_else(|| panic!("missing {tag}"));
+            crate::gui_menu::extent_of(w, c + tsl_gui::obj::control::EXTENT).expect(tag)
+        };
+        let fort = ctrl_ext(&mut w, &menu, "LBL_FORTITUDE_STAT");
+        let stats = ctrl_ext(&mut w, &menu, "LBL_STATSBORDER");
+        let icon = ctrl_ext(&mut w, &menu, TAG_BTN_COMBAT_LEDGER);
+        assert!(icon[0] > fort[0] + fort[2], "icon must sit right of Fortitude/Saves");
+        assert!(icon[1] >= fort[1], "icon must align vertically with Saves");
+        assert!(icon[0] + icon[2] < stats[0] + stats[2], "icon stays inside LBL_STATSBORDER");
+        assert!(!menu.overlay_draws(&mut w).is_empty(), "icon overlay draws must render");
+
+        // 2. Click BTN_COMBAT_LEDGER -> opens BG3 Combat Ledger overlay panel!
+        assert!(menu.click_control(&mut w, &mut r, &player, TAG_BTN_COMBAT_LEDGER).expect("open ledger"));
+        assert_eq!(menu.panels().len(), 3, "character + ledger overlay + top bar");
+        assert!(menu.controls().iter().any(|c| c.0 == "BTN_MOD_CHIP_0"));
+        assert!(menu.controls().iter().any(|c| c.0 == "BTN_MOD_CHIP_4"));
+
+        // Verify CombatLedgerOverlay's lazily built LBL_TITLE is clamped strictly left of shifted BTN_EQU.
+        let equ_c = menu.top.get("BTN_EQU").expect("BTN_EQU");
+        let equ_ext = crate::gui_menu::extent_of(&mut w, equ_c + tsl_gui::obj::control::EXTENT).expect("equ");
+        let ledger_title_ext = ctrl_ext(&mut w, &menu, "LBL_TITLE");
+        assert!(
+            ledger_title_ext[0] + ledger_title_ext[2] < equ_ext[0],
+            "CombatLedgerOverlay LBL_TITLE ({ledger_title_ext:?}) must not overlap shifted BTN_EQU ({equ_ext:?})"
+        );
+
+        // 3. Hovering chip 1 traces Form V Shien (3.0x Crit); gamepad Right steps to INT +2 -> Flank -> Tactical Precognition.
+        assert!(menu.hover_control(&mut w, &mut r, &player, "BTN_MOD_CHIP_1").expect("hover chip 1"));
+        let desc_ctrl = menu.controls().iter().find(|c| c.0 == "LBL_ITEM_DESCRIPTION").map(|c| c.2).unwrap();
+        let inspector_text = |w: &mut MemWorld<ResHost>, list: u32| -> String {
+            let items = w.r32(list + tsl_gui::obj::listbox::ITEMS).unwrap();
+            let lbl = w.r32(items).unwrap();
+            crate::gui_menu::text_of(w, tsl_gui::snapshot::Class::Label, lbl)
+        };
+        let t1 = inspector_text(&mut w, desc_ctrl);
+        assert!(t1.contains("Form V Shien") && t1.contains("3.0x"), "{t1}");
+
+        menu.input(&mut w, &mut r, &player, crate::gui_menu::EV_RIGHT).expect("gamepad right -> INT +2");
+        let t2 = inspector_text(&mut w, desc_ctrl);
+        assert!(t2.contains("INT +2") && t2.contains("Critical Threat"), "{t2}");
+
+        menu.input(&mut w, &mut r, &player, crate::gui_menu::EV_RIGHT).expect("gamepad right -> Flank");
+        let t3 = inspector_text(&mut w, desc_ctrl);
+        assert!(t3.contains("Flank"), "{t3}");
+
+        menu.input(&mut w, &mut r, &player, crate::gui_menu::EV_RIGHT).expect("gamepad right -> Tactical Precognition");
+        let t4 = inspector_text(&mut w, desc_ctrl);
+        assert!(t4.contains("Tactical Precognition"), "{t4}");
+
+        // 4. Escape / B closes ONLY the Combat Ledger overlay (Character screen stays open!).
+        menu.input(&mut w, &mut r, &player, crate::gui_menu::EV_ESCAPE).expect("close ledger");
+        assert!(menu.is_open(), "Character screen remains open");
+        assert_eq!(menu.current, Some(ScreenId::Character));
+        assert_eq!(menu.panels().len(), 2, "overlay removed");
+
+        // 5. Gamepad Right + Accept re-opens the Combat Ledger cleanly without mouse!
+        menu.input(&mut w, &mut r, &player, crate::gui_menu::EV_RIGHT).expect("focus icon");
+        menu.input(&mut w, &mut r, &player, crate::gui_menu::EV_ACCEPT).expect("A opens ledger");
+        assert_eq!(menu.panels().len(), 3, "gamepad A opened Combat Ledger overlay");
+        menu.input(&mut w, &mut r, &player, crate::gui_menu::EV_ESCAPE).expect("close ledger");
+
+        // 6. Verify Auto-Level-Up message box AND Level-Up wizard both suppress overlay_draws
+        // so the Combat Ledger icon never paints on top of modal level-up UI!
+        let pc_id = r.server.party.creatures[0];
+        let xp_lv2 = r.server.rules.rule_tables.as_ref().map(|t| t.experience[2]).expect("exptable");
+        assert!(tsl_sim::levelup::grant_experience(&mut r, pc_id, xp_lv2));
+        menu.frame(&mut w, &mut r, &player).expect("frame");
+        assert!(menu.click_control(&mut w, &mut r, &player, "BTN_AUTO").expect("auto level up box"));
+        assert!(menu.overlay_draws(&mut w).is_empty(), "msgbox must suppress Combat Ledger icon overlay");
+        menu.input(&mut w, &mut r, &player, crate::gui_menu::EV_ESCAPE).expect("cancel msgbox");
+        assert!(!menu.overlay_draws(&mut w).is_empty(), "icon overlay returns once msgbox closes");
+
+        assert!(menu.click_control(&mut w, &mut r, &player, "BTN_LEVELUP").expect("open levelup"));
+        assert!(menu.levelup.is_some());
+        assert!(menu.overlay_draws(&mut w).is_empty(), "Level-Up wizard must suppress Combat Ledger icon overlay");
+
+        // 7. Verify live retail classes.2da BAB, Cantina Brawler unarmed-only +STR_mod,
+        // lightsaber-gated forms (0x102..=0x108 + Ataru 0x105 threat), and Flank signed_delta=0!
+        if let Some(tsl_sim::area::Thing::Creature(c)) =
+            r.server.area.as_mut().and_then(|a| a.objects.get_mut(&tsl_world::ObjectId(pc_id)))
+        {
+            c.data.stats.abilities[0] = 16; // STR +3
+            c.data.stats.abilities[1] = 10; // DEX +0
+            c.data.stats.abilities[2] = 10; // INT +0 (isolate Ataru threat check)
+            c.data.stats.rules.class_count = 1;
+            c.data.stats.rules.classes[0].class = 3; // Jedi Guardian (1/1 full BAB in retail classes.2da)
+            c.data.stats.rules.classes[0].level = 10;
+            c.data.stats.rules.feats.push(tsl_rules::combat::FEAT_CANTINA_BRAWLER);
+            c.data.current_form = 0x103; // Form II Makashi (+2 AB ONLY with lightsaber)
+            c.data.equipment.retain(|(slot, _)| *slot != 0x10); // Unarmed
+        }
+        let unarmed_prev = gui_combat_ledger::build_character_preview_entry(&r, pc_id, "Exile");
+        assert!(
+            unarmed_prev.modifiers.iter().any(|m| m.label == "BAB +10" && m.signed_delta == 10),
+            "Lv 10 Jedi Guardian must compute real classes.2da BAB +10: {:?}",
+            unarmed_prev.modifiers
+        );
+        // Makashi without saber must add 0 AB (total_ab = BAB 10 + STR 3 = 13, NOT 15!).
+        assert_eq!(unarmed_prev.attack_bonus, 13, "saber form must not add AB while unarmed");
+        // Cantina Brawler while unarmed adds +STR_mod (+3) -> est_dmg = 6 base + 3 STR + 3 Brawler = 12.
+        assert_eq!(unarmed_prev.damage_total, 12, "unarmed Cantina Brawler adds +STR_mod (2x STR)");
+        let brawler_chip = unarmed_prev.modifiers.iter().find(|m| m.label == "Cantina Brawler").expect("brawler chip");
+        assert_eq!(brawler_chip.signed_delta, 3);
+        assert!(brawler_chip.source_detail.contains("2x STR modifier"));
+        // Flank reference chip must have signed_delta == 0 and no false "Numeric Delta: +2".
+        let flank_chip = unarmed_prev.modifiers.iter().find(|m| m.label == "Flank").expect("flank chip");
+        assert_eq!(flank_chip.signed_delta, 0);
+        assert!(!flank_chip.format_source_trace().contains("Numeric Delta:"));
+
+        // Equip a lightsaber + switch to Ataru (0x105): Brawler must NOT apply, Ataru lowers threat 19 -> 18!
+        if let Some(tsl_sim::area::Thing::Creature(c)) =
+            r.server.area.as_mut().and_then(|a| a.objects.get_mut(&tsl_world::ObjectId(pc_id)))
+        {
+            let mut saber = tsl_world::Item::new(tsl_world::ObjectId(0x7f00_9999));
+            saber.base_item = 8; // Lightsaber
+            c.data.equipment.push((0x10, saber));
+            c.data.current_form = 0x105; // Form IV Ataru (+1 Threat)
+        }
+        let saber_prev = gui_combat_ledger::build_character_preview_entry(&r, pc_id, "Exile");
+        assert!(
+            !saber_prev.modifiers.iter().any(|m| m.label == "Cantina Brawler"),
+            "Cantina Brawler must NOT appear when wielding a lightsaber"
+        );
+        assert_eq!(saber_prev.crit_threat_min, 18, "Ataru (0x105) with lightsaber widens 19-20 -> 18-20");
     }
 }

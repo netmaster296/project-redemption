@@ -39,7 +39,7 @@ usage: redemption --gui [SCREEN] [--game DIR] [--size WxH] [--screenshot OUT.png
 
 Draws a GUI screen using the standalone GUI framework (`tsl-gui`), fonts, and textures.
 SCREEN is mainmenu (default), dialog, hud, movies, load, an in-game menu screen over --save's
-simulation (equip, inventory, character, abilities, party, journal, messages, map, options),
+simulation (equip, inventory, character, abilities, party, journal, messages, map, factions, options),
 newgame (or classsel, maincg, quick, custom, portrait, attributes, skills, feats, name),
 loadgame, savegame, redeemed_controls, or any .gui resource name.
 
@@ -1859,7 +1859,7 @@ impl Gui {
                 }
                 Some(crate::coop_menu::Action::Join { address, name, password, save, bic, needs_character }) => {
                     if needs_character {
-                        println!("mainmenu: co-op: host has no free companion yet — opening character creation before joining {address}");
+                        println!("mainmenu: co-op: host has no free companion yet -- opening character creation before joining {address}");
                         self.coop_join_chargen = Some((address, name, password));
                         if let Err(e) = self.open_new_game() {
                             eprintln!("Co-op Guest Character: {e}");
@@ -3695,7 +3695,7 @@ pub fn main(raw: &[String]) -> Result<(), String> {
         println!("updater: launching self-update to {}", offer.remote_tag);
         if let Err(e) = crate::updater::launch_self_update(&offer) {
             eprintln!("updater: {e}");
-            tsl_render::show_error_dialog("Project Redemption — Update Failed", &e);
+            tsl_render::show_error_dialog("Project Redemption -- Update Failed", &e);
         }
         return Ok(());
     }
@@ -4051,7 +4051,7 @@ impl ApplicationHandler for App {
         if self.active.is_some() || self.window.is_some() {
             return;
         }
-        let attributes = Window::default_attributes().with_title("Project Redemption — GUI").with_resizable(false).with_inner_size(winit::dpi::PhysicalSize::new(self.gui.width, self.gui.height));
+        let attributes = Window::default_attributes().with_title("Project Redemption -- GUI").with_resizable(false).with_inner_size(winit::dpi::PhysicalSize::new(self.gui.width, self.gui.height));
         self.cursor_up = load_gui_cursor(&mut self.gui.world.host, event_loop, "gui_mp_defaultu");
         self.cursor_down = load_gui_cursor(&mut self.gui.world.host, event_loop, "gui_mp_defaultd");
         let window = match tsl_render::winit_loop::window(event_loop, attributes) {
