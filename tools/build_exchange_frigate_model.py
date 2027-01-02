@@ -34,18 +34,48 @@ def _png_bytes(img: Image.Image) -> bytes:
     return buf.getvalue()
 
 
-def make_freighter_deck_tex(size: int = 512) -> bytes:
-    """Weathered dark steel cargo-hold floor grating with subtle scuffing and bolts."""
+def _height_to_normal_png(height: np.ndarray, strength: float = 3.2) -> bytes:
+    """Computes a wrap-seamless OpenGL (+Y) tangent-space normal map PNG from [0..1] height."""
+    h = height.astype(np.float32)
+    dx = (np.roll(h, -1, axis=1) - np.roll(h, 1, axis=1)) * 0.5 * strength
+    dy = (np.roll(h, -1, axis=0) - np.roll(h, 1, axis=0)) * 0.5 * strength
+    nx = -dx
+    ny = dy
+    nz = np.ones_like(h, dtype=np.float32)
+    inv = 1.0 / np.sqrt(nx * nx + ny * ny + nz * nz + 1e-8)
+    nrm = np.stack([
+        (nx * inv) * 0.5 + 0.5,
+        (ny * inv) * 0.5 + 0.5,
+        (nz * inv) * 0.5 + 0.5,
+    ], axis=-1)
+    return _png_bytes(Image.fromarray(np.clip(nrm * 255.0, 0.0, 255.0).astype(np.uint8), mode="RGB"))
+
+
+def _orm_png(ao: np.ndarray, rough: np.ndarray, metal: np.ndarray) -> bytes:
+    """Packs glTF ORM map PNG: R=AO, G=Roughness, B=Metallic."""
+    orm = np.stack([
+        np.clip(ao, 0.05, 1.0),
+        np.clip(rough, 0.08, 0.98),
+        np.clip(metal, 0.0, 0.98),
+    ], axis=-1)
+    return _png_bytes(Image.fromarray(np.clip(orm * 255.0, 0.0, 255.0).astype(np.uint8), mode="RGB"))
+
+
+def make_freighter_deck_pbr(size: int = 512) -> tuple[bytes, bytes, bytes]:
+    """Weathered dark steel cargo-hold floor grating PBR triplet (BC, NM, ORM)."""
     rng = np.random.default_rng(3951)
     arr = np.zeros((size, size, 3), dtype=np.float32)
     arr[:, :, 0] = 44.0
     arr[:, :, 1] = 49.0
     arr[:, :, 2] = 56.0
-    arr += rng.normal(0.0, 4.8, (size, size, 3))
-    arr += rng.normal(0.0, 3.8, (size, 1, 1))
-    arr = np.clip(arr, 0, 255)
+    fine = rng.normal(0.0, 4.8, (size, size, 1))
+    row_n = rng.normal(0.0, 3.8, (size, 1, 1))
+    arr = np.clip(arr + fine + row_n, 0, 200)
     img = Image.fromarray(arr.astype(np.uint8), mode="RGB")
     dr = ImageDraw.Draw(img)
+
+    h_img = Image.new("L", (size, size), 144)
+    hdr = ImageDraw.Draw(h_img)
 
     step = 64
     for k in range(0, size, step):
@@ -53,78 +83,152 @@ def make_freighter_deck_tex(size: int = 512) -> bytes:
         dr.rectangle([0, k, size - 1, k + 5], fill=(28, 32, 38))
         dr.line([(k + 6, 0), (k + 6, size - 1)], fill=(66, 74, 84), width=1)
         dr.line([(0, k + 6), (size - 1, k + 6)], fill=(66, 74, 84), width=1)
+        hdr.rectangle([k, 0, k + 5, size - 1], fill=48)
+        hdr.rectangle([0, k, size - 1, k + 5], fill=48)
+        hdr.line([(k + 6, 0), (k + 6, size - 1)], fill=188, width=2)
+        hdr.line([(0, k + 6), (size - 1, k + 6)], fill=188, width=2)
         for m in range(0, size, step):
-            # Cargo tie-down eyelets & anti-slip tread ribs
             for r in range(14, step - 10, 12):
                 dr.line([(k + 12, m + r), (k + step - 10, m + r)], fill=(34, 38, 44), width=2)
+                hdr.line([(k + 12, m + r), (k + step - 10, m + r)], fill=184, width=3)
             dr.ellipse([k + 10, m + 10, k + 15, m + 15], fill=(22, 24, 28), outline=(74, 82, 92))
             dr.ellipse([k + step - 15, m + step - 15, k + step - 10, m + step - 10], fill=(22, 24, 28), outline=(74, 82, 92))
-    return _png_bytes(img)
+            hdr.ellipse([k + 10, m + 10, k + 15, m + 15], fill=54, outline=206)
+            hdr.ellipse([k + step - 15, m + step - 15, k + step - 10, m + step - 10], fill=54, outline=206)
+
+    br_f = np.clip((fine[:, :, 0] * 0.4 + row_n[:, :, 0]) / 36.0, -0.14, 0.14)
+    height = np.clip(np.asarray(h_img, dtype=np.float32) / 255.0 + br_f * 0.35, 0.0, 1.0)
+    seam = np.clip((0.46 - height) * 3.0, 0.0, 1.0)
+    raised = np.clip((height - 0.62) * 2.8, 0.0, 1.0)
+    ao = np.clip(0.95 - 0.45 * seam + 0.05 * raised, 0.36, 1.0)
+    rough = np.clip(0.48 + 0.28 * seam - 0.18 * raised - 0.08 * br_f, 0.22, 0.92)
+    metal = np.clip(0.64 - 0.36 * seam + 0.20 * raised, 0.14, 0.94)
+    return _png_bytes(img), _height_to_normal_png(height, strength=3.6), _orm_png(ao, rough, metal)
 
 
-def make_bulkhead_tex(
+def make_bulkhead_pbr(
     base_rgb: tuple[int, int, int],
     seam_rgb: tuple[int, int, int],
     trim_rgb: tuple[int, int, int],
+    metallic_base: float = 0.56,
+    rough_base: float = 0.46,
     size: int = 512,
-) -> bytes:
-    """Ribbed Exchange smuggling freighter bulkhead plating with grime & wear."""
+) -> tuple[bytes, bytes, bytes]:
+    """Ribbed Exchange smuggling freighter bulkhead plating PBR triplet (BC, NM, ORM)."""
     rng = np.random.default_rng(sum(base_rgb) * 97 + 19)
     arr = np.zeros((size, size, 3), dtype=np.float32)
     for c in range(3):
         arr[:, :, c] = base_rgb[c]
-    arr += rng.normal(0.0, 5.2, (size, 1, 1))
-    arr += rng.normal(0.0, 4.2, (size, size, 3))
-    # Heavier oil grime toward lower hull plating
+    row_n = rng.normal(0.0, 5.2, (size, 1, 1))
+    fine = rng.normal(0.0, 4.2, (size, size, 1))
     grad = np.linspace(10.0, -18.0, size, dtype=np.float32).reshape(size, 1, 1)
-    arr = np.clip(arr + grad, 0, 255)
+    arr = np.clip(arr + row_n + fine + grad, 0, 200)
     img = Image.fromarray(arr.astype(np.uint8), mode="RGB")
     dr = ImageDraw.Draw(img)
+
+    h_img = Image.new("L", (size, size), 146)
+    hdr = ImageDraw.Draw(h_img)
 
     for y in (18, 168, 344, 494):
         dr.line([(0, y), (size - 1, y)], fill=seam_rgb, width=4)
         dr.line([(0, y + 4), (size - 1, y + 4)], fill=trim_rgb, width=1)
+        hdr.line([(0, y), (size - 1, y)], fill=44, width=5)
+        hdr.line([(0, y + 4), (size - 1, y + 4)], fill=186, width=2)
     for x in (20, 256, 492):
         dr.line([(x, 0), (x, size - 1)], fill=seam_rgb, width=4)
         dr.line([(x + 4, 0), (x + 4, size - 1)], fill=trim_rgb, width=1)
-    # Recessed freighter cargo-bay conduit hatches
+        hdr.line([(x, 0), (x, size - 1)], fill=44, width=5)
+        hdr.line([(x + 4, 0), (x + 4, size - 1)], fill=186, width=2)
     for ox in (44, 282):
         dr.rectangle([ox, 44, ox + 186, 146], outline=seam_rgb, width=3)
         dr.rectangle([ox + 12, 58, ox + 174, 132], outline=trim_rgb, width=1)
         dr.rectangle([ox + 16, 200, ox + 170, 314], outline=seam_rgb, width=3)
+        hdr.rectangle([ox, 44, ox + 186, 146], fill=134, outline=52, width=4)
+        hdr.rectangle([ox + 12, 58, ox + 174, 132], fill=164, outline=186, width=2)
+        hdr.rectangle([ox + 16, 200, ox + 170, 314], fill=124, outline=50, width=4)
         for ry in range(214, 304, 14):
             dr.line([(ox + 28, ry), (ox + 158, ry)], fill=seam_rgb, width=3)
-    return _png_bytes(img)
+            hdr.line([(ox + 28, ry), (ox + 158, ry)], fill=58, width=3)
+            hdr.line([(ox + 28, ry + 4), (ox + 158, ry + 4)], fill=178, width=2)
+
+    br_f = np.clip((row_n[:, :, 0] + fine[:, :, 0] * 0.45) / 36.0, -0.14, 0.14)
+    height = np.clip(np.asarray(h_img, dtype=np.float32) / 255.0 + br_f * 0.35, 0.0, 1.0)
+    seam = np.clip((0.46 - height) * 3.0, 0.0, 1.0)
+    raised = np.clip((height - 0.64) * 2.8, 0.0, 1.0)
+    y_grime = np.linspace(0.0, 0.18, size, dtype=np.float32)[:, None]
+
+    ao = np.clip(0.96 - 0.44 * seam - 0.12 * y_grime + 0.04 * raised, 0.36, 1.0)
+    rough = np.clip(rough_base + 0.24 * seam + 0.16 * y_grime - 0.14 * raised - 0.08 * br_f, 0.20, 0.92)
+    metal = np.clip(metallic_base - 0.34 * seam - 0.16 * y_grime + 0.18 * raised, 0.10, 0.94)
+    return _png_bytes(img), _height_to_normal_png(height, strength=3.4), _orm_png(ao, rough, metal)
 
 
-def make_hazard_stripe_tex(size: int = 256) -> bytes:
-    """Weathered industrial yellow-and-charcoal airlock & cargo lane hazard stripes."""
+def make_hazard_stripe_pbr(size: int = 256) -> tuple[bytes, bytes, bytes]:
+    """Weathered industrial yellow-and-charcoal airlock & cargo lane hazard stripes PBR triplet."""
     img = Image.new("RGB", (size, size), (34, 36, 40))
     dr = ImageDraw.Draw(img)
+    p_mask = Image.new("L", (size, size), 0)
+    pdr = ImageDraw.Draw(p_mask)
     stripe = 32
     for x in range(-size, size * 2, stripe * 2):
         pts = [(x, 0), (x + stripe, 0), (x + stripe - size, size), (x - size, size)]
-        dr.polygon(pts, fill=(192, 146, 36))
+        dr.polygon(pts, fill=(186, 140, 34))
+        pdr.polygon(pts, fill=255)
     rng = np.random.default_rng(771)
-    arr = np.array(img, dtype=np.float32) + rng.normal(0.0, 10.0, (size, size, 3))
-    return _png_bytes(Image.fromarray(np.clip(arr, 0, 255).astype(np.uint8), mode="RGB"))
+    noise = rng.normal(0.0, 10.0, (size, size, 1))
+    arr = np.clip(np.array(img, dtype=np.float32) + noise, 0, 200)
+    paint = np.asarray(p_mask, dtype=np.float32) / 255.0
+    scuff = np.clip((noise[:, :, 0] - 8.0) / 22.0, 0.0, 1.0)
+    # Paint sits slightly proud over scuffed industrial steel deck
+    height = np.clip(0.46 + 0.18 * paint * (1.0 - scuff * 0.65) + noise[:, :, 0] * 0.004, 0.0, 1.0)
+    ao = np.clip(0.92 - 0.14 * scuff + 0.05 * paint, 0.60, 1.0)
+    rough = np.clip(0.70 - 0.22 * (1.0 - paint) - 0.14 * scuff + noise[:, :, 0] * 0.005, 0.28, 0.94)
+    metal = np.clip(0.10 + 0.56 * (1.0 - paint) + 0.28 * scuff, 0.06, 0.86)
+    return _png_bytes(Image.fromarray(arr.astype(np.uint8), mode="RGB")), _height_to_normal_png(height, strength=2.8), _orm_png(ao, rough, metal)
 
 
-def make_manifest_screen_tex(size: int = 512) -> bytes:
-    """Exchange smuggling manifest & Telos contraband routing holographic display."""
+def make_light_strip_pbr(
+    glow_rgb: tuple[int, int, int],
+    cage_rgb: tuple[int, int, int] = (38, 44, 52),
+    size: int = 256,
+) -> tuple[bytes, bytes, bytes]:
+    """Caged starship light strip / klaxon diffuser PBR triplet (bloom-safe <= 200)."""
+    img = Image.new("RGB", (size, size), cage_rgb)
+    dr = ImageDraw.Draw(img)
+    h_img = Image.new("L", (size, size), 186)
+    hdr = ImageDraw.Draw(h_img)
+
+    dr.rectangle([12, 16, size - 13, size - 17], fill=glow_rgb)
+    hdr.rectangle([12, 16, size - 13, size - 17], fill=118)
+    # Armored diffuser cage ribs & subtle lens flutes
+    for x in range(28, size - 20, 32):
+        dr.rectangle([x, 12, x + 6, size - 13], fill=cage_rgb)
+        hdr.rectangle([x, 12, x + 6, size - 13], fill=208)
+    for y in range(22, size - 20, 10):
+        hdr.line([(14, y), (size - 15, y)], fill=136, width=2)
+
+    arr = np.clip(np.asarray(img, dtype=np.float32), 0.0, 200.0).astype(np.uint8)
+    height = np.asarray(h_img, dtype=np.float32) / 255.0
+    is_cage = (height > 0.62).astype(np.float32)
+    ao = np.clip(0.86 + 0.14 * height, 0.56, 1.0)
+    rough = np.clip(0.18 + 0.34 * is_cage, 0.14, 0.64)
+    metal = np.clip(0.06 + 0.68 * is_cage, 0.04, 0.82)
+    return _png_bytes(Image.fromarray(arr, mode="RGB")), _height_to_normal_png(height, strength=2.6), _orm_png(ao, rough, metal)
+
+
+def make_manifest_screen_pbr(size: int = 512) -> tuple[bytes, bytes, bytes]:
+    """Bloom-safe Exchange smuggling manifest holographic display PBR triplet."""
     img = Image.new("RGB", (size, size), (12, 16, 28))
     dr = ImageDraw.Draw(img)
     for y in range(0, size, 4):
-        shade = (18, 26, 42) if (y % 8 == 0) else (10, 14, 24)
+        shade = (16, 24, 38) if (y % 8 == 0) else (10, 14, 24)
         dr.line([(0, y), (size - 1, y)], fill=shade, width=2)
-    # Crimson alert border (ship disarmed / boarded!) + Exchange amber bars
-    dr.rectangle([14, 14, size - 14, size - 14], outline=(232, 72, 60), width=4)
-    dr.rectangle([26, 26, size - 26, 78], fill=(64, 20, 24), outline=(245, 164, 48), width=3)
+    dr.rectangle([14, 14, size - 14, size - 14], outline=(196, 62, 52), width=4)
+    dr.rectangle([26, 26, size - 26, 78], fill=(56, 18, 22), outline=(198, 136, 40), width=3)
     for bx in range(42, size - 60, 34):
-        col = (242, 84, 62) if ((bx // 34) % 2 == 0) else (246, 178, 52)
+        col = (198, 72, 52) if ((bx // 34) % 2 == 0) else (198, 146, 44)
         dr.rectangle([bx, 40, bx + 20, 64], fill=col)
 
-    # Frigate schematic silhouette + 4 red offline weapon hardpoints!
     cx, cy = size // 2, size // 2 - 12
     hull_pts = [
         (cx, cy - 110),
@@ -133,19 +237,26 @@ def make_manifest_screen_tex(size: int = 512) -> bytes:
         (cx - 82, cy + 80),
         (cx - 68, cy - 42),
     ]
-    dr.polygon(hull_pts, fill=(24, 42, 58), outline=(72, 224, 242), width=3)
+    dr.polygon(hull_pts, fill=(22, 38, 54), outline=(58, 186, 200), width=3)
     for hx, hy in [(cx - 54, cy - 18), (cx + 54, cy - 18), (cx - 44, cy + 44), (cx + 44, cy + 44)]:
-        dr.ellipse([hx - 14, hy - 14, hx + 14, hy + 14], outline=(255, 76, 62), width=3)
-        dr.line([(hx - 9, hy - 9), (hx + 9, hy + 9)], fill=(255, 76, 62), width=3)
-        dr.line([(hx + 9, hy - 9), (hx - 9, hy + 9)], fill=(255, 76, 62), width=3)
+        dr.ellipse([hx - 14, hy - 14, hx + 14, hy + 14], outline=(200, 62, 52), width=3)
+        dr.line([(hx - 9, hy - 9), (hx + 9, hy + 9)], fill=(200, 62, 52), width=3)
+        dr.line([(hx + 9, hy - 9), (hx - 9, hy + 9)], fill=(200, 62, 52), width=3)
 
-    # Manifest ledger bars along bottom
     for i in range(5):
         y = size - 134 + i * 20
         w = 180 + ((i * 67) % 210)
-        col = (242, 176, 54) if i % 2 == 0 else (84, 214, 232)
+        col = (198, 144, 44) if i % 2 == 0 else (68, 178, 198)
         dr.rectangle([38, y, 38 + w, y + 10], fill=col)
-    return _png_bytes(img)
+
+    yy, xx = np.mgrid[0:size, 0:size].astype(np.float32)
+    bezel = ((xx < 16) | (xx > size - 17) | (yy < 16) | (yy > size - 17)).astype(np.float32)
+    scan_h = 0.03 * np.sin(yy * math.tau / 4.0)
+    height = np.clip(0.45 + 0.35 * bezel + scan_h * (1.0 - bezel), 0.0, 1.0)
+    ao = np.clip(0.96 - 0.16 * bezel, 0.72, 1.0)
+    rough = np.clip(0.16 + 0.34 * bezel + 0.04 * np.abs(np.sin(yy * math.tau / 8.0)), 0.12, 0.56)
+    metal = np.clip(0.06 + 0.56 * bezel, 0.04, 0.68)
+    return _png_bytes(img), _height_to_normal_png(height, strength=2.4), _orm_png(ao, rough, metal)
 
 
 class GlbBuilder:
@@ -162,6 +273,10 @@ class GlbBuilder:
         self.textures.append({"source": img_idx})
         return tex_idx
 
+    def add_pbr_triplet(self, triplet: tuple[bytes, bytes, bytes]) -> tuple[int, int, int]:
+        bc, nm, mr = triplet
+        return self.add_texture(bc), self.add_texture(nm), self.add_texture(mr)
+
     def add_material(
         self,
         name: str,
@@ -171,21 +286,31 @@ class GlbBuilder:
         emissive: tuple[float, float, float] | None = None,
         base_tex: int | None = None,
         emissive_tex: int | None = None,
+        normal_tex: int | None = None,
+        mr_tex: int | None = None,
+        occ_tex: int | None = None,
+        double_sided: bool = False,
     ) -> int:
         pbr: dict = {
             "baseColorFactor": list(base_color),
-            "metallicFactor": metallic,
-            "roughnessFactor": roughness,
+            "metallicFactor": 1.0 if mr_tex is not None else metallic,
+            "roughnessFactor": 1.0 if mr_tex is not None else roughness,
         }
         if base_tex is not None:
             pbr["baseColorTexture"] = {"index": base_tex}
+        if mr_tex is not None:
+            pbr["metallicRoughnessTexture"] = {"index": mr_tex}
         m: dict = {
             "name": name,
             "pbrMetallicRoughness": pbr,
-            "doubleSided": True,
+            "doubleSided": double_sided,
         }
+        if normal_tex is not None:
+            m["normalTexture"] = {"index": normal_tex}
+        if occ_tex is not None:
+            m["occlusionTexture"] = {"index": occ_tex}
         if emissive is not None:
-            m["emissiveFactor"] = list(emissive)
+            m["emissiveFactor"] = [min(float(c), 0.72) for c in emissive]
         if emissive_tex is not None:
             m["emissiveTexture"] = {"index": emissive_tex}
         idx = len(self.materials)
@@ -348,23 +473,27 @@ class GlbBuilder:
 
 def build_exchange_cargo_bay(out_path: Path) -> None:
     b = GlbBuilder()
-    tex_floor = b.add_texture(make_freighter_deck_tex())
-    tex_wall = b.add_texture(make_bulkhead_tex((78, 86, 94), (36, 40, 46), (112, 120, 128)))
-    tex_gold = b.add_texture(make_bulkhead_tex((112, 94, 58), (48, 40, 26), (168, 138, 76)))
-    tex_dark = b.add_texture(make_bulkhead_tex((46, 50, 58), (22, 24, 28), (74, 80, 92)))
-    tex_hazard = b.add_texture(make_hazard_stripe_tex())
-    tex_screen = b.add_texture(make_manifest_screen_tex())
+    t_fl_bc, t_fl_nm, t_fl_mr = b.add_pbr_triplet(make_freighter_deck_pbr())
+    t_wl_bc, t_wl_nm, t_wl_mr = b.add_pbr_triplet(make_bulkhead_pbr((78, 86, 94), (36, 40, 46), (112, 120, 128), metallic_base=0.52, rough_base=0.48))
+    t_gd_bc, t_gd_nm, t_gd_mr = b.add_pbr_triplet(make_bulkhead_pbr((112, 94, 58), (48, 40, 26), (168, 138, 76), metallic_base=0.58, rough_base=0.42))
+    t_dk_bc, t_dk_nm, t_dk_mr = b.add_pbr_triplet(make_bulkhead_pbr((46, 50, 58), (22, 24, 28), (74, 80, 92), metallic_base=0.72, rough_base=0.38))
+    t_hz_bc, t_hz_nm, t_hz_mr = b.add_pbr_triplet(make_hazard_stripe_pbr())
+    t_am_bc, t_am_nm, t_am_mr = b.add_pbr_triplet(make_light_strip_pbr((196, 122, 32)))
+    t_rd_bc, t_rd_nm, t_rd_mr = b.add_pbr_triplet(make_light_strip_pbr((196, 42, 34)))
+    t_vi_bc, t_vi_nm, t_vi_mr = b.add_pbr_triplet(make_light_strip_pbr((132, 82, 198)))
+    t_cy_bc, t_cy_nm, t_cy_mr = b.add_pbr_triplet(make_light_strip_pbr((64, 174, 198)))
+    t_sc_bc, t_sc_nm, t_sc_mr = b.add_pbr_triplet(make_manifest_screen_pbr())
 
-    mat_floor = b.add_material("deck_grate", (0.85, 0.88, 0.92, 1.0), metallic=0.62, roughness=0.46, base_tex=tex_floor)
-    mat_wall = b.add_material("hull_bulkhead", (0.82, 0.85, 0.88, 1.0), metallic=0.52, roughness=0.48, base_tex=tex_wall)
-    mat_gold = b.add_material("exchange_trim", (0.94, 0.86, 0.68, 1.0), metallic=0.58, roughness=0.42, base_tex=tex_gold)
-    mat_dark = b.add_material("rib_steel", (0.72, 0.75, 0.80, 1.0), metallic=0.72, roughness=0.38, base_tex=tex_dark)
-    mat_hazard = b.add_material("hazard_lane", (0.92, 0.90, 0.84, 1.0), metallic=0.18, roughness=0.68, base_tex=tex_hazard)
-    mat_amber_glow = b.add_material("klaxon_amber", (1.0, 0.62, 0.16, 1.0), metallic=0.1, roughness=0.25, emissive=(0.95, 0.42, 0.08))
-    mat_red_glow = b.add_material("alert_crimson", (1.0, 0.18, 0.14, 1.0), metallic=0.1, roughness=0.25, emissive=(0.92, 0.14, 0.10))
-    mat_violet_glow = b.add_material("undivided_strip", (0.68, 0.42, 1.0, 1.0), metallic=0.1, roughness=0.22, emissive=(0.56, 0.28, 0.96))
-    mat_cyan_glow = b.add_material("deck_cyan", (0.36, 0.88, 1.0, 1.0), metallic=0.1, roughness=0.25, emissive=(0.24, 0.72, 0.90))
-    mat_screen = b.add_material("manifest_screen", (1.0, 1.0, 1.0, 1.0), metallic=0.08, roughness=0.2, emissive=(0.88, 0.88, 0.88), base_tex=tex_screen, emissive_tex=tex_screen)
+    mat_floor = b.add_material("deck_grate", (0.88, 0.90, 0.94, 1.0), base_tex=t_fl_bc, normal_tex=t_fl_nm, mr_tex=t_fl_mr, occ_tex=t_fl_mr)
+    mat_wall = b.add_material("hull_bulkhead", (0.86, 0.88, 0.92, 1.0), base_tex=t_wl_bc, normal_tex=t_wl_nm, mr_tex=t_wl_mr, occ_tex=t_wl_mr)
+    mat_gold = b.add_material("exchange_trim", (0.94, 0.88, 0.74, 1.0), base_tex=t_gd_bc, normal_tex=t_gd_nm, mr_tex=t_gd_mr, occ_tex=t_gd_mr)
+    mat_dark = b.add_material("rib_steel", (0.82, 0.85, 0.90, 1.0), base_tex=t_dk_bc, normal_tex=t_dk_nm, mr_tex=t_dk_mr, occ_tex=t_dk_mr)
+    mat_hazard = b.add_material("hazard_lane", (0.94, 0.92, 0.88, 1.0), base_tex=t_hz_bc, normal_tex=t_hz_nm, mr_tex=t_hz_mr, occ_tex=t_hz_mr)
+    mat_amber_glow = b.add_material("klaxon_amber", (0.98, 0.92, 0.84, 1.0), emissive=(0.70, 0.36, 0.08), base_tex=t_am_bc, emissive_tex=t_am_bc, normal_tex=t_am_nm, mr_tex=t_am_mr, occ_tex=t_am_mr)
+    mat_red_glow = b.add_material("alert_crimson", (0.98, 0.88, 0.88, 1.0), emissive=(0.70, 0.14, 0.10), base_tex=t_rd_bc, emissive_tex=t_rd_bc, normal_tex=t_rd_nm, mr_tex=t_rd_mr, occ_tex=t_rd_mr)
+    mat_violet_glow = b.add_material("undivided_strip", (0.94, 0.90, 0.98, 1.0), emissive=(0.48, 0.24, 0.70), base_tex=t_vi_bc, emissive_tex=t_vi_bc, normal_tex=t_vi_nm, mr_tex=t_vi_mr, occ_tex=t_vi_mr)
+    mat_cyan_glow = b.add_material("deck_cyan", (0.92, 0.98, 1.0, 1.0), emissive=(0.22, 0.62, 0.70), base_tex=t_cy_bc, emissive_tex=t_cy_bc, normal_tex=t_cy_nm, mr_tex=t_cy_mr, occ_tex=t_cy_mr)
+    mat_screen = b.add_material("manifest_screen", (1.0, 1.0, 1.0, 1.0), emissive=(0.68, 0.68, 0.68), base_tex=t_sc_bc, emissive_tex=t_sc_bc, normal_tex=t_sc_nm, mr_tex=t_sc_mr, occ_tex=t_sc_mr)
 
     # Dimensions: 22 m wide (X: -11..+11), 26 m long (Y: -13..+13), 5.8 m tall (Z: 0..5.8)
     w, l, h = 22.0, 26.0, 5.8
@@ -455,5 +584,10 @@ def build_exchange_cargo_bay(out_path: Path) -> None:
 
 
 if __name__ == "__main__":
+    import argparse
+
     root = Path(__file__).resolve().parent.parent
-    build_exchange_cargo_bay(root / "pack" / "models" / "pr_exc_cargo_bay.glb")
+    ap = argparse.ArgumentParser(description="Build Exchange Supply Frigate Cargo Bay PBR GLB")
+    ap.add_argument("--out-dir", type=Path, default=root / "pack" / "models", help="Output directory for .glb files")
+    args = ap.parse_args()
+    build_exchange_cargo_bay(args.out_dir / "pr_exc_cargo_bay.glb")

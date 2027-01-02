@@ -86,12 +86,33 @@ def _expected_tex_paths(tex_dir: Path) -> dict[str, Path]:
         "hoist_albedo": tex_dir / "paddock_hoist_albedo.png",
         "hoist_normal": tex_dir / "paddock_hoist_normal.png",
         "hoist_rough": tex_dir / "paddock_hoist_rough.png",
+        "brass_albedo": tex_dir / "paddock_brass_albedo.png",
+        "brass_normal": tex_dir / "paddock_brass_normal.png",
+        "brass_rough": tex_dir / "paddock_brass_rough.png",
+        "grid_red_albedo": tex_dir / "paddock_grid_red_albedo.png",
+        "grid_red_normal": tex_dir / "paddock_grid_red_normal.png",
+        "grid_red_rough": tex_dir / "paddock_grid_red_rough.png",
+        "grid_amber_albedo": tex_dir / "paddock_grid_amber_albedo.png",
+        "grid_amber_normal": tex_dir / "paddock_grid_amber_normal.png",
+        "grid_amber_rough": tex_dir / "paddock_grid_amber_rough.png",
+        "grid_green_albedo": tex_dir / "paddock_grid_green_albedo.png",
+        "grid_green_normal": tex_dir / "paddock_grid_green_normal.png",
+        "grid_green_rough": tex_dir / "paddock_grid_green_rough.png",
+        "grid_cyan_albedo": tex_dir / "paddock_grid_cyan_albedo.png",
+        "grid_cyan_normal": tex_dir / "paddock_grid_cyan_normal.png",
+        "grid_cyan_rough": tex_dir / "paddock_grid_cyan_rough.png",
         "gantry_sign": tex_dir / "paddock_gantry_sign.png",
+        "gantry_sign_normal": tex_dir / "paddock_gantry_sign_normal.png",
+        "gantry_sign_rough": tex_dir / "paddock_gantry_sign_rough.png",
         "light_tex": tex_dir / "paddock_light.png",
+        "light_normal": tex_dir / "paddock_light_normal.png",
+        "light_rough": tex_dir / "paddock_light_rough.png",
         "mon_albedo": tex_dir / "swpmon_chassis_albedo.png",
         "mon_normal": tex_dir / "swpmon_chassis_normal.png",
         "mon_rough": tex_dir / "swpmon_chassis_rough.png",
         "mon_screen": tex_dir / "swpmon_screen.png",
+        "mon_screen_normal": tex_dir / "swpmon_screen_normal.png",
+        "mon_screen_rough": tex_dir / "swpmon_screen_rough.png",
     }
 
 
@@ -136,6 +157,7 @@ def _save_pbr_triplet(
     ao: np.ndarray,
     normal_strength: float = 3.2,
     max_rgb: int = 202,
+    resize_to: tuple[int, int] | None = None,
 ) -> tuple[Path, Path, Path]:
     from PIL import Image, ImageFilter
 
@@ -145,18 +167,26 @@ def _save_pbr_triplet(
     nrm_p = out_dir / f"{stem}_normal.png"
     rgh_p = out_dir / f"{stem}_rough.png"
 
-    alb_u8 = np.clip(rgb, 0.0, float(max_rgb)).astype(np.uint8)
-    Image.fromarray(alb_u8, mode="RGB").save(alb_p, compress_level=6)
+    alb_img = Image.fromarray(np.clip(rgb, 0.0, float(max_rgb)).astype(np.uint8), mode="RGB")
 
     # Normal map (glTF OpenGL +Y normal tangent space)
     h_u8 = np.clip(height * 255.0, 0, 255).astype(np.uint8)
     h_s = np.asarray(Image.fromarray(h_u8, "L").filter(ImageFilter.GaussianBlur(radius=0.8)), dtype=np.float32) / 255.0
     nrm = bns.height_to_normal(h_s, strength=normal_strength)
-    Image.fromarray(np.clip(nrm * 255.0, 0, 255).astype(np.uint8), mode="RGB").save(nrm_p, compress_level=6)
+    nrm_img = Image.fromarray(np.clip(nrm * 255.0, 0, 255).astype(np.uint8), mode="RGB")
 
     # Roughness: cavities/oil grime matte (high rough), worn bare metal slightly smoother
-    rgh = np.clip(rough_base - wear * 0.24 + (1.0 - ao) * 0.22, 0.28, 0.94)
-    Image.fromarray(np.clip(rgh * 255.0, 0, 255).astype(np.uint8), mode="L").save(rgh_p, compress_level=6)
+    rgh = np.clip(rough_base - wear * 0.24 + (1.0 - ao) * 0.22, 0.24, 0.94)
+    rgh_img = Image.fromarray(np.clip(rgh * 255.0, 0, 255).astype(np.uint8), mode="L")
+
+    if resize_to is not None:
+        alb_img = alb_img.resize(resize_to, Image.Resampling.LANCZOS)
+        nrm_img = nrm_img.resize(resize_to, Image.Resampling.LANCZOS)
+        rgh_img = rgh_img.resize(resize_to, Image.Resampling.LANCZOS)
+
+    alb_img.save(alb_p, compress_level=6)
+    nrm_img.save(nrm_p, compress_level=6)
+    rgh_img.save(rgh_p, compress_level=6)
     return alb_p, nrm_p, rgh_p
 
 
@@ -287,7 +317,7 @@ def generate_all_textures(tex_dir: Path, tunnel_shot: Path | None = None) -> dic
     for lbl, y_c in [("BAY 01", int(S * 0.24)), ("BAY 02", int(S * 0.50)), ("BAY 03", int(S * 0.78))]:
         _stamp_aurebesh_rgb(deck_img, lbl, (int(S * 0.342), y_c - 18, int(S * 0.424), y_c + 18), (186, 146, 56), glow=0.0, stroke=0.11, max_rgb=196)
 
-    a, n, r = _save_pbr_triplet(tex_dir, "paddock_deck", np.asarray(deck_img, dtype=np.float32), height, 0.64, wear, ao, normal_strength=3.4, max_rgb=198)
+    a, n, r = _save_pbr_triplet(tex_dir, "paddock_deck", np.asarray(deck_img, dtype=np.float32), height, 0.64, wear, ao, normal_strength=3.4, max_rgb=198, resize_to=(1024, 1024))
     paths["deck_albedo"], paths["deck_normal"], paths["deck_rough"] = a, n, r
 
     # ------------------------------------------------------------------
@@ -347,7 +377,7 @@ def generate_all_textures(tex_dir: Path, tunnel_shot: Path | None = None) -> dic
         x0 = bi * bw
         w_dr.rectangle([x0 + 78, 526, x0 + 148, 542], fill=(42, 146, 174))
         w_dr.rectangle([x0 + 158, 526, x0 + 188, 542], fill=(184, 128, 38))
-    a, n, r = _save_pbr_triplet(tex_dir, "paddock_wall", np.asarray(w_img, dtype=np.float32), w_height, 0.58, w_wear, w_ao, normal_strength=3.6, max_rgb=200)
+    a, n, r = _save_pbr_triplet(tex_dir, "paddock_wall", np.asarray(w_img, dtype=np.float32), w_height, 0.58, w_wear, w_ao, normal_strength=3.6, max_rgb=200, resize_to=(1024, 512))
     paths["wall_albedo"], paths["wall_normal"], paths["wall_rough"] = a, n, r
 
     # ------------------------------------------------------------------
@@ -366,24 +396,82 @@ def generate_all_textures(tex_dir: Path, tunnel_shot: Path | None = None) -> dic
     s_rgb, s_ao, s_wear = _shade_height_metal(
         s_height, (64.0, 70.0, 78.0), s_pat, s_br, s_sc, grime_strength=0.38, bevel_strength=0.45, drip_seed=1304, wear_boost=1.30
     )
-    a, n, r = _save_pbr_triplet(tex_dir, "paddock_steel", s_rgb, s_height, 0.50, s_wear, s_ao, normal_strength=3.2, max_rgb=196)
+    a, n, r = _save_pbr_triplet(tex_dir, "paddock_steel", s_rgb, s_height, 0.50, s_wear, s_ao, normal_strength=3.2, max_rgb=196, resize_to=(512, 512))
     paths["steel_albedo"], paths["steel_normal"], paths["steel_rough"] = a, n, r
+
+    # ------------------------------------------------------------------
+    # 3b. Weathered Brushed Republic Brass / Bronze Fittings (`512x512`)
+    # ------------------------------------------------------------------
+    BS = 512
+    bh_img = Image.new("L", (BS, BS), 150)
+    bdr = ImageDraw.Draw(bh_img)
+    for y in range(0, BS, 128):
+        bdr.rectangle([0, y, BS, y + 6], fill=62)
+        bdr.rectangle([0, y + 8, BS, y + 14], fill=186)
+        for x in range(32, BS, 64):
+            _draw_bolt_h(bdr, x, y + 64, 4)
+    b_height = np.asarray(bh_img, dtype=np.float32) / 255.0
+    b_pat, b_br, b_sc = _brushed_metal_field(BS, BS, seed=1325, horizontal=True, scratch_count=320)
+    b_rgb, b_ao, b_wear = _shade_height_metal(
+        b_height, (132.0, 96.0, 44.0), b_pat, b_br, b_sc, grime_strength=0.32, bevel_strength=0.45, drip_seed=1328, wear_boost=1.30
+    )
+    a, n, r = _save_pbr_triplet(tex_dir, "paddock_brass", b_rgb, b_height, 0.42, b_wear, b_ao, normal_strength=2.8, max_rgb=198)
+    paths["brass_albedo"], paths["brass_normal"], paths["brass_rough"] = a, n, r
+
+    # ------------------------------------------------------------------
+    # 3c. Fresnel Starting-Grid & Telemetry Lens Emissive PBR Triplets (`128x128`)
+    # ------------------------------------------------------------------
+    bns_mod = _ensure_aurebesh_glyphs()
+    GS = 128
+    gy_g, gx_g = np.mgrid[0:GS, 0:GS].astype(np.float32) / GS
+    g_rim = ((gx_g < 0.08) | (gx_g > 0.92) | (gy_g < 0.08) | (gy_g > 0.92)).astype(np.float32)
+    g_flute = 0.5 + 0.5 * np.sin(gy_g * math.tau * 10.0) * (0.7 + 0.3 * np.sin(gx_g * math.tau * 6.0))
+    g_h = np.clip(0.42 + 0.18 * g_flute * (1.0 - g_rim) + 0.36 * g_rim, 0.0, 1.0)
+    g_nrm_arr = np.clip(bns_mod.height_to_normal(g_h, strength=2.6) * 255.0, 0, 255).astype(np.uint8)
+    g_rgh_arr = np.clip((0.18 + 0.38 * g_rim + 0.08 * (1.0 - g_flute)) * 255.0, 0, 255).astype(np.uint8)
+    for g_key, g_col in [
+        ("grid_red",   (178.0, 38.0, 28.0)),
+        ("grid_amber", (192.0, 130.0, 32.0)),
+        ("grid_green", (42.0, 174.0, 74.0)),
+        ("grid_cyan",  (48.0, 170.0, 196.0)),
+    ]:
+        mod_g = (0.84 + 0.16 * g_flute) * (1.0 - 0.65 * g_rim)
+        g_rgb = np.stack([
+            g_col[0] * mod_g + 38.0 * g_rim,
+            g_col[1] * mod_g + 42.0 * g_rim,
+            g_col[2] * mod_g + 48.0 * g_rim,
+        ], axis=-1)
+        a_p = tex_dir / f"paddock_{g_key}_albedo.png"
+        n_p = tex_dir / f"paddock_{g_key}_normal.png"
+        r_p = tex_dir / f"paddock_{g_key}_rough.png"
+        Image.fromarray(np.clip(g_rgb, 0, 198).astype(np.uint8), mode="RGB").save(a_p, compress_level=6)
+        Image.fromarray(g_nrm_arr, mode="RGB").save(n_p, compress_level=6)
+        Image.fromarray(g_rgh_arr, mode="L").save(r_p, compress_level=6)
+        paths[f"{g_key}_albedo"], paths[f"{g_key}_normal"], paths[f"{g_key}_rough"] = a_p, n_p, r_p
 
     # ------------------------------------------------------------------
     # 4. Industrial Safety Yellow/Ochre Engine Hoist Steel (`512x512`)
     # ------------------------------------------------------------------
     HS = 512
-    hh = np.full((HS, HS), 0.55, dtype=np.float32)
+    hh_img = Image.new("L", (HS, HS), 146)
+    hh_dr = ImageDraw.Draw(hh_img)
+    for y in range(0, HS, 128):
+        hh_dr.rectangle([0, y, HS, y + 8], fill=54)
+        hh_dr.rectangle([0, y + 10, HS, y + 18], fill=186)
+        for x in range(32, HS, 64):
+            _draw_bolt_h(hh_dr, x, y + 64, 5)
+    hh_dr.rectangle([0, HS - 96, HS, HS - 90], fill=62)
+    hh = np.asarray(hh_img, dtype=np.float32) / 255.0
     h_pat, h_br, h_sc = _brushed_metal_field(HS, HS, seed=1351, horizontal=True, scratch_count=260)
     h_rgb, h_ao, h_wear = _shade_height_metal(
-        hh, (168.0, 124.0, 38.0), h_pat, h_br, h_sc, grime_strength=0.34, bevel_strength=0.30, drip_seed=1352, wear_boost=1.25
+        hh, (168.0, 124.0, 38.0), h_pat, h_br, h_sc, grime_strength=0.34, bevel_strength=0.38, drip_seed=1352, wear_boost=1.25
     )
     # Hazard diagonal chevrons along lower strip
     h_img_p = Image.fromarray(np.clip(h_rgb, 0, 198).astype(np.uint8), mode="RGB")
     hd = ImageDraw.Draw(h_img_p)
     for x in range(-HS, HS * 2, 64):
         hd.polygon([(x, HS - 92), (x + 28, HS - 92), (x + 56, HS), (x + 28, HS)], fill=(28, 30, 34))
-    a, n, r = _save_pbr_triplet(tex_dir, "paddock_hoist", np.asarray(h_img_p, dtype=np.float32), hh, 0.52, h_wear, h_ao, normal_strength=2.2, max_rgb=198)
+    a, n, r = _save_pbr_triplet(tex_dir, "paddock_hoist", np.asarray(h_img_p, dtype=np.float32), hh, 0.52, h_wear, h_ao, normal_strength=3.0, max_rgb=198)
     paths["hoist_albedo"], paths["hoist_normal"], paths["hoist_rough"] = a, n, r
 
     # ------------------------------------------------------------------
@@ -406,6 +494,14 @@ def generate_all_textures(tex_dir: Path, tunnel_shot: Path | None = None) -> dic
     g_p = tex_dir / "paddock_gantry_sign.png"
     g_img.save(g_p, compress_level=6)
     paths["gantry_sign"] = g_p
+    gy_gs, gx_gs = np.mgrid[0:GH, 0:GW].astype(np.float32)
+    gs_bez = ((gx_gs < 16) | (gx_gs > GW - 17) | (gy_gs < 16) | (gy_gs > GH - 17)).astype(np.float32)
+    gs_h = np.clip(0.45 + 0.36 * gs_bez + 0.04 * np.sin(gy_gs * math.tau / 6.0) * (1.0 - gs_bez), 0.0, 1.0)
+    gs_np = tex_dir / "paddock_gantry_sign_normal.png"
+    gs_rp = tex_dir / "paddock_gantry_sign_rough.png"
+    Image.fromarray(np.clip(bns_mod.height_to_normal(gs_h, strength=2.4) * 255.0, 0, 255).astype(np.uint8), mode="RGB").resize((512, 128), Image.Resampling.LANCZOS).save(gs_np, compress_level=6)
+    Image.fromarray(np.clip((0.18 + 0.38 * gs_bez + 0.05 * np.abs(np.sin(gy_gs * 0.5))) * 255.0, 0, 255).astype(np.uint8), mode="L").resize((512, 128), Image.Resampling.LANCZOS).save(gs_rp, compress_level=6)
+    paths["gantry_sign_normal"], paths["gantry_sign_rough"] = gs_np, gs_rp
 
     # ------------------------------------------------------------------
     # 6. Overhead Hangar Recessed Light Diffuser (`512x256`, bloom-safe max <= 202!)
@@ -429,6 +525,14 @@ def generate_all_textures(tex_dir: Path, tunnel_shot: Path | None = None) -> dic
     l_p = tex_dir / "paddock_light.png"
     l_img.save(l_p, compress_level=6)
     paths["light_tex"] = l_p
+    ly_l, lx_l = np.mgrid[0:LH, 0:LW].astype(np.float32)
+    l_rib = ((lx_l < 14) | (lx_l > LW - 15) | (ly_l < 14) | (ly_l > LH - 15) | ((lx_l % 44.0) < 6.0)).astype(np.float32)
+    l_h = np.clip(0.42 + 0.38 * l_rib + 0.05 * np.sin(ly_l * 0.35) * (1.0 - l_rib), 0.0, 1.0)
+    l_np = tex_dir / "paddock_light_normal.png"
+    l_rp = tex_dir / "paddock_light_rough.png"
+    Image.fromarray(np.clip(bns_mod.height_to_normal(l_h, strength=2.4) * 255.0, 0, 255).astype(np.uint8), mode="RGB").resize((256, 128), Image.Resampling.LANCZOS).save(l_np, compress_level=6)
+    Image.fromarray(np.clip((0.18 + 0.38 * l_rib + 0.06 * (1.0 - glow)) * 255.0, 0, 255).astype(np.uint8), mode="L").resize((256, 128), Image.Resampling.LANCZOS).save(l_rp, compress_level=6)
+    paths["light_normal"], paths["light_rough"] = l_np, l_rp
 
     # ------------------------------------------------------------------
     # 7. Swoop Monitor Housing Chassis (`1024x1024` — gunmetal + aged bronze/brass + side tickers)
@@ -456,7 +560,7 @@ def generate_all_textures(tex_dir: Path, tunnel_shot: Path | None = None) -> dic
     # Subtle weathered brass/ochre racing accent trim band across top edge of housing
     m_rgb[36:84, :] = m_rgb[36:84, :] * 0.30 + np.array([156.0, 108.0, 44.0]) * 0.70
     m_rgb[548:596, :] = m_rgb[548:596, :] * 0.30 + np.array([156.0, 108.0, 44.0]) * 0.70
-    a, n, r = _save_pbr_triplet(tex_dir, "swpmon_chassis", m_rgb, m_height, 0.48, m_wear, m_ao, normal_strength=3.4, max_rgb=198)
+    a, n, r = _save_pbr_triplet(tex_dir, "swpmon_chassis", m_rgb, m_height, 0.48, m_wear, m_ao, normal_strength=3.4, max_rgb=198, resize_to=(512, 512))
     paths["mon_albedo"], paths["mon_normal"], paths["mon_rough"] = a, n, r
 
     # ------------------------------------------------------------------
@@ -561,9 +665,20 @@ def generate_all_textures(tex_dir: Path, tunnel_shot: Path | None = None) -> dic
     _stamp_aurebesh_rgb(scr, "SECTOR 01 • SPEED 482 KPH • TRACK CLEAR", (26, 686, 730, 744), (66, 192, 204), glow=0.22, stroke=0.095, max_rgb=202)
     _stamp_aurebesh_rgb(scr, "PIT BAY OPEN", (754, 686, 998, 744), (72, 194, 114), glow=0.22, stroke=0.095, max_rgb=200)
 
+    # Resample 1024x768 broadcast image cleanly to 1024x1024 POT (exact 4:3 screen quad preserves aspect!)
+    scr_pot = scr.resize((1024, 1024), Image.Resampling.LANCZOS)
     scr_p = tex_dir / "swpmon_screen.png"
-    scr.save(scr_p, compress_level=6)
+    scr_pot.save(scr_p, compress_level=6)
     paths["mon_screen"] = scr_p
+    MS_N = 512
+    sy_m, sx_m = np.mgrid[0:MS_N, 0:MS_N].astype(np.float32) / MS_N
+    ms_bez = ((sx_m < 0.025) | (sx_m > 0.975) | (sy_m < 0.025) | (sy_m > 0.975)).astype(np.float32)
+    ms_h = np.clip(0.45 + 0.36 * ms_bez + 0.03 * np.sin(sy_m * MS_N * math.pi) * (1.0 - ms_bez), 0.0, 1.0)
+    ms_np = tex_dir / "swpmon_screen_normal.png"
+    ms_rp = tex_dir / "swpmon_screen_rough.png"
+    Image.fromarray(np.clip(bns_mod.height_to_normal(ms_h, strength=2.4) * 255.0, 0, 255).astype(np.uint8), mode="RGB").save(ms_np, compress_level=6)
+    Image.fromarray(np.clip((0.16 + 0.36 * ms_bez + 0.05 * np.abs(np.sin(sy_m * 128.0))) * 255.0, 0, 255).astype(np.uint8), mode="L").save(ms_rp, compress_level=6)
+    paths["mon_screen_normal"], paths["mon_screen_rough"] = ms_np, ms_rp
     return paths
 
 
@@ -772,13 +887,13 @@ def _blender_build_all(tex_paths: dict[str, Path], out_models_dir: Path, build_p
         m_wall = make_pbr_mat("M_Paddock_Wall", tex_paths["wall_albedo"], tex_paths["wall_normal"], tex_paths["wall_rough"], metallic=0.32, roughness=0.58)
         m_steel = make_pbr_mat("M_Paddock_Steel", tex_paths["steel_albedo"], tex_paths["steel_normal"], tex_paths["steel_rough"], metallic=0.65, roughness=0.46)
         m_hoist = make_pbr_mat("M_Paddock_Hoist", tex_paths["hoist_albedo"], tex_paths["hoist_normal"], tex_paths["hoist_rough"], metallic=0.42, roughness=0.52)
-        m_brass = make_pbr_mat("M_Paddock_Brass", base_color=(0.44, 0.32, 0.16, 1.0), metallic=0.78, roughness=0.38)
-        m_light = make_pbr_mat("M_Paddock_Light", tex_paths["light_tex"], metallic=0.05, roughness=0.40, emissive_p=tex_paths["light_tex"], emissive_strength=0.72)
-        m_sign = make_pbr_mat("M_Paddock_Sign", tex_paths["gantry_sign"], metallic=0.05, roughness=0.35, emissive_p=tex_paths["gantry_sign"], emissive_strength=0.75)
-        # Bloom-safe starting-grid countdown lenses (RED / AMBER / GREEN)
-        m_red = make_pbr_mat("M_Grid_Red", base_color=(0.68, 0.14, 0.10, 1.0), metallic=0.1, roughness=0.25, emissive_color=(0.70, 0.14, 0.10), emissive_strength=0.72)
-        m_amb = make_pbr_mat("M_Grid_Amber", base_color=(0.74, 0.50, 0.12, 1.0), metallic=0.1, roughness=0.25, emissive_color=(0.74, 0.50, 0.12), emissive_strength=0.72)
-        m_grn = make_pbr_mat("M_Grid_Green", base_color=(0.16, 0.66, 0.28, 1.0), metallic=0.1, roughness=0.25, emissive_color=(0.16, 0.66, 0.28), emissive_strength=0.70)
+        m_brass = make_pbr_mat("M_Paddock_Brass", tex_paths["brass_albedo"], tex_paths["brass_normal"], tex_paths["brass_rough"], metallic=0.78, roughness=0.38)
+        m_light = make_pbr_mat("M_Paddock_Light", tex_paths["light_tex"], tex_paths["light_normal"], tex_paths["light_rough"], metallic=0.05, roughness=0.40, emissive_p=tex_paths["light_tex"], emissive_strength=0.70)
+        m_sign = make_pbr_mat("M_Paddock_Sign", tex_paths["gantry_sign"], tex_paths["gantry_sign_normal"], tex_paths["gantry_sign_rough"], metallic=0.05, roughness=0.35, emissive_p=tex_paths["gantry_sign"], emissive_strength=0.70)
+        # Bloom-safe starting-grid countdown lenses (RED / AMBER / GREEN, full PBR!)
+        m_red = make_pbr_mat("M_Grid_Red", tex_paths["grid_red_albedo"], tex_paths["grid_red_normal"], tex_paths["grid_red_rough"], metallic=0.12, roughness=0.25, emissive_p=tex_paths["grid_red_albedo"], emissive_strength=0.70)
+        m_amb = make_pbr_mat("M_Grid_Amber", tex_paths["grid_amber_albedo"], tex_paths["grid_amber_normal"], tex_paths["grid_amber_rough"], metallic=0.12, roughness=0.25, emissive_p=tex_paths["grid_amber_albedo"], emissive_strength=0.70)
+        m_grn = make_pbr_mat("M_Grid_Green", tex_paths["grid_green_albedo"], tex_paths["grid_green_normal"], tex_paths["grid_green_rough"], metallic=0.12, roughness=0.25, emissive_p=tex_paths["grid_green_albedo"], emissive_strength=0.68)
         mats = [m_deck, m_wall, m_steel, m_hoist, m_brass, m_light, m_sign, m_red, m_amb, m_grn]
 
         # Build deck in its own clean mesh so planar 0..1 floor UVs never fight tiled walls!
@@ -962,11 +1077,11 @@ def _blender_build_all(tex_paths: dict[str, Path], out_models_dir: Path, build_p
         reset_scene()
         m_ch = make_pbr_mat("M_SwpMon_Chassis", tex_paths["mon_albedo"], tex_paths["mon_normal"], tex_paths["mon_rough"], metallic=0.58, roughness=0.46)
         m_dk = make_pbr_mat("M_SwpMon_DarkSteel", tex_paths["steel_albedo"], tex_paths["steel_normal"], tex_paths["steel_rough"], metallic=0.72, roughness=0.42)
-        m_br = make_pbr_mat("M_SwpMon_Brass", base_color=(0.48, 0.34, 0.16, 1.0), metallic=0.82, roughness=0.35)
-        m_sc = make_pbr_mat("M_SwpMon_Screen", tex_paths["mon_screen"], metallic=0.04, roughness=0.22, emissive_p=tex_paths["mon_screen"], emissive_strength=0.78)
-        m_cy = make_pbr_mat("M_SwpMon_CyanLED", base_color=(0.20, 0.66, 0.76, 1.0), metallic=0.1, roughness=0.25, emissive_color=(0.22, 0.68, 0.78), emissive_strength=0.70)
-        m_am = make_pbr_mat("M_SwpMon_AmberLED", base_color=(0.74, 0.50, 0.14, 1.0), metallic=0.1, roughness=0.25, emissive_color=(0.74, 0.50, 0.14), emissive_strength=0.70)
-        m_rd = make_pbr_mat("M_SwpMon_RedLED", base_color=(0.70, 0.16, 0.12, 1.0), metallic=0.1, roughness=0.25, emissive_color=(0.70, 0.16, 0.12), emissive_strength=0.72)
+        m_br = make_pbr_mat("M_SwpMon_Brass", tex_paths["brass_albedo"], tex_paths["brass_normal"], tex_paths["brass_rough"], metallic=0.82, roughness=0.35)
+        m_sc = make_pbr_mat("M_SwpMon_Screen", tex_paths["mon_screen"], tex_paths["mon_screen_normal"], tex_paths["mon_screen_rough"], metallic=0.04, roughness=0.22, emissive_p=tex_paths["mon_screen"], emissive_strength=0.70)
+        m_cy = make_pbr_mat("M_SwpMon_CyanLED", tex_paths["grid_cyan_albedo"], tex_paths["grid_cyan_normal"], tex_paths["grid_cyan_rough"], metallic=0.10, roughness=0.25, emissive_p=tex_paths["grid_cyan_albedo"], emissive_strength=0.68)
+        m_am = make_pbr_mat("M_SwpMon_AmberLED", tex_paths["grid_amber_albedo"], tex_paths["grid_amber_normal"], tex_paths["grid_amber_rough"], metallic=0.10, roughness=0.25, emissive_p=tex_paths["grid_amber_albedo"], emissive_strength=0.68)
+        m_rd = make_pbr_mat("M_SwpMon_RedLED", tex_paths["grid_red_albedo"], tex_paths["grid_red_normal"], tex_paths["grid_red_rough"], metallic=0.10, roughness=0.25, emissive_p=tex_paths["grid_red_albedo"], emissive_strength=0.70)
         mmats = [m_ch, m_dk, m_br, m_sc, m_cy, m_am, m_rd]
 
         # Build the monitor pod in upright local space first, then tilt 25° downward around Y

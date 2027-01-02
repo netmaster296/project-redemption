@@ -420,18 +420,19 @@ class CzerkaMaterialCache:
         yy, xx = np.mgrid[0:size, 0:size].astype(np.float32) / size
         sm = np.zeros((size, size), dtype=np.float32)
         if seams:
-            sx = ((np.abs((xx * 2.0) % 1.0 - 0.5) > 0.492)).astype(np.float32)
-            sy = ((np.abs((yy * 2.0) % 1.0 - 0.5) > 0.492)).astype(np.float32)
+            sx = ((np.abs((xx * 2.0) % 1.0 - 0.5) > 0.482)).astype(np.float32)
+            sy = ((np.abs((yy * 2.0) % 1.0 - 0.5) > 0.482)).astype(np.float32)
             sm = np.maximum(sx, sy)
-        h = np.clip(0.55 + 0.08 * br + 0.04 * n - 0.36 * sm, 0.0, 1.0)
+        rib_wave = 0.5 + 0.5 * np.sin((yy if horiz else xx) * math.tau * 6.0)
+        h = np.clip(0.55 + 0.12 * (rib_wave - 0.5) + 0.10 * br + 0.08 * n - 0.36 * sm, 0.0, 1.0)
         mod = 0.90 + 0.14 * br + 0.04 * n - 0.22 * sm
-        alb = np.clip(np.stack([rgb[0] * mod, rgb[1] * mod, rgb[2] * mod], axis=-1), 0.01, 0.96).astype(np.float32)
+        alb = np.clip(np.stack([rgb[0] * mod, rgb[1] * mod, rgb[2] * mod], axis=-1), 0.01, 0.92).astype(np.float32)
         orm = np.stack([
             np.clip(0.98 - 0.38 * sm, 0.45, 1.0),
-            np.clip(rough + 0.10 * (1.0 - br) + 0.16 * sm, 0.08, 0.82),
+            np.clip(rough + 0.10 * (1.0 - br) + 0.04 * (1.0 - rib_wave) + 0.16 * sm, 0.08, 0.82),
             np.clip(metallic - 0.18 * sm, 0.15, 0.99),
         ], axis=-1).astype(np.float32)
-        return make_pbr_mat(name, self.tmp_dir, alb, normal=height_to_normal(h, 2.0), orm=orm)
+        return make_pbr_mat(name, self.tmp_dir, alb, normal=height_to_normal(h, 2.8), orm=orm)
 
     def _build(self, key: str) -> bpy.types.Material:
         # ---------- A. STERILE BRAND-NEW CORPORATE CUBE FARM MATERIALS ----------
@@ -467,17 +468,20 @@ class CzerkaMaterialCache:
         if key == "cz_laminate":
             # Clean newly-installed corporate matte pale cool-gray/putty laminate (desks, hutches, cabinets)
             S = 512
+            yy, xx = np.mgrid[0:S, 0:S].astype(np.float32) / S
             n1 = fbm(S, S, 7004, 5)
             br = brushed_noise(S, S, 7005, horiz=True)
-            h = np.clip(0.5 + 0.05 * n1 + 0.04 * br, 0.0, 1.0)
-            mod = 0.92 + 0.06 * n1 + 0.05 * br
-            alb = np.clip(np.stack([0.62 * mod, 0.64 * mod, 0.63 * mod], axis=-1), 0.2, 0.85).astype(np.float32)
+            grain_l = 0.5 + 0.5 * np.sin((xx * 6.0 + n1 * 1.6) * math.tau)
+            edge_l = ((np.abs((xx * 2.0) % 1.0 - 0.5) > 0.484) | (np.abs((yy * 2.0) % 1.0 - 0.5) > 0.484)).astype(np.float32)
+            h = np.clip(0.52 + 0.14 * (grain_l - 0.5) + 0.10 * n1 + 0.06 * br - 0.22 * edge_l, 0.0, 1.0)
+            mod = 0.92 + 0.06 * n1 + 0.05 * br - 0.08 * edge_l
+            alb = np.clip(np.stack([0.62 * mod, 0.64 * mod, 0.63 * mod], axis=-1), 0.2, 0.82).astype(np.float32)
             orm = np.stack([
-                np.full((S, S), 0.96, dtype=np.float32),
-                np.clip(0.46 + 0.10 * (1.0 - n1), 0.34, 0.64),
-                np.full((S, S), 0.06, dtype=np.float32),
+                np.clip(0.96 - 0.18 * edge_l, 0.72, 1.0),
+                np.clip(0.46 + 0.12 * (1.0 - n1) + 0.06 * edge_l, 0.34, 0.68),
+                np.clip(0.05 + 0.03 * grain_l, 0.02, 0.12),
             ], axis=-1).astype(np.float32)
-            return make_pbr_mat("cz_laminate", self.tmp_dir, alb, normal=height_to_normal(h, 1.2), orm=orm)
+            return make_pbr_mat("cz_laminate", self.tmp_dir, alb, normal=height_to_normal(h, 2.4), orm=orm)
 
         if key == "cz_cabinet_steel":
             return self._metal("cz_cabinet_steel", (0.46, 0.50, 0.53), 7006, metallic=0.68, rough=0.34, seams=True)
@@ -491,41 +495,97 @@ class CzerkaMaterialCache:
             return make_pbr_mat("cz_frosted_glass", self.tmp_dir, alb, metallic=0.05, roughness=0.28, alpha_mode="BLEND", double_sided=True)
 
         if key == "cz_fluor_strip":
-            # Harsh sterile cool-white fluorescent strip (bloom-safe!)
-            alb = np.broadcast_to(np.array([0.80, 0.86, 0.90], dtype=np.float32), (32, 32, 3)).copy()
-            em = np.broadcast_to(np.array([0.58, 0.64, 0.68], dtype=np.float32), (32, 32, 3)).copy()
-            return make_pbr_mat("cz_fluor_strip", self.tmp_dir, alb, emissive=em, emissive_strength=0.92, roughness=0.18)
+            # Harsh sterile cool-white fluorescent strip (bloom-safe <= 0.70, louvered diffuser PBR!)
+            S = 64
+            yy, xx = np.mgrid[0:S, 0:S].astype(np.float32) / S
+            louver = 0.5 + 0.5 * np.sin(xx * math.tau * 8.0)
+            rim = ((yy < 0.10) | (yy > 0.90)).astype(np.float32)
+            h = np.clip(0.42 + 0.16 * louver * (1.0 - rim) + 0.34 * rim, 0.0, 1.0)
+            mod = (0.86 + 0.14 * louver) * (1.0 - 0.55 * rim)
+            alb = np.clip(np.stack([0.74 * mod + 0.18 * rim, 0.78 * mod + 0.20 * rim, 0.80 * mod + 0.22 * rim], axis=-1), 0.05, 0.80).astype(np.float32)
+            em = np.clip(np.stack([0.56 * mod, 0.62 * mod, 0.66 * mod], axis=-1), 0.0, 0.68).astype(np.float32)
+            orm = np.stack([
+                np.clip(0.95 - 0.18 * rim, 0.68, 1.0),
+                np.clip(0.18 + 0.34 * rim + 0.08 * (1.0 - louver), 0.14, 0.62),
+                np.clip(0.05 + 0.62 * rim, 0.04, 0.74),
+            ], axis=-1).astype(np.float32)
+            return make_pbr_mat("cz_fluor_strip", self.tmp_dir, alb, normal=height_to_normal(h, 2.2), orm=orm, emissive=em, emissive_strength=0.70)
 
         if key == "cz_flimsi_paper":
-            # Crisp corporate flimsiplast memos/dossiers with printed Aurebesh text lines
+            # Crisp corporate flimsiplast memos/dossiers with printed Aurebesh text lines & paper fiber PBR
             S = 256
             yy, xx = np.mgrid[0:S, 0:S].astype(np.float32) / S
-            n = fbm(S, S, 7008, 3)
+            n = fbm(S, S, 7008, 4)
             lines = ((np.sin(yy * 70.0) > 0.45) & (xx > 0.12) & (xx < 0.86) & (yy > 0.10) & (yy < 0.88)).astype(np.float32) * 0.22
-            alb = np.clip(np.stack([0.82 - lines + 0.04 * n, 0.81 - lines + 0.04 * n, 0.76 - lines + 0.04 * n], axis=-1), 0.2, 0.92).astype(np.float32)
-            return make_pbr_mat("cz_flimsi_paper", self.tmp_dir, alb, roughness=0.78, metallic=0.0)
+            alb = np.clip(np.stack([0.78 - lines + 0.04 * n, 0.77 - lines + 0.04 * n, 0.72 - lines + 0.04 * n], axis=-1), 0.2, 0.82).astype(np.float32)
+            h = np.clip(0.50 + 0.14 * (n - 0.5) - 0.12 * lines, 0.0, 1.0)
+            orm = np.stack([
+                np.clip(0.96 - 0.08 * (1.0 - n), 0.80, 1.0),
+                np.clip(0.74 + 0.14 * (1.0 - n) - 0.12 * lines, 0.54, 0.92),
+                np.clip(0.02 + 0.04 * lines, 0.0, 0.10),
+            ], axis=-1).astype(np.float32)
+            return make_pbr_mat("cz_flimsi_paper", self.tmp_dir, alb, normal=height_to_normal(h, 1.8), orm=orm)
 
         if key == "cz_folder_blue":
             S = 128
-            n = fbm(S, S, 7009, 3)
-            alb = np.stack([0.26 + 0.05 * n, 0.36 + 0.05 * n, 0.46 + 0.05 * n], axis=-1).astype(np.float32)
-            return make_pbr_mat("cz_folder_blue", self.tmp_dir, alb, roughness=0.66, metallic=0.0)
+            yy, xx = np.mgrid[0:S, 0:S].astype(np.float32) / S
+            n = fbm(S, S, 7009, 4)
+            crease = np.exp(-((xx - 0.50) / 0.025) ** 2)
+            alb = np.clip(np.stack([0.26 + 0.05 * n - 0.04 * crease, 0.36 + 0.05 * n - 0.04 * crease, 0.46 + 0.05 * n - 0.04 * crease], axis=-1), 0.05, 0.78).astype(np.float32)
+            h = np.clip(0.52 + 0.16 * (n - 0.5) - 0.18 * crease, 0.0, 1.0)
+            orm = np.stack([
+                np.clip(0.95 - 0.18 * crease, 0.70, 1.0),
+                np.clip(0.62 + 0.16 * (1.0 - n) + 0.10 * crease, 0.48, 0.88),
+                np.clip(0.02 + 0.04 * n, 0.0, 0.10),
+            ], axis=-1).astype(np.float32)
+            return make_pbr_mat("cz_folder_blue", self.tmp_dir, alb, normal=height_to_normal(h, 2.0), orm=orm)
 
         if key == "cz_folder_manila":
             S = 128
-            n = fbm(S, S, 7010, 3)
-            alb = np.stack([0.74 + 0.06 * n, 0.66 + 0.05 * n, 0.48 + 0.05 * n], axis=-1).astype(np.float32)
-            return make_pbr_mat("cz_folder_manila", self.tmp_dir, alb, roughness=0.70, metallic=0.0)
+            yy, xx = np.mgrid[0:S, 0:S].astype(np.float32) / S
+            n = fbm(S, S, 7010, 4)
+            crease = np.exp(-((xx - 0.50) / 0.025) ** 2)
+            alb = np.clip(np.stack([0.74 + 0.06 * n - 0.05 * crease, 0.66 + 0.05 * n - 0.04 * crease, 0.48 + 0.05 * n - 0.03 * crease], axis=-1), 0.08, 0.82).astype(np.float32)
+            h = np.clip(0.52 + 0.16 * (n - 0.5) - 0.18 * crease, 0.0, 1.0)
+            orm = np.stack([
+                np.clip(0.95 - 0.18 * crease, 0.70, 1.0),
+                np.clip(0.66 + 0.16 * (1.0 - n) + 0.10 * crease, 0.50, 0.90),
+                np.clip(0.02 + 0.04 * n, 0.0, 0.10),
+            ], axis=-1).astype(np.float32)
+            return make_pbr_mat("cz_folder_manila", self.tmp_dir, alb, normal=height_to_normal(h, 2.0), orm=orm)
 
         if key == "cz_mug_ceramic":
             S = 128
-            n = fbm(S, S, 7011, 3)
-            alb = np.stack([0.78 + 0.04 * n, 0.79 + 0.04 * n, 0.80 + 0.04 * n], axis=-1).astype(np.float32)
-            return make_pbr_mat("cz_mug_ceramic", self.tmp_dir, alb, roughness=0.18, metallic=0.04)
+            yy, xx = np.mgrid[0:S, 0:S].astype(np.float32) / S
+            n = fbm(S, S, 7011, 4)
+            ring = 0.5 + 0.5 * np.sin(yy * math.tau * 10.0)
+            alb = np.clip(np.stack([0.76 + 0.04 * n, 0.77 + 0.04 * n, 0.78 + 0.04 * n], axis=-1), 0.10, 0.82).astype(np.float32)
+            h = np.clip(0.50 + 0.10 * (n - 0.5) + 0.06 * (ring - 0.5), 0.0, 1.0)
+            orm = np.stack([
+                np.clip(0.96 - 0.06 * (1.0 - n), 0.82, 1.0),
+                np.clip(0.16 + 0.12 * (1.0 - n) + 0.04 * ring, 0.10, 0.36),
+                np.clip(0.04 + 0.04 * n, 0.02, 0.12),
+            ], axis=-1).astype(np.float32)
+            return make_pbr_mat("cz_mug_ceramic", self.tmp_dir, alb, normal=height_to_normal(h, 1.6), orm=orm)
 
         if key == "cz_caf_dark":
-            alb = np.broadcast_to(np.array([0.11, 0.06, 0.03], dtype=np.float32), (32, 32, 3)).copy()
-            return make_pbr_mat("cz_caf_dark", self.tmp_dir, alb, roughness=0.10, metallic=0.0)
+            S = 64
+            yy, xx = np.mgrid[0:S, 0:S].astype(np.float32) / S
+            r_c = np.hypot(xx - 0.5, yy - 0.5)
+            ripple = 0.5 + 0.5 * np.sin(r_c * math.tau * 6.0)
+            crema = np.clip((r_c - 0.32) * 4.5, 0.0, 1.0)
+            alb = np.clip(np.stack([
+                0.10 + 0.14 * crema + 0.02 * ripple,
+                0.055 + 0.09 * crema + 0.01 * ripple,
+                0.028 + 0.04 * crema,
+            ], axis=-1), 0.02, 0.42).astype(np.float32)
+            h = np.clip(0.50 + 0.10 * ripple + 0.08 * crema, 0.0, 1.0)
+            orm = np.stack([
+                np.clip(0.95 - 0.08 * crema, 0.80, 1.0),
+                np.clip(0.09 + 0.24 * crema + 0.04 * (1.0 - ripple), 0.07, 0.42),
+                np.clip(0.02 + 0.03 * ripple, 0.0, 0.08),
+            ], axis=-1).astype(np.float32)
+            return make_pbr_mat("cz_caf_dark", self.tmp_dir, alb, normal=height_to_normal(h, 1.4), orm=orm)
 
         if key == "cz_poster_atlas":
             # 1024x512 (2x2 = 4 distinct corporate-hell Czerka productivity plaques & pinned memo boards!)
@@ -589,9 +649,18 @@ class CzerkaMaterialCache:
             t3[:, :, 0] += bdr * 0.18 + txt3a * 0.76 + txt3b * 0.22 + wv * 0.18
             t3[:, :, 1] += bdr * 0.62 + txt3a * 0.52 + txt3b * 0.70 + wv * 0.72
             t3[:, :, 2] += bdr * 0.76 + txt3a * 0.14 + txt3b * 0.78 + wv * 0.80
-            atlas[th:H, tw:W] = np.clip(t3, 0, 0.88)
+            atlas[th:H, tw:W] = np.clip(t3, 0, 0.80)
             em[th:H, tw:W] = np.clip(t3 * 0.58, 0, 0.56)
-            return make_pbr_mat("cz_poster_atlas", self.tmp_dir, atlas, emissive=em, emissive_strength=0.85, roughness=0.45, metallic=0.05)
+            luma_p = np.mean(atlas, axis=-1)
+            gy_p, gx_p = np.mgrid[0:H, 0:W].astype(np.float32)
+            p_h = np.clip(0.48 + 0.16 * luma_p + 0.06 * np.sin(gx_p * 0.4) * np.sin(gy_p * 0.4), 0.0, 1.0)
+            is_kpi = ((gy_p >= th) & (gx_p >= tw)).astype(np.float32)
+            p_orm = np.stack([
+                np.clip(0.95 - 0.10 * (1.0 - luma_p), 0.76, 1.0),
+                np.clip(0.62 - 0.44 * is_kpi + 0.14 * (1.0 - luma_p), 0.14, 0.86),
+                np.clip(0.04 + 0.10 * is_kpi, 0.02, 0.20),
+            ], axis=-1).astype(np.float32)
+            return make_pbr_mat("cz_poster_atlas", self.tmp_dir, np.clip(atlas, 0.0, 0.80), normal=height_to_normal(p_h, 2.0), orm=p_orm, emissive=em, emissive_strength=0.70)
 
         # ---------- B. JANA LORSO'S MAGNIFICENT OLIGARCH LUXURY MATERIALS ----------
         if key == "lx_walnut_ebony":
@@ -718,25 +787,58 @@ class CzerkaMaterialCache:
 
         if key == "lx_velvet_crimson":
             S = 128
-            n = fbm(S, S, 7114, 4)
-            alb = np.stack([0.28 + 0.08 * n, 0.03 + 0.02 * n, 0.04 + 0.02 * n], axis=-1).astype(np.float32)
-            return make_pbr_mat("lx_velvet_crimson", self.tmp_dir, alb, roughness=0.88, metallic=0.0)
+            yy, xx = np.mgrid[0:S, 0:S].astype(np.float32) / S
+            n = fbm(S, S, 7114, 5)
+            nap = 0.5 + 0.5 * np.sin(xx * math.tau * 20.0 + n * 4.0)
+            alb = np.clip(np.stack([0.28 + 0.08 * n + 0.03 * nap, 0.03 + 0.02 * n, 0.04 + 0.02 * n], axis=-1), 0.02, 0.55).astype(np.float32)
+            h = np.clip(0.50 + 0.16 * (n - 0.5) + 0.12 * (nap - 0.5), 0.0, 1.0)
+            orm = np.stack([
+                np.clip(0.92 - 0.16 * (1.0 - n), 0.68, 1.0),
+                np.clip(0.80 + 0.14 * (1.0 - nap), 0.66, 0.96),
+                np.clip(0.02 + 0.04 * nap, 0.0, 0.08),
+            ], axis=-1).astype(np.float32)
+            return make_pbr_mat("lx_velvet_crimson", self.tmp_dir, alb, normal=height_to_normal(h, 2.4), orm=orm)
 
         if key == "lx_warm_alabaster":
-            # Soft warm-gold museum picture light & corner torchiere shade (bloom-safe!)
-            alb = np.broadcast_to(np.array([0.88, 0.78, 0.58], dtype=np.float32), (32, 32, 3)).copy()
-            em = np.broadcast_to(np.array([0.66, 0.54, 0.34], dtype=np.float32), (32, 32, 3)).copy()
-            return make_pbr_mat("lx_warm_alabaster", self.tmp_dir, alb, emissive=em, emissive_strength=0.95, roughness=0.28)
+            # Soft warm-gold museum picture light & corner torchiere shade (bloom-safe <= 0.70, veined stone PBR!)
+            S = 64
+            n = fbm(S, S, 7115, 4)
+            vein = np.exp(-((n - 0.52) / 0.09) ** 2)
+            alb = np.clip(np.stack([0.78 - 0.10 * vein, 0.70 - 0.10 * vein, 0.52 - 0.08 * vein], axis=-1), 0.15, 0.80).astype(np.float32)
+            em = np.clip(np.stack([0.64 - 0.10 * vein, 0.52 - 0.08 * vein, 0.32 - 0.06 * vein], axis=-1), 0.05, 0.68).astype(np.float32)
+            h = np.clip(0.50 + 0.16 * (n - 0.5) - 0.12 * vein, 0.0, 1.0)
+            orm = np.stack([
+                np.clip(0.96 - 0.12 * vein, 0.76, 1.0),
+                np.clip(0.24 + 0.18 * vein + 0.08 * (1.0 - n), 0.16, 0.52),
+                np.clip(0.03 + 0.06 * (1.0 - vein), 0.02, 0.12),
+            ], axis=-1).astype(np.float32)
+            return make_pbr_mat("lx_warm_alabaster", self.tmp_dir, alb, normal=height_to_normal(h, 1.8), orm=orm, emissive=em, emissive_strength=0.70)
 
         if key == "lx_holo_crystal":
-            alb = np.broadcast_to(np.array([0.46, 0.82, 0.88], dtype=np.float32), (32, 32, 3)).copy()
-            em = np.broadcast_to(np.array([0.28, 0.58, 0.66], dtype=np.float32), (32, 32, 3)).copy()
-            return make_pbr_mat("lx_holo_crystal", self.tmp_dir, alb, emissive=em, emissive_strength=0.90, roughness=0.10, metallic=0.12)
+            S = 64
+            yy, xx = np.mgrid[0:S, 0:S].astype(np.float32) / S
+            facet = 0.5 + 0.5 * np.sin((xx * 6.0 + yy * 4.0) * math.tau) * np.cos((xx * 4.0 - yy * 6.0) * math.tau)
+            alb = np.clip(np.stack([0.40 + 0.12 * facet, 0.72 + 0.08 * facet, 0.78 + 0.02 * facet], axis=-1), 0.10, 0.80).astype(np.float32)
+            em = np.clip(np.stack([0.26 + 0.08 * facet, 0.54 + 0.08 * facet, 0.62 + 0.06 * facet], axis=-1), 0.05, 0.68).astype(np.float32)
+            orm = np.stack([
+                np.clip(0.94 - 0.10 * (1.0 - facet), 0.76, 1.0),
+                np.clip(0.10 + 0.14 * (1.0 - facet), 0.08, 0.30),
+                np.clip(0.10 + 0.16 * facet, 0.06, 0.32),
+            ], axis=-1).astype(np.float32)
+            return make_pbr_mat("lx_holo_crystal", self.tmp_dir, alb, normal=height_to_normal(facet, 2.2), orm=orm, emissive=em, emissive_strength=0.70)
 
         if key == "lx_rakatan_glow":
-            alb = np.broadcast_to(np.array([0.86, 0.42, 0.14], dtype=np.float32), (32, 32, 3)).copy()
-            em = np.broadcast_to(np.array([0.68, 0.30, 0.08], dtype=np.float32), (32, 32, 3)).copy()
-            return make_pbr_mat("lx_rakatan_glow", self.tmp_dir, alb, emissive=em, emissive_strength=0.92, roughness=0.14)
+            S = 64
+            yy, xx = np.mgrid[0:S, 0:S].astype(np.float32) / S
+            glyph = 0.5 + 0.5 * np.sin(xx * math.tau * 6.0) * np.sin(yy * math.tau * 6.0)
+            alb = np.clip(np.stack([0.76 + 0.04 * glyph, 0.38 + 0.08 * glyph, 0.12 + 0.04 * glyph], axis=-1), 0.06, 0.80).astype(np.float32)
+            em = np.clip(np.stack([0.62 + 0.06 * glyph, 0.28 + 0.06 * glyph, 0.08 + 0.02 * glyph], axis=-1), 0.04, 0.68).astype(np.float32)
+            orm = np.stack([
+                np.clip(0.94 - 0.14 * (1.0 - glyph), 0.72, 1.0),
+                np.clip(0.14 + 0.22 * (1.0 - glyph), 0.10, 0.42),
+                np.clip(0.08 + 0.18 * glyph, 0.04, 0.32),
+            ], axis=-1).astype(np.float32)
+            return make_pbr_mat("lx_rakatan_glow", self.tmp_dir, alb, normal=height_to_normal(glyph, 2.2), orm=orm, emissive=em, emissive_strength=0.70)
 
         if key == "lx_art_atlas":
             return self._build_fine_art_atlas()
@@ -769,31 +871,43 @@ class CzerkaMaterialCache:
             return make_pbr_mat("dc_cable_amber", self.tmp_dir, alb, normal=height_to_normal(rib, 2.8), orm=orm)
 
         if key == "dc_cryo_glow":
-            # Translucent glowing ice-cyan cryo-coolant sight glass tube (bloom-safe!)
+            # Translucent glowing ice-cyan cryo-coolant sight glass tube (bloom-safe <= 0.70, bubble glass PBR!)
             S = 256
             yy, xx = np.mgrid[0:S, 0:S].astype(np.float32) / S
             bub = np.clip((fbm(S, S, 7205, 4) - 0.56) * 4.5, 0.0, 1.0)
-            r = 0.08 + 0.32 * bub
-            g = 0.54 + 0.24 * bub
-            b = 0.68 + 0.18 * bub
-            alb = np.clip(np.stack([r, g, b], axis=-1), 0.0, 0.86).astype(np.float32)
+            r = 0.08 + 0.30 * bub
+            g = 0.52 + 0.24 * bub
+            b = 0.66 + 0.14 * bub
+            alb = np.clip(np.stack([r, g, b], axis=-1), 0.0, 0.80).astype(np.float32)
             em = np.clip(alb * 0.70, 0.0, 0.62).astype(np.float32)
-            return make_pbr_mat("dc_cryo_glow", self.tmp_dir, alb, emissive=em, emissive_strength=0.92, roughness=0.10, extras={"uv_scroll": [0.0, 0.08], "pulse_hz": 0.45})
+            h_cryo = np.clip(0.45 + 0.30 * bub + 0.06 * np.sin(yy * math.tau * 12.0), 0.0, 1.0)
+            orm_cryo = np.stack([
+                np.clip(0.95 - 0.10 * bub, 0.78, 1.0),
+                np.clip(0.10 + 0.22 * bub, 0.08, 0.38),
+                np.clip(0.05 + 0.12 * bub, 0.03, 0.22),
+            ], axis=-1).astype(np.float32)
+            return make_pbr_mat("dc_cryo_glow", self.tmp_dir, alb, normal=height_to_normal(h_cryo, 2.0), orm=orm_cryo, emissive=em, emissive_strength=0.70, extras={"uv_scroll": [0.0, 0.08], "pulse_hz": 0.45})
 
-        if key == "dc_led_cyan":
-            alb = np.broadcast_to(np.array([0.20, 0.74, 0.84], dtype=np.float32), (32, 32, 3)).copy()
-            em = np.broadcast_to(np.array([0.14, 0.58, 0.68], dtype=np.float32), (32, 32, 3)).copy()
-            return make_pbr_mat("dc_led_cyan", self.tmp_dir, alb, emissive=em, emissive_strength=0.95, roughness=0.16)
-
-        if key == "dc_led_amber":
-            alb = np.broadcast_to(np.array([0.86, 0.58, 0.14], dtype=np.float32), (32, 32, 3)).copy()
-            em = np.broadcast_to(np.array([0.66, 0.44, 0.10], dtype=np.float32), (32, 32, 3)).copy()
-            return make_pbr_mat("dc_led_amber", self.tmp_dir, alb, emissive=em, emissive_strength=0.95, roughness=0.16)
-
-        if key == "dc_led_emerald":
-            alb = np.broadcast_to(np.array([0.18, 0.76, 0.42], dtype=np.float32), (32, 32, 3)).copy()
-            em = np.broadcast_to(np.array([0.12, 0.58, 0.30], dtype=np.float32), (32, 32, 3)).copy()
-            return make_pbr_mat("dc_led_emerald", self.tmp_dir, alb, emissive=em, emissive_strength=0.92, roughness=0.16)
+        if key in ("dc_led_cyan", "dc_led_amber", "dc_led_emerald"):
+            S = 64
+            yy, xx = np.mgrid[0:S, 0:S].astype(np.float32) / S
+            bezel = ((xx < 0.10) | (xx > 0.90) | (yy < 0.10) | (yy > 0.90)).astype(np.float32)
+            flute = 0.5 + 0.5 * np.sin(xx * math.tau * 6.0)
+            h_led = np.clip(0.44 + 0.14 * flute * (1.0 - bezel) + 0.34 * bezel, 0.0, 1.0)
+            orm_led = np.stack([
+                np.clip(0.95 - 0.18 * bezel, 0.70, 1.0),
+                np.clip(0.16 + 0.34 * bezel + 0.08 * (1.0 - flute), 0.12, 0.60),
+                np.clip(0.05 + 0.64 * bezel, 0.04, 0.76),
+            ], axis=-1).astype(np.float32)
+            pal = {
+                "dc_led_cyan":    ((0.18, 0.70, 0.78), (0.14, 0.56, 0.64)),
+                "dc_led_amber":   ((0.78, 0.54, 0.14), (0.64, 0.42, 0.10)),
+                "dc_led_emerald": ((0.16, 0.72, 0.40), (0.12, 0.56, 0.28)),
+            }[key]
+            mod = (0.86 + 0.14 * flute) * (1.0 - 0.60 * bezel)
+            alb = np.clip(np.stack([pal[0][0] * mod + 0.14 * bezel, pal[0][1] * mod + 0.15 * bezel, pal[0][2] * mod + 0.17 * bezel], axis=-1), 0.04, 0.80).astype(np.float32)
+            em = np.clip(np.stack([pal[1][0] * mod, pal[1][1] * mod, pal[1][2] * mod], axis=-1), 0.0, 0.68).astype(np.float32)
+            return make_pbr_mat(key, self.tmp_dir, alb, normal=height_to_normal(h_led, 2.2), orm=orm_led, emissive=em, emissive_strength=0.70)
 
         if key == "dc_screen_atlas":
             return self._build_datacenter_8screen_atlas()
@@ -1003,15 +1117,23 @@ class CzerkaMaterialCache:
         p5_b = p5_b * (1.0 - gold_all) + 0.24 * gold_all
         atlas[TH:H, 2 * TW : 3 * TW] = np.clip(np.stack([p5_r, p5_g, p5_b], axis=-1) * impasto[:, :, None], 0.02, 0.94)
 
-        # Fine woven linen canvas normal + subtle satin varnish ORM
-        gy, gx = np.mgrid[0:H, 0:W].astype(np.float32)
-        canvas_h = 0.5 + 0.08 * np.sin(gx * 1.6) * np.sin(gy * 1.6) + 0.10 * np.mean(atlas, axis=-1)
+        # Exact 3:2 box resample 1536x1024 -> 1024x1024 POT (preserves 3x2 UV tiles cleanly!)
+        atlas_pot = np.empty((H, 1024, 3), dtype=np.float32)
+        atlas_pot[:, 0::2, :] = (2.0 / 3.0) * atlas[:, 0::3, :] + (1.0 / 3.0) * atlas[:, 1::3, :]
+        atlas_pot[:, 1::2, :] = (1.0 / 3.0) * atlas[:, 1::3, :] + (2.0 / 3.0) * atlas[:, 2::3, :]
+        atlas_pot = np.clip(atlas_pot, 0.0, 0.88)
+
+        # Fine woven linen canvas normal + non-flat satin varnish & impasto ORM (1024x1024 POT)
+        gy, gx = np.mgrid[0:H, 0:1024].astype(np.float32)
+        weave = 0.5 + 0.5 * np.sin(gx * 1.6) * np.sin(gy * 1.6)
+        luma_a = np.mean(atlas_pot, axis=-1)
+        canvas_h = np.clip(0.45 + 0.14 * weave + 0.16 * luma_a, 0.0, 1.0)
         orm = np.stack([
-            np.full((H, W), 0.98, dtype=np.float32),
-            np.full((H, W), 0.38, dtype=np.float32),
-            np.full((H, W), 0.06, dtype=np.float32),
+            np.clip(0.92 + 0.08 * weave - 0.06 * (1.0 - luma_a), 0.78, 1.0),
+            np.clip(0.32 + 0.18 * (1.0 - luma_a) + 0.08 * (1.0 - weave), 0.22, 0.62),
+            np.clip(0.04 + 0.14 * np.clip((atlas_pot[:, :, 0] - atlas_pot[:, :, 2]) * 1.2, 0.0, 1.0), 0.02, 0.24),
         ], axis=-1).astype(np.float32)
-        return make_pbr_mat("lx_art_atlas", self.tmp_dir, atlas, normal=height_to_normal(canvas_h, 1.8), orm=orm)
+        return make_pbr_mat("lx_art_atlas", self.tmp_dir, atlas_pot, normal=height_to_normal(canvas_h, 1.8), orm=orm)
 
     def _build_datacenter_8screen_atlas(self) -> bpy.types.Material:
         """2048x1024 (4x2 = 8 COMPLETELY DISTINCT 3951 BBY Star Wars Data Center UI Screens!)
@@ -1160,10 +1282,28 @@ class CzerkaMaterialCache:
             0.09 + 0.66 * bdr + 0.22 * hdr * (1 - 0.8 * t7) + 0.48 * grid + np.where(hi_col, 0.14, 0.74) * cell_bars,
         ], axis=-1))
 
-        em = np.clip(atlas * 0.72, 0.0, 0.64).astype(np.float32)
+        # 2x2 box downsample 2048x1024 -> 1024x512 POT (crisp 2x MSAA, <= 1024px budget, full PBR!)
+        atlas_ds = np.clip(
+            0.25 * (atlas[0::2, 0::2, :] + atlas[0::2, 1::2, :] + atlas[1::2, 0::2, :] + atlas[1::2, 1::2, :]),
+            0.0,
+            0.80,
+        ).astype(np.float32)
+        em = np.clip(atlas_ds * 0.70, 0.0, 0.62).astype(np.float32)
+        dh, dw = atlas_ds.shape[0], atlas_ds.shape[1]
+        dy_s, dx_s = np.mgrid[0:dh, 0:dw].astype(np.float32)
+        u_tile = (dx_s % 256.0) / 256.0
+        v_tile = (dy_s % 256.0) / 256.0
+        bezel_s = ((u_tile < 0.03) | (u_tile > 0.97) | (v_tile < 0.03) | (v_tile > 0.97)).astype(np.float32)
+        h_scr = np.clip(0.46 + 0.34 * bezel_s + 0.04 * np.sin(dy_s * math.pi) * (1.0 - bezel_s), 0.0, 1.0)
+        orm_scr = np.stack([
+            np.clip(0.96 - 0.16 * bezel_s, 0.72, 1.0),
+            np.clip(0.14 + 0.34 * bezel_s + 0.04 * np.abs(np.sin(dy_s * 0.5)), 0.10, 0.58),
+            np.clip(0.06 + 0.56 * bezel_s, 0.04, 0.70),
+        ], axis=-1).astype(np.float32)
         return make_pbr_mat(
-            "dc_screen_atlas", self.tmp_dir, atlas, emissive=em, emissive_strength=0.92,
-            metallic=0.06, roughness=0.14, double_sided=False,
+            "dc_screen_atlas", self.tmp_dir, atlas_ds, normal=height_to_normal(h_scr, 2.2), orm=orm_scr,
+            emissive=em, emissive_strength=0.70,
+            double_sided=False,
             extras={"pulse_hz": 0.30, "emissive_boost": 1.0},
         )
 

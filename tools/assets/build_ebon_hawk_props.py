@@ -293,20 +293,23 @@ class EbonHawkMaterialCache(StarWarsMaterialCache):
         )
 
         # 5. Antique Brushed Corellian Bronze / Brass Trim (pivots, toggle rings, bolts)
+        br_flute = 0.5 + 0.5 * np.sin(yy * math.tau * 8.0)
+        br_seam = (np.abs((xx * 4.0) % 1.0 - 0.5) > 0.475).astype(np.float32)
+        h_br = np.clip(0.50 + 0.14 * (br_flute - 0.5) + 0.08 * br + 0.06 * gr - 0.24 * br_seam, 0.0, 1.0)
         alb_br = np.zeros((S, S, 4), dtype=np.float32)
-        bv = np.clip(0.84 + 0.18 * br - 0.16 * gr, 0.48, 1.08)
+        bv = np.clip(0.84 + 0.18 * br - 0.16 * gr - 0.18 * br_seam, 0.42, 1.08)
         alb_br[:, :, 0] = np.clip(0.62 * bv, 0.20, 0.78)
         alb_br[:, :, 1] = np.clip(0.46 * bv, 0.15, 0.62)
         alb_br[:, :, 2] = np.clip(0.27 * bv, 0.09, 0.42)
         alb_br[:, :, 3] = 1.0
         orm_br = np.zeros((S, S, 4), dtype=np.float32)
-        orm_br[:, :, 0] = np.clip(0.94 - 0.14 * gr, 0.65, 1.0)
-        orm_br[:, :, 1] = np.clip(0.34 + 0.14 * gr, 0.24, 0.58)
-        orm_br[:, :, 2] = 0.84
+        orm_br[:, :, 0] = np.clip(0.94 - 0.14 * gr - 0.22 * br_seam, 0.55, 1.0)
+        orm_br[:, :, 1] = np.clip(0.32 + 0.14 * gr + 0.06 * (1.0 - br_flute) + 0.14 * br_seam, 0.22, 0.64)
+        orm_br[:, :, 2] = np.clip(0.86 - 0.18 * br_seam, 0.52, 0.92)
         orm_br[:, :, 3] = 1.0
         self._specs["eh_bronze_trim"] = dict(
             albedo=np.clip(alb_br * 255, 0, 255).astype(np.uint8),
-            normal=height_to_normal(0.5 + 0.06 * br + 0.04 * gr, strength=2.0),
+            normal=height_to_normal(h_br, strength=2.8),
             orm=np.clip(orm_br * 255, 0, 255).astype(np.uint8),
         )
 
@@ -395,34 +398,57 @@ class EbonHawkMaterialCache(StarWarsMaterialCache):
         if cctv_rgba is None:
             print("[ebon_props] Using clean-room procedural 4-quadrant Ebon Hawk CCTV surveillance texture.")
             cctv_rgba = _generate_procedural_cctv_rgba(1024)
-        # Keep bloom-safe (< 210/255) emissive screen with glossy CRT glass roughness!
-        cctv_safe = np.minimum(cctv_rgba, np.array([206, 206, 206, 255], dtype=np.uint8))
+        # Keep bloom-safe (< 204/255) emissive screen with glossy CRT glass PBR normal + ORM!
+        cctv_safe = np.minimum(cctv_rgba, np.array([204, 204, 204, 255], dtype=np.uint8))
+        Sc = 512
+        cy, cx = np.mgrid[0:Sc, 0:Sc].astype(np.float32) / Sc
+        c_bezel = ((cx < 0.024) | (cx > 0.976) | (cy < 0.024) | (cy > 0.976) | (np.abs(cx - 0.5) < 0.012) | (np.abs(cy - 0.5) < 0.012)).astype(np.float32)
+        c_scan = 0.03 * np.sin(cy * Sc * math.pi)
+        c_h = np.clip(0.45 + 0.34 * c_bezel + c_scan * (1.0 - c_bezel), 0.0, 1.0)
+        c_orm = np.zeros((Sc, Sc, 4), dtype=np.float32)
+        c_orm[:, :, 0] = np.clip(0.96 - 0.16 * c_bezel, 0.72, 1.0)
+        c_orm[:, :, 1] = np.clip(0.15 + 0.34 * c_bezel + 0.04 * np.abs(np.sin(cy * 128.0)), 0.12, 0.58)
+        c_orm[:, :, 2] = np.clip(0.05 + 0.56 * c_bezel, 0.04, 0.68)
+        c_orm[:, :, 3] = 1.0
         self._specs["eh_sec_cctv"] = dict(
             albedo=cctv_safe,
+            normal=height_to_normal(c_h, strength=2.4),
+            orm=np.clip(c_orm * 255, 0, 255).astype(np.uint8),
             emissive_same_as_albedo=True,
-            emissive_strength=1.18,
-            metallic=0.05,
-            roughness=0.18,
+            emissive_strength=0.70,
         )
 
         # 9. Bloom-Safe Corellian Emissives (cockpit floodlights, nav beacons, console indicator LEDs)
+        Se = 64
+        ey, ex = np.mgrid[0:Se, 0:Se].astype(np.float32) / Se
+        e_rim = ((ex < 0.09) | (ex > 0.91) | (ey < 0.09) | (ey > 0.91)).astype(np.float32)
+        e_flute = 0.5 + 0.5 * np.sin(ex * math.tau * 8.0)
+        e_h = np.clip(0.42 + 0.14 * e_flute * (1.0 - e_rim) + 0.36 * e_rim, 0.0, 1.0)
+        e_nrm = height_to_normal(e_h, strength=2.4)
+        e_orm_f = np.zeros((Se, Se, 4), dtype=np.float32)
+        e_orm_f[:, :, 0] = np.clip(0.95 - 0.18 * e_rim, 0.68, 1.0)
+        e_orm_f[:, :, 1] = np.clip(0.18 + 0.34 * e_rim + 0.08 * (1.0 - e_flute), 0.14, 0.62)
+        e_orm_f[:, :, 2] = np.clip(0.05 + 0.62 * e_rim, 0.04, 0.74)
+        e_orm_f[:, :, 3] = 1.0
+        e_orm = np.clip(e_orm_f * 255, 0, 255).astype(np.uint8)
         for ename, rgb, estr in [
-            ("eh_em_amber", (202, 146, 68), 1.65),
-            ("eh_em_cyan",  (76, 178, 202), 1.45),
-            ("eh_em_green", (66, 194, 108), 1.40),
-            ("eh_em_red",   (202, 64, 52),  1.45),
+            ("eh_em_amber", (200, 144, 66), 0.70),
+            ("eh_em_cyan",  (74, 176, 200), 0.70),
+            ("eh_em_green", (64, 192, 106), 0.70),
+            ("eh_em_red",   (200, 62, 50),  0.70),
         ]:
-            tex = np.zeros((32, 32, 4), dtype=np.uint8)
-            tex[:, :, 0] = rgb[0]
-            tex[:, :, 1] = rgb[1]
-            tex[:, :, 2] = rgb[2]
+            mod = (0.86 + 0.14 * e_flute) * (1.0 - 0.65 * e_rim)
+            tex = np.zeros((Se, Se, 4), dtype=np.uint8)
+            tex[:, :, 0] = np.clip(rgb[0] * mod + 42.0 * e_rim, 0, 202).astype(np.uint8)
+            tex[:, :, 1] = np.clip(rgb[1] * mod + 46.0 * e_rim, 0, 202).astype(np.uint8)
+            tex[:, :, 2] = np.clip(rgb[2] * mod + 52.0 * e_rim, 0, 202).astype(np.uint8)
             tex[:, :, 3] = 255
             self._specs[ename] = dict(
                 albedo=tex,
+                normal=e_nrm,
+                orm=e_orm,
                 emissive_same_as_albedo=True,
                 emissive_strength=estr,
-                metallic=0.0,
-                roughness=0.22,
             )
 
 
@@ -999,9 +1025,10 @@ def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--cctv-png", type=str, default=None, help="Optional path to live 4-room CCTV PNG for pr_ebon_sec_comp.glb")
     ap.add_argument("--only", type=str, default=None, help="Comma-separated list of asset stems to build")
+    ap.add_argument("--out-dir", type=Path, default=None, help="Optional output directory for .glb files")
     args = ap.parse_args(argv)
 
-    models_dir = REPO_ROOT / "pack" / "models"
+    models_dir = args.out_dir.resolve() if args.out_dir else (REPO_ROOT / "pack" / "models")
     cctv_path = Path(args.cctv_png) if args.cctv_png else None
     only_set = {s.strip().lower() for s in args.only.split(",")} if args.only else None
 
