@@ -896,13 +896,12 @@ impl OptionsMods {
             p.controls.push(("BTN_RBWHEELHOLD".to_string(), Class::Button, btn_hold));
         }
 
-        // Rename the first four checkboxes cleanly for Redeemed Combat, TSLRCM, Auto-Updates,
-        // and Check for Updates, and hide the remaining two.
-        for unused in ["CB_ACTIONMENU", "CB_TRIGGERS"] {
-            gui_menu::set_visible(w, &p, unused, false)?;
-            set_enabled(w, &p, unused, false)?;
-        }
-        p.controls.retain(|c| !matches!(c.0.as_str(), "CB_ACTIONMENU" | "CB_TRIGGERS"));
+        // Rename the first four checkboxes plus the 6th row cleanly for Redeemed Combat, TSLRCM,
+        // Auto-Updates, Check for Updates, and Floating Damage Numbers; hide only CB_ACTIONMENU
+        // whose exact retail extent is now occupied by BTN_RBWHEELHOLD.
+        gui_menu::set_visible(w, &p, "CB_ACTIONMENU", false)?;
+        set_enabled(w, &p, "CB_ACTIONMENU", false)?;
+        p.controls.retain(|c| c.0 != "CB_ACTIONMENU");
         for c in &mut p.controls {
             if c.0 == "CB_ENDROUND" {
                 c.0 = "CB_REDEEMED".to_string();
@@ -912,20 +911,24 @@ impl OptionsMods {
                 c.0 = "CB_AUTOUPDATE".to_string();
             } else if c.0 == "CB_PARTYKILLED" {
                 c.0 = "CB_CHECKUPDATE".to_string();
+            } else if c.0 == "CB_TRIGGERS" {
+                c.0 = "CB_FLOATINGDMG".to_string();
             }
         }
         gui_menu::set_text(w, &p, "CB_REDEEMED", b"Redeemed Combat")?;
         gui_menu::set_text(w, &p, "CB_TSLRCM", b"TSLRCM")?;
         gui_menu::set_text(w, &p, "CB_AUTOUPDATE", b"Auto-Updates")?;
         gui_menu::set_text(w, &p, "CB_CHECKUPDATE", b"Check for Updates")?;
+        gui_menu::set_text(w, &p, "CB_FLOATINGDMG", b"Floating Damage Numbers")?;
 
-        // Link directional navigation cleanly across all five visible rows.
+        // Link directional navigation cleanly across all six visible rows.
         let nav_order: Vec<u32> = [
             "CB_REDEEMED",
             "CB_TSLRCM",
             "CB_AUTOUPDATE",
             "CB_CHECKUPDATE",
             "BTN_RBWHEELHOLD",
+            "CB_FLOATINGDMG",
         ]
         .iter()
         .filter_map(|tag| p.get(tag))
@@ -986,6 +989,7 @@ impl OptionsMods {
         set_toggle(w, &self.p, "CB_TSLRCM", cx.options.tslrcm_detected)?;
         set_toggle(w, &self.p, "CB_AUTOUPDATE", cx.options.auto_update)?;
         set_toggle(w, &self.p, "CB_CHECKUPDATE", self.update_check.is_some())?;
+        set_toggle(w, &self.p, "CB_FLOATINGDMG", cx.options.floating_damage_numbers_enabled())?;
         self.show_rb_wheel_hold(w, cx)?;
         Ok(())
     }
@@ -1027,6 +1031,9 @@ impl OptionsMods {
             "BTN_RBWHEELHOLD" => {
                 b"RB Wheel Hold Delay: How long to hold RB before opening the Force & Items Wheel (0.25s, 0.50s, 0.75s, 1.00s Default, 1.25s, or 1.50s). Tapping RB shorter than this delay cycles targets without flashing the wheel or slowing time. Takes effect immediately."
             }
+            "CB_FLOATINGDMG" => {
+                b"Floating Damage Numbers: Shows world-projected combat damage numbers, critical hits, heals, miss/parry callouts, and door or container bash hits in both Classic and Redeemed combat. Default ON."
+            }
             "BTN_DEFAULT" => b"Restore default mod settings.",
             "BTN_BACK" => b"Return to the Options menu and save mod preferences.",
             _ => return Ok(()),
@@ -1038,6 +1045,7 @@ impl OptionsMods {
         cx.options.redeemed_combat = cx.options.redeemed_pack_available;
         cx.options.auto_update = true;
         cx.options.rb_wheel_hold_ms = tsl_render::force_wheel::RB_HOLD_ARM_THRESHOLD_DEFAULT_MS;
+        cx.options.set_floating_damage_numbers(true);
         self.fill(w, cx)?;
         cx.requests.push(Request::WriteKey {
             section: client_options::MODS.into(),
@@ -1054,9 +1062,14 @@ impl OptionsMods {
             key: client_options::RB_WHEEL_HOLD_MS_KEY.into(),
             value: cx.options.rb_wheel_hold_ms.to_string(),
         });
+        cx.requests.push(Request::WriteKey {
+            section: client_options::REDEMPTION.into(),
+            key: client_options::FLOATING_DAMAGE_NUMBERS_KEY.into(),
+            value: "1".into(),
+        });
         cx.requests.push(Request::Options(Box::new(cx.options.clone())));
         cx.log.push(format!(
-            "options mods: defaults (redeemed_combat {}, auto_update on, rb_wheel_hold {})",
+            "options mods: defaults (redeemed_combat {}, auto_update on, rb_wheel_hold {}, floating_damage_numbers on)",
             if cx.options.redeemed_combat { "on" } else { "off" },
             tsl_render::force_wheel::rb_hold_label(cx.options.rb_wheel_hold_ms),
         ));
@@ -1214,6 +1227,22 @@ impl OptScreen for OptionsMods {
             "BTN_RBWHEELHOLD" => {
                 self.step_rb_wheel_hold(w, cx, true)?;
             }
+            "CB_FLOATINGDMG" => {
+                let next = !cx.options.floating_damage_numbers_enabled();
+                cx.options.set_floating_damage_numbers(next);
+                set_toggle(w, &self.p, "CB_FLOATINGDMG", next)?;
+                cx.requests.push(Request::WriteKey {
+                    section: client_options::REDEMPTION.into(),
+                    key: client_options::FLOATING_DAMAGE_NUMBERS_KEY.into(),
+                    value: u8::from(next).to_string(),
+                });
+                cx.requests.push(Request::Options(Box::new(cx.options.clone())));
+                cx.log.push(format!(
+                    "options mods: Floating Damage Numbers {}",
+                    if next { "on" } else { "off" }
+                ));
+                self.describe_tag(w, cx, "CB_FLOATINGDMG")?;
+            }
             _ => {}
         }
         Ok(Act::Done)
@@ -1312,6 +1341,7 @@ mod tests {
                 "CB_TSLRCM",
                 "CB_AUTOUPDATE",
                 "CB_CHECKUPDATE",
+                "CB_FLOATINGDMG",
                 "LB_DETAILS",
                 "BTN_DEFAULT",
                 "BTN_BACK",
@@ -1326,13 +1356,42 @@ mod tests {
                 }
             }
 
-            // Directional nav links CB_CHECKUPDATE <-> BTN_RBWHEELHOLD <-> CB_REDEEMED cleanly.
+            // Directional nav links CB_CHECKUPDATE <-> BTN_RBWHEELHOLD <-> CB_FLOATINGDMG <-> CB_REDEEMED cleanly.
             let cb_check = s.p.get("CB_CHECKUPDATE").unwrap();
+            let cb_float = s.p.get("CB_FLOATINGDMG").expect("CB_FLOATINGDMG exposed");
             let cb_red = s.p.get("CB_REDEEMED").unwrap();
             assert_eq!(w.r32(cb_check + navigable::DOWN).unwrap(), btn_hold);
             assert_eq!(w.r32(btn_hold + navigable::UP).unwrap(), cb_check);
-            assert_eq!(w.r32(btn_hold + navigable::DOWN).unwrap(), cb_red);
-            assert_eq!(w.r32(cb_red + navigable::UP).unwrap(), btn_hold);
+            assert_eq!(w.r32(btn_hold + navigable::DOWN).unwrap(), cb_float);
+            assert_eq!(w.r32(cb_float + navigable::UP).unwrap(), btn_hold);
+            assert_eq!(w.r32(cb_float + navigable::DOWN).unwrap(), cb_red);
+            assert_eq!(w.r32(cb_red + navigable::UP).unwrap(), cb_float);
+
+            // Verify Floating Damage Numbers label, pure 7-bit ASCII description, zero overlap, toggle & persistence.
+            let float_ext = gui_menu::extent_of(&mut w, cb_float + control::EXTENT).unwrap();
+            assert!(float_ext[2] > 0 && float_ext[3] > 0);
+            let float_lbl = w.exo_get(gui_menu::text_params(Class::Button, cb_float)).unwrap();
+            assert_eq!(float_lbl, b"Floating Damage Numbers");
+            assert!(String::from_utf8_lossy(&float_lbl).is_ascii());
+            for tag in [
+                "CB_REDEEMED",
+                "CB_TSLRCM",
+                "CB_AUTOUPDATE",
+                "CB_CHECKUPDATE",
+                "BTN_RBWHEELHOLD",
+                "LB_DETAILS",
+                "BTN_DEFAULT",
+                "BTN_BACK",
+                "LBL_TITLE",
+            ] {
+                if let Some(other) = s.p.get(tag) {
+                    let o_ext = gui_menu::extent_of(&mut w, other + control::EXTENT).unwrap();
+                    assert!(
+                        !overlaps(float_ext, o_ext),
+                        "CB_FLOATINGDMG {float_ext:?} overlaps {tag} {o_ext:?} at {width}x{height}"
+                    );
+                }
+            }
 
             let (mut tables, mut log, mut requests, mut options) =
                 (Default::default(), Vec::new(), Vec::new(), ClientOptions::default());
@@ -1432,10 +1491,27 @@ mod tests {
                 assert_eq!(reloaded.rb_wheel_hold_ms, 1500);
             }
 
-            // Default button restores 1000 ms (1.00s (Default)) and emits WriteKey + Options.
+            // Default button restores 1000 ms (1.00s (Default)) and Floating Damage Numbers ON.
+            cx.requests.clear();
+            s.hovered(&mut w, &mut cx, cb_float).unwrap();
+            let f_desc = w.exo_get(gui_menu::text_params(Class::Label, s.desc.label)).unwrap();
+            let f_desc_str = String::from_utf8_lossy(&f_desc);
+            assert!(f_desc_str.is_ascii() && f_desc_str.contains("Floating Damage Numbers"));
+
+            s.clicked(&mut w, &mut cx, cb_float).unwrap();
+            assert!(!cx.options.floating_damage_numbers_enabled());
+            assert!(cx.requests.iter().any(|r| matches!(
+                r,
+                Request::WriteKey { section, key, value }
+                    if section == client_options::REDEMPTION
+                        && key == client_options::FLOATING_DAMAGE_NUMBERS_KEY
+                        && value == "0"
+            )));
+
             cx.requests.clear();
             s.clicked(&mut w, &mut cx, s.p.get("BTN_DEFAULT").unwrap()).unwrap();
             assert_eq!(cx.options.rb_wheel_hold_ms, 1000);
+            assert!(cx.options.floating_damage_numbers_enabled());
             assert_eq!(
                 w.exo_get(gui_menu::text_params(Class::Button, btn_hold)).unwrap(),
                 b"RB Wheel Hold: 1.00s (Default)"
@@ -1446,6 +1522,13 @@ mod tests {
                     if section == client_options::REDEMPTION
                         && key == client_options::RB_WHEEL_HOLD_MS_KEY
                         && value == "1000"
+            )));
+            assert!(cx.requests.iter().any(|r| matches!(
+                r,
+                Request::WriteKey { section, key, value }
+                    if section == client_options::REDEMPTION
+                        && key == client_options::FLOATING_DAMAGE_NUMBERS_KEY
+                        && value == "1"
             )));
         }
     }

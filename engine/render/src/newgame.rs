@@ -145,21 +145,46 @@ pub fn describe(args: &[std::ffi::OsString]) -> String {
 /// that waits for it shows the main menu again when it ends with this code (gui.rs `main`).
 pub const MAIN_MENU_EXIT: i32 = 3;
 
-/// The process started with `args`, waited for; the arguments logged first. True when it ended for the main menu (`MAIN_MENU_EXIT`).
-fn run(args: Vec<std::ffi::OsString>) -> Result<bool, String> {
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-    println!("menu: the game's process: redemption {}", describe(&args));
-    let mut cmd = std::process::Command::new(exe);
-    cmd.args(&args);
-    if !args.iter().any(|a| a == "--redeemed-pack") {
-        // Ensure disabling Redeemed Combat in Options -> Mods launches 100% pure vanilla even if
-        // a parent shell exported REDEMPTION_REDEEMED_PACK.
-        cmd.env_remove("REDEMPTION_REDEEMED_PACK");
+/// Builds the in-process CLI argument list for `crate::parse_args_from` from the launcher's
+/// `OsString` arguments. When `--redeemed-pack` is absent, appends `--no-redeemed` so disabling
+/// Redeemed Combat in Options -> Mods launches 100% pure vanilla even if the parent shell
+/// exported `REDEMPTION_REDEEMED_PACK` (without any unsafe environment mutation).
+pub(crate) fn in_process_args(args: &[std::ffi::OsString]) -> Vec<String> {
+    let mut out: Vec<String> = args
+        .iter()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+    if !out.iter().any(|a| a == "--redeemed-pack" || a == "--no-redeemed") {
+        out.push("--no-redeemed".to_string());
     }
-    let status = cmd.status().map_err(|e| e.to_string())?;
-    let to_menu = ended_for_menu(status.code()).map_err(|_| format!("the game's process ended with {status}"))?;
+    out
+}
+
+/// Runs a gameplay session in-process on the shared single winit event loop and window (Entry #84),
+/// eliminating secondary process/window popouts while preserving full chargen, save/load, and
+/// Return-to-Main-Menu handoff. Returns `Ok(true)` when the player exited to the main menu.
+fn run(args: Vec<std::ffi::OsString>) -> Result<bool, String> {
+    println!("menu: single-window session: redemption {}", describe(&args));
+    let cli = in_process_args(&args);
+    let parsed = crate::parse_args_from(cli)?;
+    // Reset per-session PlaySim overrides (`MODE`, `SEED`, Redeemed/Classic mode flags) so
+    // back-to-back in-process sessions start cleanly with their own CLI/Options state.
+    crate::playsim::reset_session_overrides();
+    // Release the menu's UI-only audio device so gameplay can install its shared area mixer
+    // cleanly on the same process; `ui_audio::uninstall()` is idempotent.
+    crate::ui_audio::uninstall();
+    tsl_render::window::reset_left_to_menu();
+    let res = crate::run(parsed);
+    crate::ui_audio::uninstall();
+    let code = if tsl_render::window::left_to_menu() { MAIN_MENU_EXIT } else { 0 };
+    tsl_render::window::reset_left_to_menu();
+    res?;
+    let to_menu = ended_for_menu(Some(code))
+        .map_err(|_| format!("in-process game session ended with unexpected code {code}"))?;
     if to_menu {
-        println!("menu: the game's process ended for the main menu (its game over's Main Menu): the main menu again");
+        println!("menu: single-window session ended for the main menu: showing the main menu again");
+    } else {
+        tsl_render::winit_loop::close_window();
     }
     Ok(to_menu)
 }
@@ -281,8 +306,11 @@ pub fn coop_guest_args(
     out
 }
 
-/// From the Co-op screen's Join: the guest's game, again (downloading the host's game anew) each time it ends
-/// with `coop::REJOIN_EXIT` (the host changed areas). True when it ended for the main menu.
+/// From the Co-op screen's Join: starts the guest's game, rejoining when it exits with
+/// `coop::REJOIN_EXIT` (the host changed areas). Subprocess isolation is intentionally kept
+/// strictly for co-op guests because `coop.rs` still terminates guest sessions via
+/// `std::process::exit(code)` on host area travel / disconnect; isolating it prevents hard-exiting
+/// the main menu app while solo New Game, Load Game, Module Warp, and Co-op Host run in-process.
 #[allow(clippy::too_many_arguments)]
 pub fn start_coop_guest(
     game: &std::path::Path,
@@ -302,7 +330,7 @@ pub fn start_coop_guest(
         let args = coop_guest_args(game, address, name, password, save.as_deref(), bic, width, height, passed);
         println!("co-op: joining {address} (attempt {attempt})");
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        println!("menu: the game's process: redemption {}", describe(&args));
+        println!("menu: the guest's process: redemption {}", describe(&args));
         let mut cmd = std::process::Command::new(exe);
         cmd.args(&args);
         if !args.iter().any(|a| a == "--redeemed-pack") {
@@ -311,14 +339,12 @@ pub fn start_coop_guest(
         let status = cmd.status().map_err(|e| e.to_string())?;
         match status.code() {
             Some(c) if c == crate::coop::REJOIN_EXIT => {
-                // The host is loading its new area: give it a moment, then fetch the game there.
                 println!("co-op: the host changed areas; rejoining");
                 std::thread::sleep(std::time::Duration::from_secs(4));
                 save = None;
             }
             Some(0) => return Ok(false),
             Some(MAIN_MENU_EXIT) => return Ok(true),
-            // A failed join (the host gone, refused): back to the menu rather than an error box.
             _ => {
                 println!("co-op: the guest's game ended with {status}");
                 return Ok(true);
@@ -365,5 +391,44 @@ mod tests {
         assert_eq!(strings(new_game_args(game, bic, 1280, 720, &sound_only)).last().map(String::as_str), Some("--sound"));
         let with_pack = Passed { redeemed_pack: Some("pack/redeemed_anim.toml".into()), ..Passed::default() };
         assert_eq!(strings(new_game_args(game, bic, 1280, 720, &with_pack))[8..], ["--redeemed-pack", "pack/redeemed_anim.toml"]);
+    }
+
+    #[test]
+    fn single_window_in_process_args_parse_cleanly_for_new_game_load_and_coop() {
+        let (game, bic, slot, saves) = (Path::new("G"), Path::new("p.bic"), Path::new("S/000004 - Game3"), Path::new("S"));
+        // Without --redeemed-pack, in_process_args injects --no-redeemed so vanilla stays strict.
+        let vanilla = in_process_args(&new_game_args(game, bic, 1280, 720, &Passed::default()));
+        assert!(vanilla.iter().any(|a| a == "--no-redeemed"));
+        let parsed = crate::parse_args_from(vanilla).expect("parse vanilla new game");
+        assert!(parsed.play && parsed.scripts && parsed.no_redeemed);
+        assert_eq!(parsed.bic.as_deref(), Some(Path::new("p.bic")));
+        assert_eq!(parsed.module.as_deref(), Some(FIRST_MODULE));
+        assert_eq!((parsed.width, parsed.height), (1280, 720));
+
+        // With --redeemed-pack, in_process_args preserves it without injecting --no-redeemed.
+        let with_pack = Passed { redeemed_pack: Some("pack/redeemed_anim.toml".into()), ..Passed::default() };
+        let modded = in_process_args(&slot_args(game, slot, saves, 1920, 1080, &with_pack));
+        assert!(!modded.iter().any(|a| a == "--no-redeemed"));
+        let parsed_mod = crate::parse_args_from(modded).expect("parse modded slot load");
+        assert!(!parsed_mod.no_redeemed);
+        assert_eq!(parsed_mod.redeemed_pack.as_deref(), Some(Path::new("pack/redeemed_anim.toml")));
+        assert_eq!(parsed_mod.save.as_deref(), Some(slot));
+
+        // Co-op guest args also parse cleanly for single-window in-process execution.
+        let guest = in_process_args(&coop_guest_args(
+            game,
+            "127.0.0.1:7777",
+            "Atton",
+            "pw",
+            Some(slot),
+            Some(bic),
+            1280,
+            720,
+            &Passed::default(),
+        ));
+        let parsed_guest = crate::parse_args_from(guest).expect("parse coop guest");
+        assert_eq!(parsed_guest.coop_join.as_deref(), Some("127.0.0.1:7777"));
+        assert_eq!(parsed_guest.coop_name.as_deref(), Some("Atton"));
+        assert_eq!(parsed_guest.coop_bic.as_deref(), Some(bic));
     }
 }

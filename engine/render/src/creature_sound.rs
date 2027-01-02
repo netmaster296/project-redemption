@@ -156,7 +156,7 @@ impl Tables {
         }
     }
 
-    /// PlayHitSound for a creature, or a target whose material table isn't read.
+    /// PlayHitSound for a creature or non-creature breakable target (door / placeable).
     fn hit(&self, h: &Hit, w: &World) -> Option<Action> {
         let ca = w.audio.get(&h.attacker)?;
         let natural = self.sound_app_type(ca.appearance).and_then(|r| int(&self.appearance_sounds, r, "weapon")).unwrap_or(0);
@@ -164,8 +164,9 @@ impl Tables {
         let left = self.item(ca.left);
         let hand_item = combat::hit_item(h.attack_kind, h.weapon_class, right.as_ref(), left.as_ref());
         let row = combat::hit_row(natural, hand_item);
-        let one = if h.parry {
-            self.weapon.parry(row, h.digit)
+        let (sound, pitch_variance) = if h.parry {
+            let one = self.weapon.parry(row, h.digit)?;
+            (one.sound, one.pitch_variance)
         } else if h.target_kind == ObjectKind::Creature {
             let target = w.audio.get(&h.target).cloned().unwrap_or_default();
             let t = CreatureTarget {
@@ -174,13 +175,41 @@ impl Tables {
                 body_armor: self.item(target.body),
                 ..Default::default()
             };
-            self.weapon.hit(row, &combat::creature_material(&t), h.digit)
+            let one = self.weapon.hit(row, &combat::creature_material(&t), h.digit)?;
+            (one.sound, one.pitch_variance)
+        } else if matches!(h.target_kind, ObjectKind::Door | ObjectKind::Placeable) {
+            // Non-creature bash hits (doors & placeables): resolve weapon impact against
+            // metal/wood/stone in `weaponsounds.2da`, falling back cleanly to verified retail
+            // `chitin.key` bash impact SFX so bash strikes never drop silently or route as voice.
+            if let Some(one) = self
+                .weapon
+                .hit(row, "metal", h.digit)
+                .or_else(|| self.weapon.hit(row, "wood", h.digit))
+                .or_else(|| self.weapon.hit(row, "stone", h.digit))
+            {
+                (one.sound, one.pitch_variance)
+            } else {
+                use crate::damage_numbers::kotor_adapter::{
+                    BashMaterial, BashWeaponClass, resolve_bash_sfx,
+                };
+                let is_ranged = matches!(h.weapon_class, 5 | 6 | 7 | 8);
+                let weapon_class = BashWeaponClass::from_base_item(
+                    hand_item.map(|i| i.base_item),
+                    row as u32,
+                    is_ranged,
+                );
+                let fallback = resolve_bash_sfx(weapon_class, BashMaterial::Metal, h.digit, false);
+                (fallback.to_string(), 0.08)
+            }
         } else {
-            // A door's or placeable's material comes from its template's SoundAppType
-            // (placeableobjsnds.2da), which the scene doesn't carry yet: silent.
-            None
-        }?;
-        Some(Action::OneShot { sound: one.sound, group: combat::GROUP, at: combat::raised((w.position)(h.attacker)?), pitch_variance: one.pitch_variance })
+            return None;
+        };
+        let pos = if matches!(h.target_kind, ObjectKind::Door | ObjectKind::Placeable) {
+            (w.position)(h.target).or_else(|| (w.position)(h.attacker))?
+        } else {
+            (w.position)(h.attacker)?
+        };
+        Some(Action::OneShot { sound, group: combat::GROUP, at: combat::raised(pos), pitch_variance })
     }
 }
 
@@ -414,5 +443,89 @@ mod tests {
             panic!("double-bladed off-end hit did not resolve");
         };
         assert_eq!(sound, "cb_ls_hithard1");
+    }
+
+    #[test]
+    fn non_creature_door_and_placeable_hits_resolve_weapon_impact_sfx_never_voice() {
+        let mut ws = TwoDA::new(vec![
+            "label".into(),
+            "pitchoffset".into(),
+            "metal0".into(),
+            "metal1".into(),
+            "wood0".into(),
+        ]);
+        ws.push_row("0", vec!["Unarmed".into(), "0.05".into(), "cb_ht_unarmmetal".into(), "cb_ht_unarmmetal".into(), "cb_ht_unarmleth1".into()]);
+        ws.push_row("1", vec!["Lightsaber".into(), "0.06".into(), "cb_ls_hithard1".into(), "cb_ls_hithard2".into(), "cb_ls_hitsoft1".into()]);
+        ws.push_row("2", vec!["Blade".into(), "0.04".into(), "cb_ht_blademetal".into(), "cb_ht_blademetal".into(), "cb_ht_bladeleth1".into()]);
+        let mut baseitems = TwoDA::new(vec!["label".into(), "weaponmattype".into(), "armortype".into()]);
+        for r in 0..=12 {
+            let mat = match r {
+                2 => "2",
+                8..=10 => "1",
+                _ => "0",
+            };
+            baseitems.push_row(&r.to_string(), vec![format!("item{r}"), mat.into(), "".into()]);
+        }
+        let mut t = Tables::default();
+        t.weapon = WeaponSounds::from_2da(ws);
+        t.baseitems = Some(baseitems);
+
+        let position = |id: u32| match id {
+            7 => Some([1.0, 2.0, 0.0]),
+            55 => Some([3.0, 4.0, 0.0]),
+            _ => None,
+        };
+        for (base_item, kind, digit, want) in [
+            (Some(combat::BASE_ITEM_LIGHTSABER), ObjectKind::Door, 0u32, "cb_ls_hithard1"),
+            (Some(combat::BASE_ITEM_LIGHTSABER), ObjectKind::Placeable, 1u32, "cb_ls_hithard2"),
+            (Some(2u32), ObjectKind::Door, 0u32, "cb_ht_blademetal"),
+            (None, ObjectKind::Placeable, 0u32, "cb_ht_unarmmetal"),
+        ] {
+            let mut audio = HashMap::new();
+            audio.insert(7u32, CreatureAudio { right: base_item, left: None, ..Default::default() });
+            let w = World { audio: &audio, position: &position, player: 7 };
+            let call = Call::Hit(Hit {
+                attacker: 7,
+                target: 55,
+                target_kind: kind,
+                attack_kind: 1,
+                weapon_class: 1,
+                parry: false,
+                digit,
+                force_shield: false,
+            });
+            match t.resolve(&call, &w) {
+                Some(Action::OneShot { sound, group, at, .. }) => {
+                    assert_eq!(sound, want);
+                    assert_eq!(group, combat::GROUP);
+                    assert_eq!(at, combat::raised([3.0, 4.0, 0.0]));
+                }
+                other => panic!("expected OneShot for {kind:?} bash hit, got {other:?}"),
+            }
+        }
+
+        // Even when weaponsounds.2da lacks metal/wood/stone rows, fallback returns verified retail bash SFX.
+        let bare = Tables::default();
+        let mut audio = HashMap::new();
+        audio.insert(7u32, CreatureAudio { right: Some(combat::BASE_ITEM_LIGHTSABER), left: None, ..Default::default() });
+        let w = World { audio: &audio, position: &position, player: 7 };
+        let call = Call::Hit(Hit {
+            attacker: 7,
+            target: 999,
+            target_kind: ObjectKind::Door,
+            attack_kind: 1,
+            weapon_class: 2,
+            parry: false,
+            digit: 0,
+            force_shield: false,
+        });
+        match bare.resolve(&call, &w) {
+            Some(Action::OneShot { sound, group, at, .. }) => {
+                assert_eq!(sound, "cb_ls_hithard1");
+                assert_eq!(group, combat::GROUP);
+                assert_eq!(at, combat::raised([1.0, 2.0, 0.0]));
+            }
+            other => panic!("expected fallback OneShot when weaponsounds table is empty, got {other:?}"),
+        }
     }
 }

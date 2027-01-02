@@ -449,6 +449,17 @@ pub trait Overlay {
     fn pad_hud_event(&mut self, _event: u32) -> bool {
         false
     }
+    /// Handles a raw gamepad frame `(prev, cur, dt)` directly for modal UIs that consume native
+    /// analog sticks, triggers, and dedicated buttons (Ship-Selector Terminal, Custom Combo Builder).
+    /// Returns `true` when consumed (skipping `Class::Gui` keyboard synthesis).
+    fn pad_frame(&mut self, _prev: &crate::gamepad::PadFrame, _cur: &crate::gamepad::PadFrame, _dt: f32) -> bool {
+        false
+    }
+    /// Whether world-projected floating combat damage numbers are currently enabled in Options
+    /// (propagated cleanly to both Classic `tsl-sim` and Redeemed `PlaytestHook`).
+    fn floating_damage_numbers_enabled(&self) -> bool {
+        true
+    }
     /// The game was written (or the write failed): the line to show.
     fn saved(&mut self, _result: &Result<String, String>) {}
     /// Suppresses vanilla in-game HUD chrome (`mipc28x6` corner panels, minimap, action queue,

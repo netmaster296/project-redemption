@@ -2391,7 +2391,7 @@ impl SimPartySnapshot {
             });
 
         let mut abilities = pc.stats.abilities;
-        let bal_cha = tsl_sim::undivided::balance_buff_tier(server, pc_id).charisma_bonus();
+        let bal_cha = tsl_sim::undivided::proximity_balance_tier(server, pc_id).charisma_bonus();
         let pc_balance_cha_preapplied = bal_cha > 0;
         if bal_cha > 0 {
             abilities[5] = abilities[5].saturating_add(bal_cha);
@@ -2562,6 +2562,10 @@ pub trait PlaytestHook {
 
     /// Tells the hook whether a KOTOR II conversation or modal GUI screen is currently capturing input.
     fn set_overlay_state(&mut self, _in_dialog: bool, _ui_capturing: bool) {}
+
+    /// Synchronizes the Options -> Mods "Floating Damage Numbers" toggle (`true` = show, `false` = hide)
+    /// so disabling floating damage numbers gates BOTH Classic and Redeemed combat readouts.
+    fn set_floating_damage_numbers_enabled(&mut self, _enabled: bool) {}
 
     /// Syncs the latest authoritative PC, party, weapon, and area hostile snapshot from `tsl-sim`.
     fn sync_sim_snapshot(&mut self, _snap: &SimPartySnapshot) {}
@@ -3489,6 +3493,11 @@ pub fn left_to_menu() -> bool {
     LEFT_TO_MENU.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Resets `LEFT_TO_MENU` before starting a new in-process gameplay session on the shared window.
+pub fn reset_left_to_menu() {
+    LEFT_TO_MENU.store(false, std::sync::atomic::Ordering::Relaxed);
+}
+
 pub struct Viewer {
     pub scene: Scene,
     pub camera: Camera,
@@ -3795,6 +3804,10 @@ impl Viewer {
     /// Synchronizes both full-HUD suppression (`wants_combat_hud`), bottom-left action-bar-only
     /// replacement (`wants_hide_vanilla_action_bar`), and active combat chrome suppression into `Overlay`.
     fn sync_overlay_hud_flags(&mut self) {
+        let floating_dmg = self.overlay.as_ref().is_none_or(|o| o.floating_damage_numbers_enabled());
+        if let Some(pt) = self.playtest.as_mut() {
+            pt.set_floating_damage_numbers_enabled(floating_dmg);
+        }
         let hide_vanilla_hud = self.playtest.as_ref().is_some_and(|p| p.is_live_enabled() && p.wants_combat_hud());
         let hide_vanilla_action_bar = self.playtest.as_ref().is_some_and(|p| p.is_live_enabled() && p.wants_hide_vanilla_action_bar());
         let engaged = self.playtest.as_ref().is_some_and(|p| p.is_live_enabled() && p.in_active_combat());
@@ -4189,7 +4202,7 @@ impl Viewer {
         }
         self.sync_overlay_hud_flags();
         let shift = self.keys.contains(&KeyCode::ShiftLeft) || self.keys.contains(&KeyCode::ShiftRight);
-        let pad = self.poll_pad();
+        let pad = self.poll_pad_dt(dt);
         // Drain any bark / consumable / mine / implant requests triggered by input (keyboard or pad)
         // BEFORE `o.frame` runs so `tsl-sim` processes their spell impact / action on this exact frame!
         self.drain_playtest_requests();
@@ -4700,6 +4713,10 @@ impl Viewer {
     }
 
     fn poll_pad(&mut self) -> PadStep {
+        self.poll_pad_dt(1.0 / 60.0)
+    }
+
+    fn poll_pad_dt(&mut self, dt: f32) -> PadStep {
         use crate::gamepad::{self, Class};
         let (class, in_dialog, ui_capturing) = self.overlay_input_state();
         let loading_wait = self.loading_waiting();
@@ -4814,6 +4831,14 @@ impl Viewer {
                 }
             }
             return pad_drive_step(&frame);
+        }
+        // Native gamepad modals (Ship-Selector Terminal, Custom Combo Builder) consume raw
+        // `(prev_pad, eff_frame, dt)` directly BEFORE `Class::Gui` keyboard synthesis so START,
+        // RS orbit, LT/RT zoom/speed, and Y/R3 work natively without turning START into Escape.
+        if let Some(o) = self.overlay.as_mut()
+            && o.pad_frame(&prev_pad, &eff_frame, dt)
+        {
+            return PadStep::default();
         }
         let mut pad_events = gamepad::menu_events(class, &records, false);
         // Let Left Stick edges also navigate menus, Level Up, Workbench, Lab Station, and dialogs
@@ -6255,14 +6280,15 @@ impl ApplicationHandler for Viewer {
             .with_title(&self.title)
             .with_inner_size(winit::dpi::PhysicalSize::new(self.options.width, self.options.height))
             .with_window_icon(crate::winit_loop::app_icon());
-        let window = match event_loop.create_window(attributes) {
-            Ok(w) => Arc::new(w),
+        let window = match crate::winit_loop::window(event_loop, attributes) {
+            Ok(w) => w,
             Err(e) => {
                 eprintln!("error: {e}");
                 event_loop.exit();
                 return;
             }
         };
+        window.set_visible(true);
         self.window = Some(window.clone());
         if let Err(e) = self.init_gpu(window) {
             eprintln!("error: {e}");
@@ -9276,6 +9302,202 @@ mod redeemed_platform_tests {
         assert!(
             sim_snapshot_needs_immediate_sync(&server, Some(&snap)),
             "Controlled party switch MUST trigger immediate snapshot"
+        );
+    }
+
+    #[test]
+    fn left_to_menu_flag_resets_cleanly_between_in_process_sessions() {
+        reset_left_to_menu();
+        assert!(!left_to_menu());
+        LEFT_TO_MENU.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(left_to_menu());
+        reset_left_to_menu();
+        assert!(!left_to_menu());
+    }
+
+    #[test]
+    fn sim_party_snapshot_applies_earned_proximity_balance_cha_bonus() {
+        use tsl_nwscript::commands::globals as nw_globals;
+        use tsl_world::Creature;
+
+        let mut server = tsl_sim::server::Server::blank_for_test();
+        let masks = tsl_walkmesh::MaterialMasks { walkable: 0, walk_check: 0, line_of_sight: 0, all: 0 };
+        let wm = tsl_walkmesh::Area::new(
+            &tsl_formats::lyt::Layout::default(),
+            tsl_walkmesh::SurfaceMaterials::from_masks(masks),
+            |_| Ok(None),
+        )
+        .unwrap();
+        let mut area = tsl_sim::area::Area::new(tsl_world::Area::new(tsl_world::ObjectId(1)), wm);
+        let pc_id = tsl_world::ObjectId(0x10);
+        let mut pc = Creature::new(pc_id);
+        pc.object.tag = b"PLAYER".to_vec();
+        pc.player_created = 1;
+        pc.stats.is_pc = 1;
+        pc.party_member = 1;
+        pc.stats.abilities = [12, 12, 12, 12, 12, 14];
+        pc.stats.good_evil = 50;
+        pc.object.max_hp = 100;
+        pc.object.current_hp = 100;
+        area.objects.insert(
+            pc_id,
+            tsl_sim::Thing::Creature(Box::new(tsl_sim::Creature {
+                data: pc,
+                pathfind: tsl_walkmesh::Walker::new(pc_id.0, 0.4, 0.5, 1.8),
+            })),
+        );
+        area.add_to_list(pc_id);
+        server.area = Some(area);
+        server.party.controlled = Some(pc_id.0);
+        server.party.creatures = vec![pc_id.0];
+        server.party.client_slots = vec![pc_id.0];
+
+        let scene = Scene::blank();
+
+        // 0 earned alignment activity -> zero free early-game CHA bonus even at dead center 50.
+        let snap0 = SimPartySnapshot::from_server(&server, &scene, None).expect("snap0");
+        assert_eq!(snap0.abilities[5], 14);
+        assert!(!snap0.pc_balance_cha_preapplied);
+
+        // Grant >= 50 earned alignment activity via PR_UNDIVIDED_PTS (7 * 8 = 56 >= 50).
+        let _ = nw_globals::add(&mut server.globals, b"PR_UNDIVIDED_PTS", nw_globals::KIND_NUMBER);
+        let _ = nw_globals::set_value_number(&mut server.globals, b"PR_UNDIVIDED_PTS", 7);
+
+        // Dead center 50 (CenterMastery): +3 CHA.
+        let snap3 = SimPartySnapshot::from_server(&server, &scene, None).expect("snap3");
+        assert_eq!(snap3.abilities[5], 17);
+        assert!(snap3.pc_balance_cha_preapplied);
+
+        // InnerEquilibrium (56): +2 CHA.
+        if let Some(tsl_sim::Thing::Creature(c)) = server.area.as_mut().unwrap().objects.get_mut(&pc_id) {
+            c.data.stats.good_evil = 56;
+        }
+        let snap2 = SimPartySnapshot::from_server(&server, &scene, None).expect("snap2");
+        assert_eq!(snap2.abilities[5], 16);
+        assert!(snap2.pc_balance_cha_preapplied);
+
+        // OuterEquilibrium (59): +1 CHA.
+        if let Some(tsl_sim::Thing::Creature(c)) = server.area.as_mut().unwrap().objects.get_mut(&pc_id) {
+            c.data.stats.good_evil = 59;
+        }
+        let snap1 = SimPartySnapshot::from_server(&server, &scene, None).expect("snap1");
+        assert_eq!(snap1.abilities[5], 15);
+        assert!(snap1.pc_balance_cha_preapplied);
+
+        // Outside tight 40..=60 window (75): +0 CHA.
+        if let Some(tsl_sim::Thing::Creature(c)) = server.area.as_mut().unwrap().objects.get_mut(&pc_id) {
+            c.data.stats.good_evil = 75;
+        }
+        let snap_out = SimPartySnapshot::from_server(&server, &scene, None).expect("snap_out");
+        assert_eq!(snap_out.abilities[5], 14);
+        assert!(!snap_out.pc_balance_cha_preapplied);
+    }
+
+    #[test]
+    fn viewer_routes_overlay_pad_frame_before_gui_keys_and_syncs_floating_damage_numbers() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        struct NativePadOverlay {
+            consume_pad: Rc<RefCell<bool>>,
+            floating_enabled: Rc<RefCell<bool>>,
+            pad_calls: Rc<RefCell<Vec<(u32, f32)>>>,
+            keys: Rc<RefCell<Vec<KeyCode>>>,
+        }
+        impl crate::overlay::Overlay for NativePadOverlay {
+            fn frame(&mut self, _dt: f32, _scene: &mut Scene, _play: Option<&mut Play>, _paused: bool) -> crate::overlay::Framed {
+                crate::overlay::Framed::default()
+            }
+            fn mouse_move(&mut self, _x: f32, _y: f32, _window: (u32, u32)) {}
+            fn mouse_button(&mut self, _down: bool, _scene: &Scene, _camera: &Camera, _play: Option<&mut Play>) -> bool {
+                false
+            }
+            fn wheel(&mut self, _up: bool) {}
+            fn travelled(&mut self, _module: &str, _scene: &Scene, _play: &Play) {}
+            fn input_class(&self) -> crate::gamepad::Class {
+                crate::gamepad::Class::Gui
+            }
+            fn pad_frame(&mut self, _prev: &crate::gamepad::PadFrame, cur: &crate::gamepad::PadFrame, dt: f32) -> bool {
+                if *self.consume_pad.borrow() {
+                    self.pad_calls.borrow_mut().push((cur.buttons, dt));
+                    true
+                } else {
+                    false
+                }
+            }
+            fn floating_damage_numbers_enabled(&self) -> bool {
+                *self.floating_enabled.borrow()
+            }
+            fn key(&mut self, key: KeyCode, pressed: bool, _scene: &Scene, _play: Option<&mut Play>) -> bool {
+                if pressed {
+                    self.keys.borrow_mut().push(key);
+                }
+                true
+            }
+            fn draw(&mut self, _device: &wgpu::Device, _queue: &wgpu::Queue, _target: &wgpu::TextureView, _format: wgpu::TextureFormat, _size: (u32, u32), _gamma: f32) {}
+        }
+
+        struct DmgGatePlaytest {
+            synced: Rc<RefCell<Vec<bool>>>,
+        }
+        impl PlaytestHook for DmgGatePlaytest {
+            fn set_floating_damage_numbers_enabled(&mut self, enabled: bool) {
+                self.synced.borrow_mut().push(enabled);
+            }
+            fn draw(&mut self, _device: &wgpu::Device, _queue: &wgpu::Queue, _target: &wgpu::TextureView, _format: wgpu::TextureFormat, _size: (u32, u32), _gamma: f32, _camera: &Camera) {}
+        }
+
+        let consume_pad = Rc::new(RefCell::new(true));
+        let floating_enabled = Rc::new(RefCell::new(true));
+        let pad_calls = Rc::new(RefCell::new(Vec::new()));
+        let keys = Rc::new(RefCell::new(Vec::new()));
+        let synced = Rc::new(RefCell::new(Vec::new()));
+
+        let mut viewer = Viewer::new(
+            Scene::blank(),
+            Camera::new(Vec3::ZERO, 0.0, 0.0),
+            Options {
+                width: 1280,
+                height: 720,
+                samples: 1,
+                fog: crate::gpu::FogMode::Off,
+                gamma: 1.0,
+                clear: [0.0; 3],
+                glow: false,
+                soft_shadows: false,
+            },
+            "pad-frame-and-dmg-gate-test".into(),
+        );
+        viewer.overlay = Some(Box::new(NativePadOverlay {
+            consume_pad: consume_pad.clone(),
+            floating_enabled: floating_enabled.clone(),
+            pad_calls: pad_calls.clone(),
+            keys: keys.clone(),
+        }));
+        viewer.playtest = Some(Box::new(DmgGatePlaytest { synced: synced.clone() }));
+
+        // 1. Floating Damage Numbers toggle syncs live from Overlay into PlaytestHook.
+        viewer.sync_overlay_hud_flags();
+        *floating_enabled.borrow_mut() = false;
+        viewer.sync_overlay_hud_flags();
+        *floating_enabled.borrow_mut() = true;
+        viewer.sync_overlay_hud_flags();
+        assert_eq!(*synced.borrow(), vec![true, false, true]);
+
+        // 2. When Overlay::pad_frame consumes START in Class::Gui, NO Escape key is synthesized!
+        viewer.pad = Some(Box::new(crate::gamepad::FakePad::holding(crate::gamepad::PadFrame {
+            buttons: 1 << crate::gamepad::button::START,
+            right: (0.75, -0.25),
+            ..Default::default()
+        })));
+        let _ = viewer.poll_pad_dt(0.02);
+        assert_eq!(pad_calls.borrow().len(), 1);
+        assert_eq!(pad_calls.borrow()[0].0, 1 << crate::gamepad::button::START);
+        assert!((pad_calls.borrow()[0].1 - 0.02).abs() < 1e-6);
+        assert!(
+            keys.borrow().is_empty(),
+            "native pad_frame modal must skip Class::Gui START->Escape synthesis: {:?}",
+            *keys.borrow()
         );
     }
 }

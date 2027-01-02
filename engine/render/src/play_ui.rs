@@ -512,6 +512,22 @@ pub struct PlayUi {
     pending_redeemed_toggle: Option<bool>,
     /// Pending request from In-Game Options -> Redemption to open the Redemption settings menu.
     pending_open_redemption_menu: bool,
+    /// Most recent live camera passed to `sync_hud` for projecting world-space floating damage numbers.
+    last_draw_camera: Option<Camera>,
+    /// Live Module 074 Outer Trade Concourse Ship-Selector terminal UI (`pr_m074_term`).
+    ship_selector: Option<tsl_render::gui_ship_selector::ShipSelectorUi>,
+    /// Cached GPU pipelines & GLB ship meshes for [`Self::ship_selector`] keyed to their `wgpu::Device`.
+    ship_selector_gpu: Option<(wgpu::Device, tsl_render::gui_ship_selector::ShipSelectorGpu)>,
+    /// Live 2004-grid Custom Combo Builder UI with swept-hitbox preview & `PR_CMB_*` persistence.
+    combo_builder: Option<tsl_render::gui_combo_builder::ComboBuilderState>,
+    /// Tracks left-mouse press while [`Self::combo_builder`] is open for viewport orbit / timeline scrub.
+    combo_builder_mouse_down: bool,
+    /// True when [`Self::pad_frame`] already stepped [`Self::combo_builder`] this tick so [`Self::frame`]
+    /// does not double-advance the clock or reset held-button edge latches with an empty `PadFrame`.
+    combo_builder_pad_stepped: bool,
+    /// Lightweight self-contained 2D wgpu overlay renderer shared by floating damage numbers and
+    /// the Custom Combo Builder UI.
+    overlay_2d_gpu: Option<Overlay2dGpu>,
 }
 
 /// The script requests' screens and effects.
@@ -729,7 +745,15 @@ impl PlayUi {
             party_sync_pending: false,
             pending_redeemed_toggle: None,
             pending_open_redemption_menu: false,
+            last_draw_camera: None,
+            ship_selector: None,
+            ship_selector_gpu: None,
+            combo_builder: None,
+            combo_builder_mouse_down: false,
+            combo_builder_pad_stepped: false,
+            overlay_2d_gpu: None,
         };
+        ui.sim.damage_numbers.set_enabled(ui.options.floating_damage_numbers_enabled());
         ui.menu.saves = crate::default_user_saves_dir();
         ui.ensure_voice_exists();
         ui.sync_sound_objects();
@@ -855,6 +879,7 @@ impl PlayUi {
         self.sim.runner.server.rules.difficulty = self.options.difficulty.min(2);
         self.apply_autopause();
         tsl_render::force_wheel::set_live_rb_hold_threshold_ms(self.options.rb_wheel_hold_ms);
+        self.sim.damage_numbers.set_enabled(self.options.floating_damage_numbers_enabled());
     }
 
     /// The automatic pause's reasons from the options (bits 11-16 of CClientOptions :
@@ -2700,6 +2725,7 @@ impl PlayUi {
                     self.sim.runner.server.rules.difficulty = self.options.difficulty.min(2);
                     self.apply_autopause();
                     tsl_render::force_wheel::set_live_rb_hold_threshold_ms(self.options.rb_wheel_hold_ms);
+                    self.sim.damage_numbers.set_enabled(self.options.floating_damage_numbers_enabled());
                 }
                 gui_menu::Request::Display(d) => {
                     println!("ui: display {}x{} @ {} Hz (mode {})", d.width, d.height, d.refresh, d.mode);
@@ -2722,6 +2748,25 @@ impl PlayUi {
                 gui_menu::Request::Tutorial { id, args } => self.ask_tutorial(id, args),
                 gui_menu::Request::OpenRedemptionMenu => {
                     self.pending_open_redemption_menu = true;
+                }
+                gui_menu::Request::OpenComboBuilder => {
+                    self.open_combo_builder();
+                }
+                gui_menu::Request::WriteKey { section, key, value }
+                    if section == crate::client_options::REDEMPTION
+                        && key == crate::client_options::FLOATING_DAMAGE_NUMBERS_KEY =>
+                {
+                    let enabled = value != "0";
+                    self.options.set_floating_damage_numbers(enabled);
+                    self.menu.options.set_floating_damage_numbers(enabled);
+                    self.sim.damage_numbers.set_enabled(self.options.floating_damage_numbers_enabled());
+                    if let Some(ini) = self.menu.ini.clone() {
+                        let text = std::fs::read_to_string(&ini).unwrap_or_default();
+                        match std::fs::write(&ini, crate::client_options::write_entry(&text, &section, &key, &value)) {
+                            Ok(()) => println!("ui: {key}={value} written to {}", ini.display()),
+                            Err(e) => eprintln!("ui: {}: {e}", ini.display()),
+                        }
+                    }
                 }
                 gui_menu::Request::WriteKey { section, key, value }
                     if section == crate::client_options::MODS
@@ -3989,6 +4034,8 @@ impl PlayUi {
         !self.menu.is_open()
             && !self.trade.is_open()
             && !self.pazaak.is_open()
+            && !self.ship_selector_open()
+            && !self.combo_builder_open()
             && self.talk.is_none()
             && self.malachor_aftermath_t.is_none()
     }
@@ -5200,6 +5247,9 @@ impl PlayUi {
     /// reach open immediately via `tsl_sim::items::open_container` so combat movement/evade inputs
     /// cannot cancel the 0.5 s `AIActionUseObject` wait before the loot window appears!
     fn activate_placeable_interact(&mut self, play: &Play, id: u32) -> Option<String> {
+        if self.try_open_module_074_terminal(id) {
+            return Some(format!("ui: opened Module 074 Ship-Selector terminal ({id:#x})"));
+        }
         if self.hide_vanilla_hud && crate::play_input::PlayInput::can_security_unlock(&self.sim, id) {
             return Some(self.input.unlock_message(&mut self.sim, id, false));
         }
@@ -5241,6 +5291,194 @@ impl PlayUi {
             }
         }
         self.input.act(&mut self.sim, id)
+    }
+
+    /// Returns `true` while the Module 074 Ship-Selector Terminal UI is open.
+    pub fn ship_selector_open(&self) -> bool {
+        self.ship_selector.as_ref().is_some_and(|s| s.open)
+    }
+
+    /// Opens the Module 074 Ship-Selector Terminal synchronized to the live simulation `Runner`.
+    pub fn open_ship_selector(&mut self) {
+        let _ = self.show_hud(false);
+        self.combo_builder = None;
+        self.combo_builder_mouse_down = false;
+        self.ship_selector = Some(tsl_render::gui_ship_selector::ShipSelectorUi::open_from_runner(
+            &self.sim.runner,
+        ));
+    }
+
+    fn is_module_074_terminal_id(&self, id: u32) -> bool {
+        matches!(
+            self.sim.runner.thing(id),
+            Some(tsl_sim::Thing::Placeable(p))
+                if tsl_render::gui_ship_selector::is_module_074_vehicle_terminal(&p.object.tag)
+        )
+    }
+
+    fn try_open_module_074_terminal(&mut self, id: u32) -> bool {
+        if !self.is_module_074_terminal_id(id) {
+            return false;
+        }
+        self.open_ship_selector();
+        true
+    }
+
+    fn finish_ship_selector_action(&mut self, action: tsl_render::gui_ship_selector::ShipSelectorAction) {
+        let stay_open = self
+            .ship_selector
+            .as_mut()
+            .is_some_and(|ss| ss.apply_action_to_runner(&mut self.sim.runner, action) && ss.open);
+        if !stay_open {
+            self.ship_selector = None;
+            let _ = self.show_hud(true);
+            self.hud_shown.0.clear();
+        }
+    }
+
+    /// Returns `true` while the 2004-grid Custom Combo Builder UI is open.
+    pub fn combo_builder_open(&self) -> bool {
+        self.combo_builder.as_ref().is_some_and(|c| c.is_open())
+    }
+
+    /// Opens the 2004-grid Custom Combo Builder populated with live unlock flags and persisted
+    /// `PR_CMB_*` loadouts from `GLOBALVARS.res`.
+    pub fn open_combo_builder(&mut self) {
+        let pc = self.active_leader();
+        let mut feats: Vec<u16> = Vec::new();
+        if let Some(c) = self.sim.runner.creature_of(pc) {
+            for &f in c
+                .data
+                .stats
+                .rules
+                .feats
+                .iter()
+                .chain(c.data.stats.rules.bonus_feats.iter())
+            {
+                if !feats.contains(&f) {
+                    feats.push(f);
+                }
+            }
+        }
+        let unlocks = tsl_render::combo_hitbox_preview::CombatUnlockFlags::from_globals_and_feats(
+            &self.sim.runner.server.globals,
+            &feats,
+        );
+        let catalog = tsl_render::combo_hitbox_preview::MoveCatalog::load_default_from_pack(None);
+        let mut state = tsl_render::gui_combo_builder::ComboBuilderState::new(catalog, unlocks);
+        let _ = state.load_from_globals(&self.sim.runner.server.globals);
+        let out = state.open();
+        self.ship_selector = None;
+        self.combo_builder_mouse_down = false;
+        let _ = self.show_hud(false);
+        self.combo_builder = Some(state);
+        self.apply_combo_builder_output(out);
+    }
+
+    fn combo_builder_layout(&self) -> tsl_render::gui_combo_builder::ComboBuilderLayout {
+        tsl_render::gui_combo_builder::ComboBuilderLayout::compute(
+            self.fb_size.0.max(1) as f32,
+            self.fb_size.1.max(1) as f32,
+        )
+    }
+
+    fn apply_combo_builder_output(&mut self, out: tsl_render::gui_combo_builder::ComboBuilderStepOutput) {
+        use tsl_render::gui_combo_builder::ComboBuilderAction;
+        for sfx in out.sfx {
+            tsl_render::sound_calls::push(tsl_render::sound_calls::Call::OneShot2d {
+                sound: sfx.resref().to_string(),
+                group: 12,
+                volume: 92,
+            });
+        }
+        let mut closed = false;
+        for action in out.actions {
+            match action {
+                ComboBuilderAction::SaveLoadout { .. } => {
+                    if let Some(cb) = self.combo_builder.as_mut() {
+                        let _ = cb.save_to_globals(&mut self.sim.runner.server.globals);
+                    }
+                }
+                ComboBuilderAction::Closed { .. } => {
+                    closed = true;
+                }
+                _ => {}
+            }
+        }
+        if closed || !self.combo_builder_open() {
+            self.combo_builder = None;
+            self.combo_builder_mouse_down = false;
+            let _ = self.show_hud(true);
+            self.hud_shown.0.clear();
+        }
+    }
+
+    fn handle_combo_builder_key(&mut self, key: KeyCode) {
+        use tsl_render::gamepad::{PadFrame, button as pad_btn};
+        use tsl_render::gui_combo_builder::ComboFocusArea;
+        let layout = self.combo_builder_layout();
+        let out = {
+            let Some(cb) = self.combo_builder.as_mut() else {
+                return;
+            };
+            let tap_pad = |cb: &mut tsl_render::gui_combo_builder::ComboBuilderState, frame: PadFrame| {
+                let first = cb.step_pad(&frame, 0.0, &layout);
+                let _ = cb.step_pad(&PadFrame::default(), 0.0, &layout);
+                first
+            };
+            match key {
+                KeyCode::Escape | KeyCode::Backspace => cb.close(),
+                KeyCode::KeyS | KeyCode::F2 => cb.trigger_save(),
+                KeyCode::KeyQ => tap_pad(
+                    cb,
+                    PadFrame { buttons: 1 << pad_btn::LEFT_SHOULDER, ..PadFrame::default() },
+                ),
+                KeyCode::KeyE => tap_pad(
+                    cb,
+                    PadFrame { buttons: 1 << pad_btn::RIGHT_SHOULDER, ..PadFrame::default() },
+                ),
+                KeyCode::ArrowLeft => tap_pad(cb, PadFrame { hat: Some(270), ..PadFrame::default() }),
+                KeyCode::ArrowRight => tap_pad(cb, PadFrame { hat: Some(90), ..PadFrame::default() }),
+                KeyCode::ArrowUp => tap_pad(cb, PadFrame { hat: Some(0), ..PadFrame::default() }),
+                KeyCode::ArrowDown => tap_pad(cb, PadFrame { hat: Some(180), ..PadFrame::default() }),
+                KeyCode::Tab => {
+                    let next = match cb.focus() {
+                        ComboFocusArea::MoveGrid => ComboFocusArea::ChainStrip,
+                        ComboFocusArea::ChainStrip => ComboFocusArea::MoveGrid,
+                    };
+                    cb.set_focus(next);
+                    Default::default()
+                }
+                KeyCode::Enter | KeyCode::Space => tap_pad(
+                    cb,
+                    PadFrame { buttons: 1 << pad_btn::A, ..PadFrame::default() },
+                ),
+                KeyCode::KeyX => tap_pad(
+                    cb,
+                    PadFrame { buttons: 1 << pad_btn::X, ..PadFrame::default() },
+                ),
+                KeyCode::KeyY => cb.toggle_playback_mode(),
+                KeyCode::KeyP => cb.toggle_pause(),
+                KeyCode::BracketLeft => tap_pad(
+                    cb,
+                    PadFrame { triggers: (1.0, 0.0), ..PadFrame::default() },
+                ),
+                KeyCode::BracketRight => tap_pad(
+                    cb,
+                    PadFrame { triggers: (0.0, 1.0), ..PadFrame::default() },
+                ),
+                KeyCode::Comma => {
+                    cb.step_preview_frame(-1);
+                    Default::default()
+                }
+                KeyCode::Period => {
+                    cb.step_preview_frame(1);
+                    Default::default()
+                }
+                _ => Default::default(),
+            }
+        };
+        self.apply_combo_builder_output(out);
     }
 }
 
@@ -7352,6 +7590,8 @@ impl Overlay for PlayUi {
             || self.menu.is_open()
             || self.trade.is_open()
             || self.pazaak.is_open()
+            || self.ship_selector_open()
+            || self.combo_builder_open()
             || self.shown.captures()
             || self.summary_captures()
             || self.death_captures()
@@ -7767,7 +8007,12 @@ impl Overlay for PlayUi {
     /// A pause the viewer holds by itself: the minigame's (PauseMinigame, the Pause key in it); the script boxes' pause is the
     /// game's one pause, which the window keeps (`pause_state`, `take_pause_toggle`).
     fn holds_pause(&self) -> bool {
-        self.minigame_paused || self.menu.is_open() || self.trade.is_open() || self.pazaak.is_open()
+        self.minigame_paused
+            || self.menu.is_open()
+            || self.trade.is_open()
+            || self.pazaak.is_open()
+            || self.ship_selector_open()
+            || self.combo_builder_open()
     }
     fn in_conversation(&self) -> bool {
         self.talk.is_some()
@@ -7859,7 +8104,14 @@ impl Overlay for PlayUi {
         // before pushing the new one; otherwise the stack leaks frames and leaves `system.paused`
         // stuck true, silently muting all combat SFX for the rest of the area.
         if !self.movie_paused_sound {
-            let want_audio_pause = if self.credits.is_some() || self.menu.is_open() || self.trade.is_open() || self.pazaak.is_open() || self.death_captures() {
+            let want_audio_pause = if self.credits.is_some()
+                || self.menu.is_open()
+                || self.trade.is_open()
+                || self.pazaak.is_open()
+                || self.ship_selector_open()
+                || self.combo_builder_open()
+                || self.death_captures()
+            {
                 4
             } else if paused || self.shown.captures() || self.summary_captures() {
                 2
@@ -7924,6 +8176,29 @@ impl Overlay for PlayUi {
                     self.pending = Some(Request::MainMenu);
                 } else {
                     let _ = self.show_hud(true);
+                }
+            }
+            return Framed { captured: true, ..Framed::default() };
+        }
+        self.sim.damage_numbers.set_enabled(self.options.floating_damage_numbers_enabled());
+        if self.ship_selector_open() {
+            if let Some(ss) = self.ship_selector.as_mut() {
+                ss.step(dt);
+            }
+            if !self.ship_selector_open() {
+                self.ship_selector = None;
+                let _ = self.show_hud(true);
+            }
+            return Framed { captured: true, ..Framed::default() };
+        }
+        if self.combo_builder_open() {
+            if !std::mem::take(&mut self.combo_builder_pad_stepped) {
+                let layout = self.combo_builder_layout();
+                let out = self.combo_builder.as_mut().map(|cb| {
+                    cb.step_pad(&tsl_render::gamepad::PadFrame::default(), dt, &layout)
+                });
+                if let Some(out) = out {
+                    self.apply_combo_builder_output(out);
                 }
             }
             return Framed { captured: true, ..Framed::default() };
@@ -8724,8 +8999,24 @@ impl Overlay for PlayUi {
             self.minigame_key(key, pressed);
             return true;
         }
+        if self.ship_selector_open() {
+            if key == KeyCode::F12 {
+                return false;
+            }
+            if let Some(action) = self.ship_selector.as_mut().map(|ss| ss.handle_key(key, pressed)) {
+                self.finish_ship_selector_action(action);
+            }
+            return true;
+        }
         if !pressed {
             return false;
+        }
+        if self.combo_builder_open() {
+            if key == KeyCode::F12 {
+                return false;
+            }
+            self.handle_combo_builder_key(key);
+            return true;
         }
         if key != KeyCode::F12 && self.input_held(false) {
             return true;
@@ -8831,6 +9122,20 @@ impl Overlay for PlayUi {
             return true;
         }
         if self.talk.is_none()
+            && key == KeyCode::F11
+            && self.in_scene()
+            && !self.shown.captures()
+            && !self.summary_captures()
+            && !self.death_captures()
+            && !self.minigame_on()
+            && !self.loading_up()
+            && !self.loading_waiting()
+            && !self.movies_pending()
+        {
+            self.open_combo_builder();
+            return true;
+        }
+        if self.talk.is_none()
             && let Some(screen) = gui_menu::menu_event(key).and_then(ScreenId::of_hotkey)
         {
             self.open_menu(Some(screen));
@@ -8901,6 +9206,19 @@ impl Overlay for PlayUi {
         let gy = (y * self.size.1 as f32 / window.1.max(1) as f32) as i32;
         self.mouse = (gx, gy);
         self.mouse_seen = true;
+        if let Some(ss) = self.ship_selector.as_mut().filter(|s| s.open) {
+            ss.handle_mouse_move(x, y, window);
+            return;
+        }
+        if self.combo_builder_open() {
+            let layout = self.combo_builder_layout();
+            let vx = x * layout.canvas_w / window.0.max(1) as f32;
+            let vy = y * layout.canvas_h / window.1.max(1) as f32;
+            if let Some(cb) = self.combo_builder.as_mut() {
+                cb.handle_mouse_move(vx, vy, self.combo_builder_mouse_down, &layout);
+            }
+            return;
+        }
         // Mouse look in the scene: ProcessInput doesn't hand the GUI the move.
         if self.input.looking && !self.menu.is_open() && !self.trade.is_open() && !self.pazaak.is_open() && self.talk.is_none() && !self.summary_captures() {
             return;
@@ -8982,6 +9300,29 @@ impl Overlay for PlayUi {
         }
         if self.death_captures() {
             self.death_click(down);
+            return true;
+        }
+        if self.ship_selector_open() {
+            let fb = self.fb_size;
+            if let Some(action) = self.ship_selector.as_mut().map(|ss| ss.handle_mouse_button(down, fb)) {
+                self.finish_ship_selector_action(action);
+            }
+            return true;
+        }
+        if self.combo_builder_open() {
+            self.combo_builder_mouse_down = down;
+            if down {
+                let layout = self.combo_builder_layout();
+                let vx = self.mouse.0 as f32 * layout.canvas_w / self.size.0.max(1) as f32;
+                let vy = self.mouse.1 as f32 * layout.canvas_h / self.size.1.max(1) as f32;
+                let out = self
+                    .combo_builder
+                    .as_mut()
+                    .map(|cb| cb.handle_mouse_click(vx, vy, false, &layout));
+                if let Some(out) = out {
+                    self.apply_combo_builder_output(out);
+                }
+            }
             return true;
         }
         if self.pazaak.is_open() {
@@ -9240,6 +9581,14 @@ impl Overlay for PlayUi {
         }
         let Some(play) = play else { return true };
         self.hover(scene, play);
+        let hovered = self.input.clicks.hovered;
+        if hovered != tsl_render::pick::INVALID
+            && hovered == self.input.clicks.target
+            && self.try_open_module_074_terminal(hovered)
+        {
+            self.input.clicks.pressed = tsl_render::pick::INVALID;
+            return true;
+        }
         match self.input.release(&mut self.sim, false) {
             tsl_render::input::Released::Selected(id) if id != tsl_render::pick::INVALID => self.set_target(Some(id), Some(play)),
             // A click's action replaces the walk G gave before: the server walks the player now.
@@ -9268,6 +9617,21 @@ impl Overlay for PlayUi {
     }
 
     fn right_button(&mut self, down: bool) {
+        if self.combo_builder_open() {
+            if down {
+                let layout = self.combo_builder_layout();
+                let vx = self.mouse.0 as f32 * layout.canvas_w / self.size.0.max(1) as f32;
+                let vy = self.mouse.1 as f32 * layout.canvas_h / self.size.1.max(1) as f32;
+                let out = self
+                    .combo_builder
+                    .as_mut()
+                    .map(|cb| cb.handle_mouse_click(vx, vy, true, &layout));
+                if let Some(out) = out {
+                    self.apply_combo_builder_output(out);
+                }
+            }
+            return;
+        }
         if self.minigame_on() {
             self.minigame_button(1, down);
         }
@@ -9278,6 +9642,13 @@ impl Overlay for PlayUi {
     }
 
     fn wheel(&mut self, up: bool) {
+        if let Some(ss) = self.ship_selector.as_mut().filter(|s| s.open) {
+            ss.handle_wheel(up);
+            return;
+        }
+        if self.combo_builder_open() {
+            return;
+        }
         if self.pazaak.is_open() {
             let ev = if up { gui_menu::EV_WHEEL_UP } else { gui_menu::EV_WHEEL_DOWN };
             if let Err(e) = self.pazaak.input(&mut self.world, &mut self.sim.runner, ev) {
@@ -9339,7 +9710,15 @@ impl Overlay for PlayUi {
     }
 
     fn sync_hud(&mut self, scene: &Scene, camera: &Camera, _play: Option<&Play>) {
-        if self.talk.is_some() || self.shown.captures() || self.menu.is_open() || self.trade.is_open() || self.pazaak.is_open() {
+        self.last_draw_camera = Some(camera.clone());
+        if self.talk.is_some()
+            || self.shown.captures()
+            || self.menu.is_open()
+            || self.trade.is_open()
+            || self.pazaak.is_open()
+            || self.ship_selector_open()
+            || self.combo_builder_open()
+        {
             return;
         }
         let hovered = self.input.clicks.hovered;
@@ -9526,7 +9905,7 @@ impl Overlay for PlayUi {
             self.minigame_on(),
             self.pazaak.is_open(),
             self.trade.is_open(),
-            self.menu.is_open(),
+            self.menu.is_open() || self.ship_selector_open() || self.combo_builder_open(),
             self.loading_up() || self.loading_waiting(),
             self.movies_pending(),
             dialog_running,
@@ -9898,7 +10277,16 @@ impl Overlay for PlayUi {
 
     fn input_class(&self) -> tsl_render::gamepad::Class {
         use tsl_render::gamepad::Class;
-        if self.credits.is_some() || self.shown.captures() || self.summary_captures() || self.death_captures() || self.menu.is_open() || self.trade.is_open() || self.pazaak.is_open() {
+        if self.credits.is_some()
+            || self.shown.captures()
+            || self.summary_captures()
+            || self.death_captures()
+            || self.menu.is_open()
+            || self.trade.is_open()
+            || self.pazaak.is_open()
+            || self.ship_selector_open()
+            || self.combo_builder_open()
+        {
             Class::Gui
         } else if self.talk.is_some() {
             Class::Dialog
@@ -9911,6 +10299,29 @@ impl Overlay for PlayUi {
 
     fn minigame_pad_stick(&mut self, stick: (f32, f32)) {
         self.set_minigame_pad_stick(stick);
+    }
+
+    fn pad_frame(&mut self, prev: &tsl_render::gamepad::PadFrame, cur: &tsl_render::gamepad::PadFrame, dt: f32) -> bool {
+        if self.ship_selector_open() {
+            if let Some(action) = self.ship_selector.as_mut().map(|ss| ss.handle_pad(prev, cur, dt)) {
+                self.finish_ship_selector_action(action);
+            }
+            return true;
+        }
+        if self.combo_builder_open() {
+            let layout = self.combo_builder_layout();
+            let out = self.combo_builder.as_mut().map(|cb| cb.step_pad(cur, dt, &layout));
+            self.combo_builder_pad_stepped = true;
+            if let Some(out) = out {
+                self.apply_combo_builder_output(out);
+            }
+            return true;
+        }
+        false
+    }
+
+    fn floating_damage_numbers_enabled(&self) -> bool {
+        self.options.floating_damage_numbers_enabled()
     }
 
     fn pad_hud_event(&mut self, event: u32) -> bool {
@@ -10290,6 +10701,374 @@ impl Overlay for PlayUi {
         if let Some((_, r)) = self.renderers.get_mut(&format) {
             r.draw_over(&mut self.world.host, &draws, target, self.size, size, false, gamma);
         }
+        // Module 074 Ship-Selector Terminal (full-screen 2D + live 3D GLB turntable).
+        if let Some(ss) = self.ship_selector.as_ref().filter(|s| s.open) {
+            if self.ship_selector_gpu.as_ref().is_none_or(|(d, g)| d != device || g.format() != format) {
+                let atlas = tsl_render::gui_ship_selector::TerminalFontAtlas::from_kotor_resources(
+                    &mut self.world.host.res,
+                );
+                let pack_dir = tsl_render::discover_pack_dir();
+                self.ship_selector_gpu = Some((
+                    device.clone(),
+                    tsl_render::gui_ship_selector::ShipSelectorGpu::new(
+                        device,
+                        queue,
+                        format,
+                        atlas,
+                        pack_dir.as_deref(),
+                    ),
+                ));
+            }
+            if let Some((_, gpu)) = self.ship_selector_gpu.as_mut() {
+                gpu.draw(device, queue, target, size, ss);
+            }
+            return;
+        }
+        // 2004-grid Custom Combo Builder UI with live swept-hitbox overlay.
+        if let Some(cb) = self.combo_builder.as_ref().filter(|c| c.is_open()) {
+            let gpu = self.overlay_2d_gpu.get_or_insert_with(|| {
+                let atlas = tsl_render::gui_ship_selector::TerminalFontAtlas::from_kotor_resources(
+                    &mut self.world.host.res,
+                );
+                Overlay2dGpu::new(device, queue, format, atlas)
+            });
+            if gpu.device != *device || gpu.format != format {
+                let atlas = tsl_render::gui_ship_selector::TerminalFontAtlas::from_kotor_resources(
+                    &mut self.world.host.res,
+                );
+                *gpu = Overlay2dGpu::new(device, queue, format, atlas);
+            }
+            let layout = tsl_render::gui_combo_builder::ComboBuilderLayout::compute(
+                size.0.max(1) as f32,
+                size.1.max(1) as f32,
+            );
+            let mut bufs = tsl_render::gui_combo_builder::ComboUiDrawBuffers::default();
+            let font_ref = gpu.wheel_font_ref();
+            tsl_render::gui_combo_builder::draw_combo_builder(cb, &layout, font_ref, &mut bufs);
+            gpu.draw_combo_buffers(device, queue, target, (layout.canvas_w, layout.canvas_h), &bufs);
+            return;
+        }
+        // Universal Floating Damage Numbers overlay (Classic, Redeemed, Door/Placeable Bash).
+        if self.loading.is_none()
+            && self.credits.is_none()
+            && !self.menu.is_open()
+            && !self.trade.is_open()
+            && !self.pazaak.is_open()
+            && self.talk.is_none()
+            && self.sim.damage_numbers.is_enabled()
+            && !self.sim.damage_numbers.is_empty()
+            && let Some(ref cam) = self.last_draw_camera
+            && size.0 > 0
+            && size.1 > 0
+        {
+            let aspect = size.0 as f32 / size.1 as f32;
+            let vp = (cam.projection(aspect) * cam.view()).to_cols_array_2d();
+            let viewport = (size.0 as f32, size.1 as f32);
+            let projected = self.sim.damage_numbers.project_all(&vp, viewport);
+            if !projected.is_empty() {
+                let gpu = self.overlay_2d_gpu.get_or_insert_with(|| {
+                    let atlas = tsl_render::gui_ship_selector::TerminalFontAtlas::from_kotor_resources(
+                        &mut self.world.host.res,
+                    );
+                    Overlay2dGpu::new(device, queue, format, atlas)
+                });
+                if gpu.device != *device || gpu.format != format {
+                    let atlas = tsl_render::gui_ship_selector::TerminalFontAtlas::from_kotor_resources(
+                        &mut self.world.host.res,
+                    );
+                    *gpu = Overlay2dGpu::new(device, queue, format, atlas);
+                }
+                let mut qbuf = tsl_render::damage_numbers::DamageQuadBuffers::default();
+                let font_ref = gpu.damage_font_ref();
+                tsl_render::damage_numbers::build_damage_number_quads(&projected, font_ref, &mut qbuf);
+                gpu.draw_damage_buffers(device, queue, target, viewport, &qbuf);
+            }
+        }
+    }
+}
+
+/// Compact 2D wgpu overlay pipeline shared by [`tsl_render::gui_combo_builder`] and
+/// [`tsl_render::damage_numbers`] (`pos: [f32; 2], uv: [f32; 2], color: [f32; 4]`).
+struct Overlay2dGpu {
+    device: wgpu::Device,
+    format: wgpu::TextureFormat,
+    pipe: wgpu::RenderPipeline,
+    uniform_buf: wgpu::Buffer,
+    bg: wgpu::BindGroup,
+    atlas: Option<tsl_render::gui_ship_selector::TerminalFontAtlas>,
+}
+
+const OVERLAY_2D_WGSL: &str = r#"
+struct Uniforms {
+    canvas: vec2<f32>,
+    use_tex: f32,
+    _pad: f32,
+};
+@group(0) @binding(0) var<uniform> u: Uniforms;
+@group(0) @binding(1) var font_tex: texture_2d<f32>;
+@group(0) @binding(2) var font_samp: sampler;
+
+struct Vin {
+    @location(0) pos: vec2<f32>,
+    @location(1) uv: vec2<f32>,
+    @location(2) color: vec4<f32>,
+};
+struct Vout {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) uv: vec2<f32>,
+    @location(1) color: vec4<f32>,
+};
+
+@vertex
+fn vs_main(v: Vin) -> Vout {
+    let cw = max(u.canvas.x, 1.0);
+    let ch = max(u.canvas.y, 1.0);
+    let nx = (v.pos.x / cw) * 2.0 - 1.0;
+    let ny = 1.0 - (v.pos.y / ch) * 2.0;
+    var o: Vout;
+    o.clip = vec4<f32>(nx, ny, 0.0, 1.0);
+    o.uv = v.uv;
+    o.color = v.color;
+    return o;
+}
+
+@fragment
+fn fs_main(f: Vout) -> @location(0) vec4<f32> {
+    if (u.use_tex > 0.5) {
+        let s = textureSample(font_tex, font_samp, f.uv);
+        return vec4<f32>(f.color.rgb * s.rgb, f.color.a * s.a);
+    }
+    return f.color;
+}
+"#;
+
+impl Overlay2dGpu {
+    fn new(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        format: wgpu::TextureFormat,
+        atlas: Option<tsl_render::gui_ship_selector::TerminalFontAtlas>,
+    ) -> Self {
+        use wgpu::util::DeviceExt;
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("play_ui_overlay_2d"),
+            source: wgpu::ShaderSource::Wgsl(OVERLAY_2D_WGSL.into()),
+        });
+        let bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("play_ui_overlay_2d_bgl"),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+            ],
+        });
+        let uniform_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("play_ui_overlay_2d_ubuf"),
+            contents: bytemuck::cast_slice(&[1280.0f32, 720.0, 0.0, 0.0]),
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        });
+        let (fw, fh, frgba) = match atlas.as_ref() {
+            Some(a) => (a.width.max(1), a.height.max(1), a.rgba.as_slice()),
+            None => (1u32, 1u32, &[255u8, 255, 255, 255][..]),
+        };
+        let tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("play_ui_overlay_2d_font"),
+            size: wgpu::Extent3d { width: fw, height: fh, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8UnormSrgb,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &tex,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            frgba,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(fw * 4),
+                rows_per_image: Some(fh),
+            },
+            wgpu::Extent3d { width: fw, height: fh, depth_or_array_layers: 1 },
+        );
+        let view = tex.create_view(&wgpu::TextureViewDescriptor::default());
+        let samp = device.create_sampler(&wgpu::SamplerDescriptor {
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            ..Default::default()
+        });
+        let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("play_ui_overlay_2d_bg"),
+            layout: &bgl,
+            entries: &[
+                wgpu::BindGroupEntry { binding: 0, resource: uniform_buf.as_entire_binding() },
+                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&view) },
+                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(&samp) },
+            ],
+        });
+        let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("play_ui_overlay_2d_pl"),
+            bind_group_layouts: &[&bgl],
+            push_constant_ranges: &[],
+        });
+        let pipe = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("play_ui_overlay_2d_pipe"),
+            layout: Some(&pl),
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                compilation_options: Default::default(),
+                buffers: &[wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<tsl_render::damage_numbers::DamageNumberVertex>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &wgpu::vertex_attr_array![
+                        0 => Float32x2,
+                        1 => Float32x2,
+                        2 => Float32x4
+                    ],
+                }],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_main"),
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+            cache: None,
+        });
+        Self { device: device.clone(), format, pipe, uniform_buf, bg, atlas }
+    }
+
+    fn wheel_font_ref(&self) -> Option<tsl_render::force_wheel::WheelFontRef<'_>> {
+        let a = self.atlas.as_ref()?;
+        Some(tsl_render::force_wheel::WheelFontRef {
+            width: a.width,
+            height: a.height,
+            ul: &a.ul,
+            lr: &a.lr,
+            font_height: a.font_height,
+        })
+    }
+
+    fn damage_font_ref(&self) -> Option<tsl_render::damage_numbers::DamageFontRef<'_>> {
+        let a = self.atlas.as_ref()?;
+        Some(tsl_render::damage_numbers::DamageFontRef {
+            width: a.width,
+            height: a.height,
+            ul: &a.ul,
+            lr: &a.lr,
+            font_height: a.font_height,
+        })
+    }
+
+    fn submit_batch(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        target: &wgpu::TextureView,
+        canvas: (f32, f32),
+        raw_bytes: &[u8],
+        vert_count: u32,
+        use_tex: bool,
+    ) {
+        use wgpu::util::DeviceExt;
+        if vert_count == 0 || raw_bytes.is_empty() {
+            return;
+        }
+        let u = [canvas.0.max(1.0), canvas.1.max(1.0), if use_tex { 1.0 } else { 0.0 }, 0.0];
+        queue.write_buffer(&self.uniform_buf, 0, bytemuck::cast_slice(&u));
+        let vb = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("play_ui_overlay_2d_vb"),
+            contents: raw_bytes,
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("play_ui_overlay_2d_enc"),
+        });
+        {
+            let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("play_ui_overlay_2d_rp"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: target,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: None,
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            rp.set_pipeline(&self.pipe);
+            rp.set_bind_group(0, &self.bg, &[]);
+            rp.set_vertex_buffer(0, vb.slice(..));
+            rp.draw(0..vert_count, 0..1);
+        }
+        queue.submit(Some(enc.finish()));
+    }
+
+    fn draw_combo_buffers(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        target: &wgpu::TextureView,
+        canvas: (f32, f32),
+        bufs: &tsl_render::gui_combo_builder::ComboUiDrawBuffers,
+    ) {
+        self.submit_batch(device, queue, target, canvas, bytemuck::cast_slice(&bufs.under), bufs.under.len() as u32, false);
+        self.submit_batch(device, queue, target, canvas, bytemuck::cast_slice(&bufs.over), bufs.over.len() as u32, false);
+        self.submit_batch(device, queue, target, canvas, bytemuck::cast_slice(&bufs.text), bufs.text.len() as u32, self.atlas.is_some());
+    }
+
+    fn draw_damage_buffers(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        target: &wgpu::TextureView,
+        canvas: (f32, f32),
+        bufs: &tsl_render::damage_numbers::DamageQuadBuffers,
+    ) {
+        self.submit_batch(device, queue, target, canvas, bytemuck::cast_slice(&bufs.fallback_solid), bufs.fallback_solid.len() as u32, false);
+        self.submit_batch(device, queue, target, canvas, bytemuck::cast_slice(&bufs.text), bufs.text.len() as u32, self.atlas.is_some());
     }
 }
 
@@ -15026,5 +15805,230 @@ mod hot_reload_guard_tests {
             hot_reload_defer_reason(false, false, false, false, false, false, false, false, true),
             Some("dialogue or cutscene active")
         );
+    }
+}
+
+#[cfg(test)]
+mod drop2_live_wiring_tests {
+    use super::conversation_window_tests::session;
+    use super::*;
+    use tsl_render::overlay::Overlay;
+
+    #[test]
+    fn module_074_ship_selector_terminal_opens_interacts_and_closes_cleanly() {
+        let Some(mut s) = session("101per_drop2_ship") else { return };
+        // Inject a Module 074 Vehicle Sales Terminal placeable (`pr_m074_term`) into the live area.
+        let term_id = ObjectId(0x0007_4001);
+        let mut term = tsl_world::Placeable::new(term_id);
+        term.object.tag = tsl_render::gui_ship_selector::module_074_terminal_tag().to_vec();
+        term.useable = 1;
+        s.ui.sim
+            .runner
+            .server
+            .area
+            .as_mut()
+            .expect("area")
+            .objects
+            .insert(term_id, tsl_sim::Thing::Placeable(Box::new(term)));
+
+        assert!(s.ui.in_scene() && !s.ui.ship_selector_open());
+        let msg = s
+            .ui
+            .activate_placeable_interact(&s.play, term_id.0)
+            .expect("pr_m074_term must open Ship-Selector terminal");
+        assert!(msg.contains("Ship-Selector"), "unexpected message: {msg}");
+        assert!(s.ui.ship_selector_open());
+        assert!(!s.ui.in_scene());
+        assert!(s.ui.holds_pause());
+        assert!(s.ui.suppress_overlay_hud());
+        assert_eq!(s.ui.input_class(), tsl_render::gamepad::Class::Gui);
+
+        // Cycle ship selection right via keyboard ArrowRight, then close cleanly with Escape.
+        let start_idx = s.ui.ship_selector.as_ref().unwrap().selected_idx;
+        assert!(s.ui.key(KeyCode::ArrowRight, true, &s.scene, Some(&mut s.play)));
+        assert_ne!(s.ui.ship_selector.as_ref().unwrap().selected_idx, start_idx);
+        assert!(s.ui.key(KeyCode::Escape, true, &s.scene, Some(&mut s.play)));
+        assert!(!s.ui.ship_selector_open());
+        assert!(s.ui.in_scene());
+    }
+
+    #[test]
+    fn combo_builder_opens_via_hotkey_and_menu_persists_pr_cmb_globals_and_closes() {
+        let Some(mut s) = session("101per_drop2_combo") else { return };
+        assert!(s.ui.in_scene() && !s.ui.combo_builder_open());
+
+        // 0. F6 is reserved for Redeemed Force slot 4 / boarding and must NOT open Combo Builder.
+        assert!(!s.ui.key(KeyCode::F6, true, &s.scene, Some(&mut s.play)));
+        assert!(!s.ui.combo_builder_open());
+
+        // 0b. Movies pending must block F11 opening cleanly.
+        s.ui.sim.runner.server.movies.requests.push(tsl_sim::movies::Request {
+            source: tsl_sim::movies::Source::PlayMovie,
+            movies: vec!["test".into()],
+            skippable: vec![true],
+            allow_skips: true,
+            streaming_music: false,
+            pauses_music: false,
+        });
+        assert!(!s.ui.key(KeyCode::F11, true, &s.scene, Some(&mut s.play)));
+        assert!(!s.ui.combo_builder_open());
+        s.ui.sim.runner.server.movies.requests.clear();
+
+        // 1. Open via conflict-free F11 direct hotkey.
+        assert!(s.ui.key(KeyCode::F11, true, &s.scene, Some(&mut s.play)));
+        assert!(s.ui.combo_builder_open());
+        assert!(!s.ui.in_scene());
+        assert!(s.ui.holds_pause());
+        assert!(s.ui.suppress_overlay_hud());
+        assert_eq!(s.ui.input_class(), tsl_render::gamepad::Class::Gui);
+
+        // 2. Navigate to another unlocked unarmed move, assign to slot 0, and persist via KeyS -> GLOBALVARS.res.
+        assert!(s.ui.key(KeyCode::ArrowRight, true, &s.scene, Some(&mut s.play)));
+        assert!(s.ui.key(KeyCode::Enter, true, &s.scene, Some(&mut s.play)));
+        assert!(s.ui.key(KeyCode::KeyS, true, &s.scene, Some(&mut s.play)));
+        let loaded = tsl_render::gui_combo_builder::load_combo_loadout_from_globals(
+            &s.ui.sim.runner.server.globals,
+            s.ui.combo_builder.as_ref().unwrap().catalog(),
+        );
+        assert!(loaded.is_some(), "PR_CMB_* globals must be persisted into GLOBALVARS.res Image::extended");
+
+        // 3. Close cleanly with Escape.
+        assert!(s.ui.key(KeyCode::Escape, true, &s.scene, Some(&mut s.play)));
+        assert!(!s.ui.combo_builder_open());
+        assert!(s.ui.in_scene());
+
+        // 4. Open live from In-Game Options -> BTN_COMBOBUILDER and confirm persisted loadout reloads!
+        s.ui.open_menu(Some(ScreenId::Options));
+        assert!(s.ui.menu.is_open());
+        assert!(
+            s.ui.menu
+                .click_control(&mut s.ui.world, &mut s.ui.sim.runner, &s.ui.player, "BTN_COMBOBUILDER")
+                .expect("click BTN_COMBOBUILDER")
+        );
+        s.ui.after_menu();
+        assert!(!s.ui.menu.is_open());
+        assert!(s.ui.combo_builder_open());
+        assert_eq!(
+            s.ui.combo_builder.as_ref().unwrap().loadout(),
+            &loaded.unwrap()
+        );
+        assert!(s.ui.key(KeyCode::Escape, true, &s.scene, Some(&mut s.play)));
+        assert!(!s.ui.combo_builder_open());
+    }
+
+    #[test]
+    fn gamepad_pad_frame_drives_combo_builder_start_save_and_ship_selector_orbit() {
+        use tsl_render::gamepad::{PadFrame, button as pad_btn};
+
+        let Some(mut s) = session("101per_drop2_pad") else { return };
+        let idle = PadFrame::default();
+        assert!(!s.ui.pad_frame(&idle, &idle, 0.016), "in-scene pad_frame must not consume");
+
+        // 1. Combo Builder native gamepad: D-Pad Right -> A assign -> START saves PR_CMB_* (never Escape!) -> B closes.
+        s.ui.open_combo_builder();
+        assert!(s.ui.combo_builder_open());
+        let dpad_r = PadFrame { hat: Some(90), ..idle };
+        assert!(s.ui.pad_frame(&idle, &dpad_r, 0.016));
+        assert!(s.ui.pad_frame(&dpad_r, &idle, 0.016));
+        let btn_a = PadFrame { buttons: 1 << pad_btn::A, ..idle };
+        assert!(s.ui.pad_frame(&idle, &btn_a, 0.016));
+        assert!(s.ui.pad_frame(&btn_a, &idle, 0.016));
+        let btn_start = PadFrame { buttons: 1 << pad_btn::START, ..idle };
+        assert!(s.ui.pad_frame(&idle, &btn_start, 0.016));
+        assert!(s.ui.combo_builder_open(), "START must save loadout, NOT close as Escape");
+        let saved = tsl_render::gui_combo_builder::load_combo_loadout_from_globals(
+            &s.ui.sim.runner.server.globals,
+            s.ui.combo_builder.as_ref().unwrap().catalog(),
+        );
+        assert!(saved.is_some(), "Gamepad START must persist PR_CMB_* into GLOBALVARS.res");
+        assert!(s.ui.pad_frame(&btn_start, &idle, 0.016));
+        let btn_b = PadFrame { buttons: 1 << pad_btn::B, ..idle };
+        assert!(s.ui.pad_frame(&idle, &btn_b, 0.016));
+        assert!(!s.ui.combo_builder_open(), "Gamepad B must close Combo Builder cleanly");
+
+        // 2. Ship-Selector native gamepad: RS right-stick orbits turntable, RB cycles ship, B closes.
+        s.ui.open_ship_selector();
+        assert!(s.ui.ship_selector_open());
+        let yaw_before = s.ui.ship_selector.as_ref().unwrap().rig.preview_yaw_rad;
+        let idx_before = s.ui.ship_selector.as_ref().unwrap().selected_idx;
+        let rs_orbit = PadFrame { right: (0.85, 0.0), ..idle };
+        assert!(s.ui.pad_frame(&idle, &rs_orbit, 0.10));
+        let yaw_after = s.ui.ship_selector.as_ref().unwrap().rig.preview_yaw_rad;
+        assert!((yaw_after - yaw_before).abs() > 1e-3, "Right Stick must orbit 3D ship preview");
+        let btn_rb = PadFrame { buttons: 1 << pad_btn::RIGHT_SHOULDER, ..idle };
+        assert!(s.ui.pad_frame(&idle, &btn_rb, 0.016));
+        assert_ne!(s.ui.ship_selector.as_ref().unwrap().selected_idx, idx_before, "RB must cycle ship");
+        assert!(s.ui.pad_frame(&btn_rb, &idle, 0.016));
+        assert!(s.ui.pad_frame(&idle, &btn_b, 0.016));
+        assert!(!s.ui.ship_selector_open(), "Gamepad B must close Ship-Selector cleanly");
+    }
+
+    #[test]
+    fn overlay_2d_shader_preserves_zero_alpha_on_white_rgb_fnt_d16x16b_texels() {
+        // Verify WGSL uses direct alpha multiplication (`f.color.a * s.a`), never `max(s.a, s.r, ...)`,
+        // because retail `fnt_d16x16b.tpc` stores white RGB (`> 200`) behind transparent `a == 0` pixels!
+        assert!(OVERLAY_2D_WGSL.contains("vec4<f32>(f.color.rgb * s.rgb, f.color.a * s.a)"));
+        assert!(!OVERLAY_2D_WGSL.contains("max(s.a"));
+
+        let blend = |vc: [f32; 4], s: [f32; 4]| [vc[0] * s[0], vc[1] * s[1], vc[2] * s[2], vc[3] * s[3]];
+        let gold = [1.0, 0.82, 0.18, 1.0];
+        let transparent_white = blend(gold, [1.0, 1.0, 1.0, 0.0]);
+        assert_eq!(transparent_white[3], 0.0, "white-RGB transparent texel must output exact 0.0 alpha");
+        let opaque_glyph = blend(gold, [1.0, 1.0, 1.0, 1.0]);
+        assert_eq!(opaque_glyph, gold);
+
+        // When retail KOTOR II is installed, verify real `fnt_d16x16b` transparent white-RGB pixels stay 0 alpha.
+        if let Some(game) = tsl_render::steam_install()
+            && let Ok(mut res) = tsl_render::resources::Resources::new(&game, None, tsl_render::resources::DEFAULT_TEXTURE_PACK)
+            && let Some(atlas) = tsl_render::gui_ship_selector::TerminalFontAtlas::from_kotor_resources(&mut res)
+        {
+            let mut saw_white_transparent = 0usize;
+            let mut saw_opaque_glyph = 0usize;
+            for px in atlas.rgba.chunks_exact(4) {
+                let s = [px[0] as f32 / 255.0, px[1] as f32 / 255.0, px[2] as f32 / 255.0, px[3] as f32 / 255.0];
+                let out = blend(gold, s);
+                if px[3] == 0 && px[0] > 200 && px[1] > 200 && px[2] > 200 {
+                    assert_eq!(out[3], 0.0);
+                    saw_white_transparent += 1;
+                } else if px[3] > 200 {
+                    assert!(out[3] > 0.75);
+                    saw_opaque_glyph += 1;
+                }
+            }
+            assert!(saw_white_transparent > 100, "expected retail fnt_d16x16b transparent white pixels");
+            assert!(saw_opaque_glyph > 100, "expected retail fnt_d16x16b opaque glyph pixels");
+        }
+    }
+
+    #[test]
+    fn floating_damage_numbers_option_gates_live_playsim_pool() {
+        let Some(mut s) = session("101per_drop2_dmg") else { return };
+        assert!(s.ui.options.floating_damage_numbers_enabled());
+        assert!(s.ui.sim.damage_numbers.is_enabled());
+
+        // Navigate live via In-Game Options -> Mods -> CB_FLOATINGDMG to toggle OFF then back ON!
+        s.ui.open_menu(Some(ScreenId::Options));
+        assert!(
+            s.ui.menu
+                .click_control(&mut s.ui.world, &mut s.ui.sim.runner, &s.ui.player, "BTN_MODS")
+                .expect("open Mods")
+        );
+        assert!(
+            s.ui.menu
+                .click_control(&mut s.ui.world, &mut s.ui.sim.runner, &s.ui.player, "CB_FLOATINGDMG")
+                .expect("toggle Floating Damage Numbers OFF")
+        );
+        s.ui.after_menu();
+        assert!(!s.ui.options.floating_damage_numbers_enabled());
+        assert!(!s.ui.sim.damage_numbers.is_enabled());
+
+        assert!(
+            s.ui.menu
+                .click_control(&mut s.ui.world, &mut s.ui.sim.runner, &s.ui.player, "CB_FLOATINGDMG")
+                .expect("toggle Floating Damage Numbers ON")
+        );
+        s.ui.after_menu();
+        assert!(s.ui.options.floating_damage_numbers_enabled());
+        assert!(s.ui.sim.damage_numbers.is_enabled());
     }
 }

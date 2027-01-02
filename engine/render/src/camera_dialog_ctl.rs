@@ -18,6 +18,25 @@ pub const TYPE: u32 = 0x106d;
 pub const VTABLE: u32 = 0x009a_8438;
 /// The placed camera's angle.
 pub const PLACED: i32 = 6;
+/// Minimum lens clearance (meters) from the speaker's head so tight angle-1 / blocked shots
+/// (e.g. Kreia's hood and face) never place the lens inside the speaker's mesh.
+pub const MIN_SPEAKER_HEAD_CLEARANCE: f32 = 0.72;
+/// Minimum lens clearance (meters) from the listener's head on over-the-shoulder shots.
+pub const MIN_LISTENER_HEAD_CLEARANCE: f32 = 0.48;
+/// Clearance margin (meters) kept in front of any walkmesh wall hit reported by `segment_hit`.
+pub const WALL_CLEARANCE_MARGIN: f32 = 0.10;
+
+fn finite3(v: [f32; 3]) -> bool {
+    v[0].is_finite() && v[1].is_finite() && v[2].is_finite()
+}
+
+fn sanitize3(v: [f32; 3]) -> [f32; 3] {
+    if finite3(v) { v } else { [0.0; 3] }
+}
+
+fn dot3(a: [f32; 3], b: [f32; 3]) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
 
 /// : when non-zero they replace the angle's share of the
 /// way from the listener (`k`), its distance factor (`h`) and its yaw.
@@ -223,8 +242,8 @@ impl CameraDialog {
     /// than 1, 2 and 3 leave its x and y). Returns (position, orientation).
     #[allow(clippy::too_many_arguments)]
     pub fn place(&mut self, host: &mut impl DialogCameraHost, angle: i32, side: u32, s: [f32; 3], l: [f32; 3], out: [f32; 3], o: &Overrides) -> ([f32; 3], [f32; 4]) {
-        let (mut s, mut l) = (s, l);
-        let mut out = out;
+        let (mut s, mut l) = (sanitize3(s), sanitize3(l));
+        let mut out = sanitize3(out);
         let dir;
         let aim;
         if s == l {
@@ -232,13 +251,13 @@ impl CameraDialog {
             self.blocked = 1;
         }
         let (mut k, mut h, mut turn, [zs, zl, za, zc]) = numbers(angle);
-        if o.k != 0.0 {
+        if o.k != 0.0 && o.k.is_finite() {
             k = o.k;
         }
-        if o.h != 0.0 {
+        if o.h != 0.0 && o.h.is_finite() {
             h = o.h;
         }
-        if o.yaw != 0.0 {
+        if o.yaw != 0.0 && o.yaw.is_finite() {
             turn = o.yaw;
         }
         if side == 2 {
@@ -276,9 +295,10 @@ impl CameraDialog {
             }
             if self.blocked != 0
                 && let Some(hit) = host.segment_hit(aim, out)
+                && finite3(hit)
             {
                 let n = normalize(sub3(hit, aim));
-                out = sub3(hit, [0.1 * n[0], 0.1 * n[1], 0.1 * n[2]]);
+                out = sub3(hit, [WALL_CLEARANCE_MARGIN * n[0], WALL_CLEARANCE_MARGIN * n[1], WALL_CLEARANCE_MARGIN * n[2]]);
             }
         } else if angle == 1 || self.blocked == 1 {
             turn = if side == 2 { -30.0 } else { 30.0 };
@@ -309,19 +329,121 @@ impl CameraDialog {
             out = self.angle_23(angle, aim, dir, h, out);
             out[2] += dc;
         }
-        let pitch = (f64::from(tsl_items::spawn_bag::pitch(normalize(sub3(aim, out)))) + 90.0) as f32;
-        let heading = yaw(normalize(dir));
-        (out, yaw_pitch_roll(heading, pitch, 0.0))
+        let (clamped_out, shifted_laterally) = self.enforce_head_clearance_and_los(host, s, l, aim, dir, out);
+        out = clamped_out;
+        let look = sub3(aim, out);
+        let look_dir = if magnitude(look) > 1e-4 { normalize(look) } else { normalize(dir) };
+        let pitch = (f64::from(tsl_items::spawn_bag::pitch(look_dir)) + 90.0) as f32;
+        let heading = if shifted_laterally && (look[0] * look[0] + look[1] * look[1]) > 1e-6 {
+            yaw(look_dir)
+        } else {
+            yaw(normalize(dir))
+        };
+        let safe_pitch = if pitch.is_finite() { pitch } else { 90.0 };
+        let safe_heading = if heading.is_finite() { heading } else { 0.0 };
+        (sanitize3(out), yaw_pitch_roll(safe_heading, safe_pitch, 0.0))
+    }
+
+    /// Reinforces speaker and listener head clearance with walkmesh LOS checks so tight angle-1
+    /// shots (e.g. Kreia close-ups) or blocked-ray pull-ins never place the lens inside a talker's
+    /// head or behind a wall. Leaves normal unobstructed framing untouched.
+    fn enforce_head_clearance_and_los(
+        &self,
+        host: &mut impl DialogCameraHost,
+        s: [f32; 3],
+        l: [f32; 3],
+        aim: [f32; 3],
+        dir: [f32; 3],
+        mut out: [f32; 3],
+    ) -> ([f32; 3], bool) {
+        let mut shifted_laterally = false;
+        let s_diff = sub3(out, s);
+        let s_dist = magnitude(s_diff);
+        if s_dist < MIN_SPEAKER_HEAD_CLEARANCE {
+            let pull = if s_dist > 1e-4 {
+                normalize(s_diff)
+            } else {
+                let d_mag = magnitude(dir);
+                if d_mag > 1e-4 {
+                    let dn = normalize(dir);
+                    [-dn[0], -dn[1], -dn[2]]
+                } else {
+                    [0.0, -1.0, 0.0]
+                }
+            };
+            let desired = add3(s, scale3(pull, MIN_SPEAKER_HEAD_CLEARANCE));
+            let cand = match host.segment_hit(s, desired) {
+                Some(hit) if finite3(hit) => {
+                    let hit_dist = magnitude(sub3(hit, s));
+                    let safe_dist = (hit_dist - WALL_CLEARANCE_MARGIN)
+                        .max(s_dist)
+                        .min(MIN_SPEAKER_HEAD_CLEARANCE);
+                    add3(s, scale3(pull, safe_dist))
+                }
+                _ => desired,
+            };
+            // Verify clear LOS from `aim` to `cand` so backing out never crosses a partition wall.
+            out = match host.segment_hit(aim, cand) {
+                Some(hit) if finite3(hit) => {
+                    let hn = normalize(sub3(hit, aim));
+                    let safe_hit = sub3(hit, scale3(hn, WALL_CLEARANCE_MARGIN));
+                    if magnitude(sub3(safe_hit, s)) >= s_dist { safe_hit } else { out }
+                }
+                _ => cand,
+            };
+        }
+
+        // Guard against clipping into the listener's head on tight over-the-shoulder shots.
+        if magnitude(sub3(s, l)) > 0.05 {
+            let l_diff = sub3(out, l);
+            let l_dist = magnitude(l_diff);
+            if l_dist < MIN_LISTENER_HEAD_CLEARANCE {
+                let sl = sub3(s, l);
+                let lat_raw = [-sl[1], sl[0], 0.0];
+                let lat = if magnitude(lat_raw) > 1e-4 {
+                    normalize(lat_raw)
+                } else {
+                    [1.0, 0.0, 0.0]
+                };
+                let preferred = if dot3(l_diff, lat) >= 0.0 {
+                    lat
+                } else {
+                    [-lat[0], -lat[1], -lat[2]]
+                };
+                let target_r = MIN_LISTENER_HEAD_CLEARANCE + 0.04;
+                let cur_s_dist = magnitude(sub3(out, s));
+                for side in [preferred, [-preferred[0], -preferred[1], -preferred[2]]] {
+                    let along = dot3(l_diff, side);
+                    let perp = sub3(l_diff, scale3(side, along));
+                    let perp_sq = dot3(perp, perp);
+                    let need_along = (target_r * target_r - perp_sq).max(0.0).sqrt();
+                    let push = (need_along - along).max(0.0);
+                    let cand = add3(out, scale3(side, push));
+                    if host.segment_hit(s, cand).is_none()
+                        && host.segment_hit(aim, cand).is_none()
+                        && magnitude(sub3(cand, s)) >= cur_s_dist.min(MIN_SPEAKER_HEAD_CLEARANCE) - 1e-3
+                    {
+                        out = cand;
+                        shifted_laterally = true;
+                        break;
+                    }
+                }
+            }
+        }
+        (sanitize3(out), shifted_laterally)
     }
 
     /// Angle 1's aim: 0.2 from the speaker toward the listener, 0.04 down (the double
     /// -0.03999999910593033), plus TarHeightOffset.
     fn angle_1_aim(&self, s: [f32; 3], l: [f32; 3]) -> [f32; 3] {
-        let n = normalize(sub3(s, l));
+        let s = sanitize3(s);
+        let l = sanitize3(l);
+        let diff = sub3(s, l);
+        let n = if magnitude(diff) > 1e-5 { normalize(diff) } else { [0.0, 1.0, 0.0] };
         let off = [0.2f32 * n[0], 0.2 * n[1], 0.2 * n[2]];
         let mut aim = sub3(s, off);
         aim[2] = (f64::from(aim[2]) + f64::from(-0.04f32)) as f32;
-        aim[2] += self.target_height;
+        aim[2] += if self.target_height.is_finite() { self.target_height } else { 0.0 };
         aim
     }
 
@@ -448,5 +570,120 @@ impl CameraDialog {
             blocked[which] += host.segment_hit(l, camera).is_some() as u32;
         }
         if blocked[1] < blocked[0] { 1 } else { 2 }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct MockDialogHost {
+        speaker: [f32; 3],
+        listener: [f32; 3],
+        /// Optional planar wall at `y == wall_y` blocking segments crossing it.
+        wall_y: Option<f32>,
+    }
+
+    impl DialogCameraHost for MockDialogHost {
+        fn behavior_control(&mut self, _dt: f32) -> bool {
+            true
+        }
+        fn part_position(&mut self, who: Talker) -> [f32; 3] {
+            match who {
+                Talker::Speaker => self.speaker,
+                Talker::Listener => self.listener,
+            }
+        }
+        fn camera_hook(&mut self, _who: Talker) -> Option<[f32; 3]> {
+            None
+        }
+        fn set_object_position(&mut self, _p: [f32; 3]) {}
+        fn set_object_orientation(&mut self, _q: [f32; 4]) {}
+        fn segment_hit(&mut self, from: [f32; 3], to: [f32; 3]) -> Option<[f32; 3]> {
+            let wy = self.wall_y?;
+            let dy = to[1] - from[1];
+            if dy.abs() < 1e-6 {
+                return None;
+            }
+            let t = (wy - from[1]) / dy;
+            if t > 0.0 && t <= 1.0 {
+                Some([
+                    from[0] + (to[0] - from[0]) * t,
+                    wy,
+                    from[2] + (to[2] - from[2]) * t,
+                ])
+            } else {
+                None
+            }
+        }
+        fn set_view_angle(&mut self, _fov: f32) {}
+    }
+
+    #[test]
+    fn angle_1_speaker_closeup_enforces_head_clearance() {
+        // Kreia close-up scenario: speaker at origin, listener 1.8m away in -Y.
+        let speaker = [0.0, 0.0, 1.6];
+        let listener = [0.0, -1.8, 1.6];
+        let mut host = MockDialogHost { speaker, listener, wall_y: None };
+        let mut dlg = CameraDialog::new(1, (1, 10, 20));
+        let (pos, orient) = dlg.place(&mut host, 1, 1, speaker, listener, [0.0; 3], &Overrides::default());
+        let dist = magnitude(sub3(pos, speaker));
+        assert!(
+            dist >= MIN_SPEAKER_HEAD_CLEARANCE - 1e-3,
+            "angle-1 closeup must keep lens >= {MIN_SPEAKER_HEAD_CLEARANCE} m from speaker head, got {dist:.3}"
+        );
+        assert!(orient.iter().all(|v| v.is_finite()));
+    }
+
+    #[test]
+    fn speaker_head_clearance_respects_wall_los_guard() {
+        let speaker = [0.0, 0.0, 1.6];
+        let listener = [0.0, -1.8, 1.6];
+        // Wall sits 0.58 m behind speaker along -Y (closer than MIN_SPEAKER_HEAD_CLEARANCE = 0.72).
+        let mut host = MockDialogHost { speaker, listener, wall_y: Some(-0.58) };
+        let mut dlg = CameraDialog::new(1, (1, 10, 20));
+        dlg.blocked = 1;
+        let (pos, _) = dlg.place(&mut host, 1, 1, speaker, listener, [0.0; 3], &Overrides::default());
+        assert!(
+            pos[1] > -0.58,
+            "camera must stay in front of wall at y=-0.58, got y={:.3}",
+            pos[1]
+        );
+        assert!(host.segment_hit(speaker, pos).is_none(), "camera must preserve clear LOS to speaker");
+    }
+
+    #[test]
+    fn over_the_shoulder_shot_nudges_clear_of_listener_head() {
+        let speaker = [0.0, 0.0, 1.6];
+        // Very tight talker spacing where vanilla angle-2 lands right near the listener's head.
+        let listener = [0.0, -0.85, 1.6];
+        let mut host = MockDialogHost { speaker, listener, wall_y: None };
+        let mut dlg = CameraDialog::new(1, (2, 10, 20));
+        let (pos, orient) = dlg.place(&mut host, 2, 1, speaker, listener, [0.0; 3], &Overrides::default());
+        let l_dist = magnitude(sub3(pos, listener));
+        let s_dist = magnitude(sub3(pos, speaker));
+        assert!(
+            l_dist >= MIN_LISTENER_HEAD_CLEARANCE - 1e-3,
+            "over-the-shoulder camera must stay >= {MIN_LISTENER_HEAD_CLEARANCE} m from listener head, got {l_dist:.3}"
+        );
+        assert!(s_dist >= MIN_SPEAKER_HEAD_CLEARANCE - 1e-3, "speaker clearance preserved: {s_dist:.3}");
+        assert!(orient.iter().all(|v| v.is_finite()));
+    }
+
+    #[test]
+    fn nan_talker_inputs_produce_finite_camera_pose() {
+        let mut host = MockDialogHost { speaker: [0.0; 3], listener: [1.0, 0.0, 0.0], wall_y: None };
+        let mut dlg = CameraDialog::new(1, (1, 1, 2));
+        let (pos, orient) = dlg.place(
+            &mut host,
+            1,
+            1,
+            [f32::NAN, 0.0, 1.5],
+            [0.0, f32::INFINITY, 1.5],
+            [f32::NEG_INFINITY, 0.0, 0.0],
+            &Overrides { k: f32::NAN, h: f32::INFINITY, yaw: f32::NAN },
+        );
+        assert!(pos.iter().all(|v| v.is_finite()));
+        assert!(orient.iter().all(|v| v.is_finite()));
     }
 }
