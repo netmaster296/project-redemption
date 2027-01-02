@@ -42,20 +42,56 @@ pub fn codes() -> &'static [Code; 16] {
     CODES.get_or_init(|| std::array::from_fn(|i| Code::build(&TREE_BITS[i], &TREE_LENS[i])))
 }
 
-/// A bundle's tree: which code, and the value each leaf stands for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Maximum code length across all 16 Bink 1 static Huffman codebooks (`TREE_LENS`).
+const LUT_BITS: usize = 7;
+const LUT_SIZE: usize = 1 << LUT_BITS;
+
+/// A bundle's tree: which code, the value each leaf stands for, and a flat 128-byte
+/// lookup table packing `(bit_len << 4) | symbol` for single-cycle symbol decoding.
+#[derive(Clone, Copy)]
 pub struct Tree {
     pub code: u8,
     pub symbols: [u8; 16],
+    lut: [u8; LUT_SIZE],
 }
+
+impl std::fmt::Debug for Tree {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Tree")
+            .field("code", &self.code)
+            .field("symbols", &self.symbols)
+            .finish()
+    }
+}
+
+impl PartialEq for Tree {
+    fn eq(&self, other: &Self) -> bool {
+        self.code == other.code && self.symbols == other.symbols
+    }
+}
+
+impl Eq for Tree {}
 
 impl Default for Tree {
     fn default() -> Tree {
-        Tree { code: 0, symbols: std::array::from_fn(|i| i as u8) }
+        let symbols = std::array::from_fn(|i| i as u8);
+        let lut = std::array::from_fn(|i| (4u8 << 4) | (i as u8 & 0x0f));
+        Tree { code: 0, symbols, lut }
     }
 }
 
 impl Tree {
+    fn build_lut(code: u8, symbols: &[u8; 16]) -> [u8; LUT_SIZE] {
+        let c = &codes()[(code as usize) & 15];
+        let mask = (1usize << c.max_len) - 1;
+        let mut lut = [0u8; LUT_SIZE];
+        for (idx, slot) in lut.iter_mut().enumerate() {
+            let (leaf, len) = c.lookup[idx & mask];
+            *slot = (len << 4) | (symbols[leaf as usize & 15] & 0x0f);
+        }
+        lut
+    }
+
     /// A tree as a plane's header sends it: 4 bits naming the code (0: the flat 4-bit code,
     /// leaves standing for themselves); then either an explicit list (a bit set: 3 bits of
     /// count - 1, that many 4-bit values, the values not named following in order) or a merge
@@ -65,16 +101,17 @@ impl Tree {
         if b.left() < 4 {
             return None;
         }
-        let mut tree = Tree { code: b.read(4) as u8, ..Tree::default() };
-        if tree.code == 0 {
-            return Some(tree);
+        let code = b.read(4) as u8;
+        if code == 0 {
+            return Some(Tree::default());
         }
+        let mut symbols = [0u8; 16];
         if b.bit() {
             let mut seen = [false; 16];
             let mut len = b.read(3) as usize;
-            for i in 0..=len {
+            for slot in symbols.iter_mut().take(len + 1) {
                 let v = b.read(4) as u8;
-                tree.symbols[i] = v;
+                *slot = v;
                 seen[v as usize] = true;
             }
             for (v, &named) in seen.iter().enumerate() {
@@ -83,7 +120,7 @@ impl Tree {
                 }
                 if !named {
                     len += 1;
-                    tree.symbols[len] = v as u8;
+                    symbols[len] = v as u8;
                 }
             }
         } else {
@@ -97,15 +134,18 @@ impl Tree {
                 }
                 list = merged;
             }
-            tree.symbols = list;
+            symbols = list;
         }
-        Some(tree)
+        let lut = Tree::build_lut(code, &symbols);
+        Some(Tree { code, symbols, lut })
     }
 
     /// The next value.
-    #[inline]
+    #[inline(always)]
     pub fn get(&self, b: &mut Bits) -> u8 {
-        self.symbols[codes()[self.code as usize].read(b) as usize & 15]
+        let entry = self.lut[b.peek7()];
+        b.skip_small((entry >> 4) as u32);
+        entry & 0x0f
     }
 }
 
