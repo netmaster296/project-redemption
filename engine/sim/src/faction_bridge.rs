@@ -2385,11 +2385,18 @@ pub fn sync_custom_quests_rep(runner: &mut Runner) -> Vec<RepDelta> {
 /// reconciles retail Citadel/Midgame ledgers (`PR_REP_CIT_EX`, `PR_REP_APPLIED_A/B/C`), Telos
 /// Surface disputes & Land Court ruling, custom PR quests & sorties (`PR_REP_CUST_A/B`,
 /// `PR_REP_BRG_MASK`), and `phase_d` Galactic Economy milestones.
+/// Returns `true` once reputation is active and TSF standing is at or below the Hostile
+/// embargo threshold (`PR_REP_TSF <= -25`), sealing Docking Module 126.
+pub fn is_tsf_embargo_active(runner: &Runner) -> bool {
+    crate::cut_the_threads::is_tsf_embargo_active(runner)
+}
+
 pub fn poll_and_sync(runner: &mut Runner) -> Vec<RepDelta> {
     ensure_globals(runner);
     if !try_unlock_reputation(runner) {
         return Vec::new();
     }
+    let _ = crate::cut_the_threads::poll_and_reconcile(runner);
     let mut out = sync_retail_reputation_ledgers(runner);
     out.extend(reconcile_surface_disputes_rep(runner));
     out.extend(sync_sim_expansion_events(runner));
@@ -2667,6 +2674,7 @@ pub fn format_faction_dossier_summary(runner: &Runner) -> String {
             econ.stability_label()
         ));
     }
+    lines.extend(crate::cut_the_threads::format_dossier_status_lines(runner));
     lines.join("\n")
 }
 
@@ -2835,7 +2843,7 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, _owner: u32) 
             let _ = poll_and_sync(runner);
             Some(None)
         }
-        _ => None,
+        _ => crate::cut_the_threads::run_custom_dialogue_script(runner, name, _owner),
     }
 }
 
