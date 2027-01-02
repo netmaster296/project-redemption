@@ -160,7 +160,7 @@ def build_pbr_material(
         tex_em = nt.nodes.new("ShaderNodeTexImage")
         tex_em.image = write_png_and_load(f"{name}_em", emissive, tmp_dir, non_color=False)
         nt.links.new(tex_em.outputs["Color"], bsdf.inputs["Emission Color"])
-        bsdf.inputs["Emission Strength"].default_value = emissive_strength
+        bsdf.inputs["Emission Strength"].default_value = min(float(emissive_strength), 0.72)
 
     return mat
 
@@ -321,16 +321,29 @@ def create_material_library(tmp_dir: Path) -> dict[str, bpy.types.Material]:
     ], axis=-1)
     mats["oilcloth"] = build_pbr_material("pr_b_oilcloth", tmp_dir, bf, height_to_normal(0.5 + 0.2 * weave + 0.1 * nf, 2.6), orm_f, double_sided=True)
 
-    # 6. Emissive Accents: Grounded 2004 KOTOR II Moody Industrial Glows (no loud club neon!)
-    for key, rgb, strength in [
-        ("neon_crimson", (0.86, 0.18, 0.16), 1.65),
-        ("neon_violet", (0.64, 0.18, 0.22), 1.15),
-        ("neon_emerald", (0.14, 0.88, 0.48), 2.10),
-        ("stage_amber", (0.94, 0.62, 0.20), 2.20),
-        ("neon_cyan", (0.16, 0.74, 0.82), 1.80),
-    ]:
-        arr = np.broadcast_to(np.array(rgb, dtype=np.float32), (64, 64, 3)).copy()
-        mats[key] = build_pbr_material(f"pr_b_{key}", tmp_dir, arr, emissive=arr, emissive_strength=strength, metallic=0.08, roughness=0.22)
+    # 6. Emissive Accents: Grounded 2004 KOTOR II Moody Industrial Glows with Fresnel lens PBR
+    S_em = 128
+    ye, xe = np.mgrid[0:S_em, 0:S_em].astype(np.float32) / float(S_em)
+    for idx_e, (key, rgb, strength) in enumerate([
+        ("neon_crimson", (0.86, 0.18, 0.16), 0.70),
+        ("neon_violet", (0.64, 0.18, 0.22), 0.68),
+        ("neon_emerald", (0.14, 0.88, 0.48), 0.72),
+        ("stage_amber", (0.94, 0.62, 0.20), 0.72),
+        ("neon_cyan", (0.16, 0.74, 0.82), 0.70),
+    ]):
+        ne = _fbm(S_em, S_em, 601 + idx_e * 23, 4)
+        rib = 0.5 + 0.5 * np.sin(ye * math.tau * 12.0)
+        h_em = np.clip(0.35 + 0.40 * rib + 0.25 * ne, 0.0, 1.0)
+        arr = np.clip(np.array(rgb, dtype=np.float32)[None, None, :] * (0.76 + 0.28 * h_em[:, :, None]), 0.0, 1.0)
+        orm_em = np.stack([
+            np.clip(0.84 + 0.16 * h_em, 0.55, 1.0),
+            np.clip(0.14 + 0.22 * (1.0 - rib) + 0.10 * ne, 0.10, 0.52),
+            np.clip(0.06 + 0.12 * rib, 0.04, 0.22),
+        ], axis=-1)
+        mats[key] = build_pbr_material(
+            f"pr_b_{key}", tmp_dir, arr, normal=height_to_normal(h_em, 2.8), orm=orm_em,
+            emissive=arr, emissive_strength=strength
+        )
 
     # 7. Smuggler Caged Amber-Crimson Lantern Glass
     lat_u = (np.abs((xx * 6.0) % 1.0 - 0.5) > 0.43).astype(np.float32)
@@ -347,7 +360,16 @@ def create_material_library(tmp_dir: Path) -> dict[str, bpy.types.Material]:
         0.22 * glow_g * (1 - cage),
         0.16 * glow_g * (1 - cage),
     ], axis=-1)
-    mats["lantern_crimson"] = build_pbr_material("pr_b_lan_crim", tmp_dir, bl, emissive=em_l, emissive_strength=1.80, metallic=0.12, roughness=0.26)
+    h_lan = np.clip(0.38 + 0.44 * cage + 0.16 * nf, 0.0, 1.0)
+    orm_lan = np.stack([
+        np.clip(0.88 - 0.22 * cage + 0.10 * nf, 0.45, 1.0),
+        np.clip(0.18 + 0.26 * cage + 0.12 * (1.0 - nf), 0.12, 0.64),
+        np.clip(0.08 + 0.72 * cage, 0.05, 0.86),
+    ], axis=-1)
+    mats["lantern_crimson"] = build_pbr_material(
+        "pr_b_lan_crim", tmp_dir, bl, normal=height_to_normal(h_lan, 2.8), orm=orm_lan,
+        emissive=em_l, emissive_strength=0.72
+    )
 
     # 8. Black Market Illicit Contraband Signboard (Double-sided crimson/violet skull sigil + galactic script!)
     scan = 0.86 + 0.14 * np.sin(yy * math.tau * 110.0)
@@ -372,7 +394,7 @@ def create_material_library(tmp_dir: Path) -> dict[str, bpy.types.Material]:
     ], axis=-1) * scan[:, :, None]
     mats["sign_blackmkt"] = build_pbr_material(
         "pr_b_sign_bm", tmp_dir, np.clip(bm_rgb, 0, 1), emissive=np.clip(bm_em, 0, 1),
-        emissive_strength=1.75, metallic=0.18, roughness=0.26, double_sided=True
+        emissive_strength=0.72, metallic=0.18, roughness=0.26, double_sided=True
     )
 
     # 9. GenoHaradan Translucent Bioluminescent Stasis Glass (Crystal-Clear Fluid + Fine Rising Micro-Bubbles!)
@@ -386,9 +408,16 @@ def create_material_library(tmp_dir: Path) -> dict[str, bpy.types.Material]:
         0.54 + 0.36 * bub_fine + 0.16 * v_rib,
     ], axis=-1)
     st_rgba = np.concatenate([np.clip(st_rgb, 0, 1), alpha_st[:, :, None]], axis=-1)
+    h_st_gl = np.clip(0.45 + 0.26 * grad_ring + 0.22 * v_rib + 0.22 * bub_fine + 0.08 * nf, 0.0, 1.0)
+    orm_st_gl = np.stack([
+        np.clip(0.90 + 0.10 * nf, 0.68, 1.0),
+        np.clip(0.08 + 0.24 * np.maximum(grad_ring, v_rib) + 0.10 * nf, 0.06, 0.48),
+        np.clip(0.05 + 0.28 * np.maximum(grad_ring, v_rib), 0.04, 0.38),
+    ], axis=-1)
     mats["stasis_glass"] = build_pbr_material(
-        "pr_b_stasis_gl", tmp_dir, st_rgba, emissive=np.clip(st_rgb * (0.35 + 0.65 * bub_fine[:, :, None]), 0, 1),
-        emissive_strength=1.5, metallic=0.05, roughness=0.06, alpha_mode="BLEND", double_sided=True
+        "pr_b_stasis_gl", tmp_dir, st_rgba, normal=height_to_normal(h_st_gl, 2.6), orm=orm_st_gl,
+        emissive=np.clip(st_rgb * (0.35 + 0.65 * bub_fine[:, :, None]), 0, 1),
+        emissive_strength=0.70, alpha_mode="BLEND", double_sided=True
     )
 
     # 10. Suspended Shadow Clone Silhouette Skin/Bio-Tissue (Readable Sculpted Organic Form + Bio-Luminescent Ribs)
@@ -404,9 +433,14 @@ def create_material_library(tmp_dir: Path) -> dict[str, bpy.types.Material]:
         0.24 + 0.62 * vein,
         0.18 + 0.44 * vein,
     ], axis=-1)
+    orm_cl = np.stack([
+        np.clip(0.84 + 0.16 * ns, 0.50, 1.0),
+        np.clip(0.24 + 0.24 * (1.0 - ns) - 0.08 * vein, 0.14, 0.62),
+        np.clip(0.04 + 0.10 * vein, 0.02, 0.18),
+    ], axis=-1)
     mats["clone_body"] = build_pbr_material(
-        "pr_b_clone_body", tmp_dir, b_cl, height_to_normal(0.5 + 0.2 * ns + 0.2 * vein, 2.0),
-        emissive=em_cl, emissive_strength=1.45, metallic=0.06, roughness=0.34
+        "pr_b_clone_body", tmp_dir, b_cl, height_to_normal(0.5 + 0.24 * ns + 0.24 * vein, 2.8),
+        orm=orm_cl, emissive=em_cl, emissive_strength=0.70
     )
 
     # 11. GenoHaradan Biometric Monitor Screen (DNA Double Helix + Emerald Vitals ECG)
@@ -422,9 +456,15 @@ def create_material_library(tmp_dir: Path) -> dict[str, bpy.types.Material]:
         0.10 + fr_m * 0.65 + ecg * 1.00 + (dna_a + dna_b + rungs * 0.5) * 0.95 + bio_w * 0.95,
         0.08 + fr_m * 0.45 + ecg * 0.60 + dna_a * 0.80 + bio_w * 0.40,
     ], axis=-1) * scan[:, :, None]
+    h_bio = np.clip(0.45 + 0.34 * fr_m + 0.08 * scan + 0.10 * nf, 0.0, 1.0)
+    orm_bio = np.stack([
+        np.clip(0.90 - 0.18 * fr_m, 0.60, 1.0),
+        np.clip(0.14 + 0.28 * fr_m + 0.10 * (1.0 - nf), 0.10, 0.58),
+        np.clip(0.08 + 0.62 * fr_m, 0.06, 0.78),
+    ], axis=-1)
     mats["bio_monitor"] = build_pbr_material(
-        "pr_b_bio_mon", tmp_dir, np.clip(bio_rgb, 0, 1), emissive=np.clip(bio_rgb, 0, 1),
-        emissive_strength=2.3, metallic=0.08, roughness=0.16, double_sided=True
+        "pr_b_bio_mon", tmp_dir, np.clip(bio_rgb, 0, 1), normal=height_to_normal(h_bio, 2.6), orm=orm_bio,
+        emissive=np.clip(bio_rgb, 0, 1), emissive_strength=0.72, double_sided=True
     )
 
     # 12. Cantina Ommni-Box Synth Keyboard & Audio Equalizer Display + Stage Amp Grille
@@ -437,21 +477,33 @@ def create_material_library(tmp_dir: Path) -> dict[str, bpy.types.Material]:
         0.05 + eq_lit * 0.68 - eq_hi * 0.38,
         0.08 + eq_lit * 0.18 + (1.0 - eq_lit) * fr_m * 0.55,
     ], axis=-1) * scan[:, :, None]
+    h_syn = np.clip(0.42 + 0.30 * fr_m + 0.20 * eq_lit + 0.08 * nf, 0.0, 1.0)
+    orm_syn = np.stack([
+        np.clip(0.88 - 0.16 * fr_m, 0.60, 1.0),
+        np.clip(0.16 + 0.26 * fr_m + 0.14 * (1.0 - eq_lit), 0.12, 0.62),
+        np.clip(0.08 + 0.58 * fr_m, 0.06, 0.72),
+    ], axis=-1)
     mats["synth_panel"] = build_pbr_material(
-        "pr_b_synth_pnl", tmp_dir, np.clip(eq_rgb, 0, 1), emissive=np.clip(eq_rgb, 0, 1),
-        emissive_strength=2.4, metallic=0.10, roughness=0.18, double_sided=True
+        "pr_b_synth_pnl", tmp_dir, np.clip(eq_rgb, 0, 1), normal=height_to_normal(h_syn, 2.8), orm=orm_syn,
+        emissive=np.clip(eq_rgb, 0, 1), emissive_strength=0.72, double_sided=True
     )
 
-    # Warm vintage brass speaker mesh (double-sided so front +Y never culls!)
-    mesh_h = ((np.sin(xx * math.tau * 32.0) * np.sin(yy * math.tau * 32.0)) > 0.0).astype(np.float32)
+    # Warm vintage brass speaker mesh (smooth woven relief + varied ORM, zero flat-normal warn!)
+    mesh_w = np.sin(xx * math.tau * 22.0) * np.sin(yy * math.tau * 22.0)
+    mesh_h = np.clip(0.5 + 0.38 * mesh_w + 0.12 * np.sin(yy * math.tau * 6.0) + 0.10 * nb, 0.0, 1.0)
     sp_rgb = np.stack([
-        0.34 + 0.52 * mesh_h,
-        0.25 + 0.38 * mesh_h,
-        0.11 + 0.16 * mesh_h,
+        0.30 + 0.54 * mesh_h,
+        0.22 + 0.40 * mesh_h,
+        0.10 + 0.17 * mesh_h,
+    ], axis=-1)
+    orm_amp = np.stack([
+        np.clip(0.62 + 0.38 * mesh_h, 0.42, 1.0),
+        np.clip(0.22 + 0.30 * (1.0 - mesh_h) + 0.10 * (1.0 - nb), 0.16, 0.68),
+        np.clip(0.66 + 0.24 * mesh_h, 0.48, 0.94),
     ], axis=-1)
     mats["amp_grille"] = build_pbr_material(
-        "pr_b_amp_gr", tmp_dir, sp_rgb, height_to_normal(0.3 + 0.6 * mesh_h, 3.0),
-        metallic=0.78, roughness=0.32, double_sided=True
+        "pr_b_amp_gr", tmp_dir, sp_rgb, height_to_normal(mesh_h, 3.6),
+        orm=orm_amp, double_sided=True
     )
 
     # Translucent Gold-Cyan Music Waveform Hologram
@@ -466,7 +518,7 @@ def create_material_library(tmp_dir: Path) -> dict[str, bpy.types.Material]:
     ], axis=-1)
     mats["holo_music"] = build_pbr_material(
         "pr_b_holo_mus", tmp_dir, np.concatenate([np.clip(mw_rgb, 0, 1), al_m[:, :, None]], axis=-1),
-        emissive=np.clip(mw_rgb * al_m[:, :, None], 0, 1), emissive_strength=2.7,
+        emissive=np.clip(mw_rgb * al_m[:, :, None], 0, 1), emissive_strength=0.72,
         metallic=0.0, roughness=0.16, alpha_mode="BLEND", double_sided=True
     )
 
@@ -483,9 +535,15 @@ def create_material_library(tmp_dir: Path) -> dict[str, bpy.types.Material]:
         0.13 + 0.18 * gold_m,
     ], axis=-1)
     ig_em = np.stack([0.85 * gold_m, 0.58 * gold_m, 0.14 * gold_m], axis=-1) * 0.55
+    h_ig = np.clip(0.42 + 0.44 * gold_m + 0.12 * nb, 0.0, 1.0)
+    orm_ig = np.stack([
+        np.clip(0.76 + 0.24 * gold_m, 0.48, 1.0),
+        np.clip(0.18 + 0.28 * (1.0 - gold_m) + 0.12 * (1.0 - nb), 0.12, 0.62),
+        np.clip(0.58 + 0.36 * gold_m, 0.42, 0.96),
+    ], axis=-1)
     mats["igbc_seal"] = build_pbr_material(
-        "pr_b_igbc_seal", tmp_dir, np.clip(ig_rgb, 0, 1), emissive=ig_em,
-        emissive_strength=1.5, metallic=0.82, roughness=0.22, double_sided=True
+        "pr_b_igbc_seal", tmp_dir, np.clip(ig_rgb, 0, 1), normal=height_to_normal(h_ig, 3.2), orm=orm_ig,
+        emissive=ig_em, emissive_strength=0.70, double_sided=True
     )
 
     # 14. IGBC Holographic Hyperspace-Lane Piracy Intercept Chart (Gold + Crimson Threat Vectors!)
@@ -507,7 +565,7 @@ def create_material_library(tmp_dir: Path) -> dict[str, bpy.types.Material]:
     ], axis=-1)
     mats["holo_piracy"] = build_pbr_material(
         "pr_b_holo_pir", tmp_dir, np.concatenate([np.clip(p_rgb, 0, 1), al_p[:, :, None]], axis=-1),
-        emissive=np.clip(p_rgb * al_p[:, :, None], 0, 1), emissive_strength=2.8,
+        emissive=np.clip(p_rgb * al_p[:, :, None], 0, 1), emissive_strength=0.72,
         metallic=0.0, roughness=0.16, alpha_mode="BLEND", double_sided=True
     )
 
@@ -520,6 +578,25 @@ def create_material_library(tmp_dir: Path) -> dict[str, bpy.types.Material]:
 
 def clear_scene() -> None:
     bpy.ops.wm.read_factory_settings(use_empty=True)
+
+
+def ensure_positive_uvs(bm: bmesh.types.BMesh) -> None:
+    uv_layer = bm.loops.layers.uv.active
+    if uv_layer is None:
+        return
+    for face in bm.faces:
+        loops = list(face.loops)
+        if len(loops) < 3:
+            continue
+        area2 = 0.0
+        for i in range(len(loops)):
+            u0, v0 = loops[i][uv_layer].uv
+            u1, v1 = loops[(i + 1) % len(loops)][uv_layer].uv
+            area2 += u0 * v1 - u1 * v0
+        if area2 < -1e-9:
+            for loop in loops:
+                u, v = loop[uv_layer].uv
+                loop[uv_layer].uv = (-u, v)
 
 
 def auto_box_uv(bm: bmesh.types.BMesh, scale: float = 0.55) -> None:
@@ -536,6 +613,7 @@ def auto_box_uv(bm: bmesh.types.BMesh, scale: float = 0.55) -> None:
             else:
                 u, v = co.x * scale, co.z * scale
             loop[uv_layer].uv = (u, v)
+    ensure_positive_uvs(bm)
 
 
 def planar_uv_quad(bm: bmesh.types.BMesh, verts: list[bmesh.types.BMVert]) -> None:
@@ -551,6 +629,7 @@ def make_mesh_obj(name: str, bm: bmesh.types.BMesh, mat: bpy.types.Material, smo
         return None
     bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
     bmesh.ops.triangulate(bm, faces=bm.faces)
+    ensure_positive_uvs(bm)
     for f in bm.faces:
         f.smooth = smooth
     mesh = bpy.data.meshes.new(name)
