@@ -41,6 +41,18 @@ pub const ROLL_HEAT_COOL_CHUNK: f32 = 0.38;
 pub const BLASTER_HEAT_WARN_THRESHOLD: f32 = 0.70;
 /// Active Cooling Vent lockout duration (seconds) when blaster heat reaches `100%`.
 pub const BLASTER_OVERHEAT_VENT_S: f32 = 1.15;
+/// Thermal heat multiplier for high-crit `MarksmanSniper` setups (`+45%` faster heat buildup).
+pub const MARKSMAN_CRIT_HEAT_MULT: f32 = 1.45;
+/// Maximum thermal heat multiplier for stacked high-crit / high-accuracy blaster builds.
+pub const CRIT_BUILD_MAX_HEAT_MULT: f32 = 1.85;
+/// Extra thermal heat multiplier applied to sustained `Y` Rapid Shot special volleys.
+pub const Y_RAPID_SPECIAL_HEAT_MULT: f32 = 1.35;
+/// Smooth movement speed scale while scoped on `Y` (never `0.0` -- scoping NEVER locks movement!).
+pub const SCOPED_MOVE_SPEED_SCALE: f32 = 0.78;
+/// Scope zoom-in ramp duration (seconds) when holding `Y`.
+pub const SCOPED_ZOOM_IN_S: f32 = 0.22;
+/// Scope zoom-out ease duration (seconds) after releasing `Y`.
+pub const SCOPED_ZOOM_OUT_S: f32 = 0.18;
 /// Cooldown (seconds) on `CloseCombatGunKata` vault-back displacement (`3.0 s`).
 pub const GUN_KATA_VAULT_CD_S: f32 = 3.0;
 /// Sniper Shot Headshot flat critical chance bonus (`+20%`).
@@ -167,28 +179,29 @@ impl BlasterMode {
         }
     }
 
-    /// Per-bolt thermal heat buildup (`0.0..=1.0` scale): pistols heat faster when spammed hard,
-    /// while rifles & heavy repeaters have deeper thermal sinks for sustained bursts.
+    /// Per-bolt thermal heat buildup (`0.0..=1.0` scale): every blaster `Y` special
+    /// (`PowerBlast`, `SniperShot`, `RapidShotBurst`) builds substantial barrel heat that
+    /// outpaces passive cooling and triggers overheat risk when pushed or spammed.
     #[inline]
     pub const fn bolt_heat_gain(self, kind: BlasterShotKind) -> f32 {
         match (self, kind) {
             (_, BlasterShotKind::CloseCombatGunKata) => 0.0,
             (Self::SinglePistol, BlasterShotKind::SnapShot) => 0.145,
-            (Self::SinglePistol, BlasterShotKind::RapidShotBurst) => 0.095,
-            (Self::SinglePistol, BlasterShotKind::PowerBlast) => 0.24,
-            (Self::SinglePistol, BlasterShotKind::SniperShot) => 0.20,
+            (Self::SinglePistol, BlasterShotKind::RapidShotBurst) => 0.135,
+            (Self::SinglePistol, BlasterShotKind::PowerBlast) => 0.42,
+            (Self::SinglePistol, BlasterShotKind::SniperShot) => 0.44,
             (Self::DualPistols, BlasterShotKind::SnapShot) => 0.092,
-            (Self::DualPistols, BlasterShotKind::RapidShotBurst) => 0.062,
-            (Self::DualPistols, BlasterShotKind::PowerBlast) => 0.26,
-            (Self::DualPistols, BlasterShotKind::SniperShot) => 0.13,
+            (Self::DualPistols, BlasterShotKind::RapidShotBurst) => 0.095,
+            (Self::DualPistols, BlasterShotKind::PowerBlast) => 0.48,
+            (Self::DualPistols, BlasterShotKind::SniperShot) => 0.24,
             (Self::BlasterRifle, BlasterShotKind::SnapShot) => 0.115,
-            (Self::BlasterRifle, BlasterShotKind::RapidShotBurst) => 0.075,
-            (Self::BlasterRifle, BlasterShotKind::PowerBlast) => 0.22,
-            (Self::BlasterRifle, BlasterShotKind::SniperShot) => 0.19,
-            (Self::HeavyRepeater, BlasterShotKind::SnapShot) => 0.070,
-            (Self::HeavyRepeater, BlasterShotKind::RapidShotBurst) => 0.062,
-            (Self::HeavyRepeater, BlasterShotKind::PowerBlast) => 0.20,
-            (Self::HeavyRepeater, BlasterShotKind::SniperShot) => 0.18,
+            (Self::BlasterRifle, BlasterShotKind::RapidShotBurst) => 0.125,
+            (Self::BlasterRifle, BlasterShotKind::PowerBlast) => 0.44,
+            (Self::BlasterRifle, BlasterShotKind::SniperShot) => 0.46,
+            (Self::HeavyRepeater, BlasterShotKind::SnapShot) => 0.080,
+            (Self::HeavyRepeater, BlasterShotKind::RapidShotBurst) => 0.115,
+            (Self::HeavyRepeater, BlasterShotKind::PowerBlast) => 0.42,
+            (Self::HeavyRepeater, BlasterShotKind::SniperShot) => 0.44,
         }
     }
 
@@ -345,10 +358,85 @@ pub struct BlasterShotRequest {
 /// Alias so downstream callers can refer to emitted shots as either `BlasterShotRequest` or `BlasterShotEvent`.
 pub type BlasterShotEvent = BlasterShotRequest;
 
-/// Internal queued follow-up bolt inside a multi-bolt `RapidShotBurst`.
+/// Distinct blaster feat `Y` special action identities:
+/// - `SniperShot`: moveable `Y` scope + high-velocity precision headshot (high crit thermal load).
+/// - `PowerBlast`: big charged overcharged blast scaling with charge time + guard shatter.
+/// - `RapidShot`: sustained rapid-fire `Y` volley building substantial heat on every bolt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BlasterYSpecial {
+    SniperShot,
+    PowerBlast,
+    RapidShot,
+}
+
+impl BlasterYSpecial {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::SniperShot => "SNIPER SCOPE",
+            Self::PowerBlast => "CHARGED POWER BLAST",
+            Self::RapidShot => "SUSTAINED RAPID FIRE",
+        }
+    }
+}
+
+/// Smooth moveable `Y` scope and thermal state snapshot exposed to camera/locomotion/HUD callers.
+///
+/// Invariant: `allow_movement` is ALWAYS `true` -- scoping NEVER locks player locomotion!
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BlasterScopeState {
+    /// True while the player is actively holding `Y` to scope (and weapon is not overheated).
+    pub active: bool,
+    /// Always `true`: player keeps moving smoothly while scoped.
+    pub allow_movement: bool,
+    /// Movement speed multiplier while scoped (`SCOPED_MOVE_SPEED_SCALE` when active, `1.0` otherwise).
+    pub move_speed_scale: f32,
+    /// Smoothly interpolated scope zoom factor (`0.0..=1.0`).
+    pub zoom_frac: f32,
+    /// Charge progress toward the `0.35 s` Sniper lock threshold (`0.0..=1.0`).
+    pub charge_frac: f32,
+    /// Extra overcharge progress beyond the lock threshold (`0.0..=1.0`) for charged blasts/steady aim.
+    pub overcharge_frac: f32,
+    /// True once `charge_frac >= 1.0`.
+    pub locked: bool,
+    /// Current normalized barrel heat (`0.0..=1.0`).
+    pub heat_ratio: f32,
+    /// True when barrel heat is in the thermal warning/bloom zone (`>= 0.70`) or overheated.
+    pub overheat_warning: bool,
+}
+
+/// Computes the thermal heat-gain multiplier for high-crit / high-accuracy blaster builds:
+/// - `style_kind == 1` (`MarksmanSniper`) starts at `MARKSMAN_CRIT_HEAT_MULT` (`1.45x`).
+/// - High total crit chance (`> 20%`), high ranged accuracy bonus (`> +6`), and `Sniper Shot I-III`
+///   further accelerate barrel heat buildup as a real risk-reward balance tradeoff, clamped to
+///   `1.0..=CRIT_BUILD_MAX_HEAT_MULT` (`1.85x`).
+#[inline]
+pub fn crit_build_heat_multiplier(
+    style_kind: u8,
+    crit_chance_total: f32,
+    accuracy_bonus: i32,
+    sniper_shot_tier: u8,
+) -> f32 {
+    let base = if style_kind == 1 {
+        MARKSMAN_CRIT_HEAT_MULT
+    } else {
+        1.0
+    };
+    let crit_clean = if crit_chance_total.is_finite() {
+        crit_chance_total.clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    let crit_surcharge = ((crit_clean - 0.20).max(0.0) * 0.80).min(0.40);
+    let acc_surcharge = ((accuracy_bonus - 6).max(0) as f32 * 0.025).min(0.30);
+    let sniper_surcharge = (sniper_shot_tier.min(3) as f32) * 0.06;
+    (base + crit_surcharge + acc_surcharge + sniper_surcharge).clamp(1.0, CRIT_BUILD_MAX_HEAT_MULT)
+}
+
+/// Internal queued follow-up bolt inside a multi-bolt `RapidShotBurst` or dual `SniperShot`.
 #[derive(Clone, Copy, Debug)]
 struct QueuedBurstBolt {
     time_until_fire_s: f32,
+    heat_mult: f32,
     request: BlasterShotRequest,
 }
 
@@ -387,8 +475,12 @@ pub struct BlasterCombatState {
     pub shot_cooldown_s: f32,
     /// Accumulated `Y` heavy hold time (seconds) for `SniperShot` charge-lock (`>= 0.35 s`).
     pub sniper_charge_s: f32,
-    /// True while Heavy (`Y`) is actively held to charge a `SniperShot`.
+    /// True while Heavy (`Y`) is actively held to scope/charge a `SniperShot` or `PowerBlast`.
     pub sniper_holding: bool,
+    /// Smoothly interpolated moveable-scope zoom fraction (`0.0..=1.0`); never locks player movement.
+    pub scope_zoom_frac: f32,
+    /// Build-level thermal heat multiplier (`1.0..=1.85`) raised for high-crit / high-accuracy setups.
+    pub crit_heat_mult: f32,
     /// Normalized blaster barrel heat (`0.0..=1.0`): widens bloom > 70% and triggers Overheat Vent at 100%.
     pub suppressive_pin_heat: f32,
     /// True while weapon is locked out during an active `1.15 s` Overheat / Cooling Vent cycle.
@@ -426,6 +518,8 @@ impl BlasterCombatState {
             shot_cooldown_s: 0.0,
             sniper_charge_s: 0.0,
             sniper_holding: false,
+            scope_zoom_frac: 0.0,
+            crit_heat_mult: 1.0,
             suppressive_pin_heat: 0.0,
             overheated: false,
             overheat_vent_s: 0.0,
@@ -448,16 +542,92 @@ impl BlasterCombatState {
         }
     }
 
-    /// Updates Sniper Shot hold state for the current frame and returns `true` once locked (`>= 0.35 s`).
+    /// Updates moveable `Y` scope / charge state for the current frame and returns `true` once locked (`>= 0.35 s`).
+    ///
+    /// Scoping NEVER locks player movement: use [`Self::scope_state`] / [`Self::scoped_move_speed_scale`]
+    /// to keep locomotion active while zoomed in. Overheating automatically exits scope cleanly.
     pub fn update_sniper_hold(&mut self, holding_heavy: bool, dt: f32) -> bool {
         let dt = sanitize_dt(dt);
-        self.sniper_holding = holding_heavy;
-        if holding_heavy {
+        let active = holding_heavy && !self.overheated;
+        self.sniper_holding = active;
+        if active {
             self.sniper_charge_s = (self.sniper_charge_s + dt).min(1.5);
+            self.scope_zoom_frac = (self.scope_zoom_frac + dt / SCOPED_ZOOM_IN_S).clamp(0.0, 1.0);
         } else {
             self.sniper_charge_s = (self.sniper_charge_s - dt * 1.6).max(0.0);
+            self.scope_zoom_frac = (self.scope_zoom_frac - dt / SCOPED_ZOOM_OUT_S).clamp(0.0, 1.0);
         }
         self.is_sniper_locked()
+    }
+
+    /// Always returns `true`: scoping on `Y` NEVER locks the player in place!
+    #[inline]
+    pub const fn can_move_while_scoping(&self) -> bool {
+        true
+    }
+
+    /// Smooth locomotion speed multiplier while scoping (`SCOPED_MOVE_SPEED_SCALE` when scoped, `1.0` otherwise).
+    #[inline]
+    pub fn scoped_move_speed_scale(&self) -> f32 {
+        if self.sniper_holding && !self.overheated {
+            SCOPED_MOVE_SPEED_SCALE
+        } else {
+            1.0
+        }
+    }
+
+    /// Returns the complete smooth moveable-scope, charge, and thermal state for HUD/camera/locomotion.
+    pub fn scope_state(&self) -> BlasterScopeState {
+        let active = self.sniper_holding && !self.overheated;
+        let charge_frac = (self.sniper_charge_s / SNIPER_CHARGE_THRESHOLD_S).clamp(0.0, 1.0);
+        let overcharge_span = (1.5 - SNIPER_CHARGE_THRESHOLD_S).max(0.001);
+        let overcharge_frac = ((self.sniper_charge_s - SNIPER_CHARGE_THRESHOLD_S) / overcharge_span)
+            .clamp(0.0, 1.0);
+        BlasterScopeState {
+            active,
+            allow_movement: true,
+            move_speed_scale: self.scoped_move_speed_scale(),
+            zoom_frac: self.scope_zoom_frac.clamp(0.0, 1.0),
+            charge_frac,
+            overcharge_frac,
+            locked: self.is_sniper_locked(),
+            heat_ratio: self.suppressive_pin_heat,
+            overheat_warning: self.overheated
+                || self.suppressive_pin_heat >= BLASTER_HEAT_WARN_THRESHOLD,
+        }
+    }
+
+    /// Configures the build-level thermal heat scaling for high-crit / high-accuracy blaster builds.
+    pub fn set_crit_heat_profile(
+        &mut self,
+        style_kind: u8,
+        crit_chance_total: f32,
+        accuracy_bonus: i32,
+        sniper_shot_tier: u8,
+    ) {
+        self.crit_heat_mult = crit_build_heat_multiplier(
+            style_kind,
+            crit_chance_total,
+            accuracy_bonus,
+            sniper_shot_tier,
+        );
+    }
+
+    /// Effective thermal heat multiplier for a shot under `style_kind` without double-applying
+    /// `MARKSMAN_CRIT_HEAT_MULT` when `set_crit_heat_profile` was already configured.
+    #[inline]
+    pub fn effective_heat_mult(&self, style_kind: u8) -> f32 {
+        let style_floor = if style_kind == 1 {
+            MARKSMAN_CRIT_HEAT_MULT
+        } else {
+            1.0
+        };
+        let profile = if self.crit_heat_mult.is_finite() {
+            self.crit_heat_mult.clamp(1.0, CRIT_BUILD_MAX_HEAT_MULT)
+        } else {
+            1.0
+        };
+        profile.max(style_floor)
     }
 
     /// True if Sniper Shot charge has reached the `0.35 s` lock threshold.
@@ -497,6 +667,7 @@ impl BlasterCombatState {
         self.shot_cooldown_s = 0.0;
         self.sniper_charge_s = 0.0;
         self.sniper_holding = false;
+        self.scope_zoom_frac = 0.0;
         self.suppressive_pin_heat = 0.0;
         self.overheated = false;
         self.overheat_vent_s = 0.0;
@@ -541,6 +712,7 @@ impl BlasterCombatState {
             self.just_overheated = true;
             self.sniper_holding = false;
             self.sniper_charge_s = 0.0;
+            self.scope_zoom_frac = 0.0;
             self.pending_burst.clear();
         }
     }
@@ -551,6 +723,7 @@ impl BlasterCombatState {
     ///   `0.80x` next cd + instant draw) subject to its `2.5 s` internal cooldown so roll-spam isn't infinite DPS.
     pub fn on_gunslinger_roll(&mut self) {
         self.sniper_holding = false;
+        self.scope_zoom_frac = 0.0;
         self.pending_burst.clear();
         if self.overheated {
             return;
@@ -578,6 +751,26 @@ impl BlasterCombatState {
         target_dist: f32,
         close_combat_feat: bool,
         master_speed_tier: u8,
+    ) -> Option<BlasterShotRequest> {
+        let heat_mult = self.effective_heat_mult(0);
+        self.fire_light_inner(
+            now_s,
+            rapid_shot_tier,
+            target_dist,
+            close_combat_feat,
+            master_speed_tier,
+            heat_mult,
+        )
+    }
+
+    fn fire_light_inner(
+        &mut self,
+        now_s: f32,
+        rapid_shot_tier: u8,
+        target_dist: f32,
+        close_combat_feat: bool,
+        master_speed_tier: u8,
+        heat_mult: f32,
     ) -> Option<BlasterShotRequest> {
         let now_s = if now_s.is_finite() { now_s } else { self.sim_time_s };
         self.sim_time_s = self.sim_time_s.max(now_s);
@@ -676,12 +869,13 @@ impl BlasterCombatState {
             follow.emitted_at_s = now_s + (idx - 1) as f32 * burst_interval_s;
             self.pending_burst.push_back(QueuedBurstBolt {
                 time_until_fire_s: (idx - 1) as f32 * burst_interval_s,
+                heat_mult,
                 request: follow,
             });
         }
 
         // Update thermal heat, Gun-Fu combo chain, and trigger cooldown.
-        self.add_heat(self.mode.bolt_heat_gain(kind));
+        self.add_heat(self.mode.bolt_heat_gain(kind) * heat_mult);
         self.combo_step = self.combo_step.saturating_add(1).min(2);
         self.combo_reset_s = GUNFU_COMBO_RESET_S;
 
@@ -712,6 +906,29 @@ impl BlasterCombatState {
         target_dist: f32,
         close_combat_feat: bool,
         sniper_charged: bool,
+    ) -> Option<BlasterShotRequest> {
+        let heat_mult = self.effective_heat_mult(0);
+        self.fire_heavy_inner(
+            now_s,
+            power_blast_tier,
+            sniper_shot_tier,
+            target_dist,
+            close_combat_feat,
+            sniper_charged,
+            heat_mult,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn fire_heavy_inner(
+        &mut self,
+        now_s: f32,
+        power_blast_tier: u8,
+        sniper_shot_tier: u8,
+        target_dist: f32,
+        close_combat_feat: bool,
+        sniper_charged: bool,
+        heat_mult: f32,
     ) -> Option<BlasterShotRequest> {
         let now_s = if now_s.is_finite() { now_s } else { self.sim_time_s };
         self.sim_time_s = self.sim_time_s.max(now_s);
@@ -838,6 +1055,7 @@ impl BlasterCombatState {
                 follow.emitted_at_s = now_s + DUAL_SNIPER_STAGGER_S;
                 self.pending_burst.push_back(QueuedBurstBolt {
                     time_until_fire_s: DUAL_SNIPER_STAGGER_S,
+                    heat_mult,
                     request: follow,
                 });
             }
@@ -887,7 +1105,7 @@ impl BlasterCombatState {
 
         self.combo_step = 0;
         self.combo_reset_s = 0.0;
-        self.add_heat(self.mode.bolt_heat_gain(shot.kind));
+        self.add_heat(self.mode.bolt_heat_gain(shot.kind) * heat_mult);
         Some(shot)
     }
 
@@ -914,12 +1132,14 @@ impl BlasterCombatState {
             1 => 0, // Marksman Sniper fires deliberate single high-precision marksman bolts!
             _ => rapid_shot_tier,
         };
-        let mut shot = self.fire_light(
+        let heat_mult = self.effective_heat_mult(style_kind);
+        let mut shot = self.fire_light_inner(
             now_s,
             effective_rapid,
             target_dist,
             close_combat_feat,
             master_speed_tier,
+            heat_mult,
         )?;
         match style_kind {
             0 => {
@@ -992,13 +1212,15 @@ impl BlasterCombatState {
         style_kind: u8,
     ) -> Option<BlasterShotRequest> {
         let force_sniper = sniper_charged || style_kind == 1;
-        let mut shot = self.fire_heavy(
+        let heat_mult = self.effective_heat_mult(style_kind);
+        let mut shot = self.fire_heavy_inner(
             now_s,
             power_blast_tier,
             sniper_shot_tier,
             target_dist,
             close_combat_feat,
             force_sniper,
+            heat_mult,
         )?;
         if shot.kind == BlasterShotKind::SniperShot {
             if self.mode == BlasterMode::SinglePistol {
@@ -1033,6 +1255,199 @@ impl BlasterCombatState {
         Some(shot)
     }
 
+    /// Fires a distinct feat-specific `Y` special action ([`BlasterYSpecial`]):
+    /// - `BlasterYSpecial::SniperShot`: scoped precision headshot (moveable scope, high crit thermal load).
+    /// - `BlasterYSpecial::PowerBlast`: big charged overcharged blast scaling with `charge_frac` (`0..=1`)
+    ///   for boosted damage, poise shatter, knockback, and heavy barrel heat.
+    /// - `BlasterYSpecial::RapidShot`: sustained rapid-fire `Y` volley (`3..=6` bolts depending on tier
+    ///   and mode), building substantial barrel heat on every bolt so pushing/spamming triggers overheat!
+    #[allow(clippy::too_many_arguments)]
+    pub fn fire_y_special(
+        &mut self,
+        now_s: f32,
+        special: BlasterYSpecial,
+        feat_tier: u8,
+        target_dist: f32,
+        close_combat_feat: bool,
+        charge_frac: f32,
+        style_kind: u8,
+    ) -> Option<BlasterShotRequest> {
+        let charge = if charge_frac.is_finite() {
+            charge_frac.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let tier = feat_tier.min(3);
+        match special {
+            BlasterYSpecial::SniperShot => {
+                let mut shot = self.fire_heavy_with_style(
+                    now_s,
+                    0,
+                    tier.max(1),
+                    target_dist,
+                    close_combat_feat,
+                    true,
+                    style_kind,
+                )?;
+                if shot.kind == BlasterShotKind::SniperShot && charge > 0.0 {
+                    shot.dmg_mult *= 1.0 + charge * 0.15;
+                    shot.crit_chance_bonus += charge * 0.06;
+                    for q in &mut self.pending_burst {
+                        q.request.dmg_mult *= 1.0 + charge * 0.15;
+                        q.request.crit_chance_bonus += charge * 0.06;
+                    }
+                }
+                Some(shot)
+            }
+            BlasterYSpecial::PowerBlast => {
+                // Force PowerBlast identity even when combo_step == 2 or MarksmanSniper is selected.
+                let prev_combo = self.combo_step;
+                let prev_sniper_charge = self.sniper_charge_s;
+                self.combo_step = 0;
+                self.sniper_charge_s = 0.0;
+                let heat_mult = self.effective_heat_mult(style_kind) * (1.0 + charge * 0.35);
+                let mut shot = self.fire_heavy_inner(
+                    now_s,
+                    tier.max(1),
+                    0,
+                    target_dist,
+                    close_combat_feat,
+                    false,
+                    heat_mult,
+                );
+                if shot.is_none() {
+                    self.combo_step = prev_combo;
+                    self.sniper_charge_s = prev_sniper_charge;
+                    return None;
+                }
+                if let Some(ref mut s) = shot
+                    && s.kind == BlasterShotKind::PowerBlast
+                {
+                    s.dmg_mult *= 1.0 + charge * 0.32;
+                    s.flat_dmg_bonus += (charge * 6.0).round() as i32;
+                    s.poise_dmg_mult *= 1.0 + charge * 0.25;
+                    s.knockback_m += charge * 0.60;
+                    if style_kind == 2 {
+                        s.dmg_mult *= 1.15;
+                        s.poise_dmg_mult *= 1.15;
+                    }
+                }
+                shot
+            }
+            BlasterYSpecial::RapidShot => {
+                // Sustained Rapid Fire Y special: launches a 3..=6 bolt high-heat volley!
+                let now_s = if now_s.is_finite() { now_s } else { self.sim_time_s };
+                self.sim_time_s = self.sim_time_s.max(now_s);
+                let dist = target_dist.max(0.0);
+                if dist < CLOSE_COMBAT_RANGE_M {
+                    return self.fire_heavy_with_style(
+                        now_s,
+                        0,
+                        0,
+                        dist,
+                        close_combat_feat,
+                        false,
+                        style_kind,
+                    );
+                }
+                if self.overheated {
+                    return None;
+                }
+                let quick_draw_empowered = self.quick_draw_s > 0.0;
+                if !quick_draw_empowered && self.shot_cooldown_s > 0.0 {
+                    return None;
+                }
+                if quick_draw_empowered {
+                    self.quick_draw_s = 0.0;
+                }
+                self.sniper_charge_s = 0.0;
+                self.sniper_holding = false;
+                self.scope_zoom_frac = 0.0;
+
+                let eff_tier = tier.max(1);
+                let base_bolts = match eff_tier {
+                    1 => 3u8,
+                    2 => 4u8,
+                    _ => 5u8,
+                };
+                let burst_total = base_bolts
+                    .saturating_add(self.mode.mode_burst_bonus())
+                    .min(6);
+                let interval_s = if self.mode.is_dual() {
+                    DUAL_BURST_INTERVAL_S
+                } else {
+                    RAPID_BURST_INTERVAL_S
+                };
+                let heat_mult = self.effective_heat_mult(style_kind) * Y_RAPID_SPECIAL_HEAT_MULT;
+                let close_range_penalty =
+                    if dist < CLOSE_COMBAT_RANGE_M && !close_combat_feat { -4 } else { 0 };
+                let qd_crit = if quick_draw_empowered { QUICK_DRAW_CRIT_BONUS } else { 0.0 };
+                let qd_cd_scale = if quick_draw_empowered { QUICK_DRAW_CD_SCALE } else { 1.0 };
+                let anim_clip = match self.mode {
+                    BlasterMode::DualPistols => "rk_blaster_dual_rapid",
+                    BlasterMode::HeavyRepeater => "rk_hvy_rep_burst",
+                    BlasterMode::BlasterRifle => "rk_blaster_rifle_rapid",
+                    BlasterMode::SinglePistol => "rk_blaster_pistol_rapid",
+                };
+                let dmg_mult = match eff_tier {
+                    1 => 0.72,
+                    2 => 0.78,
+                    _ => 0.84,
+                };
+                let suppressive_slow = match eff_tier {
+                    1 => 0.14,
+                    2 => 0.22,
+                    _ => 0.28,
+                };
+                let first_hand = self.take_muzzle_hand();
+                let first_shot = BlasterShotRequest {
+                    kind: BlasterShotKind::RapidShotBurst,
+                    mode: self.mode,
+                    muzzle_hand: first_hand,
+                    dmg_mult,
+                    flat_dmg_bonus: 0,
+                    poise_dmg_mult: 1.05,
+                    crit_chance_bonus: qd_crit,
+                    crit_threat_mult: 1,
+                    crit_dmg_mult_bonus: 0,
+                    bolt_speed_mps: self.mode.base_bolt_speed_mps(),
+                    burst_index: 1,
+                    burst_total,
+                    suppressive_slow,
+                    suppressive_duration_s: 1.60,
+                    knockback_m: 0.20,
+                    stagger_s: 0.0,
+                    shooter_vault_back_m: 0.0,
+                    knockdown_on_crit: false,
+                    quick_draw_empowered,
+                    close_range_penalty,
+                    laser_lock_glint: false,
+                    chips_guard_on_graze: false,
+                    anim_clip,
+                    emitted_at_s: now_s,
+                };
+                self.pending_burst.clear();
+                for idx in 2..=burst_total {
+                    let mut follow = first_shot;
+                    follow.muzzle_hand = self.take_muzzle_hand();
+                    follow.burst_index = idx;
+                    follow.emitted_at_s = now_s + (idx - 1) as f32 * interval_s;
+                    self.pending_burst.push_back(QueuedBurstBolt {
+                        time_until_fire_s: (idx - 1) as f32 * interval_s,
+                        heat_mult,
+                        request: follow,
+                    });
+                }
+                self.add_heat(self.mode.bolt_heat_gain(BlasterShotKind::RapidShotBurst) * heat_mult);
+                self.combo_step = 0;
+                self.combo_reset_s = 0.0;
+                let volley_span = (burst_total.saturating_sub(1) as f32) * interval_s;
+                self.shot_cooldown_s = (0.36 + volley_span * 0.70) * qd_cd_scale;
+                Some(first_shot)
+            }
+        }
+    }
+
     /// Advances timers, cools weapon heat / active Overheat Vent lockout, and pumps any queued
     /// `RapidShotBurst` / dual `SniperShot` follow-up bolts whose beat arrived.
     pub fn tick(&mut self, dt: f32) -> Vec<BlasterShotRequest> {
@@ -1057,8 +1472,10 @@ impl BlasterCombatState {
 
         if self.sniper_holding && !self.overheated {
             self.sniper_charge_s = (self.sniper_charge_s + dt).min(1.5);
+            self.scope_zoom_frac = (self.scope_zoom_frac + dt / SCOPED_ZOOM_IN_S).clamp(0.0, 1.0);
         } else {
             self.sniper_charge_s = (self.sniper_charge_s - dt * 1.6).max(0.0);
+            self.scope_zoom_frac = (self.scope_zoom_frac - dt / SCOPED_ZOOM_OUT_S).clamp(0.0, 1.0);
         }
 
         if self.combo_reset_s > 0.0 {
@@ -1080,7 +1497,7 @@ impl BlasterCombatState {
             if front.time_until_fire_s <= 0.0 {
                 if let Some(mut popped) = self.pending_burst.pop_front() {
                     popped.request.emitted_at_s = self.sim_time_s + popped.time_until_fire_s;
-                    self.add_heat(self.mode.bolt_heat_gain(popped.request.kind));
+                    self.add_heat(self.mode.bolt_heat_gain(popped.request.kind) * popped.heat_mult);
                     emitted.push(popped.request);
                 }
             } else {
@@ -3459,5 +3876,152 @@ mod tests {
         assert!((sp0.dmg_mult - 1.0).abs() < 1e-4, "VanguardSuppress must NOT double-dip dmg_mult");
         assert_eq!(sp0.flat_dmg_bonus, 0, "VanguardSuppress must NOT double-dip flat_dmg_bonus");
         assert!(sp0.suppressive_slow > 0.0 && sp0.suppressive_slow <= 0.30);
+    }
+
+    #[test]
+    fn all_y_specials_overheat_crit_builds_heat_faster_and_scope_keeps_movement() {
+        // 1. Every blaster Y special (PowerBlast, SniperShot, RapidShot) across every BlasterMode
+        //    must build real barrel heat and trigger overheat when pushed at normal cooldown pace!
+        for mode in [
+            BlasterMode::SinglePistol,
+            BlasterMode::DualPistols,
+            BlasterMode::BlasterRifle,
+            BlasterMode::HeavyRepeater,
+        ] {
+            for special in [
+                BlasterYSpecial::PowerBlast,
+                BlasterYSpecial::SniperShot,
+                BlasterYSpecial::RapidShot,
+            ] {
+                let mut st = BlasterCombatState::new(mode);
+                let mut t = 0.0f32;
+                let mut overheated = false;
+                for _ in 0..160 {
+                    if st.shot_cooldown_s <= 0.0 && !st.overheated {
+                        let _ = st.fire_y_special(t, special, 3, 12.0, false, 0.5, 0);
+                    }
+                    let _ = st.tick(0.05);
+                    t += 0.05;
+                    if st.overheated {
+                        overheated = true;
+                        break;
+                    }
+                }
+                assert!(
+                    overheated,
+                    "{mode:?} Y special {special:?} must trigger overheat under sustained spam (final heat={:.2})",
+                    st.suppressive_pin_heat
+                );
+            }
+        }
+
+        // 2. Crit builds (MarksmanSniper / high-crit high-accuracy) overheat significantly faster
+        //    than standard non-crit builds as a real risk-reward tradeoff!
+        let base_mult = crit_build_heat_multiplier(0, 0.10, 4, 0);
+        let crit_mult = crit_build_heat_multiplier(1, 0.45, 14, 3);
+        assert!((base_mult - 1.0).abs() < 1e-4);
+        assert!(crit_mult >= MARKSMAN_CRIT_HEAT_MULT + 0.25 && crit_mult <= CRIT_BUILD_MAX_HEAT_MULT);
+
+        let mut std_gun = BlasterCombatState::new(BlasterMode::BlasterRifle);
+        let mut crit_gun = BlasterCombatState::new(BlasterMode::BlasterRifle);
+        crit_gun.set_crit_heat_profile(1, 0.45, 14, 3);
+
+        let _ = std_gun.fire_heavy_with_style(0.0, 2, 2, 14.0, false, true, 0).expect("std sniper");
+        let _ = crit_gun.fire_heavy_with_style(0.0, 2, 2, 14.0, false, true, 1).expect("crit sniper");
+        assert!(
+            crit_gun.suppressive_pin_heat > std_gun.suppressive_pin_heat * 1.40,
+            "Crit build SniperShot heat ({:.2}) must greatly exceed standard ({:.2})",
+            crit_gun.suppressive_pin_heat,
+            std_gun.suppressive_pin_heat
+        );
+
+        // Count consecutive Sniper Shots to overheat: crit build overheats in strictly fewer shots!
+        let shots_to_overheat = |style_kind: u8, crit_p: f32, acc: i32| -> u32 {
+            let mut st = BlasterCombatState::new(BlasterMode::BlasterRifle);
+            st.set_crit_heat_profile(style_kind, crit_p, acc, 3);
+            let mut shots = 0u32;
+            let mut t = 0.0f32;
+            for _ in 0..200 {
+                if st.shot_cooldown_s <= 0.0 && !st.overheated {
+                    if st.fire_heavy_with_style(t, 2, 3, 14.0, false, true, style_kind).is_some() {
+                        shots += 1;
+                    }
+                }
+                let _ = st.tick(0.05);
+                t += 0.05;
+                if st.overheated {
+                    return shots;
+                }
+            }
+            999
+        };
+        let std_shots = shots_to_overheat(0, 0.10, 4);
+        let crit_shots = shots_to_overheat(1, 0.50, 16);
+        assert!(
+            crit_shots < std_shots && crit_shots <= 2,
+            "Crit build must overheat faster ({crit_shots} shots) than standard ({std_shots} shots)"
+        );
+
+        // 3. Moveable Y Scope: holding Y smoothly zooms and charges WITHOUT locking movement!
+        let mut scoped = BlasterCombatState::new(BlasterMode::BlasterRifle);
+        assert!(scoped.can_move_while_scoping());
+        assert!((scoped.scoped_move_speed_scale() - 1.0).abs() < 1e-4);
+
+        assert!(!scoped.update_sniper_hold(true, 0.15));
+        let mid_scope = scoped.scope_state();
+        assert!(mid_scope.active);
+        assert!(mid_scope.allow_movement, "Scoping must NEVER lock player movement!");
+        assert!((mid_scope.move_speed_scale - SCOPED_MOVE_SPEED_SCALE).abs() < 1e-4);
+        assert!(mid_scope.zoom_frac > 0.5 && mid_scope.zoom_frac < 1.0);
+        assert!(!mid_scope.locked);
+
+        assert!(scoped.update_sniper_hold(true, 0.25));
+        let locked_scope = scoped.scope_state();
+        assert!(locked_scope.active && locked_scope.locked && locked_scope.allow_movement);
+        assert!((locked_scope.zoom_frac - 1.0).abs() < 1e-4);
+        assert!(locked_scope.charge_frac >= 1.0);
+
+        // Releasing Y smoothly eases zoom back to 0.0 while keeping full movement speed.
+        assert!(!scoped.update_sniper_hold(false, 0.25));
+        let released = scoped.scope_state();
+        assert!(!released.active && released.allow_movement);
+        assert!((released.move_speed_scale - 1.0).abs() < 1e-4);
+        assert!((released.zoom_frac - 0.0).abs() < 1e-4);
+
+        // 4. Distinct Y identities: PowerBlast scales with charge, RapidShot fires multi-bolt stream,
+        //    SniperShot fires high-speed piercing headshot!
+        let mut id_st = BlasterCombatState::new(BlasterMode::BlasterRifle);
+        let pb_lo = id_st
+            .fire_y_special(0.0, BlasterYSpecial::PowerBlast, 2, 12.0, false, 0.0, 2)
+            .expect("uncharged power blast");
+        id_st.reset();
+        let pb_hi = id_st
+            .fire_y_special(0.0, BlasterYSpecial::PowerBlast, 2, 12.0, false, 1.0, 2)
+            .expect("charged power blast");
+        assert_eq!(pb_hi.kind, BlasterShotKind::PowerBlast);
+        assert!(pb_hi.dmg_mult > pb_lo.dmg_mult && pb_hi.poise_dmg_mult > pb_lo.poise_dmg_mult);
+
+        id_st.reset();
+        let rapid_y = id_st
+            .fire_y_special(0.0, BlasterYSpecial::RapidShot, 3, 12.0, false, 0.0, 0)
+            .expect("sustained rapid fire Y");
+        assert_eq!(rapid_y.kind, BlasterShotKind::RapidShotBurst);
+        assert_eq!(rapid_y.burst_total, 5);
+        assert_eq!(id_st.pending_burst_len(), 4);
+
+        id_st.reset();
+        let snipe_y = id_st
+            .fire_y_special(0.0, BlasterYSpecial::SniperShot, 3, 12.0, false, 1.0, 1)
+            .expect("scoped sniper Y");
+        assert_eq!(snipe_y.kind, BlasterShotKind::SniperShot);
+        assert!(snipe_y.bolt_speed_mps >= 52.0 && snipe_y.laser_lock_glint);
+
+        // Pressing PowerBlast while on cooldown must preserve any active sniper_charge_s & combo_step!
+        id_st.combo_step = 2;
+        id_st.sniper_charge_s = 0.42;
+        assert!(id_st.shot_cooldown_s > 0.0);
+        assert!(id_st.fire_y_special(0.1, BlasterYSpecial::PowerBlast, 2, 12.0, false, 0.5, 0).is_none());
+        assert_eq!(id_st.combo_step, 2);
+        assert!((id_st.sniper_charge_s - 0.42).abs() < 1e-4);
     }
 }

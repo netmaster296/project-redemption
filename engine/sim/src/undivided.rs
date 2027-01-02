@@ -70,6 +70,98 @@ pub use tsl_rules::stats::{
 /// Center alignment value on KOTOR II's `0..=100` Light/Dark scale (`good_evil`).
 pub const ALIGNMENT_CENTER: u16 = 50;
 
+/// Minimum cumulative alignment shift activity (`G_PC_Light_Total + G_PC_Dark_Total +
+/// PR_UNDIVIDED_PTS * FORCE_SIGHT_UNDIVIDED_PT_WEIGHT`) required before ANY Undivided Balance
+/// Charisma bonus unlocks -- equal to the `50` shift points required to reach full Light (`100`)
+/// or full Dark (`0`) from starting alignment `50`. Zero free early-game balance buffs!
+pub const UNDIVIDED_EARNED_MIN_ALIGN_TOTAL: u32 = 50;
+
+/// Tight active Undivided Balance window around dead center `50` (`40..=60`, distance `<= 10`).
+pub const UNDIVIDED_TIGHT_MIN: u16 = 40;
+pub const UNDIVIDED_TIGHT_MAX: u16 = 60;
+/// Outer tight equilibrium max distance from `50` (`40..=42` / `58..=60` -> `+1 CHA`).
+pub const UNDIVIDED_OUTER_MAX_DIST: u16 = 10;
+/// Inner mid equilibrium max distance from `50` (`43..=45` / `55..=57` -> `+2 CHA`).
+pub const UNDIVIDED_INNER_MAX_DIST: u16 = 7;
+/// Core center mastery max distance from `50` (`46..=54`, peaking at `50` -> `+3 CHA` Base Cap).
+pub const UNDIVIDED_CENTER_MAX_DIST: u16 = 4;
+/// Exact Base Jedi Undivided Mastery Charisma cap (`+3 CHA`), matching vanilla Base Mastery 1:1.
+pub const UNDIVIDED_BASE_CHA_CAP: u8 = 3;
+
+/// Proximity-scaled Undivided Balance tier inside the earned tight equilibrium window (`40..=60`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum UndividedBalanceTier {
+    /// Inactive (cumulative alignment activity `< 50` OR alignment outside `40..=60`).
+    None,
+    /// Outer tight equilibrium (`40..=42` or `58..=60`, `|align - 50| in 8..=10`): `+1 CHA`.
+    OuterEquilibrium,
+    /// Inner tight equilibrium (`43..=45` or `55..=57`, `|align - 50| in 5..=7`): `+2 CHA`.
+    InnerEquilibrium,
+    /// Tight center mastery (`46..=54`, peaking at exact `50`, `|align - 50| <= 4`): `+3 CHA` cap.
+    CenterMastery,
+}
+
+impl UndividedBalanceTier {
+    /// Exact Charisma score bonus granted by this proximity tier (`0`, `1`, `2`, or `3` max).
+    #[inline]
+    pub const fn charisma_bonus(self) -> u8 {
+        match self {
+            Self::None => 0,
+            Self::OuterEquilibrium => 1,
+            Self::InnerEquilibrium => 2,
+            Self::CenterMastery => UNDIVIDED_BASE_CHA_CAP,
+        }
+    }
+
+    /// Maps cleanly onto legacy 3-variant [`BalanceBuffTier`] for backwards-compatible callers.
+    #[inline]
+    pub const fn as_legacy_buff_tier(self) -> BalanceBuffTier {
+        match self {
+            Self::None => BalanceBuffTier::None,
+            Self::OuterEquilibrium | Self::InnerEquilibrium => BalanceBuffTier::Baseline,
+            Self::CenterMastery => BalanceBuffTier::Mastery,
+        }
+    }
+}
+
+/// Evaluates the earned, tight, proximity-scaled [`UndividedBalanceTier`] from live `good_evil`
+/// (`0..=100`) and `cumulative_alignment_total` (`LS + DS + weighted Purple`):
+/// - Requires `cumulative_alignment_total >= 50` (enough alignment activity to reach full Light or
+///   full Dark; zero free early-game balance buffs!).
+/// - Active strictly inside `40..=60` around dead center `50`, scaling smoothly with closeness:
+///   - `46..=54` (exact `50` peak, dist `0..=4`) -> `CenterMastery` (`+3 CHA` cap)
+///   - `43..=45` / `55..=57` (dist `5..=7`) -> `InnerEquilibrium` (`+2 CHA`)
+///   - `40..=42` / `58..=60` (dist `8..=10`) -> `OuterEquilibrium` (`+1 CHA`)
+///   - Outside `40..=60` -> `None` (`0 CHA`)
+#[inline]
+pub const fn proximity_balance_tier_for(
+    good_evil: u16,
+    cumulative_alignment_total: u32,
+) -> UndividedBalanceTier {
+    if cumulative_alignment_total < UNDIVIDED_EARNED_MIN_ALIGN_TOTAL {
+        return UndividedBalanceTier::None;
+    }
+    if good_evil < UNDIVIDED_TIGHT_MIN || good_evil > UNDIVIDED_TIGHT_MAX {
+        return UndividedBalanceTier::None;
+    }
+    let dist = good_evil.abs_diff(ALIGNMENT_CENTER);
+    if dist <= UNDIVIDED_CENTER_MAX_DIST {
+        UndividedBalanceTier::CenterMastery
+    } else if dist <= UNDIVIDED_INNER_MAX_DIST {
+        UndividedBalanceTier::InnerEquilibrium
+    } else if dist <= UNDIVIDED_OUTER_MAX_DIST {
+        UndividedBalanceTier::OuterEquilibrium
+    } else {
+        UndividedBalanceTier::None
+    }
+}
+
+/// Returns `true` when `good_evil` lies inside the tight earned Undivided Balance window (`40..=60`).
+#[inline]
+pub const fn in_tight_balance_window(good_evil: u16) -> bool {
+    good_evil >= UNDIVIDED_TIGHT_MIN && good_evil <= UNDIVIDED_TIGHT_MAX
+}
+
 /// Total alignment experience at which Balance Zone Force Sight purple reaches peak saturation
 /// and full glow intensity (`alpha = 1.0`, matching vanilla 100 LS / 0 DS peak luminosity).
 pub const FORCE_SIGHT_PURPLE_FULL_POINTS: u32 = 100;
@@ -219,60 +311,75 @@ pub fn force_sight_override_colour(server: &Server, creature_id: u32) -> Option<
     None
 }
 
-/// Evaluates the live Undivided Balance buff tier for `creature_id`:
+/// Evaluates the live earned, proximity-scaled [`UndividedBalanceTier`] for `creature_id`:
 /// - Applies strictly to the Exile PC (never droids, Atton, or other NPCs).
-/// - `BalanceBuffTier::Mastery` (`+3 CHA` total, replaces `+1`): `undivided_tier >= 2` inside `35..=65`.
-/// - `BalanceBuffTier::Baseline` (`+1 CHA`): inside `30..=70` AND (`undivided_tier >= 1` OR
-///   `G_PC_Light_Total + G_PC_Dark_Total >= 6`).
-/// - `BalanceBuffTier::None` (`0`): outside `30..=70` or not yet qualified.
-pub fn balance_buff_tier(server: &Server, creature_id: u32) -> BalanceBuffTier {
+/// - Requires `total_alignment_points(server) >= 50` (enough cumulative alignment activity to have
+///   reached full Light `100` or full Dark `0` -- zero free early-game balance buffs!).
+/// - Active strictly inside `40..=60`, scaling `+1 CHA` (`40..=42`/`58..=60`) -> `+2 CHA`
+///   (`43..=45`/`55..=57`) -> `+3 CHA` Base Mastery cap (`46..=54`, peaking at dead center `50`).
+pub fn proximity_balance_tier(server: &Server, creature_id: u32) -> UndividedBalanceTier {
     let Some(area) = server.area.as_ref() else {
-        return BalanceBuffTier::None;
+        return UndividedBalanceTier::None;
     };
     let Some(cr) = area.creature(ObjectId(creature_id)) else {
-        return BalanceBuffTier::None;
+        return UndividedBalanceTier::None;
     };
     if cr.data.stats.race == 5 {
-        return BalanceBuffTier::None;
+        return UndividedBalanceTier::None;
     }
     let pc_id = exile_id(server);
     let is_exile = pc_id == Some(creature_id)
         || cr.data.player_created != 0
         || (cr.data.stats.is_pc != 0 && server.party.npc_of_creature(creature_id).is_none());
     if !is_exile {
-        return BalanceBuffTier::None;
+        return UndividedBalanceTier::None;
     }
     let ge = cr.data.stats.good_evil;
-    let tier = undivided_tier(server, creature_id);
-    let ls_tot = get_global(server, "G_PC_Light_Total");
-    let ds_tot = get_global(server, "G_PC_Dark_Total");
-    balance_buff_tier_for(ge, tier, ls_tot, ds_tot)
+    let total_pts = total_alignment_points(server);
+    proximity_balance_tier_for(ge, total_pts)
 }
 
-/// Returns `Some((exile_id, cha_bonus))` (`1` Baseline or `3` Mastery) when the Exile's
-/// Undivided Balance Charisma buff is active, or `None` when inactive.
+/// Evaluates the live Undivided Balance buff tier for `creature_id` (mapped onto legacy
+/// [`BalanceBuffTier`] for backwards compatibility while enforcing the earned `>= 50` gate and
+/// tight `40..=60` proximity window).
+pub fn balance_buff_tier(server: &Server, creature_id: u32) -> BalanceBuffTier {
+    proximity_balance_tier(server, creature_id).as_legacy_buff_tier()
+}
+
+/// Returns `Some((exile_id, cha_bonus))` (`1` outer `40..=42`/`58..=60`, `2` mid `43..=45`/`55..=57`,
+/// or `3` tight center `46..=54` Base Mastery cap) when the Exile has earned `>= 50` cumulative
+/// alignment activity inside `40..=60`, or `None` when inactive.
 pub fn active_exile_balance_cha_bonus(server: &Server) -> Option<(u32, u8)> {
     let id = exile_id(server)?;
-    let bonus = balance_buff_tier(server, id).charisma_bonus();
+    let bonus = proximity_balance_tier(server, id).charisma_bonus();
     (bonus > 0).then_some((id, bonus))
 }
 
+/// Pure-ASCII Character Sheet `LBL_FORCEMASTERY` label for proximity-scaled Undivided Balance.
+/// Returns `None` whenever no earned proximity buff is active (`< 50` shifts or outside `40..=60`).
+pub fn proximity_balance_mastery_label(
+    tier: UndividedBalanceTier,
+    _und_tier: u8,
+    _good_evil: u16,
+) -> Option<&'static str> {
+    match tier {
+        UndividedBalanceTier::CenterMastery => Some("UNDIVIDED MASTERY (+3 CHA)"),
+        UndividedBalanceTier::InnerEquilibrium => Some("UNDIVIDED EQUILIBRIUM (+2 CHA)"),
+        UndividedBalanceTier::OuterEquilibrium => Some("UNDIVIDED BALANCE (+1 CHA)"),
+        UndividedBalanceTier::None => None,
+    }
+}
+
 /// Pure-ASCII Character Sheet `LBL_FORCEMASTERY` label for active Undivided Balance / Mastery.
+/// Returns `None` whenever no earned balance buff is active (`< 50` shifts or outside `40..=60`).
 pub fn balance_mastery_label(
     buff: BalanceBuffTier,
-    und_tier: u8,
-    good_evil: u16,
+    _und_tier: u8,
+    _good_evil: u16,
 ) -> Option<&'static str> {
     match buff {
         BalanceBuffTier::Mastery => Some("UNDIVIDED MASTERY (+3 CHA)"),
         BalanceBuffTier::Baseline => Some("UNDIVIDED BALANCE (+1 CHA)"),
-        BalanceBuffTier::None if und_tier >= 1 && in_balance_zone(good_evil) => Some(
-            if und_tier >= 2 {
-                "UNDIVIDED MASTERY"
-            } else {
-                "UNDIVIDED BALANCE"
-            },
-        ),
         BalanceBuffTier::None => None,
     }
 }
@@ -1180,48 +1287,99 @@ mod tests {
     fn balance_buff_tier_server_applies_only_to_exile_with_exact_cha_bonuses() {
         let (mut s, exile, kreia, visas, atton, t3m4) = test_server_with_party();
 
-        // Fresh Exile (0 pts): None.
+        // 1. Fresh Exile (0 pts) & early-game alignment totals (< 50): strictly ZERO free buffs!
+        assert_eq!(proximity_balance_tier(&s, exile), UndividedBalanceTier::None);
         assert_eq!(balance_buff_tier(&s, exile), BalanceBuffTier::None);
         assert_eq!(active_exile_balance_cha_bonus(&s), None);
 
-        // Early 6 combined LS/DS points inside 30..=70: Baseline (+1 CHA).
-        set_global(&mut s, "G_PC_Light_Total", 4);
-        set_global(&mut s, "G_PC_Dark_Total", 2);
-        assert_eq!(balance_buff_tier(&s, exile), BalanceBuffTier::Baseline);
-        assert_eq!(active_exile_balance_cha_bonus(&s), Some((exile, 1)));
-        assert_eq!(
-            balance_mastery_label(BalanceBuffTier::Baseline, 0, 50),
-            Some("UNDIVIDED BALANCE (+1 CHA)")
-        );
+        set_global(&mut s, "G_PC_Light_Total", 25);
+        set_global(&mut s, "G_PC_Dark_Total", 24); // total = 49 < 50!
+        assert_eq!(proximity_balance_tier(&s, exile), UndividedBalanceTier::None);
+        assert_eq!(active_exile_balance_cha_bonus(&s), None);
 
-        // Undivided tier 2 inside 35..=65: Mastery (+3 CHA total, replaces +1).
+        // Even 3 Purple choices alone (3 * 8 = 24 < 50) do NOT unlock free early-game buffs!
+        set_global(&mut s, "G_PC_Light_Total", 0);
+        set_global(&mut s, "G_PC_Dark_Total", 0);
         set_global(&mut s, GLOBAL_UNDIVIDED_PTS, 3);
-        assert_eq!(balance_buff_tier(&s, exile), BalanceBuffTier::Mastery);
-        assert_eq!(active_exile_balance_cha_bonus(&s), Some((exile, 3)));
-        assert_eq!(
-            balance_mastery_label(BalanceBuffTier::Mastery, 2, 50),
-            Some("UNDIVIDED MASTERY (+3 CHA)")
-        );
+        assert_eq!(active_exile_balance_cha_bonus(&s), None);
 
-        // Companions and droids NEVER receive the Exile Balance CHA buff.
+        // 2. Earned threshold (>= 50 cumulative shifts: e.g. LS 25 + DS 25 = 50):
+        //    Dead center 50 (and tight core 46..=54) grants exact +3 CHA Base Mastery cap!
+        set_global(&mut s, GLOBAL_UNDIVIDED_PTS, 0);
+        set_global(&mut s, "G_PC_Light_Total", 25);
+        set_global(&mut s, "G_PC_Dark_Total", 25);
+        for core_ge in [46u16, 48, 50, 52, 54] {
+            if let Some(Thing::Creature(c)) = s.area.as_mut().unwrap().objects.get_mut(&ObjectId(exile)) {
+                c.data.stats.good_evil = core_ge;
+            }
+            assert_eq!(proximity_balance_tier(&s, exile), UndividedBalanceTier::CenterMastery);
+            assert_eq!(balance_buff_tier(&s, exile), BalanceBuffTier::Mastery);
+            assert_eq!(active_exile_balance_cha_bonus(&s), Some((exile, 3)));
+            assert_eq!(
+                proximity_balance_mastery_label(UndividedBalanceTier::CenterMastery, 2, core_ge),
+                Some("UNDIVIDED MASTERY (+3 CHA)")
+            );
+        }
+
+        // 3. Mid tight equilibrium (43..=45 and 55..=57) scales cleanly to +2 CHA!
+        for mid_ge in [43u16, 44, 45, 55, 56, 57] {
+            if let Some(Thing::Creature(c)) = s.area.as_mut().unwrap().objects.get_mut(&ObjectId(exile)) {
+                c.data.stats.good_evil = mid_ge;
+            }
+            assert_eq!(proximity_balance_tier(&s, exile), UndividedBalanceTier::InnerEquilibrium);
+            assert_eq!(balance_buff_tier(&s, exile), BalanceBuffTier::Baseline);
+            assert_eq!(active_exile_balance_cha_bonus(&s), Some((exile, 2)));
+            assert_eq!(
+                proximity_balance_mastery_label(UndividedBalanceTier::InnerEquilibrium, 1, mid_ge),
+                Some("UNDIVIDED EQUILIBRIUM (+2 CHA)")
+            );
+        }
+
+        // 4. Outer tight equilibrium (40..=42 and 58..=60) scales cleanly to +1 CHA!
+        for outer_ge in [40u16, 41, 42, 58, 59, 60] {
+            if let Some(Thing::Creature(c)) = s.area.as_mut().unwrap().objects.get_mut(&ObjectId(exile)) {
+                c.data.stats.good_evil = outer_ge;
+            }
+            assert_eq!(proximity_balance_tier(&s, exile), UndividedBalanceTier::OuterEquilibrium);
+            assert_eq!(balance_buff_tier(&s, exile), BalanceBuffTier::Baseline);
+            assert_eq!(active_exile_balance_cha_bonus(&s), Some((exile, 1)));
+            assert_eq!(
+                proximity_balance_mastery_label(UndividedBalanceTier::OuterEquilibrium, 1, outer_ge),
+                Some("UNDIVIDED BALANCE (+1 CHA)")
+            );
+        }
+
+        // 5. Outside tight window (39 or 61, plus old loose 30..39 / 61..70): strictly 0 CHA!
+        for out_ge in [0u16, 30, 35, 39, 61, 65, 70, 75, 100] {
+            if let Some(Thing::Creature(c)) = s.area.as_mut().unwrap().objects.get_mut(&ObjectId(exile)) {
+                c.data.stats.good_evil = out_ge;
+            }
+            assert_eq!(proximity_balance_tier(&s, exile), UndividedBalanceTier::None);
+            assert_eq!(balance_buff_tier(&s, exile), BalanceBuffTier::None);
+            assert_eq!(active_exile_balance_cha_bonus(&s), None);
+            assert_eq!(balance_mastery_label(BalanceBuffTier::None, 2, out_ge), None);
+        }
+
+        // 6. Earned via Purple choices + LS/DS (e.g. 3 Purple = 24 + LS 13 + DS 13 = 50) unlocks +3 at 50,
+        //    and extreme cumulative totals (LS 100 + DS 100 + 10 Purple) NEVER exceed the +3 CHA Base cap!
+        if let Some(Thing::Creature(c)) = s.area.as_mut().unwrap().objects.get_mut(&ObjectId(exile)) {
+            c.data.stats.good_evil = 50;
+        }
+        set_global(&mut s, "G_PC_Light_Total", 13);
+        set_global(&mut s, "G_PC_Dark_Total", 13);
+        set_global(&mut s, GLOBAL_UNDIVIDED_PTS, 3);
+        assert_eq!(active_exile_balance_cha_bonus(&s), Some((exile, 3)));
+
+        set_global(&mut s, "G_PC_Light_Total", 100);
+        set_global(&mut s, "G_PC_Dark_Total", 100);
+        set_global(&mut s, GLOBAL_UNDIVIDED_PTS, 10);
+        assert_eq!(active_exile_balance_cha_bonus(&s), Some((exile, 3)));
+
+        // 7. Companions and droids NEVER receive the Exile Balance CHA buff.
         for npc in [kreia, visas, atton, t3m4] {
+            assert_eq!(proximity_balance_tier(&s, npc), UndividedBalanceTier::None);
             assert_eq!(balance_buff_tier(&s, npc), BalanceBuffTier::None);
         }
-
-        // Shifting Exile to 68 (outside 35..=65, inside 30..=70) steps down cleanly to Baseline (+1 CHA).
-        if let Some(Thing::Creature(c)) = s.area.as_mut().unwrap().objects.get_mut(&ObjectId(exile)) {
-            c.data.stats.good_evil = 68;
-        }
-        assert_eq!(balance_buff_tier(&s, exile), BalanceBuffTier::Baseline);
-        assert_eq!(active_exile_balance_cha_bonus(&s), Some((exile, 1)));
-
-        // Shifting Exile to 75 (outside 30..=70) removes the buff completely.
-        if let Some(Thing::Creature(c)) = s.area.as_mut().unwrap().objects.get_mut(&ObjectId(exile)) {
-            c.data.stats.good_evil = 75;
-        }
-        assert_eq!(balance_buff_tier(&s, exile), BalanceBuffTier::None);
-        assert_eq!(active_exile_balance_cha_bonus(&s), None);
-        assert_eq!(balance_mastery_label(BalanceBuffTier::None, 2, 75), None);
     }
 
     #[test]

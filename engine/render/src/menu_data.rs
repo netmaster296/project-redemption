@@ -925,10 +925,21 @@ mod tests {
         let base_sheet = sheet(&mut runner, exile_id).expect("base sheet");
         assert_eq!(base_sheet.abilities[5], (11, 0, 11));
 
-        // Baseline Equilibrium (+1 CHA): CHA 11 -> 12 (+1 mod), base stays 11 (orange highlight on UI!).
+        // Early-game low alignment total (< 50): strictly ZERO free early balance buffs!
         tsl_sim::undivided::set_global(&mut runner.server, "G_PC_Light_Total", 3);
         tsl_sim::undivided::set_global(&mut runner.server, "G_PC_Dark_Total", 3);
-        let s1 = sheet(&mut runner, exile_id).expect("baseline sheet");
+        let s_early = sheet(&mut runner, exile_id).expect("early sheet");
+        assert_eq!(s_early.abilities[5], (11, 0, 11), "early < 50 alignment total grants 0 CHA");
+
+        // Earned >= 50 cumulative shifts: proximity scales cleanly (+1 outer 41 -> +2 mid 44 -> +3 center 50)!
+        tsl_sim::undivided::set_global(&mut runner.server, "G_PC_Light_Total", 25);
+        tsl_sim::undivided::set_global(&mut runner.server, "G_PC_Dark_Total", 25);
+        if let Some(tsl_sim::area::Thing::Creature(c)) =
+            runner.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(exile_id))
+        {
+            c.data.stats.good_evil = 41;
+        }
+        let s1 = sheet(&mut runner, exile_id).expect("outer tight equilibrium sheet");
         assert_eq!(s1.abilities[5], (12, 1, 11));
         assert_eq!(s1.abilities[..5], base_sheet.abilities[..5], "only CHA changes");
         assert_eq!(s1.saves, base_sheet.saves, "zero save bonuses");
@@ -936,7 +947,20 @@ mod tests {
         assert_eq!(s1.vitality, base_sheet.vitality);
         assert_eq!(s1.force, base_sheet.force);
 
-        // Undivided Mastery (+3 CHA total, replaces +1): CHA 11 -> 14 (+2 mod), base stays 11.
+        if let Some(tsl_sim::area::Thing::Creature(c)) =
+            runner.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(exile_id))
+        {
+            c.data.stats.good_evil = 44;
+        }
+        let s_mid = sheet(&mut runner, exile_id).expect("mid tight equilibrium sheet");
+        assert_eq!(s_mid.abilities[5], (13, 1, 11), "mid tight band grants +2 CHA");
+
+        // Tight center (50) with earned >= 50 shifts: Undivided Mastery (+3 CHA cap): CHA 11 -> 14 (+2 mod).
+        if let Some(tsl_sim::area::Thing::Creature(c)) =
+            runner.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(exile_id))
+        {
+            c.data.stats.good_evil = 50;
+        }
         tsl_sim::undivided::set_global(&mut runner.server, tsl_sim::phase_a::GLOBAL_UNDIVIDED_PTS, 3);
         let s2 = sheet(&mut runner, exile_id).expect("mastery sheet");
         assert_eq!(s2.abilities[5], (14, 2, 11));
@@ -1038,8 +1062,10 @@ mod tests {
             Some("Echo Manipulator")
         );
 
-        // 2. Character Sheet +6 Mastery parity (Base +3 CHA from 99d7f5e + Prestige +3 INT/+3 WIS/+3 CHA, zero Base double-count).
-        tsl_sim::undivided::set_global(&mut server, tsl_sim::phase_a::GLOBAL_UNDIVIDED_PTS, 3); // Tier 2 Mastery
+        // 2. Character Sheet +6 Mastery parity (Earned >= 50 cumulative shifts -> Base +3 CHA + Prestige +3 INT/+3 WIS/+3 CHA, zero Base double-count).
+        tsl_sim::undivided::set_global(&mut server, "G_PC_Light_Total", 15);
+        tsl_sim::undivided::set_global(&mut server, "G_PC_Dark_Total", 15);
+        tsl_sim::undivided::set_global(&mut server, tsl_sim::phase_a::GLOBAL_UNDIVIDED_PTS, 3); // Earned Tier 2 Mastery (15+15+24 = 54 >= 50)
         tsl_sim::undivided::set_global(
             &mut server,
             tsl_sim::undivided_prestige::GLOBAL_UND_PRESTIGE,
@@ -1089,11 +1115,28 @@ mod tests {
         assert_eq!(s_vis.abilities[4], (14, 2, 14));
         assert_eq!(s_vis.abilities[5], (12, 1, 12));
 
-        // Instant deactivation when Exile alignment drifts outside 35..=65 (e.g. 70 -> Baseline +1 CHA only!).
+        // Mid tight equilibrium (44): Base scales to +2 CHA (0 Prestige) and LBL_FORCEMASTERY matches 1:1!
         if let Some(tsl_sim::area::Thing::Creature(cr)) = runner.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(exile_id)) {
-            cr.data.stats.good_evil = 70;
+            cr.data.stats.good_evil = 44;
         }
-        let s_drift = sheet(&mut runner, exile_id).expect("drifted sheet");
-        assert_eq!(s_drift.abilities[5], (13, 1, 12), "leaving 35..=65 drops Prestige +3 and Base +3 to +1 Baseline instantly");
+        let s_mid = sheet(&mut runner, exile_id).expect("mid equilibrium sheet");
+        assert_eq!(s_mid.abilities[5], (14, 2, 12), "inner band 44 grants honest Base +2 CHA only (0 Prestige)");
+        assert_eq!(
+            tsl_sim::undivided_prestige::balance_and_prestige_mastery_label(&runner.server, exile_id, 44),
+            Some("UNDIVIDED EQUILIBRIUM (+2 CHA)")
+        );
+
+        // Instant deactivation when Exile alignment drifts outside the tight 40..=60 balance window (e.g. 38, 70 -> 0 CHA, None label!).
+        for out_ge in [38u16, 70] {
+            if let Some(tsl_sim::area::Thing::Creature(cr)) = runner.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(exile_id)) {
+                cr.data.stats.good_evil = out_ge;
+            }
+            let s_drift = sheet(&mut runner, exile_id).expect("drifted sheet");
+            assert_eq!(s_drift.abilities[5], (12, 1, 12), "leaving tight 40..=60 drops Prestige +3 and Base +3 to +0 CHA instantly");
+            assert_eq!(
+                tsl_sim::undivided_prestige::balance_and_prestige_mastery_label(&runner.server, exile_id, out_ge),
+                None
+            );
+        }
     }
 }

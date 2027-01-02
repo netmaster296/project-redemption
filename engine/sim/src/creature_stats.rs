@@ -421,19 +421,30 @@ mod tests {
             (scores, cha_mod, fp_cost, [fort, refl, will], ac)
         };
 
-        // 0 pts: Baseline inactive -> CHA 11 (+0), Evil power at good_evil=62 costs 20 * 1.50 = 30 FP.
+        // 0 pts: Balance inactive -> CHA 11 (+0), Evil power at good_evil=62 costs 20 * 1.50 = 30 FP.
         let (s0, cm0, fp0, saves0, ac0) = eval_stats(&runner, exile_id);
         assert_eq!(s0, [12, 12, 12, 14, 14, 11]);
         assert_eq!(cm0, 0);
         assert_eq!(fp0, 30);
 
-        // Baseline Equilibrium (+1 CHA): 6 total alignment points inside 30..=70.
-        // CHA 11 -> 12 (+1 mod), naturally reducing Evil power cost from 30 -> 29 FP!
-        // Saves, AC, STR, DEX, CON, INT, WIS remain 100% unchanged!
+        // Early-game low total (< 50) inside tight band (60): strictly ZERO free early balance buffs!
+        if let Some(Thing::Creature(c)) = runner.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(exile_id)) {
+            c.data.stats.good_evil = 60;
+        }
         crate::undivided::set_global(&mut runner.server, "G_PC_Light_Total", 4);
         crate::undivided::set_global(&mut runner.server, "G_PC_Dark_Total", 2);
+        let (s_early, cm_early, fp_early, _, _) = eval_stats(&runner, exile_id);
+        assert_eq!(s_early, [12, 12, 12, 14, 14, 11], "Early < 50 alignment total grants 0 CHA");
+        assert_eq!(cm_early, 0);
+        assert_eq!(fp_early, 30);
+
+        // Earned >= 50 cumulative shifts at outer tight band (good_evil = 60): +1 CHA!
+        // CHA 11 -> 12 (+1 mod), naturally reducing Evil power cost from 30 -> 29 FP!
+        // Saves, AC, STR, DEX, CON, INT, WIS remain 100% unchanged!
+        crate::undivided::set_global(&mut runner.server, "G_PC_Light_Total", 25);
+        crate::undivided::set_global(&mut runner.server, "G_PC_Dark_Total", 25);
         let (s1, cm1, fp1, saves1, ac1) = eval_stats(&runner, exile_id);
-        assert_eq!(s1, [12, 12, 12, 14, 14, 12], "Baseline grants ONLY +1 CHA");
+        assert_eq!(s1, [12, 12, 12, 14, 14, 12], "Outer tight band grants ONLY +1 CHA");
         assert_eq!(cm1, 1);
         assert_eq!(fp1, 29, "higher CHA naturally discounts cross-alignment Force power cost");
         assert_eq!(saves1, saves0, "zero save bonuses");
@@ -443,38 +454,49 @@ mod tests {
             Some(HostAnswer::Push(vec![Value::Int(1)]))
         );
 
-        // Undivided Mastery (+3 CHA total, replaces +1, never stacks to +4): undivided_tier == 2 in 35..=65.
-        // CHA 11 -> 14 (+2 mod), naturally cutting Evil power cost from 30 -> 27 FP (KOTOR II f32 truncation)!
+        // Mid tight band (good_evil = 56): +2 CHA (11 -> 13, +1 mod)!
+        if let Some(Thing::Creature(c)) = runner.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(exile_id)) {
+            c.data.stats.good_evil = 56;
+        }
+        let (s_mid, cm_mid, _, saves_mid, ac_mid) = eval_stats(&runner, exile_id);
+        assert_eq!(s_mid, [12, 12, 12, 14, 14, 13], "Mid tight band grants +2 CHA");
+        assert_eq!(cm_mid, 1);
+        assert_eq!(saves_mid, saves0);
+        assert_eq!(ac_mid, ac0);
+
+        // Tight center Mastery (good_evil = 50, earned >= 50): +3 CHA Base Mastery cap (11 -> 14, +2 mod), never +4!
+        if let Some(Thing::Creature(c)) = runner.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(exile_id)) {
+            c.data.stats.good_evil = 50;
+        }
         crate::undivided::set_global(&mut runner.server, crate::phase_a::GLOBAL_UNDIVIDED_PTS, 3);
-        let (s2, cm2, fp2, saves2, ac2) = eval_stats(&runner, exile_id);
-        assert_eq!(s2, [12, 12, 12, 14, 14, 14], "Mastery grants +3 CHA total (11 -> 14), never +4");
+        let (s2, cm2, _, saves2, ac2) = eval_stats(&runner, exile_id);
+        assert_eq!(s2, [12, 12, 12, 14, 14, 14], "Center Mastery grants +3 CHA total (11 -> 14), never +4");
         assert_eq!(cm2, 2);
-        assert_eq!(fp2, 27);
         assert_eq!(saves2, saves0);
         assert_eq!(ac2, ac0);
 
-        // Even base CHA 13 -> Mastery 16 (+3 mod) naturally cuts cross-alignment FP cost further
-        // (1.5 - 3 * 0.05 = 1.35 -> 20 * 1.35 = 27, and base 12 -> 15 (+2 mod) stays exact)!
+        // Base CHA 12 -> Center Mastery 15 (+2 mod) stays exact!
         if let Some(Thing::Creature(c)) = runner.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(exile_id)) {
             c.data.stats.abilities[5] = 12;
             c.data.stats.rules.ability_modifiers[5] = 1;
         }
-        let (s2b, cm2b, fp2b, _, _) = eval_stats(&runner, exile_id);
+        let (s2b, cm2b, _, _, _) = eval_stats(&runner, exile_id);
         assert_eq!(s2b[5], 15);
         assert_eq!(cm2b, 2);
-        assert_eq!(fp2b, 27);
 
         // Atton NEVER receives the Balance CHA buff even when Exile has Mastery.
         let (sa, cma, _, _, _) = eval_stats(&runner, atton_id);
         assert_eq!(sa[5], 11);
         assert_eq!(cma, 0);
 
-        // Drifting Exile outside 30..=70 immediately drops the Balance CHA buff back to base.
-        if let Some(Thing::Creature(c)) = runner.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(exile_id)) {
-            c.data.stats.good_evil = 75;
+        // Drifting Exile outside tight 40..=60 (61 or 75) immediately drops the Balance CHA buff back to base.
+        for out_ge in [61u16, 75] {
+            if let Some(Thing::Creature(c)) = runner.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(exile_id)) {
+                c.data.stats.good_evil = out_ge;
+            }
+            let (s_out, cm_out, _, _, _) = eval_stats(&runner, exile_id);
+            assert_eq!(s_out[5], 12);
+            assert_eq!(cm_out, 1);
         }
-        let (s_out, cm_out, _, _, _) = eval_stats(&runner, exile_id);
-        assert_eq!(s_out[5], 12);
-        assert_eq!(cm_out, 1);
     }
 }

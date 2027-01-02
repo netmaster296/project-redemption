@@ -31,6 +31,42 @@ use crate::object::{INVALID, ObjectId};
 use crate::properties::ItemProperty;
 use crate::tables::RuleTables;
 
+/// Minimum cumulative alignment activity (`LS + DS + weighted Purple`) required before ANY
+/// Undivided Balance Charisma bonus activates (equal to reaching full Light `100` or full Dark `0`).
+pub const UNDIVIDED_BALANCE_MIN_ALIGN_TOTAL: u32 = 50;
+/// Tight active Undivided Balance window around dead center `50` (`40..=60`).
+pub const UNDIVIDED_BALANCE_WINDOW_MIN: u16 = 40;
+pub const UNDIVIDED_BALANCE_WINDOW_MAX: u16 = 60;
+/// Exact Base Jedi Undivided Mastery Charisma cap (`+3 CHA`).
+pub const UNDIVIDED_BALANCE_CHA_CAP: u8 = 3;
+
+/// Computes the earned, tight, proximity-scaled Undivided Balance Charisma bonus (`0..=3`):
+/// - `cumulative_alignment_total < 50` -> `0` (zero free early-game balance buffs!).
+/// - `good_evil` outside `40..=60` -> `0`.
+/// - `40..=42` / `58..=60` -> `+1 CHA`.
+/// - `43..=45` / `55..=57` -> `+2 CHA`.
+/// - `46..=54` (dead center `50` peak) -> `+3 CHA` Base Mastery cap.
+#[inline]
+pub const fn proximity_balance_cha_bonus(
+    good_evil: u16,
+    cumulative_alignment_total: u32,
+) -> u8 {
+    if cumulative_alignment_total < UNDIVIDED_BALANCE_MIN_ALIGN_TOTAL {
+        return 0;
+    }
+    if good_evil < UNDIVIDED_BALANCE_WINDOW_MIN || good_evil > UNDIVIDED_BALANCE_WINDOW_MAX {
+        return 0;
+    }
+    let dist = good_evil.abs_diff(50);
+    if dist <= 4 {
+        UNDIVIDED_BALANCE_CHA_CAP
+    } else if dist <= 7 {
+        2
+    } else {
+        1
+    }
+}
+
 /// The server's state the rules read besides the objects.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RulesServer {
@@ -80,7 +116,8 @@ pub struct RulesServer {
     /// modifier to party Attack Roll, Damage, and Defense (`ceil(INT_mod / 2)`) in Classic Combat.
     pub tactical_int_combat: bool,
     /// Project Redemption Undivided Balance Charisma buff (`Some((exile_id, cha_bonus))` where
-    /// `cha_bonus` is `1` for Baseline Equilibrium or `3` for Undivided Mastery; `None` inactive).
+    /// `cha_bonus` scales cleanly `1..=3` by closeness to dead center `50` inside `40..=60` once
+    /// `>= 50` cumulative alignment shifts are earned; `None` when inactive).
     pub balance_cha_bonus: Option<(u32, u8)>,
     /// Project Redemption Section 7.4 Undivided Prestige Mastery bonus
     /// (`Some((exile_id, int_bonus, wis_bonus, cha_bonus))` inside `35..=65` @ Tier 2 when the
@@ -119,6 +156,20 @@ impl Default for RulesServer {
             balance_cha_bonus: None,
             undivided_prestige_bonus: None,
         }
+    }
+}
+
+impl RulesServer {
+    /// Sets `balance_cha_bonus` for `exile_id` from live `(good_evil, cumulative_alignment_total)`
+    /// using the canonical earned `>= 50` gate and tight `40..=60` proximity curve (`+1/+2/+3 CHA`).
+    pub fn set_exile_undivided_balance(
+        &mut self,
+        exile_id: u32,
+        good_evil: u16,
+        cumulative_alignment_total: u32,
+    ) {
+        let bonus = proximity_balance_cha_bonus(good_evil, cumulative_alignment_total);
+        self.balance_cha_bonus = (bonus > 0).then_some((exile_id, bonus));
     }
 }
 
@@ -588,7 +639,18 @@ impl CreatureStats for RulesView<'_> {
     }
     fn balance_charisma_bonus(&self, s: ObjectId) -> i32 {
         match self.server.balance_cha_bonus {
-            Some((id, bonus)) if id == s.0 => i32::from(bonus),
+            Some((id, bonus)) if id == s.0 => {
+                let st = &self.c(s).stats;
+                // Defense-in-depth: never apply Undivided CHA to droids (`race == 5`) or outside
+                // the tight `40..=60` equilibrium band, and strictly preserve the `+3 CHA` Base cap!
+                if st.race == 5
+                    || st.good_evil < UNDIVIDED_BALANCE_WINDOW_MIN
+                    || st.good_evil > UNDIVIDED_BALANCE_WINDOW_MAX
+                {
+                    return 0;
+                }
+                i32::from(bonus.min(UNDIVIDED_BALANCE_CHA_CAP))
+            }
             _ => 0,
         }
     }
@@ -1770,5 +1832,83 @@ mod tests {
         // Placing in area 0 (a valid ObjectId(0) area) reports object_in_area == true.
         view.c_mut(ObjectId(10)).object.area = ObjectId(0);
         assert_eq!(view.object_in_area(ObjectId(10)), Ok(true));
+    }
+
+    #[test]
+    fn undivided_balance_proximity_scaling_gate_window_and_cap_enforced_in_rules_view() {
+        let tables = RuleTables::load(|_| None);
+        let exile_id = ObjectId(0x8000_0001);
+        let droid_id = ObjectId(0x8000_0002);
+
+        let mut exile = Creature::new(exile_id);
+        exile.stats.race = 6;
+        exile.stats.abilities = [10, 10, 10, 10, 10, 12]; // CHA base = 12 (+1 mod)
+        exile.stats.rules.ability_modifiers = [0, 0, 0, 0, 0, 1];
+        exile.stats.good_evil = 50;
+
+        let mut droid = Creature::new(droid_id);
+        droid.stats.race = 5;
+        droid.stats.abilities = [10, 10, 10, 10, 10, 12];
+        droid.stats.rules.ability_modifiers = [0, 0, 0, 0, 0, 1];
+        droid.stats.good_evil = 50;
+
+        // 1. Below 50 cumulative alignment shifts -> strictly 0 CHA even at exact center 50!
+        assert_eq!(proximity_balance_cha_bonus(50, 0), 0);
+        assert_eq!(proximity_balance_cha_bonus(50, 49), 0);
+        let mut srv = RulesServer::default();
+        srv.set_exile_undivided_balance(exile_id.0, 50, 49);
+        assert_eq!(srv.balance_cha_bonus, None);
+
+        // 2. Earned (>= 50): exact proximity ramp +1 (40..42, 58..60) -> +2 (43..45, 55..57) -> +3 (46..54).
+        for (ge, want_bonus, want_score, want_mod) in [
+            (39u16, 0i32, 12u8, 1i8),
+            (40, 1, 13, 1),
+            (42, 1, 13, 1),
+            (43, 2, 14, 2),
+            (45, 2, 14, 2),
+            (46, 3, 15, 2),
+            (50, 3, 15, 2),
+            (54, 3, 15, 2),
+            (55, 2, 14, 2),
+            (57, 2, 14, 2),
+            (58, 1, 13, 1),
+            (60, 1, 13, 1),
+            (61, 0, 12, 1),
+        ] {
+            exile.stats.good_evil = ge;
+            let mut s = RulesServer::default();
+            s.set_exile_undivided_balance(exile_id.0, ge, 50);
+            let view = RulesView::new(&tables, vec![&exile], s);
+            assert_eq!(view.balance_charisma_bonus(exile_id), want_bonus, "ge={ge}");
+            assert_eq!(tsl_rules::stats::ability_score(&view, exile_id, Ability::Cha), Ok(want_score), "ge={ge}");
+            assert_eq!(view.ability_modifier(exile_id, Ability::Cha), want_mod, "ge={ge}");
+        }
+
+        // 3. Defense-in-depth in RulesView: stale/oversized server bonus is clamped to +3, dropped
+        //    outside 40..=60, and NEVER granted to droids (race == 5)!
+        exile.stats.good_evil = 50;
+        let view_cap = RulesView::new(
+            &tables,
+            vec![&exile],
+            RulesServer { balance_cha_bonus: Some((exile_id.0, 9)), ..Default::default() },
+        );
+        assert_eq!(view_cap.balance_charisma_bonus(exile_id), 3);
+        drop(view_cap);
+
+        exile.stats.good_evil = 38;
+        let view_stale = RulesView::new(
+            &tables,
+            vec![&exile],
+            RulesServer { balance_cha_bonus: Some((exile_id.0, 3)), ..Default::default() },
+        );
+        assert_eq!(view_stale.balance_charisma_bonus(exile_id), 0);
+        drop(view_stale);
+
+        let view_droid = RulesView::new(
+            &tables,
+            vec![&droid],
+            RulesServer { balance_cha_bonus: Some((droid_id.0, 3)), ..Default::default() },
+        );
+        assert_eq!(view_droid.balance_charisma_bonus(droid_id), 0);
     }
 }
