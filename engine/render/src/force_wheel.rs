@@ -83,7 +83,7 @@
 //!      (or query `force_wheel.suppressed_combat_buttons_mask()` / `is_button_suppressed(...)`) so
 //!      releasing `RB` before `B`/`LT`/`RT` never leaks a dodge, parry, or party switch!
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::f32::consts::{FRAC_PI_2, TAU};
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -362,9 +362,14 @@ impl ForceWheelPage {
     }
 }
 
+/// Sentinel item count for infinite/rechargeable entries (e.g. Playable Droid Tech modules and
+/// Training Arena rechargeable shield gadget) that obey per-entry cooldowns without consuming stock.
+pub const UNLIMITED_ITEM_COUNT: u32 = u32::MAX;
+
 /// Tactical category of a useable item browseable & bindable on the `USEABLE ITEMS` wheel page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum UseableItemKind {
+    DroidTech,
     Medpac,
     RepairKit,
     Antidote,
@@ -376,7 +381,8 @@ pub enum UseableItemKind {
 }
 
 impl UseableItemKind {
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
+        Self::DroidTech,
         Self::Medpac,
         Self::RepairKit,
         Self::Antidote,
@@ -390,6 +396,7 @@ impl UseableItemKind {
     #[inline]
     pub const fn label(self) -> &'static str {
         match self {
+            Self::DroidTech => "DROID TECH",
             Self::Medpac => "MEDPAC",
             Self::RepairKit => "REPAIR",
             Self::Antidote => "ANTIDOTE",
@@ -404,6 +411,7 @@ impl UseableItemKind {
     #[inline]
     pub const fn tagline(self) -> &'static str {
         match self {
+            Self::DroidTech => "RECHARGEABLE DROID CHASSIS MODULE",
             Self::Medpac => "RESTORES VITALITY IN COMBAT",
             Self::RepairKit => "REPAIRS DROID CHASSIS VITALITY",
             Self::Antidote => "PURGES POISON AND BURN EFFECTS",
@@ -418,6 +426,7 @@ impl UseableItemKind {
     #[inline]
     pub const fn accent_rgba(self) -> [f32; 4] {
         match self {
+            Self::DroidTech => [0.32, 0.90, 1.00, 1.0],
             Self::Medpac | Self::RepairKit => [0.24, 0.94, 0.56, 1.0],
             Self::Antidote => [0.30, 0.94, 0.84, 1.0],
             Self::Stim => [0.98, 0.80, 0.28, 1.0],
@@ -430,6 +439,7 @@ impl UseableItemKind {
     #[inline]
     pub const fn fallback_icon_resref(self) -> &'static str {
         match self {
+            Self::DroidTech => "ii_drdutldev_002",
             Self::Medpac => "ii_medeqpmnt_001",
             Self::RepairKit => "ii_drdrepeqp_001",
             Self::Antidote => "ii_medeqpmnt_004",
@@ -457,8 +467,32 @@ pub struct UseableItemEntry {
     pub icon_resref: String,
     /// Tactical category driving sorting, tint, procedural fallback glyph, and tagline.
     pub kind: UseableItemKind,
-    /// Remaining stack count or shield charges (`0` = out of stock, greyed out cleanly).
+    /// Remaining stack count or shield charges (`0` = out of stock, `UNLIMITED_ITEM_COUNT` = rechargeable).
     pub count: u32,
+}
+
+impl UseableItemEntry {
+    /// True when this entry is rechargeable/unlimited (e.g., Droid Tech modules or Arena Shield)
+    /// and should never decrement stock counts or display `"X4294967295"`.
+    #[inline]
+    pub const fn is_unlimited(&self) -> bool {
+        matches!(self.kind, UseableItemKind::DroidTech) || self.count == UNLIMITED_ITEM_COUNT
+    }
+
+    /// Compact pure-ASCII badge displayed on wedges & dock slots (`"TECH"`, `"RDY"`, or `"X3"`).
+    pub fn qty_badge(&self) -> String {
+        if self.is_unlimited() {
+            if self.count == 0 {
+                "OFF".to_string()
+            } else if matches!(self.kind, UseableItemKind::DroidTech) {
+                "TECH".to_string()
+            } else {
+                "RDY".to_string()
+            }
+        } else {
+            format!("X{}", self.count)
+        }
+    }
 }
 
 /// Sanitizes an item resref/tag into pure lowercase ASCII `[a-z0-9_-]` (`<= 32` chars).
@@ -478,7 +512,39 @@ pub fn sanitize_item_resref(raw: &str) -> Option<String> {
 pub fn infer_useable_item_fallback(resref: &str) -> UseableItemEntry {
     let clean = sanitize_item_resref(resref).unwrap_or_else(|| "item".to_string());
     let (kind, name, short_name, dock_short_name, icon_resref) =
-        if clean.contains("drdrepeqp") || clean.contains("repair") || clean.contains("construct") {
+        if clean == "pr_droid_tech_0" {
+            (
+                UseableItemKind::DroidTech,
+                "SHOCK ARM (ION STUN)",
+                "SHOCK ARM",
+                "SHOCK",
+                "ii_drdutldev_002",
+            )
+        } else if clean == "pr_droid_tech_1" {
+            (
+                UseableItemKind::DroidTech,
+                "FLAMETHROWER (BURN)",
+                "FLAME",
+                "FLAME",
+                "ii_drdutldev_003",
+            )
+        } else if clean == "pr_droid_tech_2" {
+            (
+                UseableItemKind::DroidTech,
+                "SHIELD OVERDRIVE",
+                "OVERDRV",
+                "SHLD",
+                "ii_drdshld_001",
+            )
+        } else if clean == "pr_droid_tech_3" {
+            (
+                UseableItemKind::DroidTech,
+                "SELF-REPAIR PROTOCOL",
+                "SELF RPR",
+                "REPR",
+                "ii_drdrepeqp_001",
+            )
+        } else if clean.contains("drdrepeqp") || clean.contains("repair") || clean.contains("construct") {
             let is_const = clean.contains("construct") || clean.ends_with("003") || clean.ends_with("03");
             (
                 UseableItemKind::RepairKit,
@@ -889,6 +955,8 @@ pub struct ForceWheelCastContext {
     pub spell_cooldowns: HashMap<u16, f32>,
     /// Optional per-item-category remaining cooldowns in seconds (e.g. grenade throw cooldown).
     pub item_cooldowns: HashMap<UseableItemKind, f32>,
+    /// Optional per-item-resref remaining cooldowns in seconds (e.g. individual Droid Tech modules `pr_droid_tech_0..3`).
+    pub item_resref_cooldowns: HashMap<String, f32>,
 }
 
 impl Default for ForceWheelCastContext {
@@ -903,6 +971,7 @@ impl Default for ForceWheelCastContext {
             mounted_on_speeder: false,
             spell_cooldowns: HashMap::new(),
             item_cooldowns: HashMap::new(),
+            item_resref_cooldowns: HashMap::new(),
         }
     }
 }
@@ -926,6 +995,13 @@ impl ForceWheelCastContext {
     /// Remaining cooldown (seconds) for activating a useable item of `kind`.
     pub fn item_cooldown_remaining_s(&self, kind: UseableItemKind) -> f32 {
         self.item_cooldowns.get(&kind).copied().unwrap_or(0.0).max(0.0)
+    }
+
+    /// Remaining cooldown (seconds) for a specific useable item entry (`resref` or category CD).
+    pub fn item_cooldown_for_entry(&self, resref: &str, kind: UseableItemKind) -> f32 {
+        let by_kind = self.item_cooldown_remaining_s(kind);
+        let by_resref = self.item_resref_cooldowns.get(resref).copied().unwrap_or(0.0);
+        by_kind.max(by_resref).max(0.0)
     }
 }
 
@@ -1372,7 +1448,11 @@ pub fn build_balanced_item_wedges(
         merged
             .entry(clean.clone())
             .and_modify(|cur| {
-                cur.count = cur.count.saturating_add(item.count);
+                if cur.is_unlimited() || item.is_unlimited() {
+                    cur.count = UNLIMITED_ITEM_COUNT;
+                } else {
+                    cur.count = cur.count.saturating_add(item.count);
+                }
             })
             .or_insert_with(|| UseableItemEntry {
                 resref: clean,
@@ -1482,17 +1562,35 @@ fn parse_global_slot_token(raw: &str) -> Option<Option<WheelSlotBinding>> {
     }
 }
 
-/// Decodes a `PR_FW_LOADOUT` string produced by [`encode_prepared_slots_global_string`] (including
-/// legacy Force-only `"A:26,29,37,28,9,35"` / `"B:269,0,..."` strings).
-/// Returns `None` on empty/uninitialized strings (so fresh saves run smart auto-fill).
+/// One party member's serialized 6-button hotkey loadout + active wheel page.
+pub type WheelLoadoutEntry = ([Option<WheelSlotBinding>; 6], ForceWheelPage);
+
+/// Sanitizes a stable party member key (`"exile"`, `"kreia"`, `"atton"`, `"t3m4"`, etc.) into
+/// pure lowercase ASCII `[a-z0-9_]` (`<= 16` chars).
+pub fn sanitize_member_key(raw: &str) -> Option<String> {
+    let clean: String = raw
+        .trim()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .take(16)
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    if clean.is_empty() { None } else { Some(clean) }
+}
+
+/// Decodes a single-character `PR_FW_LOADOUT` payload produced by [`encode_prepared_slots_global_string`]
+/// (including legacy Force-only `"A:26,29,37,28,9,35"` / `"B:269,0,..."` strings AND segment 0 of
+/// multi-member `"A:...;kreia=B:...;atton=I:..."` strings!).
+/// Returns `None` on empty/uninitialized strings or the `"-"` empty-Exile placeholder (so fresh
+/// saves run smart auto-fill).
 pub fn decode_prepared_slots_global_string(
     raw: &str,
 ) -> Option<([Option<WheelSlotBinding>; 6], ForceWheelPage)> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
+    let primary = raw.split(';').next().unwrap_or("").trim();
+    if primary.is_empty() || primary == "-" {
         return None;
     }
-    let (prefix, rest) = trimmed.split_once(':')?;
+    let (prefix, rest) = primary.split_once(':')?;
     let page = match prefix.trim() {
         "A" | "a" => ForceWheelPage::ForceAttack,
         "B" | "b" => ForceWheelPage::ForceSupport,
@@ -1508,6 +1606,103 @@ pub fn decode_prepared_slots_global_string(
         slots[idx] = parse_global_slot_token(part)?;
     }
     Some((slots, page))
+}
+
+/// Encodes the Exile's loadout (segment 0, exact legacy format or `"-"` if not yet initialized)
+/// PLUS any configured party members' sticky loadouts (`";<member>=<page>:<slot0..5>"`) into one
+/// pure-ASCII `PR_FW_LOADOUT` `KIND_STRING` with ZERO extra globals and 100% legacy compatibility!
+pub fn encode_party_loadouts_global_string(
+    exile: Option<&WheelLoadoutEntry>,
+    companions: &BTreeMap<String, WheelLoadoutEntry>,
+) -> String {
+    let mut out = match exile {
+        Some((slots, page)) => encode_prepared_slots_global_string(slots, *page),
+        None => "-".to_string(),
+    };
+    for (member, (slots, page)) in companions {
+        let Some(clean_key) = sanitize_member_key(member) else {
+            continue;
+        };
+        if clean_key == "exile" {
+            continue;
+        }
+        out.push(';');
+        out.push_str(&clean_key);
+        out.push('=');
+        out.push_str(&encode_prepared_slots_global_string(slots, *page));
+    }
+    out
+}
+
+/// Decodes a multi-member `PR_FW_LOADOUT` string (or any legacy single-Exile `"A:..."` / `"B:..."`
+/// string) into `(exile_loadout, companion_loadouts)` keyed by stable lowercase member keys
+/// (`"kreia"`, `"atton"`, `"t3m4"`, `"baodur"`, `"visas"`, `"mira"`, `"hk47"`, etc.).
+pub fn decode_party_loadouts_global_string(
+    raw: &str,
+) -> (Option<WheelLoadoutEntry>, BTreeMap<String, WheelLoadoutEntry>) {
+    let mut segs = raw.split(';');
+    let mut exile = segs
+        .next()
+        .and_then(decode_prepared_slots_global_string);
+    let mut companions = BTreeMap::new();
+    for seg in segs {
+        let trimmed = seg.trim();
+        let Some((k_raw, payload)) = trimmed.split_once('=') else {
+            continue;
+        };
+        let Some(key) = sanitize_member_key(k_raw) else {
+            continue;
+        };
+        let Some(decoded) = decode_prepared_slots_global_string(payload) else {
+            continue;
+        };
+        if key == "exile" {
+            if exile.is_none() {
+                exile = Some(decoded);
+            }
+        } else {
+            companions.insert(key, decoded);
+        }
+    }
+    (exile, companions)
+}
+
+/// Writes the Exile + all configured party members' sticky wheel loadouts into `GLOBALVARS.res`
+/// under the single `KIND_STRING` key [`GLOBAL_FW_LOADOUT`] (`PR_FW_LOADOUT`, zero new globals).
+pub fn save_party_loadouts_to_globals(
+    globals: &mut nw_globals::Image,
+    exile: Option<&WheelLoadoutEntry>,
+    companions: &BTreeMap<String, WheelLoadoutEntry>,
+) -> bool {
+    if exile.is_none() && companions.is_empty() {
+        return false;
+    }
+    let name = GLOBAL_FW_LOADOUT.as_bytes();
+    if nw_globals::find(globals, name).is_none()
+        && nw_globals::add(globals, name, nw_globals::KIND_STRING).is_none()
+    {
+        return false;
+    }
+    let encoded = encode_party_loadouts_global_string(exile, companions);
+    matches!(
+        nw_globals::set_value_string(globals, name, encoded.as_bytes()),
+        nw_globals::Found::Index(idx) if idx < nw_globals::STRING_SLOTS
+    )
+}
+
+/// Reads the Exile + all saved party members' sticky wheel loadouts from `GLOBALVARS.res` under
+/// [`GLOBAL_FW_LOADOUT`] (`PR_FW_LOADOUT`).
+pub fn load_party_loadouts_from_globals(
+    globals: &nw_globals::Image,
+) -> (Option<WheelLoadoutEntry>, BTreeMap<String, WheelLoadoutEntry>) {
+    let (_, bytes_opt) = nw_globals::get_value_string(globals, GLOBAL_FW_LOADOUT.as_bytes());
+    let Some(bytes) = bytes_opt else {
+        return (None, BTreeMap::new());
+    };
+    let Ok(text) = std::str::from_utf8(&bytes) else {
+        return (None, BTreeMap::new());
+    };
+    decode_party_loadouts_global_string(text)
 }
 
 /// Writes the 6 prepared bindings & page directly into a live `GLOBALVARS.res` table
@@ -2055,6 +2250,12 @@ impl ForceWheelState {
         }
     }
 
+    /// True once this wheel's 6-slot loadout has been initialized (auto-filled or loaded).
+    #[inline]
+    pub fn is_initialized_loadout(&self) -> bool {
+        self.initialized_loadout
+    }
+
     /// Captures the current 6-slot loadout + active page for per-party-member switching.
     pub fn save_loadout_snapshot(&self) -> ([Option<WheelSlotBinding>; 6], ForceWheelPage, bool) {
         (self.prepared.clone(), self.page, self.initialized_loadout)
@@ -2101,7 +2302,13 @@ impl ForceWheelState {
             if normalized.count > 0 {
                 self.live_items
                     .entry(clean)
-                    .and_modify(|cur| cur.count = cur.count.saturating_add(normalized.count))
+                    .and_modify(|cur| {
+                        if cur.is_unlimited() || normalized.is_unlimited() {
+                            cur.count = UNLIMITED_ITEM_COUNT;
+                        } else {
+                            cur.count = cur.count.saturating_add(normalized.count);
+                        }
+                    })
                     .or_insert(normalized);
             }
         }
@@ -2351,6 +2558,25 @@ impl ForceWheelState {
             .filter_map(|s| s.as_ref().and_then(WheelSlotBinding::item_resref).map(str::to_string))
             .collect();
         let candidates = self.item_wedges.clone();
+        // Playable Droids (T3-M4, HK-47, G0-T0): pin canonical 4 Droid Tech abilities onto
+        // `X = Shock Arm`, `Y = Flamethrower`, `A = Shield Overdrive`, `B = Self-Repair` so
+        // controller muscle memory matches the classic Droid Tech layout while `LT`/`RT` bind
+        // Repair Kits, Droid Shields, Grenades, and Mines!
+        for (slot, tech_resref) in [
+            (PreparedSlot::X, "pr_droid_tech_0"),
+            (PreparedSlot::Y, "pr_droid_tech_1"),
+            (PreparedSlot::A, "pr_droid_tech_2"),
+            (PreparedSlot::B, "pr_droid_tech_3"),
+        ] {
+            if self.prepared[slot.index()].is_none()
+                && !used.iter().any(|u| u == tech_resref)
+                && candidates.iter().any(|it| it.count > 0 && it.resref == tech_resref)
+            {
+                used.push(tech_resref.to_string());
+                self.prepared[slot.index()] =
+                    Some(WheelSlotBinding::UseableItem(tech_resref.to_string()));
+            }
+        }
         let mut pick = |preferred: &[UseableItemKind]| -> Option<WheelSlotBinding> {
             for &kind in preferred {
                 if let Some(it) = candidates
@@ -2464,6 +2690,12 @@ impl ForceWheelState {
         self.hold_elapsed_s = 0.0;
         self.browsed_this_hold = false;
         self.action_taken_this_hold = false;
+        self.suppressed_release_mask = 0;
+        self.prev_rb = false;
+        self.prev_buttons = 0;
+        self.prev_lt = false;
+        self.prev_rt = false;
+        self.prev_hat = None;
     }
 
     /// Explicitly sets the active page (`ForceAttack`, `ForceSupport`, or `UseableItems`).
@@ -2628,7 +2860,7 @@ impl ForceWheelState {
                         vec![ForceWheelSfx::Error],
                     );
                 }
-                let cd = ctx.item_cooldown_remaining_s(entry.kind);
+                let cd = ctx.item_cooldown_for_entry(&entry.resref, entry.kind);
                 if cd > 0.02 {
                     return (
                         ForceWheelAction::CastDenied {
@@ -2639,20 +2871,25 @@ impl ForceWheelState {
                         vec![ForceWheelSfx::Error],
                     );
                 }
-                let remaining_after = entry.count.saturating_sub(1);
-                // Optimistically decrement live count so rapid presses & HUD show accurate xN -> x0 immediately.
-                if let Some(live) = self.live_items.get_mut(&entry.resref) {
-                    live.count = remaining_after;
-                    if remaining_after == 0 {
-                        self.live_items.remove(&entry.resref);
+                let remaining_after = if entry.is_unlimited() {
+                    entry.count
+                } else {
+                    let rem_after = entry.count.saturating_sub(1);
+                    // Optimistically decrement live count so rapid presses & HUD show accurate xN -> x0 immediately.
+                    if let Some(live) = self.live_items.get_mut(&entry.resref) {
+                        live.count = rem_after;
+                        if rem_after == 0 {
+                            self.live_items.remove(&entry.resref);
+                        }
                     }
-                }
-                if let Some(rem) = self.remembered_items.get_mut(&entry.resref) {
-                    rem.count = remaining_after;
-                }
-                if let Some(wedge) = self.item_wedges.iter_mut().find(|w| w.resref == entry.resref) {
-                    wedge.count = remaining_after;
-                }
+                    if let Some(rem) = self.remembered_items.get_mut(&entry.resref) {
+                        rem.count = rem_after;
+                    }
+                    if let Some(wedge) = self.item_wedges.iter_mut().find(|w| w.resref == entry.resref) {
+                        wedge.count = rem_after;
+                    }
+                    rem_after
+                };
                 self.action_taken_this_hold = true;
                 self.cast_flash = Some(SlotFlash {
                     slot,
@@ -3315,7 +3552,7 @@ pub fn draw_force_wheel_overlay(
                     continue;
                 };
                 let bound_slot = state.slot_for_item(&item.resref);
-                let cd = ctx.item_cooldown_remaining_s(item.kind);
+                let cd = ctx.item_cooldown_for_entry(&item.resref, item.kind);
                 let usable = !ctx.items_blocked && item.count > 0 && cd <= 0.02;
                 let assign_pulse = state
                     .assign_flash
@@ -3413,8 +3650,12 @@ pub fn draw_force_wheel_overlay(
                     0.22,
                 );
 
-                // Live remaining stack/charge count (`X3` or crimson `X0`) cleanly under label
-                let qty_txt = format!("X{}", item.count);
+                // Live remaining stack/charge count (`X3`, `TECH`, or crimson `X0`) cleanly under label
+                let qty_txt = if cd > 0.02 {
+                    format!("{:.1}S", cd)
+                } else {
+                    item.qty_badge()
+                };
                 let qty_sz = 8.8 * scale;
                 let qw = measure_text(font, &qty_txt, qty_sz, 0.16);
                 let qx = wx - qw * 0.5;
@@ -3616,7 +3857,7 @@ pub fn draw_force_wheel_overlay(
     }
 
     if let Some(item) = state.highlighted_item() {
-        let cd = ctx.item_cooldown_remaining_s(item.kind);
+        let cd = ctx.item_cooldown_for_entry(&item.resref, item.kind);
         let usable = !ctx.items_blocked && item.count > 0 && cd <= 0.02;
 
         let mode_lbl = "ASSIGN ITEM // 0.20X";
@@ -3630,7 +3871,13 @@ pub fn draw_force_wheel_overlay(
         let stat_line = if item.count == 0 {
             format!("OUT OF STOCK | {}", item.kind.label())
         } else if cd > 0.02 {
-            format!("CD {:.1}S | QTY X{}", cd, item.count)
+            if item.is_unlimited() {
+                format!("CD {:.1}S | {}", cd, item.kind.label())
+            } else {
+                format!("CD {:.1}S | QTY X{}", cd, item.count)
+            }
+        } else if item.is_unlimited() {
+            format!("READY | {}", item.kind.label())
         } else {
             format!("QTY X{} | {}", item.count, item.kind.label())
         };
@@ -4038,7 +4285,7 @@ fn draw_wheel_bottom_prepared_strip(
             }
             Some(WheelSlotBinding::UseableItem(resref)) => {
                 let item = state.resolve_item_entry(resref);
-                let cd = ctx.item_cooldown_remaining_s(item.kind);
+                let cd = ctx.item_cooldown_for_entry(&item.resref, item.kind);
                 let usable = !ctx.items_blocked && item.count > 0 && cd <= 0.02;
                 let ia = if usable { alpha } else { 0.36 * alpha };
                 if let Some(uv) = icon_atlas.and_then(|a| a.resolve_item_uv(&item)) {
@@ -4063,7 +4310,11 @@ fn draw_wheel_bottom_prepared_strip(
                     [slot_col[0], slot_col[1], slot_col[2], alpha],
                     0.18,
                 );
-                let qty_str = format!("X{}", item.count);
+                let qty_str = if cd > 0.02 {
+                    format!("{:.1}S", cd)
+                } else {
+                    item.qty_badge()
+                };
                 let qw = measure_text(font, &qty_str, 8.6, 0.14);
                 draw_text(
                     &mut out.text,
@@ -4141,6 +4392,10 @@ pub fn draw_compact_prepared_dock(
 
     let rb_active = state.is_open();
     let has_force = state.has_force_powers();
+    let has_droid_tech = state
+        .item_wedges
+        .iter()
+        .any(|it| it.kind == UseableItemKind::DroidTech);
     push_chamfered_rect(&mut out.under, tray, 5.0, tray_bg);
     push_chamfered_border(
         &mut out.over,
@@ -4151,7 +4406,7 @@ pub fn draw_compact_prepared_dock(
     );
 
     // Header strip (`y = origin.1 + 3 .. origin.1 + 17`)
-    let badge_w = if has_force { 104.0 } else { 96.0 };
+    let badge_w = if has_force || has_droid_tech { 104.0 } else { 96.0 };
     let badge_r = [origin.0 + 6.5, origin.1 + 3.5, badge_w, 14.0];
     push_chamfered_rect(
         &mut out.over,
@@ -4162,6 +4417,8 @@ pub fn draw_compact_prepared_dock(
     push_chamfered_border(&mut out.over, badge_r, 2.5, 0.85, if rb_active { gold_hi } else { border_teal });
     let badge_lbl = if has_force {
         "[RB] FORCE / ITEMS"
+    } else if has_droid_tech {
+        "[RB] DROID / ITEMS"
     } else {
         "[RB] ITEMS WHEEL"
     };
@@ -4303,7 +4560,7 @@ pub fn draw_compact_prepared_dock(
             }
             Some(WheelSlotBinding::UseableItem(resref)) => {
                 let item = state.resolve_item_entry(resref);
-                let cd = ctx.item_cooldown_remaining_s(item.kind);
+                let cd = ctx.item_cooldown_for_entry(&item.resref, item.kind);
                 let cooling = cd > 0.02;
                 let usable = !ctx.items_blocked && item.count > 0 && !cooling;
                 let ia = if usable { 1.0 } else { 0.34 };
@@ -4326,9 +4583,9 @@ pub fn draw_compact_prepared_dock(
                     push_rect(&mut out.over, [well[0], well[1] + well[3] - sh, well[2], 1.5], amber);
                 }
 
-                // Top-right: button label + live stack count (`X3` emerald or `X0` crimson)
+                // Top-right: button label + live stack count (`X3`/`TECH` emerald or `X0` crimson)
                 draw_text(&mut out.text, &mut out.over, font, slot.label(), r[0] + 28.0, r[1] + 4.5, 8.2, slot_col, 0.14);
-                let qty_str = format!("X{}", item.count);
+                let qty_str = item.qty_badge();
                 let qw = measure_text(font, &qty_str, 7.6, 0.10);
                 draw_text(
                     &mut out.text,
@@ -4429,6 +4686,11 @@ fn draw_procedural_item_glyph(
     let hi = [0.95, 0.99, 1.0, alpha];
     let (cx, cy) = center;
     match kind {
+        UseableItemKind::DroidTech => {
+            push_ring(out, center, r * 0.74, 1.8, col, 6);
+            push_line(out, (cx - r * 0.20, cy - r * 0.56), (cx + r * 0.28, cy - r * 0.04), 2.4, hi);
+            push_line(out, (cx + r * 0.28, cy - r * 0.04), (cx - r * 0.26, cy + r * 0.58), 2.4, hi);
+        }
         UseableItemKind::Medpac => {
             push_rect(out, [cx - r * 0.24, cy - r * 0.74, r * 0.48, r * 1.48], col);
             push_rect(out, [cx - r * 0.74, cy - r * 0.24, r * 1.48, r * 0.48], col);
@@ -5664,6 +5926,133 @@ mod tests {
     }
 
     #[test]
+    fn droid_tech_unlimited_per_resref_cooldown_and_canonical_autofill() {
+        let mut fw = ForceWheelState::new();
+        fw.set_hold_threshold_ms(RB_HOLD_ARM_THRESHOLD_DEFAULT_MS);
+        let droid_items = vec![
+            UseableItemEntry {
+                resref: "pr_droid_tech_0".to_string(),
+                name: "SHOCK ARM (ION STUN)".to_string(),
+                short_name: "SHOCK ARM".to_string(),
+                dock_short_name: "SHOCK".to_string(),
+                icon_resref: "ii_drdutldev_002".to_string(),
+                kind: UseableItemKind::DroidTech,
+                count: UNLIMITED_ITEM_COUNT,
+            },
+            UseableItemEntry {
+                resref: "pr_droid_tech_1".to_string(),
+                name: "FLAMETHROWER (BURN)".to_string(),
+                short_name: "FLAME".to_string(),
+                dock_short_name: "FLAME".to_string(),
+                icon_resref: "ii_drdutldev_003".to_string(),
+                kind: UseableItemKind::DroidTech,
+                count: UNLIMITED_ITEM_COUNT,
+            },
+            UseableItemEntry {
+                resref: "pr_droid_tech_2".to_string(),
+                name: "SHIELD OVERDRIVE".to_string(),
+                short_name: "OVERDRV".to_string(),
+                dock_short_name: "SHLD".to_string(),
+                icon_resref: "ii_drdshld_001".to_string(),
+                kind: UseableItemKind::DroidTech,
+                count: UNLIMITED_ITEM_COUNT,
+            },
+            UseableItemEntry {
+                resref: "pr_droid_tech_3".to_string(),
+                name: "SELF-REPAIR PROTOCOL".to_string(),
+                short_name: "SELF RPR".to_string(),
+                dock_short_name: "REPR".to_string(),
+                icon_resref: "ii_drdrepeqp_001".to_string(),
+                kind: UseableItemKind::DroidTech,
+                count: UNLIMITED_ITEM_COUNT,
+            },
+            UseableItemEntry {
+                resref: "g_i_drdrepeqp001".to_string(),
+                name: "REPAIR KIT".to_string(),
+                short_name: "REPAIR".to_string(),
+                dock_short_name: "REPAIR".to_string(),
+                icon_resref: "ii_drdrepeqp_001".to_string(),
+                kind: UseableItemKind::RepairKit,
+                count: 3,
+            },
+        ];
+        fw.sync_known_powers_and_items(&[], &droid_items);
+        assert_eq!(fw.active_page(), ForceWheelPage::UseableItems);
+        // Canonical droid chord mapping: X=Shock, Y=Flame, A=Overdrive, B=Self-Repair, LT=Repair Kit!
+        assert_eq!(
+            fw.prepared_bindings()[PreparedSlot::X.index()],
+            Some(WheelSlotBinding::UseableItem("pr_droid_tech_0".to_string()))
+        );
+        assert_eq!(
+            fw.prepared_bindings()[PreparedSlot::Y.index()],
+            Some(WheelSlotBinding::UseableItem("pr_droid_tech_1".to_string()))
+        );
+        assert_eq!(
+            fw.prepared_bindings()[PreparedSlot::A.index()],
+            Some(WheelSlotBinding::UseableItem("pr_droid_tech_2".to_string()))
+        );
+        assert_eq!(
+            fw.prepared_bindings()[PreparedSlot::B.index()],
+            Some(WheelSlotBinding::UseableItem("pr_droid_tech_3".to_string()))
+        );
+        assert_eq!(
+            fw.prepared_bindings()[PreparedSlot::Lt.index()],
+            Some(WheelSlotBinding::UseableItem("g_i_drdrepeqp001".to_string()))
+        );
+        assert_eq!(fw.resolve_item_entry("pr_droid_tech_0").qty_badge(), "TECH");
+
+        // Trigger Shock Arm -> emits UsePreparedItem WITHOUT decrementing UNLIMITED_ITEM_COUNT!
+        let mut ctx = ForceWheelCastContext {
+            force_blocked: true,
+            items_blocked: false,
+            ..ForceWheelCastContext::default()
+        };
+        let _ = fw.step_pad(&pad_rb(), 0.05, &ctx);
+        let mut use_x = pad_rb();
+        use_x.buttons |= 1 << pad_btn::X;
+        let out_x = fw.step_pad(&use_x, 0.05, &ctx);
+        assert!(out_x.actions.contains(&ForceWheelAction::UsePreparedItem {
+            slot: PreparedSlot::X,
+            resref: "pr_droid_tech_0".to_string(),
+            kind: UseableItemKind::DroidTech,
+            remaining_after: UNLIMITED_ITEM_COUNT,
+        }));
+        assert_eq!(fw.resolve_item_count("pr_droid_tech_0"), UNLIMITED_ITEM_COUNT);
+
+        // Per-resref CD on Shock Arm blocks ONLY Shock Arm while Flamethrower (Y) still fires!
+        ctx.item_resref_cooldowns
+            .insert("pr_droid_tech_0".to_string(), 5.5);
+        let _ = fw.step_pad(&pad_rb(), 0.05, &ctx);
+        let deny_x = fw.step_pad(&use_x, 0.05, &ctx);
+        assert!(deny_x.actions.iter().any(|a| matches!(
+            a,
+            ForceWheelAction::CastDenied {
+                slot: PreparedSlot::X,
+                reason: CastDenyReason::OnCooldown { .. },
+                ..
+            }
+        )));
+        let _ = fw.step_pad(&pad_rb(), 0.05, &ctx);
+        let mut use_y = pad_rb();
+        use_y.buttons |= 1 << pad_btn::Y;
+        let out_y = fw.step_pad(&use_y, 0.05, &ctx);
+        assert!(out_y.actions.contains(&ForceWheelAction::UsePreparedItem {
+            slot: PreparedSlot::Y,
+            resref: "pr_droid_tech_1".to_string(),
+            kind: UseableItemKind::DroidTech,
+            remaining_after: UNLIMITED_ITEM_COUNT,
+        }));
+
+        // Compact dock renders cleanly with `[RB] DROID / ITEMS` header & finite geometry!
+        let mut bufs = WheelDrawBuffers::default();
+        draw_compact_prepared_dock(&fw, &ctx, COMPACT_DOCK_DEFAULT_ORIGIN, None, None, &mut bufs);
+        assert!(bufs.total_vertices() > 500);
+        for v in bufs.under.iter().chain(&bufs.icons).chain(&bufs.over).chain(&bufs.text) {
+            assert!(v.pos[0].is_finite() && v.pos[1].is_finite());
+        }
+    }
+
+    #[test]
     fn fp_cost_cooldown_and_blocked_validation() {
         let mut fw = ForceWheelState::new();
         fw.sync_known_powers(&sample_exile_powers());
@@ -5831,6 +6220,60 @@ mod tests {
             load_prepared_slots_from_globals(&restored),
             Some((fw_loaded.prepared_bindings().clone(), ForceWheelPage::UseableItems)),
         );
+
+        // 4. Multi-member sticky `PR_FW_LOADOUT` codec (`Exile + Kreia + Atton + T3-M4`)
+        //    with full GFF round-trip, legacy single-Exile compat, AND Peragus Prologue `"-;t3m4=..."`!
+        let mut comp_map = BTreeMap::new();
+        let kreia_entry: WheelLoadoutEntry = (
+            [
+                Some(WheelSlotBinding::ForcePower(269)),
+                Some(WheelSlotBinding::ForcePower(35)),
+                Some(WheelSlotBinding::ForcePower(9)),
+                Some(WheelSlotBinding::ForcePower(28)),
+                Some(WheelSlotBinding::ForcePower(37)),
+                Some(WheelSlotBinding::ForcePower(26)),
+            ],
+            ForceWheelPage::ForceSupport,
+        );
+        let atton_entry: WheelLoadoutEntry = (
+            [
+                Some(WheelSlotBinding::UseableItem("g_w_iongren01".to_string())),
+                Some(WheelSlotBinding::UseableItem("g_i_adrnaline01".to_string())),
+                Some(WheelSlotBinding::UseableItem("a_shield_01".to_string())),
+                Some(WheelSlotBinding::UseableItem("g_i_medeqpmnt01".to_string())),
+                Some(WheelSlotBinding::UseableItem("g_i_trapkit02".to_string())),
+                None,
+            ],
+            ForceWheelPage::UseableItems,
+        );
+        comp_map.insert("kreia".to_string(), kreia_entry.clone());
+        comp_map.insert("atton".to_string(), atton_entry.clone());
+
+        let exile_entry: WheelLoadoutEntry = (
+            fw_loaded.prepared_bindings().clone(),
+            ForceWheelPage::ForceAttack,
+        );
+        assert!(save_party_loadouts_to_globals(
+            &mut restored,
+            Some(&exile_entry),
+            &comp_map,
+        ));
+        let multi_gff = tsl_world::save::globals::write_table(&restored);
+        let mut multi_rt = tsl_world::save::globals::new_table();
+        assert!(tsl_world::save::globals::load(&mut multi_rt, &multi_gff).expect("GFF parse").clean());
+        let (rt_exile, rt_comps) = load_party_loadouts_from_globals(&multi_rt);
+        assert_eq!(rt_exile, Some(exile_entry.clone()));
+        assert_eq!(rt_comps.get("kreia"), Some(&kreia_entry));
+        assert_eq!(rt_comps.get("atton"), Some(&atton_entry));
+        assert_eq!(load_prepared_slots_from_globals(&multi_rt), Some(exile_entry));
+
+        let mut prologue_comps = BTreeMap::new();
+        prologue_comps.insert("t3m4".to_string(), atton_entry.clone());
+        let prologue_str = encode_party_loadouts_global_string(None, &prologue_comps);
+        assert!(prologue_str.starts_with("-;t3m4=") && prologue_str.is_ascii());
+        let (pro_exile, pro_comps) = decode_party_loadouts_global_string(&prologue_str);
+        assert!(pro_exile.is_none());
+        assert_eq!(pro_comps.get("t3m4"), Some(&atton_entry));
     }
 
     #[test]
@@ -6078,6 +6521,11 @@ mod tests {
             );
         }
         for sample_resref in [
+            "pr_droid_tech_0",
+            "pr_droid_tech_1",
+            "pr_droid_tech_2",
+            "pr_droid_tech_3",
+            "arena_energy_shield",
             "g_i_medeqpmnt01",
             "g_i_medeqpmnt02",
             "g_i_medeqpmnt03",

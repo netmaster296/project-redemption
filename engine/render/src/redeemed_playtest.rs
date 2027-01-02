@@ -8570,8 +8570,13 @@ pub struct RedeemedPlaytest {
     pending_telos_creature_stuns: Vec<tsl_render::window::RedeemedCreatureStunEvent>,
     /// Live Hold-`RB` Radial Force & Useable Items Wheel + 6-button hotkey dock (`force_wheel.rs`).
     force_wheel: tsl_render::force_wheel::ForceWheelState,
-    force_wheel_per_pc: HashMap<
-        u32,
+    /// Stable canonical member key (`"exile"`, `"kreia"`, `"atton"`, `"t3m4"`, ...) of the PC
+    /// currently loaded in `self.force_wheel`.
+    force_wheel_active_member_key: Option<String>,
+    /// Sticky per-party-member wheel loadouts keyed by canonical member key (persisted across
+    /// party swaps, module transitions, and Save+Load inside `PR_FW_LOADOUT`, 0 new globals!).
+    force_wheel_per_member: std::collections::BTreeMap<
+        String,
         (
             [Option<tsl_render::force_wheel::WheelSlotBinding>; 6],
             tsl_render::force_wheel::ForceWheelPage,
@@ -8645,8 +8650,8 @@ pub struct RedeemedPlaytest {
     pending_medpac_use: Option<String>,
     /// Queued real inventory mine resref drained by `PlaytestHook::take_mine_use_request`.
     pending_mine_use: Option<String>,
-    /// Queued real inventory grenade resref drained by `PlaytestHook::take_grenade_use_request`.
-    pending_grenade_use: Option<String>,
+    /// Queued real inventory grenade / wrist-rocket resrefs drained by `PlaytestHook::take_grenade_use_request`.
+    pending_grenade_uses: std::collections::VecDeque<String>,
     /// Queued Mandalore implant switch (`1..=4`) drained by `PlaytestHook::take_mandalore_implant_request`.
     pending_mandalore_implant: Option<i8>,
     /// Queued equipped-shield charge consumption slot bitmasks (`0x80`/`0x100`) drained to `tsl-sim`.
@@ -8663,6 +8668,9 @@ pub struct RedeemedPlaytest {
     equipped_shield_max_hp: i32,
     equipped_shield_charges: u32,
     equipped_shield_absorbs_melee: bool,
+    /// Remaining active duration (s) when a shield's final charge (`1 -> 0`) is live on the PC,
+    /// preserving full energy/melee absorb & VFX even after sim removes the depleted armband.
+    equipped_shield_final_charge_s: f32,
     /// Brief grace window preventing duplicate `tsl-sim` OnDeath script blast damage right after
     /// Redeemed already resolved a Maintenance Droid death explosion against the player.
     recent_droid_blast_grace_s: f32,
@@ -8694,8 +8702,11 @@ pub struct RedeemedPlaytest {
     sim_wrist_launcher_equipped: bool,
     /// Real party inventory Wrist Launcher rockets/darts (`baseitems.2da` row `92`).
     sim_rocket_items: Vec<(String, String, String, u32)>,
-    /// Session-local consumed rocket counts per resref so rocket stacks decrement honestly across snapshot refreshes.
+    /// Session-local pending consumed rocket counts per resref reconciled against live sim deltas
+    /// so Wrist Launcher rockets never refill on party switch and never double-decrement once drained.
     consumed_rocket_counts: HashMap<String, u32>,
+    /// Most recent raw `snap.pc_rocket_items` stack counts per resref for exact delta reconciliation.
+    last_raw_sim_rockets: HashMap<String, u32>,
     /// Live Force-thrown spinning lightsabers in flight (`rk_ls_throw` / `throwsab`).
     pub(crate) active_thrown_sabers: Vec<ActiveThrownSaber>,
     /// Cooldown (seconds) between Force Throw Lightsaber casts.
@@ -8875,6 +8886,7 @@ pub struct RedeemedPlaytest {
     rb_press_at: Option<Instant>,
     rb_power_used: bool,
     v_wheel_held: bool,
+    backquote_wheel_held: bool,
     pad_prev: PadFrame,
     pad_live: Option<PadFrame>,
     pad_name: String,
@@ -13286,7 +13298,8 @@ impl RedeemedPlaytest {
             pending_telos_force_pushes: Vec::new(),
             pending_telos_creature_stuns: Vec::new(),
             force_wheel: tsl_render::force_wheel::ForceWheelState::new(),
-            force_wheel_per_pc: HashMap::new(),
+            force_wheel_active_member_key: None,
+            force_wheel_per_member: std::collections::BTreeMap::new(),
             force_wheel_globals_dirty: false,
             force_wheel_last_pad_at: None,
             telos_live: tsl_render::window::TelosLiveHudContext::default(),
@@ -13327,7 +13340,7 @@ impl RedeemedPlaytest {
             pending_vanilla_bark: None,
             pending_medpac_use: None,
             pending_mine_use: None,
-            pending_grenade_use: None,
+            pending_grenade_uses: std::collections::VecDeque::new(),
             pending_mandalore_implant: None,
             pending_shield_charge_consumes: Vec::new(),
             pending_break_stealth: false,
@@ -13340,6 +13353,7 @@ impl RedeemedPlaytest {
             equipped_shield_max_hp: 0,
             equipped_shield_charges: 0,
             equipped_shield_absorbs_melee: false,
+            equipped_shield_final_charge_s: 0.0,
             recent_droid_blast_grace_s: 0.0,
             droid_blast_depth: 0,
             character_buffs: HashMap::new(),
@@ -13356,6 +13370,7 @@ impl RedeemedPlaytest {
             sim_wrist_launcher_equipped: false,
             sim_rocket_items: Vec::new(),
             consumed_rocket_counts: HashMap::new(),
+            last_raw_sim_rockets: HashMap::new(),
             active_thrown_sabers: Vec::new(),
             throw_saber_cd_s: 0.0,
             active_wrist_rockets: Vec::new(),
@@ -13464,6 +13479,7 @@ impl RedeemedPlaytest {
             rb_press_at: None,
             rb_power_used: false,
             v_wheel_held: false,
+            backquote_wheel_held: false,
             pad_prev: PadFrame::default(),
             pad_live: None,
             pad_name: String::new(),
@@ -13517,6 +13533,7 @@ impl RedeemedPlaytest {
         // outdoor Dantooine Arena sandbox so corridor ceilings never trigger camera collision jitter!
         if !this.arena_weapon_pool.is_empty() {
             configure_combat_camera(scene, play);
+            this.sync_arena_force_wheel();
         }
         play.follow.clear_target();
         play.follow_input.target_position = None;
@@ -15625,13 +15642,22 @@ impl RedeemedPlaytest {
                     self.pending_clear_buff_vfx_inst = self.last_player_inst;
                     self.speed_aura_active = false;
                 }
-                self.force_wheel_per_pc
-                    .insert(old_id, self.force_wheel.save_loadout_snapshot());
+                if let Some(old_key) = self.force_wheel_active_member_key.clone()
+                    && (self.force_wheel.is_initialized_loadout()
+                        || self.force_wheel.has_any_bound_slots())
+                {
+                    self.force_wheel_per_member
+                        .insert(old_key, self.force_wheel.save_loadout_snapshot());
+                }
             }
             let incoming = self.character_buffs.remove(&snap.pc_id).unwrap_or_default();
             self.restore_character_buffs(incoming);
-            self.force_wheel.force_close();
-            if let Some((slots, page, init)) = self.force_wheel_per_pc.get(&snap.pc_id).cloned() {
+            self.equipped_shield_final_charge_s = 0.0;
+            self.close_force_wheel_cleanly();
+            let incoming_member_key = self.member_key_for_snap(snap);
+            if let Some((slots, page, init)) =
+                self.force_wheel_per_member.get(&incoming_member_key).cloned()
+            {
                 self.force_wheel.restore_loadout_snapshot(slots, page, init);
             } else {
                 self.force_wheel.restore_loadout_snapshot(
@@ -15640,6 +15666,7 @@ impl RedeemedPlaytest {
                     false,
                 );
             }
+            self.force_wheel_active_member_key = Some(incoming_member_key);
 
             self.last_synced_pc_id = Some(snap.pc_id);
             self.manual_build_override = false;
@@ -15654,6 +15681,7 @@ impl RedeemedPlaytest {
             // while switching onto a living companion (`current_hp > 0`) resumes combat seamlessly!
             if snap.current_hp <= 0 {
                 self.player_dead = true;
+                self.close_force_wheel_cleanly();
                 self.player_death_timer_s = 1.0;
                 self.stats.hp = 0.0;
                 self.last_synced_sim_hp = Some(snap.current_hp);
@@ -15709,8 +15737,34 @@ impl RedeemedPlaytest {
             self.sim_mine_items = snap.pc_mine_items.clone();
             self.sim_grenade_items = snap.pc_grenade_items.clone();
             self.sim_wrist_launcher_equipped = snap.pc_wrist_launcher_equipped;
-            if pc_changed {
-                self.consumed_rocket_counts.clear();
+            // Reconcile pending local rocket consumes against real `server.party.items` deltas
+            // WITHOUT clearing on `pc_changed` (preventing infinite Mira rockets across party swaps
+            // AND preventing double-decrement once `PlayUi::consume_grenade_item` removes the rocket!).
+            let mut next_raw_rockets: HashMap<String, u32> = HashMap::new();
+            for (r, _, _, cnt) in &snap.pc_rocket_items {
+                *next_raw_rockets.entry(r.clone()).or_insert(0) += *cnt;
+            }
+            for (r, &cur_cnt) in &next_raw_rockets {
+                if let Some(&prev_cnt) = self.last_raw_sim_rockets.get(r)
+                    && cur_cnt < prev_cnt
+                {
+                    let sim_consumed = prev_cnt - cur_cnt;
+                    if let Some(local_spent) = self.consumed_rocket_counts.get_mut(r) {
+                        *local_spent = local_spent.saturating_sub(sim_consumed);
+                        if *local_spent == 0 {
+                            self.consumed_rocket_counts.remove(r);
+                        }
+                    }
+                }
+                self.last_raw_sim_rockets.insert(r.clone(), cur_cnt);
+            }
+            if !pc_changed {
+                // Only prune depleted resrefs on same-PC refresh so switching to a companion whose
+                // snapshot omits rockets never resets Mira's spent rocket counter!
+                self.last_raw_sim_rockets
+                    .retain(|r, _| next_raw_rockets.contains_key(r));
+                self.consumed_rocket_counts
+                    .retain(|r, spent| *spent > 0 && next_raw_rockets.contains_key(r));
             }
             self.sim_rocket_items = snap
                 .pc_rocket_items
@@ -15805,6 +15859,7 @@ impl RedeemedPlaytest {
                     self.equipped_shield_hp = sh.absorb_per_charge.max(1);
                     self.equipped_shield_charges = sh.charges;
                     self.equipped_shield_absorbs_melee = sh.absorbs_melee;
+                    self.equipped_shield_final_charge_s = 0.0;
                 } else if self.pending_shield_charge_consumes.is_empty() {
                     self.equipped_shield_charges = sh.charges;
                     self.equipped_shield_name = sh.name.clone();
@@ -15814,10 +15869,13 @@ impl RedeemedPlaytest {
                 self.equipped_shield_slot = None;
                 self.equipped_shield_resref.clear();
                 self.equipped_shield_name.clear();
-                self.equipped_shield_hp = 0;
-                self.equipped_shield_max_hp = 0;
                 self.equipped_shield_charges = 0;
-                self.equipped_shield_absorbs_melee = false;
+                if self.equipped_shield_final_charge_s <= 0.0 || self.equipped_shield_hp <= 0 {
+                    self.equipped_shield_hp = 0;
+                    self.equipped_shield_max_hp = 0;
+                    self.equipped_shield_absorbs_melee = false;
+                    self.equipped_shield_final_charge_s = 0.0;
+                }
             }
         }
         if snap.pc_ac > 0 {
@@ -15892,6 +15950,9 @@ impl RedeemedPlaytest {
         }
 
         if bare_arena_standin {
+            if self.force_wheel.has_any_wedges() {
+                self.sync_force_wheel_useable_items();
+            }
             self.sync_menu_campaign_state();
             return;
         }
@@ -16085,9 +16146,22 @@ impl RedeemedPlaytest {
             } else {
                 snap.known_powers.clone()
             };
+            let active_key = self.member_key_for_snap(snap);
+            if self.force_wheel_active_member_key.as_deref() != Some(active_key.as_str()) {
+                if let Some((slots, page, init)) =
+                    self.force_wheel_per_member.get(&active_key).cloned()
+                {
+                    self.force_wheel.restore_loadout_snapshot(slots, page, init);
+                }
+                self.force_wheel_active_member_key = Some(active_key.clone());
+            }
             let useable_items = self.collect_force_wheel_useable_items();
             self.force_wheel
                 .sync_known_powers_and_items(&self.campaign_raw_known_powers, &useable_items);
+            if self.force_wheel.is_initialized_loadout() || self.force_wheel.has_any_bound_slots() {
+                self.force_wheel_per_member
+                    .insert(active_key, self.force_wheel.save_loadout_snapshot());
+            }
             for p in ForcePower::ALL {
                 let learned = known_tiers[p.index()];
                 self.stats.force_tiers.set_tier(p, learned.max(1));
@@ -16131,6 +16205,7 @@ impl RedeemedPlaytest {
                     // Never clamp a downed party member's `0 HP` up to `1.0` when switching onto them!
                     self.stats.hp = 0.0;
                     self.player_dead = true;
+                    self.close_force_wheel_cleanly();
                 } else {
                     self.stats.hp = (snap.current_hp as f32).clamp(1.0, self.stats.max_hp);
                 }
@@ -17945,28 +18020,46 @@ impl RedeemedPlaytest {
         let mut remaining = raw_dmg;
         let mut total_absorbed = 0;
 
-        if self.equipped_shield_hp > 0 && self.equipped_shield_charges > 0 {
+        if self.equipped_shield_hp > 0
+            && (self.equipped_shield_charges > 0 || self.equipped_shield_final_charge_s > 0.0)
+        {
             let mut layer_recharged = false;
             let mut shield_broken = false;
-            while remaining > 0 && self.equipped_shield_hp > 0 && self.equipped_shield_charges > 0 {
+            while remaining > 0
+                && self.equipped_shield_hp > 0
+                && (self.equipped_shield_charges > 0 || self.equipped_shield_final_charge_s > 0.0)
+            {
                 let take = remaining.min(self.equipped_shield_hp);
                 self.equipped_shield_hp -= take;
                 remaining -= take;
                 total_absorbed += take;
 
                 if self.equipped_shield_hp <= 0 {
-                    if let Some(slot) = self.equipped_shield_slot {
-                        self.pending_shield_charge_consumes.push(slot);
-                    }
-                    self.equipped_shield_charges = self.equipped_shield_charges.saturating_sub(1);
                     if self.equipped_shield_charges > 0 {
-                        self.equipped_shield_hp = self.equipped_shield_max_hp.max(1);
-                        layer_recharged = true;
+                        if let Some(slot) = self.equipped_shield_slot {
+                            self.pending_shield_charge_consumes.push(slot);
+                        }
+                        self.equipped_shield_charges = self.equipped_shield_charges.saturating_sub(1);
+                        if self.equipped_shield_charges > 0 {
+                            self.equipped_shield_hp = self.equipped_shield_max_hp.max(1);
+                            layer_recharged = true;
+                        } else {
+                            self.equipped_shield_hp = 0;
+                            self.equipped_shield_max_hp = 0;
+                            self.equipped_shield_slot = None;
+                            self.equipped_shield_resref.clear();
+                            self.equipped_shield_absorbs_melee = false;
+                            self.equipped_shield_final_charge_s = 0.0;
+                            shield_broken = true;
+                        }
                     } else {
+                        // Active final charge (`1 -> 0` already consumed at activation) broke!
                         self.equipped_shield_hp = 0;
                         self.equipped_shield_max_hp = 0;
                         self.equipped_shield_slot = None;
                         self.equipped_shield_resref.clear();
+                        self.equipped_shield_absorbs_melee = false;
+                        self.equipped_shield_final_charge_s = 0.0;
                         shield_broken = true;
                     }
                 }
@@ -18054,7 +18147,7 @@ impl RedeemedPlaytest {
             });
         }
         let want_vfx = if self.equipped_shield_hp > 0
-            && self.equipped_shield_charges > 0
+            && (self.equipped_shield_charges > 0 || self.equipped_shield_final_charge_s > 0.0)
             && !self.player_dead
         {
             Some(self.equipped_shield_vfx_id)
@@ -24461,6 +24554,7 @@ impl RedeemedPlaytest {
             return;
         }
         self.player_dead = true;
+        self.close_force_wheel_cleanly();
         self.player_death_timer_s = 0.0;
         self.player_knockdown_s = 0.0;
         self.player_insanity_stagger_s = 0.0;
@@ -29069,7 +29163,12 @@ impl RedeemedPlaytest {
         scene: &mut Scene,
         mut play: Option<&mut Play>,
     ) -> bool {
-        if self.player_dead {
+        if self.player_dead
+            || self.player_knockdown_s > 0.0
+            || self.player_echo_stagger_s > 0.0
+            || self.unarmed_ring_bout
+            || self.telos_live.speeder_mounted
+        {
             return false;
         }
         let (player_pos, player_inst) = play
@@ -29273,7 +29372,12 @@ impl RedeemedPlaytest {
         scene: &mut Scene,
         play: Option<&mut Play>,
     ) -> bool {
-        if self.player_dead {
+        if self.player_dead
+            || self.player_knockdown_s > 0.0
+            || self.player_echo_stagger_s > 0.0
+            || self.unarmed_ring_bout
+            || self.telos_live.speeder_mounted
+        {
             return false;
         }
         let player_pos = play.as_deref().map_or(self.controller.position(), |p| p.player.pos);
@@ -29525,7 +29629,12 @@ impl RedeemedPlaytest {
         scene: &mut Scene,
         mut play: Option<&mut Play>,
     ) -> bool {
-        if self.player_dead || self.player_knockdown_s > 0.0 || self.player_echo_stagger_s > 0.0 {
+        if self.player_dead
+            || self.player_knockdown_s > 0.0
+            || self.player_echo_stagger_s > 0.0
+            || self.unarmed_ring_bout
+            || self.telos_live.speeder_mounted
+        {
             return false;
         }
         if self.grenade_throw_cd_s > 0.02 {
@@ -29544,7 +29653,7 @@ impl RedeemedPlaytest {
             };
             slot.3 = slot.3.saturating_sub(1);
             self.sim_grenade_items.retain(|(_, _, _, cnt)| *cnt > 0);
-            self.pending_grenade_use = Some(resref.to_string());
+            self.pending_grenade_uses.push_back(resref.to_string());
         } else {
             let stock = match resref {
                 "arena_ion_grenade" => &mut self.action_bar.arena_ion_grenade_count,
@@ -30696,7 +30805,12 @@ impl RedeemedPlaytest {
         scene: &mut Scene,
         mut play: Option<&mut Play>,
     ) -> bool {
-        if self.player_dead || self.player_knockdown_s > 0.0 || self.player_echo_stagger_s > 0.0 {
+        if self.player_dead
+            || self.player_knockdown_s > 0.0
+            || self.player_echo_stagger_s > 0.0
+            || self.unarmed_ring_bout
+            || self.telos_live.speeder_mounted
+        {
             return false;
         }
         if self.wrist_rocket_cd_s > 0.02 {
@@ -30720,6 +30834,7 @@ impl RedeemedPlaytest {
             slot.3 = slot.3.saturating_sub(1);
             self.sim_rocket_items.retain(|(_, _, _, cnt)| *cnt > 0);
             *self.consumed_rocket_counts.entry(resref.to_string()).or_insert(0) += 1;
+            self.pending_grenade_uses.push_back(resref.to_string());
         } else {
             if self.action_bar.arena_wrist_rocket_count == 0 {
                 self.show_banner("NO WRIST ROCKETS REMAINING", 1.0);
@@ -31135,14 +31250,341 @@ impl RedeemedPlaytest {
         }
     }
 
-    /// Collects all species-valid owned useable items (Medpacs/Repair Kits, Antidotes, Stims/Adrenals,
-    /// Equipped Energy/Melee Shield charges, Thrown Grenades, Wrist Rockets, and Mines/Traps) for the
-    /// `USEABLE ITEMS` page of the Hold-`RB` Radial Wheel.
+    /// Cleanly closes the Hold-`RB` Radial Wheel and resets both gamepad `RB` and keyboard `` ` ``
+    /// hold latches so dialogue, menus, Free-Look, death, focus-loss, or party switches NEVER leave
+    /// time stuck at `0.20x` slow-mo.
+    fn close_force_wheel_cleanly(&mut self) {
+        self.force_wheel.force_close();
+        self.rb_held = false;
+        self.backquote_wheel_held = false;
+    }
+
+    /// Maps a party member snapshot to a stable canonical lowercase key (`"exile"`, `"kreia"`,
+    /// `"atton"`, `"t3m4"`, `"baodur"`, `"visas"`, `"mira"`, `"hanharr"`, `"handmaiden"`,
+    /// `"disciple"`, `"hk47"`, `"goto"`, `"mandalore"`, `"remote"`) that survives party swaps,
+    /// module transitions, and Save+Load cleanly (even for custom-named Exiles!).
+    fn canonical_party_member_key(
+        is_exile: bool,
+        pc_tag: &str,
+        pc_name: &str,
+        is_droid: bool,
+    ) -> String {
+        if is_exile {
+            return "exile".to_string();
+        }
+        let hay = format!("{} {}", pc_tag.to_ascii_lowercase(), pc_name.to_ascii_lowercase());
+        if hay.contains("kreia") {
+            "kreia".to_string()
+        } else if hay.contains("atton") {
+            "atton".to_string()
+        } else if hay.contains("t3m4") || hay.contains("t3-m4") || hay.contains("t3_m4") {
+            "t3m4".to_string()
+        } else if hay.contains("baodur") || hay.contains("bao-dur") || hay.contains("bao_dur") {
+            "baodur".to_string()
+        } else if hay.contains("visas") {
+            "visas".to_string()
+        } else if hay.contains("mira") {
+            "mira".to_string()
+        } else if hay.contains("hanharr") {
+            "hanharr".to_string()
+        } else if hay.contains("handmaiden") || hay.contains("brianna") {
+            "handmaiden".to_string()
+        } else if hay.contains("disciple") || hay.contains("mikal") {
+            "disciple".to_string()
+        } else if hay.contains("hk47") || hay.contains("hk-47") || hay.contains("hk_47") {
+            "hk47".to_string()
+        } else if hay.contains("g0-t0") || hay.contains("g0t0") || hay.contains("goto") {
+            "goto".to_string()
+        } else if hay.contains("mandalore") || hay.contains("canderous") {
+            "mandalore".to_string()
+        } else if hay.contains("remote") {
+            "remote".to_string()
+        } else if !is_droid {
+            // Custom-named Exile when no companion matched.
+            "exile".to_string()
+        } else {
+            tsl_render::force_wheel::sanitize_member_key(pc_tag)
+                .or_else(|| tsl_render::force_wheel::sanitize_member_key(pc_name))
+                .unwrap_or_else(|| "droid".to_string())
+        }
+    }
+
+    fn member_key_for_snap(&self, snap: &SimPartySnapshot) -> String {
+        let is_droid = snap.pc_is_droid || is_droid_name_hint(&snap.pc_name);
+        let is_mando = !is_droid
+            && (snap.feats.contains(&0xcb)
+                || snap.pc_name.to_ascii_lowercase().contains("mandalore")
+                || snap.pc_name.to_ascii_lowercase().contains("canderous"));
+        let is_exile = !is_droid
+            && !is_mando
+            && (snap.exile_sim_id == Some(snap.pc_id)
+                || (snap.exile_sim_id.is_none() && self.exile_bond_sim_id == Some(snap.pc_id))
+                || snap.pc_name.eq_ignore_ascii_case("exile"));
+        Self::canonical_party_member_key(is_exile, &snap.pc_tag, &snap.pc_name, is_droid)
+    }
+
+    fn current_force_wheel_member_key(&self) -> String {
+        if let Some(ref k) = self.force_wheel_active_member_key {
+            return k.clone();
+        }
+        if !self.has_sim_snapshot {
+            return "exile".to_string();
+        }
+        let is_droid = self.is_playable_droid();
+        let is_exile = !is_droid
+            && !self.player_is_mandalore
+            && (self
+                .exile_bond_sim_id
+                .is_some_and(|eid| Some(eid) == self.last_synced_pc_id)
+                || self.pc_name.eq_ignore_ascii_case("exile"));
+        Self::canonical_party_member_key(is_exile, "", &self.pc_name, is_droid)
+    }
+
+    /// Initializes the Training Arena (`601dan`) Hold-`RB` Radial Wheel with full Arena Force
+    /// powers (for Jedi builds) AND all `action_bar.arena_*_count` useable items (plus live
+    /// `"arena_energy_shield"` and Droid Tech for playable droids).
+    fn sync_arena_force_wheel(&mut self) {
+        let arena_spells: Vec<u16> = if !self.is_playable_droid()
+            && !self.player_is_mandalore
+            && self.build_profile.eligibility().is_jedi()
+        {
+            vec![
+                26, 29, 37, 28, 9, 35, 49, 134, 155, 269, 47, 13, 33, 30, 141, 140,
+            ]
+        } else {
+            Vec::new()
+        };
+        let items = self.collect_force_wheel_useable_items();
+        self.force_wheel
+            .sync_known_powers_and_items(&arena_spells, &items);
+    }
+
+    /// Collects all species-valid owned useable items (plus all 4 Droid Tech abilities for playable
+    /// droids and `action_bar.arena_*_count` items in Training Arena!) for the `USEABLE ITEMS` page
+    /// of the Hold-`RB` Radial Wheel.
     fn collect_force_wheel_useable_items(&self) -> Vec<tsl_render::force_wheel::UseableItemEntry> {
-        use tsl_render::force_wheel::{UseableItemEntry, UseableItemKind};
+        use tsl_render::force_wheel::{UNLIMITED_ITEM_COUNT, UseableItemEntry, UseableItemKind};
 
         let mut out = Vec::new();
         let is_droid = self.is_playable_droid();
+        let in_arena = !self.has_sim_snapshot || self.is_arena_sandbox();
+
+        // 0. Playable Droids (T3-M4, HK-47, G0-T0): include all 4 rechargeable Droid Tech abilities
+        //    so controller players keep instant RB+X/Y/A/B access alongside Repair Kits & ordnance!
+        if is_droid {
+            let droid_modules = [
+                (
+                    "pr_droid_tech_0",
+                    "SHOCK ARM (ION STUN)",
+                    "SHOCK ARM",
+                    "SHOCK",
+                    self.pick_atlas_icon("ii_drdutldev_002", "ip_droidstun"),
+                ),
+                (
+                    "pr_droid_tech_1",
+                    "FLAMETHROWER (BURN)",
+                    "FLAME",
+                    "FLAME",
+                    self.pick_atlas_icon("ii_drdutldev_003", "ip_shock"),
+                ),
+                (
+                    "pr_droid_tech_2",
+                    "SHIELD OVERDRIVE",
+                    "OVERDRV",
+                    "SHLD",
+                    self.pick_atlas_icon("ii_drdshld_001", "ip_shield"),
+                ),
+                (
+                    "pr_droid_tech_3",
+                    "SELF-REPAIR PROTOCOL",
+                    "SELF RPR",
+                    "REPR",
+                    "ii_drdrepeqp_001".to_string(),
+                ),
+            ];
+            for (resref, name, short_name, dock_short_name, icon_resref) in droid_modules {
+                out.push(UseableItemEntry {
+                    resref: resref.to_string(),
+                    name: name.to_string(),
+                    short_name: short_name.to_string(),
+                    dock_short_name: dock_short_name.to_string(),
+                    icon_resref,
+                    kind: UseableItemKind::DroidTech,
+                    count: UNLIMITED_ITEM_COUNT,
+                });
+            }
+        }
+
+        // Training Arena sandbox useable items (`action_bar.arena_*_count` + live `arena_energy_shield`)!
+        if in_arena {
+            if is_droid {
+                if self.action_bar.arena_repair_count > 0 {
+                    out.push(UseableItemEntry {
+                        resref: "arena_repair".to_string(),
+                        name: "REPAIR KIT".to_string(),
+                        short_name: "REPAIR".to_string(),
+                        dock_short_name: "REPAIR".to_string(),
+                        icon_resref: "ii_drdrepeqp_001".to_string(),
+                        kind: UseableItemKind::RepairKit,
+                        count: self.action_bar.arena_repair_count,
+                    });
+                }
+                if self.action_bar.arena_construction_count > 0 {
+                    out.push(UseableItemEntry {
+                        resref: "arena_construction".to_string(),
+                        name: "CONSTRUCTION KIT".to_string(),
+                        short_name: "CONSTRCT".to_string(),
+                        dock_short_name: "CONST".to_string(),
+                        icon_resref: "ii_drdrepeqp_003".to_string(),
+                        kind: UseableItemKind::RepairKit,
+                        count: self.action_bar.arena_construction_count,
+                    });
+                }
+            } else {
+                if self.action_bar.arena_medpac_count > 0 {
+                    out.push(UseableItemEntry {
+                        resref: "arena_medpac".to_string(),
+                        name: "MEDPAC".to_string(),
+                        short_name: "MEDPAC".to_string(),
+                        dock_short_name: "MEDPAC".to_string(),
+                        icon_resref: "ii_medeqpmnt_001".to_string(),
+                        kind: UseableItemKind::Medpac,
+                        count: self.action_bar.arena_medpac_count,
+                    });
+                }
+                if self.action_bar.arena_lifesupport_count > 0 {
+                    out.push(UseableItemEntry {
+                        resref: "arena_lifesupport".to_string(),
+                        name: "LIFE SUPPORT PACK".to_string(),
+                        short_name: "LIFE PK".to_string(),
+                        dock_short_name: "LIFE".to_string(),
+                        icon_resref: "ii_medeqpmnt_003".to_string(),
+                        kind: UseableItemKind::Medpac,
+                        count: self.action_bar.arena_lifesupport_count,
+                    });
+                }
+                if self.action_bar.arena_antidote_count > 0 {
+                    out.push(UseableItemEntry {
+                        resref: "arena_antidote".to_string(),
+                        name: "ANTIDOTE KIT".to_string(),
+                        short_name: "ANTIDOTE".to_string(),
+                        dock_short_name: "ANTID".to_string(),
+                        icon_resref: "ii_medeqpmnt_004".to_string(),
+                        kind: UseableItemKind::Antidote,
+                        count: self.action_bar.arena_antidote_count,
+                    });
+                }
+                if self.action_bar.arena_battle_stim_count > 0 {
+                    out.push(UseableItemEntry {
+                        resref: "arena_battle_stim".to_string(),
+                        name: "BATTLE STIMULANT".to_string(),
+                        short_name: "BTL STM".to_string(),
+                        dock_short_name: "B.STIM".to_string(),
+                        icon_resref: "ii_adrnaline_001".to_string(),
+                        kind: UseableItemKind::Stim,
+                        count: self.action_bar.arena_battle_stim_count,
+                    });
+                }
+                if self.action_bar.arena_alacrity_stim_count > 0 {
+                    out.push(UseableItemEntry {
+                        resref: "arena_alacrity_stim".to_string(),
+                        name: "HYPER-ADRENAL ALACRITY".to_string(),
+                        short_name: "ALACRIT".to_string(),
+                        dock_short_name: "ALACR".to_string(),
+                        icon_resref: "ii_adrnaline_001".to_string(),
+                        kind: UseableItemKind::Stim,
+                        count: self.action_bar.arena_alacrity_stim_count,
+                    });
+                }
+                out.push(UseableItemEntry {
+                    resref: "arena_energy_shield".to_string(),
+                    name: "ENERGY SHIELD".to_string(),
+                    short_name: "SHIELD".to_string(),
+                    dock_short_name: "SHIELD".to_string(),
+                    icon_resref: self.pick_atlas_icon("ii_frarmbnds_001", "ii_drdshld_001"),
+                    kind: UseableItemKind::EnergyShield,
+                    count: UNLIMITED_ITEM_COUNT,
+                });
+            }
+            if self.action_bar.arena_ion_grenade_count > 0 {
+                out.push(UseableItemEntry {
+                    resref: "arena_ion_grenade".to_string(),
+                    name: "ION GRENADE".to_string(),
+                    short_name: "ION GRN".to_string(),
+                    dock_short_name: "ION".to_string(),
+                    icon_resref: "iw_iongren_001".to_string(),
+                    kind: UseableItemKind::Grenade,
+                    count: self.action_bar.arena_ion_grenade_count,
+                });
+            }
+            if self.action_bar.arena_frag_grenade_count > 0 {
+                out.push(UseableItemEntry {
+                    resref: "arena_frag_grenade".to_string(),
+                    name: "FRAG GRENADE".to_string(),
+                    short_name: "FRAG GRN".to_string(),
+                    dock_short_name: "FRAG".to_string(),
+                    icon_resref: "iw_fraggren_001".to_string(),
+                    kind: UseableItemKind::Grenade,
+                    count: self.action_bar.arena_frag_grenade_count,
+                });
+            }
+            if self.action_bar.arena_thermal_grenade_count > 0 {
+                out.push(UseableItemEntry {
+                    resref: "arena_thermal_grenade".to_string(),
+                    name: "THERMAL DETONATOR".to_string(),
+                    short_name: "THERMAL".to_string(),
+                    dock_short_name: "THERM".to_string(),
+                    icon_resref: "iw_thermdet_001".to_string(),
+                    kind: UseableItemKind::Grenade,
+                    count: self.action_bar.arena_thermal_grenade_count,
+                });
+            }
+            if !is_droid && self.action_bar.arena_wrist_rocket_count > 0 {
+                out.push(UseableItemEntry {
+                    resref: "arena_wrist_rocket".to_string(),
+                    name: "PLASMA WRIST ROCKET".to_string(),
+                    short_name: "PLSM RKT".to_string(),
+                    dock_short_name: "ROCKET".to_string(),
+                    icon_resref: "iw_rocket_001".to_string(),
+                    kind: UseableItemKind::WristRocket,
+                    count: self.action_bar.arena_wrist_rocket_count,
+                });
+            }
+            if self.action_bar.arena_frag_mine_count > 0 {
+                out.push(UseableItemEntry {
+                    resref: "arena_frag_mine".to_string(),
+                    name: "FRAG MINE".to_string(),
+                    short_name: "FRAG MN".to_string(),
+                    dock_short_name: "F.MINE".to_string(),
+                    icon_resref: "ii_trapkit_001".to_string(),
+                    kind: UseableItemKind::Mine,
+                    count: self.action_bar.arena_frag_mine_count,
+                });
+            }
+            if self.action_bar.arena_plasma_mine_count > 0 {
+                out.push(UseableItemEntry {
+                    resref: "arena_plasma_mine".to_string(),
+                    name: "PLASMA MINE".to_string(),
+                    short_name: "PLSM MN".to_string(),
+                    dock_short_name: "P.MINE".to_string(),
+                    icon_resref: "ii_trapkit_003".to_string(),
+                    kind: UseableItemKind::Mine,
+                    count: self.action_bar.arena_plasma_mine_count,
+                });
+            }
+            if self.action_bar.arena_flash_mine_count > 0 {
+                out.push(UseableItemEntry {
+                    resref: "arena_flash_mine".to_string(),
+                    name: "FLASH MINE".to_string(),
+                    short_name: "FLSH MN".to_string(),
+                    dock_short_name: "FLASH".to_string(),
+                    icon_resref: "ii_trapkit_002".to_string(),
+                    kind: UseableItemKind::Mine,
+                    count: self.action_bar.arena_flash_mine_count,
+                });
+            }
+            return out;
+        }
 
         // 1. Species-aware Medpacs / Antidotes / Stims (organic) or Repair / Construction Kits (droid)
         for (resref, name, icon_resref, count) in &self.sim_medical_items {
@@ -31338,14 +31780,20 @@ impl RedeemedPlaytest {
     }
 
     /// Activates/recharges the equipped Energy or Melee Shield from a `Hold RB` hotkey, consuming
-    /// 1 real charge via `pending_shield_charge_consumes` and refreshing full barrier absorption!
+    /// 1 real charge via `pending_shield_charge_consumes` ONLY when damaged/depleted, and preserving
+    /// full Melee Shield absorption & VFX even on the final charge (`1 -> 0`)!
     fn activate_equipped_shield_action_item(
         &mut self,
         resref: &str,
         scene: &mut Scene,
         play: Option<&mut Play>,
     ) -> bool {
-        if self.player_dead {
+        if self.player_dead
+            || self.player_knockdown_s > 0.0
+            || self.player_echo_stagger_s > 0.0
+            || self.unarmed_ring_bout
+            || self.telos_live.speeder_mounted
+        {
             return false;
         }
         if resref == "arena_energy_shield" {
@@ -31357,19 +31805,30 @@ impl RedeemedPlaytest {
         if !self.equipped_shield_resref.eq_ignore_ascii_case(resref) || self.equipped_shield_charges == 0 {
             return false;
         }
+        let absorb = self.equipped_shield_max_hp.max(30);
+        if self.equipped_shield_hp >= absorb {
+            self.show_banner(
+                format!(
+                    "SHIELD ALREADY AT FULL CAPACITY ({}/{})",
+                    self.equipped_shield_hp, absorb
+                ),
+                1.2,
+            );
+            return false;
+        }
         let (player_pos, player_inst) = play
             .as_deref()
             .map_or((self.controller.position(), None), |p| (p.player.pos, p.instance));
         self.pending_shield_charge_consumes.push(equip_slot);
         self.equipped_shield_charges = self.equipped_shield_charges.saturating_sub(1);
-        let absorb = self.equipped_shield_max_hp.max(30);
-        if self.equipped_shield_charges > 0 {
-            self.equipped_shield_hp = absorb;
+        self.equipped_shield_hp = absorb;
+        self.equipped_shield_max_hp = absorb;
+        if self.equipped_shield_charges == 0 {
+            // Final charge (`1 -> 0`) stays live on `equipped_shield_hp` with `equipped_shield_absorbs_melee`
+            // intact for 30s (or until shattered) even after sim removes the depleted armband!
+            self.equipped_shield_final_charge_s = 30.0;
         } else {
-            // Final charge spent: keep active deflector protection for 30s while equipped charges hits x0!
-            self.equipped_shield_hp = 0;
-            self.tech_loadout.shield_remaining_s = self.tech_loadout.shield_remaining_s.max(30.0);
-            self.tech_loadout.shield_hp_remaining = self.tech_loadout.shield_hp_remaining.max(absorb);
+            self.equipped_shield_final_charge_s = 0.0;
         }
         if let Some(pi) = player_inst {
             let _ = scene.add_visual_effect(&VfxRequest {
@@ -31403,8 +31862,8 @@ impl RedeemedPlaytest {
         true
     }
 
-    /// Executes a useable item bound on the `Hold RB` Radial Wheel through the live playtest/sim
-    /// consumption path and reconciles live stack counts on the wheel & compact dock immediately.
+    /// Executes a useable item or Droid Tech module bound on the `Hold RB` Radial Wheel through the
+    /// live playtest/sim consumption path and reconciles live stack counts unconditionally.
     fn use_force_wheel_item(
         &mut self,
         resref: &str,
@@ -31414,54 +31873,107 @@ impl RedeemedPlaytest {
     ) -> bool {
         use tsl_render::force_wheel::UseableItemKind;
         let is_droid = self.is_playable_droid();
+        if self.player_dead
+            || self.player_knockdown_s > 0.0
+            || self.player_echo_stagger_s > 0.0
+            || self.unarmed_ring_bout
+            || self.telos_live.speeder_mounted
+        {
+            self.sync_force_wheel_useable_items();
+            return false;
+        }
+        let is_arena_item = resref.starts_with("arena_");
         let ok = match kind {
+            UseableItemKind::DroidTech => {
+                if !is_droid {
+                    false
+                } else if let Some(idx) = resref
+                    .strip_prefix("pr_droid_tech_")
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .filter(|&i| i < 4)
+                {
+                    self.activate_droid_tech(idx, scene, play)
+                } else {
+                    false
+                }
+            }
             UseableItemKind::Medpac
             | UseableItemKind::RepairKit
             | UseableItemKind::Antidote
             | UseableItemKind::Stim => {
-                let found = self
-                    .sim_medical_items
-                    .iter()
-                    .find(|(r, _, _, cnt)| r.eq_ignore_ascii_case(resref) && *cnt > 0)
-                    .map(|(r, n, _, _)| (r.clone(), n.to_ascii_uppercase()));
-                if let Some((exact_resref, name)) = found {
-                    let icon_key = Self::medical_item_icon_key(&exact_resref, &name, is_droid);
-                    let used = self.use_medical_action_item(&exact_resref, &name, icon_key, scene, play);
-                    if used {
-                        if let Some(slot) = self
-                            .sim_medical_items
-                            .iter_mut()
-                            .find(|(r, _, _, cnt)| r.eq_ignore_ascii_case(&exact_resref) && *cnt > 0)
-                        {
-                            slot.3 = slot.3.saturating_sub(1);
-                        }
-                        self.sim_medical_items.retain(|(_, _, _, cnt)| *cnt > 0);
-                    }
-                    used
+                if is_arena_item {
+                    let (name, icon_key) = match resref {
+                        "arena_lifesupport" => ("LIFE SUPPORT PACK", "medpac"),
+                        "arena_antidote" => ("ANTIDOTE KIT", "antidote"),
+                        "arena_battle_stim" => ("BATTLE STIMULANT", "stim"),
+                        "arena_alacrity_stim" => ("HYPER-ADRENAL ALACRITY", "stim"),
+                        "arena_repair" => ("REPAIR KIT", "repair"),
+                        "arena_construction" => ("CONSTRUCTION KIT", "repair"),
+                        _ => ("MEDPAC", "medpac"),
+                    };
+                    self.use_medical_action_item(resref, name, icon_key, scene, play)
                 } else {
-                    false
+                    let found = self
+                        .sim_medical_items
+                        .iter()
+                        .find(|(r, _, _, cnt)| r.eq_ignore_ascii_case(resref) && *cnt > 0)
+                        .map(|(r, n, _, _)| (r.clone(), n.to_ascii_uppercase()));
+                    if let Some((exact_resref, name)) = found {
+                        let icon_key = Self::medical_item_icon_key(&exact_resref, &name, is_droid);
+                        let used = self.use_medical_action_item(&exact_resref, &name, icon_key, scene, play);
+                        if used {
+                            if let Some(slot) = self
+                                .sim_medical_items
+                                .iter_mut()
+                                .find(|(r, _, _, cnt)| r.eq_ignore_ascii_case(&exact_resref) && *cnt > 0)
+                            {
+                                slot.3 = slot.3.saturating_sub(1);
+                            }
+                            self.sim_medical_items.retain(|(_, _, _, cnt)| *cnt > 0);
+                        }
+                        used
+                    } else {
+                        false
+                    }
                 }
             }
             UseableItemKind::EnergyShield => {
                 self.activate_equipped_shield_action_item(resref, scene, play)
             }
             UseableItemKind::Grenade => {
-                let found = self
-                    .sim_grenade_items
-                    .iter()
-                    .find(|(r, _, _, cnt)| r.eq_ignore_ascii_case(resref) && *cnt > 0)
-                    .map(|(r, n, _, _)| {
-                        let gkind = GrenadeKind::from_item(r, n);
-                        (r.clone(), n.to_ascii_uppercase(), gkind)
-                    });
-                if let Some((exact_resref, name, gkind)) = found {
-                    self.throw_grenade_action_item(&exact_resref, &name, gkind, scene, play)
+                if is_arena_item {
+                    let (name, gkind) = match resref {
+                        "arena_ion_grenade" => ("ION GRENADE", GrenadeKind::Ion),
+                        "arena_thermal_grenade" => ("THERMAL DETONATOR", GrenadeKind::ThermalDetonator),
+                        _ => ("FRAG GRENADE", GrenadeKind::Frag),
+                    };
+                    self.throw_grenade_action_item(resref, name, gkind, scene, play)
                 } else {
-                    false
+                    let found = self
+                        .sim_grenade_items
+                        .iter()
+                        .find(|(r, _, _, cnt)| r.eq_ignore_ascii_case(resref) && *cnt > 0)
+                        .map(|(r, n, _, _)| {
+                            let gkind = GrenadeKind::from_item(r, n);
+                            (r.clone(), n.to_ascii_uppercase(), gkind)
+                        });
+                    if let Some((exact_resref, name, gkind)) = found {
+                        self.throw_grenade_action_item(&exact_resref, &name, gkind, scene, play)
+                    } else {
+                        false
+                    }
                 }
             }
             UseableItemKind::WristRocket => {
-                if !self.sim_wrist_launcher_equipped {
+                if is_arena_item {
+                    self.fire_wrist_rocket_action_item(
+                        "arena_wrist_rocket",
+                        "PLASMA WRIST ROCKET",
+                        RocketKind::Plasma,
+                        scene,
+                        play,
+                    )
+                } else if !self.sim_wrist_launcher_equipped {
                     false
                 } else {
                     let found = self
@@ -31480,29 +31992,38 @@ impl RedeemedPlaytest {
                 }
             }
             UseableItemKind::Mine => {
-                let found = self
-                    .sim_mine_items
-                    .iter()
-                    .find(|(r, _, _, cnt)| r.eq_ignore_ascii_case(resref) && *cnt > 0)
-                    .map(|(r, n, _, _)| {
-                        let mkind = PlacedMineKind::from_item(r, n);
-                        (r.clone(), n.to_ascii_uppercase(), mkind)
-                    });
-                if let Some((exact_resref, name, mkind)) = found {
-                    let used = self.use_mine_action_item(&exact_resref, &name, mkind, scene, play);
-                    if used {
-                        if let Some(slot) = self
-                            .sim_mine_items
-                            .iter_mut()
-                            .find(|(r, _, _, cnt)| r.eq_ignore_ascii_case(&exact_resref) && *cnt > 0)
-                        {
-                            slot.3 = slot.3.saturating_sub(1);
-                        }
-                        self.sim_mine_items.retain(|(_, _, _, cnt)| *cnt > 0);
-                    }
-                    used
+                if is_arena_item {
+                    let (name, mkind) = match resref {
+                        "arena_plasma_mine" => ("PLASMA MINE", PlacedMineKind::Plasma),
+                        "arena_flash_mine" => ("FLASH MINE", PlacedMineKind::Flash),
+                        _ => ("FRAG MINE", PlacedMineKind::Frag),
+                    };
+                    self.use_mine_action_item(resref, name, mkind, scene, play)
                 } else {
-                    false
+                    let found = self
+                        .sim_mine_items
+                        .iter()
+                        .find(|(r, _, _, cnt)| r.eq_ignore_ascii_case(resref) && *cnt > 0)
+                        .map(|(r, n, _, _)| {
+                            let mkind = PlacedMineKind::from_item(r, n);
+                            (r.clone(), n.to_ascii_uppercase(), mkind)
+                        });
+                    if let Some((exact_resref, name, mkind)) = found {
+                        let used = self.use_mine_action_item(&exact_resref, &name, mkind, scene, play);
+                        if used {
+                            if let Some(slot) = self
+                                .sim_mine_items
+                                .iter_mut()
+                                .find(|(r, _, _, cnt)| r.eq_ignore_ascii_case(&exact_resref) && *cnt > 0)
+                            {
+                                slot.3 = slot.3.saturating_sub(1);
+                            }
+                            self.sim_mine_items.retain(|(_, _, _, cnt)| *cnt > 0);
+                        }
+                        used
+                    } else {
+                        false
+                    }
                 }
             }
         };
@@ -31534,19 +32055,37 @@ impl RedeemedPlaytest {
                 self.wrist_rocket_cd_s,
             );
         }
+        let mut item_resref_cooldowns = std::collections::HashMap::new();
+        if self.is_playable_droid() {
+            for (idx, &cd) in self.droid_tech_cooldowns.iter().enumerate() {
+                if cd > 0.01 {
+                    item_resref_cooldowns.insert(format!("pr_droid_tech_{idx}"), cd);
+                }
+            }
+        }
+        let arena_shield_cd = self.tech_loadout.cooldowns_s[3];
+        if arena_shield_cd > 0.01 {
+            item_resref_cooldowns.insert("arena_energy_shield".to_string(), arena_shield_cd);
+        }
         let ui_blocked = self.player_dead || self.overlay_in_dialog || self.overlay_ui_capturing;
+        let action_locked = self.player_knockdown_s > 0.0 || self.player_echo_stagger_s > 0.0;
         tsl_render::force_wheel::ForceWheelCastContext {
             current_fp: self.stats.fp,
             max_fp: self.stats.max_fp.max(1.0),
             fp_cost_mult: self.stats.force_form.modifiers().fp_cost_mult,
             gcd_remaining_s: self.force_gcd_s,
             force_blocked: ui_blocked
+                || action_locked
                 || self.is_force_blocked_by_unarmed_ring()
                 || !self.force_wheel.has_force_powers(),
-            items_blocked: ui_blocked,
+            items_blocked: ui_blocked
+                || action_locked
+                || self.unarmed_ring_bout
+                || self.telos_live.speeder_mounted,
             mounted_on_speeder: self.telos_live.speeder_mounted,
             spell_cooldowns,
             item_cooldowns,
+            item_resref_cooldowns,
         }
     }
 
@@ -31617,11 +32156,10 @@ impl RedeemedPlaytest {
                     self.use_force_wheel_item(&resref, kind, scene, play.as_deref_mut());
                 }
                 tsl_render::force_wheel::ForceWheelAction::Assigned { .. } => {
+                    let key = self.current_force_wheel_member_key();
+                    self.force_wheel_per_member
+                        .insert(key, self.force_wheel.save_loadout_snapshot());
                     self.force_wheel_globals_dirty = true;
-                    if let Some(pc_id) = self.last_synced_pc_id {
-                        self.force_wheel_per_pc
-                            .insert(pc_id, self.force_wheel.save_loadout_snapshot());
-                    }
                 }
                 tsl_render::force_wheel::ForceWheelAction::QuickTapNextTarget => {
                     if in_exploration && self.is_campaign_live() {
@@ -34631,6 +35169,14 @@ impl RedeemedPlaytest {
         self.grenade_throw_cd_s = (self.grenade_throw_cd_s - dt).max(0.0);
         self.throw_saber_cd_s = (self.throw_saber_cd_s - dt).max(0.0);
         self.wrist_rocket_cd_s = (self.wrist_rocket_cd_s - dt).max(0.0);
+        if self.equipped_shield_final_charge_s > 0.0 {
+            self.equipped_shield_final_charge_s = (self.equipped_shield_final_charge_s - dt).max(0.0);
+            if self.equipped_shield_final_charge_s <= 0.0 && self.equipped_shield_charges == 0 {
+                self.equipped_shield_hp = 0;
+                self.equipped_shield_max_hp = 0;
+                self.equipped_shield_absorbs_melee = false;
+            }
+        }
         self.step_placed_mines(dt, scene, play);
         self.step_active_grenades(dt, scene, play);
         self.step_active_thrown_sabers(dt, scene, play);
@@ -42887,11 +43433,15 @@ impl RedeemedPlaytest {
         self.pending_vanilla_bark = None;
         self.pending_medpac_use = None;
         self.pending_mine_use = None;
-        self.pending_grenade_use = None;
+        self.pending_grenade_uses.clear();
         self.pending_mandalore_implant = None;
         self.pending_shield_charge_consumes.clear();
         self.pending_break_stealth = false;
         self.equipped_shield_vfx_active = None;
+        self.equipped_shield_final_charge_s = 0.0;
+        self.force_wheel_active_member_key = None;
+        self.force_wheel_per_member.clear();
+        self.close_force_wheel_cleanly();
         self.pc_stealth_active = false;
         self.pc_stealth_run = false;
         self.sim_movement_rate = 1.0;
@@ -42903,6 +43453,7 @@ impl RedeemedPlaytest {
         self.active_wrist_rockets.clear();
         self.wrist_rocket_cd_s = 0.0;
         self.consumed_rocket_counts.clear();
+        self.last_raw_sim_rockets.clear();
         self.stim_buff_s = 0.0;
         self.stim_str_bonus = 0;
         self.stim_dex_bonus = 0;
@@ -43080,11 +43631,11 @@ impl PlaytestHook for RedeemedPlaytest {
             self.guard_key_held = false;
             self.guard_drive_held = false;
             self.guard_active = false;
-            self.rb_held = false;
             self.lb_held = false;
             self.heavy_hold_active = false;
             self.heavy_hold_triggered_sniper = false;
             self.wheel.open = false;
+            self.close_force_wheel_cleanly();
         }
     }
 
@@ -43205,7 +43756,7 @@ impl PlaytestHook for RedeemedPlaytest {
     }
 
     fn take_grenade_use_request(&mut self) -> Option<String> {
-        self.pending_grenade_use.take()
+        self.pending_grenade_uses.pop_front()
     }
 
     fn take_mandalore_implant_request(&mut self) -> Option<i8> {
@@ -43341,6 +43892,7 @@ impl PlaytestHook for RedeemedPlaytest {
         self.guard_active = self.guard_drive_held;
         self.v_wheel_held = false;
         self.wheel.open = false;
+        self.close_force_wheel_cleanly();
         self.heavy_hold_active = false;
         self.rmb_press = None;
         self.action_bar_hovered = None;
@@ -43358,6 +43910,7 @@ impl PlaytestHook for RedeemedPlaytest {
 
     fn open_controls_menu(&mut self, _scene: &mut Scene, _play: Option<&mut Play>) {
         self.wheel.open = false;
+        self.close_force_wheel_cleanly();
         self.sync_menu_arena_summary();
         self.sync_menu_campaign_state();
         self.menu.open_with(&self.controls);
@@ -43426,17 +43979,53 @@ impl PlaytestHook for RedeemedPlaytest {
                 self.sync_stats_from_build_profile(false);
             }
         }
+        let active_key = self.current_force_wheel_member_key();
         if load {
-            let _ = self
-                .force_wheel
-                .load_from_globals_image(globals, &self.campaign_raw_known_powers);
-            self.sync_force_wheel_useable_items();
-            if let Some(pc_id) = self.last_synced_pc_id {
-                self.force_wheel_per_pc
-                    .insert(pc_id, self.force_wheel.save_loadout_snapshot());
+            let (exile_opt, comp_map) =
+                tsl_render::force_wheel::load_party_loadouts_from_globals(globals);
+            if let Some((slots, page)) = exile_opt {
+                self.force_wheel_per_member
+                    .insert("exile".to_string(), (slots, page, true));
+            }
+            for (member_key, (slots, page)) in comp_map {
+                self.force_wheel_per_member
+                    .insert(member_key, (slots, page, true));
+            }
+            if let Some((slots, page, init)) =
+                self.force_wheel_per_member.get(&active_key).cloned()
+            {
+                self.force_wheel.restore_loadout_snapshot(slots, page, init);
+                let useable_items = self.collect_force_wheel_useable_items();
+                self.force_wheel
+                    .sync_known_powers_and_items(&self.campaign_raw_known_powers, &useable_items);
+                self.force_wheel_per_member
+                    .insert(active_key, self.force_wheel.save_loadout_snapshot());
             }
         } else {
-            let _ = self.force_wheel.save_to_globals_image(globals);
+            if self.force_wheel.is_initialized_loadout() || self.force_wheel.has_any_bound_slots() {
+                self.force_wheel_per_member
+                    .insert(active_key, self.force_wheel.save_loadout_snapshot());
+            }
+            // Merge onto any previously persisted party members in `PR_FW_LOADOUT` so dialogue
+            // exits or saves while controlling any single companion NEVER drop another party
+            // member's sticky loadout!
+            let (mut exile_out, mut comp_out) =
+                tsl_render::force_wheel::load_party_loadouts_from_globals(globals);
+            for (k, (slots, page, init)) in &self.force_wheel_per_member {
+                if !*init && slots.iter().all(Option::is_none) {
+                    continue;
+                }
+                if k == "exile" {
+                    exile_out = Some((slots.clone(), *page));
+                } else {
+                    comp_out.insert(k.clone(), (slots.clone(), *page));
+                }
+            }
+            let _ = tsl_render::force_wheel::save_party_loadouts_to_globals(
+                globals,
+                exile_out.as_ref(),
+                &comp_out,
+            );
         }
     }
 
@@ -43578,7 +44167,12 @@ impl PlaytestHook for RedeemedPlaytest {
         if !self.live_enabled {
             return 1.0;
         }
-        if self.force_wheel.is_open() && !self.menu.open {
+        if self.force_wheel.is_open()
+            && !self.menu.open
+            && !self.overlay_in_dialog
+            && !self.overlay_ui_capturing
+            && !self.player_dead
+        {
             tsl_render::force_wheel::FORCE_WHEEL_TIME_SCALE
         } else if self.wheel.open && !self.menu.open {
             WHEEL_BULLET_TIME_SCALE
@@ -43630,7 +44224,7 @@ impl PlaytestHook for RedeemedPlaytest {
         let Some(&now) = frame else {
             self.pad_prev = PadFrame::default();
             self.pad_live = None;
-            self.rb_held = false;
+            self.close_force_wheel_cleanly();
             self.lb_held = false;
             self.menu.set_live_pad(None);
             return false;
@@ -43649,7 +44243,7 @@ impl PlaytestHook for RedeemedPlaytest {
 
         // 1a. Yield gamepad input cleanly to KOTOR II conversations and modal in-game GUI screens!
         if self.overlay_in_dialog || self.overlay_ui_capturing {
-            self.rb_held = false;
+            self.close_force_wheel_cleanly();
             self.lb_held = false;
             self.guard_pad_held = false;
             self.heavy_hold_active = false;
@@ -43658,6 +44252,7 @@ impl PlaytestHook for RedeemedPlaytest {
 
         // 1b. Fallen Player Respawn Prompt (`A` button respawns cleanly in Arena ONLY; Campaign yields to KOTOR II Game Over!).
         if self.player_dead {
+            self.close_force_wheel_cleanly();
             if !self.is_campaign_live() {
                 if PadBind::A.just_pressed(&prev, &now) || PadBind::X.just_pressed(&prev, &now) {
                     self.respawn_player(scene, play);
@@ -43669,6 +44264,7 @@ impl PlaytestHook for RedeemedPlaytest {
 
         // 1c. Interactive Arena Prototype Mining Droid Low-HP Surrender Cutscene (D-Pad + A).
         if self.boss_surrender_cutscene.is_some() {
+            self.close_force_wheel_cleanly();
             let outcome_active = self.boss_surrender_cutscene.as_ref().is_some_and(|s| s.outcome.is_some());
             if outcome_active {
                 if PadBind::A.just_pressed(&prev, &now) || PadBind::B.just_pressed(&prev, &now) {
@@ -43700,6 +44296,7 @@ impl PlaytestHook for RedeemedPlaytest {
         // 2. Start / Menu opens the 7-Tab Overlay.
         if self.controls.pad_bind(PadAction::ControlsMenu).just_pressed(&prev, &now) {
             self.wheel.open = false;
+            self.close_force_wheel_cleanly();
             self.sync_menu_arena_summary();
             self.sync_menu_campaign_state();
             self.menu.open_with(&self.controls);
@@ -43711,6 +44308,10 @@ impl PlaytestHook for RedeemedPlaytest {
             && let Some(p) = play.as_mut()
         {
             p.driving = !p.driving;
+            if !p.driving {
+                self.wheel.open = false;
+                self.close_force_wheel_cleanly();
+            }
             println!("redeemed: {}", if p.driving { "play camera" } else { "free camera" });
             self.pending_vanilla_bark = Some((
                 if p.driving { "PLAY CAMERA".to_string() } else { "FREE CAMERA (F1 / ESC TO RETURN)".to_string() },
@@ -44312,6 +44913,38 @@ impl PlaytestHook for RedeemedPlaytest {
             return true;
         }
 
+        // 2a. Hold Backquote (`~`) on keyboard opens/closes the Hold-`RB` Radial Force & Items Wheel
+        //     cleanly in BOTH exploration & combat! Hoisted above the exploration and `!pressed || repeat`
+        //     early returns so releasing `` ` `` ALWAYS restores `1.0x` time scale!
+        if code == KeyCode::Backquote {
+            if pressed
+                && !repeat
+                && !self.backquote_wheel_held
+                && !self.player_dead
+                && !self.overlay_in_dialog
+                && !self.overlay_ui_capturing
+                && self.use_force_wheel_dock()
+            {
+                self.backquote_wheel_held = true;
+                let mut fake_pad = PadFrame::default();
+                fake_pad.buttons |= 1 << pad_btn::RIGHT_SHOULDER;
+                self.arm_force_wheel_hold_open(&fake_pad);
+                return true;
+            } else if !pressed && (self.backquote_wheel_held || self.force_wheel.is_open()) {
+                self.backquote_wheel_held = false;
+                let _ = self.step_force_wheel_pad(
+                    &PadFrame::default(),
+                    !self.combat_mode,
+                    scene,
+                    play.as_deref_mut(),
+                );
+                self.rb_held = false;
+                return true;
+            } else if pressed && self.backquote_wheel_held {
+                return true;
+            }
+        }
+
         // 2b. Track WASD hold states (non-consuming) for 360° keyboard evade / Force-Jump Vault aiming!
         match code {
             KeyCode::KeyW => self.held_wasd[0] = pressed,
@@ -44385,6 +45018,7 @@ impl PlaytestHook for RedeemedPlaytest {
             let menu_key = self.controls.key_bind(KeyAction::ControlsMenu);
             if code == menu_key || code == KeyCode::F1 {
                 self.wheel.open = false;
+                self.close_force_wheel_cleanly();
                 self.sync_menu_arena_summary();
                 self.sync_menu_campaign_state();
                 self.menu.open_with(&self.controls);
@@ -44393,6 +45027,10 @@ impl PlaytestHook for RedeemedPlaytest {
             if code == self.controls.key_bind(KeyAction::FreeCamera) {
                 if let Some(p) = play.as_mut() {
                     p.driving = !p.driving;
+                    if !p.driving {
+                        self.wheel.open = false;
+                        self.close_force_wheel_cleanly();
+                    }
                     println!("redeemed: {}", if p.driving { "play camera" } else { "free camera" });
                     self.pending_vanilla_bark = Some((
                         if p.driving { "PLAY CAMERA".to_string() } else { "FREE CAMERA (F1 / ESC TO RETURN)".to_string() },
@@ -44490,6 +45128,7 @@ impl PlaytestHook for RedeemedPlaytest {
         let menu_key = self.controls.key_bind(KeyAction::ControlsMenu);
         if code == menu_key || code == KeyCode::F1 {
             self.wheel.open = false;
+            self.close_force_wheel_cleanly();
             self.sync_menu_arena_summary();
             self.sync_menu_campaign_state();
             self.menu.open_with(&self.controls);
@@ -44570,6 +45209,10 @@ impl PlaytestHook for RedeemedPlaytest {
         if code == self.controls.key_bind(KeyAction::FreeCamera) {
             if let Some(p) = play.as_mut() {
                 p.driving = !p.driving;
+                if !p.driving {
+                    self.wheel.open = false;
+                    self.close_force_wheel_cleanly();
+                }
                 println!("redeemed: {}", if p.driving { "play camera" } else { "free camera" });
                 self.pending_vanilla_bark = Some((
                     if p.driving { "PLAY CAMERA".to_string() } else { "FREE CAMERA (F1 / ESC TO RETURN)".to_string() },
@@ -44672,19 +45315,6 @@ impl PlaytestHook for RedeemedPlaytest {
                 self.pending_telos_speeder_interact = true;
             } else {
                 self.pending_interact_door = true;
-            }
-            return true;
-        }
-        // Hold Backquote (`~`) on keyboard opens the Radial Force Wheel cleanly alongside
-        // controller `Hold RB` (leaving `R` free for exit-combat / death-restart)!
-        if code == KeyCode::Backquote && !self.player_dead && self.use_force_wheel_dock() {
-            let mut fake_pad = PadFrame::default();
-            if pressed {
-                fake_pad.buttons |= 1 << pad_btn::RIGHT_SHOULDER;
-            }
-            let _ = self.step_force_wheel_pad(&fake_pad, !self.combat_mode, scene, play.as_deref_mut());
-            if pressed {
-                self.arm_force_wheel_hold_open(&fake_pad);
             }
             return true;
         }
@@ -58389,12 +59019,25 @@ difficulty = 1.00
         assert_eq!(pt.take_medpac_use_request().as_deref(), Some("g_i_medeqpmnt01"));
         assert_eq!(pt.force_wheel.resolve_item_count("g_i_medeqpmnt01"), 1);
 
-        // Quick-use RB + B (Equipped Energy Shield) -> consumes 1 shield charge & queues 0x80!
+        // Quick-use RB + B (Equipped Energy Shield):
+        // At full 40/40 shield HP, activation MUST refuse without wasting a charge!
         let mut rb_b = rb_pad;
         rb_b.buttons |= 1u32 << pad_btn::B;
         assert!(pt.step_force_wheel_pad(&rb_b, false, &mut scene, Some(&mut play)));
+        assert!(
+            pt.take_shield_charge_consume_requests().is_empty(),
+            "Shield at full HP must NOT waste a charge!"
+        );
+        assert_eq!(pt.equipped_shield_charges, 3);
+        assert_eq!(pt.force_wheel.resolve_item_count("a_shield_01"), 3);
+
+        // Once shield HP is damaged (12/40), RB + B consumes 1 charge, queues 0x80, & recharges to 40!
+        pt.equipped_shield_hp = 12;
+        assert!(pt.step_force_wheel_pad(&rb_pad, false, &mut scene, Some(&mut play)));
+        assert!(pt.step_force_wheel_pad(&rb_b, false, &mut scene, Some(&mut play)));
         assert_eq!(pt.take_shield_charge_consume_requests(), vec![0x80]);
         assert_eq!(pt.equipped_shield_charges, 2);
+        assert_eq!(pt.equipped_shield_hp, 40);
         assert_eq!(pt.force_wheel.resolve_item_count("a_shield_01"), 2);
 
         // Quick-use RB + X (Ion Grenade) -> consumes 1 grenade, launches parabolic grenade, queues grenade use!
@@ -58406,7 +59049,7 @@ difficulty = 1.00
         assert_eq!(pt.force_wheel.resolve_item_count("g_w_iongren01"), 1);
         let _ = pt.step_force_wheel_pad(&PadFrame::default(), false, &mut scene, Some(&mut play));
 
-        // 2. Non-Jedi Droid (HK-47) opens straight onto UseableItems with Repair Kits only!
+        // 2. Non-Jedi Droid (HK-47) opens straight onto UseableItems with all 4 Droid Tech + Repair Kits (zero Medpacs)!
         let hk47 = SimPartySnapshot {
             pc_id: 702,
             pc_name: "HK-47".to_string(),
@@ -58423,10 +59066,46 @@ difficulty = 1.00
             ..SimPartySnapshot::default()
         };
         pt.sync_sim_snapshot(&hk47);
-        assert!(pt.use_force_wheel_dock(), "HK-47 with Repair Kits must enable RB Items Wheel");
+        assert!(pt.use_force_wheel_dock(), "HK-47 must enable RB Droid/Items Wheel");
         assert_eq!(pt.force_wheel.active_page(), ForceWheelPage::UseableItems);
-        assert_eq!(pt.force_wheel.item_wedges().len(), 1);
-        assert_eq!(pt.force_wheel.item_wedges()[0].resref, "g_i_drdrepeqp001");
+        assert_eq!(pt.force_wheel.item_wedges().len(), 5, "4 Droid Tech + 1 Repair Kit (0 organic Medpacs)");
+        assert!(pt.force_wheel.item_wedges().iter().all(|w| w.resref != "g_i_medeqpmnt01"));
+        assert!(pt.force_wheel.item_wedges().iter().any(|w| w.resref == "g_i_drdrepeqp001"));
+        assert_eq!(
+            pt.force_wheel.prepared_bindings()[PreparedSlot::X.index()],
+            Some(WheelSlotBinding::UseableItem("pr_droid_tech_0".to_string()))
+        );
+        assert_eq!(
+            pt.force_wheel.prepared_bindings()[PreparedSlot::Y.index()],
+            Some(WheelSlotBinding::UseableItem("pr_droid_tech_1".to_string()))
+        );
+        assert_eq!(
+            pt.force_wheel.prepared_bindings()[PreparedSlot::A.index()],
+            Some(WheelSlotBinding::UseableItem("pr_droid_tech_2".to_string()))
+        );
+        assert_eq!(
+            pt.force_wheel.prepared_bindings()[PreparedSlot::B.index()],
+            Some(WheelSlotBinding::UseableItem("pr_droid_tech_3".to_string()))
+        );
+        assert_eq!(
+            pt.force_wheel.prepared_bindings()[PreparedSlot::Lt.index()],
+            Some(WheelSlotBinding::UseableItem("g_i_drdrepeqp001".to_string()))
+        );
+        // Trigger RB + X (Shock Arm) -> fires activate_droid_tech(0) live!
+        assert!(pt.step_force_wheel_pad(&rb_pad, false, &mut scene, Some(&mut play)));
+        assert!(pt.step_force_wheel_pad(&rb_x, false, &mut scene, Some(&mut play)));
+        assert!(pt.droid_tech_cooldowns[0] > 4.0, "RB+X on droid must fire Shock Arm Droid Tech live!");
+        assert_eq!(
+            pt.force_wheel.resolve_item_count("pr_droid_tech_0"),
+            tsl_render::force_wheel::UNLIMITED_ITEM_COUNT
+        );
+        // Trigger RB + Y (Flamethrower) while Shock Arm is on CD -> Flamethrower still fires!
+        let mut rb_y = rb_pad;
+        rb_y.buttons |= 1u32 << pad_btn::Y;
+        assert!(pt.step_force_wheel_pad(&rb_pad, false, &mut scene, Some(&mut play)));
+        assert!(pt.step_force_wheel_pad(&rb_y, false, &mut scene, Some(&mut play)));
+        assert!(pt.droid_tech_cooldowns[1] > 5.0, "RB+Y on droid must fire Flamethrower independently!");
+        let _ = pt.step_force_wheel_pad(&PadFrame::default(), false, &mut scene, Some(&mut play));
 
         // 3. Switch to Jedi Exile -> binds mixed Force + Item loadout, saves & reloads via GLOBALVARS.res!
         let exile = SimPartySnapshot {
@@ -58558,6 +59237,453 @@ difficulty = 1.00
             pt.force_wheel.resolve_item_count("w_rok_001"),
             0,
             "refused use_force_wheel_item must reconcile wheel counts unconditionally"
+        );
+    }
+
+    #[test]
+    fn entry_113_wheel_blockers_and_majors_end_to_end() {
+        use tsl_render::force_wheel::{
+            CastDenyReason, ForceWheelAction, ForceWheelPage, ForceWheelSfx,
+            UNLIMITED_ITEM_COUNT, UseableItemKind, WheelSlotBinding,
+        };
+        use tsl_world::save::globals::TableMut;
+        let Some((mut scene, mut play, mut pt)) = build_minimal_test_playtest("pmbim") else {
+            return;
+        };
+        pt.arena_weapon_pool = ArenaWeaponPool::default();
+        let p_pos = play.player.pos;
+        let p_inst = play.instance.expect("player instance");
+
+        // --- BLOCKER 1 + #288: Sticky per-party-member wheel across Exile <-> Kreia <-> Atton <-> T3-M4 & Save+Load! ---
+        let exile = SimPartySnapshot {
+            pc_id: 900,
+            exile_sim_id: Some(900),
+            pc_name: "Meetra Surik".to_string(), // Custom player name must still resolve to `"exile"`!
+            pc_is_droid: false,
+            level: 12,
+            classes: vec![(3, 12)],
+            abilities: [14, 14, 12, 16, 14, 14],
+            current_hp: 120,
+            max_hp: 120,
+            current_fp: 140,
+            max_fp: 160,
+            known_powers: vec![26, 35, 37, 28, 9, 29],
+            pc_medical_items: vec![
+                ("g_i_medeqpmnt01".to_string(), "Medpac".to_string(), "ii_medeqpmnt_001".to_string(), 3),
+            ],
+            ..SimPartySnapshot::default()
+        };
+        let kreia = SimPartySnapshot {
+            pc_id: 905,
+            exile_sim_id: Some(900),
+            pc_tag: "kreia".to_string(),
+            pc_name: "Kreia".to_string(),
+            pc_is_droid: false,
+            level: 12,
+            classes: vec![(4, 12)],
+            abilities: [10, 12, 12, 16, 18, 16],
+            current_hp: 96,
+            max_hp: 96,
+            current_fp: 180,
+            max_fp: 180,
+            known_powers: vec![269, 35, 28, 9, 37, 26],
+            pc_medical_items: vec![
+                ("g_i_medeqpmnt01".to_string(), "Medpac".to_string(), "ii_medeqpmnt_001".to_string(), 3),
+            ],
+            ..SimPartySnapshot::default()
+        };
+        let atton = SimPartySnapshot {
+            pc_id: 901,
+            exile_sim_id: Some(900),
+            pc_tag: "atton".to_string(),
+            pc_name: "Atton".to_string(),
+            pc_is_droid: false,
+            level: 8,
+            classes: vec![(8, 8)],
+            abilities: [12, 16, 12, 10, 12, 12],
+            current_hp: 80,
+            max_hp: 80,
+            pc_medical_items: vec![
+                ("g_i_medeqpmnt01".to_string(), "Medpac".to_string(), "ii_medeqpmnt_001".to_string(), 2),
+            ],
+            pc_grenade_items: vec![
+                ("g_w_iongren01".to_string(), "Ion Grenade".to_string(), "iw_iongren_001".to_string(), 2),
+            ],
+            ..SimPartySnapshot::default()
+        };
+
+        // 1a. Customize Exile's wheel (Force Wave 26 on X, Medpac on Y) and save to GLOBALVARS.res!
+        pt.sync_sim_snapshot(&exile);
+        let custom_exile_slots = [
+            Some(WheelSlotBinding::ForcePower(26)),
+            Some(WheelSlotBinding::ForcePower(37)),
+            Some(WheelSlotBinding::ForcePower(9)),
+            Some(WheelSlotBinding::ForcePower(28)),
+            Some(WheelSlotBinding::ForcePower(29)),
+            Some(WheelSlotBinding::UseableItem("g_i_medeqpmnt01".to_string())),
+        ];
+        pt.force_wheel.restore_loadout_snapshot(
+            custom_exile_slots.clone(),
+            ForceWheelPage::ForceAttack,
+            true,
+        );
+        pt.sync_sim_snapshot(&exile);
+        assert_eq!(pt.force_wheel.prepared_bindings(), &custom_exile_slots);
+        let mut globals = tsl_world::save::globals::new_table();
+        pt.sync_force_wheel_globals(&mut globals, false);
+        let saved_exile_before = tsl_render::force_wheel::load_prepared_slots_from_globals(&globals);
+
+        // 1b. Switch to Kreia, give Kreia her own distinct Force Support wheel!
+        pt.sync_sim_snapshot(&kreia);
+        let custom_kreia_slots = [
+            Some(WheelSlotBinding::ForcePower(269)),
+            Some(WheelSlotBinding::ForcePower(28)),
+            Some(WheelSlotBinding::ForcePower(37)),
+            Some(WheelSlotBinding::ForcePower(9)),
+            Some(WheelSlotBinding::ForcePower(35)),
+            Some(WheelSlotBinding::ForcePower(26)),
+        ];
+        pt.force_wheel.restore_loadout_snapshot(
+            custom_kreia_slots.clone(),
+            ForceWheelPage::ForceSupport,
+            true,
+        );
+        pt.sync_sim_snapshot(&kreia);
+        pt.sync_force_wheel_globals(&mut globals, false);
+
+        // 1c. Switch to Atton, customize Atton's item wheel (Ion Grenade on Y, Medpac on X), enter & exit dialogue!
+        pt.sync_sim_snapshot(&atton);
+        assert_eq!(pt.force_wheel.active_page(), ForceWheelPage::UseableItems);
+        let custom_atton_slots = [
+            Some(WheelSlotBinding::UseableItem("g_i_medeqpmnt01".to_string())),
+            None,
+            None,
+            None,
+            None,
+            Some(WheelSlotBinding::UseableItem("g_w_iongren01".to_string())),
+        ];
+        pt.force_wheel.restore_loadout_snapshot(
+            custom_atton_slots.clone(),
+            ForceWheelPage::UseableItems,
+            true,
+        );
+        pt.sync_sim_snapshot(&atton);
+        globals.ext_add(
+            b"PR_UND_PRESTIGE",
+            tsl_nwscript::commands::globals::KIND_NUMBER,
+        );
+        tsl_nwscript::commands::globals::set_value_number(&mut globals, b"PR_UND_PRESTIGE", 1);
+        pt.set_overlay_state(true, false);
+        pt.set_overlay_state(false, false);
+        assert!(pt.take_force_wheel_globals_dirty());
+        pt.sync_force_wheel_globals(&mut globals, false);
+        assert_eq!(pt.undivided_prestige_id, 1, "dialogue exit as companion must still refresh PR_UND_PRESTIGE");
+        assert_eq!(
+            tsl_render::force_wheel::load_prepared_slots_from_globals(&globals),
+            saved_exile_before,
+            "controlling Kreia/Atton + dialogue exit MUST NEVER overwrite Exile's PR_FW_LOADOUT segment!"
+        );
+
+        // 1d. Live party swaps Exile <-> Kreia <-> Atton <-> Exile immediately restore each member's sticky wheel!
+        pt.sync_sim_snapshot(&exile);
+        assert_eq!(pt.force_wheel.prepared_bindings(), &custom_exile_slots);
+        pt.sync_sim_snapshot(&kreia);
+        assert_eq!(pt.force_wheel.prepared_bindings(), &custom_kreia_slots);
+        pt.sync_sim_snapshot(&atton);
+        assert_eq!(pt.force_wheel.prepared_bindings(), &custom_atton_slots);
+
+        // 1e. Full Save + Module Transition + Reload with NEW ObjectIds restores ALL 3 members cleanly!
+        let gff_bytes = tsl_world::save::globals::write_table(&globals);
+        let mut reloaded_globals = tsl_world::save::globals::new_table();
+        assert!(tsl_world::save::globals::load(&mut reloaded_globals, &gff_bytes).expect("gff").clean());
+        pt.handle_module_loaded(&mut scene, &mut play);
+        let mut atton_new_id = atton.clone();
+        atton_new_id.pc_id = 1901;
+        atton_new_id.exile_sim_id = Some(1900);
+        let mut kreia_new_id = kreia.clone();
+        kreia_new_id.pc_id = 1905;
+        kreia_new_id.exile_sim_id = Some(1900);
+        let mut exile_new_id = exile.clone();
+        exile_new_id.pc_id = 1900;
+        exile_new_id.exile_sim_id = Some(1900);
+        // Load save while Atton is active, then switch to Kreia & Exile -> EVERY member keeps their exact custom wheel!
+        pt.sync_sim_snapshot(&atton_new_id);
+        pt.sync_force_wheel_globals(&mut reloaded_globals, true);
+        assert_eq!(pt.force_wheel.prepared_bindings(), &custom_atton_slots, "Atton sticky wheel must survive Save+Load!");
+        pt.sync_sim_snapshot(&kreia_new_id);
+        assert_eq!(pt.force_wheel.prepared_bindings(), &custom_kreia_slots, "Kreia sticky wheel must survive Save+Load!");
+        pt.sync_sim_snapshot(&exile_new_id);
+        assert_eq!(pt.force_wheel.prepared_bindings(), &custom_exile_slots, "Exile sticky wheel must survive Save+Load!");
+
+        // --- BLOCKER 3: Combat locks (unarmed_ring_bout, knockdown, echo stagger, speeder_mounted) ---
+        pt.sync_sim_snapshot(&atton);
+        let mut rb_pad = PadFrame::default();
+        rb_pad.buttons = 1u32 << pad_btn::RIGHT_SHOULDER;
+        let mut rb_med = rb_pad;
+        rb_med.buttons |= 1u32 << pad_btn::X; // Medpac is bound on Atton's customized X slot!
+
+        for (label, setup, teardown) in [
+            (
+                "unarmed_ring_bout",
+                (|p: &mut RedeemedPlaytest| p.unarmed_ring_bout = true) as fn(&mut RedeemedPlaytest),
+                (|p: &mut RedeemedPlaytest| p.unarmed_ring_bout = false) as fn(&mut RedeemedPlaytest),
+            ),
+            (
+                "player_knockdown_s",
+                (|p: &mut RedeemedPlaytest| p.player_knockdown_s = 1.0) as fn(&mut RedeemedPlaytest),
+                (|p: &mut RedeemedPlaytest| p.player_knockdown_s = 0.0) as fn(&mut RedeemedPlaytest),
+            ),
+            (
+                "player_echo_stagger_s",
+                (|p: &mut RedeemedPlaytest| p.player_echo_stagger_s = 0.8) as fn(&mut RedeemedPlaytest),
+                (|p: &mut RedeemedPlaytest| p.player_echo_stagger_s = 0.0) as fn(&mut RedeemedPlaytest),
+            ),
+            (
+                "speeder_mounted",
+                (|p: &mut RedeemedPlaytest| p.telos_live.speeder_mounted = true) as fn(&mut RedeemedPlaytest),
+                (|p: &mut RedeemedPlaytest| p.telos_live.speeder_mounted = false) as fn(&mut RedeemedPlaytest),
+            ),
+        ] {
+            setup(&mut pt);
+            let ctx = pt.build_force_wheel_context();
+            assert!(ctx.items_blocked, "items_blocked must be true during {label}");
+            let _ = pt.force_wheel.step_pad(&rb_pad, 0.05, &ctx);
+            let out = pt.force_wheel.step_pad(&rb_med, 0.05, &ctx);
+            assert!(
+                out.actions.iter().any(|a| matches!(
+                    a,
+                    ForceWheelAction::CastDenied {
+                        reason: CastDenyReason::Blocked,
+                        ..
+                    }
+                )),
+                "RB + Medpac must be denied with Blocked during {label}"
+            );
+            assert!(out.sfx.contains(&ForceWheelSfx::Error));
+            assert!(
+                !pt.use_medical_action_item("g_i_medeqpmnt01", "MEDPAC", "medpac", &mut scene, Some(&mut play)),
+                "direct use_medical_action_item must be blocked during {label}"
+            );
+            assert!(
+                !pt.throw_grenade_action_item("g_w_iongren01", "ION GRENADE", GrenadeKind::Ion, &mut scene, Some(&mut play)),
+                "direct throw_grenade_action_item must be blocked during {label}"
+            );
+            assert!(
+                !pt.use_mine_action_item("g_i_trapkit02", "PLASMA MINE", PlacedMineKind::Plasma, &mut scene, Some(&mut play)),
+                "direct use_mine_action_item must be blocked during {label}"
+            );
+            let _ = pt.force_wheel.step_pad(&PadFrame::default(), 0.05, &ctx);
+            teardown(&mut pt);
+        }
+        assert_eq!(pt.force_wheel.resolve_item_count("g_i_medeqpmnt01"), 2, "blocked uses must consume 0 Medpacs");
+
+        // --- BLOCKER 4: Wheel closes cleanly on dialogue, UI, menu, Free-Look, focus-loss, death, & Backquote release! ---
+        pt.sync_sim_snapshot(&exile);
+        pt.live_enabled = true;
+        pt.combat_mode = false; // Exploration mode!
+        // Keyboard Backquote press opens wheel -> 0.20x slow-mo; release closes -> 1.0x even in exploration!
+        assert!(pt.on_key(KeyCode::Backquote, true, false, false, false, &mut scene, Some(&mut play)));
+        assert!(pt.force_wheel.is_open());
+        assert!((pt.time_scale() - tsl_render::force_wheel::FORCE_WHEEL_TIME_SCALE).abs() < 1e-4);
+        assert!(pt.on_key(KeyCode::Backquote, false, false, false, false, &mut scene, Some(&mut play)));
+        assert!(!pt.force_wheel.is_open(), "Backquote release must close Force Wheel cleanly!");
+        assert!((pt.time_scale() - 1.0).abs() < 1e-4, "Backquote release must restore 1.0x time_scale!");
+
+        // Overlay dialog closes wheel!
+        pt.arm_force_wheel_hold_open(&rb_pad);
+        assert!(pt.force_wheel.is_open());
+        pt.set_overlay_state(true, false);
+        assert!(!pt.force_wheel.is_open());
+        assert!((pt.time_scale() - 1.0).abs() < 1e-4);
+        pt.set_overlay_state(false, false);
+
+        // 7-Tab Controls Menu open closes wheel!
+        pt.arm_force_wheel_hold_open(&rb_pad);
+        assert!(pt.force_wheel.is_open());
+        pt.open_controls_menu(&mut scene, Some(&mut play));
+        assert!(!pt.force_wheel.is_open());
+        assert!((pt.time_scale() - 1.0).abs() < 1e-4);
+        pt.menu.open = false;
+
+        // Free-Look toggle closes wheel!
+        pt.arm_force_wheel_hold_open(&rb_pad);
+        assert!(pt.force_wheel.is_open());
+        play.driving = true;
+        let free_cam_key = pt.controls.key_bind(KeyAction::FreeCamera);
+        assert!(pt.on_key(free_cam_key, true, false, false, false, &mut scene, Some(&mut play)));
+        assert!(!play.driving);
+        assert!(!pt.force_wheel.is_open(), "Free-Look entry must close Force Wheel!");
+        assert!((pt.time_scale() - 1.0).abs() < 1e-4);
+        play.driving = true;
+
+        // Focus loss & player death close wheel!
+        pt.arm_force_wheel_hold_open(&rb_pad);
+        assert!(pt.force_wheel.is_open());
+        pt.on_focus_lost();
+        assert!(!pt.force_wheel.is_open());
+
+        pt.arm_force_wheel_hold_open(&rb_pad);
+        assert!(pt.force_wheel.is_open());
+        pt.trigger_player_death("Sith Assassin", &mut scene, Some(&mut play));
+        assert!(!pt.force_wheel.is_open(), "Player death must close Force Wheel!");
+        assert!((pt.time_scale() - 1.0).abs() < 1e-4);
+        pt.player_dead = false;
+        pt.stats.hp = pt.stats.max_hp;
+
+        // --- MAJOR 1: Final-charge Melee Shield (1 -> 0) preserves melee absorb & VFX even after sim removes armband! ---
+        let melee_shield_snap = SimPartySnapshot {
+            pc_id: 902,
+            exile_sim_id: Some(900),
+            pc_name: "Bao-Dur".to_string(),
+            pc_is_droid: false,
+            level: 10,
+            classes: vec![(7, 10)],
+            current_hp: 90,
+            max_hp: 90,
+            pc_equipped_shield: Some(tsl_render::window::SimEquippedShield {
+                slot: 0x80,
+                resref: "a_shield_melee01".to_string(),
+                name: "Mandalorian Melee Shield".to_string(),
+                spell_id: 0,
+                charges: 1,
+                absorb_per_charge: 50,
+                vfx_id: 2042,
+                absorbs_energy: false,
+                absorbs_melee: true,
+            }),
+            ..SimPartySnapshot::default()
+        };
+        pt.sync_sim_snapshot(&melee_shield_snap);
+        assert_eq!(pt.equipped_shield_hp, 50);
+        assert_eq!(pt.equipped_shield_charges, 1);
+        assert!(pt.equipped_shield_absorbs_melee);
+        // Full 50/50 HP refuses without wasting final charge!
+        assert!(!pt.activate_equipped_shield_action_item("a_shield_melee01", &mut scene, Some(&mut play)));
+        assert_eq!(pt.equipped_shield_charges, 1);
+        assert!(pt.take_shield_charge_consume_requests().is_empty());
+
+        // Damaged to 10/50 -> activating final charge consumes 1 -> 0, sets 50 HP + 30s final-charge timer!
+        pt.equipped_shield_hp = 10;
+        assert!(pt.activate_equipped_shield_action_item("a_shield_melee01", &mut scene, Some(&mut play)));
+        assert_eq!(pt.take_shield_charge_consume_requests(), vec![0x80]);
+        assert_eq!(pt.equipped_shield_charges, 0);
+        assert_eq!(pt.equipped_shield_hp, 50);
+        assert!(pt.equipped_shield_absorbs_melee);
+        assert!(pt.equipped_shield_final_charge_s >= 29.0);
+
+        // Next sim snapshot reports pc_equipped_shield = None (depleted armband removed):
+        // active final-charge Melee Shield MUST stay alive and absorb real melee (`is_energy = false`) damage!
+        let mut depleted_snap = melee_shield_snap.clone();
+        depleted_snap.pc_equipped_shield = None;
+        pt.sync_sim_snapshot(&depleted_snap);
+        assert_eq!(pt.equipped_shield_hp, 50, "final-charge shield must survive armband deletion");
+        assert!(pt.equipped_shield_absorbs_melee, "final-charge melee absorb flag must remain intact!");
+        pt.sync_equipped_shield_vfx(&mut scene, p_inst);
+        assert_eq!(pt.equipped_shield_vfx_active, Some(2042));
+        let (m_abs, m_rem) = pt.absorb_player_shield_damage(35, false, Some(&mut scene), p_pos, Some(p_inst));
+        assert_eq!((m_abs, m_rem), (35, 0), "final-charge Melee Shield must absorb melee damage!");
+        assert_eq!(pt.equipped_shield_hp, 15);
+        assert!(pt.take_shield_charge_consume_requests().is_empty());
+        let (m_abs2, m_rem2) = pt.absorb_player_shield_damage(20, false, Some(&mut scene), p_pos, Some(p_inst));
+        assert_eq!((m_abs2, m_rem2), (15, 5));
+        assert_eq!(pt.equipped_shield_hp, 0);
+        assert!(pt.take_shield_charge_consume_requests().is_empty(), "must not double-consume final charge");
+
+        // --- MAJOR 2: Mira Wrist Rockets drain to PlayUi & survive pc_changed without infinite refill or double-decrement! ---
+        let mut mira = SimPartySnapshot {
+            pc_id: 903,
+            exile_sim_id: Some(900),
+            pc_name: "Mira".to_string(),
+            pc_is_droid: false,
+            level: 10,
+            classes: vec![(1, 10)],
+            current_hp: 95,
+            max_hp: 95,
+            pc_wrist_launcher_equipped: true,
+            pc_rocket_items: vec![
+                ("w_rok_001".to_string(), "Plasma Rocket".to_string(), "iw_rocket_001".to_string(), 3),
+            ],
+            ..SimPartySnapshot::default()
+        };
+        pt.sync_sim_snapshot(&mira);
+        pt.wrist_rocket_cd_s = 0.0;
+        assert!(pt.fire_wrist_rocket_action_item(
+            "w_rok_001",
+            "PLASMA ROCKET",
+            RocketKind::Plasma,
+            &mut scene,
+            Some(&mut play),
+        ));
+        assert_eq!(
+            pt.take_grenade_use_request().as_deref(),
+            Some("w_rok_001"),
+            "Fired Wrist Rocket must drain via take_grenade_use_request to PlayUi::consume_grenade_item!"
+        );
+        // Party swap Mira -> Exile -> Mira BEFORE sim snapshot updates must STILL show 2 (no infinite rockets)!
+        pt.sync_sim_snapshot(&exile);
+        pt.sync_sim_snapshot(&mira);
+        assert_eq!(
+            pt.force_wheel.resolve_item_count("w_rok_001"),
+            2,
+            "Switching party members must NEVER reset spent Wrist Rockets back to 3!"
+        );
+        // Once PlayUi decrements server.party.items (3 -> 2), delta reconciliation must display exact 2 (no double-decrement)!
+        mira.pc_rocket_items[0].3 = 2;
+        pt.sync_sim_snapshot(&mira);
+        assert_eq!(
+            pt.force_wheel.resolve_item_count("w_rok_001"),
+            2,
+            "Sim stack decrement 3 -> 2 must reconcile cleanly to 2 (zero double-decrement)!"
+        );
+
+        // --- MAJOR 3: Training Arena populates USEABLE ITEMS including live arena_energy_shield! ---
+        pt.has_sim_snapshot = false;
+        pt.pc_is_droid = false;
+        pt.player_is_mandalore = false;
+        pt.build_profile.base_class = KotorClass::JediGuardian;
+        pt.arena_weapon_pool.main_saber = pt.saber_instance.or(Some(0));
+        pt.sparring_mode = SparringMode::Training;
+        pt.force_wheel.restore_loadout_snapshot(
+            std::array::from_fn(|_| None),
+            ForceWheelPage::ForceAttack,
+            false,
+        );
+        pt.sync_arena_force_wheel();
+        assert!(pt.force_wheel.has_force_powers(), "Training Arena Jedi must have Force powers on wheel");
+        assert!(
+            pt.force_wheel.item_wedges().iter().any(|w| w.resref == "arena_medpac"),
+            "Training Arena USEABLE ITEMS must include arena_medpac"
+        );
+        assert!(
+            pt.force_wheel.item_wedges().iter().any(|w| w.resref == "arena_energy_shield"),
+            "Training Arena USEABLE ITEMS must include live arena_energy_shield"
+        );
+        assert_eq!(
+            pt.force_wheel.resolve_item_count("arena_energy_shield"),
+            UNLIMITED_ITEM_COUNT
+        );
+        let med_before = pt.action_bar.arena_medpac_count;
+        pt.stats.hp = pt.stats.max_hp * 0.5;
+        assert!(pt.use_force_wheel_item(
+            "arena_medpac",
+            UseableItemKind::Medpac,
+            &mut scene,
+            Some(&mut play),
+        ));
+        assert_eq!(pt.action_bar.arena_medpac_count, med_before - 1);
+        pt.tech_loadout.cooldowns_s[3] = 0.0;
+        assert!(pt.use_force_wheel_item(
+            "arena_energy_shield",
+            UseableItemKind::EnergyShield,
+            &mut scene,
+            Some(&mut play),
+        ));
+        assert!(pt.tech_loadout.shield_remaining_s > 0.0, "arena_energy_shield must activate live deflector shield!");
+        assert!(
+            pt.build_force_wheel_context()
+                .item_cooldown_for_entry("arena_energy_shield", UseableItemKind::EnergyShield)
+                > 0.0,
+            "arena_energy_shield cooldown must surface in ForceWheelCastContext"
         );
     }
 
