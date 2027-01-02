@@ -62,9 +62,12 @@ from build_env_pbr_lib import (
     add_torus_ring,
     add_tube_between,
     auto_box_uv,
+    brushed_noise,
     clear_scene,
     ensure_positive_uvs,
     export_odyssey_glb,
+    fbm,
+    height_to_normal,
     make_mesh_obj,
 )
 from build_ebon_hawk_props import EbonHawkMaterialCache
@@ -518,19 +521,54 @@ def _clamp_and_verify_glb_emissives(glb_path: Path) -> None:
 
 
 def _add_ramp_deck_material(cache: EbonHawkMaterialCache) -> None:
-    """Non-slip ribbed dark boarding ramp deck with subtle amber edge safety chevrons."""
+    """Weathered 3951 BBY grated steel boarding-ramp treadplate (full BC + MR/ORM + NM) plus
+    non-flat brushed Corellian antique-bronze micro-relief normal override for pr_ebon_exterior."""
     s2 = 512
     ry, rx = np.mgrid[0:s2, 0:s2].astype(np.float32) / s2
+    grime = fbm(s2, s2, seed=911, octaves=5)
+    wear = brushed_noise(s2, s2, seed=917, horiz=False)
+
+    # Raised non-slip corrugated boarding-ramp tread bars + lateral deck seams + rivets
     tread = 0.5 + 0.5 * np.sin(ry * math.pi * 44.0)
-    edge_stripe = ((rx < 0.08) | (rx > 0.92)).astype(np.float32)
+    tread_sharp = np.clip((tread - 0.35) * 2.2, 0.0, 1.0)
+    seam_x = ((np.abs(rx - 0.10) < 0.008) | (np.abs(rx - 0.90) < 0.008) | (np.abs(rx - 0.50) < 0.005)).astype(np.float32)
+    seam_y = (np.abs((ry * 6.0) % 1.0 - 0.5) > 0.486).astype(np.float32)
+    seams = np.maximum(seam_x, seam_y)
+    # Foot-traffic center scuff polish & oil grime along ramp edges
+    center_wear = np.exp(-(((rx - 0.5) / 0.24) ** 2)) * (0.45 + 0.55 * wear)
+    edge_stripe = ((rx < 0.09) | (rx > 0.91)).astype(np.float32)
     chev = ((np.sin((ry * 22.0 + np.abs(rx - 0.5) * 10.0) * math.pi) > 0.0).astype(np.float32)) * edge_stripe
+    chip = np.clip((grime - 0.60) * 3.8, 0.0, 1.0) * chev
+
     ralb = np.zeros((s2, s2, 4), dtype=np.uint8)
-    base_g = 0.20 + 0.07 * tread
-    ralb[:, :, 0] = np.clip((base_g * (1.0 - chev) + 0.62 * chev) * 255, 0, 195).astype(np.uint8)
-    ralb[:, :, 1] = np.clip((base_g * (1.0 - chev) + 0.44 * chev) * 255, 0, 175).astype(np.uint8)
-    ralb[:, :, 2] = np.clip((base_g * 1.06 * (1.0 - chev) + 0.14 * chev) * 255, 0, 175).astype(np.uint8)
+    base_g = 0.18 + 0.09 * tread_sharp + 0.07 * center_wear - 0.08 * seams - 0.05 * grime
+    chev_eff = chev * (1.0 - 0.65 * chip)
+    ralb[:, :, 0] = np.clip((base_g * (1.0 - chev_eff) + 0.60 * chev_eff) * 255, 14, 192).astype(np.uint8)
+    ralb[:, :, 1] = np.clip((base_g * (1.0 - chev_eff) + 0.43 * chev_eff) * 255, 14, 174).astype(np.uint8)
+    ralb[:, :, 2] = np.clip((base_g * 1.06 * (1.0 - chev_eff) + 0.13 * chev_eff) * 255, 16, 174).astype(np.uint8)
     ralb[:, :, 3] = 255
-    cache._specs["eh_ramp_deck"] = dict(albedo=ralb, metallic=0.58, roughness=0.55)
+
+    # Full ORM: R=AO (recessed seams & tread grooves), G=Roughness (polished treads vs matte painted chevrons/grime), B=Metallic
+    r_ao = np.clip(0.95 - 0.42 * seams - 0.22 * (1.0 - tread_sharp) - 0.12 * grime, 0.36, 1.0)
+    r_rough = np.clip(0.62 - 0.20 * center_wear - 0.14 * tread_sharp + 0.18 * chev_eff + 0.16 * grime, 0.24, 0.88)
+    r_metal = np.clip(0.76 * (1.0 - 0.68 * chev_eff) + 0.12 * center_wear - 0.20 * grime, 0.14, 0.92)
+    rorm = np.stack([r_ao, r_rough, r_metal], axis=-1).astype(np.float32)
+
+    rh = np.clip(0.48 + 0.30 * tread_sharp + 0.08 * wear - 0.42 * seams - 0.06 * grime, 0.02, 0.98)
+    rnrm = height_to_normal(rh, strength=6.5)
+
+    cache._specs["eh_ramp_deck"] = dict(albedo=ralb, normal=rnrm, orm=rorm)
+
+    # Upgrade `eh_bronze_trim` normal map locally (without touching Track 16A's build_ebon_hawk_props.py!)
+    # so brushed antique Corellian bronze trim has crisp non-flat hammered/brushed micro-relief!
+    if "eh_bronze_trim" in cache._specs:
+        b_br = brushed_noise(s2, s2, seed=941, horiz=True)
+        b_gr = fbm(s2, s2, seed=947, octaves=5)
+        b_seam = (np.abs((ry * 4.0) % 1.0 - 0.5) > 0.485).astype(np.float32)
+        b_h = np.clip(0.52 + 0.22 * b_br + 0.14 * b_gr - 0.36 * b_seam, 0.02, 0.98)
+        spec_br = dict(cache._specs["eh_bronze_trim"])
+        spec_br["normal"] = height_to_normal(b_h, strength=8.5)
+        cache._specs["eh_bronze_trim"] = spec_br
 
 
 def _add_positive_wedge_lip(

@@ -1463,8 +1463,28 @@ def build_living_echani_eyes(
         np.full((S, S), 255, dtype=np.uint8),
     ], axis=-1)
 
+    # Synthesize subtle anatomical cornea/iris micro-relief normal map (radial iris crypt fibers +
+    # limbal ring contour + delicate conjunctiva grain) for full Entry #153 PBR fidelity!
+    eye_h = (
+        0.50
+        + 0.22 * iris_mask * (1.0 - pupil_mask)
+        + 0.14 * fibers * iris_mask * (1.0 - pupil_mask)
+        + 0.05 * np.sin(ang * 16.0 + r * 42.0) * (1.0 - iris_mask)
+    )
+    gx_e = (np.roll(eye_h, -1, axis=1) - np.roll(eye_h, 1, axis=1)) * 7.0
+    gy_e = (np.roll(eye_h, -1, axis=0) - np.roll(eye_h, 1, axis=0)) * 7.0
+    nx_e, ny_e, nz_e = -gx_e, gy_e, np.ones_like(eye_h)
+    inv_e = 1.0 / np.sqrt(nx_e * nx_e + ny_e * ny_e + nz_e * nz_e + 1e-8)
+    eye_nrm_u8 = np.stack([
+        np.clip(np.rint((nx_e * inv_e * 0.5 + 0.5) * 255.0), 0, 255).astype(np.uint8),
+        np.clip(np.rint((ny_e * inv_e * 0.5 + 0.5) * 255.0), 0, 255).astype(np.uint8),
+        np.clip(np.rint((nz_e * inv_e * 0.5 + 0.5) * 255.0), 128, 255).astype(np.uint8),
+        np.full((S, S), 255, dtype=np.uint8),
+    ], axis=-1)
+
     im_alb = save_np_png_and_load("Brianna_Eyes_Albedo", alb_u8, tmp_dir, non_color=False)
     im_orm = save_np_png_and_load("Brianna_Eyes_ORM", orm_u8, tmp_dir, non_color=True)
+    im_nrm = save_np_png_and_load("Brianna_Eyes_Normal", eye_nrm_u8, tmp_dir, non_color=True)
 
     mat = bpy.data.materials.new("Brianna_Eyes_PBR")
     mat.use_nodes = True
@@ -1479,11 +1499,17 @@ def build_living_echani_eyes(
     ta.image = im_alb
     to = nt.nodes.new("ShaderNodeTexImage")
     to.image = im_orm
+    tn = nt.nodes.new("ShaderNodeTexImage")
+    tn.image = im_nrm
+    nmap = nt.nodes.new("ShaderNodeNormalMap")
+    nmap.inputs["Strength"].default_value = 0.25
     sep = nt.nodes.new("ShaderNodeSeparateColor")
     nt.links.new(to.outputs["Color"], sep.inputs["Color"])
     nt.links.new(ta.outputs["Color"], bsdf.inputs["Base Color"])
     nt.links.new(sep.outputs["Green"], bsdf.inputs["Roughness"])
     nt.links.new(sep.outputs["Blue"], bsdf.inputs["Metallic"])
+    nt.links.new(tn.outputs["Color"], nmap.inputs["Color"])
+    nt.links.new(nmap.outputs["Normal"], bsdf.inputs["Normal"])
 
     ng_name = "glTF Material Output"
     ng = bpy.data.node_groups.get(ng_name)
@@ -1671,10 +1697,26 @@ def process_echani_brows_and_lashes(
     ], axis=-1)
     b_alpha = np.clip((b_src[:, :, 3:4] ** 0.40) * 1.62, 0.0, 1.0)
     b_alb_u8 = np.clip(np.rint(np.concatenate([b_rgb, b_alpha], axis=-1) * 255.0), 0.0, 255.0).astype(np.uint8)
+    by_g, bx_g = np.mgrid[0:512, 0:512].astype(np.float32) / 512.0
+    b_wave = 0.5 + 0.5 * np.sin((bx_g * 26.0 + by_g * 9.0) * math.tau)
+    b_a2 = b_alpha[:, :, 0]
+    b_ao = np.clip(0.72 + 0.20 * b_a2 + 0.06 * b_wave, 0.66, 0.96)
+    b_rough = np.clip(0.84 - 0.10 * b_a2 - 0.06 * b_wave, 0.66, 0.86)
     b_orm_u8 = np.stack([
-        np.full((512, 512), 215, dtype=np.uint8),
-        np.full((512, 512), 202, dtype=np.uint8),
+        np.clip(np.rint(b_ao * 255.0), 164, 246).astype(np.uint8),
+        np.clip(np.rint(b_rough * 255.0), 166, 222).astype(np.uint8),
         np.zeros((512, 512), dtype=np.uint8),
+        np.full((512, 512), 255, dtype=np.uint8),
+    ], axis=-1)
+    b_h = b_a2 * 0.65 + 0.18 * b_wave
+    gx_b = (np.roll(b_h, -1, axis=1) - np.roll(b_h, 1, axis=1)) * 6.5
+    gy_b = (np.roll(b_h, -1, axis=0) - np.roll(b_h, 1, axis=0)) * 6.5
+    nx_b, ny_b, nz_b = -gx_b, gy_b, np.ones_like(b_h)
+    inv_b = 1.0 / np.sqrt(nx_b * nx_b + ny_b * ny_b + nz_b * nz_b + 1e-8)
+    b_nrm_u8 = np.stack([
+        np.clip(np.rint((nx_b * inv_b * 0.5 + 0.5) * 255.0), 0, 255).astype(np.uint8),
+        np.clip(np.rint((ny_b * inv_b * 0.5 + 0.5) * 255.0), 0, 255).astype(np.uint8),
+        np.clip(np.rint((nz_b * inv_b * 0.5 + 0.5) * 255.0), 128, 255).astype(np.uint8),
         np.full((512, 512), 255, dtype=np.uint8),
     ], axis=-1)
     bm_b = bmesh.new()
@@ -1685,7 +1727,10 @@ def process_echani_brows_and_lashes(
     bm_b.to_mesh(brow_obj.data)
     bm_b.free()
     brow_obj.data.update()
-    brow_mat = build_alpha_mask_material("Brianna_Eyebrows_MASK", b_alb_u8, b_orm_u8, tmp_dir, alpha_cutoff=0.45, double_sided=True)
+    brow_mat = build_alpha_mask_material(
+        "Brianna_Eyebrows_MASK", b_alb_u8, b_orm_u8, tmp_dir,
+        alpha_cutoff=0.45, double_sided=True, nrm_u8=b_nrm_u8,
+    )
     brow_obj.data.materials.clear()
     brow_obj.data.materials.append(brow_mat)
     brow_obj.name = "Brianna_Eyebrows"
@@ -1700,13 +1745,31 @@ def process_echani_brows_and_lashes(
     l_rgba = np.concatenate([l_rgb, np.clip((l_src[:, :, 3:4] ** 0.50) * 1.48, 0.0, 1.0)], axis=-1)
     l_atlas = pack_dual_flipped_atlas_and_fix_uvs(lash_obj, l_rgba, out_size=512)
     l_alb_u8 = np.clip(np.rint(l_atlas * 255.0), 0.0, 255.0).astype(np.uint8)
+    l_wave = 0.5 + 0.5 * np.sin((bx_g * 32.0 + by_g * 6.0) * math.tau)
+    l_a2 = l_atlas[:, :, 3]
+    l_ao = np.clip(0.66 + 0.20 * l_a2 + 0.06 * l_wave, 0.60, 0.94)
+    l_rough = np.clip(0.76 - 0.10 * l_a2 - 0.06 * l_wave, 0.58, 0.78)
     l_orm_u8 = np.stack([
-        np.full((512, 512), 192, dtype=np.uint8),
-        np.full((512, 512), 178, dtype=np.uint8),
+        np.clip(np.rint(l_ao * 255.0), 150, 240).astype(np.uint8),
+        np.clip(np.rint(l_rough * 255.0), 146, 202).astype(np.uint8),
         np.zeros((512, 512), dtype=np.uint8),
         np.full((512, 512), 255, dtype=np.uint8),
     ], axis=-1)
-    lash_mat = build_alpha_mask_material("Brianna_Eyelashes_MASK", l_alb_u8, l_orm_u8, tmp_dir, alpha_cutoff=0.45, double_sided=True)
+    l_h = l_a2 * 0.65 + 0.18 * l_wave
+    gx_l = (np.roll(l_h, -1, axis=1) - np.roll(l_h, 1, axis=1)) * 6.5
+    gy_l = (np.roll(l_h, -1, axis=0) - np.roll(l_h, 1, axis=0)) * 6.5
+    nx_l, ny_l, nz_l = -gx_l, gy_l, np.ones_like(l_h)
+    inv_l = 1.0 / np.sqrt(nx_l * nx_l + ny_l * ny_l + nz_l * nz_l + 1e-8)
+    l_nrm_u8 = np.stack([
+        np.clip(np.rint((nx_l * inv_l * 0.5 + 0.5) * 255.0), 0, 255).astype(np.uint8),
+        np.clip(np.rint((ny_l * inv_l * 0.5 + 0.5) * 255.0), 0, 255).astype(np.uint8),
+        np.clip(np.rint((nz_l * inv_l * 0.5 + 0.5) * 255.0), 128, 255).astype(np.uint8),
+        np.full((512, 512), 255, dtype=np.uint8),
+    ], axis=-1)
+    lash_mat = build_alpha_mask_material(
+        "Brianna_Eyelashes_MASK", l_alb_u8, l_orm_u8, tmp_dir,
+        alpha_cutoff=0.45, double_sided=True, nrm_u8=l_nrm_u8,
+    )
     lash_obj.data.materials.clear()
     lash_obj.data.materials.append(lash_mat)
     lash_obj.name = "Brianna_Eyelashes"
