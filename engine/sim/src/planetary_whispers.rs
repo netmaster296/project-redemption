@@ -58,6 +58,128 @@ pub const CYCLE_A_KORRIBAN_REVAN: u8 = 1 << 6;
 pub const ALL_WHISPER_GLOBAL_KEYS: [&str; 2] = [GLOBAL_KREIA_TELE_B, GLOBAL_CYCLE_MASK_A];
 
 // =================================================================================================
+// Tier-2 Engine-Portable Pure Core (Entry #107 / #181: Zero `tsl-*` Deps, Zero KOTOR Literals)
+// =================================================================================================
+
+/// Engine-portable Force-Bond / companion telepathic interjection core math.
+pub mod core {
+    /// Logical branch chosen by the player during a bond interjection.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum BondReplyChoice {
+        Insight,
+        Analysis,
+        Compassionate,
+        Ruthless,
+        Dismissive,
+    }
+
+    /// Deterministic outcome produced by resolving a bond interjection reply.
+    /// `alignment_shift`: positive = compassionate/light, negative = ruthless/dark, `0` = neutral.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct BondReplyOutcome {
+        pub xp: i32,
+        pub influence_delta: i32,
+        pub alignment_shift: i8,
+        pub grants_bonus_flag: bool,
+    }
+
+    /// Resolves XP, influence delta, alignment shift, and optional bonus-flag grant for a reply.
+    #[inline]
+    pub const fn resolve_reply_outcome(
+        choice: BondReplyChoice,
+        insight_xp: i32,
+        analysis_xp: i32,
+        has_bonus_flag: bool,
+    ) -> BondReplyOutcome {
+        match choice {
+            BondReplyChoice::Insight => BondReplyOutcome {
+                xp: insight_xp,
+                influence_delta: 4,
+                alignment_shift: 0,
+                grants_bonus_flag: has_bonus_flag,
+            },
+            BondReplyChoice::Analysis => BondReplyOutcome {
+                xp: analysis_xp,
+                influence_delta: 6,
+                alignment_shift: 0,
+                grants_bonus_flag: has_bonus_flag,
+            },
+            BondReplyChoice::Compassionate => BondReplyOutcome {
+                xp: 120,
+                influence_delta: -2,
+                alignment_shift: 4,
+                grants_bonus_flag: false,
+            },
+            BondReplyChoice::Ruthless => BondReplyOutcome {
+                xp: 120,
+                influence_delta: 2,
+                alignment_shift: -4,
+                grants_bonus_flag: false,
+            },
+            BondReplyChoice::Dismissive => BondReplyOutcome {
+                xp: 60,
+                influence_delta: 0,
+                alignment_shift: 0,
+                grants_bonus_flag: false,
+            },
+        }
+    }
+
+    /// Returns `true` when `bit` is set inside `mask`.
+    #[inline]
+    pub const fn mask_has_bit(mask: u8, bit: u8) -> bool {
+        (mask & bit) != 0
+    }
+
+    /// Returns the number of completed entries encoded in `mask`.
+    #[inline]
+    pub const fn mask_completed_count(mask: u8) -> u32 {
+        mask.count_ones()
+    }
+
+    /// Evaluates whether the controlled protagonist satisfies a minimum stat threshold.
+    #[inline]
+    pub const fn stat_gate_passes(leader_active: bool, score: u8, min_score: u8) -> bool {
+        leader_active && score >= min_score
+    }
+
+    /// Returns `true` when UI, dialogue, movie, and busy-scene flags permit opening an interjection.
+    #[inline]
+    pub const fn can_poll_calm_interjection(
+        gui_state: u32,
+        dialog_running: bool,
+        dialogs_non_empty: bool,
+        movie_playing: bool,
+        busy_scene: bool,
+    ) -> bool {
+        gui_state == 0 && !dialog_running && !dialogs_non_empty && !movie_playing && !busy_scene
+    }
+
+    /// Returns `true` if `a` and `b` lie within `radius` (inclusive) in 3D space.
+    #[inline]
+    pub fn within_radius_sq(a: [f32; 3], b: [f32; 3], radius: f32) -> bool {
+        let dx = a[0] - b[0];
+        let dy = a[1] - b[1];
+        let dz = a[2] - b[2];
+        dx * dx + dy * dy + dz * dz <= radius * radius
+    }
+
+    /// Applies an influence delta to a 0..=100 slot, initializing unset negative slots from `50`.
+    #[inline]
+    pub const fn clamp_influence_slot(prev: i32, delta: i32) -> i64 {
+        let cur = if prev < 0 { 50 } else { prev as i64 };
+        let next = cur + (delta as i64);
+        if next < 0 {
+            0
+        } else if next > 100 {
+            100
+        } else {
+            next
+        }
+    }
+}
+
+// =================================================================================================
 // Custom ResRefs, Conduit Tags & Scripts (Strictly <= 16 Lowercase ASCII Bytes)
 // =================================================================================================
 
@@ -195,7 +317,7 @@ pub const PLANETARY_WHISPERS: [PlanetaryWhisperSpec; 8] = [
         sets_cycle_a_korriban: false,
         kreia_opening: "Listen to the dockmasters along these berths, not the engines. The Exchange thinks it owns Nar Shaddaa, yet half the clerks are sweating over who audits their Telos manifests.",
         reply_wis: "[Wisdom 14] You are not pointing them out to help me, Kreia. You want to see how fast I take the bait and chase whoever runs those books.",
-        reply_int: "[Intelligence 14] Fuel contracts, transit stamps, and bounties all bottleneck on this dock. Whoever runs the brokerage is not here to loot the Republic -- they are propping up its Rim trade by force.",
+        reply_int: "[Intelligence 14] Fuel contracts, transit stamps, and bounties all bottleneck here. Whoever runs the brokerage isn't looting the Republic -- they're propping up Rim trade by force.",
         reply_light: "The Exchange only owns these docks because the Republic stopped showing up. I will break their hold in the open.",
         reply_dark: "Let the clerks sweat. Whoever controls those shipping ledgers built a useful lever, and I intend to take it.",
         reply_silent: "Stay out of my head, Kreia. I can read a smuggling dock on my own.",
@@ -208,7 +330,7 @@ pub const PLANETARY_WHISPERS: [PlanetaryWhisperSpec; 8] = [
     // Bit 1: Nar Shaddaa Refugee Quad & Serocco Despair-Cycle (302nar)
     PlanetaryWhisperSpec {
         id: PlanetaryWhisperId::NarShaddaaDespairCycle,
-        title: "The Echo of the Refugee Quad",
+        title: "The Refugee Quad Debt Trap",
         modules: &["302nar"],
         dlg_resref: "pr_kpb_dlg1",
         conduit_tag: "pr_kpb_p1",
@@ -224,7 +346,7 @@ pub const PLANETARY_WHISPERS: [PlanetaryWhisperSpec; 8] = [
         sets_cycle_a_korriban: false,
         kreia_opening: "Look at this quad. Families who ran from the Mandalorian Wars sit penned behind Exchange thugs, while Serocco veterans shake down their own neighbors for rations.",
         reply_wis: "[Wisdom 14] The Serocco are just as terrified as the people they rob. You want me to look at them like an object lesson, not survivors who broke.",
-        reply_int: "[Intelligence 15] War strips their worlds, the Exchange traps them in transit debt, and the survivors either turn to gangs or sign up for the next warlord who pays. Nothing in this quad is an accident.",
+        reply_int: "[Intelligence 15] War strips their worlds, the Exchange traps them in transit debt, and survivors turn to gangs or hire on with the next warlord. Nothing in this quad is an accident.",
         reply_light: "They are not a lecture topic, Kreia. If I get even one family off this sector alive, that matters.",
         reply_dark: "They lost their worlds because they were weak, and they are losing this quad for the same reason. Nobody owes them a rescue.",
         reply_silent: "Save the lecture. I fought in that war -- I do not need you walking me through the wreckage.",
@@ -252,7 +374,7 @@ pub const PLANETARY_WHISPERS: [PlanetaryWhisperSpec; 8] = [
         int_xp: 240,
         sets_cycle_a_korriban: false,
         kreia_opening: "Watch the camp through the rain, Exile. Mandalore remembers Malachor behind that visor, and unlike the Sith, his clans want an enemy worth killing -- not an empty galaxy.",
-        reply_wis: "[Wisdom 15] Mandalore is holding these clans together because he thinks another war is coming. You respect his nerve, Kreia, even if you think his kind will die out the moment they run out of enemies.",
+        reply_wis: "[Wisdom 15] Mandalore holds these clans together because he expects another war. You respect his nerve, Kreia, even while betting his kind dies out once they run out of enemies.",
         reply_int: "[Intelligence 15] Revan broke their fleets at Malachor, yet left enough clans alive to rebuild under one helmet. He wanted shock troops ready for whatever sits beyond the Outer Rim.",
         reply_light: "Discipline does not excuse the worlds they burned. If Mandalore's clans march with me, it is to protect people, not relive their glory days.",
         reply_dark: "At least they know what a war requires. I would rather have Mandalore's raiders at my back than ten Republic senators.",
@@ -282,7 +404,7 @@ pub const PLANETARY_WHISPERS: [PlanetaryWhisperSpec; 8] = [
         sets_cycle_a_korriban: false,
         kreia_opening: "Vaklu shouts about sovereignty while Sith arm his patrols, and Talia clings to Coruscant out of fear. Look past Iziz's banners -- neither asks who profits if Onderon splits.",
         reply_wis: "[Wisdom 15] Vaklu is frightened of watching Onderon become a Republic province, and Talia is frightened of facing the Rim alone. You can hear panic behind every speech in this city.",
-        reply_int: "[Intelligence 15] The Republic taxes Onderon to pay for Telos, Vaklu points at the tax rolls to recruit riots, and the Sith hand his men rifles. Cut one supply line here and Citadel Station starves.",
+        reply_int: "[Intelligence 15] The Republic taxes Onderon to fund Telos, Vaklu cites the tax rolls to spark riots, and the Sith arm his men. Cut one supply line here and Citadel Station starves.",
         reply_light: "Talia kept her word to the Republic while Vaklu cut a deal with Sith assassins. Backing lawful rule is not naivety.",
         reply_dark: "If the Republic cannot hold its own worlds without bleeding them dry, let Onderon break away. Vaklu at least has the nerve to act.",
         reply_silent: "Stay out of it, Kreia. I will decide who runs Iziz when I have seen both sides.",
@@ -311,7 +433,7 @@ pub const PLANETARY_WHISPERS: [PlanetaryWhisperSpec; 8] = [
         sets_cycle_a_korriban: false,
         kreia_opening: "Khoonda's settlers still blame the Jedi for drawing Malak's fleet here. Even that Republic historian noticed what the Masters hide: the gaps between these wars keep shrinking.",
         reply_wis: "[Wisdom 15] The Masters are not hiding because they lack troops -- they are terrified of what I became at Malachor. They call anything they cannot read a sickness.",
-        reply_int: "[Intelligence 16] Check the dates: Exar Kun, the Mandalorians, Revan and Malak -- each war hits before the Republic finishes rebuilding from the last. Somebody outside our charts is timing the blows.",
+        reply_int: "[Intelligence 16] Check the dates: Exar Kun, the Mandalorians, Revan and Malak -- each war hits before the Republic rebuilds from the last. Somebody off our charts is timing the blows.",
         reply_light: "The Council made mistakes, but the Jedi kept the Republic standing for generations. Rebuilding Dantooine proves the Order can still do better.",
         reply_dark: "The Order earned this wreckage. Masters who hide while the galaxy burns deserve to be replaced.",
         reply_silent: "Keep quiet, Kreia. I know what happened here, and I know why I came back.",
@@ -339,8 +461,8 @@ pub const PLANETARY_WHISPERS: [PlanetaryWhisperSpec; 8] = [
         int_xp: 280,
         sets_cycle_a_korriban: true,
         kreia_opening: "Even where I cannot walk beside you, the bond holds. Ask why Revan left these Sith tombs empty: past the Outer Rim, an older empire is waiting for a soft Republic to break.",
-        reply_wis: "[Wisdom 16] There is nothing left in these graves -- whatever built this place moved on. Revan felt that older hunger watching from past the Rim and tried to harden the galaxy before it struck.",
-        reply_int: "[Intelligence 16] Look at Revan's targets during the civil war: he left the shipyards and foundries intact and struck only political bottlenecks. He was taking over the Republic to fight the True Sith beyond the Rim.",
+        reply_wis: "[Wisdom 16] Nothing is left in these graves -- whatever built them moved on. Revan felt that older hunger past the Rim and tried to harden the galaxy before it struck.",
+        reply_int: "[Intelligence 16] Look at Revan's civil-war targets: he spared shipyards and foundries and struck only political bottlenecks. He was seizing the Republic to fight True Sith past the Rim.",
         reply_light: "A threat past the Rim does not excuse burning half the Republic to prepare for it. I will face what is out there without becoming Revan.",
         reply_dark: "Then Revan had more sense than the whole Jedi Council. Only a hard empire survives whatever is waiting out past the Rim.",
         reply_silent: "These are just empty graves, Kreia. Revan is gone, and I am not fighting his war for him.",
@@ -369,7 +491,7 @@ pub const PLANETARY_WHISPERS: [PlanetaryWhisperSpec; 8] = [
         sets_cycle_a_korriban: false,
         kreia_opening: "Back on Telos -- the same ice below, the same docks above. Every faction you backed or broke across the Rim is turning up here now to collect on the bill.",
         reply_wis: "[Wisdom 16] You led me back here to look at Atris and Nihilus side by side. One hoards the Force behind walls of ice; the other eats whole worlds because he cannot let go of it.",
-        reply_int: "[Intelligence 16] Every fuel contract and alliance from Peragus to Onderon fed straight back into Citadel Station. You sent me across the Rim to see whether my choices could actually hold Telos together.",
+        reply_int: "[Intelligence 16] Every fuel contract and alliance from Peragus to Onderon fed straight back into Citadel Station. You sent me across the Rim to test if my choices could hold Telos.",
         reply_light: "I am not letting Telos burn for Nihilus or for one of your tests. The people holding this station are worth fighting for.",
         reply_dark: "Let Citadel burn if it has to. Once Nihilus is out of the way, I am coming straight for you, Kreia.",
         reply_silent: "Save the speech, Kreia. I have Telos to deal with first.",
@@ -398,7 +520,7 @@ pub const PLANETARY_WHISPERS: [PlanetaryWhisperSpec; 8] = [
         sets_cycle_a_korriban: false,
         kreia_opening: "Nihilus is not the end of it, Exile -- past the Outer Rim, the older Sith still wait for the Republic to fold. When you reach Trayus, leave the Force's leash outside.",
         reply_wis: "[Wisdom 16] You hate the Force because it broke you, Kreia. Killing it will not free anyone -- people have to choose for themselves with the Force still in the room.",
-        reply_int: "[Intelligence 16] You are offering a rigged choice: obey the Force or deafen the galaxy. Everything from Peragus to Korriban points to a real enemy past the Rim -- and I intend to face them with my own mind intact.",
+        reply_int: "[Intelligence 16] That's a rigged choice: obey the Force or deafen the galaxy. Everything from Peragus to Korriban points to an enemy past the Rim -- I'll face them with my mind intact.",
         reply_light: "I will finish what started on Malachor and face whatever waits past the Rim without giving up the Light.",
         reply_dark: "Once Trayus is finished, neither the Force nor some hidden emperor past the Rim is giving me orders.",
         reply_silent: "Enough talking in my head, Kreia. Wait at Trayus -- we finish this face to face.",
@@ -469,12 +591,12 @@ pub fn ensure_globals(runner: &mut Runner) {
 
 /// Returns `true` if `whisper` has been permanently committed in `PR_KREIA_TELE_B`.
 pub fn is_whisper_completed(runner: &Runner, whisper: PlanetaryWhisperId) -> bool {
-    (read_raw_u8(runner, GLOBAL_KREIA_TELE_B) & whisper.bit()) != 0
+    core::mask_has_bit(read_raw_u8(runner, GLOBAL_KREIA_TELE_B), whisper.bit())
 }
 
 /// Returns how many of the 8 planetary Kreia Force-Bond whispers have been completed (`0..=8`).
 pub fn completed_whispers_count(runner: &Runner) -> u32 {
-    read_raw_u8(runner, GLOBAL_KREIA_TELE_B).count_ones()
+    core::mask_completed_count(read_raw_u8(runner, GLOBAL_KREIA_TELE_B))
 }
 
 fn find_party_kreia(runner: &Runner) -> Option<u32> {
@@ -541,7 +663,6 @@ fn is_party_in_combat_or_danger(runner: &Runner) -> bool {
     else {
         return true;
     };
-    let r2 = CALM_HOSTILE_RADIUS_M * CALM_HOSTILE_RADIUS_M;
     runner.server.area.as_ref().is_some_and(|a| {
         a.objects.values().any(|t| match t {
             Thing::Creature(c) => {
@@ -551,11 +672,7 @@ fn is_party_in_combat_or_danger(runner: &Runner) -> bool {
                 {
                     return false;
                 }
-                let p = c.data.object.position();
-                let dx = p[0] - leader_pos[0];
-                let dy = p[1] - leader_pos[1];
-                let dz = p[2] - leader_pos[2];
-                dx * dx + dy * dy + dz * dz <= r2
+                core::within_radius_sq(c.data.object.position(), leader_pos, CALM_HOSTILE_RADIUS_M)
             }
             _ => false,
         })
@@ -566,7 +683,7 @@ fn is_party_in_combat_or_danger(runner: &Runner) -> bool {
 /// OR the campaign has moved past the Dantooine Enclave revelation (where `PR_KREIA_TELE_A` no
 /// longer triggers). Prevents back-to-back double-whispers on shared planetary hubs.
 fn tele_a_cleared_or_post_enclave(runner: &Runner, tele_a_bit: u8) -> bool {
-    (read_raw_u8(runner, GLOBAL_KREIA_TELE_A) & tele_a_bit) != 0
+    core::mask_has_bit(read_raw_u8(runner, GLOBAL_KREIA_TELE_A), tele_a_bit)
         || read_global_any(runner, "650DAN_Jedi_End") > 0
         || read_global_any(runner, "650DAN_Revelation") > 0
         || read_global_any(runner, "650DAN_Masters_Dead") > 0
@@ -704,7 +821,7 @@ pub fn next_eligible_whisper(runner: &Runner) -> Option<PlanetaryWhisperId> {
     }
     let completed = read_raw_u8(runner, GLOBAL_KREIA_TELE_B);
     for whisper in PlanetaryWhisperId::ALL {
-        if (completed & whisper.bit()) != 0 {
+        if core::mask_has_bit(completed, whisper.bit()) {
             continue;
         }
         // Per-area latch prevents immediate re-trigger spam if the pilot dismissed via Escape.
@@ -965,16 +1082,13 @@ fn spawn_or_find_conduit(runner: &mut Runner, spec: &PlanetaryWhisperSpec) -> u3
 /// telepathic conduit placeable (`p.appearance = 0`, `speaker = ""`). Never grants rewards on open
 /// or Escape -- every bitmask/XP/alignment/influence write runs inside reply commit scripts.
 pub fn poll_planetary_whispers(runner: &mut Runner) -> bool {
-    if runner.server.dialogue.gui_state != 0
-        || crate::dialogue::running(runner).is_some()
-        || !runner.server.dialogue.dialogs.is_empty()
-    {
-        return false;
-    }
-    if runner.server.movies.is_playing() {
-        return false;
-    }
-    if crate::phase_a::active_solo_ring_bout_in_server(&runner.server) {
+    if !core::can_poll_calm_interjection(
+        runner.server.dialogue.gui_state,
+        crate::dialogue::running(runner).is_some(),
+        !runner.server.dialogue.dialogs.is_empty(),
+        runner.server.movies.is_playing(),
+        crate::phase_a::active_solo_ring_bout_in_server(&runner.server),
+    ) {
         return false;
     }
     let Some(whisper) = next_eligible_whisper(runner) else {
@@ -1076,8 +1190,7 @@ fn adjust_kreia_influence(runner: &mut Runner, delta: i32) {
         && let Some(slot) = table.influence.get_mut(NPC_KREIA_INFLUENCE_SLOT)
     {
         let prev = *slot as i32;
-        let cur = if prev < 0 { 50 } else { prev as i64 };
-        *slot = (cur + i64::from(delta)).clamp(0, 100);
+        *slot = core::clamp_influence_slot(prev, delta);
         if delta > 0 {
             runner.server.summary_events.push((9, NPC_KREIA_INFLUENCE_SLOT as u32));
         } else {
@@ -1092,34 +1205,34 @@ fn adjust_kreia_influence(runner: &mut Runner, delta: i32) {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum WhisperReplyChoice {
-    Wisdom,
-    Intelligence,
-    Light,
-    Dark,
-    Silent,
-}
-
 fn commit_whisper_choice(
     runner: &mut Runner,
     owner: u32,
     spec: &PlanetaryWhisperSpec,
-    choice: WhisperReplyChoice,
+    choice: core::BondReplyChoice,
 ) {
     ensure_globals(runner);
-    if active_exile_leader_id(runner).is_none() {
+    let leader_ok = active_exile_leader_id(runner).is_some();
+    if !leader_ok {
         return;
     }
     let cur = read_raw_u8(runner, GLOBAL_KREIA_TELE_B);
-    if (cur & spec.id.bit()) != 0 {
+    if core::mask_has_bit(cur, spec.id.bit()) {
         return;
     }
     // Re-verify WIS/INT stat gates inside the commit script so raw script calls cannot cheese.
     match choice {
-        WhisperReplyChoice::Wisdom if exile_effective_wisdom(runner) < spec.min_wis => return,
-        WhisperReplyChoice::Intelligence
-            if exile_effective_intelligence(runner) < spec.min_int =>
+        core::BondReplyChoice::Insight
+            if !core::stat_gate_passes(leader_ok, exile_effective_wisdom(runner), spec.min_wis) =>
+        {
+            return;
+        }
+        core::BondReplyChoice::Analysis
+            if !core::stat_gate_passes(
+                leader_ok,
+                exile_effective_intelligence(runner),
+                spec.min_int,
+            ) =>
         {
             return;
         }
@@ -1127,43 +1240,35 @@ fn commit_whisper_choice(
     }
 
     write_raw_u8(runner, GLOBAL_KREIA_TELE_B, cur | spec.id.bit());
-
+    let outcome = core::resolve_reply_outcome(
+        choice,
+        spec.wis_xp,
+        spec.int_xp,
+        spec.sets_cycle_a_korriban,
+    );
+    award_xp_to_exile(runner, owner, outcome.xp);
+    if outcome.alignment_shift > 0 {
+        shift_alignment(runner, owner, ALIGN_LIGHT, i32::from(outcome.alignment_shift));
+    } else if outcome.alignment_shift < 0 {
+        shift_alignment(runner, owner, ALIGN_DARK, i32::from(-outcome.alignment_shift));
+    }
+    adjust_kreia_influence(runner, outcome.influence_delta);
+    if outcome.grants_bonus_flag {
+        let c_cur = read_raw_u8(runner, GLOBAL_CYCLE_MASK_A);
+        write_raw_u8(runner, GLOBAL_CYCLE_MASK_A, c_cur | CYCLE_A_KORRIBAN_REVAN);
+    }
     match choice {
-        WhisperReplyChoice::Wisdom => {
-            award_xp_to_exile(runner, owner, spec.wis_xp);
-            adjust_kreia_influence(runner, 4);
-            if spec.sets_cycle_a_korriban {
-                let c_cur = read_raw_u8(runner, GLOBAL_CYCLE_MASK_A);
-                write_raw_u8(runner, GLOBAL_CYCLE_MASK_A, c_cur | CYCLE_A_KORRIBAN_REVAN);
-            }
+        core::BondReplyChoice::Insight => {
             runner.server.barks.said.push(Said::Log {
-                line: format!("Force Bond Echo: {} reasoned through.", spec.title).into_bytes(),
+                line: format!("Force Bond Insight: {} reasoned through.", spec.title).into_bytes(),
             });
         }
-        WhisperReplyChoice::Intelligence => {
-            award_xp_to_exile(runner, owner, spec.int_xp);
-            adjust_kreia_influence(runner, 6);
-            if spec.sets_cycle_a_korriban {
-                let c_cur = read_raw_u8(runner, GLOBAL_CYCLE_MASK_A);
-                write_raw_u8(runner, GLOBAL_CYCLE_MASK_A, c_cur | CYCLE_A_KORRIBAN_REVAN);
-            }
+        core::BondReplyChoice::Analysis => {
             runner.server.barks.said.push(Said::Log {
                 line: format!("Cycle Pattern Deduced: {}.", spec.title).into_bytes(),
             });
         }
-        WhisperReplyChoice::Light => {
-            award_xp_to_exile(runner, owner, 120);
-            shift_alignment(runner, owner, ALIGN_LIGHT, 4);
-            adjust_kreia_influence(runner, -2);
-        }
-        WhisperReplyChoice::Dark => {
-            award_xp_to_exile(runner, owner, 120);
-            shift_alignment(runner, owner, ALIGN_DARK, 4);
-            adjust_kreia_influence(runner, 2);
-        }
-        WhisperReplyChoice::Silent => {
-            award_xp_to_exile(runner, owner, 60);
-        }
+        _ => {}
     }
 }
 
@@ -1173,54 +1278,64 @@ pub fn run_custom_dialogue_script(
     name: &str,
     owner: u32,
 ) -> Option<Option<i32>> {
+    let leader_ok = active_exile_leader_id(runner).is_some();
     match name {
         S_CHK_WIS_14 => {
-            return Some(Some(i32::from(
-                active_exile_leader_id(runner).is_some() && exile_effective_wisdom(runner) >= 14,
-            )));
+            return Some(Some(i32::from(core::stat_gate_passes(
+                leader_ok,
+                exile_effective_wisdom(runner),
+                14,
+            ))));
         }
         S_CHK_WIS_15 => {
-            return Some(Some(i32::from(
-                active_exile_leader_id(runner).is_some() && exile_effective_wisdom(runner) >= 15,
-            )));
+            return Some(Some(i32::from(core::stat_gate_passes(
+                leader_ok,
+                exile_effective_wisdom(runner),
+                15,
+            ))));
         }
         S_CHK_WIS_16 => {
-            return Some(Some(i32::from(
-                active_exile_leader_id(runner).is_some() && exile_effective_wisdom(runner) >= 16,
-            )));
+            return Some(Some(i32::from(core::stat_gate_passes(
+                leader_ok,
+                exile_effective_wisdom(runner),
+                16,
+            ))));
         }
         S_CHK_INT_14 => {
-            return Some(Some(i32::from(
-                active_exile_leader_id(runner).is_some()
-                    && exile_effective_intelligence(runner) >= 14,
-            )));
+            return Some(Some(i32::from(core::stat_gate_passes(
+                leader_ok,
+                exile_effective_intelligence(runner),
+                14,
+            ))));
         }
         S_CHK_INT_15 => {
-            return Some(Some(i32::from(
-                active_exile_leader_id(runner).is_some()
-                    && exile_effective_intelligence(runner) >= 15,
-            )));
+            return Some(Some(i32::from(core::stat_gate_passes(
+                leader_ok,
+                exile_effective_intelligence(runner),
+                15,
+            ))));
         }
         S_CHK_INT_16 => {
-            return Some(Some(i32::from(
-                active_exile_leader_id(runner).is_some()
-                    && exile_effective_intelligence(runner) >= 16,
-            )));
+            return Some(Some(i32::from(core::stat_gate_passes(
+                leader_ok,
+                exile_effective_intelligence(runner),
+                16,
+            ))));
         }
         _ => {}
     }
 
     for spec in &PLANETARY_WHISPERS {
         let choice = if name == spec.act_wis {
-            Some(WhisperReplyChoice::Wisdom)
+            Some(core::BondReplyChoice::Insight)
         } else if name == spec.act_int {
-            Some(WhisperReplyChoice::Intelligence)
+            Some(core::BondReplyChoice::Analysis)
         } else if name == spec.act_light {
-            Some(WhisperReplyChoice::Light)
+            Some(core::BondReplyChoice::Compassionate)
         } else if name == spec.act_dark {
-            Some(WhisperReplyChoice::Dark)
+            Some(core::BondReplyChoice::Ruthless)
         } else if name == spec.act_silent {
-            Some(WhisperReplyChoice::Silent)
+            Some(core::BondReplyChoice::Dismissive)
         } else {
             None
         };
@@ -1734,5 +1849,93 @@ mod tests {
         crate::dialogue::update(&mut r, &mut quiet);
         assert_eq!(crate::dialogue::running(&r), None);
         assert_eq!(r.server.dialogue.gui_state, 0);
+    }
+
+    #[test]
+    fn entry138_rule12_13_and_entry107_tier2_core_invariants() {
+        // 1. Entry #107 / #181 Tier-2 pure core math works cleanly without engine state.
+        let ins = core::resolve_reply_outcome(core::BondReplyChoice::Insight, 260, 280, true);
+        assert_eq!(ins.xp, 260);
+        assert_eq!(ins.influence_delta, 4);
+        assert_eq!(ins.alignment_shift, 0);
+        assert!(ins.grants_bonus_flag);
+
+        let ana = core::resolve_reply_outcome(core::BondReplyChoice::Analysis, 260, 280, true);
+        assert_eq!(ana.xp, 280);
+        assert_eq!(ana.influence_delta, 6);
+        assert_eq!(ana.alignment_shift, 0);
+        assert!(ana.grants_bonus_flag);
+
+        let lt = core::resolve_reply_outcome(core::BondReplyChoice::Compassionate, 260, 280, true);
+        assert_eq!((lt.xp, lt.influence_delta, lt.alignment_shift, lt.grants_bonus_flag), (120, -2, 4, false));
+        let dk = core::resolve_reply_outcome(core::BondReplyChoice::Ruthless, 260, 280, true);
+        assert_eq!((dk.xp, dk.influence_delta, dk.alignment_shift, dk.grants_bonus_flag), (120, 2, -4, false));
+        let dm = core::resolve_reply_outcome(core::BondReplyChoice::Dismissive, 260, 280, true);
+        assert_eq!((dm.xp, dm.influence_delta, dm.alignment_shift, dm.grants_bonus_flag), (60, 0, 0, false));
+
+        assert!(core::mask_has_bit(0b0010_0000, 1 << 5));
+        assert!(!core::mask_has_bit(0b0010_0000, 1 << 4));
+        assert_eq!(core::mask_completed_count(0b1010_0101), 4);
+        assert!(core::stat_gate_passes(true, 16, 16));
+        assert!(!core::stat_gate_passes(false, 16, 16));
+        assert!(!core::stat_gate_passes(true, 15, 16));
+        assert!(core::can_poll_calm_interjection(0, false, false, false, false));
+        assert!(!core::can_poll_calm_interjection(1, false, false, false, false));
+        assert!(!core::can_poll_calm_interjection(0, false, false, true, false));
+        assert!(core::within_radius_sq([0.0, 0.0, 0.0], [16.0, 0.0, 0.0], 16.0));
+        assert!(!core::within_radius_sq([0.0, 0.0, 0.0], [16.5, 0.0, 0.0], 16.0));
+        assert_eq!(core::clamp_influence_slot(-1, 4), 54);
+        assert_eq!(core::clamp_influence_slot(98, 6), 100);
+        assert_eq!(core::clamp_influence_slot(1, -5), 0);
+
+        // 2. Entry #138 Rule 12 banned-slop & Rule 13 strict <= 190c cap on ALL 8 whispers!
+        let banned = [
+            "echo",
+            "wound",
+            "cold fracture",
+            "cold shear",
+            "hollow pull",
+            "unbroken chain",
+            "beyond the veil",
+            "does not ask permission",
+            "stillness",
+            "resonance",
+        ];
+        for (idx, spec) in PLANETARY_WHISPERS.iter().enumerate() {
+            assert!(
+                spec.title.len() <= 190 && spec.title.is_ascii(),
+                "whisper {idx} title exceeds <=190c or non-ASCII"
+            );
+            let t_low = spec.title.to_ascii_lowercase();
+            for b in banned {
+                assert!(!t_low.contains(b), "whisper {idx} title contains banned `{b}`: {}", spec.title);
+            }
+            for (label, txt) in [
+                ("kreia_opening", spec.kreia_opening),
+                ("response_wis", spec.response_wis),
+                ("response_int", spec.response_int),
+                ("response_light", spec.response_light),
+                ("response_dark", spec.response_dark),
+                ("response_silent", spec.response_silent),
+                ("reply_wis", spec.reply_wis),
+                ("reply_int", spec.reply_int),
+                ("reply_light", spec.reply_light),
+                ("reply_dark", spec.reply_dark),
+                ("reply_silent", spec.reply_silent),
+            ] {
+                assert!(txt.is_ascii(), "whisper {idx} {label} non-ASCII");
+                assert!(
+                    txt.len() <= 190,
+                    "whisper {idx} {label} exceeds Rule 13 <=190c cap ({} chars): {txt}",
+                    txt.len()
+                );
+                if label.starts_with("reply_") {
+                    let low = txt.to_ascii_lowercase();
+                    for b in banned {
+                        assert!(!low.contains(b), "whisper {idx} {label} contains banned `{b}`: {txt}");
+                    }
+                }
+            }
+        }
     }
 }
