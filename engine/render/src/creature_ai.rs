@@ -512,5 +512,15 @@ pub use crate::hivemind_ai::{
     IncomingPlayerStrike, StrikeKind,
 };
 
+/// Re-exported Consular / `Jedi Support` (`AISTATE = 13 / 0x0d`) tactical companion solver (Entry #132 #2).
+pub use crate::jedi_support_ai::{
+    ConsularTacticalDecision, JediSupportAiController, JediSupportConfig,
+    NPC_AISTYLE_JEDI_SUPPORT, NPC_AISTYLE_PARTY_AGGRESSIVE, NPC_AISTYLE_PARTY_RANGED,
+    NPC_AISTYLE_PARTY_STATIONARY, NPC_AISTYLE_PARTY_SUPPORT, SupportAllySnapshot,
+    SupportCasterSnapshot, SupportEnemySnapshot, SupportSpellKind, SupportSpellSpec,
+    is_jedi_support_style, kotor2_effective_fp_cost, kotor2_known_spells_from_ids,
+    kotor2_spell_restricted_by_armor,
+};
+
 #[cfg(test)]
 mod tests;

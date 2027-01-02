@@ -15,6 +15,7 @@ pub mod nar_shaddaa;
 pub mod nar_shaddaa_env;
 pub mod peragus_atmosphere;
 pub mod hivemind_ai;
+pub mod jedi_support_ai;
 pub mod peragus_hazards;
 pub mod telos_ascent_skybox;
 pub mod dxun_onderon_env;

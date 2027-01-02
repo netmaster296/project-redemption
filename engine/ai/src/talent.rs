@@ -273,7 +273,7 @@ fn pick_spell_like<W: World + TalentFacts + ?Sized>(w: &W, s: W::Stats, c: W::Cr
 
 /// The picker's cost check for a known power: cost (including alignment-zone modifier) against
 /// Force points; under Force Body uses the shared `force_body_cost` split while leaving at least 1 HP.
-fn power_affordable<W: World + TalentFacts + ?Sized>(w: &W, s: W::Stats, c: W::Creature, spell: W::Spell) -> Answer<bool> {
+pub fn power_affordable<W: World + TalentFacts + ?Sized>(w: &W, s: W::Stats, c: W::Creature, spell: W::Spell) -> Answer<bool> {
     let zone = w.alignment_zone(c)?;
     let cost = force_point_cost(w, spell, w.alignment(s) as i32, w.party_member(c) != 0, zone, w.active_form(c), w.ability_modifier(s, Ability::Cha))?;
     let points = w.force_points(s) as i32 + w.force_points_bonus(s) as i32;
