@@ -1525,8 +1525,9 @@ pub fn toggle_telos_dojo_bookcase(runner: &mut Runner, self_object: u32) -> bool
 /// Advances off-duty Fight Dojo fighter lounging/shadowboxing and live-voiced gym banter / lobby
 /// PA warm-up barks (`Torv`, `Vexx`, `Tala`, `Korr`, `Jax Vorn` via `pr_ufc_ftr_01..08` and
 /// `pr_ufc_ann_02..04`) on a clean `12.0 s` cadence (deduplicated per-`Server` via
-/// `PR_UFC_DOJO_IDX`, tier-gated so post-bout respect lines unlock after defeating each fighter,
-/// and strictly silent during active bouts or conversations).
+/// `PR_UFC_DOJO_IDX`, strictly gated on the player standing inside the 2-chamber Fight Dojo so
+/// zero WAVs/bubbles/logs ever leak into the public Cantina, tier-gated so post-bout respect lines
+/// unlock after defeating each fighter, and strictly silent during active bouts or conversations).
 pub fn tick_telos_dojo_ambient(runner: &mut Runner, time_secs: f32) -> Option<&'static DojoBanterLine> {
     if !active_module_lower(runner).eq_ignore_ascii_case("207tel")
         || is_unarmed_ring_bout(runner)
@@ -1536,6 +1537,19 @@ pub fn tick_telos_dojo_ambient(runner: &mut Runner, time_secs: f32) -> Option<&'
     }
     let in_dialog = runner.server.dialogue.gui_state != 0 || !runner.server.dialogue.dialogs.is_empty();
     if in_dialog {
+        return None;
+    }
+    // Strictly gate ALL Fight Dojo ambient barks & logs on the controlled leader (or Exile) being
+    // inside the 2-chamber Fight Dojo (`is_inside_telos_ring_octagon`) so voices/logs never leak
+    // across the solid Cantina bulkhead before or after discovering the secret bookcase!
+    let listener_pos = runner
+        .server
+        .party
+        .controlled
+        .or_else(|| crate::disturbances::exile_pc(runner))
+        .and_then(|id| runner.creature_of(id))
+        .map(|c| c.data.object.position())?;
+    if !is_inside_telos_ring_octagon(listener_pos) {
         return None;
     }
     let bucket_raw = ((time_secs / 12.0) as u32) + 1;
@@ -1562,7 +1576,21 @@ pub fn tick_telos_dojo_ambient(runner: &mut Runner, time_secs: f32) -> Option<&'
     if !is_idle_neutral {
         return None;
     }
-    emit_dojo_bark(runner, speaker_id, line.speaker_name, line.text, line.proposed_vo_resref);
+    if line.fighter_tag == TAG_TEL_ANN {
+        let pa_cue = match line.proposed_vo_resref {
+            "pr_ufc_ann_02" => Some(AnnouncerCue::CrowdWarmup),
+            "pr_ufc_ann_03" => Some(AnnouncerCue::BoutOpening),
+            "pr_ufc_ann_04" => Some(AnnouncerCue::RelayTeaser),
+            _ => None,
+        };
+        if let Some(cue) = pa_cue {
+            emit_ufc_announcer_cue(runner, cue);
+        } else {
+            emit_dojo_bark(runner, speaker_id, line.speaker_name, line.text, line.proposed_vo_resref);
+        }
+    } else {
+        emit_dojo_bark(runner, speaker_id, line.speaker_name, line.text, line.proposed_vo_resref);
+    }
 
     // Gentle shadowboxing step strictly inside Chamber 1 Lobby/Gym when idle (announcer holds podium)!
     let moves_in_gym = (line.shadow_pos[0] - line.home_pos[0]).hypot(line.shadow_pos[1] - line.home_pos[1]) > 0.05;
@@ -2465,28 +2493,61 @@ pub fn run_custom_dialogue_script(runner: &mut Runner, name: &str, owner: u32) -
             stage_telos_dueling_ring_bout(runner, TAG_TEL_KORR, owner);
             Some(None)
         }
-        S_UFC_FIGHT1 | S_UFC_GO_TEL => {
+        // Jax Vorn (`pr_tel_ann` E2..E5) & `DLG_ANN_INTRO1..4` already spoke `pr_ufc_ann_06..09`,
+        // so `[Raise Fists - FIGHT!]` (`S_UFC_FIGHT1..4`) fires `BoutOpening` (`pr_ufc_ann_03`)
+        // instead of replaying the fighter intro back-to-back!
+        S_UFC_FIGHT1 => {
+            stage_telos_dueling_ring_bout(runner, TAG_TORV, owner);
+            let _ = begin_unarmed_bout(runner, TAG_TORV, owner);
+            set_telos_relay_state(runner, 0, 0, true);
+            emit_ufc_announcer_cue(runner, AnnouncerCue::BoutOpening);
+            Some(None)
+        }
+        S_UFC_FIGHT2 => {
+            stage_telos_dueling_ring_bout(runner, TAG_TEL_VEXX, owner);
+            let _ = begin_unarmed_bout(runner, TAG_TEL_VEXX, owner);
+            set_telos_relay_state(runner, 0, 0, true);
+            emit_ufc_announcer_cue(runner, AnnouncerCue::BoutOpening);
+            Some(None)
+        }
+        S_UFC_FIGHT3 => {
+            stage_telos_dueling_ring_bout(runner, TAG_TEL_TALA, owner);
+            let _ = begin_unarmed_bout(runner, TAG_TEL_TALA, owner);
+            set_telos_relay_state(runner, 0, 0, true);
+            emit_ufc_announcer_cue(runner, AnnouncerCue::BoutOpening);
+            Some(None)
+        }
+        S_UFC_FIGHT4 => {
+            stage_telos_dueling_ring_bout(runner, TAG_TEL_KORR, owner);
+            let _ = begin_unarmed_bout(runner, TAG_TEL_KORR, owner);
+            set_telos_relay_state(runner, 0, 0, true);
+            emit_ufc_announcer_cue(runner, AnnouncerCue::BoutOpening);
+            Some(None)
+        }
+        // Direct fighter-NPC challenges (`Torv`, `Vexx`, `Tala`, `Korr`) skip Jax Vorn's E2..E5
+        // dialogue, so `S_UFC_GO_TEL/T2..T4` fires Jax Vorn's `pr_ufc_ann_06..09` intro ONCE!
+        S_UFC_GO_TEL => {
             stage_telos_dueling_ring_bout(runner, TAG_TORV, owner);
             let _ = begin_unarmed_bout(runner, TAG_TORV, owner);
             set_telos_relay_state(runner, 0, 0, true);
             emit_ufc_announcer_cue(runner, AnnouncerCue::IntroTorv);
             Some(None)
         }
-        S_UFC_FIGHT2 | S_UFC_GO_T2 => {
+        S_UFC_GO_T2 => {
             stage_telos_dueling_ring_bout(runner, TAG_TEL_VEXX, owner);
             let _ = begin_unarmed_bout(runner, TAG_TEL_VEXX, owner);
             set_telos_relay_state(runner, 0, 0, true);
             emit_ufc_announcer_cue(runner, AnnouncerCue::IntroVexx);
             Some(None)
         }
-        S_UFC_FIGHT3 | S_UFC_GO_T3 => {
+        S_UFC_GO_T3 => {
             stage_telos_dueling_ring_bout(runner, TAG_TEL_TALA, owner);
             let _ = begin_unarmed_bout(runner, TAG_TEL_TALA, owner);
             set_telos_relay_state(runner, 0, 0, true);
             emit_ufc_announcer_cue(runner, AnnouncerCue::IntroTala);
             Some(None)
         }
-        S_UFC_FIGHT4 | S_UFC_GO_T4 => {
+        S_UFC_GO_T4 => {
             stage_telos_dueling_ring_bout(runner, TAG_TEL_KORR, owner);
             let _ = begin_unarmed_bout(runner, TAG_TEL_KORR, owner);
             set_telos_relay_state(runner, 0, 0, true);
@@ -4977,7 +5038,7 @@ pub fn build_torv_dlg() -> Dlg {
         reply_node("Not right now.", "", vec![]),
         reply_node("Good bout, Torv. Let's head back out to the cantina.", S_UFC_RING_RET, vec![]),
         reply_node("Good bout, Torv. I'm staying in the ring hall for the next challenger.", "", vec![]),
-        reply_node("[Raise Fists - FIGHT!]", S_UFC_FIGHT1, vec![]),
+        reply_node("[Raise Fists - FIGHT!]", S_UFC_GO_TEL, vec![]),
     ];
     let mut dlg = wrap_dlg(vec![link(0, S_UFC_IS_TEL), rlink(1)], entries, replies);
     dlg.end_conversation = res(S_UFC_ABORT);
@@ -5128,7 +5189,7 @@ pub fn build_telos_vexx_dlg() -> Dlg {
         reply_node("Maybe after I beat Torv first.", "", vec![]),
         reply_node("Good fight, Vexx. Back to the cantina.", S_UFC_RING_RET, vec![]),
         reply_node("Good fight, Vexx. I'm ready for Tala Ren next.", "", vec![]),
-        reply_node("[Raise Fists - FIGHT!]", S_UFC_FIGHT2, vec![]),
+        reply_node("[Raise Fists - FIGHT!]", S_UFC_GO_T2, vec![]),
     ];
     let mut dlg = wrap_dlg(vec![link(0, S_UFC_IS_T2), rlink(1)], entries, replies);
     dlg.end_conversation = res(S_UFC_ABORT);
@@ -5163,7 +5224,7 @@ pub fn build_telos_tala_dlg() -> Dlg {
         reply_node("I'll climb the ladder first.", "", vec![]),
         reply_node("Respect, Tala. Let's return to the cantina.", S_UFC_RING_RET, vec![]),
         reply_node("Respect, Tala. Korr is next.", "", vec![]),
-        reply_node("[Raise Fists - FIGHT!]", S_UFC_FIGHT3, vec![]),
+        reply_node("[Raise Fists - FIGHT!]", S_UFC_GO_T3, vec![]),
     ];
     let mut dlg = wrap_dlg(vec![link(0, S_UFC_IS_T3), rlink(1)], entries, replies);
     dlg.end_conversation = res(S_UFC_ABORT);
@@ -5198,7 +5259,7 @@ pub fn build_telos_korr_dlg() -> Dlg {
         reply_node("I'll clear the other challengers first.", "", vec![]),
         reply_node("Honor fighting you, Korr. Back to the cantina!", S_UFC_RING_RET, vec![]),
         reply_node("Honor fighting you, Korr.", "", vec![]),
-        reply_node("[Raise Fists - FIGHT!]", S_UFC_FIGHT4, vec![]),
+        reply_node("[Raise Fists - FIGHT!]", S_UFC_GO_T4, vec![]),
     ];
     let mut dlg = wrap_dlg(vec![link(0, S_UFC_IS_T4), rlink(1)], entries, replies);
     dlg.end_conversation = res(S_UFC_ABORT);
@@ -5459,6 +5520,22 @@ mod tests {
                 .unwrap_or_default();
             assert_eq!(entry_txt, exp_text, "Jax Vorn E{ei} verbatim subtitle mismatch");
         }
+        // Verify direct fighter-NPC `[Raise Fists - FIGHT!]` replies invoke `S_UFC_GO_TEL/T2..T4`
+        // (playing `pr_ufc_ann_06..09` once) while Jax Vorn R5..R8 invoke `S_UFC_FIGHT1..4`
+        // (playing `pr_ufc_ann_03` BoutOpening with zero double-play after E2..E5)!
+        let reply_script = |dlg: &Dlg, ri: usize| -> String {
+            String::from_utf8_lossy(&dlg.replies[ri].script)
+                .trim_end_matches('\0')
+                .to_string()
+        };
+        assert_eq!(reply_script(&build_torv_dlg(), 4), S_UFC_GO_TEL);
+        assert_eq!(reply_script(&build_telos_vexx_dlg(), 4), S_UFC_GO_T2);
+        assert_eq!(reply_script(&build_telos_tala_dlg(), 4), S_UFC_GO_T3);
+        assert_eq!(reply_script(&build_telos_korr_dlg(), 4), S_UFC_GO_T4);
+        assert_eq!(reply_script(&ann_dlg, 5), S_UFC_FIGHT1);
+        assert_eq!(reply_script(&ann_dlg, 6), S_UFC_FIGHT2);
+        assert_eq!(reply_script(&ann_dlg, 7), S_UFC_FIGHT3);
+        assert_eq!(reply_script(&ann_dlg, 8), S_UFC_FIGHT4);
     }
 
     #[test]
@@ -6739,9 +6816,9 @@ mod tests {
         let at_oh = equip_weapon(atton, SLOT_LEFTWEAPON, b"at_blast_l");
         let kr_mh = equip_weapon(kreia, SLOT_RIGHTWEAPON, b"kr_saber_r");
 
-        // Start Bout 1 (Torv) -> IntroTorv live Orpheus-3B cue (`pr_ufc_ann_06`) & Exile leads!
+        // Start Bout 1 directly via Torv (`S_UFC_GO_TEL`) -> IntroTorv (`pr_ufc_ann_06`) plays ONCE & Exile leads!
         r.server.barks.said.clear();
-        run_custom_dialogue_script(&mut r, S_UFC_FIGHT1, torv);
+        run_custom_dialogue_script(&mut r, S_UFC_GO_TEL, torv);
         assert!(is_unarmed_ring_bout(&r));
         assert_eq!(r.server.party.controlled_creature(), exile);
         assert_eq!(r.server.party.client_slots[0], exile);
@@ -6948,15 +7025,48 @@ mod tests {
                 if String::from_utf8_lossy(text) == AnnouncerCue::ChallengerWins.line() && sound == "pr_ufc_ann_11"
         )));
 
-        // 4. Tier 4 Championship Victory (Korr) triggers live `pr_ufc_ann_12` ChampionCrown!
+        // 4. Verify split between Jax Vorn `S_UFC_FIGHT1..4` (`pr_ufc_ann_03` BoutOpening, zero
+        //    intro double-play) and direct fighter `S_UFC_GO_TEL/T2..T4` (`pr_ufc_ann_06..09`) +
+        //    Tier 4 Championship Victory (Korr) live `pr_ufc_ann_12` ChampionCrown!
+        let vexx = find_creature_by_tag(&r, TAG_TEL_VEXX).expect("Vexx");
+        let tala = find_creature_by_tag(&r, TAG_TEL_TALA).expect("Tala");
         let korr = find_creature_by_tag(&r, TAG_TEL_KORR).expect("Korr");
-        r.server.barks.said.clear();
-        run_custom_dialogue_script(&mut r, S_UFC_FIGHT4, korr);
-        assert!(r.server.barks.said.iter().any(|s| matches!(
-            s,
-            crate::barks::Said::Bubble { text, sound }
-                if String::from_utf8_lossy(text) == AnnouncerCue::IntroKorr.line() && sound == "pr_ufc_ann_09"
-        )));
+        for (script, fid, exp_cue, exp_vo) in [
+            (S_UFC_FIGHT1, torv, AnnouncerCue::BoutOpening, "pr_ufc_ann_03"),
+            (S_UFC_FIGHT2, vexx, AnnouncerCue::BoutOpening, "pr_ufc_ann_03"),
+            (S_UFC_FIGHT3, tala, AnnouncerCue::BoutOpening, "pr_ufc_ann_03"),
+            (S_UFC_FIGHT4, korr, AnnouncerCue::BoutOpening, "pr_ufc_ann_03"),
+            (S_UFC_GO_T2, vexx, AnnouncerCue::IntroVexx, "pr_ufc_ann_07"),
+            (S_UFC_GO_T3, tala, AnnouncerCue::IntroTala, "pr_ufc_ann_08"),
+            (S_UFC_GO_T4, korr, AnnouncerCue::IntroKorr, "pr_ufc_ann_09"),
+        ] {
+            r.server.barks.said.clear();
+            run_custom_dialogue_script(&mut r, script, fid);
+            assert!(
+                r.server.barks.said.iter().any(|s| matches!(
+                    s,
+                    crate::barks::Said::Bubble { text, sound }
+                        if String::from_utf8_lossy(text) == exp_cue.line() && sound == exp_vo
+                )),
+                "script {script} must emit {exp_vo}"
+            );
+            if script == S_UFC_FIGHT1 || script == S_UFC_FIGHT2 || script == S_UFC_FIGHT3 || script == S_UFC_FIGHT4 {
+                assert!(
+                    !r.server.barks.said.iter().any(|s| matches!(
+                        s,
+                        crate::barks::Said::Bubble { sound, .. }
+                            if matches!(sound.as_str(), "pr_ufc_ann_06" | "pr_ufc_ann_07" | "pr_ufc_ann_08" | "pr_ufc_ann_09")
+                    )),
+                    "{script} must NEVER double-play fighter intro pr_ufc_ann_06..09"
+                );
+            }
+            if script != S_UFC_GO_T4 {
+                let _ = recover_stale_locked_telos_ring(&mut r);
+                if let Some(Thing::Creature(c)) = r.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(fid)) {
+                    c.data.stats.faction = FACTION_STANDARD_NEUTRAL;
+                }
+            }
+        }
         r.server.barks.said.clear();
         assert!(try_yield_unarmed_fighter(&mut r, korr), "Defeating Korr must award Telos Belt");
         assert_eq!(telos_ladder_tier(&r), 4);
@@ -7043,7 +7153,9 @@ mod tests {
         assert!(try_yield_unarmed_fighter(&mut r, torv));
 
         // 3. Off-duty fighter ambient lounging/banter stays silent during Torv's active concession
-        //    conversation, then fires once per 12s bucket with Rule 10 empty sound once idle!
+        //    conversation AND strictly silent when the player is outside in the public Cantina
+        //    (`TEL_CANTINA_RETURN` `[28.80, -21.30]`), then fires once per 12s bucket with live
+        //    `pr_ufc_ftr_*` / PA `pr_ufc_ann_*` WAVs once standing inside the Fight Dojo!
         assert!(
             tick_telos_dojo_ambient(&mut r, 12.0).is_none(),
             "ambient banter must stay silent while Torv's concession dialogue is active"
@@ -7052,20 +7164,45 @@ mod tests {
         r.server.dialogue.gui_state = 0;
         r.server.dialogue.dialogs.clear();
 
+        let exile = crate::disturbances::exile_pc(&r).expect("Exile");
+        // Outside in public Cantina (`TEL_CANTINA_RETURN`): ZERO barks, ZERO logs, ZERO bucket burn!
+        teleport_creature(&mut r, exile, TEL_CANTINA_RETURN, FRAC_PI_2);
         r.server.barks.said.clear();
-        let b1 = tick_telos_dojo_ambient(&mut r, 12.0).expect("first banter bucket fires");
+        assert!(
+            tick_telos_dojo_ambient(&mut r, 12.0).is_none(),
+            "ambient Dojo banter MUST NOT leak out to TEL_CANTINA_RETURN"
+        );
+        assert!(r.server.barks.said.is_empty(), "public Cantina must receive 0 Dojo barks/logs");
+        assert_eq!(get_global(&r, GLOBAL_UFC_DOJO_IDX), 0, "outside Cantina must not advance Dojo cadence");
+
+        // Inside the Fight Dojo (`TEL_RING_ENTRY_LAND` `[28.80, -15.80]`): fires live voiced banter!
+        teleport_creature(&mut r, exile, TEL_RING_ENTRY_LAND, FRAC_PI_2);
+        r.server.barks.said.clear();
+        let b1 = tick_telos_dojo_ambient(&mut r, 12.0).expect("first banter bucket fires inside Dojo");
         assert!(tick_telos_dojo_ambient(&mut r, 14.0).is_none(), "same 12s bucket must not spam");
-        let b2 = tick_telos_dojo_ambient(&mut r, 24.5).expect("next 12s bucket fires");
+        let b2 = tick_telos_dojo_ambient(&mut r, 24.5).expect("next 12s bucket fires inside Dojo");
         assert_ne!(b1.proposed_vo_resref, b2.proposed_vo_resref);
         assert!(b1.proposed_vo_resref.starts_with("pr_ufc_ftr_") || b1.proposed_vo_resref.starts_with("pr_ufc_ann_"));
         assert!(b2.proposed_vo_resref.starts_with("pr_ufc_ftr_") || b2.proposed_vo_resref.starts_with("pr_ufc_ann_"));
         assert!(r.server.barks.said.iter().all(|s| match s {
             crate::barks::Said::OneLiner { sound, text, .. }
-            | crate::barks::Said::Bark { sound, text, .. } => {
+            | crate::barks::Said::Bark { sound, text, .. }
+            | crate::barks::Said::Bubble { sound, text } => {
                 (sound.starts_with("pr_ufc_ftr_") || sound.starts_with("pr_ufc_ann_")) && text.is_ascii()
             }
             _ => true,
         }));
+        // Standing in Chamber 2 East Octagon (`TEL_OCTAGON_CENTER`), Jax Vorn PA bucket (idx 4 -> 48.5 s)
+        // broadcasts via `Said::Bubble` (`pr_ufc_ann_02`) so PA hype stays audible across the cage!
+        teleport_creature(&mut r, exile, TEL_OCTAGON_CENTER, FRAC_PI_2);
+        r.server.barks.said.clear();
+        let b_pa = tick_telos_dojo_ambient(&mut r, 48.5).expect("PA bucket fires inside East Octagon");
+        assert_eq!(b_pa.proposed_vo_resref, "pr_ufc_ann_02");
+        assert!(r.server.barks.said.iter().any(|s| matches!(
+            s,
+            crate::barks::Said::Bubble { text, sound }
+                if String::from_utf8_lossy(text) == AnnouncerCue::CrowdWarmup.line() && sound == "pr_ufc_ann_02"
+        )));
         // Stepping into the ring hall via `walk_into_telos_dueling_ring` broadcasts live `pr_ufc_ann_03`!
         r.server.barks.said.clear();
         walk_into_telos_dueling_ring(&mut r);
