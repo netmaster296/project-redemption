@@ -124,6 +124,12 @@ ALLOWED_ALLCAPS = {
 ALLCAPS_WORD_RE = re.compile(r"\b[A-Z]{4,}\b")
 RAW_PR_GLOBAL_RE = re.compile(r"\bPR_[A-Z0-9_]+\b")
 
+# Lane C Entry #112 (Track 6 wave7-vo-ufc-and-dantooine) reserved ranges -- strictly disjoint!
+LANE_C_ENTRY112_RESERVED = (
+    {f"pr_ufc_ann_{i:02d}" for i in range(1, 13)}
+    | {f"pr_ufc_ftr_{i:02d}" for i in range(1, 9)}
+)
+
 REQUIRED_ENTRY_KEYS = {
     "branch",
     "source_file",
@@ -548,6 +554,11 @@ def validate(repo_root: Path, verify_worktrees: Path | None = None) -> int:
                 if resref in prior_manifest_resrefs:
                     errors.append(
                         f"{tag} ({resref}): COLLISION with existing manifest {prior_manifest_resrefs[resref]}"
+                    )
+                if resref in LANE_C_ENTRY112_RESERVED:
+                    errors.append(
+                        f"{tag} ({resref}): COLLISION with Lane C Entry #112 reserved range "
+                        "(pr_ufc_ann_01..12 / pr_ufc_ftr_01..08)"
                     )
 
         if isinstance(branch, str):
