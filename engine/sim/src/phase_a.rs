@@ -5516,7 +5516,7 @@ mod tests {
                 .text
                 .as_ref()
                 .and_then(|lt| lt.strings.first())
-                .map(|s| String::from_utf8_lossy(&s.text).into_owned())
+                .map(|s| String::from_utf8_lossy(&s.1).into_owned())
                 .unwrap_or_default();
             assert_eq!(entry_txt, exp_text, "Jax Vorn E{ei} verbatim subtitle mismatch");
         }
