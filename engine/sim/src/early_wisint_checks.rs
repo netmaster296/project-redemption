@@ -156,17 +156,90 @@ const _: () = {
 };
 
 // =================================================================================================
-// 2. Early-Game WIS / INT Check Specifications (Peragus -> Harbinger -> Citadel Station)
+// Tier-2 Engine-Portable Pure Core (Entry #107 / #181: Zero `tsl-*` Deps, Zero KOTOR Literals)
 // =================================================================================================
 
-/// Ability tested by an early-game check.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CheckStat {
-    Wisdom,
-    Intelligence,
-    /// Passes when Exile effective Wisdom OR Intelligence meets `min_score`.
-    WisdomOrIntelligence,
+/// Engine-portable attribute-check, bitmask, and multi-part sequence gating core.
+pub mod core {
+    /// Ability tested by an early-game check.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum CheckStat {
+        Wisdom,
+        Intelligence,
+        /// Passes when effective Wisdom OR Intelligence meets `min_score`.
+        WisdomOrIntelligence,
+    }
+
+    /// Evaluates whether `wis` / `intel` satisfy `stat >= min_score`.
+    #[inline]
+    pub const fn stat_meets_threshold(
+        stat: CheckStat,
+        wis: u8,
+        intel: u8,
+        min_score: u8,
+    ) -> bool {
+        match stat {
+            CheckStat::Wisdom => wis >= min_score,
+            CheckStat::Intelligence => intel >= min_score,
+            CheckStat::WisdomOrIntelligence => wis >= min_score || intel >= min_score,
+        }
+    }
+
+    /// Returns `true` if bit `slot` (`0..8`) is set inside `mask`.
+    #[inline]
+    pub const fn bit_is_set(mask: u8, slot: u8) -> bool {
+        slot < 8 && (mask & (1u8 << slot)) != 0
+    }
+
+    /// Returns the number of completed check bits (`0..=8`) inside `mask`.
+    #[inline]
+    pub const fn completed_bit_count(mask: u8) -> u8 {
+        mask.count_ones() as u8
+    }
+
+    /// Computes standard d20 ability modifier `floor((score - 10) / 2)`.
+    #[inline]
+    pub const fn ability_modifier(score: u8) -> i32 {
+        (score as i32 - 10).div_euclid(2)
+    }
+
+    /// Clamps an aggregated effective ability score into `0..=99`.
+    #[inline]
+    pub const fn clamp_effective_ability(total: i32) -> u8 {
+        if total < 0 {
+            0
+        } else if total > 99 {
+            99
+        } else {
+            total as u8
+        }
+    }
+
+    /// Returns `true` when all three prerequisite fragment flags are positive.
+    #[inline]
+    pub const fn all_three_parts_collected(a: i32, b: i32, c: i32) -> bool {
+        a >= 1 && b >= 1 && c >= 1
+    }
+
+    /// Returns `true` when a multi-part audio/sequence synthesis step is still pending.
+    #[inline]
+    pub const fn sequence_action_pending(
+        all_parts: bool,
+        unlocked: bool,
+        alt_bypass: bool,
+        spent: bool,
+        state_mask: u8,
+        done_bits: u8,
+    ) -> bool {
+        all_parts && !unlocked && !alt_bypass && !spent && (state_mask & done_bits) == 0
+    }
 }
+
+pub use core::CheckStat;
+
+// =================================================================================================
+// 2. Early-Game WIS / INT Check Specifications (Peragus -> Harbinger -> Citadel Station)
+// =================================================================================================
 
 /// One early-game WIS/INT check injected cleanly in-memory by `dialog.tlk` StrRef.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -278,7 +351,7 @@ pub const EARLY_CHECKS: &[EarlyCheckSpec] = &[
         exile_mid: "",
         npc_mid: "",
         exile_press: "[Intelligence 13] Pull the command override ID behind that thruster shutdown.",
-        npc_concession_2: "OVERRIDE AUDIT: No Republic bridge officer authorized the thruster cut. Helm locked to autopilot at 04:12 after an unlogged freighter undocked, holding a dead-drift vector straight for Peragus.",
+        npc_concession_2: "OVERRIDE AUDIT: No bridge officer authorized the thruster cut. Helm locked to autopilot at 04:12 after an unlogged freighter undocked, holding a dead-drift vector for Peragus.",
     },
     // Slot 3 (0x08): 152har / medcon (Harbinger Medical Computer E4/E9 VAN/RCM, sr=77930/77934) -- WIS 13
     EarlyCheckSpec {
@@ -295,11 +368,11 @@ pub const EARLY_CHECKS: &[EarlyCheckSpec] = &[
         act_script: "pr_ew_a3",
         xp_reward: 150,
         exile_opening: "[Wisdom 13] Cross-check the kolto stasis telemetry against the crew vitals logs and blast-door seals.",
-        npc_counter_1: "HARBINGER MEDICAL COMPUTER: Deck-by-deck vitals dropped to zero starting from the morgue bay outward. Blast doors stayed unbreached, stasis power held nominal, and zero weapon discharges registered.",
+        npc_counter_1: "HARBINGER MEDICAL COMPUTER: Deck vitals flatlined outward from the morgue bay. Blast doors stayed sealed, stasis power held nominal, and zero weapon discharges logged.",
         exile_mid: "",
         npc_mid: "",
         exile_press: "[Wisdom 13] Pull the timestamps between the lone survivor's intake in kolto bay 2 and the last medic's log.",
-        npc_concession_2: "AUDIT COMPLETE: 03:41 survivor intake; 03:48 morgue doors unsealed from inside; 04:00 final medic flatlined mid-entry with no distress call.\n\n[Nineteen minutes from intake to empty decks -- whatever woke up on that table walked through the crew without tripping a single alarm.]",
+        npc_concession_2: "AUDIT: 03:41 intake; 03:48 morgue unsealed inside; 04:00 last medic flatlined with no distress call.\n\n[Nineteen minutes to empty decks -- whatever woke there cleared the crew unseen.]",
     },
     // Slot 4 (0x10): 202tel / 202grenn (Lt. Dol Grenn, TSF Hub E0 VAN/RCM, sr=115817) -- WIS 13
     EarlyCheckSpec {
@@ -696,7 +769,7 @@ fn set_global(runner: &mut Runner, name: &str, value: u8) {
 
 /// Returns `true` if early WIS/INT check `slot` (`0..8`) has already been completed.
 pub fn is_check_done(server: &Server, slot: u8) -> bool {
-    slot < 8 && (get_global(server, GLOBAL_EARLY_WI_M) & (1u8 << slot)) != 0
+    core::bit_is_set(get_global(server, GLOBAL_EARLY_WI_M), slot)
 }
 
 /// Returns `true` if the Exile deduced the Peragus protocol/assassin droid culprit early (Slot 0).
@@ -706,7 +779,7 @@ pub fn has_deduced_peragus_culprit(server: &Server) -> bool {
 
 /// Count of completed early-game WIS/INT checks (`0..=8`).
 pub fn completed_check_count(server: &Server) -> u8 {
-    get_global(server, GLOBAL_EARLY_WI_M).count_ones() as u8
+    core::completed_bit_count(get_global(server, GLOBAL_EARLY_WI_M))
 }
 
 fn mark_check_done(runner: &mut Runner, spec: &EarlyCheckSpec) -> bool {
@@ -797,7 +870,7 @@ fn exile_effective_ability(runner: &Runner, gff_idx: usize, nw_subtype: u16) -> 
     } else {
         i32::from(c.data.stats.abilities[gff_idx]) + effect_delta + unhydrated_item_delta
     };
-    total.clamp(0, 99) as u8
+    core::clamp_effective_ability(total)
 }
 
 /// Exile's live effective Intelligence (`GFF=2 / NW=3`: base + active effects + implants + `GetAbilityScore`).
@@ -826,7 +899,7 @@ pub fn exile_effective_computer_use(runner: &mut Runner) -> i32 {
     } else {
         crate::bench::rank(runner, exile, SKILL_COMPUTER_USE)
     };
-    let int_mod = (i32::from(exile_effective_intelligence(runner)) - 10).div_euclid(2);
+    let int_mod = core::ability_modifier(exile_effective_intelligence(runner));
     if has_skills {
         i32::from(rank)
     } else {
@@ -835,14 +908,12 @@ pub fn exile_effective_computer_use(runner: &mut Runner) -> i32 {
 }
 
 fn meets_stat_dc(runner: &Runner, spec: &EarlyCheckSpec) -> bool {
-    match spec.stat {
-        CheckStat::Wisdom => exile_effective_wisdom(runner) >= spec.min_score,
-        CheckStat::Intelligence => exile_effective_intelligence(runner) >= spec.min_score,
-        CheckStat::WisdomOrIntelligence => {
-            exile_effective_wisdom(runner) >= spec.min_score
-                || exile_effective_intelligence(runner) >= spec.min_score
-        }
-    }
+    core::stat_meets_threshold(
+        spec.stat,
+        exile_effective_wisdom(runner),
+        exile_effective_intelligence(runner),
+        spec.min_score,
+    )
 }
 
 fn module_matches(runner: &Runner, expected_mod: &str) -> bool {
@@ -957,9 +1028,11 @@ fn finalize_spliced_voiceprint_playback(runner: &mut Runner, owner: u32) {
 /// - `103PER_Voice_Frag_2`: 101per Security Console (`"Maintenance Control"`, `"are"`, `"one"`, `"be"`)
 /// - `103PER_Voice_Frag_3`: 103per Maintenance Log 253-15 (`"Voiceprint ID"`)
 fn has_all_voiceprint_logs(runner: &Runner) -> bool {
-    read_global_any(runner, "103PER_Voice_Frag_1") >= 1
-        && read_global_any(runner, "103PER_Voice_Frag_2") >= 1
-        && read_global_any(runner, "103PER_Voice_Frag_3") >= 1
+    core::all_three_parts_collected(
+        read_global_any(runner, "103PER_Voice_Frag_1"),
+        read_global_any(runner, "103PER_Voice_Frag_2"),
+        read_global_any(runner, "103PER_Voice_Frag_3"),
+    )
 }
 
 fn voiceprint_airlock_unlocked(runner: &Runner) -> bool {
@@ -967,13 +1040,14 @@ fn voiceprint_airlock_unlocked(runner: &Runner) -> bool {
 }
 
 fn voiceprint_splice_pending(runner: &mut Runner) -> bool {
-    has_all_voiceprint_logs(runner)
-        && !voiceprint_airlock_unlocked(runner)
-        && !is_drocon_hk50_smooth(runner)
-        && !is_drocon_voiceprint_spent(runner)
-        && (get_global(&runner.server, GLOBAL_PERAGUS_EX)
-            & (BIT_PER_VP_PC_SPLICE | BIT_PER_VP_ATTON_SPLICE))
-            == 0
+    core::sequence_action_pending(
+        has_all_voiceprint_logs(runner),
+        voiceprint_airlock_unlocked(runner),
+        is_drocon_hk50_smooth(runner),
+        is_drocon_voiceprint_spent(runner),
+        get_global(&runner.server, GLOBAL_PERAGUS_EX),
+        BIT_PER_VP_PC_SPLICE | BIT_PER_VP_ATTON_SPLICE,
+    )
 }
 
 fn award_xp_to_exile(runner: &mut Runner, owner: u32, xp: i32) {
@@ -1680,8 +1754,8 @@ mod tests {
                 expected_prefix
             );
             assert!(
-                spec.exile_opening.len() <= 220,
-                "{} opening exceeds 220-char Rule 9/13 cap ({} chars)",
+                spec.exile_opening.len() <= 190,
+                "{} opening exceeds 190-char Rule 13 cap ({} chars)",
                 spec.id,
                 spec.exile_opening.len()
             );
@@ -2287,6 +2361,106 @@ mod tests {
             assert_eq!(get_global(&runner.server, GLOBAL_UNDIVIDED_PTS), 0);
             for fac in FactionId::ALL {
                 assert_eq!(get_rep(&runner, fac), 0);
+            }
+        }
+    }
+
+    #[test]
+    fn entry138_rule12_13_and_entry107_tier2_core_invariants() {
+        // 1. Entry #107 / #181 Tier-2 pure core math works cleanly without engine state.
+        assert!(core::stat_meets_threshold(CheckStat::Wisdom, 13, 8, 13));
+        assert!(!core::stat_meets_threshold(CheckStat::Wisdom, 12, 18, 13));
+        assert!(core::stat_meets_threshold(CheckStat::Intelligence, 8, 14, 14));
+        assert!(core::stat_meets_threshold(CheckStat::WisdomOrIntelligence, 10, 12, 12));
+        assert!(core::stat_meets_threshold(CheckStat::WisdomOrIntelligence, 12, 10, 12));
+        assert!(!core::stat_meets_threshold(CheckStat::WisdomOrIntelligence, 11, 11, 12));
+        assert!(core::bit_is_set(0b0000_0100, 2));
+        assert!(!core::bit_is_set(0b0000_0100, 8));
+        assert_eq!(core::completed_bit_count(0b1101_0010), 4);
+        assert_eq!(core::ability_modifier(10), 0);
+        assert_eq!(core::ability_modifier(14), 2);
+        assert_eq!(core::ability_modifier(9), -1);
+        assert_eq!(core::clamp_effective_ability(-5), 0);
+        assert_eq!(core::clamp_effective_ability(14), 14);
+        assert_eq!(core::clamp_effective_ability(150), 99);
+        assert!(core::all_three_parts_collected(1, 1, 1));
+        assert!(!core::all_three_parts_collected(0, 1, 1));
+        assert!(core::sequence_action_pending(true, false, false, false, 0, 0b110));
+        assert!(!core::sequence_action_pending(true, true, false, false, 0, 0b110));
+        assert!(!core::sequence_action_pending(true, false, true, false, 0, 0b110));
+        assert!(!core::sequence_action_pending(true, false, false, false, 0b010, 0b110));
+
+        // 2. Entry #138 Rule 12 banned-slop & strict Rule 13 <= 190c cap across ALL non-frozen strings
+        //    (preserving all 12 frozen Wave 5 canonical NPC entries byte-for-byte verbatim!).
+        let banned = [
+            "echo",
+            "wound",
+            "cold fracture",
+            "cold shear",
+            "hollow pull",
+            "unbroken chain",
+            "beyond the veil",
+            "does not ask permission",
+            "stillness",
+            "resonance",
+        ];
+        for spec in EARLY_CHECKS {
+            let mut non_frozen: Vec<(&str, &str)> = vec![
+                ("exile_opening", spec.exile_opening),
+                ("exile_press", spec.exile_press),
+            ];
+            if !spec.exile_mid.is_empty() {
+                non_frozen.push(("exile_mid", spec.exile_mid));
+            }
+            if !spec.npc_mid.is_empty() {
+                non_frozen.push(("npc_mid", spec.npc_mid));
+            }
+            if spec.is_terminal {
+                non_frozen.push(("npc_counter_1", spec.npc_counter_1));
+                non_frozen.push(("npc_concession_2", spec.npc_concession_2));
+            }
+            for (label, txt) in non_frozen {
+                assert!(txt.is_ascii(), "{}.{label} non-ASCII", spec.id);
+                assert!(
+                    txt.len() <= 190,
+                    "{}.{label} exceeds Rule 13 <=190c cap ({} chars): {txt}",
+                    spec.id,
+                    txt.len()
+                );
+                let low = txt.to_ascii_lowercase();
+                for b in banned {
+                    assert!(!low.contains(b), "{}.{label} contains banned `{b}`: {txt}", spec.id);
+                }
+            }
+        }
+        for (label, txt) in [
+            ("HK50_PAYOFF_EXILE_1", HK50_PAYOFF_EXILE_1),
+            ("HK50_PAYOFF_REPLY_1", HK50_PAYOFF_REPLY_1),
+            ("HK50_PAYOFF_EXILE_2", HK50_PAYOFF_EXILE_2),
+            ("HK50_PAYOFF_REPLY_2", HK50_PAYOFF_REPLY_2),
+            ("VP_PC_OPEN", VP_PC_OPEN),
+            ("VP_PC_STEP_1", VP_PC_STEP_1),
+            ("VP_PC_CONT", VP_PC_CONT),
+            ("VP_PC_STEP_2", VP_PC_STEP_2),
+            ("VP_PC_PLAY", VP_PC_PLAY),
+            ("VP_PC_FALLBACK_DONE", VP_PC_FALLBACK_DONE),
+            ("VP_LO_OPEN", VP_LO_OPEN),
+            ("VP_LO_FAIL", VP_LO_FAIL),
+            ("VP_ATTON_OPEN", VP_ATTON_OPEN),
+            ("VP_ATTON_REPLY_1", VP_ATTON_REPLY_1),
+            ("VP_ATTON_EXILE_2", VP_ATTON_EXILE_2),
+            ("VP_ATTON_REPLY_2", VP_ATTON_REPLY_2),
+            ("VP_ATTON_PLAY_OPEN", VP_ATTON_PLAY_OPEN),
+        ] {
+            assert!(txt.is_ascii(), "{label} non-ASCII");
+            assert!(
+                txt.len() <= 190,
+                "{label} exceeds Rule 13 <=190c cap ({} chars): {txt}",
+                txt.len()
+            );
+            let low = txt.to_ascii_lowercase();
+            for b in banned {
+                assert!(!low.contains(b), "{label} contains banned `{b}`: {txt}");
             }
         }
     }
