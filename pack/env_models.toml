@@ -81,6 +81,10 @@ plc_bed2 = "models/pr_tel_double_bed.glb"
 plc_statue1 = "models/pr_cz_bowing_statue.glb"
 pr_tel_dojo_bookcase = "models/pr_tel_dojo_bookcase.glb"
 pr_dojo_bcase = "models/pr_tel_dojo_bookcase.glb"
+# --- Wave 7B Track 8: 105per Peragus Dormitories Placeable Overrides ---
+plc_lbench = "models/pr_per105_bench.glb"
+plc_wreck02 = "models/pr_per105_wreck.glb"
+plc_wreck03 = "models/pr_per105_wreck.glb"
 
 [nar_models]
 # Nar Shaddaa revamp clean-room architectural & environmental props (`odyssey_z_up = true`)
@@ -1167,4 +1171,1037 @@ room = "104pera"
 hide_nodes = ["PERCl01_DockingBay1", "PERLt02_Dockingbay01", "PERTr02_DockingBay1", "PERPp01_DockB", "PERLt06_DockingBay2", "PERTr02_DockingBay2", "PERCl01_DockingBay2", "PERWn01_DockingBay2", "PERPp01DockingBay2", "PERLt02_DockingBay02", "PERZ01_DockingBay2", "PERWl01_DockingBay2"]
 offset = [-6.196, -169.082, 265.000]
 yaw_deg = 0.0
+colliders = []
+
+
+# ==============================================================================
+# Wave 7B Track 8: 105per Peragus Dormitories (40 .mdl-verified entries)
+# ==============================================================================
+
+[[room_replacements]]
+resref = "pr_per105_ring_rock"
+file = "models/pr_per105_ring_rock.glb"
+modules = ["105per"]
+room = "105peri"
+hide_nodes = []
+offset = [-2.596, 27.261, 10.0]
+yaw_deg = 0.0
+colliders = [
+  [0.0, 0.0, 1.78, 0.42, 0.0, 0.0, 2.9],
+]
+
+[[room_replacements]]
+resref = "pr_per105_ring_rock"
+file = "models/pr_per105_ring_rock.glb"
+modules = ["105per"]
+room = "105peri"
+hide_nodes = []
+offset = [4.904, -24.289, 10.0]
+yaw_deg = 180.0
+colliders = [
+  [0.0, 0.0, 1.78, 0.42, 0.0, 0.0, 2.9],
+]
+
+[[room_replacements]]
+resref = "pr_per105_ring_rock"
+file = "models/pr_per105_ring_rock.glb"
+modules = ["105per"]
+room = "105peri"
+hide_nodes = []
+offset = [14.304, 14.411, 10.0]
+yaw_deg = -90.0
+colliders = [
+  [0.0, 0.0, 1.78, 0.42, 0.0, 0.0, 2.9],
+]
+
+[[room_replacements]]
+resref = "pr_per105_ring_rock"
+file = "models/pr_per105_ring_rock.glb"
+modules = ["105per"]
+room = "105peri"
+hide_nodes = []
+offset = [13.004, -8.589, 10.0]
+yaw_deg = -90.0
+colliders = [
+  [0.0, 0.0, 1.78, 0.42, 0.0, 0.0, 2.9],
+]
+
+[[room_replacements]]
+resref = "pr_per105_ring_rock"
+file = "models/pr_per105_ring_rock.glb"
+modules = ["105per"]
+room = "105perh"
+hide_nodes = []
+offset = [9.84, -8.273, 10.0]
+yaw_deg = 0.0
+colliders = [
+  [0.0, 0.0, 1.78, 0.42, 0.0, 0.0, 2.9],
+]
+
+[[room_replacements]]
+resref = "pr_per105_ring_rock"
+file = "models/pr_per105_ring_rock.glb"
+modules = ["105per"]
+room = "105perd"
+hide_nodes = []
+offset = [-6.914, 11.989, 10.011]
+yaw_deg = 0.0
+colliders = [
+  [0.0, 0.0, 1.78, 0.42, 0.0, 0.0, 2.9],
+]
+
+[[room_replacements]]
+resref = "pr_per105_ring_rock"
+file = "models/pr_per105_ring_rock.glb"
+modules = ["105per"]
+room = "105pere"
+hide_nodes = []
+offset = [12.208, -5.236, 10.011]
+yaw_deg = -90.0
+colliders = [
+  [0.0, 0.0, 1.78, 0.42, 0.0, 0.0, 2.9],
+]
+
+[[room_replacements]]
+resref = "pr_per105_ring_rock"
+file = "models/pr_per105_ring_rock.glb"
+modules = ["105per"]
+room = "105perl"
+hide_nodes = []
+offset = [8.877, -0.953, 10.0]
+yaw_deg = 3.4
+colliders = [
+  [0.0, 0.0, 1.78, 0.42, 0.0, 0.0, 2.9],
+]
+
+[[room_replacements]]
+resref = "pr_per105_ring_rock"
+file = "models/pr_per105_ring_rock.glb"
+modules = ["105per"]
+room = "105perm"
+hide_nodes = []
+offset = [9.403, 0.143, 10.0]
+yaw_deg = 180.0
+colliders = [
+  [0.0, 0.0, 1.78, 0.42, 0.0, 0.0, 2.9],
+]
+
+[[room_replacements]]
+resref = "pr_per105_mine_vent"
+file = "models/pr_per105_mine_vent.glb"
+modules = ["105per"]
+room = "105perp"
+hide_nodes = []
+offset = [-5.74, -31.286, 10.0]
+yaw_deg = 90.0
+colliders = [
+  [0.0, 0.0, 1.5, 0.42, 0.0, 0.0, 2.92],
+]
+
+[[room_replacements]]
+resref = "pr_per105_mine_vent"
+file = "models/pr_per105_mine_vent.glb"
+modules = ["105per"]
+room = "105perp"
+hide_nodes = []
+offset = [-3.59, -18.786, 10.0]
+yaw_deg = -90.0
+colliders = [
+  [0.0, 0.0, 1.5, 0.42, 0.0, 0.0, 2.92],
+]
+
+[[room_replacements]]
+resref = "pr_per105_mine_vent"
+file = "models/pr_per105_mine_vent.glb"
+modules = ["105per"]
+room = "105perp"
+hide_nodes = []
+offset = [5.56, -39.286, 10.0]
+yaw_deg = -90.0
+colliders = [
+  [0.0, 0.0, 1.5, 0.42, 0.0, 0.0, 2.92],
+]
+
+[[room_replacements]]
+resref = "pr_per105_mine_vent"
+file = "models/pr_per105_mine_vent.glb"
+modules = ["105per"]
+room = "105perq"
+hide_nodes = []
+offset = [-3.741, 31.959, 10.0]
+yaw_deg = -90.0
+colliders = [
+  [0.0, 0.0, 1.5, 0.42, 0.0, 0.0, 2.92],
+]
+
+[[room_replacements]]
+resref = "pr_per105_mine_vent"
+file = "models/pr_per105_mine_vent.glb"
+modules = ["105per"]
+room = "105perq"
+hide_nodes = []
+offset = [-3.741, 22.209, 10.0]
+yaw_deg = -90.0
+colliders = [
+  [0.0, 0.0, 1.5, 0.42, 0.0, 0.0, 2.92],
+]
+
+[[room_replacements]]
+resref = "pr_per105_mine_vent"
+file = "models/pr_per105_mine_vent.glb"
+modules = ["105per"]
+room = "105perq"
+hide_nodes = []
+offset = [5.409, 40.709, 10.0]
+yaw_deg = -90.0
+colliders = [
+  [0.0, 0.0, 1.5, 0.42, 0.0, 0.0, 2.92],
+]
+
+[[room_replacements]]
+resref = "pr_per105_cryo_frost"
+file = "models/pr_per105_cryo_frost.glb"
+modules = ["105per"]
+room = "105perf"
+hide_nodes = []
+offset = [-19.139, -4.351, 10.0]
+yaw_deg = 0.0
+colliders = [
+  [0.0, 0.0, 1.52, 0.44, 0.0, 0.0, 2.92],
+]
+
+[[room_replacements]]
+resref = "pr_per105_cryo_frost"
+file = "models/pr_per105_cryo_frost.glb"
+modules = ["105per"]
+room = "105perf"
+hide_nodes = []
+offset = [-18.889, -16.801, 10.0]
+yaw_deg = 180.0
+colliders = [
+  [0.0, 0.0, 1.52, 0.44, 0.0, 0.0, 2.92],
+]
+
+[[room_replacements]]
+resref = "pr_per105_cryo_frost"
+file = "models/pr_per105_cryo_frost.glb"
+modules = ["105per"]
+room = "105perf"
+hide_nodes = []
+offset = [0.611, -4.351, 10.0]
+yaw_deg = 0.0
+colliders = [
+  [0.0, 0.0, 1.52, 0.44, 0.0, 0.0, 2.92],
+]
+
+[[room_replacements]]
+resref = "pr_per105_cryo_icicles"
+file = "models/pr_per105_cryo_icicles.glb"
+modules = ["105per"]
+room = "105perf"
+hide_nodes = []
+offset = [-16.639, -11.801, 10.0]
+yaw_deg = 90.0
+colliders = []
+
+[[room_replacements]]
+resref = "pr_per105_cryo_icicles"
+file = "models/pr_per105_cryo_icicles.glb"
+modules = ["105per"]
+room = "105perf"
+hide_nodes = []
+offset = [-1.139, -8.301, 10.0]
+yaw_deg = 90.0
+colliders = []
+
+[[room_replacements]]
+resref = "pr_per105_cryo_frost"
+file = "models/pr_per105_cryo_frost.glb"
+modules = ["105per"]
+room = "105perj"
+hide_nodes = []
+offset = [-18.639, -4.645, 10.0]
+yaw_deg = 0.0
+colliders = [
+  [0.0, 0.0, 1.52, 0.44, 0.0, 0.0, 2.92],
+]
+
+[[room_replacements]]
+resref = "pr_per105_cryo_frost"
+file = "models/pr_per105_cryo_frost.glb"
+modules = ["105per"]
+room = "105perj"
+hide_nodes = []
+offset = [1.111, -4.895, 10.0]
+yaw_deg = 0.0
+colliders = [
+  [0.0, 0.0, 1.52, 0.44, 0.0, 0.0, 2.92],
+]
+
+[[room_replacements]]
+resref = "pr_per105_cryo_frost"
+file = "models/pr_per105_cryo_frost.glb"
+modules = ["105per"]
+room = "105perj"
+hide_nodes = []
+offset = [1.861, -16.895, 10.0]
+yaw_deg = 180.0
+colliders = [
+  [0.0, 0.0, 1.52, 0.44, 0.0, 0.0, 2.92],
+]
+
+[[room_replacements]]
+resref = "pr_per105_cryo_icicles"
+file = "models/pr_per105_cryo_icicles.glb"
+modules = ["105per"]
+room = "105perj"
+hide_nodes = []
+offset = [-16.889, -8.395, 10.0]
+yaw_deg = 90.0
+colliders = []
+
+[[room_replacements]]
+resref = "pr_per105_cryo_icicles"
+file = "models/pr_per105_cryo_icicles.glb"
+modules = ["105per"]
+room = "105perj"
+hide_nodes = []
+offset = [-0.139, -10.645, 10.0]
+yaw_deg = 90.0
+colliders = []
+
+[[room_replacements]]
+resref = "pr_per105_blast_collapse"
+file = "models/pr_per105_blast_collapse.glb"
+modules = ["105per"]
+room = "105perf"
+hide_nodes = []
+offset = [-10.339, 2.699, 10.0]
+yaw_deg = 0.0
+colliders = [
+  [0.0, 0.06, 1.74, 0.62, 0.0, 0.0, 3.16],
+]
+
+[[room_replacements]]
+resref = "pr_per105_blast_collapse"
+file = "models/pr_per105_blast_collapse.glb"
+modules = ["105per"]
+room = "105perf"
+hide_nodes = []
+offset = [-10.739, -23.851, 10.0]
+yaw_deg = 180.0
+colliders = [
+  [0.0, 0.06, 1.74, 0.62, 0.0, 0.0, 3.16],
+]
+
+[[room_replacements]]
+resref = "pr_per105_blast_collapse"
+file = "models/pr_per105_blast_collapse.glb"
+modules = ["105per"]
+room = "105perj"
+hide_nodes = []
+offset = [-10.139, 0.855, 10.0]
+yaw_deg = 0.0
+colliders = [
+  [0.0, 0.06, 1.74, 0.62, 0.0, 0.0, 3.16],
+]
+
+[[room_replacements]]
+resref = "pr_per105_blast_collapse"
+file = "models/pr_per105_blast_collapse.glb"
+modules = ["105per"]
+room = "105perk"
+hide_nodes = []
+offset = [-13.312, 0.266, 10.0]
+yaw_deg = -90.0
+colliders = [
+  [0.0, 0.06, 1.74, 0.62, 0.0, 0.0, 3.16],
+]
+
+[[room_replacements]]
+resref = "pr_per105_blast_collapse"
+file = "models/pr_per105_blast_collapse.glb"
+modules = ["105per"]
+room = "105pero"
+hide_nodes = []
+offset = [-13.086, 0.738, 10.0]
+yaw_deg = 180.0
+colliders = [
+  [0.0, 0.06, 1.74, 0.62, 0.0, 0.0, 3.16],
+]
+
+[[room_replacements]]
+resref = "pr_per105_cafe_barricade"
+file = "models/pr_per105_cafe_barricade.glb"
+modules = ["105per"]
+room = "105pero"
+hide_nodes = []
+offset = [0.014, 17.238, 8.6]
+yaw_deg = -90.0
+colliders = [
+  [0.0, 0.0, 1.44, 0.62, 0.0, 0.0, 1.5],
+]
+
+[[room_replacements]]
+resref = "pr_per105_cafe_barricade"
+file = "models/pr_per105_cafe_barricade.glb"
+modules = ["105per"]
+room = "105pero"
+hide_nodes = []
+offset = [-0.986, 25.238, 8.6]
+yaw_deg = 0.0
+colliders = [
+  [0.0, 0.0, 1.44, 0.62, 0.0, 0.0, 1.5],
+]
+
+[[room_replacements]]
+resref = "pr_per105_cafe_barricade"
+file = "models/pr_per105_cafe_barricade.glb"
+modules = ["105per"]
+room = "105pero"
+hide_nodes = []
+offset = [-0.986, 11.488, 8.6]
+yaw_deg = 180.0
+colliders = [
+  [0.0, 0.0, 1.44, 0.62, 0.0, 0.0, 1.5],
+]
+
+[[room_replacements]]
+resref = "pr_per105_cafe_barricade"
+file = "models/pr_per105_cafe_barricade.glb"
+modules = ["105per"]
+room = "105pero"
+hide_nodes = []
+offset = [-20.736, 29.688, 10.0]
+yaw_deg = 0.0
+colliders = [
+  [0.0, 0.0, 1.44, 0.62, 0.0, 0.0, 1.5],
+]
+
+[[room_replacements]]
+resref = "pr_per105_cafe_barricade"
+file = "models/pr_per105_cafe_barricade.glb"
+modules = ["105per"]
+room = "105pero"
+hide_nodes = []
+offset = [-5.486, 29.688, 10.0]
+yaw_deg = 0.0
+colliders = [
+  [0.0, 0.0, 1.44, 0.62, 0.0, 0.0, 1.5],
+]
+
+[[room_replacements]]
+resref = "pr_per105_cafe_barricade"
+file = "models/pr_per105_cafe_barricade.glb"
+modules = ["105per"]
+room = "105pero"
+hide_nodes = []
+offset = [-2.986, 6.888, 10.0]
+yaw_deg = 180.0
+colliders = [
+  [0.0, 0.0, 1.44, 0.62, 0.0, 0.0, 1.5],
+]
+
+[[room_replacements]]
+resref = "pr_per105_dorm_prop"
+file = "models/pr_per105_dorm_prop.glb"
+modules = ["105per"]
+room = "105perb"
+hide_nodes = []
+offset = [-5.955, 3.621, 10.002]
+yaw_deg = -90.0
+colliders = [
+  [0.0, 0.0, 1.12, 0.42, 0.0, 0.0, 1.88],
+]
+
+[[room_replacements]]
+resref = "pr_per105_dorm_prop"
+file = "models/pr_per105_dorm_prop.glb"
+modules = ["105per"]
+room = "105perh"
+hide_nodes = []
+offset = [4.09, -15.323, 10.0]
+yaw_deg = 180.0
+colliders = [
+  [0.0, 0.0, 1.12, 0.42, 0.0, 0.0, 1.88],
+]
+
+[[room_replacements]]
+resref = "pr_per105_dorm_prop"
+file = "models/pr_per105_dorm_prop.glb"
+modules = ["105per"]
+room = "105perr01"
+hide_nodes = []
+offset = [-7.948, 3.193, 10.0]
+yaw_deg = 0.0
+colliders = [
+  [0.0, 0.0, 1.12, 0.42, 0.0, 0.0, 1.88],
+]
+
+[[room_replacements]]
+resref = "pr_per105_dorm_prop"
+file = "models/pr_per105_dorm_prop.glb"
+modules = ["105per"]
+room = "105perr15"
+hide_nodes = []
+offset = [-2.521, -2.426, 10.0]
+yaw_deg = -90.0
+colliders = [
+  [0.0, 0.0, 1.12, 0.42, 0.0, 0.0, 1.88],
+]
+
+
+# ==============================================================================
+# Wave 7B Track 10: 101per Hollowed-Out Asteroid (24 .mdl-verified entries)
+# ==============================================================================
+
+[[room_replacements]]
+resref = "pr_per101_morgue_unit"
+file = "models/pr_per101_morgue_unit.glb"
+modules = ["101per"]
+room = "101per2a"
+hide_nodes = []
+offset = [-38.537, -15.494, 9.02]
+yaw_deg = 110.9
+colliders = [
+  [0.0, 0.0, 0.9, 0.56, 0.0, 0.0, 2.06],
+]
+
+[[room_replacements]]
+resref = "pr_per101_morgue_unit"
+file = "models/pr_per101_morgue_unit.glb"
+modules = ["101per"]
+room = "101perbj"
+hide_nodes = []
+offset = [-28.643, -26.65, 9.08]
+yaw_deg = 58.0
+colliders = [
+  [0.0, 0.0, 0.9, 0.56, 0.0, 0.0, 2.06],
+]
+
+[[room_replacements]]
+resref = "pr_per101_morgue_unit"
+file = "models/pr_per101_morgue_unit.glb"
+modules = ["101per"]
+room = "101peram"
+hide_nodes = []
+offset = [-25.51, -26.535, 9.06]
+yaw_deg = 130.2
+colliders = [
+  [0.0, 0.0, 0.9, 0.56, 0.0, 0.0, 2.06],
+]
+
+[[room_replacements]]
+resref = "pr_per101_morgue_unit"
+file = "models/pr_per101_morgue_unit.glb"
+modules = ["101per"]
+room = "101perav"
+hide_nodes = []
+offset = [-32.634, -30.318, 9.12]
+yaw_deg = 166.9
+colliders = [
+  [0.0, 0.0, 0.9, 0.56, 0.0, 0.0, 2.06],
+]
+
+[[room_replacements]]
+resref = "pr_per101_sec_console"
+file = "models/pr_per101_sec_console.glb"
+modules = ["101per"]
+room = "101perw"
+hide_nodes = []
+offset = [-21.48, -38.582, 9.06]
+yaw_deg = 168.9
+colliders = [
+  [0.0, 0.0, 1.0, 0.48, 0.0, 0.0, 2.1],
+]
+
+[[room_replacements]]
+resref = "pr_per101_sec_console"
+file = "models/pr_per101_sec_console.glb"
+modules = ["101per"]
+room = "101peri"
+hide_nodes = []
+offset = [3.07, 16.946, 9.06]
+yaw_deg = -109.6
+colliders = [
+  [0.0, 0.0, 1.0, 0.48, 0.0, 0.0, 2.1],
+]
+
+[[room_replacements]]
+resref = "pr_per101_sec_console"
+file = "models/pr_per101_sec_console.glb"
+modules = ["101per"]
+room = "101perk"
+hide_nodes = []
+offset = [7.099, 10.312, 9.1]
+yaw_deg = -7.9
+colliders = [
+  [0.0, 0.0, 1.0, 0.48, 0.0, 0.0, 2.1],
+]
+
+[[room_replacements]]
+resref = "pr_per101_sec_console"
+file = "models/pr_per101_sec_console.glb"
+modules = ["101per"]
+room = "101peraz"
+hide_nodes = []
+offset = [11.296, -0.295, 9.1]
+yaw_deg = 72.5
+colliders = [
+  [0.0, 0.0, 1.0, 0.48, 0.0, 0.0, 2.1],
+]
+
+[[room_replacements]]
+resref = "pr_per101_sec_console"
+file = "models/pr_per101_sec_console.glb"
+modules = ["101per"]
+room = "101pero"
+hide_nodes = []
+offset = [8.173, -6.517, 9.06]
+yaw_deg = 14.7
+colliders = [
+  [0.0, 0.0, 1.0, 0.48, 0.0, 0.0, 2.1],
+]
+
+[[room_replacements]]
+resref = "pr_per101_viewport_frame"
+file = "models/pr_per101_viewport_frame.glb"
+modules = ["101per"]
+room = "101peras"
+hide_nodes = []
+offset = [39.079, 31.368, 8.95]
+yaw_deg = -53.8
+colliders = [
+  [0.0, 0.0, 0.78, 0.46, 0.0, 0.0, 2.72],
+]
+
+[[room_replacements]]
+resref = "pr_per101_viewport_frame"
+file = "models/pr_per101_viewport_frame.glb"
+modules = ["101per"]
+room = "101peri"
+hide_nodes = []
+offset = [6.57, 37.946, 9.04]
+yaw_deg = -167.9
+colliders = [
+  [0.0, 0.0, 0.78, 0.46, 0.0, 0.0, 2.72],
+]
+
+[[room_replacements]]
+resref = "pr_per101_viewport_frame"
+file = "models/pr_per101_viewport_frame.glb"
+modules = ["101per"]
+room = "101peri"
+hide_nodes = []
+offset = [14.27, 20.446, 9.05]
+yaw_deg = 62.4
+colliders = [
+  [0.0, 0.0, 0.78, 0.46, 0.0, 0.0, 2.72],
+]
+
+[[room_replacements]]
+resref = "pr_per101_viewport_frame"
+file = "models/pr_per101_viewport_frame.glb"
+modules = ["101per"]
+room = "101perh"
+hide_nodes = []
+offset = [17.895, -7.178, 12.46]
+yaw_deg = 70.2
+colliders = [
+  [0.0, 0.0, 0.78, 0.46, 0.0, 0.0, 2.72],
+]
+
+[[room_replacements]]
+resref = "pr_per101_viewport_frame"
+file = "models/pr_per101_viewport_frame.glb"
+modules = ["101per"]
+room = "101perz"
+hide_nodes = []
+offset = [36.858, 46.027, 12.46]
+yaw_deg = 117.0
+colliders = [
+  [0.0, 0.0, 0.78, 0.46, 0.0, 0.0, 2.72],
+]
+
+[[room_replacements]]
+resref = "pr_per101_cavern_rib"
+file = "models/pr_per101_cavern_rib.glb"
+modules = ["101per"]
+room = "101peri"
+hide_nodes = []
+offset = [2.37, 58.246, 9.04]
+yaw_deg = 64.2
+colliders = [
+  [0.0, 0.0, 1.12, 0.4, 0.0, 0.0, 2.62],
+]
+
+[[room_replacements]]
+resref = "pr_per101_cavern_rib"
+file = "models/pr_per101_cavern_rib.glb"
+modules = ["101per"]
+room = "101peri"
+hide_nodes = []
+offset = [10.07, 60.346, 9.04]
+yaw_deg = 8.8
+colliders = [
+  [0.0, 0.0, 1.12, 0.4, 0.0, 0.0, 2.62],
+]
+
+[[room_replacements]]
+resref = "pr_per101_cavern_rib"
+file = "models/pr_per101_cavern_rib.glb"
+modules = ["101per"]
+room = "101peras"
+hide_nodes = []
+offset = [46.079, 22.968, 6.06]
+yaw_deg = -58.5
+colliders = [
+  [0.0, 0.0, 1.12, 0.4, 0.0, 0.0, 2.62],
+]
+
+[[room_replacements]]
+resref = "pr_per101_cavern_rib"
+file = "models/pr_per101_cavern_rib.glb"
+modules = ["101per"]
+room = "101perw"
+hide_nodes = []
+offset = [-10.98, -31.582, 9.06]
+yaw_deg = -99.6
+colliders = [
+  [0.0, 0.0, 1.12, 0.4, 0.0, 0.0, 2.62],
+]
+
+[[room_replacements]]
+resref = "pr_per101_cavern_rib"
+file = "models/pr_per101_cavern_rib.glb"
+modules = ["101per"]
+room = "101perac"
+hide_nodes = []
+offset = [-7.662, -33.291, 9.06]
+yaw_deg = 147.0
+colliders = [
+  [0.0, 0.0, 1.12, 0.4, 0.0, 0.0, 2.62],
+]
+
+[[room_replacements]]
+resref = "pr_per101_cavern_rib"
+file = "models/pr_per101_cavern_rib.glb"
+modules = ["101per"]
+room = "101perai"
+hide_nodes = []
+offset = [1.732, -22.507, 9.06]
+yaw_deg = 138.0
+colliders = [
+  [0.0, 0.0, 1.12, 0.4, 0.0, 0.0, 2.62],
+]
+
+[[room_replacements]]
+resref = "pr_per101_cavern_rib"
+file = "models/pr_per101_cavern_rib.glb"
+modules = ["101per"]
+room = "101pero"
+hide_nodes = []
+offset = [4.673, -5.817, 9.06]
+yaw_deg = -40.0
+colliders = [
+  [0.0, 0.0, 1.12, 0.4, 0.0, 0.0, 2.62],
+]
+
+[[room_replacements]]
+resref = "pr_per101_cavern_rib"
+file = "models/pr_per101_cavern_rib.glb"
+modules = ["101per"]
+room = "101perza"
+hide_nodes = []
+offset = [-23.987, 8.948, 0.004]
+yaw_deg = -36.7
+colliders = [
+  [0.0, 0.0, 1.12, 0.4, 0.0, 0.0, 2.62],
+]
+
+[[room_replacements]]
+resref = "pr_per101_cavern_rib"
+file = "models/pr_per101_cavern_rib.glb"
+modules = ["101per"]
+room = "101perh"
+hide_nodes = []
+offset = [20.695, -12.778, 12.46]
+yaw_deg = -138.9
+colliders = [
+  [0.0, 0.0, 1.12, 0.4, 0.0, 0.0, 2.62],
+]
+
+[[room_replacements]]
+resref = "pr_per101_cavern_rib"
+file = "models/pr_per101_cavern_rib.glb"
+modules = ["101per"]
+room = "101perz"
+hide_nodes = []
+offset = [41.758, 46.027, 12.46]
+yaw_deg = -136.3
+colliders = [
+  [0.0, 0.0, 1.12, 0.4, 0.0, 0.0, 2.62],
+]
+
+
+# ==============================================================================
+# Wave 7B Track 11: 152har Harbinger Diplomat Suites (23 .mdl-verified entries)
+# ==============================================================================
+
+[[room_replacements]]
+resref = "pr_har152_vip_bed"
+file = "models/pr_har152_vip_bed.glb"
+modules = ["152har"]
+room = "152har23"
+hide_nodes = []
+offset = [-2.45, -2.3, -1.275]
+yaw_deg = 90.0
+colliders = [
+  [0.0, 0.0, 0.99, 1.06, 0.0, 0.0, 1.38],
+]
+
+[[room_replacements]]
+resref = "pr_har152_vip_lounge"
+file = "models/pr_har152_vip_lounge.glb"
+modules = ["152har"]
+room = "152har23"
+hide_nodes = []
+offset = [1.85, -0.1, -1.275]
+yaw_deg = -90.0
+colliders = [
+  [0.0, 0.0, 1.04, 0.94, 0.0, 0.0, 0.94],
+]
+
+[[room_replacements]]
+resref = "pr_har152_vip_holodesk"
+file = "models/pr_har152_vip_holodesk.glb"
+modules = ["152har"]
+room = "152har23"
+hide_nodes = []
+offset = [-1.15, 4.94, -1.275]
+yaw_deg = 0.0
+colliders = [
+  [-0.12, 0.0, 0.81, 0.45, 0.0, 0.0, 1.24],
+  [1.02, 0.08, 0.3, 0.27, -14.0, 0.0, 0.48],
+]
+
+[[room_replacements]]
+resref = "pr_har152_vip_paneling"
+file = "models/pr_har152_vip_paneling.glb"
+modules = ["152har"]
+room = "152har23"
+hide_nodes = []
+offset = [4.76, -5.75, -1.0811]
+yaw_deg = -90.0
+colliders = []
+
+[[room_replacements]]
+resref = "pr_har152_vip_paneling"
+file = "models/pr_har152_vip_paneling.glb"
+modules = ["152har"]
+room = "152har23"
+hide_nodes = []
+offset = [-0.25, 6.24, -1.275]
+yaw_deg = 0.0
+colliders = []
+
+[[room_replacements]]
+resref = "pr_har152_vip_paneling"
+file = "models/pr_har152_vip_paneling.glb"
+modules = ["152har"]
+room = "152har23"
+hide_nodes = []
+offset = [-5.25, -5.35, -1.0848]
+yaw_deg = 90.0
+colliders = []
+
+[[room_replacements]]
+resref = "pr_har152_vip_bed"
+file = "models/pr_har152_vip_bed.glb"
+modules = ["152har"]
+room = "152har25"
+hide_nodes = []
+offset = [2.45, -2.3, -1.275]
+yaw_deg = -90.0
+colliders = [
+  [0.0, 0.0, 0.99, 1.06, 0.0, 0.0, 1.38],
+]
+
+[[room_replacements]]
+resref = "pr_har152_vip_lounge"
+file = "models/pr_har152_vip_lounge.glb"
+modules = ["152har"]
+room = "152har25"
+hide_nodes = []
+offset = [-1.85, -0.1, -1.275]
+yaw_deg = 90.0
+colliders = [
+  [0.0, 0.0, 1.04, 0.94, 0.0, 0.0, 0.94],
+]
+
+[[room_replacements]]
+resref = "pr_har152_vip_holodesk"
+file = "models/pr_har152_vip_holodesk.glb"
+modules = ["152har"]
+room = "152har25"
+hide_nodes = []
+offset = [1.15, 4.94, -1.275]
+yaw_deg = 0.0
+colliders = [
+  [-0.12, 0.0, 0.81, 0.45, 0.0, 0.0, 1.24],
+  [1.02, 0.08, 0.3, 0.27, -14.0, 0.0, 0.48],
+]
+
+[[room_replacements]]
+resref = "pr_har152_vip_paneling"
+file = "models/pr_har152_vip_paneling.glb"
+modules = ["152har"]
+room = "152har25"
+hide_nodes = []
+offset = [-4.76, -5.75, -1.0812]
+yaw_deg = 90.0
+colliders = []
+
+[[room_replacements]]
+resref = "pr_har152_vip_paneling"
+file = "models/pr_har152_vip_paneling.glb"
+modules = ["152har"]
+room = "152har25"
+hide_nodes = []
+offset = [0.25, 6.24, -1.275]
+yaw_deg = 0.0
+colliders = []
+
+[[room_replacements]]
+resref = "pr_har152_vip_lounge"
+file = "models/pr_har152_vip_lounge.glb"
+modules = ["152har"]
+room = "152har17"
+hide_nodes = []
+offset = [-2.35, -2.2, -1.275]
+yaw_deg = 90.0
+colliders = [
+  [0.0, 0.0, 1.04, 0.94, 0.0, 0.0, 0.94],
+]
+
+[[room_replacements]]
+resref = "pr_har152_vip_bed"
+file = "models/pr_har152_vip_bed.glb"
+modules = ["152har"]
+room = "152har17"
+hide_nodes = []
+offset = [1.8, -0.1, -1.275]
+yaw_deg = -90.0
+colliders = [
+  [0.0, 0.0, 0.99, 1.06, 0.0, 0.0, 1.38],
+]
+
+[[room_replacements]]
+resref = "pr_har152_vip_holodesk"
+file = "models/pr_har152_vip_holodesk.glb"
+modules = ["152har"]
+room = "152har17"
+hide_nodes = []
+offset = [-1.45, 4.94, -1.275]
+yaw_deg = 0.0
+colliders = [
+  [-0.12, 0.0, 0.81, 0.45, 0.0, 0.0, 1.24],
+  [1.02, 0.08, 0.3, 0.27, -14.0, 0.0, 0.48],
+]
+
+[[room_replacements]]
+resref = "pr_har152_vip_paneling"
+file = "models/pr_har152_vip_paneling.glb"
+modules = ["152har"]
+room = "152har17"
+hide_nodes = []
+offset = [4.76, -5.75, -1.0811]
+yaw_deg = -90.0
+colliders = []
+
+[[room_replacements]]
+resref = "pr_har152_vip_paneling"
+file = "models/pr_har152_vip_paneling.glb"
+modules = ["152har"]
+room = "152har17"
+hide_nodes = []
+offset = [-0.25, 6.24, -1.275]
+yaw_deg = 0.0
+colliders = []
+
+[[room_replacements]]
+resref = "pr_har152_vip_paneling"
+file = "models/pr_har152_vip_paneling.glb"
+modules = ["152har"]
+room = "152har17"
+hide_nodes = []
+offset = [-5.25, -5.35, -1.0848]
+yaw_deg = 90.0
+colliders = []
+
+[[room_replacements]]
+resref = "pr_har152_vip_lounge"
+file = "models/pr_har152_vip_lounge.glb"
+modules = ["152har"]
+room = "152har24"
+hide_nodes = []
+offset = [2.35, -2.2, -1.275]
+yaw_deg = -90.0
+colliders = [
+  [0.0, 0.0, 1.04, 0.94, 0.0, 0.0, 0.94],
+]
+
+[[room_replacements]]
+resref = "pr_har152_vip_bed"
+file = "models/pr_har152_vip_bed.glb"
+modules = ["152har"]
+room = "152har24"
+hide_nodes = []
+offset = [-1.8, -0.1, -1.275]
+yaw_deg = 90.0
+colliders = [
+  [0.0, 0.0, 0.99, 1.06, 0.0, 0.0, 1.38],
+]
+
+[[room_replacements]]
+resref = "pr_har152_vip_holodesk"
+file = "models/pr_har152_vip_holodesk.glb"
+modules = ["152har"]
+room = "152har24"
+hide_nodes = []
+offset = [1.45, 4.94, -1.275]
+yaw_deg = 0.0
+colliders = [
+  [-0.12, 0.0, 0.81, 0.45, 0.0, 0.0, 1.24],
+  [1.02, 0.08, 0.3, 0.27, -14.0, 0.0, 0.48],
+]
+
+[[room_replacements]]
+resref = "pr_har152_vip_paneling"
+file = "models/pr_har152_vip_paneling.glb"
+modules = ["152har"]
+room = "152har24"
+hide_nodes = []
+offset = [-4.76, -5.75, -1.0812]
+yaw_deg = 90.0
+colliders = []
+
+[[room_replacements]]
+resref = "pr_har152_vip_paneling"
+file = "models/pr_har152_vip_paneling.glb"
+modules = ["152har"]
+room = "152har24"
+hide_nodes = []
+offset = [0.25, 6.24, -1.275]
+yaw_deg = 0.0
+colliders = []
+
+[[room_replacements]]
+resref = "pr_har152_vip_paneling"
+file = "models/pr_har152_vip_paneling.glb"
+modules = ["152har"]
+room = "152har24"
+hide_nodes = []
+offset = [5.25, -5.35, -1.0848]
+yaw_deg = -90.0
 colliders = []
