@@ -1,24 +1,24 @@
-//! Radial Force Wheel & 6-Button Prepared Spell System (`Hold RB`).
+//! Radial Force & Useable Items Wheel and 6-Button Prepared Hotkey System (`Hold RB`).
 //!
 //! Replaces the cluttered bottom-left Force power slots (`BUFF | STUN | OFF | DEBUF`) with:
-//! 1. **Hold `RB` (`RightShoulder`) Radial Force Wheel** (`0.30 s` default arm threshold, configurable -> `0.20x` slow-mo):
-//!    - **Zero-flash `< threshold` grace window (`0.30 s` default):** Brief `RB` tap (`< threshold`) emits silent
+//! 1. **Hold `RB` (`RightShoulder`) Radial Force & Items Wheel** (`1.00 s` default arm threshold, configurable `0.05..=2.00 s` -> `0.20x` slow-mo):
+//!    - **Zero-flash `< threshold` grace window (`1.00 s` default):** Brief `RB` tap (`< threshold`) emits silent
 //!      `QuickTapNextTarget` with zero wheel flash, slow-mo lurch, or `gui_open`/`gui_close` SFX;
-//!      instant `RB + X/A/B/LT/RT/Y` quick-cast fires immediately even during the grace window!
-//!    - **`D-Pad Left / Right`** swaps cleanly between **`ATTACK`** and **`BUFF / DEBUFF`** menus
-//!      (preserving neutral-stick `highlighted_wedge = None` so swapping pages never accidentally
-//!      overwrites a quick-cast slot; only clamping `Some(idx)` if a wedge was already highlighted!),
-//!      filtered to powers the active character actually knows and deduplicated to the highest
-//!      unlocked tier per upgrade chain (verified against retail KOTOR II `spells.2da`).
+//!      instant `RB + X/A/B/LT/RT/Y` quick-cast / quick-use fires immediately even during the grace window!
+//!    - **`D-Pad Left / Right`** cycles cleanly across 3 menus: **`FORCE ATTACK`**, **`FORCE SUPPORT`**,
+//!      and **`USEABLE ITEMS`** (Medpacs, Repair Kits, Antidotes, Stims/Adrenals, Equipped Energy Shields,
+//!      Grenades, Wrist Rockets, Mines), preserving neutral-stick `highlighted_wedge = None` so swapping
+//!      pages never accidentally overwrites a quick-action slot! Non-Force companions (Atton, Bao-Dur,
+//!      Mira, HK-47, T3-M4, Mandalore, G0-T0) open straight onto **`USEABLE ITEMS`**.
 //!    - **Right Stick** (deadzone `0.38`, leaving Left Stick free to keep running!) + **`D-Pad Up/Down`**
 //!      stepping + mouse hover highlights any radial wedge.
-//!    - **Zero-Accident Quick-Cast vs. Live Assignment (`X, A, B, LT, RT, Y`):**
-//!      - Neutral stick (no wedge highlighted): `Hold RB + X/A/B/LT/RT/Y` **instantly quick-casts**
-//!        the prepared spell bound to that button (validating FP cost, cooldowns, and working
-//!        directly from `@party-speeder`'s utility speeder saddle without forcing dismount!).
+//!    - **Zero-Accident Mixed Quick-Cast / Quick-Use vs. Live Assignment (`X, A, B, LT, RT, Y`):**
+//!      - Neutral stick (no wedge highlighted): `Hold RB + X/A/B/LT/RT/Y` **instantly activates**
+//!        the bound Force power OR useable item (validating FP cost, cooldowns, live stock `xN`,
+//!        gracefully refusing `x0` without losing the binding, and supporting speeder saddle casting!).
 //!      - Highlighted wedge (Right Stick tilted onto a wedge, `D-Pad Up/Down` stepped, or mouse
-//!        hovered): `Hold RB + X/A/B/LT/RT/Y` **immediately assigns** that spell to that button
-//!        (swapping cleanly if already bound elsewhere so there are never duplicate bindings!).
+//!        hovered): `Hold RB + X/A/B/LT/RT/Y` **immediately assigns** that Force power or useable
+//!        item to that button (swapping cleanly if already bound elsewhere so there are zero duplicates!).
 //!      - Sticky-during-hold highlight: once Right Stick selects a wedge while `RB` is held, lifting
 //!        the right thumb from the Right Stick onto `X/A/B/Y` keeps that wedge highlighted until
 //!        `RB` is released or `R3` is pressed.
@@ -28,16 +28,16 @@
 //!        (`B`), parry (`LT`), or party-switch (`RT`) leaks.
 //! 2. **Sleek KOTOR II Visual Primitives (`draw_force_wheel_overlay` & `draw_compact_prepared_dock`):**
 //!    - Emits `WheelVertex` quads with exact binary parity to `redeemed_hud::UiVertex` on the
-//!      `1280 x 720` virtual canvas, using `KotorIconAtlas` `ip_*` icons, `FontAtlasData` text,
-//!      and authentic KOTOR II sea-teal & gold chamfered framing.
+//!      `1280 x 720` virtual canvas, using `KotorIconAtlas` `ip_*` / `ii_*` / `iw_*` icons,
+//!      `FontAtlasData` text, and authentic KOTOR II sea-teal & gold chamfered framing.
 //!    - The compact bottom-left `RB` dock (`246 x 94 px` at `(266, 618)`) sits flush beside the
 //!      preserved non-Force utility slots (`MED | SABER | FORCE | MINE`) and clears the
 //!      bottom-center posture bar (`x = 519`).
 //! 3. **Save Persistence (`<= 21`-byte `GLOBALVARS.res` `KIND_STRING` + TOML serializer):**
 //!    - `PR_FW_LOADOUT` (`13 B <= 21`) uses a single lossless `KIND_STRING` slot in `GLOBALVARS.res`
 //!      (retail `globalcat.2da` uses only 2 of 5 `STRING_SLOTS`, leaving 3 free slots) storing pure
-//!      ASCII `"A:26,29,37,28,9,35"` or `"B:269,0,35,28,9,26"` -- zero truncation even for spell
-//!      IDs `> 255` such as `269` (`Droid Confusion`), avoiding 1-byte `KIND_NUMBER` truncation.
+//!      ASCII e.g. `"A:26,I:g_i_medeqpmnt01,37,28,9,35"` or `"I:I:g_i_medeqpmnt01,0,..."` -- strictly
+//!      backwards-compatible with legacy `"A:26,29,37,28,9,35"` / `"B:269,0,..."` saves, zero new globals!
 //!
 //! ## Clean Wiring Hooks (10-line integration into `lib.rs`, `redeemed_playtest.rs`, `redeemed_hud.rs`, `play_input.rs`)
 //!
@@ -83,7 +83,7 @@
 //!      (or query `force_wheel.suppressed_combat_buttons_mask()` / `is_button_suppressed(...)`) so
 //!      releasing `RB` before `B`/`LT`/`RT` never leaks a dodge, parry, or party switch!
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::f32::consts::{FRAC_PI_2, TAU};
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -112,32 +112,32 @@ pub const TRIGGER_PRESS_THRESHOLD: f32 = 0.35;
 /// Analog trigger (`LT` / `RT`) release threshold (hysteresis preventing chatter near `0.35`).
 pub const TRIGGER_RELEASE_THRESHOLD: f32 = 0.20;
 
-/// Default hold duration in milliseconds (`300 ms` = `0.30 s`) before `Hold RB` opens the wheel.
-pub const RB_HOLD_ARM_THRESHOLD_DEFAULT_MS: u32 = 300;
+/// Default hold duration in milliseconds (`1000 ms` = `1.00 s`) before `Hold RB` opens the wheel.
+pub const RB_HOLD_ARM_THRESHOLD_DEFAULT_MS: u32 = 1000;
 
 /// Minimum allowed configurable `RB` wheel hold delay in milliseconds (`50 ms` = `0.05 s`).
 pub const RB_HOLD_ARM_THRESHOLD_MIN_MS: u32 = 50;
 
-/// Maximum allowed configurable `RB` wheel hold delay in milliseconds (`1000 ms` = `1.00 s`).
-pub const RB_HOLD_ARM_THRESHOLD_MAX_MS: u32 = 1000;
+/// Maximum allowed configurable `RB` wheel hold delay in milliseconds (`2000 ms` = `2.00 s`).
+pub const RB_HOLD_ARM_THRESHOLD_MAX_MS: u32 = 2000;
 
 /// Default hold duration (seconds) `RB` must be held before blooming the radial wheel open, engaging
 /// `0.20x` slow-mo, or playing `gui_open` (eliminates flash/SFX spam on quick taps & fast chords).
-pub const RB_HOLD_ARM_THRESHOLD_S: f32 = 0.30;
+pub const RB_HOLD_ARM_THRESHOLD_S: f32 = 1.00;
 
 /// Default maximum `RB` tap duration (seconds) with zero browse/cast/assign to emit silent `QuickTapNextTarget`.
 pub const RB_TAP_CYCLE_MAX_S: f32 = RB_HOLD_ARM_THRESHOLD_S;
 
 /// Selectable UI presets (milliseconds) for the `RB Wheel Hold Delay` option:
-/// `0.10s, 0.15s, 0.20s, 0.30s (Default), 0.40s, 0.50s`.
-pub const RB_WHEEL_HOLD_PRESETS_MS: [u32; 6] = [100, 150, 200, 300, 400, 500];
+/// `0.25s, 0.50s, 0.75s, 1.00s (Default), 1.25s, 1.50s`.
+pub const RB_WHEEL_HOLD_PRESETS_MS: [u32; 6] = [250, 500, 750, 1000, 1250, 1500];
 
 /// Process-wide live `RB` wheel hold delay (milliseconds) driven by `[Redemption Options] RbWheelHoldMs`.
 /// Updated live whenever `ClientOptions` is loaded or changed in Options so active `ForceWheelState`
 /// instances immediately adopt the new hold delay without restarting.
 static LIVE_RB_HOLD_THRESHOLD_MS: AtomicU32 = AtomicU32::new(RB_HOLD_ARM_THRESHOLD_DEFAULT_MS);
 
-/// Clamps a raw millisecond hold delay cleanly into `50..=1000 ms` (`0.05..=1.00 s`).
+/// Clamps a raw millisecond hold delay cleanly into `50..=2000 ms` (`0.05..=2.00 s`).
 #[inline]
 pub const fn clamp_rb_hold_ms(ms: u32) -> u32 {
     if ms < RB_HOLD_ARM_THRESHOLD_MIN_MS {
@@ -149,7 +149,7 @@ pub const fn clamp_rb_hold_ms(ms: u32) -> u32 {
     }
 }
 
-/// Normalizes any raw INI integer (milliseconds) into `50..=1000 ms` (`<= 0` falls back to `300 ms`).
+/// Normalizes any raw INI integer (milliseconds) into `50..=2000 ms` (`<= 0` falls back to `1000 ms`).
 #[inline]
 pub const fn normalize_rb_hold_ms(raw: i32) -> u32 {
     if raw <= 0 {
@@ -159,7 +159,7 @@ pub const fn normalize_rb_hold_ms(raw: i32) -> u32 {
     }
 }
 
-/// Steps cyclically through [`RB_WHEEL_HOLD_PRESETS_MS`] (`100 -> 150 -> 200 -> 300 -> 400 -> 500 -> 100`
+/// Steps cyclically through [`RB_WHEEL_HOLD_PRESETS_MS`] (`250 -> 500 -> 750 -> 1000 -> 1250 -> 1500 -> 250`
 /// when `forward == true`, or in reverse when `forward == false`). Custom INI values between presets
 /// step cleanly to the next preset in the requested direction.
 pub fn step_rb_hold_ms(cur_ms: u32, forward: bool) -> u32 {
@@ -185,7 +185,7 @@ pub fn step_rb_hold_ms(cur_ms: u32, forward: bool) -> u32 {
     }
 }
 
-/// Pure-ASCII human-readable label for a hold delay in milliseconds (e.g. `"0.30s (Default)"`, `"0.15s"`).
+/// Pure-ASCII human-readable label for a hold delay in milliseconds (e.g. `"1.00s (Default)"`, `"0.50s"`).
 pub fn rb_hold_label(ms: u32) -> String {
     let clamped = clamp_rb_hold_ms(ms);
     let secs = clamped as f32 / 1000.0;
@@ -196,19 +196,19 @@ pub fn rb_hold_label(ms: u32) -> String {
     }
 }
 
-/// Returns the live configured `RB` wheel hold threshold in milliseconds (`50..=1000`, default `300`).
+/// Returns the live configured `RB` wheel hold threshold in milliseconds (`50..=2000`, default `1000`).
 #[inline]
 pub fn live_rb_hold_threshold_ms() -> u32 {
     clamp_rb_hold_ms(LIVE_RB_HOLD_THRESHOLD_MS.load(Ordering::Relaxed))
 }
 
-/// Returns the live configured `RB` wheel hold threshold in seconds (`0.05..=1.00`, default `0.30`).
+/// Returns the live configured `RB` wheel hold threshold in seconds (`0.05..=2.00`, default `1.00`).
 #[inline]
 pub fn live_rb_hold_threshold_secs() -> f32 {
     live_rb_hold_threshold_ms() as f32 / 1000.0
 }
 
-/// Updates the live `RB` wheel hold threshold in milliseconds (clamped to `50..=1000 ms`).
+/// Updates the live `RB` wheel hold threshold in milliseconds (clamped to `50..=2000 ms`).
 #[inline]
 pub fn set_live_rb_hold_threshold_ms(ms: u32) -> u32 {
     let clamped = clamp_rb_hold_ms(ms);
@@ -216,7 +216,7 @@ pub fn set_live_rb_hold_threshold_ms(ms: u32) -> u32 {
     clamped
 }
 
-/// Updates the live `RB` wheel hold threshold in seconds (clamped to `0.05..=1.00 s`).
+/// Updates the live `RB` wheel hold threshold in seconds (clamped to `0.05..=2.00 s`).
 #[inline]
 pub fn set_live_rb_hold_threshold_secs(secs: f32) -> f32 {
     let ms = if secs.is_finite() {
@@ -256,9 +256,10 @@ pub const WHEEL_CY: f32 = 368.0;
 pub const WHEEL_INNER_R: f32 = 96.0;
 pub const WHEEL_OUTER_R: f32 = 228.0;
 
-/// Top category header tabs (`< ATTACK | BUFF / DEBUFF >`) in `1280 x 720` virtual coordinates.
-pub const TAB_ATTACK_RECT: [f32; 4] = [446.0, 76.0, 186.0, 34.0];
-pub const TAB_BUFF_DEBUFF_RECT: [f32; 4] = [648.0, 76.0, 186.0, 34.0];
+/// Top category header tabs (`< FORCE ATTACK | FORCE SUPPORT | USEABLE ITEMS >`) in `1280 x 720` virtual coordinates.
+pub const TAB_FORCE_ATTACK_RECT: [f32; 4] = [367.0, 76.0, 174.0, 34.0];
+pub const TAB_FORCE_SUPPORT_RECT: [f32; 4] = [553.0, 76.0, 174.0, 34.0];
+pub const TAB_USEABLE_ITEMS_RECT: [f32; 4] = [739.0, 76.0, 174.0, 34.0];
 
 /// Bottom-left compact `RB` 6-button prepared dock default origin & size (`x = 266..512`, `y = 618..712`).
 /// Sits cleanly beside preserved non-Force utility slots (`MED | SABER | FORCE | MINE`, ending at `x = 261.5`)
@@ -295,41 +296,396 @@ pub const FORCE_WHEEL_SFX_ALL: &[&str] = &[
 ];
 
 // ============================================================================
-// 2. Core Enums: Pages, Prepared Slots, SFX, Actions
+// 2. Core Enums: Pages, Useable Items, Slot Bindings, Prepared Slots, SFX, Actions
 // ============================================================================
 
-/// The two category pages swapped via `D-Pad Left` / `D-Pad Right` while holding `RB`.
+/// The 3 category pages cycled via `D-Pad Left` / `D-Pad Right` while holding `RB`:
+/// `FORCE ATTACK`, `FORCE SUPPORT` (Buffs/Debuffs), and `USEABLE ITEMS` (Medpacs, Stims, Shields, Grenades, Mines).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum ForceWheelPage {
     #[default]
-    Attack,
-    BuffDebuff,
+    ForceAttack,
+    ForceSupport,
+    UseableItems,
 }
 
 impl ForceWheelPage {
-    /// Toggles cleanly between `Attack` and `BuffDebuff`.
+    pub const ALL: [Self; 3] = [Self::ForceAttack, Self::ForceSupport, Self::UseableItems];
+
+    /// Advances forward (`D-Pad Right`): `ForceAttack -> ForceSupport -> UseableItems -> ForceAttack`.
     #[inline]
-    pub const fn swap(self) -> Self {
+    pub const fn next(self) -> Self {
         match self {
-            Self::Attack => Self::BuffDebuff,
-            Self::BuffDebuff => Self::Attack,
+            Self::ForceAttack => Self::ForceSupport,
+            Self::ForceSupport => Self::UseableItems,
+            Self::UseableItems => Self::ForceAttack,
+        }
+    }
+
+    /// Steps backward (`D-Pad Left`): `ForceAttack -> UseableItems -> ForceSupport -> ForceAttack`.
+    #[inline]
+    pub const fn prev(self) -> Self {
+        match self {
+            Self::ForceAttack => Self::UseableItems,
+            Self::ForceSupport => Self::ForceAttack,
+            Self::UseableItems => Self::ForceSupport,
         }
     }
 
     #[inline]
     pub const fn title(self) -> &'static str {
         match self {
-            Self::Attack => "ATTACK",
-            Self::BuffDebuff => "BUFF / DEBUFF",
+            Self::ForceAttack => "FORCE ATTACK",
+            Self::ForceSupport => "FORCE SUPPORT",
+            Self::UseableItems => "USEABLE ITEMS",
         }
     }
 
     #[inline]
     pub const fn short_tag(self) -> &'static str {
         match self {
-            Self::Attack => "ATK",
-            Self::BuffDebuff => "BUF",
+            Self::ForceAttack => "ATK",
+            Self::ForceSupport => "SUP",
+            Self::UseableItems => "ITM",
         }
+    }
+
+    /// Pure-ASCII 1-char page tag stored in `PR_FW_LOADOUT` (`A`, `B`, `I`).
+    /// Preserves 100% backwards compatibility with legacy `"A:..."` and `"B:..."` saves!
+    #[inline]
+    pub const fn persist_tag(self) -> char {
+        match self {
+            Self::ForceAttack => 'A',
+            Self::ForceSupport => 'B',
+            Self::UseableItems => 'I',
+        }
+    }
+}
+
+/// Sentinel item count for infinite/rechargeable entries (e.g. Playable Droid Tech modules and
+/// Training Arena rechargeable shield gadget) that obey per-entry cooldowns without consuming stock.
+pub const UNLIMITED_ITEM_COUNT: u32 = u32::MAX;
+
+/// Tactical category of a useable item browseable & bindable on the `USEABLE ITEMS` wheel page.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum UseableItemKind {
+    DroidTech,
+    Medpac,
+    RepairKit,
+    Antidote,
+    Stim,
+    EnergyShield,
+    Grenade,
+    WristRocket,
+    Mine,
+}
+
+impl UseableItemKind {
+    pub const ALL: [Self; 9] = [
+        Self::DroidTech,
+        Self::Medpac,
+        Self::RepairKit,
+        Self::Antidote,
+        Self::Stim,
+        Self::EnergyShield,
+        Self::Grenade,
+        Self::WristRocket,
+        Self::Mine,
+    ];
+
+    #[inline]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::DroidTech => "DROID TECH",
+            Self::Medpac => "MEDPAC",
+            Self::RepairKit => "REPAIR",
+            Self::Antidote => "ANTIDOTE",
+            Self::Stim => "STIM",
+            Self::EnergyShield => "SHIELD",
+            Self::Grenade => "GRENADE",
+            Self::WristRocket => "ROCKET",
+            Self::Mine => "MINE",
+        }
+    }
+
+    #[inline]
+    pub const fn tagline(self) -> &'static str {
+        match self {
+            Self::DroidTech => "RECHARGEABLE DROID CHASSIS MODULE",
+            Self::Medpac => "RESTORES VITALITY IN COMBAT",
+            Self::RepairKit => "REPAIRS DROID CHASSIS VITALITY",
+            Self::Antidote => "PURGES POISON AND BURN EFFECTS",
+            Self::Stim => "BOOSTS COMBAT ATTRIBUTES AND SPEED",
+            Self::EnergyShield => "ACTIVATES EQUIPPED ENERGY SHIELD",
+            Self::Grenade => "THROWS TACTICAL EXPLOSIVE AT FOES",
+            Self::WristRocket => "FIRES WRIST LAUNCHER ORDNANCE",
+            Self::Mine => "ARMS PROXIMITY MINE AT YOUR FEET",
+        }
+    }
+
+    #[inline]
+    pub const fn accent_rgba(self) -> [f32; 4] {
+        match self {
+            Self::DroidTech => [0.32, 0.90, 1.00, 1.0],
+            Self::Medpac | Self::RepairKit => [0.24, 0.94, 0.56, 1.0],
+            Self::Antidote => [0.30, 0.94, 0.84, 1.0],
+            Self::Stim => [0.98, 0.80, 0.28, 1.0],
+            Self::EnergyShield => [0.26, 0.82, 1.00, 1.0],
+            Self::Grenade | Self::WristRocket => [0.98, 0.44, 0.26, 1.0],
+            Self::Mine => [0.96, 0.64, 0.22, 1.0],
+        }
+    }
+
+    #[inline]
+    pub const fn fallback_icon_resref(self) -> &'static str {
+        match self {
+            Self::DroidTech => "ii_drdutldev_002",
+            Self::Medpac => "ii_medeqpmnt_001",
+            Self::RepairKit => "ii_drdrepeqp_001",
+            Self::Antidote => "ii_medeqpmnt_004",
+            Self::Stim => "ii_adrnaline_001",
+            Self::EnergyShield => "ii_frarmbnds_001",
+            Self::Grenade => "iw_fraggren_001",
+            Self::WristRocket => "iw_rocket_001",
+            Self::Mine => "ii_trapkit_001",
+        }
+    }
+}
+
+/// Live snapshot of one stackable or chargeable useable item for the `USEABLE ITEMS` wheel page.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UseableItemEntry {
+    /// Canonical lowercase ASCII item resref/tag (e.g. `"g_i_medeqpmnt01"`, `"g_w_iongren01"`).
+    pub resref: String,
+    /// Full uppercase pure-ASCII display name (e.g. `"MEDPAC"`, `"ION GRENADE"`, `"ENERGY SHIELD"`).
+    pub name: String,
+    /// Concise pure-ASCII wheel wedge label (`<= 9` chars, e.g. `"MEDPAC"`, `"ION GRN"`).
+    pub short_name: String,
+    /// Compact `<= 6`-char dock label (e.g. `"MEDPAC"`, `"ION"`, `"SHIELD"`).
+    pub dock_short_name: String,
+    /// Lowercase KOTOR II icon atlas resref (e.g. `"ii_medeqpmnt_001"`, `"iw_iongren_001"`).
+    pub icon_resref: String,
+    /// Tactical category driving sorting, tint, procedural fallback glyph, and tagline.
+    pub kind: UseableItemKind,
+    /// Remaining stack count or shield charges (`0` = out of stock, `UNLIMITED_ITEM_COUNT` = rechargeable).
+    pub count: u32,
+}
+
+impl UseableItemEntry {
+    /// True when this entry is rechargeable/unlimited (e.g., Droid Tech modules or Arena Shield)
+    /// and should never decrement stock counts or display `"X4294967295"`.
+    #[inline]
+    pub const fn is_unlimited(&self) -> bool {
+        matches!(self.kind, UseableItemKind::DroidTech) || self.count == UNLIMITED_ITEM_COUNT
+    }
+
+    /// Compact pure-ASCII badge displayed on wedges & dock slots (`"TECH"`, `"RDY"`, or `"X3"`).
+    pub fn qty_badge(&self) -> String {
+        if self.is_unlimited() {
+            if self.count == 0 {
+                "OFF".to_string()
+            } else if matches!(self.kind, UseableItemKind::DroidTech) {
+                "TECH".to_string()
+            } else {
+                "RDY".to_string()
+            }
+        } else {
+            format!("X{}", self.count)
+        }
+    }
+}
+
+/// Sanitizes an item resref/tag into pure lowercase ASCII `[a-z0-9_-]` (`<= 32` chars).
+pub fn sanitize_item_resref(raw: &str) -> Option<String> {
+    let clean: String = raw
+        .trim()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .take(32)
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    if clean.is_empty() { None } else { Some(clean) }
+}
+
+/// Builds a pure-ASCII fallback [`UseableItemEntry`] (`count = 0`) from a saved resref so out-of-stock
+/// bound item hotkeys always render cleanly (`X0`, icon, label) even before looting more!
+pub fn infer_useable_item_fallback(resref: &str) -> UseableItemEntry {
+    let clean = sanitize_item_resref(resref).unwrap_or_else(|| "item".to_string());
+    let (kind, name, short_name, dock_short_name, icon_resref) =
+        if clean == "pr_droid_tech_0" {
+            (
+                UseableItemKind::DroidTech,
+                "SHOCK ARM (ION STUN)",
+                "SHOCK ARM",
+                "SHOCK",
+                "ii_drdutldev_002",
+            )
+        } else if clean == "pr_droid_tech_1" {
+            (
+                UseableItemKind::DroidTech,
+                "FLAMETHROWER (BURN)",
+                "FLAME",
+                "FLAME",
+                "ii_drdutldev_003",
+            )
+        } else if clean == "pr_droid_tech_2" {
+            (
+                UseableItemKind::DroidTech,
+                "SHIELD OVERDRIVE",
+                "OVERDRV",
+                "SHLD",
+                "ii_drdshld_001",
+            )
+        } else if clean == "pr_droid_tech_3" {
+            (
+                UseableItemKind::DroidTech,
+                "SELF-REPAIR PROTOCOL",
+                "SELF RPR",
+                "REPR",
+                "ii_drdrepeqp_001",
+            )
+        } else if clean.contains("drdrepeqp") || clean.contains("repair") || clean.contains("construct") {
+            let is_const = clean.contains("construct") || clean.ends_with("003") || clean.ends_with("03");
+            (
+                UseableItemKind::RepairKit,
+                if is_const { "CONSTRUCTION KIT" } else { "REPAIR KIT" },
+                if is_const { "CONSTRCT" } else { "REPAIR" },
+                if is_const { "CONST" } else { "REPAIR" },
+                if is_const { "ii_drdrepeqp_003" } else { "ii_drdrepeqp_001" },
+            )
+        } else if clean.contains("antidote") || clean == "g_i_medeqpt04" || clean == "g_i_medeqpmnt08" {
+            (
+                UseableItemKind::Antidote,
+                "ANTIDOTE KIT",
+                "ANTIDOTE",
+                "ANTID",
+                "ii_medeqpmnt_004",
+            )
+        } else if clean.contains("adrnaline")
+            || clean.contains("adrenal")
+            || clean.contains("stim")
+            || clean.contains("alacrity")
+            || clean.contains("cmbtshot")
+        {
+            (
+                UseableItemKind::Stim,
+                "COMBAT STIMULANT",
+                "STIM",
+                "STIM",
+                "ii_adrnaline_001",
+            )
+        } else if clean.contains("shield") || clean.contains("armband") || clean.contains("shld") {
+            (
+                UseableItemKind::EnergyShield,
+                "ENERGY SHIELD",
+                "SHIELD",
+                "SHIELD",
+                "ii_frarmbnds_001",
+            )
+        } else if clean.contains("rocket") || clean.contains("dart") || clean.starts_with("w_rok") {
+            (
+                UseableItemKind::WristRocket,
+                "WRIST ROCKET",
+                "ROCKET",
+                "ROCKET",
+                "iw_rocket_001",
+            )
+        } else if clean.contains("trapkit") || clean.contains("mine") {
+            (
+                UseableItemKind::Mine,
+                "PROXIMITY MINE",
+                "MINE",
+                "MINE",
+                "ii_trapkit_001",
+            )
+        } else if clean.contains("gren") || clean.contains("therm") {
+            let (nm, sh, dk, ic) = if clean.contains("ion") {
+                ("ION GRENADE", "ION GRN", "ION", "iw_iongren_001")
+            } else if clean.contains("therm") {
+                ("THERMAL DETONATOR", "THERMAL", "THERM", "iw_thermdet_001")
+            } else if clean.contains("cryo") {
+                ("CRYOBAN GRENADE", "CRYOBAN", "CRYO", "iw_cryobgren_001")
+            } else if clean.contains("plasma") || clean.contains("fire") {
+                ("PLASMA GRENADE", "PLASMA", "PLASM", "iw_firegren_001")
+            } else if clean.contains("stun") || clean.contains("concuss") {
+                ("CONCUSSION GRENADE", "CONCUSS", "CONC", "iw_stungren_001")
+            } else if clean.contains("sonic") {
+                ("SONIC GRENADE", "SONIC", "SONIC", "iw_sonicgren_001")
+            } else if clean.contains("pois") {
+                ("POISON GRENADE", "POISON", "POISN", "iw_poisngren_001")
+            } else if clean.contains("adhsv") || clean.contains("adhes") {
+                ("ADHESIVE GRENADE", "ADHESV", "ADHES", "iw_adhsvgren_001")
+            } else if clean.contains("flash") {
+                ("FLASH GRENADE", "FLASH", "FLASH", "iw_flashgren_001")
+            } else {
+                ("FRAG GRENADE", "FRAG GRN", "FRAG", "iw_fraggren_001")
+            };
+            (UseableItemKind::Grenade, nm, sh, dk, ic)
+        } else if clean.contains("lifesup") || clean.ends_with("medeqpmnt03") {
+            (
+                UseableItemKind::Medpac,
+                "LIFE SUPPORT PACK",
+                "LIFE PK",
+                "LIFE",
+                "ii_medeqpmnt_003",
+            )
+        } else if clean.contains("adv") || clean.ends_with("medeqpmnt02") {
+            (
+                UseableItemKind::Medpac,
+                "ADVANCED MEDPAC",
+                "ADV MED",
+                "A.MED",
+                "ii_medeqpmnt_002",
+            )
+        } else {
+            (
+                UseableItemKind::Medpac,
+                "MEDPAC",
+                "MEDPAC",
+                "MEDPAC",
+                "ii_medeqpmnt_001",
+            )
+        };
+    UseableItemEntry {
+        resref: clean,
+        name: name.to_string(),
+        short_name: short_name.to_string(),
+        dock_short_name: dock_short_name.to_string(),
+        icon_resref: icon_resref.to_string(),
+        kind,
+        count: 0,
+    }
+}
+
+/// One mixed hotkey binding stored on any of the 6 `RB + [X, A, B, LT, RT, Y]` quick-action slots.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum WheelSlotBinding {
+    /// Retail `spells.2da` Force Power ID (e.g. `26` = Force Wave, `35` = Force Lightning).
+    ForcePower(u16),
+    /// Canonical lowercase item resref/tag (e.g. `"g_i_medeqpmnt01"`, `"g_w_iongren01"`).
+    UseableItem(String),
+}
+
+impl WheelSlotBinding {
+    #[inline]
+    pub fn force_spell_id(&self) -> Option<u16> {
+        match self {
+            Self::ForcePower(id) => Some(*id),
+            Self::UseableItem(_) => None,
+        }
+    }
+
+    #[inline]
+    pub fn item_resref(&self) -> Option<&str> {
+        match self {
+            Self::ForcePower(_) => None,
+            Self::UseableItem(r) => Some(r.as_str()),
+        }
+    }
+
+    #[inline]
+    pub fn matches_item(&self, resref: &str) -> bool {
+        matches!(self, Self::UseableItem(r) if r.eq_ignore_ascii_case(resref))
     }
 }
 
@@ -518,23 +874,24 @@ impl ForceWheelSfx {
     }
 }
 
-/// Why a neutral-stick `RB + button` quick-cast was denied.
+/// Why a neutral-stick `RB + button` quick-cast or quick-use was denied.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum CastDenyReason {
     SlotEmpty,
     Blocked,
     OnCooldown { remaining_s: f32 },
     InsufficientFp { required: f32, available: f32 },
+    ItemOutOfStock,
 }
 
 /// Semantic gameplay & UI events emitted by [`ForceWheelState::step_pad`] and mouse handlers.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum ForceWheelAction {
     Opened {
         page: ForceWheelPage,
     },
     Closed,
-    /// Brief `RB` tap (`< RB_TAP_CYCLE_MAX_S`) with no cast, browse, or assignment -> cycle target.
+    /// Brief `RB` tap (`< hold_threshold_secs()`) with no cast, browse, or assignment -> cycle target.
     QuickTapNextTarget,
     PageSwapped {
         page: ForceWheelPage,
@@ -542,11 +899,11 @@ pub enum ForceWheelAction {
     HighlightChanged {
         page: ForceWheelPage,
         wedge_index: Option<usize>,
-        spell_id: Option<u16>,
+        binding: Option<WheelSlotBinding>,
     },
     Assigned {
         slot: PreparedSlot,
-        spell_id: u16,
+        binding: WheelSlotBinding,
         swapped_from: Option<PreparedSlot>,
     },
     CastPrepared {
@@ -555,9 +912,15 @@ pub enum ForceWheelAction {
         fp_cost: f32,
         from_speeder: bool,
     },
+    UsePreparedItem {
+        slot: PreparedSlot,
+        resref: String,
+        kind: UseableItemKind,
+        remaining_after: u32,
+    },
     CastDenied {
         slot: PreparedSlot,
-        spell_id: Option<u16>,
+        binding: Option<WheelSlotBinding>,
         reason: CastDenyReason,
     },
 }
@@ -573,7 +936,7 @@ pub struct ForceWheelStepOutput {
     pub suppressed_buttons_mask: u16,
 }
 
-/// Live caster context passed into `step_pad`, `click_mouse`, and the HUD renderers.
+/// Live caster & inventory context passed into `step_pad`, `click_mouse`, and the HUD renderers.
 #[derive(Clone, Debug)]
 pub struct ForceWheelCastContext {
     pub current_fp: f32,
@@ -582,12 +945,18 @@ pub struct ForceWheelCastContext {
     pub fp_cost_mult: f32,
     /// Remaining global Force cast cooldown in seconds.
     pub gcd_remaining_s: f32,
-    /// True when casting is disallowed (player dead, knocked down, unarmed cage match, or non-Jedi droid).
+    /// True when Force casting is disallowed (player dead, knocked down, unarmed cage match, or non-Jedi).
     pub force_blocked: bool,
+    /// True when useable item activation is disallowed (player dead, dialog, or modal UI capture).
+    pub items_blocked: bool,
     /// True when mounted on `@party-speeder`'s Old Republic utility speeder (casts directly from saddle!).
     pub mounted_on_speeder: bool,
     /// Optional per-spell remaining cooldowns in seconds (`spell_id -> remaining_s`).
     pub spell_cooldowns: HashMap<u16, f32>,
+    /// Optional per-item-category remaining cooldowns in seconds (e.g. grenade throw cooldown).
+    pub item_cooldowns: HashMap<UseableItemKind, f32>,
+    /// Optional per-item-resref remaining cooldowns in seconds (e.g. individual Droid Tech modules `pr_droid_tech_0..3`).
+    pub item_resref_cooldowns: HashMap<String, f32>,
 }
 
 impl Default for ForceWheelCastContext {
@@ -598,8 +967,11 @@ impl Default for ForceWheelCastContext {
             fp_cost_mult: 1.0,
             gcd_remaining_s: 0.0,
             force_blocked: false,
+            items_blocked: false,
             mounted_on_speeder: false,
             spell_cooldowns: HashMap::new(),
+            item_cooldowns: HashMap::new(),
+            item_resref_cooldowns: HashMap::new(),
         }
     }
 }
@@ -618,6 +990,18 @@ impl ForceWheelCastContext {
     pub fn cooldown_remaining_s(&self, spell_id: u16) -> f32 {
         let per = self.spell_cooldowns.get(&spell_id).copied().unwrap_or(0.0);
         per.max(self.gcd_remaining_s).max(0.0)
+    }
+
+    /// Remaining cooldown (seconds) for activating a useable item of `kind`.
+    pub fn item_cooldown_remaining_s(&self, kind: UseableItemKind) -> f32 {
+        self.item_cooldowns.get(&kind).copied().unwrap_or(0.0).max(0.0)
+    }
+
+    /// Remaining cooldown (seconds) for a specific useable item entry (`resref` or category CD).
+    pub fn item_cooldown_for_entry(&self, resref: &str, kind: UseableItemKind) -> f32 {
+        let by_kind = self.item_cooldown_remaining_s(kind);
+        let by_resref = self.item_resref_cooldowns.get(resref).copied().unwrap_or(0.0);
+        by_kind.max(by_resref).max(0.0)
     }
 }
 
@@ -703,7 +1087,7 @@ const fn atk(
         chain,
         tier,
         max_tier,
-        page: ForceWheelPage::Attack,
+        page: ForceWheelPage::ForceAttack,
         sub_role: ForceSubRole::Attack,
         alignment,
         name,
@@ -735,7 +1119,7 @@ const fn buff(
         chain,
         tier,
         max_tier,
-        page: ForceWheelPage::BuffDebuff,
+        page: ForceWheelPage::ForceSupport,
         sub_role: ForceSubRole::Buff,
         alignment,
         name,
@@ -767,7 +1151,7 @@ const fn debuff(
         chain,
         tier,
         max_tier,
-        page: ForceWheelPage::BuffDebuff,
+        page: ForceWheelPage::ForceSupport,
         sub_role: ForceSubRole::Debuff,
         alignment,
         name,
@@ -1006,13 +1390,18 @@ pub fn dedupe_known_powers(known_spell_ids: &[u16]) -> Vec<&'static ForceSpellMe
     out
 }
 
-/// Categorizes deduplicated highest-tier known powers into `(attack_spell_ids, buff_debuff_spell_ids)`,
+/// Categorizes deduplicated highest-tier known powers into `(attack_spell_ids, support_spell_ids)`,
 /// keeping any currently prepared spells prioritized if a page ever exceeds [`MAX_WHEEL_WEDGES`].
 pub fn partition_wheel_pages(
     known_spell_ids: &[u16],
-    prepared: [Option<u16>; 6],
+    prepared: &[Option<WheelSlotBinding>; 6],
 ) -> (Vec<u16>, Vec<u16>) {
     let deduped = dedupe_known_powers(known_spell_ids);
+    let is_prepared_spell = |id: u16| {
+        prepared
+            .iter()
+            .any(|slot| matches!(slot, Some(WheelSlotBinding::ForcePower(s)) if *s == id))
+    };
     let cap_page = |page: ForceWheelPage| -> Vec<u16> {
         let all: Vec<u16> = deduped
             .iter()
@@ -1025,7 +1414,7 @@ pub fn partition_wheel_pages(
         // Keep prepared spells guaranteed visible, then fill remaining slots in canonical chain order.
         let mut selected: Vec<u16> = Vec::with_capacity(MAX_WHEEL_WEDGES);
         for &id in &all {
-            if prepared.contains(&Some(id)) && selected.len() < MAX_WHEEL_WEDGES {
+            if is_prepared_spell(id) && selected.len() < MAX_WHEEL_WEDGES {
                 selected.push(id);
             }
         }
@@ -1038,70 +1427,290 @@ pub fn partition_wheel_pages(
         selected.sort_by_key(|&id| lookup_force_spell(id).map(|m| m.chain));
         selected
     };
-    (cap_page(ForceWheelPage::Attack), cap_page(ForceWheelPage::BuffDebuff))
+    (cap_page(ForceWheelPage::ForceAttack), cap_page(ForceWheelPage::ForceSupport))
+}
+
+/// Deduplicates live useable items by sanitized resref, sorts canonically by `(kind, resref)`,
+/// and caps cleanly to [`MAX_WHEEL_WEDGES`] while guaranteeing every bound item AND at least one
+/// representative of every owned [`UseableItemKind`] category remains browseable on the wheel.
+pub fn build_balanced_item_wedges(
+    items: &[UseableItemEntry],
+    prepared: &[Option<WheelSlotBinding>; 6],
+) -> Vec<UseableItemEntry> {
+    let mut merged: HashMap<String, UseableItemEntry> = HashMap::new();
+    for item in items {
+        if item.count == 0 {
+            continue;
+        }
+        let Some(clean) = sanitize_item_resref(&item.resref) else {
+            continue;
+        };
+        merged
+            .entry(clean.clone())
+            .and_modify(|cur| {
+                if cur.is_unlimited() || item.is_unlimited() {
+                    cur.count = UNLIMITED_ITEM_COUNT;
+                } else {
+                    cur.count = cur.count.saturating_add(item.count);
+                }
+            })
+            .or_insert_with(|| UseableItemEntry {
+                resref: clean,
+                name: item.name.clone(),
+                short_name: item.short_name.clone(),
+                dock_short_name: item.dock_short_name.clone(),
+                icon_resref: item.icon_resref.to_ascii_lowercase(),
+                kind: item.kind,
+                count: item.count,
+            });
+    }
+    let mut all: Vec<UseableItemEntry> = merged.into_values().collect();
+    all.sort_by(|a, b| a.kind.cmp(&b.kind).then_with(|| a.resref.cmp(&b.resref)));
+    if all.len() <= MAX_WHEEL_WEDGES {
+        return all;
+    }
+
+    let is_prepared_item = |resref: &str| {
+        prepared
+            .iter()
+            .any(|slot| slot.as_ref().is_some_and(|b| b.matches_item(resref)))
+    };
+
+    let mut selected: Vec<UseableItemEntry> = Vec::with_capacity(MAX_WHEEL_WEDGES);
+    // Tier 1: Currently bound useable items stay guaranteed visible on the wheel.
+    for entry in &all {
+        if is_prepared_item(&entry.resref) && selected.len() < MAX_WHEEL_WEDGES {
+            selected.push(entry.clone());
+        }
+    }
+    // Tier 2: Guarantee at least one representative from every owned UseableItemKind category.
+    for entry in &all {
+        if selected.len() >= MAX_WHEEL_WEDGES {
+            break;
+        }
+        if !selected.iter().any(|s| s.kind == entry.kind) {
+            selected.push(entry.clone());
+        }
+    }
+    // Tier 3: Fill remaining slots up to MAX_WHEEL_WEDGES in canonical order.
+    for entry in &all {
+        if selected.len() >= MAX_WHEEL_WEDGES {
+            break;
+        }
+        if !selected.iter().any(|s| s.resref == entry.resref) {
+            selected.push(entry.clone());
+        }
+    }
+    selected.sort_by(|a, b| a.kind.cmp(&b.kind).then_with(|| a.resref.cmp(&b.resref)));
+    selected
 }
 
 // ============================================================================
 // 4. Persistence (`GLOBALVARS.res` `KIND_STRING` + TOML + Binary Packet Codec)
 // ============================================================================
 
-/// Encodes the 6 prepared spell IDs (`X, A, B, LT, RT, Y`) and active page into a compact pure-ASCII
-/// string suitable for `GLOBALVARS.res` `KIND_STRING` (`PR_FW_LOADOUT`), e.g. `"A:26,29,37,28,9,35"`.
-/// Supports arbitrary `u16` spell IDs (including `269` `Droid Confusion > 255`) with zero truncation.
+/// Encodes the 6 prepared bindings (`X, A, B, LT, RT, Y`) and active page into a compact pure-ASCII
+/// string suitable for `GLOBALVARS.res` `KIND_STRING` (`PR_FW_LOADOUT`).
+///
+/// Format: `"<A|B|I>:<slot0>,<slot1>,<slot2>,<slot3>,<slot4>,<slot5>"` where each slot is:
+/// - `"0"` (empty)
+/// - `"<u16>"` (Force power `spells.2da` row ID, e.g. `"26"`, `"269"`)
+/// - `"I:<resref>"` (Useable item lowercase resref, e.g. `"I:g_i_medeqpmnt01"`, `"I:g_w_iongren01"`)
+///
+/// 100% backwards-compatible with legacy `"A:26,29,37,28,9,35"` and `"B:269,0,..."` saves!
 pub fn encode_prepared_slots_global_string(
-    slots: [Option<u16>; 6],
+    slots: &[Option<WheelSlotBinding>; 6],
     page: ForceWheelPage,
 ) -> String {
-    let tag = match page {
-        ForceWheelPage::Attack => 'A',
-        ForceWheelPage::BuffDebuff => 'B',
-    };
-    format!(
-        "{tag}:{},{},{},{},{},{}",
-        slots[0].unwrap_or(0),
-        slots[1].unwrap_or(0),
-        slots[2].unwrap_or(0),
-        slots[3].unwrap_or(0),
-        slots[4].unwrap_or(0),
-        slots[5].unwrap_or(0),
-    )
+    let tag = page.persist_tag();
+    let mut parts: Vec<String> = Vec::with_capacity(6);
+    for slot in slots {
+        let tok = match slot {
+            None => "0".to_string(),
+            Some(WheelSlotBinding::ForcePower(id)) => id.to_string(),
+            Some(WheelSlotBinding::UseableItem(resref)) => {
+                if let Some(clean) = sanitize_item_resref(resref) {
+                    format!("I:{clean}")
+                } else {
+                    "0".to_string()
+                }
+            }
+        };
+        parts.push(tok);
+    }
+    format!("{tag}:{}", parts.join(","))
 }
 
-/// Decodes a `PR_FW_LOADOUT` string produced by [`encode_prepared_slots_global_string`].
-/// Returns `None` on empty/uninitialized strings (so fresh saves run smart auto-fill).
-pub fn decode_prepared_slots_global_string(raw: &str) -> Option<([Option<u16>; 6], ForceWheelPage)> {
+fn parse_global_slot_token(raw: &str) -> Option<Option<WheelSlotBinding>> {
     let trimmed = raw.trim();
-    if trimmed.is_empty() {
+    if trimmed.is_empty() || trimmed == "0" {
+        return Some(None);
+    }
+    if let Some(rest) = trimmed
+        .strip_prefix("I:")
+        .or_else(|| trimmed.strip_prefix("i:"))
+        .or_else(|| trimmed.strip_prefix("item:"))
+        .or_else(|| trimmed.strip_prefix("ITEM:"))
+    {
+        return Some(sanitize_item_resref(rest).map(WheelSlotBinding::UseableItem));
+    }
+    let id = trimmed.parse::<u16>().ok()?;
+    if id == 0 {
+        Some(None)
+    } else {
+        Some(lookup_force_spell(id).map(|_| WheelSlotBinding::ForcePower(id)))
+    }
+}
+
+/// One party member's serialized 6-button hotkey loadout + active wheel page.
+pub type WheelLoadoutEntry = ([Option<WheelSlotBinding>; 6], ForceWheelPage);
+
+/// Sanitizes a stable party member key (`"exile"`, `"kreia"`, `"atton"`, `"t3m4"`, etc.) into
+/// pure lowercase ASCII `[a-z0-9_]` (`<= 16` chars).
+pub fn sanitize_member_key(raw: &str) -> Option<String> {
+    let clean: String = raw
+        .trim()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
+        .take(16)
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    if clean.is_empty() { None } else { Some(clean) }
+}
+
+/// Decodes a single-character `PR_FW_LOADOUT` payload produced by [`encode_prepared_slots_global_string`]
+/// (including legacy Force-only `"A:26,29,37,28,9,35"` / `"B:269,0,..."` strings AND segment 0 of
+/// multi-member `"A:...;kreia=B:...;atton=I:..."` strings!).
+/// Returns `None` on empty/uninitialized strings or the `"-"` empty-Exile placeholder (so fresh
+/// saves run smart auto-fill).
+pub fn decode_prepared_slots_global_string(
+    raw: &str,
+) -> Option<([Option<WheelSlotBinding>; 6], ForceWheelPage)> {
+    let primary = raw.split(';').next().unwrap_or("").trim();
+    if primary.is_empty() || primary == "-" {
         return None;
     }
-    let (prefix, rest) = trimmed.split_once(':')?;
+    let (prefix, rest) = primary.split_once(':')?;
     let page = match prefix.trim() {
-        "A" | "a" => ForceWheelPage::Attack,
-        "B" | "b" => ForceWheelPage::BuffDebuff,
+        "A" | "a" => ForceWheelPage::ForceAttack,
+        "B" | "b" => ForceWheelPage::ForceSupport,
+        "I" | "i" => ForceWheelPage::UseableItems,
         _ => return None,
     };
     let parts: Vec<&str> = rest.split(',').collect();
     if parts.len() != 6 {
         return None;
     }
-    let mut slots = [None; 6];
+    let mut slots: [Option<WheelSlotBinding>; 6] = std::array::from_fn(|_| None);
     for (idx, part) in parts.into_iter().enumerate() {
-        let id = part.trim().parse::<u16>().ok()?;
-        slots[idx] = if id == 0 {
-            None
-        } else {
-            lookup_force_spell(id).map(|_| id)
-        };
+        slots[idx] = parse_global_slot_token(part)?;
     }
     Some((slots, page))
 }
 
-/// Writes the 6 prepared spell slots & page directly into a live `GLOBALVARS.res` table
+/// Encodes the Exile's loadout (segment 0, exact legacy format or `"-"` if not yet initialized)
+/// PLUS any configured party members' sticky loadouts (`";<member>=<page>:<slot0..5>"`) into one
+/// pure-ASCII `PR_FW_LOADOUT` `KIND_STRING` with ZERO extra globals and 100% legacy compatibility!
+pub fn encode_party_loadouts_global_string(
+    exile: Option<&WheelLoadoutEntry>,
+    companions: &BTreeMap<String, WheelLoadoutEntry>,
+) -> String {
+    let mut out = match exile {
+        Some((slots, page)) => encode_prepared_slots_global_string(slots, *page),
+        None => "-".to_string(),
+    };
+    for (member, (slots, page)) in companions {
+        let Some(clean_key) = sanitize_member_key(member) else {
+            continue;
+        };
+        if clean_key == "exile" {
+            continue;
+        }
+        out.push(';');
+        out.push_str(&clean_key);
+        out.push('=');
+        out.push_str(&encode_prepared_slots_global_string(slots, *page));
+    }
+    out
+}
+
+/// Decodes a multi-member `PR_FW_LOADOUT` string (or any legacy single-Exile `"A:..."` / `"B:..."`
+/// string) into `(exile_loadout, companion_loadouts)` keyed by stable lowercase member keys
+/// (`"kreia"`, `"atton"`, `"t3m4"`, `"baodur"`, `"visas"`, `"mira"`, `"hk47"`, etc.).
+pub fn decode_party_loadouts_global_string(
+    raw: &str,
+) -> (Option<WheelLoadoutEntry>, BTreeMap<String, WheelLoadoutEntry>) {
+    let mut segs = raw.split(';');
+    let mut exile = segs
+        .next()
+        .and_then(decode_prepared_slots_global_string);
+    let mut companions = BTreeMap::new();
+    for seg in segs {
+        let trimmed = seg.trim();
+        let Some((k_raw, payload)) = trimmed.split_once('=') else {
+            continue;
+        };
+        let Some(key) = sanitize_member_key(k_raw) else {
+            continue;
+        };
+        let Some(decoded) = decode_prepared_slots_global_string(payload) else {
+            continue;
+        };
+        if key == "exile" {
+            if exile.is_none() {
+                exile = Some(decoded);
+            }
+        } else {
+            companions.insert(key, decoded);
+        }
+    }
+    (exile, companions)
+}
+
+/// Writes the Exile + all configured party members' sticky wheel loadouts into `GLOBALVARS.res`
+/// under the single `KIND_STRING` key [`GLOBAL_FW_LOADOUT`] (`PR_FW_LOADOUT`, zero new globals).
+pub fn save_party_loadouts_to_globals(
+    globals: &mut nw_globals::Image,
+    exile: Option<&WheelLoadoutEntry>,
+    companions: &BTreeMap<String, WheelLoadoutEntry>,
+) -> bool {
+    if exile.is_none() && companions.is_empty() {
+        return false;
+    }
+    let name = GLOBAL_FW_LOADOUT.as_bytes();
+    if nw_globals::find(globals, name).is_none()
+        && nw_globals::add(globals, name, nw_globals::KIND_STRING).is_none()
+    {
+        return false;
+    }
+    let encoded = encode_party_loadouts_global_string(exile, companions);
+    matches!(
+        nw_globals::set_value_string(globals, name, encoded.as_bytes()),
+        nw_globals::Found::Index(idx) if idx < nw_globals::STRING_SLOTS
+    )
+}
+
+/// Reads the Exile + all saved party members' sticky wheel loadouts from `GLOBALVARS.res` under
+/// [`GLOBAL_FW_LOADOUT`] (`PR_FW_LOADOUT`).
+pub fn load_party_loadouts_from_globals(
+    globals: &nw_globals::Image,
+) -> (Option<WheelLoadoutEntry>, BTreeMap<String, WheelLoadoutEntry>) {
+    let (_, bytes_opt) = nw_globals::get_value_string(globals, GLOBAL_FW_LOADOUT.as_bytes());
+    let Some(bytes) = bytes_opt else {
+        return (None, BTreeMap::new());
+    };
+    let Ok(text) = std::str::from_utf8(&bytes) else {
+        return (None, BTreeMap::new());
+    };
+    decode_party_loadouts_global_string(text)
+}
+
+/// Writes the 6 prepared bindings & page directly into a live `GLOBALVARS.res` table
 /// (`tsl_nwscript::commands::globals::Image`) under `KIND_STRING` key [`GLOBAL_FW_LOADOUT`].
 /// Allocates the `KIND_STRING` slot if not yet present; returns `true` if stored cleanly.
 pub fn save_prepared_slots_to_globals(
     globals: &mut nw_globals::Image,
-    slots: [Option<u16>; 6],
+    slots: &[Option<WheelSlotBinding>; 6],
     page: ForceWheelPage,
 ) -> bool {
     let name = GLOBAL_FW_LOADOUT.as_bytes();
@@ -1117,20 +1726,20 @@ pub fn save_prepared_slots_to_globals(
     )
 }
 
-/// Reads the 6 prepared spell slots & page directly from a live `GLOBALVARS.res` table
+/// Reads the 6 prepared bindings & page directly from a live `GLOBALVARS.res` table
 /// (`tsl_nwscript::commands::globals::Image`) under `KIND_STRING` key [`GLOBAL_FW_LOADOUT`].
 /// Returns `None` if absent or empty (fresh save -> run smart auto-fill).
 pub fn load_prepared_slots_from_globals(
     globals: &nw_globals::Image,
-) -> Option<([Option<u16>; 6], ForceWheelPage)> {
+) -> Option<([Option<WheelSlotBinding>; 6], ForceWheelPage)> {
     let (_, bytes_opt) = nw_globals::get_value_string(globals, GLOBAL_FW_LOADOUT.as_bytes());
     let bytes = bytes_opt?;
     let text = std::str::from_utf8(&bytes).ok()?;
     decode_prepared_slots_global_string(text)
 }
 
-/// Compact non-`GLOBALVARS` binary encoder packing the 6 prepared spell IDs (`X, A, B, LT, RT, Y`)
-/// and active page into `(i32, i32)` (e.g. for co-op network packets or binary sidecar state).
+/// Compact non-`GLOBALVARS` binary encoder packing Force spell IDs (`X, A, B, LT, RT, Y`)
+/// and active Force page into `(i32, i32)` (e.g. for co-op network packets or binary sidecar state).
 /// Do NOT pass these 31-bit ints to `GLOBALVARS.res` `KIND_NUMBER` (which is 1 byte); use
 /// [`save_prepared_slots_to_globals`] / [`load_prepared_slots_from_globals`] (`KIND_STRING`) instead!
 pub fn encode_prepared_slots(slots: [Option<u16>; 6], page: ForceWheelPage) -> (i32, i32) {
@@ -1142,7 +1751,7 @@ pub fn encode_prepared_slots(slots: [Option<u16>; 6], page: ForceWheelPage) -> (
     };
     let a = pack3(slots[0], slots[1], slots[2]) | PACKED_SENTINEL_BIT;
     let mut b = pack3(slots[3], slots[4], slots[5]);
-    if page == ForceWheelPage::BuffDebuff {
+    if page == ForceWheelPage::ForceSupport {
         b |= PACKED_PAGE_BIT;
     }
     (a, b)
@@ -1175,33 +1784,51 @@ pub fn decode_prepared_slots(a: i32, b: i32) -> Option<([Option<u16>; 6], ForceW
         unpack(b, 20),
     ];
     let page = if (b & PACKED_PAGE_BIT) != 0 {
-        ForceWheelPage::BuffDebuff
+        ForceWheelPage::ForceSupport
     } else {
-        ForceWheelPage::Attack
+        ForceWheelPage::ForceAttack
     };
     Some((slots, page))
 }
 
-/// Serializes the 6 prepared slots & page into clean pure-ASCII TOML section text.
-pub fn encode_prepared_slots_toml(slots: [Option<u16>; 6], page: ForceWheelPage) -> String {
+/// Serializes the 6 prepared bindings & page into clean pure-ASCII TOML section text.
+pub fn encode_prepared_slots_toml(
+    slots: &[Option<WheelSlotBinding>; 6],
+    page: ForceWheelPage,
+) -> String {
     let mut out = String::from("[force_wheel]\n");
     out.push_str(match page {
-        ForceWheelPage::Attack => "page = \"attack\"\n",
-        ForceWheelPage::BuffDebuff => "page = \"buff_debuff\"\n",
+        ForceWheelPage::ForceAttack => "page = \"force_attack\"\n",
+        ForceWheelPage::ForceSupport => "page = \"force_support\"\n",
+        ForceWheelPage::UseableItems => "page = \"useable_items\"\n",
     });
     for slot in PreparedSlot::ALL {
-        let val = slots[slot.index()].unwrap_or(0);
-        out.push_str(&format!("slot_{} = {}\n", slot.token(), val));
+        match &slots[slot.index()] {
+            None => out.push_str(&format!("slot_{} = 0\n", slot.token())),
+            Some(WheelSlotBinding::ForcePower(id)) => {
+                out.push_str(&format!("slot_{} = {}\n", slot.token(), id));
+            }
+            Some(WheelSlotBinding::UseableItem(resref)) => {
+                if let Some(clean) = sanitize_item_resref(resref) {
+                    out.push_str(&format!("slot_{} = \"item:{}\"\n", slot.token(), clean));
+                } else {
+                    out.push_str(&format!("slot_{} = 0\n", slot.token()));
+                }
+            }
+        }
     }
     out
 }
 
-/// Parses a `[force_wheel]` TOML block produced by [`encode_prepared_slots_toml`].
-pub fn decode_prepared_slots_toml(text: &str) -> Option<([Option<u16>; 6], ForceWheelPage)> {
+/// Parses a `[force_wheel]` TOML block produced by [`encode_prepared_slots_toml`] (including
+/// legacy `"attack"` / `"buff_debuff"` page names and numeric Force spell slots).
+pub fn decode_prepared_slots_toml(
+    text: &str,
+) -> Option<([Option<WheelSlotBinding>; 6], ForceWheelPage)> {
     let mut in_section = false;
     let mut saw_any = false;
-    let mut page = ForceWheelPage::Attack;
-    let mut slots = [None; 6];
+    let mut page = ForceWheelPage::ForceAttack;
+    let mut slots: [Option<WheelSlotBinding>; 6] = std::array::from_fn(|_| None);
     for raw_line in text.lines() {
         let line = raw_line.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -1221,38 +1848,36 @@ pub fn decode_prepared_slots_toml(text: &str) -> Option<([Option<u16>; 6], Force
         let val = v.trim().trim_matches('"');
         if key == "page" {
             saw_any = true;
-            page = if val.eq_ignore_ascii_case("buff_debuff") {
-                ForceWheelPage::BuffDebuff
+            page = if val.eq_ignore_ascii_case("buff_debuff") || val.eq_ignore_ascii_case("force_support") {
+                ForceWheelPage::ForceSupport
+            } else if val.eq_ignore_ascii_case("useable_items") || val.eq_ignore_ascii_case("items") {
+                ForceWheelPage::UseableItems
             } else {
-                ForceWheelPage::Attack
+                ForceWheelPage::ForceAttack
             };
         } else if let Some(tok) = key.strip_prefix("slot_")
             && let Some(slot) = PreparedSlot::parse_token(tok)
-            && let Ok(id) = val.parse::<u16>()
+            && let Some(parsed) = parse_global_slot_token(val)
         {
             saw_any = true;
-            slots[slot.index()] = if id == 0 {
-                None
-            } else {
-                lookup_force_spell(id).map(|_| id)
-            };
+            slots[slot.index()] = parsed;
         }
     }
     saw_any.then_some((slots, page))
 }
 
 // ============================================================================
-// 5. Hold-`RB` Radial Force Wheel State Machine
+// 5. Hold-`RB` Radial Force & Useable Items Wheel State Machine
 // ============================================================================
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 struct SlotFlash {
     slot: PreparedSlot,
-    spell_id: u16,
+    binding: WheelSlotBinding,
     remaining_s: f32,
 }
 
-/// Complete state machine for the Hold-`RB` Radial Force Wheel & 6-button prepared loadout.
+/// Complete state machine for the Hold-`RB` Radial Force & Useable Items Wheel and 6-button hotkey dock.
 #[derive(Clone, Debug)]
 pub struct ForceWheelState {
     rb_held: bool,
@@ -1260,8 +1885,11 @@ pub struct ForceWheelState {
     bloom_01: f32,
     page: ForceWheelPage,
     attack_wedges: Vec<u16>,
-    buff_debuff_wedges: Vec<u16>,
-    prepared: [Option<u16>; 6],
+    support_wedges: Vec<u16>,
+    item_wedges: Vec<UseableItemEntry>,
+    live_items: HashMap<String, UseableItemEntry>,
+    remembered_items: HashMap<String, UseableItemEntry>,
+    prepared: [Option<WheelSlotBinding>; 6],
     initialized_loadout: bool,
     highlighted_wedge: Option<usize>,
     stick_aim_dir: Option<(f32, f32)>,
@@ -1298,10 +1926,13 @@ impl ForceWheelState {
             rb_held: false,
             open: false,
             bloom_01: 0.0,
-            page: ForceWheelPage::Attack,
+            page: ForceWheelPage::ForceAttack,
             attack_wedges: Vec::new(),
-            buff_debuff_wedges: Vec::new(),
-            prepared: [None; 6],
+            support_wedges: Vec::new(),
+            item_wedges: Vec::new(),
+            live_items: HashMap::new(),
+            remembered_items: HashMap::new(),
+            prepared: std::array::from_fn(|_| None),
             initialized_loadout: false,
             highlighted_wedge: None,
             stick_aim_dir: None,
@@ -1330,19 +1961,19 @@ impl ForceWheelState {
             .unwrap_or_else(live_rb_hold_threshold_ms)
     }
 
-    /// Effective `RB` hold arm threshold in seconds (`0.05..=1.00`, default `0.30`).
+    /// Effective `RB` hold arm threshold in seconds (`0.05..=2.00`, default `1.00`).
     #[inline]
     pub fn hold_threshold_secs(&self) -> f32 {
         self.hold_threshold_ms() as f32 / 1000.0
     }
 
-    /// Overrides this wheel instance's `RB` hold arm threshold in milliseconds (`50..=1000`).
+    /// Overrides this wheel instance's `RB` hold arm threshold in milliseconds (`50..=2000`).
     #[inline]
     pub fn set_hold_threshold_ms(&mut self, ms: u32) {
         self.hold_threshold_override_ms = Some(clamp_rb_hold_ms(ms));
     }
 
-    /// Overrides this wheel instance's `RB` hold arm threshold in seconds (`0.05..=1.00`).
+    /// Overrides this wheel instance's `RB` hold arm threshold in seconds (`0.05..=2.00`).
     #[inline]
     pub fn set_hold_threshold_secs(&mut self, secs: f32) {
         let ms = if secs.is_finite() {
@@ -1368,10 +1999,28 @@ impl ForceWheelState {
         self.rb_held
     }
 
-    /// True once the Radial Force Wheel has armed open (`>= hold_threshold_secs()` hold).
+    /// True once the Radial Wheel has armed open (`>= hold_threshold_secs()` hold).
     #[inline]
     pub fn is_open(&self) -> bool {
         self.open
+    }
+
+    /// True when the active character knows at least one castable Force power.
+    #[inline]
+    pub fn has_force_powers(&self) -> bool {
+        !self.attack_wedges.is_empty() || !self.support_wedges.is_empty()
+    }
+
+    /// True when at least one Force power OR useable item is available on any wheel page.
+    #[inline]
+    pub fn has_any_wedges(&self) -> bool {
+        self.has_force_powers() || !self.item_wedges.is_empty()
+    }
+
+    /// True when at least one of the 6 quick-action buttons holds a Force power or useable item binding.
+    #[inline]
+    pub fn has_any_bound_slots(&self) -> bool {
+        self.prepared.iter().any(Option::is_some)
     }
 
     /// Bitmask of [`suppress_bit`] buttons pressed while `RB` was active that are still physically
@@ -1466,17 +2115,36 @@ impl ForceWheelState {
         self.page
     }
 
+    /// Force spell IDs on `ForceAttack` or `ForceSupport` (`&[]` on `UseableItems`).
     #[inline]
     pub fn wedges_for_page(&self, page: ForceWheelPage) -> &[u16] {
         match page {
-            ForceWheelPage::Attack => &self.attack_wedges,
-            ForceWheelPage::BuffDebuff => &self.buff_debuff_wedges,
+            ForceWheelPage::ForceAttack => &self.attack_wedges,
+            ForceWheelPage::ForceSupport => &self.support_wedges,
+            ForceWheelPage::UseableItems => &[],
         }
     }
 
+    /// Owned useable item entries currently displayed on the `USEABLE ITEMS` wheel page.
     #[inline]
-    pub fn active_wedges(&self) -> &[u16] {
-        self.wedges_for_page(self.page)
+    pub fn item_wedges(&self) -> &[UseableItemEntry] {
+        &self.item_wedges
+    }
+
+    /// Number of radial wedges on `page`.
+    #[inline]
+    pub fn wedge_count_for_page(&self, page: ForceWheelPage) -> usize {
+        match page {
+            ForceWheelPage::ForceAttack => self.attack_wedges.len(),
+            ForceWheelPage::ForceSupport => self.support_wedges.len(),
+            ForceWheelPage::UseableItems => self.item_wedges.len(),
+        }
+    }
+
+    /// Number of radial wedges on the currently active page.
+    #[inline]
+    pub fn active_wedge_count(&self) -> usize {
+        self.wedge_count_for_page(self.page)
     }
 
     #[inline]
@@ -1487,7 +2155,28 @@ impl ForceWheelState {
     #[inline]
     pub fn highlighted_spell(&self) -> Option<u16> {
         let idx = self.highlighted_wedge?;
-        self.active_wedges().get(idx).copied()
+        self.wedges_for_page(self.page).get(idx).copied()
+    }
+
+    #[inline]
+    pub fn highlighted_item(&self) -> Option<&UseableItemEntry> {
+        if self.page != ForceWheelPage::UseableItems {
+            return None;
+        }
+        let idx = self.highlighted_wedge?;
+        self.item_wedges.get(idx)
+    }
+
+    /// Returns the highlighted Force power OR Useable item on the currently active wheel page.
+    pub fn highlighted_binding(&self) -> Option<WheelSlotBinding> {
+        match self.page {
+            ForceWheelPage::ForceAttack | ForceWheelPage::ForceSupport => {
+                self.highlighted_spell().map(WheelSlotBinding::ForcePower)
+            }
+            ForceWheelPage::UseableItems => self
+                .highlighted_item()
+                .map(|it| WheelSlotBinding::UseableItem(it.resref.clone())),
+        }
     }
 
     #[inline]
@@ -1495,9 +2184,30 @@ impl ForceWheelState {
         self.stick_aim_dir
     }
 
+    /// Returns the 6 mixed prepared hotkey bindings (`X, A, B, LT, RT, Y`).
     #[inline]
-    pub fn prepared_slots(&self) -> [Option<u16>; 6] {
-        self.prepared
+    pub fn prepared_bindings(&self) -> &[Option<WheelSlotBinding>; 6] {
+        &self.prepared
+    }
+
+    /// Resolves live metadata & stack count (`0` if out of stock) for any bound useable item resref.
+    pub fn resolve_item_entry(&self, resref: &str) -> UseableItemEntry {
+        let key = sanitize_item_resref(resref).unwrap_or_else(|| resref.to_ascii_lowercase());
+        if let Some(live) = self.live_items.get(&key) {
+            return live.clone();
+        }
+        if let Some(rem) = self.remembered_items.get(&key) {
+            let mut copy = rem.clone();
+            copy.count = 0;
+            return copy;
+        }
+        infer_useable_item_fallback(&key)
+    }
+
+    /// Returns live remaining stack/charge count (`0` when out of stock) for `resref`.
+    pub fn resolve_item_count(&self, resref: &str) -> u32 {
+        let key = sanitize_item_resref(resref).unwrap_or_else(|| resref.to_ascii_lowercase());
+        self.live_items.get(&key).map_or(0, |it| it.count)
     }
 
     /// Returns which prepared button (`X, A, B, LT, RT, Y`), if any, currently holds `spell_id`
@@ -1505,11 +2215,11 @@ impl ForceWheelState {
     pub fn slot_for_spell(&self, spell_id: u16) -> Option<PreparedSlot> {
         let target_chain = lookup_force_spell(spell_id).map(|m| m.chain);
         for slot in PreparedSlot::ALL {
-            if let Some(bound) = self.prepared[slot.index()] {
-                if bound == spell_id {
+            if let Some(WheelSlotBinding::ForcePower(bound)) = &self.prepared[slot.index()] {
+                if *bound == spell_id {
                     return Some(slot);
                 }
-                if let (Some(tc), Some(bm)) = (target_chain, lookup_force_spell(bound))
+                if let (Some(tc), Some(bm)) = (target_chain, lookup_force_spell(*bound))
                     && bm.chain == tc
                 {
                     return Some(slot);
@@ -1519,39 +2229,219 @@ impl ForceWheelState {
         None
     }
 
-    /// Syncs the wheel pages and prepared slots with the active character's `known_powers`.
-    /// - Automatically upgrades any prepared slot whose chain gained a higher tier (e.g., Push -> Wave).
-    /// - Removes any prepared slot no longer known by the active character (e.g., party leader swap).
+    /// Returns which prepared button (`X, A, B, LT, RT, Y`), if any, currently holds useable item `resref`.
+    pub fn slot_for_item(&self, resref: &str) -> Option<PreparedSlot> {
+        for slot in PreparedSlot::ALL {
+            if self.prepared[slot.index()]
+                .as_ref()
+                .is_some_and(|b| b.matches_item(resref))
+            {
+                return Some(slot);
+            }
+        }
+        None
+    }
+
+    /// Returns which prepared button (`X, A, B, LT, RT, Y`) currently holds `binding` (matching Force chains or item resref).
+    pub fn slot_for_binding(&self, binding: &WheelSlotBinding) -> Option<PreparedSlot> {
+        match binding {
+            WheelSlotBinding::ForcePower(id) => self.slot_for_spell(*id),
+            WheelSlotBinding::UseableItem(resref) => self.slot_for_item(resref),
+        }
+    }
+
+    /// True once this wheel's 6-slot loadout has been initialized (auto-filled or loaded).
+    #[inline]
+    pub fn is_initialized_loadout(&self) -> bool {
+        self.initialized_loadout
+    }
+
+    /// Captures the current 6-slot loadout + active page for per-party-member switching.
+    pub fn save_loadout_snapshot(&self) -> ([Option<WheelSlotBinding>; 6], ForceWheelPage, bool) {
+        (self.prepared.clone(), self.page, self.initialized_loadout)
+    }
+
+    /// Restores a previously saved per-party-member loadout snapshot (or resets fresh when `initialized == false`).
+    pub fn restore_loadout_snapshot(
+        &mut self,
+        slots: [Option<WheelSlotBinding>; 6],
+        page: ForceWheelPage,
+        initialized: bool,
+    ) {
+        self.prepared = slots;
+        self.page = page;
+        self.initialized_loadout = initialized;
+        self.attack_wedges.clear();
+        self.support_wedges.clear();
+        self.item_wedges.clear();
+        self.live_items.clear();
+        self.highlighted_wedge = None;
+        self.stick_aim_dir = None;
+    }
+
+    fn ingest_useable_items(&mut self, items: &[UseableItemEntry]) {
+        // Zero out counts on previously remembered items; live inventory will refresh owned entries.
+        for rem in self.remembered_items.values_mut() {
+            rem.count = 0;
+        }
+        self.live_items.clear();
+        for item in items {
+            let Some(clean) = sanitize_item_resref(&item.resref) else {
+                continue;
+            };
+            let normalized = UseableItemEntry {
+                resref: clean.clone(),
+                name: item.name.clone(),
+                short_name: item.short_name.clone(),
+                dock_short_name: item.dock_short_name.clone(),
+                icon_resref: item.icon_resref.to_ascii_lowercase(),
+                kind: item.kind,
+                count: item.count,
+            };
+            self.remembered_items.insert(clean.clone(), normalized.clone());
+            if normalized.count > 0 {
+                self.live_items
+                    .entry(clean)
+                    .and_modify(|cur| {
+                        if cur.is_unlimited() || normalized.is_unlimited() {
+                            cur.count = UNLIMITED_ITEM_COUNT;
+                        } else {
+                            cur.count = cur.count.saturating_add(normalized.count);
+                        }
+                    })
+                    .or_insert(normalized);
+            }
+        }
+    }
+
+    /// Atomically syncs both known Force powers AND owned useable items for the active character.
+    /// Preferred on full snapshot / party-switch syncs so smart first-time auto-fill sees BOTH
+    /// the character's Force powers and their useable items at once without any cross-character bleed.
+    pub fn sync_known_powers_and_items(
+        &mut self,
+        known_spell_ids: &[u16],
+        items: &[UseableItemEntry],
+    ) {
+        self.ingest_useable_items(items);
+        let deduped = dedupe_known_powers(known_spell_ids);
+        let chain_best: HashMap<ForcePowerChain, u16> =
+            deduped.iter().map(|m| (m.chain, m.spell_id)).collect();
+
+        // Upgrade or prune ForcePower bindings cleanly; preserve UseableItem bindings untouched!
+        for slot in PreparedSlot::ALL {
+            if let Some(WheelSlotBinding::ForcePower(bound_id)) = self.prepared[slot.index()] {
+                self.prepared[slot.index()] = lookup_force_spell(bound_id)
+                    .and_then(|m| chain_best.get(&m.chain).copied())
+                    .map(WheelSlotBinding::ForcePower);
+            }
+        }
+
+        let all_live: Vec<UseableItemEntry> = self.live_items.values().cloned().collect();
+        self.item_wedges = build_balanced_item_wedges(&all_live, &self.prepared);
+
+        if !self.initialized_loadout {
+            if !deduped.is_empty() {
+                self.auto_fill_prepared_from(&deduped);
+                self.fill_empty_slots_from_items();
+                self.initialized_loadout = true;
+            } else if !self.item_wedges.is_empty() {
+                self.fill_empty_slots_from_items();
+                self.initialized_loadout = true;
+            }
+        } else if deduped.is_empty()
+            && !self.item_wedges.is_empty()
+            && self.prepared.iter().all(Option::is_none)
+        {
+            self.fill_empty_slots_from_items();
+        }
+
+        let (atk, sup) = partition_wheel_pages(known_spell_ids, &self.prepared);
+        self.attack_wedges = atk;
+        self.support_wedges = sup;
+        self.item_wedges = build_balanced_item_wedges(&all_live, &self.prepared);
+
+        if !self.has_force_powers() && !self.item_wedges.is_empty() {
+            self.page = ForceWheelPage::UseableItems;
+        }
+        self.clamp_highlight_to_active_page();
+    }
+
+    /// Syncs the Force wheel pages and Force-power bindings with the active character's `known_powers`.
+    /// - Automatically upgrades any Force binding whose chain gained a higher tier (e.g., Push -> Wave).
+    /// - Removes any Force binding no longer known by the active character, while **strictly preserving**
+    ///   all bound [`WheelSlotBinding::UseableItem`] slots!
     /// - On first initialization (`!initialized_loadout`), runs smart auto-fill across `X, A, B, LT, RT, Y`.
+    /// - When a non-Force character (`known_spell_ids` has 0 castable Force powers) owns useable items,
+    ///   defaults cleanly onto [`ForceWheelPage::UseableItems`].
     pub fn sync_known_powers(&mut self, known_spell_ids: &[u16]) {
         let deduped = dedupe_known_powers(known_spell_ids);
         let chain_best: HashMap<ForcePowerChain, u16> =
             deduped.iter().map(|m| (m.chain, m.spell_id)).collect();
 
-        // Upgrade or prune existing prepared bindings cleanly.
+        // Upgrade or prune ForcePower bindings cleanly; preserve UseableItem bindings untouched!
         for slot in PreparedSlot::ALL {
-            if let Some(bound_id) = self.prepared[slot.index()] {
+            if let Some(WheelSlotBinding::ForcePower(bound_id)) = self.prepared[slot.index()] {
                 self.prepared[slot.index()] = lookup_force_spell(bound_id)
-                    .and_then(|m| chain_best.get(&m.chain).copied());
+                    .and_then(|m| chain_best.get(&m.chain).copied())
+                    .map(WheelSlotBinding::ForcePower);
             }
         }
 
-        let (atk, buf) = partition_wheel_pages(known_spell_ids, self.prepared);
+        let (atk, sup) = partition_wheel_pages(known_spell_ids, &self.prepared);
         self.attack_wedges = atk;
-        self.buff_debuff_wedges = buf;
+        self.support_wedges = sup;
 
         if !self.initialized_loadout && !deduped.is_empty() {
             self.auto_fill_prepared_from(&deduped);
+            self.fill_empty_slots_from_items();
             self.initialized_loadout = true;
-            // Refresh capped pages so auto-filled slots are guaranteed present on the wheel.
-            let (atk2, buf2) = partition_wheel_pages(known_spell_ids, self.prepared);
+            let (atk2, sup2) = partition_wheel_pages(known_spell_ids, &self.prepared);
             self.attack_wedges = atk2;
-            self.buff_debuff_wedges = buf2;
+            self.support_wedges = sup2;
+            if !self.live_items.is_empty() {
+                let all_live: Vec<UseableItemEntry> = self.live_items.values().cloned().collect();
+                self.item_wedges = build_balanced_item_wedges(&all_live, &self.prepared);
+            }
         }
 
-        // Clamp highlight if wedge count shrank while open.
+        if !self.has_force_powers() && !self.item_wedges.is_empty() {
+            self.page = ForceWheelPage::UseableItems;
+        }
+        self.clamp_highlight_to_active_page();
+    }
+
+    /// Syncs the `USEABLE ITEMS` wheel page and live stack/charge counts (`xN`) from inventory.
+    /// - Bound useable items that reach `x0` remain bound in `prepared` (greyed out via `remembered_items`)
+    ///   so looting more later immediately restores the hotkey!
+    /// - Non-Force companions (Atton, Bao-Dur, Mira, HK-47, T3-M4, Mandalore, G0-T0) default straight onto
+    ///   [`ForceWheelPage::UseableItems`] and auto-fill smart item hotkeys on first sync!
+    pub fn sync_useable_items(&mut self, items: &[UseableItemEntry]) {
+        self.ingest_useable_items(items);
+
+        let all_live: Vec<UseableItemEntry> = self.live_items.values().cloned().collect();
+        self.item_wedges = build_balanced_item_wedges(&all_live, &self.prepared);
+
+        if !self.initialized_loadout && !self.item_wedges.is_empty() {
+            self.fill_empty_slots_from_items();
+            self.initialized_loadout = true;
+            self.item_wedges = build_balanced_item_wedges(&all_live, &self.prepared);
+        } else if !self.has_force_powers()
+            && !self.item_wedges.is_empty()
+            && self.prepared.iter().all(Option::is_none)
+        {
+            self.fill_empty_slots_from_items();
+            self.item_wedges = build_balanced_item_wedges(&all_live, &self.prepared);
+        }
+
+        if !self.has_force_powers() && !self.item_wedges.is_empty() {
+            self.page = ForceWheelPage::UseableItems;
+        }
+        self.clamp_highlight_to_active_page();
+    }
+
+    fn clamp_highlight_to_active_page(&mut self) {
         if let Some(idx) = self.highlighted_wedge {
-            let count = self.active_wedges().len();
+            let count = self.active_wedge_count();
             if count == 0 {
                 self.highlighted_wedge = None;
             } else if idx >= count {
@@ -1560,33 +2450,35 @@ impl ForceWheelState {
         }
     }
 
-    /// Smart default auto-fill across `X, A, B, LT, RT, Y` from the active character's known powers.
+    /// Smart default auto-fill across `X, A, B, LT, RT, Y` from the active character's known powers
+    /// (and owned useable items for any remaining empty slots).
     pub fn auto_fill_prepared(&mut self, known_spell_ids: &[u16]) {
         let deduped = dedupe_known_powers(known_spell_ids);
         self.auto_fill_prepared_from(&deduped);
+        self.fill_empty_slots_from_items();
         self.initialized_loadout = true;
-        let (atk, buf) = partition_wheel_pages(known_spell_ids, self.prepared);
+        let (atk, sup) = partition_wheel_pages(known_spell_ids, &self.prepared);
         self.attack_wedges = atk;
-        self.buff_debuff_wedges = buf;
+        self.support_wedges = sup;
     }
 
     fn auto_fill_prepared_from(&mut self, deduped: &[&'static ForceSpellMeta]) {
-        self.prepared = [None; 6];
+        self.prepared = std::array::from_fn(|_| None);
         let mut used_chains: Vec<ForcePowerChain> = Vec::with_capacity(6);
 
-        let mut pick_first = |preferred: &[ForcePowerChain]| -> Option<u16> {
+        let mut pick_first = |preferred: &[ForcePowerChain]| -> Option<WheelSlotBinding> {
             for &chain in preferred {
                 if !used_chains.contains(&chain)
                     && let Some(meta) = deduped.iter().find(|m| m.chain == chain)
                 {
                     used_chains.push(chain);
-                    return Some(meta.spell_id);
+                    return Some(WheelSlotBinding::ForcePower(meta.spell_id));
                 }
             }
             for meta in deduped {
                 if !used_chains.contains(&meta.chain) {
                     used_chains.push(meta.chain);
-                    return Some(meta.spell_id);
+                    return Some(WheelSlotBinding::ForcePower(meta.spell_id));
                 }
             }
             None
@@ -1654,15 +2546,99 @@ impl ForceWheelState {
         ]);
     }
 
-    /// Saves prepared slots + active page losslessly into a `GLOBALVARS.res` `Image` under
-    /// `KIND_STRING` key [`GLOBAL_FW_LOADOUT`] (`PR_FW_LOADOUT`).
-    pub fn save_to_globals_image(&self, globals: &mut nw_globals::Image) -> bool {
-        save_prepared_slots_to_globals(globals, self.prepared, self.page)
+    /// Fills any currently empty prepared slots (`None`) with distinct owned useable items in
+    /// ergonomic order (LT=Heal/Repair, B=Shield/Stim, A=Stim/Antidote, X/Y=Grenade/Rocket, RT=Mine).
+    fn fill_empty_slots_from_items(&mut self) {
+        if self.item_wedges.is_empty() {
+            return;
+        }
+        let mut used: Vec<String> = self
+            .prepared
+            .iter()
+            .filter_map(|s| s.as_ref().and_then(WheelSlotBinding::item_resref).map(str::to_string))
+            .collect();
+        let candidates = self.item_wedges.clone();
+        // Playable Droids (T3-M4, HK-47, G0-T0): pin canonical 4 Droid Tech abilities onto
+        // `X = Shock Arm`, `Y = Flamethrower`, `A = Shield Overdrive`, `B = Self-Repair` so
+        // controller muscle memory matches the classic Droid Tech layout while `LT`/`RT` bind
+        // Repair Kits, Droid Shields, Grenades, and Mines!
+        for (slot, tech_resref) in [
+            (PreparedSlot::X, "pr_droid_tech_0"),
+            (PreparedSlot::Y, "pr_droid_tech_1"),
+            (PreparedSlot::A, "pr_droid_tech_2"),
+            (PreparedSlot::B, "pr_droid_tech_3"),
+        ] {
+            if self.prepared[slot.index()].is_none()
+                && !used.iter().any(|u| u == tech_resref)
+                && candidates.iter().any(|it| it.count > 0 && it.resref == tech_resref)
+            {
+                used.push(tech_resref.to_string());
+                self.prepared[slot.index()] =
+                    Some(WheelSlotBinding::UseableItem(tech_resref.to_string()));
+            }
+        }
+        let mut pick = |preferred: &[UseableItemKind]| -> Option<WheelSlotBinding> {
+            for &kind in preferred {
+                if let Some(it) = candidates
+                    .iter()
+                    .find(|it| it.count > 0 && it.kind == kind && !used.iter().any(|u| u == &it.resref))
+                {
+                    used.push(it.resref.clone());
+                    return Some(WheelSlotBinding::UseableItem(it.resref.clone()));
+                }
+            }
+            if let Some(it) = candidates
+                .iter()
+                .find(|it| it.count > 0 && !used.iter().any(|u| u == &it.resref))
+            {
+                used.push(it.resref.clone());
+                return Some(WheelSlotBinding::UseableItem(it.resref.clone()));
+            }
+            None
+        };
+
+        let slot_prefs: [(PreparedSlot, &[UseableItemKind]); 6] = [
+            (
+                PreparedSlot::Lt,
+                &[UseableItemKind::Medpac, UseableItemKind::RepairKit, UseableItemKind::Antidote],
+            ),
+            (
+                PreparedSlot::B,
+                &[UseableItemKind::EnergyShield, UseableItemKind::Stim, UseableItemKind::Antidote],
+            ),
+            (
+                PreparedSlot::A,
+                &[UseableItemKind::Stim, UseableItemKind::Antidote, UseableItemKind::EnergyShield],
+            ),
+            (
+                PreparedSlot::X,
+                &[UseableItemKind::Grenade, UseableItemKind::WristRocket, UseableItemKind::Mine],
+            ),
+            (
+                PreparedSlot::Y,
+                &[UseableItemKind::WristRocket, UseableItemKind::Grenade, UseableItemKind::Mine],
+            ),
+            (
+                PreparedSlot::Rt,
+                &[UseableItemKind::Mine, UseableItemKind::Grenade, UseableItemKind::Stim],
+            ),
+        ];
+        for (slot, prefs) in slot_prefs {
+            if self.prepared[slot.index()].is_none() {
+                self.prepared[slot.index()] = pick(prefs);
+            }
+        }
     }
 
-    /// Restores prepared slots + active page from a `GLOBALVARS.res` `Image` (`KIND_STRING` key
-    /// [`GLOBAL_FW_LOADOUT`]) and validates/upgrades against `known_spell_ids`. Returns `true`
-    /// if a saved loadout was loaded, `false` if fresh smart auto-fill ran instead.
+    /// Saves prepared bindings + active page losslessly into a `GLOBALVARS.res` `Image` under
+    /// `KIND_STRING` key [`GLOBAL_FW_LOADOUT`] (`PR_FW_LOADOUT`).
+    pub fn save_to_globals_image(&self, globals: &mut nw_globals::Image) -> bool {
+        save_prepared_slots_to_globals(globals, &self.prepared, self.page)
+    }
+
+    /// Restores prepared bindings + active page from a `GLOBALVARS.res` `Image` (`KIND_STRING` key
+    /// [`GLOBAL_FW_LOADOUT`]) and validates/upgrades Force bindings against `known_spell_ids`
+    /// while preserving all bound Useable Items cleanly. Returns `true` if a saved loadout was loaded.
     pub fn load_from_globals_image(
         &mut self,
         globals: &nw_globals::Image,
@@ -1681,16 +2657,18 @@ impl ForceWheelState {
         }
     }
 
-    /// Exports prepared slots + active page as a compact non-`GLOBALVARS` binary `(i32, i32)` pair.
+    /// Exports prepared Force spell slots + active Force page as a compact non-`GLOBALVARS` binary `(i32, i32)` pair.
     pub fn to_packed_pair(&self) -> (i32, i32) {
-        encode_prepared_slots(self.prepared, self.page)
+        let spells: [Option<u16>; 6] =
+            std::array::from_fn(|i| self.prepared[i].as_ref().and_then(WheelSlotBinding::force_spell_id));
+        encode_prepared_slots(spells, self.page)
     }
 
-    /// Restores prepared slots + active page from a compact non-`GLOBALVARS` binary `(i32, i32)`
+    /// Restores prepared Force spell slots + active page from a compact non-`GLOBALVARS` binary `(i32, i32)`
     /// pair and validates against `known_spell_ids`.
     pub fn load_from_packed_pair(&mut self, a: i32, b: i32, known_spell_ids: &[u16]) -> bool {
         if let Some((slots, page)) = decode_prepared_slots(a, b) {
-            self.prepared = slots;
+            self.prepared = std::array::from_fn(|i| slots[i].map(WheelSlotBinding::ForcePower));
             self.page = page;
             self.initialized_loadout = true;
             self.sync_known_powers(known_spell_ids);
@@ -1712,11 +2690,17 @@ impl ForceWheelState {
         self.hold_elapsed_s = 0.0;
         self.browsed_this_hold = false;
         self.action_taken_this_hold = false;
+        self.suppressed_release_mask = 0;
+        self.prev_rb = false;
+        self.prev_buttons = 0;
+        self.prev_lt = false;
+        self.prev_rt = false;
+        self.prev_hat = None;
     }
 
-    /// Explicitly sets the active page (`Attack` or `BuffDebuff`).
+    /// Explicitly sets the active page (`ForceAttack`, `ForceSupport`, or `UseableItems`).
     /// Preserves `highlighted_wedge = None` when neutral so swapping pages never breaks neutral-stick
-    /// quick-cast; only clamps `Some(idx)` when a wedge was already explicitly highlighted!
+    /// quick-cast/use; only clamps `Some(idx)` when a wedge was already explicitly highlighted!
     pub fn set_page(&mut self, page: ForceWheelPage) -> Option<(ForceWheelAction, ForceWheelSfx)> {
         if self.page == page {
             return None;
@@ -1725,7 +2709,7 @@ impl ForceWheelState {
         self.page_flip_flash_s = 0.25;
         self.browsed_this_hold = true;
         if let Some(idx) = self.highlighted_wedge {
-            let new_len = self.active_wedges().len();
+            let new_len = self.active_wedge_count();
             self.highlighted_wedge = if new_len == 0 {
                 None
             } else {
@@ -1735,15 +2719,28 @@ impl ForceWheelState {
         Some((ForceWheelAction::PageSwapped { page }, ForceWheelSfx::PageSwap))
     }
 
-    /// Assigns the currently highlighted wedge spell to `slot`, swapping cleanly if that spell
-    /// (or another tier of the same chain) is already bound to another button.
+    fn step_page_direction(&self, forward: bool) -> ForceWheelPage {
+        // Non-Force companions with useable items stay cleanly on UseableItems instead of flipping
+        // onto empty Force Attack / Force Support pages.
+        if !self.has_force_powers() && !self.item_wedges.is_empty() {
+            return ForceWheelPage::UseableItems;
+        }
+        if forward {
+            self.page.next()
+        } else {
+            self.page.prev()
+        }
+    }
+
+    /// Assigns the currently highlighted wedge (Force power OR Useable item) to `slot`, swapping
+    /// cleanly if that power chain or item resref is already bound to another button.
     pub fn assign_highlighted_to_slot(
         &mut self,
         slot: PreparedSlot,
     ) -> Option<(ForceWheelAction, ForceWheelSfx)> {
-        let spell_id = self.highlighted_spell()?;
-        let old_in_slot = self.prepared[slot.index()];
-        let existing_slot = self.slot_for_spell(spell_id);
+        let binding = self.highlighted_binding()?;
+        let old_in_slot = self.prepared[slot.index()].clone();
+        let existing_slot = self.slot_for_binding(&binding);
         let swapped_from = if let Some(other) = existing_slot
             && other != slot
         {
@@ -1752,106 +2749,179 @@ impl ForceWheelState {
         } else {
             None
         };
-        self.prepared[slot.index()] = Some(spell_id);
+        self.prepared[slot.index()] = Some(binding.clone());
         self.initialized_loadout = true;
         self.action_taken_this_hold = true;
         self.assign_flash = Some(SlotFlash {
             slot,
-            spell_id,
+            binding: binding.clone(),
             remaining_s: 0.65,
         });
         Some((
             ForceWheelAction::Assigned {
                 slot,
-                spell_id,
+                binding,
                 swapped_from,
             },
             ForceWheelSfx::Assign,
         ))
     }
 
-    /// Attempts an instant quick-cast of the prepared spell bound to `slot`, checking blocked state,
-    /// cooldowns, and Force Point cost cleanly (including mounted speeder saddle support!).
+    /// Attempts an instant neutral-stick quick-cast (Force power) or quick-use (Useable item)
+    /// for the binding in `slot`, validating blocked state, cooldowns, FP cost, or live stack count `xN`.
     pub fn try_cast_prepared(
         &mut self,
         slot: PreparedSlot,
         ctx: &ForceWheelCastContext,
     ) -> (ForceWheelAction, Vec<ForceWheelSfx>) {
-        let Some(spell_id) = self.prepared[slot.index()] else {
+        let Some(binding) = self.prepared[slot.index()].clone() else {
             return (
                 ForceWheelAction::CastDenied {
                     slot,
-                    spell_id: None,
+                    binding: None,
                     reason: CastDenyReason::SlotEmpty,
                 },
                 vec![ForceWheelSfx::Error],
             );
         };
-        if ctx.force_blocked {
-            return (
-                ForceWheelAction::CastDenied {
+        match binding {
+            WheelSlotBinding::ForcePower(spell_id) => {
+                if ctx.force_blocked {
+                    return (
+                        ForceWheelAction::CastDenied {
+                            slot,
+                            binding: Some(WheelSlotBinding::ForcePower(spell_id)),
+                            reason: CastDenyReason::Blocked,
+                        },
+                        vec![ForceWheelSfx::Error],
+                    );
+                }
+                let cd = ctx.cooldown_remaining_s(spell_id);
+                if cd > 0.02 {
+                    return (
+                        ForceWheelAction::CastDenied {
+                            slot,
+                            binding: Some(WheelSlotBinding::ForcePower(spell_id)),
+                            reason: CastDenyReason::OnCooldown { remaining_s: cd },
+                        },
+                        vec![ForceWheelSfx::Error],
+                    );
+                }
+                let cost = ctx.effective_fp_cost(spell_id);
+                if ctx.current_fp + 0.001 < cost {
+                    return (
+                        ForceWheelAction::CastDenied {
+                            slot,
+                            binding: Some(WheelSlotBinding::ForcePower(spell_id)),
+                            reason: CastDenyReason::InsufficientFp {
+                                required: cost,
+                                available: ctx.current_fp,
+                            },
+                        },
+                        vec![ForceWheelSfx::Error],
+                    );
+                }
+                self.action_taken_this_hold = true;
+                self.cast_flash = Some(SlotFlash {
                     slot,
-                    spell_id: Some(spell_id),
-                    reason: CastDenyReason::Blocked,
-                },
-                vec![ForceWheelSfx::Error],
-            );
-        }
-        let cd = ctx.cooldown_remaining_s(spell_id);
-        if cd > 0.02 {
-            return (
-                ForceWheelAction::CastDenied {
-                    slot,
-                    spell_id: Some(spell_id),
-                    reason: CastDenyReason::OnCooldown { remaining_s: cd },
-                },
-                vec![ForceWheelSfx::Error],
-            );
-        }
-        let cost = ctx.effective_fp_cost(spell_id);
-        if ctx.current_fp + 0.001 < cost {
-            return (
-                ForceWheelAction::CastDenied {
-                    slot,
-                    spell_id: Some(spell_id),
-                    reason: CastDenyReason::InsufficientFp {
-                        required: cost,
-                        available: ctx.current_fp,
+                    binding: WheelSlotBinding::ForcePower(spell_id),
+                    remaining_s: 0.35,
+                });
+                (
+                    ForceWheelAction::CastPrepared {
+                        slot,
+                        spell_id,
+                        fp_cost: cost,
+                        from_speeder: ctx.mounted_on_speeder,
                     },
-                },
-                vec![ForceWheelSfx::Error],
-            );
+                    vec![ForceWheelSfx::Cast, ForceWheelSfx::ForceChannel],
+                )
+            }
+            WheelSlotBinding::UseableItem(resref) => {
+                if ctx.items_blocked {
+                    return (
+                        ForceWheelAction::CastDenied {
+                            slot,
+                            binding: Some(WheelSlotBinding::UseableItem(resref)),
+                            reason: CastDenyReason::Blocked,
+                        },
+                        vec![ForceWheelSfx::Error],
+                    );
+                }
+                let entry = self.resolve_item_entry(&resref);
+                if entry.count == 0 {
+                    // Gracefully refuse out-of-stock item WITHOUT removing the hotkey binding!
+                    return (
+                        ForceWheelAction::CastDenied {
+                            slot,
+                            binding: Some(WheelSlotBinding::UseableItem(resref)),
+                            reason: CastDenyReason::ItemOutOfStock,
+                        },
+                        vec![ForceWheelSfx::Error],
+                    );
+                }
+                let cd = ctx.item_cooldown_for_entry(&entry.resref, entry.kind);
+                if cd > 0.02 {
+                    return (
+                        ForceWheelAction::CastDenied {
+                            slot,
+                            binding: Some(WheelSlotBinding::UseableItem(resref)),
+                            reason: CastDenyReason::OnCooldown { remaining_s: cd },
+                        },
+                        vec![ForceWheelSfx::Error],
+                    );
+                }
+                let remaining_after = if entry.is_unlimited() {
+                    entry.count
+                } else {
+                    let rem_after = entry.count.saturating_sub(1);
+                    // Optimistically decrement live count so rapid presses & HUD show accurate xN -> x0 immediately.
+                    if let Some(live) = self.live_items.get_mut(&entry.resref) {
+                        live.count = rem_after;
+                        if rem_after == 0 {
+                            self.live_items.remove(&entry.resref);
+                        }
+                    }
+                    if let Some(rem) = self.remembered_items.get_mut(&entry.resref) {
+                        rem.count = rem_after;
+                    }
+                    if let Some(wedge) = self.item_wedges.iter_mut().find(|w| w.resref == entry.resref) {
+                        wedge.count = rem_after;
+                    }
+                    rem_after
+                };
+                self.action_taken_this_hold = true;
+                self.cast_flash = Some(SlotFlash {
+                    slot,
+                    binding: WheelSlotBinding::UseableItem(entry.resref.clone()),
+                    remaining_s: 0.35,
+                });
+                (
+                    ForceWheelAction::UsePreparedItem {
+                        slot,
+                        resref: entry.resref,
+                        kind: entry.kind,
+                        remaining_after,
+                    },
+                    vec![ForceWheelSfx::Cast],
+                )
+            }
         }
-        self.action_taken_this_hold = true;
-        self.cast_flash = Some(SlotFlash {
-            slot,
-            spell_id,
-            remaining_s: 0.35,
-        });
-        (
-            ForceWheelAction::CastPrepared {
-                slot,
-                spell_id,
-                fp_cost: cost,
-                from_speeder: ctx.mounted_on_speeder,
-            },
-            vec![ForceWheelSfx::Cast, ForceWheelSfx::ForceChannel],
-        )
     }
 
-    /// Steps the Radial Force Wheel from one live gamepad [`PadFrame`] and real-time `dt` (seconds).
+    /// Steps the Radial Force & Useable Items Wheel from one live gamepad [`PadFrame`] and real-time `dt` (seconds).
     ///
     /// **Zero-accident design:**
     /// - Left Stick is NEVER read by the wheel, so the player can keep running freely while holding `RB`.
-    /// - **Configurable hold arm-threshold (`0.30 s` default):** Quick `< threshold` `RB` taps emit silent
+    /// - **Configurable hold arm-threshold (`1.00 s` default, `0.05..=2.00 s`):** Quick `< threshold` `RB` taps emit silent
     ///   `QuickTapNextTarget` with zero wheel flash, slow-mo, or `gui_open`/`gui_close` SFX (even while
-    ///   panning the camera with Right Stick); instant `RB + X/A/B/LT/RT/Y` quick-casts fire immediately
+    ///   panning the camera with Right Stick); instant `RB + X/A/B/LT/RT/Y` quick-cast/use fires immediately
     ///   even during the grace window!
-    /// - Holding `RB` with Right Stick neutral + tapping `X/A/B/LT/RT/Y` **instant quick-casts** (even
+    /// - Holding `RB` with Right Stick neutral + tapping `X/A/B/LT/RT/Y` **instantly activates** (even
     ///   after swapping pages with `D-Pad Left/Right`!).
     /// - Once armed open (`>= threshold`), tilting Right Stick (`>= 0.38`) onto a wedge OR stepping
-    ///   `D-Pad Up/Down` highlights a spell wedge; pressing `X/A/B/LT/RT/Y` then **immediately assigns**
-    ///   that spell to that button!
+    ///   `D-Pad Up/Down` highlights a Force power or Useable item wedge; pressing `X/A/B/LT/RT/Y` then
+    ///   **immediately assigns** that Force power or item to that button!
     /// - Every `X/A/B/LT/RT/Y`, `D-Pad`, or `R3` pressed while `RB` is active stays latched in
     ///   [`suppressed_combat_buttons_mask`] until physically released (even if `RB` is released first!).
     pub fn step_pad(
@@ -1930,7 +3000,7 @@ impl ForceWheelState {
         if rb_down && !self.prev_rb {
             self.rb_held = true;
             self.open = false;
-            self.highlighted_wedge = None; // Neutral on open -> instant quick-cast safe!
+            self.highlighted_wedge = None; // Neutral on open -> instant quick-cast/use safe!
             self.stick_aim_dir = None;
             self.hold_elapsed_s = 0.0;
             self.browsed_this_hold = false;
@@ -1959,7 +3029,7 @@ impl ForceWheelState {
             self.hold_elapsed_s += dt;
             out.consumed_pad = true;
 
-            // Arm wheel open strictly once RB has been held >= configured hold threshold (default 0.30 s).
+            // Arm wheel open strictly once RB has been held >= configured hold threshold (default 1.00 s).
             if !self.open && self.hold_elapsed_s + 1e-6 >= hold_threshold_s {
                 self.arm_wheel_open(&mut out);
             }
@@ -1975,7 +3045,7 @@ impl ForceWheelState {
                 let dpad_up_just = matches!(frame.hat, Some(0)) && !matches!(self.prev_hat, Some(0));
                 let dpad_down_just = matches!(frame.hat, Some(180)) && !matches!(self.prev_hat, Some(180));
 
-                // 1. D-Pad Left / Right -> swap ATTACK <-> BUFF / DEBUFF (preserves neutral highlight!)
+                // 1. D-Pad Left / Right -> cycle FORCE ATTACK <-> FORCE SUPPORT <-> USEABLE ITEMS (preserves neutral highlight!)
                 if dpad_left_just {
                     self.suppressed_release_mask |= suppress_bit::DPAD_LEFT;
                 }
@@ -1984,7 +3054,7 @@ impl ForceWheelState {
                 }
                 if dpad_left_just || dpad_right_just {
                     let prev_hl = self.highlighted_wedge;
-                    let next_page = self.page.swap();
+                    let next_page = self.step_page_direction(dpad_right_just);
                     if let Some((act, sfx)) = self.set_page(next_page) {
                         out.actions.push(act);
                         out.sfx.push(sfx);
@@ -1992,7 +3062,7 @@ impl ForceWheelState {
                             out.actions.push(ForceWheelAction::HighlightChanged {
                                 page: self.page,
                                 wedge_index: self.highlighted_wedge,
-                                spell_id: self.highlighted_spell(),
+                                binding: self.highlighted_binding(),
                             });
                         }
                     }
@@ -2005,7 +3075,7 @@ impl ForceWheelState {
                 if dpad_down_now && !dpad_down_prev {
                     self.suppressed_release_mask |= suppress_bit::DPAD_DOWN;
                 }
-                let wedge_count = self.active_wedges().len();
+                let wedge_count = self.active_wedge_count();
                 if wedge_count > 0 {
                     if dpad_down_just {
                         let next = match self.highlighted_wedge {
@@ -2037,7 +3107,7 @@ impl ForceWheelState {
                     self.stick_aim_dir = None;
                 }
 
-                // 4. R3 click clears latched highlight back to neutral quick-cast mode without releasing RB
+                // 4. R3 click clears latched highlight back to neutral quick-cast/use mode without releasing RB
                 let r3_pressed =
                     frame.pressed(pad_btn::RIGHT_STICK) && ((self.prev_buttons >> pad_btn::RIGHT_STICK) & 1 == 0);
                 if r3_pressed {
@@ -2048,7 +3118,7 @@ impl ForceWheelState {
                         out.actions.push(ForceWheelAction::HighlightChanged {
                             page: self.page,
                             wedge_index: None,
-                            spell_id: None,
+                            binding: None,
                         });
                         out.sfx.push(ForceWheelSfx::HoverTick);
                     }
@@ -2056,8 +3126,8 @@ impl ForceWheelState {
             }
 
             // 5. Six prepared buttons (`X, A, B, LT, RT, Y`) rising edges:
-            //    - Wedge highlighted -> ASSIGN highlighted spell to that button!
-            //    - No wedge highlighted -> INSTANT QUICK-CAST prepared spell (even during < threshold grace)!
+            //    - Wedge highlighted -> ASSIGN highlighted Force power or Useable item to that button!
+            //    - No wedge highlighted -> INSTANT QUICK-CAST / QUICK-USE (even during < threshold grace)!
             let btn_just_pressed = |bit: u32| -> bool {
                 frame.pressed(bit) && ((self.prev_buttons >> bit) & 1 == 0)
             };
@@ -2112,9 +3182,15 @@ impl ForceWheelState {
         if self.open {
             return;
         }
-        // If active page is empty but the other page has known powers, open on the populated page.
-        if self.active_wedges().is_empty() && !self.wedges_for_page(self.page.swap()).is_empty() {
-            self.page = self.page.swap();
+        // If active page is empty, open straight onto the first populated page
+        // (so non-Jedi companions automatically open straight onto USEABLE ITEMS!).
+        if self.active_wedge_count() == 0 {
+            for candidate in ForceWheelPage::ALL {
+                if self.wedge_count_for_page(candidate) > 0 {
+                    self.page = candidate;
+                    break;
+                }
+            }
         }
         self.open = true;
         out.actions.push(ForceWheelAction::Opened { page: self.page });
@@ -2138,7 +3214,7 @@ impl ForceWheelState {
             }
             return None;
         }
-        let count = self.active_wedges().len();
+        let count = self.active_wedge_count();
         if let Some(wedge) = hit_test_wheel_wedge(vx, vy, count) {
             self.browsed_this_hold = true;
             if self.highlighted_wedge != Some(wedge) {
@@ -2152,7 +3228,7 @@ impl ForceWheelState {
     }
 
     /// Handles a mouse click `(vx, vy)` in `1280 x 720` virtual coordinates while the wheel is open
-    /// (tab switch click on `< ATTACK | BUFF / DEBUFF >` or clicking a slot on the bottom assignment strip).
+    /// (tab switch click on `< FORCE ATTACK | FORCE SUPPORT | USEABLE ITEMS >` or clicking a slot on the bottom assignment strip).
     pub fn click_mouse(
         &mut self,
         vx: f32,
@@ -2198,7 +3274,7 @@ impl ForceWheelState {
             out.actions.push(ForceWheelAction::HighlightChanged {
                 page: self.page,
                 wedge_index: next,
-                spell_id: self.highlighted_spell(),
+                binding: self.highlighted_binding(),
             });
             out.sfx.push(ForceWheelSfx::HoverTick);
         }
@@ -2234,12 +3310,14 @@ pub fn radial_vector_to_wedge(nx: f32, ny: f32, wedge_count: usize) -> usize {
     (((angle + span * 0.5) / span).floor() as usize) % wedge_count
 }
 
-/// Hit-tests `(vx, vy)` against the top `< ATTACK | BUFF / DEBUFF >` category tabs.
+/// Hit-tests `(vx, vy)` against the top `< FORCE ATTACK | FORCE SUPPORT | USEABLE ITEMS >` category tabs.
 pub fn hit_test_page_tabs(vx: f32, vy: f32) -> Option<ForceWheelPage> {
-    if rect_contains(TAB_ATTACK_RECT, vx, vy) {
-        Some(ForceWheelPage::Attack)
-    } else if rect_contains(TAB_BUFF_DEBUFF_RECT, vx, vy) {
-        Some(ForceWheelPage::BuffDebuff)
+    if rect_contains(TAB_FORCE_ATTACK_RECT, vx, vy) {
+        Some(ForceWheelPage::ForceAttack)
+    } else if rect_contains(TAB_FORCE_SUPPORT_RECT, vx, vy) {
+        Some(ForceWheelPage::ForceSupport)
+    } else if rect_contains(TAB_USEABLE_ITEMS_RECT, vx, vy) {
+        Some(ForceWheelPage::UseableItems)
     } else {
         None
     }
@@ -2346,6 +3424,26 @@ impl<'a> WheelIconAtlasRef<'a> {
         let meta = lookup_force_spell(spell_id)?;
         self.uv_rects.get(meta.icon_resref).copied()
     }
+
+    fn resolve_item_uv(&self, entry: &UseableItemEntry) -> Option<[f32; 4]> {
+        let lower = entry.icon_resref.trim().to_ascii_lowercase();
+        if !lower.is_empty()
+            && let Some(&uv) = self.uv_rects.get(&lower)
+        {
+            return Some(uv);
+        }
+        if let Some(&uv) = self.uv_rects.get(entry.kind.fallback_icon_resref()) {
+            return Some(uv);
+        }
+        if entry.kind == UseableItemKind::EnergyShield {
+            return self
+                .uv_rects
+                .get("ii_drdshld_001")
+                .or_else(|| self.uv_rects.get("ip_shield"))
+                .copied();
+        }
+        None
+    }
 }
 
 /// Output 4-layer vertex batches matching `RedeemedUiRenderer::submit_pass` (`under, icons, over, text`).
@@ -2370,17 +3468,16 @@ impl WheelDrawBuffers {
     }
 }
 
-/// Renders the centered Hold-`RB` KOTOR II Radial Force Wheel overlay into `out` (`1280 x 720` space).
+/// Renders the centered Hold-`RB` KOTOR II Radial Force & Useable Items Wheel overlay into `out` (`1280 x 720` space).
 ///
 /// Features:
 /// - KOTOR II sea-teal & gold chamfered holographic framing + tactical atmospheric vignette.
-/// - Glowing top category header tabs (`< ATTACK | BUFF / DEBUFF >`) showing known power counts.
-/// - Dynamic polar wedges (`1..=12` highest-tier known powers) with authentic `ip_*` icons,
-///   tier diamonds, live bound button badges (`[X]`, `[A]`, `[B]`, `[LT]`, `[RT]`, `[Y]`),
-///   and popped highlight arc.
-/// - Center terminal hub showing full spell name, FP cost, alignment, tagline, and clear
-///   `ASSIGN MODE` vs `QUICK-CAST` prompt.
-/// - Bottom 6-button prepared loadout strip (`[X] [A] [B] [LT] [RT] [Y]`) with live flash feedback.
+/// - Glowing top category header tabs (`< FORCE ATTACK | FORCE SUPPORT | USEABLE ITEMS >`) showing live counts.
+/// - Dynamic polar wedges (`1..=12` Force powers or owned useable items) with authentic `ip_*` / `ii_*` / `iw_*`
+///   icons, tier diamonds (Force) or live stack counts `X3` (Items), bound button badges (`[X]`, `[A]`, `[B]`,
+///   `[LT]`, `[RT]`, `[Y]`), and popped highlight arc.
+/// - Center terminal hub showing full spell or item details in Assign Mode, or FP / ready items readout in Quick-Use Mode.
+/// - Bottom 6-button mixed prepared loadout strip (`[X] [A] [B] [LT] [RT] [Y]`) with live flash feedback.
 pub fn draw_force_wheel_overlay(
     state: &ForceWheelState,
     ctx: &ForceWheelCastContext,
@@ -2403,6 +3500,7 @@ pub fn draw_force_wheel_overlay(
     // Authentic KOTOR II sea-teal & gold palette
     let teal = [0.16, 0.78, 0.76, alpha];
     let cyan_hi = [0.34, 0.98, 0.92, alpha];
+    let emerald = [0.30, 0.94, 0.56, alpha];
     let gold_hi = [0.98, 0.84, 0.34, alpha];
     let text_hi = [0.94, 1.00, 0.98, alpha];
     let text_mid = [0.64, 0.92, 0.90, alpha * 0.96];
@@ -2432,225 +3530,290 @@ pub fn draw_force_wheel_overlay(
         push_line(&mut out.over, p0, p1, 2.0, [gold_hi[0], gold_hi[1], gold_hi[2], 0.72 * alpha]);
     }
 
-    // 2. Top Category Header Tabs (`< ATTACK | BUFF / DEBUFF >`)
+    // 2. Top Category Header Tabs (`< FORCE ATTACK | FORCE SUPPORT | USEABLE ITEMS >`)
     draw_category_tabs(state, alpha, font, out);
 
-    // 3. Radial Polar Wedges (`1..=12` known highest-tier powers on active page)
-    let wedges = state.active_wedges();
-    let count = wedges.len();
+    // 3. Radial Polar Wedges (`1..=12` Force powers OR owned Useable Items on active page)
+    let count = state.active_wedge_count();
     if count > 0 {
         let span = TAU / count as f32;
         let gap = if count <= 4 { 0.042 } else if count <= 8 { 0.028 } else { 0.020 };
         let segs = (24 / count.max(1)).clamp(6, 20);
 
-        for (idx, &spell_id) in wedges.iter().enumerate() {
-            let Some(meta) = lookup_force_spell(spell_id) else {
-                continue;
-            };
+        for idx in 0..count {
             let mid_ang = -FRAC_PI_2 + idx as f32 * span;
             let a0 = if count == 1 { -FRAC_PI_2 } else { mid_ang - span * 0.5 + gap };
             let a1 = if count == 1 { -FRAC_PI_2 + TAU } else { mid_ang + span * 0.5 - gap };
             let is_hl = state.highlighted_wedge == Some(idx);
-            let bound_slot = state.slot_for_spell(spell_id);
-            let cost = ctx.effective_fp_cost(spell_id);
-            let cd = ctx.cooldown_remaining_s(spell_id);
-            let affordable = !ctx.force_blocked && ctx.current_fp + 0.001 >= cost && cd <= 0.02;
-            let assign_pulse = state
-                .assign_flash
-                .filter(|f| f.spell_id == spell_id)
-                .map_or(0.0, |f| (f.remaining_s / 0.65).clamp(0.0, 1.0));
-
-            let align_col = meta.alignment.accent_rgba();
-            let fill = if !affordable {
-                if is_hl {
-                    [0.09, 0.12, 0.14, 0.90 * alpha]
-                } else {
-                    [0.024, 0.046, 0.056, 0.84 * alpha]
-                }
-            } else if assign_pulse > 0.05 {
-                // Warm burnished KOTOR II gold assignment flash harmonizing with sea-teal UI
-                [
-                    0.18 + 0.28 * assign_pulse,
-                    0.16 + 0.22 * assign_pulse,
-                    0.05 + 0.04 * assign_pulse,
-                    0.96 * alpha,
-                ]
-            } else if is_hl {
-                [0.07, 0.34, 0.36, 0.96 * alpha]
-            } else if bound_slot.is_some() {
-                [0.036, 0.17, 0.19, 0.92 * alpha]
-            } else {
-                [0.020, 0.074, 0.088, 0.88 * alpha]
-            };
-
             let r_out = if is_hl { outer_r + 8.0 * scale } else { outer_r };
-            push_arc_sector(&mut out.under, (WHEEL_CX, WHEEL_CY), inner_r, r_out, a0, a1, fill, segs);
 
-            // Outer rim highlight arc (white-gold on assign flash, gold on hovered, alignment-tinted when prepared)
-            if is_hl || assign_pulse > 0.05 {
-                let rim = if assign_pulse > 0.05 {
-                    [1.0, 0.96, 0.68, alpha]
-                } else {
-                    gold_hi
+            if state.page == ForceWheelPage::UseableItems {
+                let Some(item) = state.item_wedges.get(idx) else {
+                    continue;
                 };
-                push_arc_sector(&mut out.over, (WHEEL_CX, WHEEL_CY), r_out - 5.0, r_out, a0, a1, rim, segs);
-                push_arc_sector(
-                    &mut out.over,
-                    (WHEEL_CX, WHEEL_CY),
-                    inner_r,
-                    inner_r + 2.5,
-                    a0,
-                    a1,
-                    cyan_hi,
-                    segs,
-                );
-            } else if bound_slot.is_some() {
-                push_arc_sector(
-                    &mut out.over,
-                    (WHEEL_CX, WHEEL_CY),
-                    r_out - 3.0,
-                    r_out,
-                    a0,
-                    a1,
-                    [align_col[0], align_col[1], align_col[2], 0.82 * alpha],
-                    segs,
-                );
-            } else {
-                push_arc_sector(
-                    &mut out.over,
-                    (WHEEL_CX, WHEEL_CY),
-                    r_out - 1.5,
-                    r_out,
-                    a0,
-                    a1,
-                    [0.16, 0.58, 0.62, 0.45 * alpha],
-                    segs,
-                );
-            }
-
-            // Wedge content anchor along mid-radius
-            let mid_r = (inner_r + r_out) * 0.50;
-            let wx = WHEEL_CX + mid_ang.cos() * mid_r;
-            let wy = WHEEL_CY + mid_ang.sin() * mid_r;
-
-            // Icon square (34x34 px, slightly smaller if > 8 wedges)
-            let icon_dim = if count > 8 { 28.0 * scale } else { 34.0 * scale };
-            let icon_cx = wx;
-            let icon_cy = wy - 10.0 * scale;
-            let well = [
-                icon_cx - icon_dim * 0.5,
-                icon_cy - icon_dim * 0.5,
-                icon_dim,
-                icon_dim,
-            ];
-            push_chamfered_rect(&mut out.under, well, 3.0, [0.012, 0.036, 0.048, 0.94 * alpha]);
-            let icon_alpha = if affordable { alpha } else { 0.42 * alpha };
-            if let Some(uv) = icon_atlas.and_then(|ia| ia.resolve_spell_uv(spell_id)) {
-                push_textured_rect(
-                    &mut out.icons,
-                    [well[0] + 1.5, well[1] + 1.5, well[2] - 3.0, well[3] - 3.0],
-                    uv,
-                    [1.0, 1.0, 1.0, icon_alpha],
-                );
-            } else {
-                draw_procedural_force_glyph(
-                    &mut out.over,
-                    meta,
-                    (icon_cx, icon_cy),
-                    icon_dim * 0.36,
-                    icon_alpha,
-                );
-            }
-            push_chamfered_border(
-                &mut out.over,
-                well,
-                3.0,
-                if is_hl { 1.4 } else { 0.9 },
-                if is_hl {
-                    gold_hi
-                } else {
-                    [align_col[0], align_col[1], align_col[2], 0.72 * alpha]
-                },
-            );
-
-            // Crisp pure-ASCII short spell name beneath icon
-            let name_sz = if count > 8 { 9.2 * scale } else { 10.6 * scale };
-            let nw = measure_text(font, meta.short_name, name_sz, 0.25);
-            let nx = wx - nw * 0.5;
-            let ny = icon_cy + icon_dim * 0.5 + 3.5 * scale;
-            draw_text(&mut out.text, &mut out.over, font, meta.short_name, nx + 1.0, ny + 1.0, name_sz, shadow, 0.25);
-            draw_text(
-                &mut out.text,
-                &mut out.over,
-                font,
-                meta.short_name,
-                nx,
-                ny,
-                name_sz,
-                if !affordable {
-                    text_dim
+                let bound_slot = state.slot_for_item(&item.resref);
+                let cd = ctx.item_cooldown_for_entry(&item.resref, item.kind);
+                let usable = !ctx.items_blocked && item.count > 0 && cd <= 0.02;
+                let assign_pulse = state
+                    .assign_flash
+                    .as_ref()
+                    .filter(|f| f.binding.matches_item(&item.resref))
+                    .map_or(0.0, |f| (f.remaining_s / 0.65).clamp(0.0, 1.0));
+                let accent_col = item.kind.accent_rgba();
+                let fill = if !usable {
+                    if is_hl {
+                        [0.09, 0.12, 0.14, 0.90 * alpha]
+                    } else {
+                        [0.024, 0.046, 0.056, 0.84 * alpha]
+                    }
+                } else if assign_pulse > 0.05 {
+                    [
+                        0.18 + 0.28 * assign_pulse,
+                        0.16 + 0.22 * assign_pulse,
+                        0.05 + 0.04 * assign_pulse,
+                        0.96 * alpha,
+                    ]
                 } else if is_hl {
-                    text_hi
+                    [0.07, 0.34, 0.36, 0.96 * alpha]
+                } else if bound_slot.is_some() {
+                    [0.036, 0.17, 0.19, 0.92 * alpha]
                 } else {
-                    text_mid
-                },
-                0.25,
-            );
+                    [0.020, 0.074, 0.088, 0.88 * alpha]
+                };
 
-            // Tier pips (1..=3 compact diamonds under spell label)
-            let pips = meta.tier.min(3);
-            let pip_y = ny + name_sz + 4.5 * scale;
-            let pip_step = 7.0 * scale;
-            let pip_x0 = wx - ((pips.saturating_sub(1)) as f32 * pip_step) * 0.5;
-            for p in 0..pips {
-                let px = pip_x0 + p as f32 * pip_step;
-                let pr = 2.1 * scale;
-                let pc = if is_hl { gold_hi } else { [align_col[0], align_col[1], align_col[2], 0.86 * alpha] };
-                push_quad(
-                    &mut out.over,
-                    (px, pip_y - pr),
-                    (px + pr, pip_y),
-                    (px, pip_y + pr),
-                    (px - pr, pip_y),
-                    pc,
-                );
-            }
+                push_arc_sector(&mut out.under, (WHEEL_CX, WHEEL_CY), inner_r, r_out, a0, a1, fill, segs);
+                draw_wedge_rim(out, inner_r, r_out, a0, a1, segs, is_hl, assign_pulse, bound_slot.is_some(), accent_col, gold_hi, cyan_hi, alpha);
 
-            // Live Bound Button Badge (`[X]`, `[A]`, `[B]`, `[LT]`, `[RT]`, `[Y]`) right inside the outer rim!
-            if let Some(slot) = bound_slot {
-                let badge_r = r_out - 20.0 * scale;
-                let bx = WHEEL_CX + mid_ang.cos() * badge_r;
-                let by = WHEEL_CY + mid_ang.sin() * badge_r;
-                let lbl = slot.badge();
-                let bsz = 9.4 * scale;
-                let bw = (measure_text(font, lbl, bsz, 0.15) + 8.0).max(24.0 * scale);
-                let bh = 15.5 * scale;
-                let br = [bx - bw * 0.5, by - bh * 0.5, bw, bh];
-                let slot_col = slot.accent_rgba();
-                push_chamfered_rect(&mut out.over, br, 2.5, [0.015, 0.045, 0.058, 0.96 * alpha]);
+                let mid_r = (inner_r + r_out) * 0.50;
+                let wx = WHEEL_CX + mid_ang.cos() * mid_r;
+                let wy = WHEEL_CY + mid_ang.sin() * mid_r;
+                let icon_dim = if count > 8 { 28.0 * scale } else { 34.0 * scale };
+                let icon_cx = wx;
+                let icon_cy = wy - 10.0 * scale;
+                let well = [
+                    icon_cx - icon_dim * 0.5,
+                    icon_cy - icon_dim * 0.5,
+                    icon_dim,
+                    icon_dim,
+                ];
+                push_chamfered_rect(&mut out.under, well, 3.0, [0.012, 0.036, 0.048, 0.94 * alpha]);
+                let icon_alpha = if usable { alpha } else { 0.42 * alpha };
+                if let Some(uv) = icon_atlas.and_then(|ia| ia.resolve_item_uv(item)) {
+                    push_textured_rect(
+                        &mut out.icons,
+                        [well[0] + 1.5, well[1] + 1.5, well[2] - 3.0, well[3] - 3.0],
+                        uv,
+                        [1.0, 1.0, 1.0, icon_alpha],
+                    );
+                } else {
+                    draw_procedural_item_glyph(
+                        &mut out.over,
+                        item.kind,
+                        (icon_cx, icon_cy),
+                        icon_dim * 0.36,
+                        icon_alpha,
+                    );
+                }
                 push_chamfered_border(
                     &mut out.over,
-                    br,
-                    2.5,
-                    if assign_pulse > 0.05 || is_hl { 1.5 } else { 1.05 },
-                    if assign_pulse > 0.05 {
+                    well,
+                    3.0,
+                    if is_hl { 1.4 } else { 0.9 },
+                    if is_hl {
                         gold_hi
                     } else {
-                        [slot_col[0], slot_col[1], slot_col[2], alpha]
+                        [accent_col[0], accent_col[1], accent_col[2], 0.72 * alpha]
                     },
                 );
-                let tw = measure_text(font, lbl, bsz, 0.15);
+
+                // Short item label beneath icon
+                let name_sz = if count > 8 { 9.0 * scale } else { 10.4 * scale };
+                let nw = measure_text(font, &item.short_name, name_sz, 0.22);
+                let nx = wx - nw * 0.5;
+                let ny = icon_cy + icon_dim * 0.5 + 3.5 * scale;
+                draw_text(&mut out.text, &mut out.over, font, &item.short_name, nx + 1.0, ny + 1.0, name_sz, shadow, 0.22);
                 draw_text(
                     &mut out.text,
                     &mut out.over,
                     font,
-                    lbl,
-                    bx - tw * 0.5,
-                    by - bsz * 0.5 - 0.3,
-                    bsz,
-                    [slot_col[0], slot_col[1], slot_col[2], alpha],
-                    0.15,
+                    &item.short_name,
+                    nx,
+                    ny,
+                    name_sz,
+                    if !usable {
+                        text_dim
+                    } else if is_hl {
+                        text_hi
+                    } else {
+                        text_mid
+                    },
+                    0.22,
                 );
+
+                // Live remaining stack/charge count (`X3`, `TECH`, or crimson `X0`) cleanly under label
+                let qty_txt = if cd > 0.02 {
+                    format!("{:.1}S", cd)
+                } else {
+                    item.qty_badge()
+                };
+                let qty_sz = 8.8 * scale;
+                let qw = measure_text(font, &qty_txt, qty_sz, 0.16);
+                let qx = wx - qw * 0.5;
+                let qy = ny + name_sz + 2.5 * scale;
+                draw_text(&mut out.text, &mut out.over, font, &qty_txt, qx + 0.8, qy + 0.8, qty_sz, shadow, 0.16);
+                draw_text(
+                    &mut out.text,
+                    &mut out.over,
+                    font,
+                    &qty_txt,
+                    qx,
+                    qy,
+                    qty_sz,
+                    if item.count == 0 {
+                        crimson
+                    } else if is_hl {
+                        gold_hi
+                    } else {
+                        emerald
+                    },
+                    0.16,
+                );
+
+                if let Some(slot) = bound_slot {
+                    draw_wedge_bound_badge(out, font, mid_ang, r_out, scale, slot, assign_pulse, is_hl, gold_hi, alpha);
+                }
+            } else {
+                let Some(&spell_id) = state.wedges_for_page(state.page).get(idx) else {
+                    continue;
+                };
+                let Some(meta) = lookup_force_spell(spell_id) else {
+                    continue;
+                };
+                let bound_slot = state.slot_for_spell(spell_id);
+                let cost = ctx.effective_fp_cost(spell_id);
+                let cd = ctx.cooldown_remaining_s(spell_id);
+                let affordable = !ctx.force_blocked && ctx.current_fp + 0.001 >= cost && cd <= 0.02;
+                let assign_pulse = state
+                    .assign_flash
+                    .as_ref()
+                    .filter(|f| f.binding == WheelSlotBinding::ForcePower(spell_id))
+                    .map_or(0.0, |f| (f.remaining_s / 0.65).clamp(0.0, 1.0));
+
+                let align_col = meta.alignment.accent_rgba();
+                let fill = if !affordable {
+                    if is_hl {
+                        [0.09, 0.12, 0.14, 0.90 * alpha]
+                    } else {
+                        [0.024, 0.046, 0.056, 0.84 * alpha]
+                    }
+                } else if assign_pulse > 0.05 {
+                    [
+                        0.18 + 0.28 * assign_pulse,
+                        0.16 + 0.22 * assign_pulse,
+                        0.05 + 0.04 * assign_pulse,
+                        0.96 * alpha,
+                    ]
+                } else if is_hl {
+                    [0.07, 0.34, 0.36, 0.96 * alpha]
+                } else if bound_slot.is_some() {
+                    [0.036, 0.17, 0.19, 0.92 * alpha]
+                } else {
+                    [0.020, 0.074, 0.088, 0.88 * alpha]
+                };
+
+                push_arc_sector(&mut out.under, (WHEEL_CX, WHEEL_CY), inner_r, r_out, a0, a1, fill, segs);
+                draw_wedge_rim(out, inner_r, r_out, a0, a1, segs, is_hl, assign_pulse, bound_slot.is_some(), align_col, gold_hi, cyan_hi, alpha);
+
+                // Wedge content anchor along mid-radius
+                let mid_r = (inner_r + r_out) * 0.50;
+                let wx = WHEEL_CX + mid_ang.cos() * mid_r;
+                let wy = WHEEL_CY + mid_ang.sin() * mid_r;
+
+                let icon_dim = if count > 8 { 28.0 * scale } else { 34.0 * scale };
+                let icon_cx = wx;
+                let icon_cy = wy - 10.0 * scale;
+                let well = [
+                    icon_cx - icon_dim * 0.5,
+                    icon_cy - icon_dim * 0.5,
+                    icon_dim,
+                    icon_dim,
+                ];
+                push_chamfered_rect(&mut out.under, well, 3.0, [0.012, 0.036, 0.048, 0.94 * alpha]);
+                let icon_alpha = if affordable { alpha } else { 0.42 * alpha };
+                if let Some(uv) = icon_atlas.and_then(|ia| ia.resolve_spell_uv(spell_id)) {
+                    push_textured_rect(
+                        &mut out.icons,
+                        [well[0] + 1.5, well[1] + 1.5, well[2] - 3.0, well[3] - 3.0],
+                        uv,
+                        [1.0, 1.0, 1.0, icon_alpha],
+                    );
+                } else {
+                    draw_procedural_force_glyph(
+                        &mut out.over,
+                        meta,
+                        (icon_cx, icon_cy),
+                        icon_dim * 0.36,
+                        icon_alpha,
+                    );
+                }
+                push_chamfered_border(
+                    &mut out.over,
+                    well,
+                    3.0,
+                    if is_hl { 1.4 } else { 0.9 },
+                    if is_hl {
+                        gold_hi
+                    } else {
+                        [align_col[0], align_col[1], align_col[2], 0.72 * alpha]
+                    },
+                );
+
+                // Crisp pure-ASCII short spell name beneath icon
+                let name_sz = if count > 8 { 9.2 * scale } else { 10.6 * scale };
+                let nw = measure_text(font, meta.short_name, name_sz, 0.25);
+                let nx = wx - nw * 0.5;
+                let ny = icon_cy + icon_dim * 0.5 + 3.5 * scale;
+                draw_text(&mut out.text, &mut out.over, font, meta.short_name, nx + 1.0, ny + 1.0, name_sz, shadow, 0.25);
+                draw_text(
+                    &mut out.text,
+                    &mut out.over,
+                    font,
+                    meta.short_name,
+                    nx,
+                    ny,
+                    name_sz,
+                    if !affordable {
+                        text_dim
+                    } else if is_hl {
+                        text_hi
+                    } else {
+                        text_mid
+                    },
+                    0.25,
+                );
+
+                // Tier pips (1..=3 compact diamonds under spell label)
+                let pips = meta.tier.min(3);
+                let pip_y = ny + name_sz + 4.5 * scale;
+                let pip_step = 7.0 * scale;
+                let pip_x0 = wx - ((pips.saturating_sub(1)) as f32 * pip_step) * 0.5;
+                for p in 0..pips {
+                    let px = pip_x0 + p as f32 * pip_step;
+                    let pr = 2.1 * scale;
+                    let pc = if is_hl { gold_hi } else { [align_col[0], align_col[1], align_col[2], 0.86 * alpha] };
+                    push_quad(
+                        &mut out.over,
+                        (px, pip_y - pr),
+                        (px + pr, pip_y),
+                        (px, pip_y + pr),
+                        (px - pr, pip_y),
+                        pc,
+                    );
+                }
+
+                if let Some(slot) = bound_slot {
+                    draw_wedge_bound_badge(out, font, mid_ang, r_out, scale, slot, assign_pulse, is_hl, gold_hi, alpha);
+                }
             }
         }
     } else {
@@ -2667,7 +3830,7 @@ pub fn draw_force_wheel_overlay(
         );
     }
 
-    // 4. Center KOTOR II Terminal Hub (Spell details in Assign Mode, or Force readout in Quick-Cast Mode)
+    // 4. Center KOTOR II Terminal Hub (Spell/Item details in Assign Mode, or Force/Items readout in Quick-Use Mode)
     push_disc(&mut out.over, (WHEEL_CX, WHEEL_CY), inner_r - 5.0, [0.014, 0.050, 0.060, 0.96 * alpha], 48);
     push_ring(
         &mut out.over,
@@ -2693,7 +3856,47 @@ pub fn draw_force_wheel_overlay(
         push_line(&mut out.over, p0, p1, 3.0, gold_hi);
     }
 
-    if let Some(spell_id) = state.highlighted_spell()
+    if let Some(item) = state.highlighted_item() {
+        let cd = ctx.item_cooldown_for_entry(&item.resref, item.kind);
+        let usable = !ctx.items_blocked && item.count > 0 && cd <= 0.02;
+
+        let mode_lbl = "ASSIGN ITEM // 0.20X";
+        let mw = measure_text(font, mode_lbl, 8.8, 0.35);
+        draw_text(&mut out.text, &mut out.over, font, mode_lbl, WHEEL_CX - mw * 0.5, WHEEL_CY - 52.0, 8.8, gold_hi, 0.35);
+
+        let title = truncate_text_to_width(font, &item.name, 12.6, 0.35, (inner_r - 14.0) * 1.9);
+        let tw = measure_text(font, &title, 12.6, 0.35);
+        draw_text(&mut out.text, &mut out.over, font, &title, WHEEL_CX - tw * 0.5, WHEEL_CY - 33.0, 12.6, text_hi, 0.35);
+
+        let stat_line = if item.count == 0 {
+            format!("OUT OF STOCK | {}", item.kind.label())
+        } else if cd > 0.02 {
+            if item.is_unlimited() {
+                format!("CD {:.1}S | {}", cd, item.kind.label())
+            } else {
+                format!("CD {:.1}S | QTY X{}", cd, item.count)
+            }
+        } else if item.is_unlimited() {
+            format!("READY | {}", item.kind.label())
+        } else {
+            format!("QTY X{} | {}", item.count, item.kind.label())
+        };
+        let sw = measure_text(font, &stat_line, 9.4, 0.22);
+        let scol = if usable { emerald } else { crimson };
+        draw_text(&mut out.text, &mut out.over, font, &stat_line, WHEEL_CX - sw * 0.5, WHEEL_CY - 12.0, 9.4, scol, 0.22);
+
+        let (line1, line2) = split_two_lines(item.kind.tagline(), 20);
+        let l1w = measure_text(font, &line1, 8.2, 0.16);
+        draw_text(&mut out.text, &mut out.over, font, &line1, WHEEL_CX - l1w * 0.5, WHEEL_CY + 7.0, 8.2, text_mid, 0.16);
+        if !line2.is_empty() {
+            let l2w = measure_text(font, &line2, 8.2, 0.16);
+            draw_text(&mut out.text, &mut out.over, font, &line2, WHEEL_CX - l2w * 0.5, WHEEL_CY + 19.0, 8.2, text_mid, 0.16);
+        }
+
+        let prompt = "PRESS X A B LT RT Y";
+        let pw = measure_text(font, prompt, 8.8, 0.22);
+        draw_text(&mut out.text, &mut out.over, font, prompt, WHEEL_CX - pw * 0.5, WHEEL_CY + 38.0, 8.8, gold_hi, 0.22);
+    } else if let Some(spell_id) = state.highlighted_spell()
         && let Some(meta) = lookup_force_spell(spell_id)
     {
         let cost = ctx.effective_fp_cost(spell_id);
@@ -2730,30 +3933,53 @@ pub fn draw_force_wheel_overlay(
         let pw = measure_text(font, prompt, 8.8, 0.22);
         draw_text(&mut out.text, &mut out.over, font, prompt, WHEEL_CX - pw * 0.5, WHEEL_CY + 38.0, 8.8, gold_hi, 0.22);
     } else {
-        // Neutral / Instant Quick-Cast center hub
+        // Neutral / Instant Quick-Cast or Quick-Use center hub
+        let on_items = state.page == ForceWheelPage::UseableItems || !state.has_force_powers();
         let mode_lbl = if ctx.mounted_on_speeder {
-            "SADDLE FORCE // 0.20X"
+            "SADDLE WHEEL // 0.20X"
+        } else if on_items {
+            "QUICK-USE // 0.20X"
         } else {
             "QUICK-CAST // 0.20X"
         };
         let mw = measure_text(font, mode_lbl, 8.8, 0.32);
         draw_text(&mut out.text, &mut out.over, font, mode_lbl, WHEEL_CX - mw * 0.5, WHEEL_CY - 48.0, 8.8, cyan_hi, 0.32);
 
-        let heading = if count == 0 { "NO KNOWN POWERS" } else { "FORCE WHEEL" };
-        let hw = measure_text(font, heading, 13.5, 0.45);
-        draw_text(&mut out.text, &mut out.over, font, heading, WHEEL_CX - hw * 0.5, WHEEL_CY - 27.0, 13.5, text_hi, 0.45);
+        let heading = if count == 0 {
+            if state.page == ForceWheelPage::UseableItems {
+                "NO USEABLE ITEMS"
+            } else {
+                "NO KNOWN POWERS"
+            }
+        } else if on_items {
+            "ITEMS WHEEL"
+        } else {
+            "FORCE WHEEL"
+        };
+        let hw = measure_text(font, heading, 13.0, 0.40);
+        draw_text(&mut out.text, &mut out.over, font, heading, WHEEL_CX - hw * 0.5, WHEEL_CY - 27.0, 13.0, text_hi, 0.40);
 
-        // Mini FP bar inside hub
-        let fp_frac = (ctx.current_fp / ctx.max_fp.max(1.0)).clamp(0.0, 1.0);
-        let bar = [WHEEL_CX - 54.0, WHEEL_CY - 4.0, 108.0, 7.0];
-        push_rect(&mut out.over, bar, [0.04, 0.10, 0.18, 0.90 * alpha]);
-        push_rect(&mut out.over, [bar[0], bar[1], bar[2] * fp_frac, bar[3]], [0.22, 0.78, 0.96, alpha]);
-        push_border(&mut out.over, bar, 0.9, [0.22, 0.80, 0.82, 0.75 * alpha]);
-        let fp_txt = format!("FP {} / {}", ctx.current_fp.floor() as i32, ctx.max_fp.round() as i32);
-        let fw = measure_text(font, &fp_txt, 9.2, 0.25);
-        draw_text(&mut out.text, &mut out.over, font, &fp_txt, WHEEL_CX - fw * 0.5, WHEEL_CY + 8.0, 9.2, text_mid, 0.25);
+        if state.has_force_powers() && ctx.max_fp > 1.0 && !on_items {
+            // Mini FP bar inside hub for Force pages
+            let fp_frac = (ctx.current_fp / ctx.max_fp.max(1.0)).clamp(0.0, 1.0);
+            let bar = [WHEEL_CX - 54.0, WHEEL_CY - 4.0, 108.0, 7.0];
+            push_rect(&mut out.over, bar, [0.04, 0.10, 0.18, 0.90 * alpha]);
+            push_rect(&mut out.over, [bar[0], bar[1], bar[2] * fp_frac, bar[3]], [0.22, 0.78, 0.96, alpha]);
+            push_border(&mut out.over, bar, 0.9, [0.22, 0.80, 0.82, 0.75 * alpha]);
+            let fp_txt = format!("FP {} / {}", ctx.current_fp.floor() as i32, ctx.max_fp.round() as i32);
+            let fw = measure_text(font, &fp_txt, 9.2, 0.25);
+            draw_text(&mut out.text, &mut out.over, font, &fp_txt, WHEEL_CX - fw * 0.5, WHEEL_CY + 8.0, 9.2, text_mid, 0.25);
+        } else {
+            let stock_txt = format_item_wheel_stock_summary(&state.item_wedges);
+            let sw = measure_text(font, &stock_txt, 8.8, 0.20);
+            draw_text(&mut out.text, &mut out.over, font, &stock_txt, WHEEL_CX - sw * 0.5, WHEEL_CY + 2.0, 8.8, emerald, 0.20);
+        }
 
-        let p1 = "TAP X A B LT RT Y: CAST";
+        let p1 = if on_items {
+            "TAP X A B LT RT Y: USE"
+        } else {
+            "TAP X A B LT RT Y: CAST"
+        };
         let p1w = measure_text(font, p1, 8.2, 0.16);
         draw_text(&mut out.text, &mut out.over, font, p1, WHEEL_CX - p1w * 0.5, WHEEL_CY + 26.0, 8.2, gold_hi, 0.16);
 
@@ -2762,8 +3988,142 @@ pub fn draw_force_wheel_overlay(
         draw_text(&mut out.text, &mut out.over, font, p2, WHEEL_CX - p2w * 0.5, WHEEL_CY + 39.0, 8.0, text_dim, 0.14);
     }
 
-    // 5. Bottom 6-Button Prepared Loadout Strip (`[X] [A] [B] [LT] [RT] [Y]`) + Controls Footer
+    // 5. Bottom 6-Button Mixed Prepared Loadout Strip (`[X] [A] [B] [LT] [RT] [Y]`) + Controls Footer
     draw_wheel_bottom_prepared_strip(state, ctx, alpha, font, icon_atlas, out);
+}
+
+/// Formats the neutral center-hub stock readout for the `UseableItems` page without ever
+/// summing `UNLIMITED_ITEM_COUNT` (`u32::MAX`) into finite consumable charges.
+fn format_item_wheel_stock_summary(item_wedges: &[UseableItemEntry]) -> String {
+    let mut unlimited_cnt: usize = 0;
+    let mut droid_tech_cnt: usize = 0;
+    let mut consumable_cnt: usize = 0;
+    let mut total_charges: u32 = 0;
+    for item in item_wedges {
+        if item.is_unlimited() {
+            if item.count > 0 {
+                unlimited_cnt += 1;
+                if item.kind == UseableItemKind::DroidTech {
+                    droid_tech_cnt += 1;
+                }
+            }
+        } else {
+            consumable_cnt += 1;
+            total_charges = total_charges.saturating_add(item.count);
+        }
+    }
+    if unlimited_cnt > 0 {
+        if droid_tech_cnt == unlimited_cnt {
+            if consumable_cnt > 0 {
+                format!("{unlimited_cnt} TECH | {total_charges} CHARGES")
+            } else {
+                format!("{unlimited_cnt} TECH READY")
+            }
+        } else if consumable_cnt > 0 {
+            format!("{unlimited_cnt} READY | {total_charges} CHARGES")
+        } else {
+            format!("{unlimited_cnt} RECHARGEABLE")
+        }
+    } else {
+        format!("{} ITEMS | {} CHARGES", item_wedges.len(), total_charges)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_wedge_rim(
+    out: &mut WheelDrawBuffers,
+    inner_r: f32,
+    r_out: f32,
+    a0: f32,
+    a1: f32,
+    segs: usize,
+    is_hl: bool,
+    assign_pulse: f32,
+    is_bound: bool,
+    accent_col: [f32; 4],
+    gold_hi: [f32; 4],
+    cyan_hi: [f32; 4],
+    alpha: f32,
+) {
+    if is_hl || assign_pulse > 0.05 {
+        let rim = if assign_pulse > 0.05 {
+            [1.0, 0.96, 0.68, alpha]
+        } else {
+            gold_hi
+        };
+        push_arc_sector(&mut out.over, (WHEEL_CX, WHEEL_CY), r_out - 5.0, r_out, a0, a1, rim, segs);
+        push_arc_sector(&mut out.over, (WHEEL_CX, WHEEL_CY), inner_r, inner_r + 2.5, a0, a1, cyan_hi, segs);
+    } else if is_bound {
+        push_arc_sector(
+            &mut out.over,
+            (WHEEL_CX, WHEEL_CY),
+            r_out - 3.0,
+            r_out,
+            a0,
+            a1,
+            [accent_col[0], accent_col[1], accent_col[2], 0.82 * alpha],
+            segs,
+        );
+    } else {
+        push_arc_sector(
+            &mut out.over,
+            (WHEEL_CX, WHEEL_CY),
+            r_out - 1.5,
+            r_out,
+            a0,
+            a1,
+            [0.16, 0.58, 0.62, 0.45 * alpha],
+            segs,
+        );
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_wedge_bound_badge(
+    out: &mut WheelDrawBuffers,
+    font: Option<WheelFontRef<'_>>,
+    mid_ang: f32,
+    r_out: f32,
+    scale: f32,
+    slot: PreparedSlot,
+    assign_pulse: f32,
+    is_hl: bool,
+    gold_hi: [f32; 4],
+    alpha: f32,
+) {
+    let badge_r = r_out - 20.0 * scale;
+    let bx = WHEEL_CX + mid_ang.cos() * badge_r;
+    let by = WHEEL_CY + mid_ang.sin() * badge_r;
+    let lbl = slot.badge();
+    let bsz = 9.4 * scale;
+    let bw = (measure_text(font, lbl, bsz, 0.15) + 8.0).max(24.0 * scale);
+    let bh = 15.5 * scale;
+    let br = [bx - bw * 0.5, by - bh * 0.5, bw, bh];
+    let slot_col = slot.accent_rgba();
+    push_chamfered_rect(&mut out.over, br, 2.5, [0.015, 0.045, 0.058, 0.96 * alpha]);
+    push_chamfered_border(
+        &mut out.over,
+        br,
+        2.5,
+        if assign_pulse > 0.05 || is_hl { 1.5 } else { 1.05 },
+        if assign_pulse > 0.05 {
+            gold_hi
+        } else {
+            [slot_col[0], slot_col[1], slot_col[2], alpha]
+        },
+    );
+    let tw = measure_text(font, lbl, bsz, 0.15);
+    draw_text(
+        &mut out.text,
+        &mut out.over,
+        font,
+        lbl,
+        bx - tw * 0.5,
+        by - bsz * 0.5 - 0.3,
+        bsz,
+        [slot_col[0], slot_col[1], slot_col[2], alpha],
+        0.15,
+    );
 }
 
 fn draw_category_tabs(
@@ -2778,12 +4138,12 @@ fn draw_category_tabs(
     let text_hi = [0.94, 1.00, 0.98, alpha];
     let text_dim = [0.54, 0.72, 0.74, 0.76 * alpha];
 
-    // Left / Right D-Pad chevrons flanking the category tabs
+    // Left / Right D-Pad chevrons flanking the 3 category tabs
     let chev_col = if state.page_flip_flash_s > 0.02 { gold_hi } else { cyan_hi };
-    let lx = TAB_ATTACK_RECT[0] - 26.0;
-    let cy = TAB_ATTACK_RECT[1] + TAB_ATTACK_RECT[3] * 0.5;
+    let lx = TAB_FORCE_ATTACK_RECT[0] - 24.0;
+    let cy = TAB_FORCE_ATTACK_RECT[1] + TAB_FORCE_ATTACK_RECT[3] * 0.5;
     push_tri(&mut out.over, (lx - 7.0, cy), (lx + 4.0, cy - 8.0), (lx + 4.0, cy + 8.0), chev_col);
-    let rx = TAB_BUFF_DEBUFF_RECT[0] + TAB_BUFF_DEBUFF_RECT[2] + 26.0;
+    let rx = TAB_USEABLE_ITEMS_RECT[0] + TAB_USEABLE_ITEMS_RECT[2] + 24.0;
     push_tri(&mut out.over, (rx + 7.0, cy), (rx - 4.0, cy - 8.0), (rx - 4.0, cy + 8.0), chev_col);
 
     let dpad_hint = "D-PAD L / R";
@@ -2794,15 +4154,16 @@ fn draw_category_tabs(
         font,
         dpad_hint,
         WHEEL_CX - dhw * 0.5,
-        TAB_ATTACK_RECT[1] - 14.0,
+        TAB_FORCE_ATTACK_RECT[1] - 14.0,
         8.2,
         text_dim,
         0.20,
     );
 
     let tabs = [
-        (ForceWheelPage::Attack, TAB_ATTACK_RECT, state.attack_wedges.len()),
-        (ForceWheelPage::BuffDebuff, TAB_BUFF_DEBUFF_RECT, state.buff_debuff_wedges.len()),
+        (ForceWheelPage::ForceAttack, TAB_FORCE_ATTACK_RECT, state.attack_wedges.len()),
+        (ForceWheelPage::ForceSupport, TAB_FORCE_SUPPORT_RECT, state.support_wedges.len()),
+        (ForceWheelPage::UseableItems, TAB_USEABLE_ITEMS_RECT, state.item_wedges.len()),
     ];
     for (page, rect, count) in tabs {
         let active = state.page == page;
@@ -2811,7 +4172,13 @@ fn draw_category_tabs(
         } else {
             [0.018, 0.054, 0.066, 0.84 * alpha]
         };
-        let border = if active { gold_hi } else { teal };
+        let border = if active {
+            gold_hi
+        } else if count == 0 {
+            [0.14, 0.36, 0.40, 0.52 * alpha]
+        } else {
+            teal
+        };
         push_chamfered_rect(&mut out.under, rect, 5.0, fill);
         push_chamfered_border(&mut out.over, rect, 5.0, if active { 1.6 } else { 1.0 }, border);
         if active {
@@ -2822,17 +4189,17 @@ fn draw_category_tabs(
             );
         }
         let lbl = format!("{} ({})", page.title(), count);
-        let lw = measure_text(font, &lbl, 11.2, 0.35);
+        let lw = measure_text(font, &lbl, 10.2, 0.26);
         draw_text(
             &mut out.text,
             &mut out.over,
             font,
             &lbl,
             rect[0] + (rect[2] - lw) * 0.5,
-            rect[1] + 10.0,
-            11.2,
+            rect[1] + 11.0,
+            10.2,
             if active { text_hi } else { text_dim },
-            0.35,
+            0.26,
         );
     }
 }
@@ -2847,20 +4214,24 @@ fn draw_wheel_bottom_prepared_strip(
 ) {
     let gold_hi = [0.98, 0.84, 0.34, alpha];
     let cyan_hi = [0.34, 0.98, 0.92, alpha];
+    let emerald = [0.30, 0.94, 0.56, alpha];
+    let crimson = [0.96, 0.34, 0.32, alpha];
     let teal = [0.16, 0.68, 0.72, 0.82 * alpha];
     let text_hi = [0.94, 1.00, 0.98, alpha];
     let text_dim = [0.46, 0.62, 0.66, 0.80 * alpha];
 
     for slot in PreparedSlot::ALL {
         let r = wheel_bottom_strip_slot_rect(slot);
-        let bound = state.prepared[slot.index()];
+        let bound = state.prepared[slot.index()].as_ref();
         let slot_col = slot.accent_rgba();
         let assign_flash = state
             .assign_flash
+            .as_ref()
             .filter(|f| f.slot == slot)
             .map_or(0.0, |f| (f.remaining_s / 0.65).clamp(0.0, 1.0));
         let cast_flash = state
             .cast_flash
+            .as_ref()
             .filter(|f| f.slot == slot)
             .map_or(0.0, |f| (f.remaining_s / 0.35).clamp(0.0, 1.0));
 
@@ -2892,90 +4263,148 @@ fn draw_wheel_bottom_prepared_strip(
         // Mini 28x28 icon on left
         let icon_r = [r[0] + 6.0, r[1] + 8.0, 28.0, 28.0];
         push_rect(&mut out.under, icon_r, [0.010, 0.032, 0.044, 0.94 * alpha]);
-        if let Some(spell_id) = bound
-            && let Some(meta) = lookup_force_spell(spell_id)
-        {
-            let cost = ctx.effective_fp_cost(spell_id);
-            let cd = ctx.cooldown_remaining_s(spell_id);
-            let usable = !ctx.force_blocked && ctx.current_fp + 0.001 >= cost && cd <= 0.02;
-            let ia = if usable { alpha } else { 0.40 * alpha };
-            if let Some(uv) = icon_atlas.and_then(|a| a.resolve_spell_uv(spell_id)) {
-                push_textured_rect(&mut out.icons, icon_r, uv, [1.0, 1.0, 1.0, ia]);
-            } else {
-                draw_procedural_force_glyph(
+        match bound {
+            Some(WheelSlotBinding::ForcePower(spell_id)) => {
+                if let Some(meta) = lookup_force_spell(*spell_id) {
+                    let cost = ctx.effective_fp_cost(*spell_id);
+                    let cd = ctx.cooldown_remaining_s(*spell_id);
+                    let usable = !ctx.force_blocked && ctx.current_fp + 0.001 >= cost && cd <= 0.02;
+                    let ia = if usable { alpha } else { 0.40 * alpha };
+                    if let Some(uv) = icon_atlas.and_then(|a| a.resolve_spell_uv(*spell_id)) {
+                        push_textured_rect(&mut out.icons, icon_r, uv, [1.0, 1.0, 1.0, ia]);
+                    } else {
+                        draw_procedural_force_glyph(
+                            &mut out.over,
+                            meta,
+                            (icon_r[0] + 14.0, icon_r[1] + 14.0),
+                            10.5,
+                            ia,
+                        );
+                    }
+                    draw_text(
+                        &mut out.text,
+                        &mut out.over,
+                        font,
+                        slot.badge(),
+                        r[0] + 38.0,
+                        r[1] + 6.0,
+                        9.2,
+                        [slot_col[0], slot_col[1], slot_col[2], alpha],
+                        0.18,
+                    );
+                    let fp_str = format!("{}", cost.round() as i32);
+                    let fpw = measure_text(font, &fp_str, 8.6, 0.14);
+                    draw_text(
+                        &mut out.text,
+                        &mut out.over,
+                        font,
+                        &fp_str,
+                        r[0] + r[2] - fpw - 6.0,
+                        r[1] + 6.5,
+                        8.6,
+                        if usable { text_dim } else { crimson },
+                        0.14,
+                    );
+                    let nm = truncate_text_to_width(font, meta.short_name, 9.2, 0.16, r[2] - 42.0);
+                    draw_text(
+                        &mut out.text,
+                        &mut out.over,
+                        font,
+                        &nm,
+                        r[0] + 38.0,
+                        r[1] + 24.0,
+                        9.2,
+                        if usable { text_hi } else { text_dim },
+                        0.16,
+                    );
+                }
+            }
+            Some(WheelSlotBinding::UseableItem(resref)) => {
+                let item = state.resolve_item_entry(resref);
+                let cd = ctx.item_cooldown_for_entry(&item.resref, item.kind);
+                let usable = !ctx.items_blocked && item.count > 0 && cd <= 0.02;
+                let ia = if usable { alpha } else { 0.36 * alpha };
+                if let Some(uv) = icon_atlas.and_then(|a| a.resolve_item_uv(&item)) {
+                    push_textured_rect(&mut out.icons, icon_r, uv, [1.0, 1.0, 1.0, ia]);
+                } else {
+                    draw_procedural_item_glyph(
+                        &mut out.over,
+                        item.kind,
+                        (icon_r[0] + 14.0, icon_r[1] + 14.0),
+                        10.5,
+                        ia,
+                    );
+                }
+                draw_text(
+                    &mut out.text,
                     &mut out.over,
-                    meta,
-                    (icon_r[0] + 14.0, icon_r[1] + 14.0),
-                    10.5,
-                    ia,
+                    font,
+                    slot.badge(),
+                    r[0] + 38.0,
+                    r[1] + 6.0,
+                    9.2,
+                    [slot_col[0], slot_col[1], slot_col[2], alpha],
+                    0.18,
+                );
+                let qty_str = if cd > 0.02 {
+                    format!("{:.1}S", cd)
+                } else {
+                    item.qty_badge()
+                };
+                let qw = measure_text(font, &qty_str, 8.6, 0.14);
+                draw_text(
+                    &mut out.text,
+                    &mut out.over,
+                    font,
+                    &qty_str,
+                    r[0] + r[2] - qw - 6.0,
+                    r[1] + 6.5,
+                    8.6,
+                    if item.count > 0 { emerald } else { crimson },
+                    0.14,
+                );
+                let nm = truncate_text_to_width(font, &item.short_name, 9.0, 0.14, r[2] - 42.0);
+                draw_text(
+                    &mut out.text,
+                    &mut out.over,
+                    font,
+                    &nm,
+                    r[0] + 38.0,
+                    r[1] + 24.0,
+                    9.0,
+                    if usable { text_hi } else { text_dim },
+                    0.14,
                 );
             }
-            // Button pill + FP cost on top line
-            draw_text(
-                &mut out.text,
-                &mut out.over,
-                font,
-                slot.badge(),
-                r[0] + 38.0,
-                r[1] + 6.0,
-                9.2,
-                [slot_col[0], slot_col[1], slot_col[2], alpha],
-                0.18,
-            );
-            let fp_str = format!("{}", cost.round() as i32);
-            let fpw = measure_text(font, &fp_str, 8.6, 0.14);
-            draw_text(
-                &mut out.text,
-                &mut out.over,
-                font,
-                &fp_str,
-                r[0] + r[2] - fpw - 6.0,
-                r[1] + 6.5,
-                8.6,
-                if usable { text_dim } else { [0.96, 0.34, 0.32, alpha] },
-                0.14,
-            );
-            // Short spell name on bottom line
-            let nm = truncate_text_to_width(font, meta.short_name, 9.2, 0.16, r[2] - 42.0);
-            draw_text(
-                &mut out.text,
-                &mut out.over,
-                font,
-                &nm,
-                r[0] + 38.0,
-                r[1] + 24.0,
-                9.2,
-                if usable { text_hi } else { text_dim },
-                0.16,
-            );
-        } else {
-            draw_text(
-                &mut out.text,
-                &mut out.over,
-                font,
-                slot.badge(),
-                r[0] + 38.0,
-                r[1] + 6.0,
-                9.2,
-                [slot_col[0], slot_col[1], slot_col[2], 0.75 * alpha],
-                0.18,
-            );
-            draw_text(&mut out.text, &mut out.over, font, "EMPTY", r[0] + 38.0, r[1] + 24.0, 8.8, text_dim, 0.16);
+            None => {
+                draw_text(
+                    &mut out.text,
+                    &mut out.over,
+                    font,
+                    slot.badge(),
+                    r[0] + 38.0,
+                    r[1] + 6.0,
+                    9.2,
+                    [slot_col[0], slot_col[1], slot_col[2], 0.75 * alpha],
+                    0.18,
+                );
+                draw_text(&mut out.text, &mut out.over, font, "EMPTY", r[0] + 38.0, r[1] + 24.0, 8.8, text_dim, 0.16);
+            }
         }
     }
 
     let footer = if state.highlighted_wedge.is_some() {
         "PRESS X / A / B / LT / RT / Y TO ASSIGN  |  D-PAD L/R: SWAP MENU  |  R3: NEUTRAL  |  RELEASE RB: CLOSE"
     } else {
-        "D-PAD L/R: ATTACK / BUFF-DEBUFF  |  R-STICK: HIGHLIGHT TO ASSIGN  |  X A B LT RT Y: QUICK-CAST  |  RELEASE RB: CLOSE"
+        "D-PAD L/R: FORCE / ITEMS  |  R-STICK: HIGHLIGHT TO ASSIGN  |  X A B LT RT Y: QUICK-USE  |  RELEASE RB: CLOSE"
     };
     let fw = measure_text(font, footer, 8.8, 0.18);
     draw_text(&mut out.text, &mut out.over, font, footer, WHEEL_CX - fw * 0.5, 670.0, 8.8, text_dim, 0.18);
 }
 
-/// Renders the sleek bottom-left compact `RB` 6-Button Prepared Spell Dock (`246 x 94 px`) that
-/// replaces the 4 bulky Force power slots (`BUFF | STUN | OFF | DEBUF`) while leaving Medpacs,
-/// Melee/Lightsaber Form, and Mines/Grenades clean and unobstructed!
+/// Renders the sleek bottom-left compact `RB` 6-Button Prepared Hotkey Dock (`246 x 94 px`) that
+/// replaces the 4 bulky Force power slots (`BUFF | STUN | OFF | DEBUF`) for both Force users and
+/// non-Force companions while leaving utility slots (`MED | SABER/IMPLT | FORCE | MINE`) unobstructed!
 pub fn draw_compact_prepared_dock(
     state: &ForceWheelState,
     ctx: &ForceWheelCastContext,
@@ -2989,6 +4418,7 @@ pub fn draw_compact_prepared_dock(
     let tile_bg = [0.016, 0.048, 0.062, 0.92];
     let border_teal = [0.16, 0.68, 0.72, 0.92];
     let cyan_hi = [0.34, 0.98, 0.92, 1.0];
+    let emerald = [0.30, 0.94, 0.56, 1.0];
     let gold_hi = [0.98, 0.84, 0.34, 1.0];
     let amber = [0.96, 0.78, 0.30, 0.98];
     let crimson = [0.96, 0.32, 0.32, 0.96];
@@ -2997,6 +4427,11 @@ pub fn draw_compact_prepared_dock(
     let text_dim = [0.46, 0.60, 0.64, 0.80];
 
     let rb_active = state.is_open();
+    let has_force = state.has_force_powers();
+    let has_droid_tech = state
+        .item_wedges
+        .iter()
+        .any(|it| it.kind == UseableItemKind::DroidTech);
     push_chamfered_rect(&mut out.under, tray, 5.0, tray_bg);
     push_chamfered_border(
         &mut out.over,
@@ -3007,7 +4442,8 @@ pub fn draw_compact_prepared_dock(
     );
 
     // Header strip (`y = origin.1 + 3 .. origin.1 + 17`)
-    let badge_r = [origin.0 + 6.5, origin.1 + 3.5, 96.0, 14.0];
+    let badge_w = if has_force || has_droid_tech { 104.0 } else { 96.0 };
+    let badge_r = [origin.0 + 6.5, origin.1 + 3.5, badge_w, 14.0];
     push_chamfered_rect(
         &mut out.over,
         badge_r,
@@ -3015,48 +4451,61 @@ pub fn draw_compact_prepared_dock(
         if rb_active { [0.08, 0.30, 0.32, 0.96] } else { [0.03, 0.12, 0.15, 0.94] },
     );
     push_chamfered_border(&mut out.over, badge_r, 2.5, 0.85, if rb_active { gold_hi } else { border_teal });
+    let badge_lbl = if has_force {
+        "[RB] FORCE / ITEMS"
+    } else if has_droid_tech {
+        "[RB] DROID / ITEMS"
+    } else {
+        "[RB] ITEMS WHEEL"
+    };
     draw_text(
         &mut out.text,
         &mut out.over,
         font,
-        "[RB] FORCE WHEEL",
-        badge_r[0] + 5.0,
+        badge_lbl,
+        badge_r[0] + 4.5,
         badge_r[1] + 2.5,
-        8.0,
+        7.8,
         if rb_active { gold_hi } else { cyan_hi },
-        0.14,
+        0.12,
     );
 
-    let fp_hdr = format!(
-        "FP {}/{} | {}",
-        ctx.current_fp.floor() as i32,
-        ctx.max_fp.round() as i32,
-        state.page.short_tag()
-    );
-    let fhw = measure_text(font, &fp_hdr, 8.0, 0.14);
+    let right_hdr = if has_force && ctx.max_fp > 1.0 {
+        format!(
+            "FP {}/{} | {}",
+            ctx.current_fp.floor() as i32,
+            ctx.max_fp.round() as i32,
+            state.page.short_tag()
+        )
+    } else {
+        format!("ITEMS ({}) | {}", state.item_wedges.len(), state.page.short_tag())
+    };
+    let fhw = measure_text(font, &right_hdr, 7.8, 0.12);
     draw_text(
         &mut out.text,
         &mut out.over,
         font,
-        &fp_hdr,
+        &right_hdr,
         origin.0 + COMPACT_DOCK_W - fhw - 7.0,
         origin.1 + 6.0,
-        8.0,
+        7.8,
         text_mid,
-        0.14,
+        0.12,
     );
 
-    // 2x3 Prepared Spell Mini-Tiles (`[LT] [Y] [RT]` over `[X] [A] [B]`)
+    // 2x3 Mixed Prepared Mini-Tiles (`[LT] [Y] [RT]` over `[X] [A] [B]`)
     for slot in PreparedSlot::DOCK_GRID_ORDER {
         let r = compact_dock_slot_rect(origin, slot);
-        let bound = state.prepared[slot.index()];
+        let bound = state.prepared[slot.index()].as_ref();
         let slot_col = slot.accent_rgba();
         let assign_flash = state
             .assign_flash
+            .as_ref()
             .filter(|f| f.slot == slot)
             .map_or(0.0, |f| (f.remaining_s / 0.65).clamp(0.0, 1.0));
         let cast_flash = state
             .cast_flash
+            .as_ref()
             .filter(|f| f.slot == slot)
             .map_or(0.0, |f| (f.remaining_s / 0.35).clamp(0.0, 1.0));
 
@@ -3083,84 +4532,146 @@ pub fn draw_compact_prepared_dock(
         let well = [r[0] + 3.5, r[1] + 5.5, 22.0, 22.0];
         push_rect(&mut out.under, well, [0.008, 0.026, 0.036, 0.96]);
 
-        if let Some(spell_id) = bound
-            && let Some(meta) = lookup_force_spell(spell_id)
-        {
-            let cost = ctx.effective_fp_cost(spell_id);
-            let cd = ctx.cooldown_remaining_s(spell_id);
-            let cooling = cd > 0.02;
-            let usable = !ctx.force_blocked && ctx.current_fp + 0.001 >= cost && !cooling;
-            let ia = if usable { 1.0 } else { 0.38 };
+        match bound {
+            Some(WheelSlotBinding::ForcePower(spell_id)) => {
+                if let Some(meta) = lookup_force_spell(*spell_id) {
+                    let cost = ctx.effective_fp_cost(*spell_id);
+                    let cd = ctx.cooldown_remaining_s(*spell_id);
+                    let cooling = cd > 0.02;
+                    let usable = !ctx.force_blocked && ctx.current_fp + 0.001 >= cost && !cooling;
+                    let ia = if usable { 1.0 } else { 0.38 };
 
-            if let Some(uv) = icon_atlas.and_then(|a| a.resolve_spell_uv(spell_id)) {
-                push_textured_rect(&mut out.icons, well, uv, [1.0, 1.0, 1.0, ia]);
-            } else {
-                draw_procedural_force_glyph(
+                    if let Some(uv) = icon_atlas.and_then(|a| a.resolve_spell_uv(*spell_id)) {
+                        push_textured_rect(&mut out.icons, well, uv, [1.0, 1.0, 1.0, ia]);
+                    } else {
+                        draw_procedural_force_glyph(
+                            &mut out.over,
+                            meta,
+                            (well[0] + 11.0, well[1] + 11.0),
+                            8.5,
+                            ia,
+                        );
+                    }
+                    if cooling {
+                        let cd_frac = (cd / meta.base_cooldown_s.max(0.5)).clamp(0.0, 1.0);
+                        let sh = well[3] * cd_frac;
+                        push_rect(&mut out.over, [well[0], well[1] + well[3] - sh, well[2], sh], [0.01, 0.02, 0.04, 0.72]);
+                        push_rect(&mut out.over, [well[0], well[1] + well[3] - sh, well[2], 1.5], amber);
+                    }
+
+                    // Top-right: button label + FP cost
+                    draw_text(&mut out.text, &mut out.over, font, slot.label(), r[0] + 28.0, r[1] + 4.5, 8.2, slot_col, 0.14);
+                    let cost_str = format!("{}", cost.round() as i32);
+                    let cw = measure_text(font, &cost_str, 7.6, 0.10);
+                    draw_text(
+                        &mut out.text,
+                        &mut out.over,
+                        font,
+                        &cost_str,
+                        r[0] + r[2] - cw - 3.5,
+                        r[1] + 4.8,
+                        7.6,
+                        if ctx.current_fp + 0.001 >= cost { text_dim } else { crimson },
+                        0.10,
+                    );
+
+                    // Bottom-right: crisp dock-sized spell name (or live CD countdown)
+                    let bot_txt = if cooling {
+                        format!("{:.1}S", cd)
+                    } else {
+                        truncate_text_to_width(font, meta.dock_short_name(), 8.2, 0.10, r[2] - 31.0)
+                    };
+                    draw_text(
+                        &mut out.text,
+                        &mut out.over,
+                        font,
+                        &bot_txt,
+                        r[0] + 28.0,
+                        r[1] + 18.0,
+                        8.2,
+                        if cooling { amber } else if usable { text_hi } else { text_dim },
+                        0.10,
+                    );
+                }
+            }
+            Some(WheelSlotBinding::UseableItem(resref)) => {
+                let item = state.resolve_item_entry(resref);
+                let cd = ctx.item_cooldown_for_entry(&item.resref, item.kind);
+                let cooling = cd > 0.02;
+                let usable = !ctx.items_blocked && item.count > 0 && !cooling;
+                let ia = if usable { 1.0 } else { 0.34 };
+
+                if let Some(uv) = icon_atlas.and_then(|a| a.resolve_item_uv(&item)) {
+                    push_textured_rect(&mut out.icons, well, uv, [1.0, 1.0, 1.0, ia]);
+                } else {
+                    draw_procedural_item_glyph(
+                        &mut out.over,
+                        item.kind,
+                        (well[0] + 11.0, well[1] + 11.0),
+                        8.5,
+                        ia,
+                    );
+                }
+                if cooling {
+                    let cd_frac = (cd / 1.0).clamp(0.0, 1.0);
+                    let sh = well[3] * cd_frac;
+                    push_rect(&mut out.over, [well[0], well[1] + well[3] - sh, well[2], sh], [0.01, 0.02, 0.04, 0.72]);
+                    push_rect(&mut out.over, [well[0], well[1] + well[3] - sh, well[2], 1.5], amber);
+                }
+
+                // Top-right: button label + live stack count (`X3`/`TECH` emerald or `X0` crimson)
+                draw_text(&mut out.text, &mut out.over, font, slot.label(), r[0] + 28.0, r[1] + 4.5, 8.2, slot_col, 0.14);
+                let qty_str = item.qty_badge();
+                let qw = measure_text(font, &qty_str, 7.6, 0.10);
+                draw_text(
+                    &mut out.text,
                     &mut out.over,
-                    meta,
-                    (well[0] + 11.0, well[1] + 11.0),
-                    8.5,
-                    ia,
+                    font,
+                    &qty_str,
+                    r[0] + r[2] - qw - 3.5,
+                    r[1] + 4.8,
+                    7.6,
+                    if item.count > 0 { emerald } else { crimson },
+                    0.10,
+                );
+
+                // Bottom-right: crisp dock-sized item name (or live CD countdown)
+                let bot_txt = if cooling {
+                    format!("{:.1}S", cd)
+                } else {
+                    truncate_text_to_width(font, &item.dock_short_name, 8.0, 0.10, r[2] - 31.0)
+                };
+                draw_text(
+                    &mut out.text,
+                    &mut out.over,
+                    font,
+                    &bot_txt,
+                    r[0] + 28.0,
+                    r[1] + 18.0,
+                    8.0,
+                    if cooling { amber } else if usable { text_hi } else { text_dim },
+                    0.10,
                 );
             }
-            if cooling {
-                let cd_frac = (cd / meta.base_cooldown_s.max(0.5)).clamp(0.0, 1.0);
-                let sh = well[3] * cd_frac;
-                push_rect(&mut out.over, [well[0], well[1] + well[3] - sh, well[2], sh], [0.01, 0.02, 0.04, 0.72]);
-                push_rect(&mut out.over, [well[0], well[1] + well[3] - sh, well[2], 1.5], amber);
+            None => {
+                // Empty slot: subtle neutral cross + dimmed button tag
+                let cx = well[0] + 11.0;
+                let cy = well[1] + 11.0;
+                push_line(&mut out.over, (cx - 5.0, cy - 5.0), (cx + 5.0, cy + 5.0), 1.6, [0.34, 0.42, 0.46, 0.65]);
+                push_line(&mut out.over, (cx + 5.0, cy - 5.0), (cx - 5.0, cy + 5.0), 1.6, [0.34, 0.42, 0.46, 0.65]);
+                draw_text(
+                    &mut out.text,
+                    &mut out.over,
+                    font,
+                    slot.label(),
+                    r[0] + 28.0,
+                    r[1] + 4.5,
+                    8.2,
+                    [slot_col[0], slot_col[1], slot_col[2], 0.65],
+                    0.14,
+                );
+                draw_text(&mut out.text, &mut out.over, font, "---", r[0] + 28.0, r[1] + 18.0, 8.0, text_dim, 0.14);
             }
-
-            // Top-right: button label + FP cost
-            draw_text(&mut out.text, &mut out.over, font, slot.label(), r[0] + 28.0, r[1] + 4.5, 8.2, slot_col, 0.14);
-            let cost_str = format!("{}", cost.round() as i32);
-            let cw = measure_text(font, &cost_str, 7.6, 0.10);
-            draw_text(
-                &mut out.text,
-                &mut out.over,
-                font,
-                &cost_str,
-                r[0] + r[2] - cw - 3.5,
-                r[1] + 4.8,
-                7.6,
-                if ctx.current_fp + 0.001 >= cost { text_dim } else { crimson },
-                0.10,
-            );
-
-            // Bottom-right: crisp dock-sized spell name (or live CD countdown)
-            let bot_txt = if cooling {
-                format!("{:.1}S", cd)
-            } else {
-                truncate_text_to_width(font, meta.dock_short_name(), 8.2, 0.10, r[2] - 31.0)
-            };
-            draw_text(
-                &mut out.text,
-                &mut out.over,
-                font,
-                &bot_txt,
-                r[0] + 28.0,
-                r[1] + 18.0,
-                8.2,
-                if cooling { amber } else if usable { text_hi } else { text_dim },
-                0.10,
-            );
-        } else {
-            // Empty slot: subtle neutral cross + dimmed button tag
-            let cx = well[0] + 11.0;
-            let cy = well[1] + 11.0;
-            push_line(&mut out.over, (cx - 5.0, cy - 5.0), (cx + 5.0, cy + 5.0), 1.6, [0.34, 0.42, 0.46, 0.65]);
-            push_line(&mut out.over, (cx + 5.0, cy - 5.0), (cx - 5.0, cy + 5.0), 1.6, [0.34, 0.42, 0.46, 0.65]);
-            draw_text(
-                &mut out.text,
-                &mut out.over,
-                font,
-                slot.label(),
-                r[0] + 28.0,
-                r[1] + 4.5,
-                8.2,
-                [slot_col[0], slot_col[1], slot_col[2], 0.65],
-                0.14,
-            );
-            draw_text(&mut out.text, &mut out.over, font, "---", r[0] + 28.0, r[1] + 18.0, 8.0, text_dim, 0.14);
         }
     }
 }
@@ -3197,6 +4708,75 @@ fn split_two_lines(text: &str, max_chars: usize) -> (String, String) {
         l2.push_str("..");
     }
     (l1, l2)
+}
+
+fn draw_procedural_item_glyph(
+    out: &mut Vec<WheelVertex>,
+    kind: UseableItemKind,
+    center: (f32, f32),
+    r: f32,
+    alpha: f32,
+) {
+    let base = kind.accent_rgba();
+    let col = [base[0], base[1], base[2], alpha];
+    let hi = [0.95, 0.99, 1.0, alpha];
+    let (cx, cy) = center;
+    match kind {
+        UseableItemKind::DroidTech => {
+            push_ring(out, center, r * 0.74, 1.8, col, 6);
+            push_line(out, (cx - r * 0.20, cy - r * 0.56), (cx + r * 0.28, cy - r * 0.04), 2.4, hi);
+            push_line(out, (cx + r * 0.28, cy - r * 0.04), (cx - r * 0.26, cy + r * 0.58), 2.4, hi);
+        }
+        UseableItemKind::Medpac => {
+            push_rect(out, [cx - r * 0.24, cy - r * 0.74, r * 0.48, r * 1.48], col);
+            push_rect(out, [cx - r * 0.74, cy - r * 0.24, r * 1.48, r * 0.48], col);
+            push_rect(out, [cx - r * 0.10, cy - r * 0.48, r * 0.20, r * 0.96], hi);
+        }
+        UseableItemKind::RepairKit => {
+            push_ring(out, center, r * 0.62, 2.0, col, 8);
+            push_line(out, (cx - r * 0.55, cy + r * 0.55), (cx + r * 0.55, cy - r * 0.55), 2.4, hi);
+        }
+        UseableItemKind::Antidote => {
+            push_quad(
+                out,
+                (cx - r * 0.36, cy - r * 0.72),
+                (cx + r * 0.36, cy - r * 0.72),
+                (cx + r * 0.54, cy + r * 0.72),
+                (cx - r * 0.54, cy + r * 0.72),
+                col,
+            );
+            push_rect(out, [cx - r * 0.28, cy - r * 0.10, r * 0.56, r * 0.56], hi);
+        }
+        UseableItemKind::Stim => {
+            push_line(out, (cx - r * 0.62, cy + r * 0.62), (cx + r * 0.62, cy - r * 0.62), 3.2, col);
+            push_line(out, (cx - r * 0.20, cy + r * 0.20), (cx + r * 0.45, cy - r * 0.45), 1.4, hi);
+            push_line(out, (cx - r * 0.80, cy + r * 0.80), (cx - r * 0.55, cy + r * 0.55), 1.6, hi);
+        }
+        UseableItemKind::EnergyShield => {
+            push_quad(
+                out,
+                (cx - r * 0.62, cy - r * 0.60),
+                (cx + r * 0.62, cy - r * 0.60),
+                (cx + r * 0.56, cy + r * 0.18),
+                (cx - r * 0.56, cy + r * 0.18),
+                col,
+            );
+            push_tri(out, (cx - r * 0.56, cy + r * 0.18), (cx + r * 0.56, cy + r * 0.18), (cx, cy + r * 0.84), hi);
+        }
+        UseableItemKind::Grenade => {
+            push_disc(out, (cx, cy + r * 0.14), r * 0.62, col, 14);
+            push_rect(out, [cx - r * 0.22, cy - r * 0.76, r * 0.44, r * 0.34], hi);
+            push_ring(out, (cx, cy + r * 0.14), r * 0.34, 1.4, hi, 10);
+        }
+        UseableItemKind::WristRocket => {
+            push_tri(out, (cx + r * 0.82, cy - r * 0.82), (cx + r * 0.10, cy - r * 0.45), (cx + r * 0.45, cy - r * 0.10), hi);
+            push_line(out, (cx - r * 0.70, cy + r * 0.70), (cx + r * 0.55, cy - r * 0.55), 3.0, col);
+        }
+        UseableItemKind::Mine => {
+            push_disc(out, center, r * 0.68, col, 8);
+            push_disc(out, center, r * 0.26, hi, 8);
+        }
+    }
 }
 
 fn draw_procedural_force_glyph(
@@ -3649,13 +5229,63 @@ mod tests {
     }
 
     fn hold_rb_open(fw: &mut ForceWheelState, ctx: &ForceWheelCastContext) {
-        let mut remaining = fw.hold_threshold_secs();
+        let mut remaining = fw.hold_threshold_secs() + 0.01;
         while remaining > 0.0 {
-            let step = remaining.min(0.15);
+            let step = remaining.min(0.20);
             let _ = fw.step_pad(&pad_rb(), step, ctx);
             remaining -= step;
         }
         assert!(fw.is_open(), "wheel must arm open after holding >= hold_threshold_secs");
+    }
+
+    fn sample_useable_items() -> Vec<UseableItemEntry> {
+        vec![
+            UseableItemEntry {
+                resref: "g_i_medeqpmnt01".to_string(),
+                name: "MEDPAC".to_string(),
+                short_name: "MEDPAC".to_string(),
+                dock_short_name: "MEDPAC".to_string(),
+                icon_resref: "ii_medeqpmnt_001".to_string(),
+                kind: UseableItemKind::Medpac,
+                count: 3,
+            },
+            UseableItemEntry {
+                resref: "g_i_adrnaline01".to_string(),
+                name: "ADRENAL ALACRITY".to_string(),
+                short_name: "ALACRIT".to_string(),
+                dock_short_name: "ALACR".to_string(),
+                icon_resref: "ii_adrnaline_001".to_string(),
+                kind: UseableItemKind::Stim,
+                count: 2,
+            },
+            UseableItemEntry {
+                resref: "a_shield_01".to_string(),
+                name: "ENERGY SHIELD".to_string(),
+                short_name: "SHIELD".to_string(),
+                dock_short_name: "SHIELD".to_string(),
+                icon_resref: "ii_frarmbnds_001".to_string(),
+                kind: UseableItemKind::EnergyShield,
+                count: 4,
+            },
+            UseableItemEntry {
+                resref: "g_w_iongren01".to_string(),
+                name: "ION GRENADE".to_string(),
+                short_name: "ION GRN".to_string(),
+                dock_short_name: "ION".to_string(),
+                icon_resref: "iw_iongren_001".to_string(),
+                kind: UseableItemKind::Grenade,
+                count: 2,
+            },
+            UseableItemEntry {
+                resref: "g_i_trapkit02".to_string(),
+                name: "PLASMA MINE".to_string(),
+                short_name: "PLASMA".to_string(),
+                dock_short_name: "MINE".to_string(),
+                icon_resref: "ii_trapkit_003".to_string(),
+                kind: UseableItemKind::Mine,
+                count: 1,
+            },
+        ]
     }
 
     #[test]
@@ -3668,18 +5298,18 @@ mod tests {
         fw.sync_known_powers(&sample_exile_powers());
         let ctx = ForceWheelCastContext::default();
 
-        assert_eq!(RB_HOLD_ARM_THRESHOLD_DEFAULT_MS, 300);
-        assert!((RB_HOLD_ARM_THRESHOLD_S - 0.30).abs() < 1e-6);
-        assert_eq!(fw.hold_threshold_ms(), 300);
-        assert!((fw.hold_threshold_secs() - 0.30).abs() < 1e-6);
+        assert_eq!(RB_HOLD_ARM_THRESHOLD_DEFAULT_MS, 1000);
+        assert_eq!(RB_HOLD_ARM_THRESHOLD_MAX_MS, 2000);
+        assert!((RB_HOLD_ARM_THRESHOLD_S - 1.00).abs() < 1e-6);
+        assert_eq!(fw.hold_threshold_ms(), 1000);
+        assert!((fw.hold_threshold_secs() - 1.00).abs() < 1e-6);
         assert!(!fw.is_open());
         assert!(!fw.is_rb_held());
         assert_eq!(fw.requested_time_scale(), 1.0);
 
-        // Hold for 0.29 s total (< 0.30 s default arm threshold): NO open, NO visible flash, NO slow-mo, NO SFX!
-        let g1 = fw.step_pad(&pad_rb(), 0.15, &ctx);
-        let g2 = fw.step_pad(&pad_rb(), 0.14, &ctx); // 0.29 s < 0.30 s!
-        for grace in [&g1, &g2] {
+        // Hold for 0.99 s total (< 1.00 s default arm threshold): NO open, NO visible flash, NO slow-mo, NO SFX!
+        for step_s in [0.20f32, 0.20, 0.20, 0.20, 0.19] {
+            let grace = fw.step_pad(&pad_rb(), step_s, &ctx);
             assert!(fw.is_rb_held());
             assert!(!fw.is_open());
             assert!(!fw.is_visible());
@@ -3689,12 +5319,14 @@ mod tests {
             assert!(grace.sfx.is_empty());
         }
 
-        // Cross the 0.30 s arm threshold (+0.01 s -> 0.30 s) -> opens wheel, requests 0.20x slow-mo, plays gui_open
+        // Cross the 1.00 s arm threshold (+0.01 s -> 1.00 s) -> opens wheel, requests 0.20x slow-mo, plays gui_open
         let armed = fw.step_pad(&pad_rb(), 0.01, &ctx);
         assert!(fw.is_open());
         assert!(armed.consumed_pad);
         assert!((armed.time_scale - FORCE_WHEEL_TIME_SCALE).abs() < 1e-5);
-        assert!(armed.actions.contains(&ForceWheelAction::Opened { page: ForceWheelPage::Attack }));
+        assert!(armed.actions.contains(&ForceWheelAction::Opened {
+            page: ForceWheelPage::ForceAttack,
+        }));
         assert!(armed.sfx.contains(&ForceWheelSfx::Open));
         assert_eq!(fw.highlighted_wedge(), None, "must start neutral for zero-accident quick-cast");
 
@@ -3716,47 +5348,63 @@ mod tests {
     }
 
     #[test]
-    fn dpad_left_right_swaps_attack_and_buff_debuff_and_deduplicates_highest_tier() {
+    fn dpad_left_right_cycles_three_menus_and_deduplicates_highest_tier() {
         let mut fw = ForceWheelState::new();
         fw.set_hold_threshold_ms(RB_HOLD_ARM_THRESHOLD_DEFAULT_MS);
         fw.sync_known_powers(&sample_exile_powers());
+        fw.sync_useable_items(&sample_useable_items());
         let ctx = ForceWheelCastContext::default();
 
         // Verify highest-tier deduplication & passive/dialog exclusion
-        let atk = fw.wedges_for_page(ForceWheelPage::Attack);
-        assert_eq!(atk, &[26, 35, 9, 15, 49, 12], "Attack page must keep highest tier per chain only");
-        let buf = fw.wedges_for_page(ForceWheelPage::BuffDebuff);
+        let atk = fw.wedges_for_page(ForceWheelPage::ForceAttack);
+        assert_eq!(atk, &[26, 35, 9, 15, 49, 12], "ForceAttack page must keep highest tier per chain only");
+        let sup = fw.wedges_for_page(ForceWheelPage::ForceSupport);
         assert_eq!(
-            buf,
+            sup,
             &[37, 28, 33, 24, 42, 29, 16, 7, 48, 176],
-            "Buff/Debuff page must keep highest tier per chain and exclude passives/dialog powers"
+            "ForceSupport page must keep highest tier per chain and exclude passives/dialog powers"
         );
         for &excluded in &[6u16, 14, 156, 162, 163, 178, 179, 270] {
-            assert!(!atk.contains(&excluded) && !buf.contains(&excluded));
+            assert!(!atk.contains(&excluded) && !sup.contains(&excluded));
         }
+        assert_eq!(fw.item_wedges().len(), 5);
 
-        // Hold RB past threshold (0.30 s) then press D-Pad Right -> swaps to BuffDebuff while preserving neutral highlight!
+        // Hold RB past threshold (1.00 s) then cycle D-Pad Right: ForceAttack -> ForceSupport -> UseableItems -> ForceAttack
         hold_rb_open(&mut fw, &ctx);
-        assert_eq!(fw.active_page(), ForceWheelPage::Attack);
+        assert_eq!(fw.active_page(), ForceWheelPage::ForceAttack);
 
         let mut right_frame = pad_rb();
         right_frame.hat = Some(90);
         let swap1 = fw.step_pad(&right_frame, 0.05, &ctx);
         assert!(fw.is_open());
-        assert_eq!(fw.active_page(), ForceWheelPage::BuffDebuff);
+        assert_eq!(fw.active_page(), ForceWheelPage::ForceSupport);
         assert_eq!(fw.highlighted_wedge(), None, "neutral stick must remain None after page swap");
-        assert!(swap1.actions.contains(&ForceWheelAction::PageSwapped { page: ForceWheelPage::BuffDebuff }));
+        assert!(swap1.actions.contains(&ForceWheelAction::PageSwapped {
+            page: ForceWheelPage::ForceSupport,
+        }));
         assert!(swap1.sfx.contains(&ForceWheelSfx::PageSwap));
 
-        // Release hat, then press D-Pad Left -> swaps back to Attack while keeping neutral!
+        let _ = fw.step_pad(&pad_rb(), 0.05, &ctx);
+        let swap2 = fw.step_pad(&right_frame, 0.05, &ctx);
+        assert_eq!(fw.active_page(), ForceWheelPage::UseableItems);
+        assert_eq!(fw.highlighted_wedge(), None);
+        assert!(swap2.actions.contains(&ForceWheelAction::PageSwapped {
+            page: ForceWheelPage::UseableItems,
+        }));
+
+        let _ = fw.step_pad(&pad_rb(), 0.05, &ctx);
+        let swap3 = fw.step_pad(&right_frame, 0.05, &ctx);
+        assert_eq!(fw.active_page(), ForceWheelPage::ForceAttack);
+
+        // D-Pad Left from ForceAttack jumps straight to UseableItems in 1 tap!
         let _ = fw.step_pad(&pad_rb(), 0.05, &ctx);
         let mut left_frame = pad_rb();
         left_frame.hat = Some(270);
-        let swap2 = fw.step_pad(&left_frame, 0.05, &ctx);
-        assert_eq!(fw.active_page(), ForceWheelPage::Attack);
+        let swap_left = fw.step_pad(&left_frame, 0.05, &ctx);
+        assert_eq!(fw.active_page(), ForceWheelPage::UseableItems);
         assert_eq!(fw.highlighted_wedge(), None);
-        assert!(swap2.actions.contains(&ForceWheelAction::PageSwapped { page: ForceWheelPage::Attack }));
-        assert!(swap2.sfx.contains(&ForceWheelSfx::PageSwap));
+        assert!(swap3.sfx.contains(&ForceWheelSfx::PageSwap));
+        assert!(swap_left.sfx.contains(&ForceWheelSfx::PageSwap));
     }
 
     #[test]
@@ -3765,22 +5413,29 @@ mod tests {
         fw.set_hold_threshold_ms(RB_HOLD_ARM_THRESHOLD_DEFAULT_MS);
         fw.sync_known_powers(&sample_exile_powers());
         let ctx = ForceWheelCastContext::default();
-        let initial = fw.prepared_slots();
-        assert_eq!(initial[PreparedSlot::X.index()], Some(35)); // Force Lightning
+        let initial = fw.prepared_bindings().clone();
+        assert_eq!(
+            initial[PreparedSlot::X.index()],
+            Some(WheelSlotBinding::ForcePower(35))
+        );
 
-        // 1. Neutral stick: Hold RB open, swap Attack -> BuffDebuff with D-Pad Right, then tap X!
+        // 1. Neutral stick: Hold RB open, swap ForceAttack -> ForceSupport with D-Pad Right, then tap X!
         //    MUST instant quick-cast X (Force Lightning 35) and NEVER overwrite X with Master Speed (37)!
         hold_rb_open(&mut fw, &ctx);
         let mut right_frame = pad_rb();
         right_frame.hat = Some(90);
         let _ = fw.step_pad(&right_frame, 0.05, &ctx);
-        assert_eq!(fw.active_page(), ForceWheelPage::BuffDebuff);
+        assert_eq!(fw.active_page(), ForceWheelPage::ForceSupport);
         assert_eq!(fw.highlighted_wedge(), None);
 
         let mut cast_x = pad_rb();
         cast_x.buttons |= 1 << pad_btn::X;
         let cast_out = fw.step_pad(&cast_x, 0.05, &ctx);
-        assert_eq!(fw.prepared_slots(), initial, "neutral page swap + X must NEVER overwrite binding");
+        assert_eq!(
+            fw.prepared_bindings(),
+            &initial,
+            "neutral page swap + X must NEVER overwrite binding"
+        );
         assert!(cast_out.actions.iter().any(|a| matches!(
             a,
             ForceWheelAction::CastPrepared {
@@ -3790,8 +5445,8 @@ mod tests {
             }
         )));
 
-        // 2. Explicitly highlighted wedge on BuffDebuff (10 wedges -> highlight wedge 9 = Force Sight 176),
-        //    then swap back to Attack (6 wedges) -> MUST clamp Some(9) -> Some(5) (Disable Droid 12)!
+        // 2. Explicitly highlighted wedge on ForceSupport (10 wedges -> highlight wedge 9 = Force Sight 176),
+        //    then swap back to ForceAttack (6 wedges) -> MUST clamp Some(9) -> Some(5) (Disable Droid 12)!
         let _ = fw.step_pad(&pad_rb(), 0.05, &ctx);
         let mut up_frame = pad_rb();
         up_frame.hat = Some(0); // D-Pad Up from None selects last wedge (index 9)
@@ -3803,13 +5458,13 @@ mod tests {
         let mut left_frame = pad_rb();
         left_frame.hat = Some(270);
         let clamped_swap = fw.step_pad(&left_frame, 0.05, &ctx);
-        assert_eq!(fw.active_page(), ForceWheelPage::Attack);
+        assert_eq!(fw.active_page(), ForceWheelPage::ForceAttack);
         assert_eq!(fw.highlighted_wedge(), Some(5), "explicit highlight must clamp to new page len - 1");
         assert_eq!(fw.highlighted_spell(), Some(12));
         assert!(clamped_swap.actions.contains(&ForceWheelAction::HighlightChanged {
-            page: ForceWheelPage::Attack,
+            page: ForceWheelPage::ForceAttack,
             wedge_index: Some(5),
-            spell_id: Some(12),
+            binding: Some(WheelSlotBinding::ForcePower(12)),
         }));
     }
 
@@ -3878,33 +5533,30 @@ mod tests {
         fw.sync_known_powers(&sample_exile_powers());
         let ctx = ForceWheelCastContext::default();
 
-        // 1. Brief RB tap (0.29 s < 0.30 s default, even while panning Right Stick!):
+        // 1. Brief RB tap (0.99 s < 1.00 s default, even while panning Right Stick!):
         //    ZERO open, ZERO bloom, ZERO 0.20x slow-mo, ZERO gui_open/gui_close/gui_click SFX!
         let mut rb_pan = pad_rb();
         rb_pan.right = (0.85, 0.10);
-        let tap1 = fw.step_pad(&rb_pan, 0.15, &ctx);
-        assert!(!fw.is_open() && !fw.is_visible());
-        assert_eq!(tap1.time_scale, 1.0);
-        assert!(tap1.sfx.is_empty());
-
-        let tap2 = fw.step_pad(&rb_pan, 0.14, &ctx); // 0.29 s < 0.30 s
-        assert!(!fw.is_open() && !fw.is_visible());
-        assert_eq!(tap2.time_scale, 1.0);
-        assert!(tap2.sfx.is_empty());
-        assert_eq!(fw.highlighted_wedge(), None, "camera pan before 0.30 s must not highlight wedges");
+        for step_s in [0.20f32, 0.20, 0.20, 0.20, 0.19] {
+            let tap = fw.step_pad(&rb_pan, step_s, &ctx);
+            assert!(!fw.is_open() && !fw.is_visible());
+            assert_eq!(tap.time_scale, 1.0);
+            assert!(tap.sfx.is_empty());
+        }
+        assert_eq!(fw.highlighted_wedge(), None, "camera pan before 1.00 s must not highlight wedges");
 
         let tap_rel = fw.step_pad(&PadFrame::default(), 0.02, &ctx);
         assert_eq!(tap_rel.actions, vec![ForceWheelAction::QuickTapNextTarget]);
         assert!(tap_rel.sfx.is_empty(), "quick target tap must emit zero gui_open/gui_close SFX");
         assert_eq!(tap_rel.time_scale, 1.0);
 
-        // 2. Fast muscle-memory RB + X quick-cast during < 0.30 s grace window (even while panning camera):
+        // 2. Fast muscle-memory RB + X quick-cast during < 1.00 s grace window (even while panning camera):
         //    Instantly casts X with ZERO wheel flash, ZERO 0.20x lurch, ZERO gui_open/gui_close SFX,
         //    and releasing RB does NOT fire QuickTapNextTarget!
         let _ = fw.step_pad(&rb_pan, 0.10, &ctx);
         let mut fast_cast = rb_pan;
         fast_cast.buttons |= 1 << pad_btn::X;
-        let cast_out = fw.step_pad(&fast_cast, 0.10, &ctx); // 0.20 s < 0.30 s
+        let cast_out = fw.step_pad(&fast_cast, 0.10, &ctx); // 0.20 s < 1.00 s
         assert!(!fw.is_open() && !fw.is_visible());
         assert_eq!(cast_out.time_scale, 1.0);
         assert!(cast_out.actions.iter().any(|a| matches!(
@@ -3928,83 +5580,83 @@ mod tests {
         set_live_rb_hold_threshold_ms(RB_HOLD_ARM_THRESHOLD_DEFAULT_MS);
 
         // Preset stepping forward & backward + normalization + pure-ASCII labels
-        assert_eq!(RB_WHEEL_HOLD_PRESETS_MS, [100, 150, 200, 300, 400, 500]);
-        assert_eq!(rb_hold_label(300), "0.30s (Default)");
-        assert_eq!(rb_hold_label(150), "0.15s");
-        assert_eq!(rb_hold_label(500), "0.50s");
+        assert_eq!(RB_WHEEL_HOLD_PRESETS_MS, [250, 500, 750, 1000, 1250, 1500]);
+        assert_eq!(rb_hold_label(1000), "1.00s (Default)");
+        assert_eq!(rb_hold_label(250), "0.25s");
+        assert_eq!(rb_hold_label(1500), "1.50s");
         for &ms in &RB_WHEEL_HOLD_PRESETS_MS {
             assert!(rb_hold_label(ms).is_ascii());
         }
-        assert_eq!(normalize_rb_hold_ms(0), 300);
-        assert_eq!(normalize_rb_hold_ms(-200), 300);
+        assert_eq!(normalize_rb_hold_ms(0), 1000);
+        assert_eq!(normalize_rb_hold_ms(-200), 1000);
         assert_eq!(normalize_rb_hold_ms(10), 50);
-        assert_eq!(normalize_rb_hold_ms(250), 250);
-        assert_eq!(normalize_rb_hold_ms(2500), 1000);
+        assert_eq!(normalize_rb_hold_ms(450), 450);
+        assert_eq!(normalize_rb_hold_ms(5000), 2000);
 
-        let mut cur = 300;
+        let mut cur = 1000;
         let mut fwd = Vec::new();
         for _ in 0..6 {
             cur = step_rb_hold_ms(cur, true);
             fwd.push(cur);
         }
-        assert_eq!(fwd, vec![400, 500, 100, 150, 200, 300]);
+        assert_eq!(fwd, vec![1250, 1500, 250, 500, 750, 1000]);
         let mut rev = Vec::new();
         for _ in 0..6 {
             cur = step_rb_hold_ms(cur, false);
             rev.push(cur);
         }
-        assert_eq!(rev, vec![200, 150, 100, 500, 400, 300]);
+        assert_eq!(rev, vec![750, 500, 250, 1500, 1250, 1000]);
 
-        // Live setting change (without recreating ForceWheelState!): 0.15 s then 0.50 s
+        // Live setting change (without recreating ForceWheelState!): 0.25 s then 1.50 s
         let mut fw = ForceWheelState::new();
         fw.sync_known_powers(&sample_exile_powers());
         let ctx = ForceWheelCastContext::default();
 
-        // 1. Live custom setting = 0.15 s (150 ms): 0.14 s stays closed, 0.15 s opens cleanly!
-        set_live_rb_hold_threshold_ms(150);
-        assert_eq!(fw.hold_threshold_ms(), 150);
-        let pre15 = fw.step_pad(&pad_rb(), 0.14, &ctx);
+        // 1. Live custom setting = 0.25 s (250 ms): 0.24 s stays closed, 0.25 s opens cleanly!
+        set_live_rb_hold_threshold_ms(250);
+        assert_eq!(fw.hold_threshold_ms(), 250);
+        let pre25 = fw.step_pad(&pad_rb(), 0.24, &ctx);
         assert!(!fw.is_open() && !fw.is_visible());
-        assert_eq!(pre15.time_scale, 1.0);
-        assert!(pre15.sfx.is_empty());
+        assert_eq!(pre25.time_scale, 1.0);
+        assert!(pre25.sfx.is_empty());
 
-        let open15 = fw.step_pad(&pad_rb(), 0.01, &ctx);
+        let open25 = fw.step_pad(&pad_rb(), 0.01, &ctx);
         assert!(fw.is_open());
-        assert!((open15.time_scale - FORCE_WHEEL_TIME_SCALE).abs() < 1e-5);
-        assert!(open15.sfx.contains(&ForceWheelSfx::Open));
+        assert!((open25.time_scale - FORCE_WHEEL_TIME_SCALE).abs() < 1e-5);
+        assert!(open25.sfx.contains(&ForceWheelSfx::Open));
         let _ = fw.step_pad(&PadFrame::default(), 0.05, &ctx);
         assert!(!fw.is_open());
 
-        // 2. Live custom setting = 0.50 s (500 ms) on SAME instance: 0.49 s stays closed, 0.50 s opens cleanly!
-        set_live_rb_hold_threshold_ms(500);
-        assert_eq!(fw.hold_threshold_ms(), 500);
-        let _ = fw.step_pad(&pad_rb(), 0.20, &ctx);
-        let _ = fw.step_pad(&pad_rb(), 0.20, &ctx);
-        let pre50 = fw.step_pad(&pad_rb(), 0.09, &ctx); // 0.49 s < 0.50 s
-        assert!(!fw.is_open() && !fw.is_visible());
-        assert_eq!(pre50.time_scale, 1.0);
-        assert!(pre50.sfx.is_empty());
-
-        let open50 = fw.step_pad(&pad_rb(), 0.01, &ctx); // 0.50 s >= 0.50 s
+        // 2. Live custom setting = 1.50 s (1500 ms) on SAME instance: 1.49 s stays closed, 1.50 s opens cleanly!
+        set_live_rb_hold_threshold_ms(1500);
+        assert_eq!(fw.hold_threshold_ms(), 1500);
+        for step_s in [0.20f32, 0.20, 0.20, 0.20, 0.20, 0.20, 0.20, 0.09] {
+            let pre = fw.step_pad(&pad_rb(), step_s, &ctx);
+            assert!(!fw.is_open() && !fw.is_visible());
+            assert_eq!(pre.time_scale, 1.0);
+            assert!(pre.sfx.is_empty());
+        }
+        let open150 = fw.step_pad(&pad_rb(), 0.01, &ctx); // 1.50 s >= 1.50 s
         assert!(fw.is_open());
-        assert!((open50.time_scale - FORCE_WHEEL_TIME_SCALE).abs() < 1e-5);
-        assert!(open50.sfx.contains(&ForceWheelSfx::Open));
+        assert!((open150.time_scale - FORCE_WHEEL_TIME_SCALE).abs() < 1e-5);
+        assert!(open150.sfx.contains(&ForceWheelSfx::Open));
 
-        // 3. Releasing at 0.45 s under 0.50 s setting emits silent QuickTapNextTarget with zero SFX
+        // 3. Releasing at 1.20 s under 1.50 s setting emits silent QuickTapNextTarget with zero SFX
         let _ = fw.step_pad(&PadFrame::default(), 0.15, &ctx);
-        let _ = fw.step_pad(&pad_rb(), 0.20, &ctx);
-        let _ = fw.step_pad(&pad_rb(), 0.25, &ctx); // 0.45 s < 0.50 s
+        for _ in 0..6 {
+            let _ = fw.step_pad(&pad_rb(), 0.20, &ctx); // 1.20 s < 1.50 s
+        }
         assert!(!fw.is_open());
-        let tap50 = fw.step_pad(&PadFrame::default(), 0.02, &ctx);
-        assert_eq!(tap50.actions, vec![ForceWheelAction::QuickTapNextTarget]);
-        assert!(tap50.sfx.is_empty());
-        assert_eq!(tap50.time_scale, 1.0);
+        let tap150 = fw.step_pad(&PadFrame::default(), 0.02, &ctx);
+        assert_eq!(tap150.actions, vec![ForceWheelAction::QuickTapNextTarget]);
+        assert!(tap150.sfx.is_empty());
+        assert_eq!(tap150.time_scale, 1.0);
 
-        // 4. Per-instance override takes precedence over live global setting and clears cleanly
-        fw.set_hold_threshold_secs(0.20);
-        assert_eq!(fw.hold_threshold_ms(), 200);
+        // 4. Per-instance override takes precedence over live global setting and clears cleanly (up to 2.00 s)
+        fw.set_hold_threshold_secs(2.00);
+        assert_eq!(fw.hold_threshold_ms(), 2000);
         fw.clear_hold_threshold_override();
-        assert_eq!(fw.hold_threshold_ms(), 500);
+        assert_eq!(fw.hold_threshold_ms(), 1500);
     }
 
     #[test]
@@ -4015,24 +5667,25 @@ mod tests {
         let ctx = ForceWheelCastContext::default();
 
         // Smart auto-fill populated all 6 slots (X, A, B, LT, RT, Y)
-        let before = fw.prepared_slots();
+        let before = fw.prepared_bindings().clone();
         assert!(before.iter().all(Option::is_some), "auto-fill should populate all 6 buttons");
-        assert_eq!(before[PreparedSlot::X.index()], Some(35)); // Force Lightning
-        assert_eq!(before[PreparedSlot::Y.index()], Some(26)); // Force Wave
+        assert_eq!(before[PreparedSlot::X.index()], Some(WheelSlotBinding::ForcePower(35)));
+        assert_eq!(before[PreparedSlot::Y.index()], Some(WheelSlotBinding::ForcePower(26)));
 
         // Hold RB open while sprinting with Left Stick AND slight Right Stick drift (< 0.38 deadzone)
         let mut run_and_cast = pad_rb();
         run_and_cast.left = (0.95, 0.90);
         run_and_cast.right = (0.20, 0.20); // mag ~0.283 < 0.38 deadzone!
-        let _ = fw.step_pad(&run_and_cast, 0.15, &ctx);
-        let _ = fw.step_pad(&run_and_cast, 0.15, &ctx);
+        for _ in 0..6 {
+            let _ = fw.step_pad(&run_and_cast, 0.20, &ctx);
+        }
         assert!(fw.is_open());
         assert_eq!(fw.highlighted_wedge(), None, "Left stick & sub-deadzone right stick must stay neutral");
 
         // Tap X while running -> MUST INSTANT QUICK-CAST, NEVER overwrite binding!
         run_and_cast.buttons |= 1 << pad_btn::X;
         let cast_out = fw.step_pad(&run_and_cast, 0.05, &ctx);
-        assert_eq!(fw.prepared_slots(), before);
+        assert_eq!(fw.prepared_bindings(), &before);
         assert!(cast_out.actions.iter().any(|a| matches!(
             a,
             ForceWheelAction::CastPrepared {
@@ -4070,10 +5723,16 @@ mod tests {
         let ctx = ForceWheelCastContext::default();
 
         // Initial auto-fill: X = 35 (Lightning), Y = 26 (Force Wave)
-        assert_eq!(fw.prepared_slots()[PreparedSlot::X.index()], Some(35));
-        assert_eq!(fw.prepared_slots()[PreparedSlot::Y.index()], Some(26));
+        assert_eq!(
+            fw.prepared_bindings()[PreparedSlot::X.index()],
+            Some(WheelSlotBinding::ForcePower(35))
+        );
+        assert_eq!(
+            fw.prepared_bindings()[PreparedSlot::Y.index()],
+            Some(WheelSlotBinding::ForcePower(26))
+        );
 
-        // Open wheel on Attack (6 wedges: [26, 35, 9, 15, 49, 12], wedge 0 = 26 at 12 o'clock)
+        // Open wheel on ForceAttack (6 wedges: [26, 35, 9, 15, 49, 12], wedge 0 = 26 at 12 o'clock)
         hold_rb_open(&mut fw, &ctx);
 
         // Tilt Right Stick straight UP (right.1 = +0.90 -> screen dy = -0.90 -> wedge 0 = Force Wave 26!)
@@ -4091,16 +5750,22 @@ mod tests {
         let assign_out = fw.step_pad(&press_x, 0.05, &ctx);
 
         // Force Wave (26) moved onto X, and Lightning (35) swapped cleanly onto Y (zero duplicates!)
-        assert_eq!(fw.prepared_slots()[PreparedSlot::X.index()], Some(26));
-        assert_eq!(fw.prepared_slots()[PreparedSlot::Y.index()], Some(35));
+        assert_eq!(
+            fw.prepared_bindings()[PreparedSlot::X.index()],
+            Some(WheelSlotBinding::ForcePower(26))
+        );
+        assert_eq!(
+            fw.prepared_bindings()[PreparedSlot::Y.index()],
+            Some(WheelSlotBinding::ForcePower(35))
+        );
         assert!(assign_out.actions.contains(&ForceWheelAction::Assigned {
             slot: PreparedSlot::X,
-            spell_id: 26,
+            binding: WheelSlotBinding::ForcePower(26),
             swapped_from: Some(PreparedSlot::Y),
         }));
         assert!(assign_out.sfx.contains(&ForceWheelSfx::Assign));
 
-        // Also test LT & RT live assignment: D-Pad Down steps from wedge 0 -> wedge 1 -> ... -> wedge 4 (Throw Saber 49)
+        // Also test LT & RT live assignment: D-Pad Down steps from wedge 0 -> wedge 4 (Throw Saber 49)
         let _ = fw.step_pad(&pad_rb(), 0.05, &ctx);
         for _ in 0..4 {
             let mut down = pad_rb();
@@ -4112,12 +5777,341 @@ mod tests {
         let mut press_lt = pad_rb();
         press_lt.triggers.0 = 0.90;
         let lt_out = fw.step_pad(&press_lt, 0.05, &ctx);
-        assert_eq!(fw.prepared_slots()[PreparedSlot::Lt.index()], Some(49));
+        assert_eq!(
+            fw.prepared_bindings()[PreparedSlot::Lt.index()],
+            Some(WheelSlotBinding::ForcePower(49))
+        );
         assert!(lt_out.actions.contains(&ForceWheelAction::Assigned {
             slot: PreparedSlot::Lt,
-            spell_id: 49,
+            binding: WheelSlotBinding::ForcePower(49),
             swapped_from: None,
         }));
+    }
+
+    #[test]
+    fn useable_items_mixed_binding_consumption_out_of_stock_and_reloot_restore() {
+        let mut fw = ForceWheelState::new();
+        fw.set_hold_threshold_ms(RB_HOLD_ARM_THRESHOLD_DEFAULT_MS);
+        fw.sync_known_powers(&sample_exile_powers());
+        fw.sync_useable_items(&sample_useable_items());
+        let ctx = ForceWheelCastContext::default();
+
+        // Hold RB open -> D-Pad Left straight to UseableItems page!
+        hold_rb_open(&mut fw, &ctx);
+        let mut left = pad_rb();
+        left.hat = Some(270);
+        let _ = fw.step_pad(&left, 0.05, &ctx);
+        assert_eq!(fw.active_page(), ForceWheelPage::UseableItems);
+
+        // Aim straight UP -> wedge 0 = Medpac (`g_i_medeqpmnt01`, x3) and bind to LT!
+        let mut aim_top = pad_rb();
+        aim_top.right = (0.0, 0.92);
+        let _ = fw.step_pad(&aim_top, 0.05, &ctx);
+        assert_eq!(
+            fw.highlighted_binding(),
+            Some(WheelSlotBinding::UseableItem("g_i_medeqpmnt01".to_string()))
+        );
+        let mut bind_lt = pad_rb();
+        bind_lt.triggers.0 = 0.90;
+        let b_out = fw.step_pad(&bind_lt, 0.05, &ctx);
+        assert!(b_out.actions.contains(&ForceWheelAction::Assigned {
+            slot: PreparedSlot::Lt,
+            binding: WheelSlotBinding::UseableItem("g_i_medeqpmnt01".to_string()),
+            swapped_from: None,
+        }));
+        assert_eq!(
+            fw.prepared_bindings()[PreparedSlot::Lt.index()],
+            Some(WheelSlotBinding::UseableItem("g_i_medeqpmnt01".to_string()))
+        );
+        // X still holds Force Lightning (35) -> true mixed Force + Item loadout!
+        assert_eq!(
+            fw.prepared_bindings()[PreparedSlot::X.index()],
+            Some(WheelSlotBinding::ForcePower(35))
+        );
+
+        // Release RB, then fast-tap RB + LT 3 times to consume all 3 Medpacs (x3 -> x2 -> x1 -> x0)!
+        let _ = fw.step_pad(&PadFrame::default(), 0.05, &ctx);
+        for expect_rem in [2u32, 1, 0] {
+            let _ = fw.step_pad(&pad_rb(), 0.05, &ctx);
+            let mut use_lt = pad_rb();
+            use_lt.triggers.0 = 0.90;
+            let use_out = fw.step_pad(&use_lt, 0.05, &ctx);
+            assert!(
+                use_out.actions.contains(&ForceWheelAction::UsePreparedItem {
+                    slot: PreparedSlot::Lt,
+                    resref: "g_i_medeqpmnt01".to_string(),
+                    kind: UseableItemKind::Medpac,
+                    remaining_after: expect_rem,
+                }),
+                "expected UsePreparedItem with remaining_after={expect_rem}, got {:?}",
+                use_out.actions
+            );
+            assert!(use_out.sfx.contains(&ForceWheelSfx::Cast));
+            assert!(!use_out.sfx.contains(&ForceWheelSfx::ForceChannel));
+            assert_eq!(fw.resolve_item_count("g_i_medeqpmnt01"), expect_rem);
+            let _ = fw.step_pad(&PadFrame::default(), 0.05, &ctx);
+        }
+
+        // Sync empty Medpac inventory -> binding MUST remain intact on LT at x0!
+        let remaining_items: Vec<UseableItemEntry> = sample_useable_items()
+            .into_iter()
+            .filter(|i| i.resref != "g_i_medeqpmnt01")
+            .collect();
+        fw.sync_useable_items(&remaining_items);
+        assert_eq!(
+            fw.prepared_bindings()[PreparedSlot::Lt.index()],
+            Some(WheelSlotBinding::UseableItem("g_i_medeqpmnt01".to_string())),
+            "out-of-stock item must NOT lose its hotkey binding"
+        );
+        assert_eq!(fw.resolve_item_count("g_i_medeqpmnt01"), 0);
+
+        // Trying RB + LT at x0 gracefully denies with ItemOutOfStock + gui_error without unbinding!
+        let _ = fw.step_pad(&pad_rb(), 0.05, &ctx);
+        let mut use_lt = pad_rb();
+        use_lt.triggers.0 = 0.90;
+        let denied = fw.step_pad(&use_lt, 0.05, &ctx);
+        assert!(denied.actions.contains(&ForceWheelAction::CastDenied {
+            slot: PreparedSlot::Lt,
+            binding: Some(WheelSlotBinding::UseableItem("g_i_medeqpmnt01".to_string())),
+            reason: CastDenyReason::ItemOutOfStock,
+        }));
+        assert!(denied.sfx.contains(&ForceWheelSfx::Error));
+        assert_eq!(
+            fw.prepared_bindings()[PreparedSlot::Lt.index()],
+            Some(WheelSlotBinding::UseableItem("g_i_medeqpmnt01".to_string()))
+        );
+        let _ = fw.step_pad(&PadFrame::default(), 0.05, &ctx);
+
+        // Loot 2 more Medpacs later -> LT immediately wakes back up at x2 and fires cleanly!
+        fw.sync_useable_items(&sample_useable_items());
+        assert_eq!(fw.resolve_item_count("g_i_medeqpmnt01"), 3);
+        let _ = fw.step_pad(&pad_rb(), 0.05, &ctx);
+        let reloot_use = fw.step_pad(&use_lt, 0.05, &ctx);
+        assert!(reloot_use.actions.contains(&ForceWheelAction::UsePreparedItem {
+            slot: PreparedSlot::Lt,
+            resref: "g_i_medeqpmnt01".to_string(),
+            kind: UseableItemKind::Medpac,
+            remaining_after: 2,
+        }));
+    }
+
+    #[test]
+    fn non_jedi_companion_defaults_to_useable_items_and_activates_with_force_blocked() {
+        let mut fw = ForceWheelState::new();
+        fw.set_hold_threshold_ms(RB_HOLD_ARM_THRESHOLD_DEFAULT_MS);
+        // Non-Force companion (e.g. Atton / Bao-Dur / Mira / HK-47 / T3-M4 / Mandalore / G0-T0): 0 Force powers!
+        fw.sync_known_powers(&[]);
+        fw.sync_useable_items(&sample_useable_items());
+
+        assert!(!fw.has_force_powers());
+        assert!(fw.has_any_wedges());
+        assert_eq!(fw.active_page(), ForceWheelPage::UseableItems);
+        // Auto-fill populated ergonomic item slots (LT=Medpac, B=Shield, A=Stim, X=Grenade, RT=Mine)
+        assert_eq!(
+            fw.prepared_bindings()[PreparedSlot::Lt.index()],
+            Some(WheelSlotBinding::UseableItem("g_i_medeqpmnt01".to_string()))
+        );
+        assert_eq!(
+            fw.prepared_bindings()[PreparedSlot::B.index()],
+            Some(WheelSlotBinding::UseableItem("a_shield_01".to_string()))
+        );
+        assert_eq!(
+            fw.prepared_bindings()[PreparedSlot::X.index()],
+            Some(WheelSlotBinding::UseableItem("g_w_iongren01".to_string()))
+        );
+
+        let ctx = ForceWheelCastContext {
+            current_fp: 0.0,
+            max_fp: 0.0,
+            force_blocked: true, // Non-Jedi cannot cast Force powers, but CAN use items!
+            items_blocked: false,
+            ..ForceWheelCastContext::default()
+        };
+
+        // Hold RB open -> opens straight onto UseableItems, and D-Pad Left/Right stays on UseableItems!
+        hold_rb_open(&mut fw, &ctx);
+        assert_eq!(fw.active_page(), ForceWheelPage::UseableItems);
+        let mut right = pad_rb();
+        right.hat = Some(90);
+        let _ = fw.step_pad(&right, 0.05, &ctx);
+        assert_eq!(
+            fw.active_page(),
+            ForceWheelPage::UseableItems,
+            "non-Jedi companion must not flip onto empty Force pages"
+        );
+
+        // Press B -> activates Energy Shield even though force_blocked == true!
+        let mut use_b = pad_rb();
+        use_b.buttons |= 1 << pad_btn::B;
+        let shield_out = fw.step_pad(&use_b, 0.05, &ctx);
+        assert!(shield_out.actions.contains(&ForceWheelAction::UsePreparedItem {
+            slot: PreparedSlot::B,
+            resref: "a_shield_01".to_string(),
+            kind: UseableItemKind::EnergyShield,
+            remaining_after: 3,
+        }));
+
+        // Compact dock & wheel overlay render cleanly with finite vertices for non-Jedi companions!
+        let mut bufs = WheelDrawBuffers::default();
+        draw_compact_prepared_dock(&fw, &ctx, COMPACT_DOCK_DEFAULT_ORIGIN, None, None, &mut bufs);
+        draw_force_wheel_overlay(&fw, &ctx, None, None, &mut bufs);
+        assert!(bufs.total_vertices() > 1000);
+        for v in bufs.under.iter().chain(&bufs.icons).chain(&bufs.over).chain(&bufs.text) {
+            assert!(v.pos[0].is_finite() && v.pos[1].is_finite());
+        }
+    }
+
+    #[test]
+    fn droid_tech_unlimited_per_resref_cooldown_and_canonical_autofill() {
+        let mut fw = ForceWheelState::new();
+        fw.set_hold_threshold_ms(RB_HOLD_ARM_THRESHOLD_DEFAULT_MS);
+        let droid_items = vec![
+            UseableItemEntry {
+                resref: "pr_droid_tech_0".to_string(),
+                name: "SHOCK ARM (ION STUN)".to_string(),
+                short_name: "SHOCK ARM".to_string(),
+                dock_short_name: "SHOCK".to_string(),
+                icon_resref: "ii_drdutldev_002".to_string(),
+                kind: UseableItemKind::DroidTech,
+                count: UNLIMITED_ITEM_COUNT,
+            },
+            UseableItemEntry {
+                resref: "pr_droid_tech_1".to_string(),
+                name: "FLAMETHROWER (BURN)".to_string(),
+                short_name: "FLAME".to_string(),
+                dock_short_name: "FLAME".to_string(),
+                icon_resref: "ii_drdutldev_003".to_string(),
+                kind: UseableItemKind::DroidTech,
+                count: UNLIMITED_ITEM_COUNT,
+            },
+            UseableItemEntry {
+                resref: "pr_droid_tech_2".to_string(),
+                name: "SHIELD OVERDRIVE".to_string(),
+                short_name: "OVERDRV".to_string(),
+                dock_short_name: "SHLD".to_string(),
+                icon_resref: "ii_drdshld_001".to_string(),
+                kind: UseableItemKind::DroidTech,
+                count: UNLIMITED_ITEM_COUNT,
+            },
+            UseableItemEntry {
+                resref: "pr_droid_tech_3".to_string(),
+                name: "SELF-REPAIR PROTOCOL".to_string(),
+                short_name: "SELF RPR".to_string(),
+                dock_short_name: "REPR".to_string(),
+                icon_resref: "ii_drdrepeqp_001".to_string(),
+                kind: UseableItemKind::DroidTech,
+                count: UNLIMITED_ITEM_COUNT,
+            },
+            UseableItemEntry {
+                resref: "g_i_drdrepeqp001".to_string(),
+                name: "REPAIR KIT".to_string(),
+                short_name: "REPAIR".to_string(),
+                dock_short_name: "REPAIR".to_string(),
+                icon_resref: "ii_drdrepeqp_001".to_string(),
+                kind: UseableItemKind::RepairKit,
+                count: 3,
+            },
+        ];
+        fw.sync_known_powers_and_items(&[], &droid_items);
+        assert_eq!(fw.active_page(), ForceWheelPage::UseableItems);
+        // Canonical droid chord mapping: X=Shock, Y=Flame, A=Overdrive, B=Self-Repair, LT=Repair Kit!
+        assert_eq!(
+            fw.prepared_bindings()[PreparedSlot::X.index()],
+            Some(WheelSlotBinding::UseableItem("pr_droid_tech_0".to_string()))
+        );
+        assert_eq!(
+            fw.prepared_bindings()[PreparedSlot::Y.index()],
+            Some(WheelSlotBinding::UseableItem("pr_droid_tech_1".to_string()))
+        );
+        assert_eq!(
+            fw.prepared_bindings()[PreparedSlot::A.index()],
+            Some(WheelSlotBinding::UseableItem("pr_droid_tech_2".to_string()))
+        );
+        assert_eq!(
+            fw.prepared_bindings()[PreparedSlot::B.index()],
+            Some(WheelSlotBinding::UseableItem("pr_droid_tech_3".to_string()))
+        );
+        assert_eq!(
+            fw.prepared_bindings()[PreparedSlot::Lt.index()],
+            Some(WheelSlotBinding::UseableItem("g_i_drdrepeqp001".to_string()))
+        );
+        assert_eq!(fw.resolve_item_entry("pr_droid_tech_0").qty_badge(), "TECH");
+
+        // Trigger Shock Arm -> emits UsePreparedItem WITHOUT decrementing UNLIMITED_ITEM_COUNT!
+        let mut ctx = ForceWheelCastContext {
+            force_blocked: true,
+            items_blocked: false,
+            ..ForceWheelCastContext::default()
+        };
+        let _ = fw.step_pad(&pad_rb(), 0.05, &ctx);
+        let mut use_x = pad_rb();
+        use_x.buttons |= 1 << pad_btn::X;
+        let out_x = fw.step_pad(&use_x, 0.05, &ctx);
+        assert!(out_x.actions.contains(&ForceWheelAction::UsePreparedItem {
+            slot: PreparedSlot::X,
+            resref: "pr_droid_tech_0".to_string(),
+            kind: UseableItemKind::DroidTech,
+            remaining_after: UNLIMITED_ITEM_COUNT,
+        }));
+        assert_eq!(fw.resolve_item_count("pr_droid_tech_0"), UNLIMITED_ITEM_COUNT);
+
+        // Per-resref CD on Shock Arm blocks ONLY Shock Arm while Flamethrower (Y) still fires!
+        ctx.item_resref_cooldowns
+            .insert("pr_droid_tech_0".to_string(), 5.5);
+        let _ = fw.step_pad(&pad_rb(), 0.05, &ctx);
+        let deny_x = fw.step_pad(&use_x, 0.05, &ctx);
+        assert!(deny_x.actions.iter().any(|a| matches!(
+            a,
+            ForceWheelAction::CastDenied {
+                slot: PreparedSlot::X,
+                reason: CastDenyReason::OnCooldown { .. },
+                ..
+            }
+        )));
+        let _ = fw.step_pad(&pad_rb(), 0.05, &ctx);
+        let mut use_y = pad_rb();
+        use_y.buttons |= 1 << pad_btn::Y;
+        let out_y = fw.step_pad(&use_y, 0.05, &ctx);
+        assert!(out_y.actions.contains(&ForceWheelAction::UsePreparedItem {
+            slot: PreparedSlot::Y,
+            resref: "pr_droid_tech_1".to_string(),
+            kind: UseableItemKind::DroidTech,
+            remaining_after: UNLIMITED_ITEM_COUNT,
+        }));
+
+        // Neutral hub stock summary MUST exclude UNLIMITED_ITEM_COUNT (u32::MAX) and never panic/wrap!
+        assert_eq!(format_item_wheel_stock_summary(fw.item_wedges()), "4 TECH | 3 CHARGES");
+        assert_eq!(format_item_wheel_stock_summary(&droid_items[..4]), "4 TECH READY");
+        let arena_shield_only = [UseableItemEntry {
+            resref: "arena_energy_shield".to_string(),
+            name: "ENERGY SHIELD".to_string(),
+            short_name: "SHIELD".to_string(),
+            dock_short_name: "SHLD".to_string(),
+            icon_resref: "ii_frarmbnds_001".to_string(),
+            kind: UseableItemKind::EnergyShield,
+            count: UNLIMITED_ITEM_COUNT,
+        }];
+        assert_eq!(format_item_wheel_stock_summary(&arena_shield_only), "1 RECHARGEABLE");
+        let arena_mixed = [arena_shield_only[0].clone(), droid_items[4].clone()];
+        assert_eq!(format_item_wheel_stock_summary(&arena_mixed), "1 READY | 3 CHARGES");
+        assert_eq!(format_item_wheel_stock_summary(&droid_items[4..]), "1 ITEMS | 3 CHARGES");
+
+        // Compact dock AND open Radial Wheel overlay (neutral + highlighted) render cleanly without overflow!
+        let mut bufs = WheelDrawBuffers::default();
+        draw_compact_prepared_dock(&fw, &ctx, COMPACT_DOCK_DEFAULT_ORIGIN, None, None, &mut bufs);
+        hold_rb_open(&mut fw, &ctx);
+        assert!(fw.is_open());
+        assert_eq!(fw.active_page(), ForceWheelPage::UseableItems);
+        draw_force_wheel_overlay(&fw, &ctx, None, None, &mut bufs);
+        let mut aim = pad_rb();
+        aim.right = (0.0, 0.9);
+        let _ = fw.step_pad(&aim, 0.05, &ctx);
+        assert!(fw.highlighted_item().is_some());
+        draw_force_wheel_overlay(&fw, &ctx, None, None, &mut bufs);
+        assert!(bufs.total_vertices() > 1500);
+        for v in bufs.under.iter().chain(&bufs.icons).chain(&bufs.over).chain(&bufs.text) {
+            assert!(v.pos[0].is_finite() && v.pos[1].is_finite());
+        }
     }
 
     #[test]
@@ -4140,7 +6134,7 @@ mod tests {
             a,
             ForceWheelAction::CastDenied {
                 slot: PreparedSlot::X,
-                spell_id: Some(35),
+                binding: Some(WheelSlotBinding::ForcePower(35)),
                 reason: CastDenyReason::InsufficientFp { required: 20.0, available: 10.0 }
             }
         )));
@@ -4155,7 +6149,7 @@ mod tests {
             a,
             ForceWheelAction::CastDenied {
                 slot: PreparedSlot::X,
-                spell_id: Some(35),
+                binding: Some(WheelSlotBinding::ForcePower(35)),
                 reason: CastDenyReason::OnCooldown { .. }
             }
         )));
@@ -4169,35 +6163,79 @@ mod tests {
             a,
             ForceWheelAction::CastDenied {
                 slot: PreparedSlot::X,
-                spell_id: Some(35),
+                binding: Some(WheelSlotBinding::ForcePower(35)),
                 reason: CastDenyReason::Blocked
             }
         )));
     }
 
     #[test]
-    fn persistence_globalvars_res_string_and_toml_roundtrip_plus_auto_tier_upgrade() {
-        let custom = [Some(23), Some(35), Some(8), Some(10), Some(15), Some(46)];
-        let (pa, pb) = encode_prepared_slots(custom, ForceWheelPage::BuffDebuff);
+    fn persistence_globalvars_res_string_legacy_compat_mixed_items_and_toml_roundtrip() {
+        let custom_spells = [Some(23), Some(35), Some(8), Some(10), Some(15), Some(46)];
+        let (pa, pb) = encode_prepared_slots(custom_spells, ForceWheelPage::ForceSupport);
         let (decoded, page) = decode_prepared_slots(pa, pb).expect("must decode valid packed pair");
-        assert_eq!(decoded, custom);
-        assert_eq!(page, ForceWheelPage::BuffDebuff);
+        assert_eq!(decoded, custom_spells);
+        assert_eq!(page, ForceWheelPage::ForceSupport);
         assert_eq!(decode_prepared_slots(0, 0), None, "fresh 0/0 pair must trigger auto-fill");
 
-        let toml = encode_prepared_slots_toml(custom, ForceWheelPage::BuffDebuff);
-        assert!(toml.is_ascii());
-        let (t_slots, t_page) = decode_prepared_slots_toml(&toml).expect("must decode valid TOML");
-        assert_eq!(t_slots, custom);
-        assert_eq!(t_page, ForceWheelPage::BuffDebuff);
+        // 1. Legacy PR_FW_LOADOUT string backwards compatibility ("A:26,29,37,28,9,35" & "B:269,0,...")
+        let (leg_a, leg_a_page) = decode_prepared_slots_global_string("A:26,29,37,28,9,35")
+            .expect("legacy A: Force-only string must decode cleanly");
+        assert_eq!(leg_a_page, ForceWheelPage::ForceAttack);
+        assert_eq!(
+            leg_a,
+            [
+                Some(WheelSlotBinding::ForcePower(26)),
+                Some(WheelSlotBinding::ForcePower(29)),
+                Some(WheelSlotBinding::ForcePower(37)),
+                Some(WheelSlotBinding::ForcePower(28)),
+                Some(WheelSlotBinding::ForcePower(9)),
+                Some(WheelSlotBinding::ForcePower(35)),
+            ]
+        );
+        let (leg_b, leg_b_page) = decode_prepared_slots_global_string("B:269,0,35,28,9,26")
+            .expect("legacy B: Force-only string with >255 spell ID must decode cleanly");
+        assert_eq!(leg_b_page, ForceWheelPage::ForceSupport);
+        assert_eq!(leg_b[0], Some(WheelSlotBinding::ForcePower(269)));
+        assert_eq!(leg_b[1], None);
 
-        // Loading into state automatically upgrades saved lower tiers (23 -> 26, 8 -> 37, 10 -> 28, 46 -> 29)
+        // 2. Mixed Force + Useable Item TOML round-trip + legacy TOML compatibility!
+        let mixed: [Option<WheelSlotBinding>; 6] = [
+            Some(WheelSlotBinding::ForcePower(269)),
+            Some(WheelSlotBinding::UseableItem("g_i_medeqpmnt01".to_string())),
+            Some(WheelSlotBinding::ForcePower(35)),
+            Some(WheelSlotBinding::UseableItem("g_w_iongren01".to_string())),
+            None,
+            Some(WheelSlotBinding::ForcePower(26)),
+        ];
+        let toml = encode_prepared_slots_toml(&mixed, ForceWheelPage::UseableItems);
+        assert!(toml.is_ascii());
+        let (t_slots, t_page) = decode_prepared_slots_toml(&toml).expect("must decode mixed TOML");
+        assert_eq!(t_slots, mixed);
+        assert_eq!(t_page, ForceWheelPage::UseableItems);
+
+        let legacy_toml = "[force_wheel]\npage = \"buff_debuff\"\nslot_x = 26\nslot_a = 29\nslot_b = 37\nslot_lt = 28\nslot_rt = 9\nslot_y = 35\n";
+        let (lt_slots, lt_page) = decode_prepared_slots_toml(legacy_toml).expect("legacy TOML must decode");
+        assert_eq!(lt_page, ForceWheelPage::ForceSupport);
+        assert_eq!(lt_slots[0], Some(WheelSlotBinding::ForcePower(26)));
+
+        // Loading packed pair into state automatically upgrades saved lower tiers (23 -> 26, 8 -> 37, 10 -> 28, 46 -> 29)
         let mut fw = ForceWheelState::new();
         assert!(fw.load_from_packed_pair(pa, pb, &sample_exile_powers()));
-        assert_eq!(fw.active_page(), ForceWheelPage::BuffDebuff);
-        assert_eq!(fw.prepared_slots(), [Some(26), Some(35), Some(37), Some(28), Some(15), Some(29)]);
+        assert_eq!(fw.active_page(), ForceWheelPage::ForceSupport);
+        assert_eq!(
+            fw.prepared_bindings(),
+            &[
+                Some(WheelSlotBinding::ForcePower(26)),
+                Some(WheelSlotBinding::ForcePower(35)),
+                Some(WheelSlotBinding::ForcePower(37)),
+                Some(WheelSlotBinding::ForcePower(28)),
+                Some(WheelSlotBinding::ForcePower(15)),
+                Some(WheelSlotBinding::ForcePower(29)),
+            ]
+        );
 
-        // Real GLOBALVARS.res KIND_STRING round-trip with spell ID 269 (Droid Confusion > 255!)
-        // Pre-populate retail globalcat.2da's 2 existing KIND_STRING slots so we verify we fit in the 5-slot cap!
+        // 3. Real GLOBALVARS.res KIND_STRING round-trip with mixed Force (incl. 269 > 255) + Useable Items!
         let mut gtable = tsl_world::save::globals::new_table();
         assert!(nw_globals::add(&mut gtable, b"K_STUNT_MODULE", nw_globals::KIND_STRING).is_some());
         assert!(nw_globals::add(&mut gtable, b"K_LAST_MODULE", nw_globals::KIND_STRING).is_some());
@@ -4208,12 +6246,10 @@ mod tests {
         let mut fw_fresh = ForceWheelState::new();
         assert!(!fw_fresh.load_from_globals_image(&gtable, &all_ids));
 
-        // Round-trip all 6 slots including spell ID 269 (Droid Confusion > 255) on BuffDebuff page
-        let slots_with_269 = [Some(269), Some(26), Some(35), Some(37), Some(134), Some(177)];
         assert!(save_prepared_slots_to_globals(
             &mut gtable,
-            slots_with_269,
-            ForceWheelPage::BuffDebuff,
+            &mixed,
+            ForceWheelPage::UseableItems,
         ));
         let gff_bytes = tsl_world::save::globals::write_table(&gtable);
         let mut restored = tsl_world::save::globals::new_table();
@@ -4221,52 +6257,92 @@ mod tests {
             .expect("GLOBALVARS.res GFF must parse cleanly");
         assert!(report.clean(), "GLOBALVARS.res load report must be clean: {report:?}");
         assert_eq!(restored.outside, 0);
-        // Raw KIND_STRING round-trip preserves exact spell IDs including 269 (> 255) and 35!
         assert_eq!(
             load_prepared_slots_from_globals(&restored),
-            Some((slots_with_269, ForceWheelPage::BuffDebuff)),
+            Some((mixed.clone(), ForceWheelPage::UseableItems)),
         );
 
-        // Loading into ForceWheelState preserves 269 and auto-upgrades Lightning (35) -> Storm (25) against all_ids
+        // Loading into ForceWheelState preserves UseableItem bindings untouched AND upgrades Force Lightning (35) -> Storm (25)!
         let mut fw_loaded = ForceWheelState::new();
         assert!(fw_loaded.load_from_globals_image(&restored, &all_ids));
-        assert_eq!(fw_loaded.active_page(), ForceWheelPage::BuffDebuff);
+        assert_eq!(fw_loaded.active_page(), ForceWheelPage::UseableItems);
         assert_eq!(
-            fw_loaded.prepared_slots(),
-            [Some(269), Some(26), Some(25), Some(37), Some(134), Some(177)],
+            fw_loaded.prepared_bindings(),
+            &[
+                Some(WheelSlotBinding::ForcePower(269)),
+                Some(WheelSlotBinding::UseableItem("g_i_medeqpmnt01".to_string())),
+                Some(WheelSlotBinding::ForcePower(25)),
+                Some(WheelSlotBinding::UseableItem("g_w_iongren01".to_string())),
+                None,
+                Some(WheelSlotBinding::ForcePower(26)),
+            ],
         );
-        // Exercise ForceWheelState::save_to_globals_image directly too
         assert!(fw_loaded.save_to_globals_image(&mut restored));
         assert_eq!(
             load_prepared_slots_from_globals(&restored),
-            Some((
-                [Some(269), Some(26), Some(25), Some(37), Some(134), Some(177)],
-                ForceWheelPage::BuffDebuff,
-            )),
+            Some((fw_loaded.prepared_bindings().clone(), ForceWheelPage::UseableItems)),
         );
 
-        // Overwrite with Attack page + explicit empty slot (None -> 0) and round-trip again
-        let slots_with_empty = [Some(35), None, Some(269), Some(28), None, Some(26)];
-        assert!(save_prepared_slots_to_globals(
-            &mut restored,
-            slots_with_empty,
-            ForceWheelPage::Attack,
-        ));
-        let gff_bytes2 = tsl_world::save::globals::write_table(&restored);
-        let mut restored2 = tsl_world::save::globals::new_table();
-        let report2 = tsl_world::save::globals::load(&mut restored2, &gff_bytes2)
-            .expect("second GLOBALVARS.res GFF must parse cleanly");
-        assert!(report2.clean());
-        assert_eq!(
-            load_prepared_slots_from_globals(&restored2),
-            Some((slots_with_empty, ForceWheelPage::Attack)),
+        // 4. Multi-member sticky `PR_FW_LOADOUT` codec (`Exile + Kreia + Atton + T3-M4`)
+        //    with full GFF round-trip, legacy single-Exile compat, AND Peragus Prologue `"-;t3m4=..."`!
+        let mut comp_map = BTreeMap::new();
+        let kreia_entry: WheelLoadoutEntry = (
+            [
+                Some(WheelSlotBinding::ForcePower(269)),
+                Some(WheelSlotBinding::ForcePower(35)),
+                Some(WheelSlotBinding::ForcePower(9)),
+                Some(WheelSlotBinding::ForcePower(28)),
+                Some(WheelSlotBinding::ForcePower(37)),
+                Some(WheelSlotBinding::ForcePower(26)),
+            ],
+            ForceWheelPage::ForceSupport,
         );
+        let atton_entry: WheelLoadoutEntry = (
+            [
+                Some(WheelSlotBinding::UseableItem("g_w_iongren01".to_string())),
+                Some(WheelSlotBinding::UseableItem("g_i_adrnaline01".to_string())),
+                Some(WheelSlotBinding::UseableItem("a_shield_01".to_string())),
+                Some(WheelSlotBinding::UseableItem("g_i_medeqpmnt01".to_string())),
+                Some(WheelSlotBinding::UseableItem("g_i_trapkit02".to_string())),
+                None,
+            ],
+            ForceWheelPage::UseableItems,
+        );
+        comp_map.insert("kreia".to_string(), kreia_entry.clone());
+        comp_map.insert("atton".to_string(), atton_entry.clone());
+
+        let exile_entry: WheelLoadoutEntry = (
+            fw_loaded.prepared_bindings().clone(),
+            ForceWheelPage::ForceAttack,
+        );
+        assert!(save_party_loadouts_to_globals(
+            &mut restored,
+            Some(&exile_entry),
+            &comp_map,
+        ));
+        let multi_gff = tsl_world::save::globals::write_table(&restored);
+        let mut multi_rt = tsl_world::save::globals::new_table();
+        assert!(tsl_world::save::globals::load(&mut multi_rt, &multi_gff).expect("GFF parse").clean());
+        let (rt_exile, rt_comps) = load_party_loadouts_from_globals(&multi_rt);
+        assert_eq!(rt_exile, Some(exile_entry.clone()));
+        assert_eq!(rt_comps.get("kreia"), Some(&kreia_entry));
+        assert_eq!(rt_comps.get("atton"), Some(&atton_entry));
+        assert_eq!(load_prepared_slots_from_globals(&multi_rt), Some(exile_entry));
+
+        let mut prologue_comps = BTreeMap::new();
+        prologue_comps.insert("t3m4".to_string(), atton_entry.clone());
+        let prologue_str = encode_party_loadouts_global_string(None, &prologue_comps);
+        assert!(prologue_str.starts_with("-;t3m4=") && prologue_str.is_ascii());
+        let (pro_exile, pro_comps) = decode_party_loadouts_global_string(&prologue_str);
+        assert!(pro_exile.is_none());
+        assert_eq!(pro_comps.get("t3m4"), Some(&atton_entry));
     }
 
     #[test]
     fn draw_overlay_and_compact_dock_emit_valid_non_overlapping_geometry() {
         let mut fw = ForceWheelState::new();
         fw.sync_known_powers(&sample_exile_powers());
+        fw.sync_useable_items(&sample_useable_items());
         let ctx = ForceWheelCastContext::default();
 
         // Compact dock sits cleanly between non-Force slots (x<=261.5) and bottom-center posture bar (x>=519)
@@ -4279,7 +6355,7 @@ mod tests {
         draw_compact_prepared_dock(&fw, &ctx, COMPACT_DOCK_DEFAULT_ORIGIN, None, None, &mut dock_buf);
         assert!(dock_buf.total_vertices() > 200, "compact dock must emit rich geometry");
 
-        // Open wheel & bloom past 0.30 s threshold
+        // Open wheel & bloom past 1.00 s threshold
         fw.set_hold_threshold_ms(RB_HOLD_ARM_THRESHOLD_DEFAULT_MS);
         hold_rb_open(&mut fw, &ctx);
         for _ in 0..4 {
@@ -4300,9 +6376,10 @@ mod tests {
             assert!(v.pos[0].is_finite() && v.pos[1].is_finite());
         }
 
-        // Mouse hit-test checks + mouse hover & tab click workflow
-        assert_eq!(hit_test_page_tabs(520.0, 92.0), Some(ForceWheelPage::Attack));
-        assert_eq!(hit_test_page_tabs(720.0, 92.0), Some(ForceWheelPage::BuffDebuff));
+        // Mouse hit-test checks across all 3 category tabs + mouse hover & tab click workflow
+        assert_eq!(hit_test_page_tabs(440.0, 92.0), Some(ForceWheelPage::ForceAttack));
+        assert_eq!(hit_test_page_tabs(640.0, 92.0), Some(ForceWheelPage::ForceSupport));
+        assert_eq!(hit_test_page_tabs(820.0, 92.0), Some(ForceWheelPage::UseableItems));
         assert_eq!(hit_test_wheel_wedge(WHEEL_CX, WHEEL_CY - 160.0, 6), Some(0));
 
         assert_eq!(fw.update_mouse_hover(WHEEL_CX, WHEEL_CY - 160.0), Some(ForceWheelSfx::HoverTick));
@@ -4310,10 +6387,13 @@ mod tests {
         // Hovering center hub returns cleanly to neutral
         assert_eq!(fw.update_mouse_hover(WHEEL_CX, WHEEL_CY), Some(ForceWheelSfx::HoverTick));
         assert_eq!(fw.highlighted_wedge(), None);
-        // Clicking Buff/Debuff tab swaps page cleanly
-        let click_tab = fw.click_mouse(720.0, 92.0, &ctx);
-        assert_eq!(fw.active_page(), ForceWheelPage::BuffDebuff);
+        // Clicking Useable Items tab swaps page cleanly and renders Useable Items wedges!
+        let click_tab = fw.click_mouse(820.0, 92.0, &ctx);
+        assert_eq!(fw.active_page(), ForceWheelPage::UseableItems);
         assert!(click_tab.sfx.contains(&ForceWheelSfx::PageSwap));
+        let mut items_buf = WheelDrawBuffers::default();
+        draw_force_wheel_overlay(&fw, &ctx, None, None, &mut items_buf);
+        assert!(items_buf.total_vertices() > 800);
         // Compact dock hit-test check
         let x_rect = compact_dock_slot_rect(COMPACT_DOCK_DEFAULT_ORIGIN, PreparedSlot::X);
         assert_eq!(
@@ -4323,21 +6403,59 @@ mod tests {
     }
 
     #[test]
-    fn r3_clears_latched_highlight_and_page_cap_preserves_prepared_spells() {
+    fn r3_clears_latched_highlight_and_page_cap_preserves_prepared_spells_and_item_categories() {
         let mut fw = ForceWheelState::new();
-        // Give the character ALL 86 Force powers (Buff/Debuff has 22 chains -> must cap at MAX_WHEEL_WEDGES = 12!)
+        // Give the character ALL 86 Force powers (ForceSupport has 22 chains -> must cap at MAX_WHEEL_WEDGES = 12!)
         let all_ids: Vec<u16> = FORCE_SPELLS.iter().map(|m| m.spell_id).collect();
         assert_eq!(all_ids.len(), 86);
         fw.sync_known_powers(&all_ids);
-        assert!(fw.wedges_for_page(ForceWheelPage::BuffDebuff).len() <= MAX_WHEEL_WEDGES);
+        assert!(fw.wedges_for_page(ForceWheelPage::ForceSupport).len() <= MAX_WHEEL_WEDGES);
 
         // Bind a late-chain spell (Force Sight 176) to B and re-sync -> guaranteed present in capped 12!
         let (pa, pb) = encode_prepared_slots(
             [Some(25), Some(44), Some(176), Some(134), Some(32), Some(26)],
-            ForceWheelPage::BuffDebuff,
+            ForceWheelPage::ForceSupport,
         );
         assert!(fw.load_from_packed_pair(pa, pb, &all_ids));
-        assert!(fw.wedges_for_page(ForceWheelPage::BuffDebuff).contains(&176));
+        assert!(fw.wedges_for_page(ForceWheelPage::ForceSupport).contains(&176));
+
+        // Feed 16 unique useable items across 7 categories -> balanced cap <= 12 preserves EVERY owned category!
+        let mut many_items = sample_useable_items();
+        for k in 1..=10 {
+            many_items.push(UseableItemEntry {
+                resref: format!("g_w_gren_{k:02}"),
+                name: format!("GRENADE {k}"),
+                short_name: format!("GREN {k}"),
+                dock_short_name: format!("GRN{k}"),
+                icon_resref: "iw_fraggren_001".to_string(),
+                kind: UseableItemKind::Grenade,
+                count: 2,
+            });
+        }
+        many_items.push(UseableItemEntry {
+            resref: "g_i_medeqpt04".to_string(),
+            name: "ANTIDOTE KIT".to_string(),
+            short_name: "ANTIDOTE".to_string(),
+            dock_short_name: "ANTID".to_string(),
+            icon_resref: "ii_medeqpmnt_004".to_string(),
+            kind: UseableItemKind::Antidote,
+            count: 2,
+        });
+        fw.sync_useable_items(&many_items);
+        assert_eq!(fw.item_wedges().len(), MAX_WHEEL_WEDGES);
+        for req_kind in [
+            UseableItemKind::Medpac,
+            UseableItemKind::Antidote,
+            UseableItemKind::Stim,
+            UseableItemKind::EnergyShield,
+            UseableItemKind::Grenade,
+            UseableItemKind::Mine,
+        ] {
+            assert!(
+                fw.item_wedges().iter().any(|w| w.kind == req_kind),
+                "capped UseableItems wheel must keep at least one {req_kind:?}"
+            );
+        }
 
         // Verify R3 click clears a latched highlight back to neutral quick-cast without releasing RB
         let ctx = ForceWheelCastContext::default();
@@ -4371,8 +6489,24 @@ mod tests {
             assert!(m.icon_resref.is_ascii(), "non-ASCII icon_resref: {}", m.icon_resref);
             assert!(!m.name.is_empty() && !m.short_name.is_empty() && !m.icon_resref.is_empty());
         }
-        for page in [ForceWheelPage::Attack, ForceWheelPage::BuffDebuff] {
+        for page in ForceWheelPage::ALL {
             assert!(page.title().is_ascii() && page.short_tag().is_ascii());
+        }
+        for kind in UseableItemKind::ALL {
+            assert!(kind.label().is_ascii() && kind.tagline().is_ascii() && kind.fallback_icon_resref().is_ascii());
+        }
+        for resref in [
+            "g_i_medeqpmnt01",
+            "g_i_drdrepeqp001",
+            "g_i_medeqpt04",
+            "g_i_adrnaline01",
+            "a_shield_01",
+            "g_w_iongren01",
+            "w_rocket_01",
+            "g_i_trapkit02",
+        ] {
+            let fb = infer_useable_item_fallback(resref);
+            assert!(fb.resref.is_ascii() && fb.name.is_ascii() && fb.short_name.is_ascii() && fb.dock_short_name.is_ascii() && fb.icon_resref.is_ascii());
         }
         for align in [ForceSpellAlignment::Light, ForceSpellAlignment::Universal, ForceSpellAlignment::Dark] {
             assert!(align.label().is_ascii());
@@ -4383,8 +6517,15 @@ mod tests {
         assert!(GLOBAL_FW_LOADOUT.is_ascii());
         assert!(GLOBAL_FW_LOADOUT.len() <= 21);
         let encoded_str = encode_prepared_slots_global_string(
-            [Some(269), Some(26), Some(35), Some(37), Some(134), Some(177)],
-            ForceWheelPage::BuffDebuff,
+            &[
+                Some(WheelSlotBinding::ForcePower(269)),
+                Some(WheelSlotBinding::UseableItem("g_i_medeqpmnt01".to_string())),
+                Some(WheelSlotBinding::ForcePower(35)),
+                Some(WheelSlotBinding::ForcePower(37)),
+                Some(WheelSlotBinding::UseableItem("g_w_iongren01".to_string())),
+                Some(WheelSlotBinding::ForcePower(177)),
+            ],
+            ForceWheelPage::UseableItems,
         );
         assert!(encoded_str.is_ascii());
     }
@@ -4419,6 +6560,53 @@ mod tests {
                 found,
                 "missing retail Force icon '{}' for spell {} ({})",
                 meta.icon_resref, meta.spell_id, meta.name
+            );
+        }
+        // Verify all UseableItemKind fallback icons & infer_useable_item_fallback icons exist in retail swpc_tex_gui.erf
+        for kind in UseableItemKind::ALL {
+            let icon = kind.fallback_icon_resref();
+            let found = resman.read(icon, tpc_type).ok().flatten().is_some()
+                || resman.read(icon, tga_type).ok().flatten().is_some();
+            assert!(
+                found,
+                "missing retail UseableItemKind fallback icon '{}' for {:?}",
+                icon, kind
+            );
+        }
+        for sample_resref in [
+            "pr_droid_tech_0",
+            "pr_droid_tech_1",
+            "pr_droid_tech_2",
+            "pr_droid_tech_3",
+            "arena_energy_shield",
+            "g_i_medeqpmnt01",
+            "g_i_medeqpmnt02",
+            "g_i_medeqpmnt03",
+            "g_i_medeqpt04",
+            "g_i_drdrepeqp001",
+            "g_i_drdrepeqp003",
+            "g_i_adrnaline001",
+            "g_a_class4001_shield",
+            "w_rok_001",
+            "g_i_trapkit001",
+            "g_w_fraggren01",
+            "g_w_stungren01",
+            "g_w_thermdet01",
+            "g_w_poisngren01",
+            "g_w_flashgren01",
+            "g_w_sonicgren01",
+            "g_w_adhsvgren01",
+            "g_w_cryobgren01",
+            "g_w_firegren01",
+            "g_w_iongren01",
+        ] {
+            let entry = infer_useable_item_fallback(sample_resref);
+            let found = resman.read(&entry.icon_resref, tpc_type).ok().flatten().is_some()
+                || resman.read(&entry.icon_resref, tga_type).ok().flatten().is_some();
+            assert!(
+                found,
+                "missing retail inferred item icon '{}' for resref '{}'",
+                entry.icon_resref, sample_resref
             );
         }
     }
