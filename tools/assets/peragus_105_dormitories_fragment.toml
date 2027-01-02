@@ -24,514 +24,514 @@ plc_lbench = "models/pr_per105_bench.glb"
 plc_wreck02 = "models/pr_per105_wreck.glb"
 plc_wreck03 = "models/pr_per105_wreck.glb"
 
-# 105per/105peri -- Ring NE curved asteroid basalt face and rock-bolted bulkhead collar | World (17.20, 31.35, 10.00)
+# 105per/105peri -- Ring NW straight north wall carved asteroid basalt face | World (3.00, 36.85, 10.00)
 [[room_replacements]]
 resref = "pr_per105_ring_rock"
 file = "models/pr_per105_ring_rock.glb"
 modules = ["105per"]
 room = "105peri"
 hide_nodes = []
-offset = [11.604, 21.761, 10.000]
-yaw_deg = -135.0
+offset = [-2.596, 27.261, 10.000]
+yaw_deg = 0.0
 colliders = [
-  [0.00, 0.00, 2.06, 0.44, 0.00, 0.00, 3.42],
+  [0.00, 0.00, 1.78, 0.42, 0.00, 0.00, 2.90],
 ]
 
-# 105per/105peri -- Ring SE curved asteroid basalt face and hydraulic shore struts | World (15.65, -13.45, 10.00)
+# 105per/105peri -- Ring SW straight south bay asteroid basalt face and shore struts | World (10.50, -14.70, 10.00)
 [[room_replacements]]
 resref = "pr_per105_ring_rock"
 file = "models/pr_per105_ring_rock.glb"
 modules = ["105per"]
 room = "105peri"
 hide_nodes = []
-offset = [10.054, -23.039, 10.000]
-yaw_deg = -45.0
+offset = [4.904, -24.289, 10.000]
+yaw_deg = 180.0
 colliders = [
-  [0.00, 0.00, 2.06, 0.44, 0.00, 0.00, 3.42],
+  [0.00, 0.00, 1.78, 0.42, 0.00, 0.00, 2.90],
 ]
 
-# 105per/105peri -- Ring east-north asteroid bulkhead rock exposure | World (19.95, 18.20, 10.00)
+# 105per/105peri -- Ring east-north asteroid bulkhead rock exposure | World (19.90, 24.00, 10.00)
 [[room_replacements]]
 resref = "pr_per105_ring_rock"
 file = "models/pr_per105_ring_rock.glb"
 modules = ["105per"]
 room = "105peri"
 hide_nodes = []
-offset = [14.354, 8.611, 10.000]
+offset = [14.304, 14.411, 10.000]
 yaw_deg = -90.0
 colliders = [
-  [0.00, 0.00, 2.06, 0.44, 0.00, 0.00, 3.42],
+  [0.00, 0.00, 1.78, 0.42, 0.00, 0.00, 2.90],
 ]
 
-# 105per/105peri -- Ring east-south asteroid bulkhead rock exposure | World (19.95, 1.80, 10.00)
+# 105per/105peri -- Ring east-south asteroid bulkhead rock exposure | World (18.60, 1.00, 10.00)
 [[room_replacements]]
 resref = "pr_per105_ring_rock"
 file = "models/pr_per105_ring_rock.glb"
 modules = ["105per"]
 room = "105peri"
 hide_nodes = []
-offset = [14.354, -7.789, 10.000]
+offset = [13.004, -8.589, 10.000]
 yaw_deg = -90.0
 colliders = [
-  [0.00, 0.00, 2.06, 0.44, 0.00, 0.00, 3.42],
+  [0.00, 0.00, 1.78, 0.42, 0.00, 0.00, 2.90],
 ]
 
-# 105per/105perh -- NW ring corridor north asteroid rock face and mining rib | World (-35.20, 33.40, 10.00)
+# 105per/105perh -- NW ring corridor north asteroid rock face and mining rib | World (-35.75, 33.25, 10.00)
 [[room_replacements]]
 resref = "pr_per105_ring_rock"
 file = "models/pr_per105_ring_rock.glb"
 modules = ["105per"]
 room = "105perh"
 hide_nodes = []
-offset = [10.390, -8.123, 10.000]
+offset = [9.840, -8.273, 10.000]
 yaw_deg = 0.0
 colliders = [
-  [0.00, 0.00, 2.06, 0.44, 0.00, 0.00, 3.42],
+  [0.00, 0.00, 1.78, 0.42, 0.00, 0.00, 2.90],
 ]
 
-# 105per/105perd -- West ring corridor north carved basalt face and shore jacks | World (-50.80, 21.18, 10.00)
+# 105per/105perd -- West ring corridor north carved basalt face and shore jacks | World (-52.25, 21.05, 10.00)
 [[room_replacements]]
 resref = "pr_per105_ring_rock"
 file = "models/pr_per105_ring_rock.glb"
 modules = ["105per"]
 room = "105perd"
 hide_nodes = []
-offset = [-5.464, 12.119, 10.011]
+offset = [-6.914, 11.989, 10.011]
 yaw_deg = 0.0
 colliders = [
-  [0.00, 0.00, 2.06, 0.44, 0.00, 0.00, 3.42],
+  [0.00, 0.00, 1.78, 0.42, 0.00, 0.00, 2.90],
 ]
 
-# 105per/105pere -- SW ring corridor east carved asteroid wall and collars | World (-32.56, -16.80, 10.00)
+# 105per/105pere -- SW ring corridor east carved asteroid wall and collars | World (-32.75, -16.25, 10.00)
 [[room_replacements]]
 resref = "pr_per105_ring_rock"
 file = "models/pr_per105_ring_rock.glb"
 modules = ["105per"]
 room = "105pere"
 hide_nodes = []
-offset = [12.398, -5.786, 10.011]
+offset = [12.208, -5.236, 10.011]
 yaw_deg = -90.0
 colliders = [
-  [0.00, 0.00, 2.06, 0.44, 0.00, 0.00, 3.42],
+  [0.00, 0.00, 1.78, 0.42, 0.00, 0.00, 2.90],
 ]
 
-# 105per/105perl -- North dorm-wing ring bend carved basalt face | World (37.40, 32.52, 10.00)
+# 105per/105perl -- North dorm-wing ring bend carved basalt face | World (36.00, 32.20, 10.00)
 [[room_replacements]]
 resref = "pr_per105_ring_rock"
 file = "models/pr_per105_ring_rock.glb"
 modules = ["105per"]
 room = "105perl"
 hide_nodes = []
-offset = [10.277, -0.633, 10.000]
+offset = [8.877, -0.953, 10.000]
 yaw_deg = 3.4
 colliders = [
-  [0.00, 0.00, 2.06, 0.44, 0.00, 0.00, 3.42],
+  [0.00, 0.00, 1.78, 0.42, 0.00, 0.00, 2.90],
 ]
 
-# 105per/105perm -- South dorm-wing ring bend carved basalt face | World (37.40, -12.96, 10.00)
+# 105per/105perm -- South dorm-wing ring bend carved basalt face | World (35.75, -12.40, 10.00)
 [[room_replacements]]
 resref = "pr_per105_ring_rock"
 file = "models/pr_per105_ring_rock.glb"
 modules = ["105per"]
 room = "105perm"
 hide_nodes = []
-offset = [11.053, -0.417, 10.000]
-yaw_deg = 176.6
+offset = [9.403, 0.143, 10.000]
+yaw_deg = 180.0
 colliders = [
-  [0.00, 0.00, 2.06, 0.44, 0.00, 0.00, 3.42],
+  [0.00, 0.00, 1.78, 0.42, 0.00, 0.00, 2.90],
 ]
 
-# 105per/105perp -- North dorm wing west shaft poison-gas intake and damper bank | World (54.82, 32.40, 10.00)
+# 105per/105perp -- North dorm wing west outer wall poison-gas intake and damper bank | World (51.90, 31.25, 10.00)
 [[room_replacements]]
 resref = "pr_per105_mine_vent"
 file = "models/pr_per105_mine_vent.glb"
 modules = ["105per"]
 room = "105perp"
 hide_nodes = []
-offset = [-2.820, -30.136, 10.000]
-yaw_deg = -90.0
+offset = [-5.740, -31.286, 10.000]
+yaw_deg = 90.0
 colliders = [
-  [0.00, 0.00, 1.66, 0.40, 0.00, 0.00, 3.24],
+  [0.00, 0.00, 1.50, 0.42, 0.00, 0.00, 2.92],
 ]
 
-# 105per/105perp -- North dorm wing upper west vent stack and analog gauges | World (54.82, 46.80, 10.00)
+# 105per/105perp -- North dorm wing upper west shaft vent stack and analog gauges | World (54.05, 43.75, 10.00)
 [[room_replacements]]
 resref = "pr_per105_mine_vent"
 file = "models/pr_per105_mine_vent.glb"
 modules = ["105per"]
 room = "105perp"
 hide_nodes = []
-offset = [-2.820, -15.736, 10.000]
+offset = [-3.590, -18.786, 10.000]
 yaw_deg = -90.0
 colliders = [
-  [0.00, 0.00, 1.66, 0.40, 0.00, 0.00, 3.24],
+  [0.00, 0.00, 1.50, 0.42, 0.00, 0.00, 2.92],
 ]
 
-# 105per/105perp -- North dorm wing lower east shaft gas-routing damper manifold | World (60.40, 23.40, 10.00)
+# 105per/105perp -- North dorm wing lower east outer wall damper manifold | World (63.20, 23.25, 10.00)
 [[room_replacements]]
 resref = "pr_per105_mine_vent"
 file = "models/pr_per105_mine_vent.glb"
 modules = ["105per"]
 room = "105perp"
 hide_nodes = []
-offset = [2.760, -39.136, 10.000]
-yaw_deg = 90.0
-colliders = [
-  [0.00, 0.00, 1.66, 0.40, 0.00, 0.00, 3.24],
-]
-
-# 105per/105perq -- South dorm wing mid west rough mine ventilation shaft bank | World (54.82, -12.40, 10.00)
-[[room_replacements]]
-resref = "pr_per105_mine_vent"
-file = "models/pr_per105_mine_vent.glb"
-modules = ["105per"]
-room = "105perq"
-hide_nodes = []
-offset = [-2.971, 32.059, 10.000]
+offset = [5.560, -39.286, 10.000]
 yaw_deg = -90.0
 colliders = [
-  [0.00, 0.00, 1.66, 0.40, 0.00, 0.00, 3.24],
+  [0.00, 0.00, 1.50, 0.42, 0.00, 0.00, 2.92],
 ]
 
-# 105per/105perq -- South dorm wing lower west soot-streaked damper stack | World (54.82, -21.80, 10.00)
+# 105per/105perq -- South dorm wing mid west shaft rough mine ventilation bank | World (54.05, -12.50, 10.00)
 [[room_replacements]]
 resref = "pr_per105_mine_vent"
 file = "models/pr_per105_mine_vent.glb"
 modules = ["105per"]
 room = "105perq"
 hide_nodes = []
-offset = [-2.971, 22.659, 10.000]
+offset = [-3.741, 31.959, 10.000]
 yaw_deg = -90.0
 colliders = [
-  [0.00, 0.00, 1.66, 0.40, 0.00, 0.00, 3.24],
+  [0.00, 0.00, 1.50, 0.42, 0.00, 0.00, 2.92],
 ]
 
-# 105per/105perq -- South dorm wing upper east shaft exhaust fan cage | World (60.40, -3.50, 10.00)
+# 105per/105perq -- South dorm wing lower west soot-streaked damper stack | World (54.05, -22.25, 10.00)
 [[room_replacements]]
 resref = "pr_per105_mine_vent"
 file = "models/pr_per105_mine_vent.glb"
 modules = ["105per"]
 room = "105perq"
 hide_nodes = []
-offset = [2.609, 40.959, 10.000]
-yaw_deg = 90.0
+offset = [-3.741, 22.209, 10.000]
+yaw_deg = -90.0
 colliders = [
-  [0.00, 0.00, 1.66, 0.40, 0.00, 0.00, 3.24],
+  [0.00, 0.00, 1.50, 0.42, 0.00, 0.00, 2.92],
 ]
 
-# 105per/105perf -- North cryo chamber NW wall rime-ice pipes and frosted locker | World (-25.20, 37.16, 10.00)
+# 105per/105perq -- South dorm wing upper east outer wall exhaust fan cage | World (63.20, -3.75, 10.00)
+[[room_replacements]]
+resref = "pr_per105_mine_vent"
+file = "models/pr_per105_mine_vent.glb"
+modules = ["105per"]
+room = "105perq"
+hide_nodes = []
+offset = [5.409, 40.709, 10.000]
+yaw_deg = -90.0
+colliders = [
+  [0.00, 0.00, 1.50, 0.42, 0.00, 0.00, 2.92],
+]
+
+# 105per/105perf -- North cryo chamber NW wall rime-ice pipes and frosted locker | World (-26.50, 36.95, 10.00)
 [[room_replacements]]
 resref = "pr_per105_cryo_frost"
 file = "models/pr_per105_cryo_frost.glb"
 modules = ["105per"]
 room = "105perf"
 hide_nodes = []
-offset = [-17.839, -4.141, 10.000]
+offset = [-19.139, -4.351, 10.000]
 yaw_deg = 0.0
 colliders = [
-  [0.00, 0.00, 1.56, 0.42, 0.00, 0.00, 3.26],
+  [0.00, 0.00, 1.52, 0.44, 0.00, 0.00, 2.92],
 ]
 
-# 105per/105perf -- North cryo chamber SW wall frozen coolant run and floor fillets | World (-25.20, 24.28, 10.00)
+# 105per/105perf -- North cryo chamber SW wall frozen coolant run and floor fillets | World (-26.25, 24.50, 10.00)
 [[room_replacements]]
 resref = "pr_per105_cryo_frost"
 file = "models/pr_per105_cryo_frost.glb"
 modules = ["105per"]
 room = "105perf"
 hide_nodes = []
-offset = [-17.839, -17.021, 10.000]
+offset = [-18.889, -16.801, 10.000]
 yaw_deg = 180.0
 colliders = [
-  [0.00, 0.00, 1.56, 0.42, 0.00, 0.00, 3.26],
+  [0.00, 0.00, 1.52, 0.44, 0.00, 0.00, 2.92],
 ]
 
-# 105per/105perf -- North cryo chamber NE wall heavy cryo frost encrustation | World (-8.40, 37.16, 10.00)
+# 105per/105perf -- North cryo chamber NE wall heavy cryo frost encrustation | World (-6.75, 36.95, 10.00)
 [[room_replacements]]
 resref = "pr_per105_cryo_frost"
 file = "models/pr_per105_cryo_frost.glb"
 modules = ["105per"]
 room = "105perf"
 hide_nodes = []
-offset = [-1.039, -4.141, 10.000]
+offset = [0.611, -4.351, 10.000]
 yaw_deg = 0.0
 colliders = [
-  [0.00, 0.00, 1.56, 0.42, 0.00, 0.00, 3.26],
+  [0.00, 0.00, 1.52, 0.44, 0.00, 0.00, 2.92],
 ]
 
-# 105per/105perf -- North cryo chamber west overhead frozen ceiling duct and icicles | World (-23.60, 30.72, 10.00)
+# 105per/105perf -- North cryo chamber west overhead frozen ceiling duct and icicles | World (-24.00, 29.50, 10.00)
 [[room_replacements]]
 resref = "pr_per105_cryo_icicles"
 file = "models/pr_per105_cryo_icicles.glb"
 modules = ["105per"]
 room = "105perf"
 hide_nodes = []
-offset = [-16.239, -10.581, 10.000]
+offset = [-16.639, -11.801, 10.000]
 yaw_deg = 90.0
 colliders = []
 
-# 105per/105perf -- North cryo chamber east overhead frozen ceiling duct and icicles | World (-6.80, 30.72, 10.00)
+# 105per/105perf -- North cryo chamber east overhead frozen ceiling duct and icicles | World (-8.50, 33.00, 10.00)
 [[room_replacements]]
 resref = "pr_per105_cryo_icicles"
 file = "models/pr_per105_cryo_icicles.glb"
 modules = ["105per"]
 room = "105perf"
 hide_nodes = []
-offset = [0.561, -10.581, 10.000]
+offset = [-1.139, -8.301, 10.000]
 yaw_deg = 90.0
 colliders = []
 
-# 105per/105perj -- South cryo chamber NW wall rime-ice pipes and frosted locker | World (-25.20, -4.75, 10.00)
+# 105per/105perj -- South cryo chamber NW wall rime-ice pipes and frosted locker | World (-26.00, -5.25, 10.00)
 [[room_replacements]]
 resref = "pr_per105_cryo_frost"
 file = "models/pr_per105_cryo_frost.glb"
 modules = ["105per"]
 room = "105perj"
 hide_nodes = []
-offset = [-17.839, -4.145, 10.000]
+offset = [-18.639, -4.645, 10.000]
 yaw_deg = 0.0
 colliders = [
-  [0.00, 0.00, 1.56, 0.42, 0.00, 0.00, 3.26],
+  [0.00, 0.00, 1.52, 0.44, 0.00, 0.00, 2.92],
 ]
 
-# 105per/105perj -- South cryo chamber NE wall heavy cryo frost encrustation | World (-8.40, -4.75, 10.00)
+# 105per/105perj -- South cryo chamber NE wall heavy cryo frost encrustation | World (-6.25, -5.50, 10.00)
 [[room_replacements]]
 resref = "pr_per105_cryo_frost"
 file = "models/pr_per105_cryo_frost.glb"
 modules = ["105per"]
 room = "105perj"
 hide_nodes = []
-offset = [-1.039, -4.145, 10.000]
+offset = [1.111, -4.895, 10.000]
 yaw_deg = 0.0
 colliders = [
-  [0.00, 0.00, 1.56, 0.42, 0.00, 0.00, 3.26],
+  [0.00, 0.00, 1.52, 0.44, 0.00, 0.00, 2.92],
 ]
 
-# 105per/105perj -- South cryo chamber SE wall frost-caked duct and icicles | World (-8.40, -17.62, 10.00)
+# 105per/105perj -- South cryo chamber SE wall frost-caked duct and icicles | World (-5.50, -17.50, 10.00)
 [[room_replacements]]
 resref = "pr_per105_cryo_frost"
 file = "models/pr_per105_cryo_frost.glb"
 modules = ["105per"]
 room = "105perj"
 hide_nodes = []
-offset = [-1.039, -17.015, 10.000]
+offset = [1.861, -16.895, 10.000]
 yaw_deg = 180.0
 colliders = [
-  [0.00, 0.00, 1.56, 0.42, 0.00, 0.00, 3.26],
+  [0.00, 0.00, 1.52, 0.44, 0.00, 0.00, 2.92],
 ]
 
-# 105per/105perj -- South cryo chamber west overhead frozen ceiling duct and icicles | World (-23.60, -11.18, 10.00)
+# 105per/105perj -- South cryo chamber west overhead frozen ceiling duct and icicles | World (-24.25, -9.00, 10.00)
 [[room_replacements]]
 resref = "pr_per105_cryo_icicles"
 file = "models/pr_per105_cryo_icicles.glb"
 modules = ["105per"]
 room = "105perj"
 hide_nodes = []
-offset = [-16.239, -10.575, 10.000]
+offset = [-16.889, -8.395, 10.000]
 yaw_deg = 90.0
 colliders = []
 
-# 105per/105perj -- South cryo chamber east overhead frozen ceiling duct and icicles | World (-6.80, -11.18, 10.00)
+# 105per/105perj -- South cryo chamber east overhead frozen ceiling duct and icicles | World (-7.50, -11.25, 10.00)
 [[room_replacements]]
 resref = "pr_per105_cryo_icicles"
 file = "models/pr_per105_cryo_icicles.glb"
 modules = ["105per"]
 room = "105perj"
 hide_nodes = []
-offset = [0.561, -10.575, 10.000]
+offset = [-0.139, -10.645, 10.000]
 yaw_deg = 90.0
 colliders = []
 
-# 105per/105perf -- North cryo chamber north blast-collapsed tunnel bulkhead | World (-17.76, 44.80, 10.00)
+# 105per/105perf -- North cryo chamber north blast-collapsed tunnel bulkhead | World (-17.70, 44.00, 10.00)
 [[room_replacements]]
 resref = "pr_per105_blast_collapse"
 file = "models/pr_per105_blast_collapse.glb"
 modules = ["105per"]
 room = "105perf"
 hide_nodes = []
-offset = [-10.399, 3.499, 10.000]
+offset = [-10.339, 2.699, 10.000]
 yaw_deg = 0.0
 colliders = [
-  [0.00, 0.14, 1.84, 0.56, 0.00, 0.00, 3.36],
+  [0.00, 0.06, 1.74, 0.62, 0.00, 0.00, 3.16],
 ]
 
-# 105per/105perf -- North cryo chamber south blast-collapsed tunnel bulkhead | World (-17.75, 15.85, 10.00)
+# 105per/105perf -- North cryo chamber south blast-collapsed tunnel bulkhead | World (-18.10, 17.45, 10.00)
 [[room_replacements]]
 resref = "pr_per105_blast_collapse"
 file = "models/pr_per105_blast_collapse.glb"
 modules = ["105per"]
 room = "105perf"
 hide_nodes = []
-offset = [-10.389, -25.451, 10.000]
+offset = [-10.739, -23.851, 10.000]
 yaw_deg = 180.0
 colliders = [
-  [0.00, 0.14, 1.84, 0.56, 0.00, 0.00, 3.36],
+  [0.00, 0.06, 1.74, 0.62, 0.00, 0.00, 3.16],
 ]
 
-# 105per/105perj -- South cryo chamber north blast-collapsed tunnel bulkhead | World (-17.76, 2.52, 10.00)
+# 105per/105perj -- South cryo chamber north blast-collapsed tunnel bulkhead | World (-17.50, 0.25, 10.00)
 [[room_replacements]]
 resref = "pr_per105_blast_collapse"
 file = "models/pr_per105_blast_collapse.glb"
 modules = ["105per"]
 room = "105perj"
 hide_nodes = []
-offset = [-10.399, 3.125, 10.000]
+offset = [-10.139, 0.855, 10.000]
 yaw_deg = 0.0
 colliders = [
-  [0.00, 0.14, 1.84, 0.56, 0.00, 0.00, 3.36],
+  [0.00, 0.06, 1.74, 0.62, 0.00, 0.00, 3.16],
 ]
 
-# 105per/105perk -- East ring junction rocks01 blast-collapsed asteroid tunnel | World (33.92, 9.77, 10.00)
+# 105per/105perk -- East ring junction rocks01 blast-collapsed asteroid tunnel | World (31.20, 10.10, 10.00)
 [[room_replacements]]
 resref = "pr_per105_blast_collapse"
 file = "models/pr_per105_blast_collapse.glb"
 modules = ["105per"]
 room = "105perk"
 hide_nodes = []
-offset = [-10.592, -0.064, 10.000]
+offset = [-13.312, 0.266, 10.000]
 yaw_deg = -90.0
 colliders = [
-  [0.00, 0.14, 1.84, 0.56, 0.00, 0.00, 3.36],
+  [0.00, 0.06, 1.74, 0.62, 0.00, 0.00, 3.16],
 ]
 
-# 105per/105pero -- Cafeteria south blast-collapsed tunnel bulkhead | World (-17.74, -56.60, 10.00)
+# 105per/105pero -- Cafeteria south blast-collapsed tunnel bulkhead | World (-18.10, -55.25, 10.00)
 [[room_replacements]]
 resref = "pr_per105_blast_collapse"
 file = "models/pr_per105_blast_collapse.glb"
 modules = ["105per"]
 room = "105pero"
 hide_nodes = []
-offset = [-12.726, -0.612, 10.000]
+offset = [-13.086, 0.738, 10.000]
 yaw_deg = 180.0
 colliders = [
-  [0.00, 0.14, 1.84, 0.56, 0.00, 0.00, 3.36],
+  [0.00, 0.06, 1.74, 0.62, 0.00, 0.00, 3.16],
 ]
 
-# 105per/105pero -- Cafeteria sunken pit east wall miner last-stand mess-table barricade | World (-4.80, -37.65, 8.60)
+# 105per/105pero -- Cafeteria sunken pit east wall miner last-stand mess-table barricade | World (-5.00, -38.75, 8.60)
 [[room_replacements]]
 resref = "pr_per105_cafe_barricade"
 file = "models/pr_per105_cafe_barricade.glb"
 modules = ["105per"]
 room = "105pero"
 hide_nodes = []
-offset = [0.214, 18.338, 8.600]
+offset = [0.014, 17.238, 8.600]
 yaw_deg = -90.0
 colliders = [
-  [0.00, 0.00, 1.42, 0.56, 0.00, 0.00, 1.44],
+  [0.00, 0.00, 1.44, 0.62, 0.00, 0.00, 1.50],
 ]
 
-# 105per/105pero -- Cafeteria sunken pit SW defense line overturned tables and blast shield | World (-14.60, -40.10, 8.60)
+# 105per/105pero -- Cafeteria sunken pit NE alcove overturned tables and blast shield | World (-6.00, -30.75, 8.60)
 [[room_replacements]]
 resref = "pr_per105_cafe_barricade"
 file = "models/pr_per105_cafe_barricade.glb"
 modules = ["105per"]
 room = "105pero"
 hide_nodes = []
-offset = [-9.586, 15.888, 8.600]
-yaw_deg = 180.0
-colliders = [
-  [0.00, 0.00, 1.42, 0.56, 0.00, 0.00, 1.44],
-]
-
-# 105per/105pero -- Cafeteria upper NW pit-overlook rim miner last-stand barricade | World (-27.00, -28.05, 10.00)
-[[room_replacements]]
-resref = "pr_per105_cafe_barricade"
-file = "models/pr_per105_cafe_barricade.glb"
-modules = ["105per"]
-room = "105pero"
-hide_nodes = []
-offset = [-21.986, 27.938, 10.000]
-yaw_deg = 180.0
-colliders = [
-  [0.00, 0.00, 1.42, 0.56, 0.00, 0.00, 1.44],
-]
-
-# 105per/105pero -- Cafeteria upper SW pit-overlook rim miner last-stand barricade | World (-27.00, -47.35, 10.00)
-[[room_replacements]]
-resref = "pr_per105_cafe_barricade"
-file = "models/pr_per105_cafe_barricade.glb"
-modules = ["105per"]
-room = "105pero"
-hide_nodes = []
-offset = [-21.986, 8.638, 10.000]
+offset = [-0.986, 25.238, 8.600]
 yaw_deg = 0.0
 colliders = [
-  [0.00, 0.00, 1.42, 0.56, 0.00, 0.00, 1.44],
+  [0.00, 0.00, 1.44, 0.62, 0.00, 0.00, 1.50],
 ]
 
-# 105per/105pero -- Cafeteria upper north concourse improvised miner barricade | World (-7.80, -25.95, 10.00)
+# 105per/105pero -- Cafeteria sunken pit SE alcove overturned tables and footlockers | World (-6.00, -44.50, 8.60)
 [[room_replacements]]
 resref = "pr_per105_cafe_barricade"
 file = "models/pr_per105_cafe_barricade.glb"
 modules = ["105per"]
 room = "105pero"
 hide_nodes = []
-offset = [-2.786, 30.038, 10.000]
-yaw_deg = 0.0
-colliders = [
-  [0.00, 0.00, 1.42, 0.56, 0.00, 0.00, 1.44],
-]
-
-# 105per/105pero -- Cafeteria upper south concourse improvised miner barricade | World (-7.80, -49.45, 10.00)
-[[room_replacements]]
-resref = "pr_per105_cafe_barricade"
-file = "models/pr_per105_cafe_barricade.glb"
-modules = ["105per"]
-room = "105pero"
-hide_nodes = []
-offset = [-2.786, 6.538, 10.000]
+offset = [-0.986, 11.488, 8.600]
 yaw_deg = 180.0
 colliders = [
-  [0.00, 0.00, 1.42, 0.56, 0.00, 0.00, 1.44],
+  [0.00, 0.00, 1.44, 0.62, 0.00, 0.00, 1.50],
 ]
 
-# 105per/105perb -- Cafeteria kitchen east wall miner crew locker and washbasin | World (14.42, -33.60, 10.00)
+# 105per/105pero -- Cafeteria upper NW concourse wall miner last-stand barricade | World (-25.75, -26.30, 10.00)
+[[room_replacements]]
+resref = "pr_per105_cafe_barricade"
+file = "models/pr_per105_cafe_barricade.glb"
+modules = ["105per"]
+room = "105pero"
+hide_nodes = []
+offset = [-20.736, 29.688, 10.000]
+yaw_deg = 0.0
+colliders = [
+  [0.00, 0.00, 1.44, 0.62, 0.00, 0.00, 1.50],
+]
+
+# 105per/105pero -- Cafeteria upper north concourse improvised miner barricade | World (-10.50, -26.30, 10.00)
+[[room_replacements]]
+resref = "pr_per105_cafe_barricade"
+file = "models/pr_per105_cafe_barricade.glb"
+modules = ["105per"]
+room = "105pero"
+hide_nodes = []
+offset = [-5.486, 29.688, 10.000]
+yaw_deg = 0.0
+colliders = [
+  [0.00, 0.00, 1.44, 0.62, 0.00, 0.00, 1.50],
+]
+
+# 105per/105pero -- Cafeteria upper south concourse improvised miner barricade | World (-8.00, -49.10, 10.00)
+[[room_replacements]]
+resref = "pr_per105_cafe_barricade"
+file = "models/pr_per105_cafe_barricade.glb"
+modules = ["105per"]
+room = "105pero"
+hide_nodes = []
+offset = [-2.986, 6.888, 10.000]
+yaw_deg = 180.0
+colliders = [
+  [0.00, 0.00, 1.44, 0.62, 0.00, 0.00, 1.50],
+]
+
+# 105per/105perb -- Cafeteria kitchen east bay miner crew locker and washbasin | World (14.30, -34.25, 10.00)
 [[room_replacements]]
 resref = "pr_per105_dorm_prop"
 file = "models/pr_per105_dorm_prop.glb"
 modules = ["105per"]
 room = "105perb"
 hide_nodes = []
-offset = [-5.835, 4.271, 10.002]
+offset = [-5.955, 3.621, 10.002]
 yaw_deg = -90.0
 colliders = [
-  [0.00, 0.00, 1.14, 0.42, 0.00, 0.00, 1.88],
+  [0.00, 0.00, 1.12, 0.42, 0.00, 0.00, 1.88],
 ]
 
-# 105per/105peri -- Inner ring core utility alcove miner locker and footlocker | World (12.26, 4.30, 10.00)
+# 105per/105perh -- NW ring lounge south wall lived-in miner locker and basin | World (-41.50, 26.20, 10.00)
 [[room_replacements]]
 resref = "pr_per105_dorm_prop"
 file = "models/pr_per105_dorm_prop.glb"
 modules = ["105per"]
-room = "105peri"
+room = "105perh"
 hide_nodes = []
-offset = [6.664, -5.289, 10.000]
-yaw_deg = -90.0
+offset = [4.090, -15.323, 10.000]
+yaw_deg = 180.0
 colliders = [
-  [0.00, 0.00, 1.14, 0.42, 0.00, 0.00, 1.88],
+  [0.00, 0.00, 1.12, 0.42, 0.00, 0.00, 1.88],
 ]
 
-# 105per/105perr01 -- Dormitory bunk room 01 north wall lived-in miner lockers and basin | World (69.60, 23.15, 10.00)
+# 105per/105perr01 -- Dormitory bunk room 01 north open wall miner lockers and basin | World (68.75, 22.90, 10.00)
 [[room_replacements]]
 resref = "pr_per105_dorm_prop"
 file = "models/pr_per105_dorm_prop.glb"
 modules = ["105per"]
 room = "105perr01"
 hide_nodes = []
-offset = [-7.098, 3.443, 10.000]
+offset = [-7.948, 3.193, 10.000]
 yaw_deg = 0.0
 colliders = [
-  [0.00, 0.00, 1.14, 0.42, 0.00, 0.00, 1.88],
+  [0.00, 0.00, 1.12, 0.42, 0.00, 0.00, 1.88],
 ]
 
-# 105per/105perr15 -- South dormitory quarters 15 south wall miner gear and washbasin | World (39.60, -52.30, 10.00)
+# 105per/105perr15 -- South dormitory quarters 15 east open wall miner gear and washbasin | World (42.30, -51.40, 10.00)
 [[room_replacements]]
 resref = "pr_per105_dorm_prop"
 file = "models/pr_per105_dorm_prop.glb"
 modules = ["105per"]
 room = "105perr15"
 hide_nodes = []
-offset = [-5.221, -3.326, 10.000]
-yaw_deg = 180.0
+offset = [-2.521, -2.426, 10.000]
+yaw_deg = -90.0
 colliders = [
-  [0.00, 0.00, 1.14, 0.42, 0.00, 0.00, 1.88],
+  [0.00, 0.00, 1.12, 0.42, 0.00, 0.00, 1.88],
 ]

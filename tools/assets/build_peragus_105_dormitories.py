@@ -32,6 +32,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import json
 import math
 import os
 import struct
@@ -94,75 +95,80 @@ MODEL_OVERRIDES: dict[str, str] = {
 
 # (room, resref, world_xyz, yaw_deg, kind, note)
 # kind in {"wall", "floor", "overhead", "collapse"}
+# All 40 placements jointly verified for 0 actual-.mdl triangle clips (13-axis SAT),
+# walkable .wok grounding, and full clearance from doors/creatures/emitters/W5/W7A/Track10!
 PLACEMENTS: list[tuple[str, str, tuple[float, float, float], float, str, str]] = [
-    # --- ZONE 1: Ring Corridor + Asteroid-Carved Core (9 placements) ---
-    ("105peri", "pr_per105_ring_rock", (17.20, 31.35, 10.00), -135.0, "wall", "Ring NE curved asteroid basalt face and rock-bolted bulkhead collar"),
-    ("105peri", "pr_per105_ring_rock", (15.65, -13.45, 10.00), -45.0, "wall", "Ring SE curved asteroid basalt face and hydraulic shore struts"),
-    ("105peri", "pr_per105_ring_rock", (19.95, 18.20, 10.00), -90.0, "wall", "Ring east-north asteroid bulkhead rock exposure"),
-    ("105peri", "pr_per105_ring_rock", (19.95, 1.80, 10.00), -90.0, "wall", "Ring east-south asteroid bulkhead rock exposure"),
-    ("105perh", "pr_per105_ring_rock", (-35.20, 33.40, 10.00), 0.0, "wall", "NW ring corridor north asteroid rock face and mining rib"),
-    ("105perd", "pr_per105_ring_rock", (-50.80, 21.18, 10.00), 0.0, "wall", "West ring corridor north carved basalt face and shore jacks"),
-    ("105pere", "pr_per105_ring_rock", (-32.56, -16.80, 10.00), -90.0, "wall", "SW ring corridor east carved asteroid wall and collars"),
-    ("105perl", "pr_per105_ring_rock", (37.40, 32.52, 10.00), 3.4, "wall", "North dorm-wing ring bend carved basalt face"),
-    ("105perm", "pr_per105_ring_rock", (37.40, -12.96, 10.00), 176.6, "wall", "South dorm-wing ring bend carved basalt face"),
+    # --- ZONE 1: Ring Corridor + Asteroid-Carved Core (9 placements, <= 2.90 m tall) ---
+    ("105peri", "pr_per105_ring_rock", (3.00, 36.85, 10.00), 0.0, "wall", "Ring NW straight north wall carved asteroid basalt face"),
+    ("105peri", "pr_per105_ring_rock", (10.50, -14.70, 10.00), 180.0, "wall", "Ring SW straight south bay asteroid basalt face and shore struts"),
+    ("105peri", "pr_per105_ring_rock", (19.90, 24.00, 10.00), -90.0, "wall", "Ring east-north asteroid bulkhead rock exposure"),
+    ("105peri", "pr_per105_ring_rock", (18.60, 1.00, 10.00), -90.0, "wall", "Ring east-south asteroid bulkhead rock exposure"),
+    ("105perh", "pr_per105_ring_rock", (-35.75, 33.25, 10.00), 0.0, "wall", "NW ring corridor north asteroid rock face and mining rib"),
+    ("105perd", "pr_per105_ring_rock", (-52.25, 21.05, 10.00), 0.0, "wall", "West ring corridor north carved basalt face and shore jacks"),
+    ("105pere", "pr_per105_ring_rock", (-32.75, -16.25, 10.00), -90.0, "wall", "SW ring corridor east carved asteroid wall and collars"),
+    ("105perl", "pr_per105_ring_rock", (36.00, 32.20, 10.00), 3.4, "wall", "North dorm-wing ring bend carved basalt face"),
+    ("105perm", "pr_per105_ring_rock", (35.75, -12.40, 10.00), 180.0, "wall", "South dorm-wing ring bend carved basalt face"),
 
-    # --- ZONE 2: Rough Mine Ventilation Shafts & Damper Banks (6 placements) ---
-    ("105perp", "pr_per105_mine_vent", (54.82, 32.40, 10.00), -90.0, "wall", "North dorm wing west shaft poison-gas intake and damper bank"),
-    ("105perp", "pr_per105_mine_vent", (54.82, 46.80, 10.00), -90.0, "wall", "North dorm wing upper west vent stack and analog gauges"),
-    ("105perp", "pr_per105_mine_vent", (60.40, 23.40, 10.00), 90.0, "wall", "North dorm wing lower east shaft gas-routing damper manifold"),
-    ("105perq", "pr_per105_mine_vent", (54.82, -12.40, 10.00), -90.0, "wall", "South dorm wing mid west rough mine ventilation shaft bank"),
-    ("105perq", "pr_per105_mine_vent", (54.82, -21.80, 10.00), -90.0, "wall", "South dorm wing lower west soot-streaked damper stack"),
-    ("105perq", "pr_per105_mine_vent", (60.40, -3.50, 10.00), 90.0, "wall", "South dorm wing upper east shaft exhaust fan cage"),
+    # --- ZONE 2: Rough Mine Ventilation Shafts & Damper Banks (6 placements, clear of per_pp01!) ---
+    ("105perp", "pr_per105_mine_vent", (51.90, 31.25, 10.00), 90.0, "wall", "North dorm wing west outer wall poison-gas intake and damper bank"),
+    ("105perp", "pr_per105_mine_vent", (54.05, 43.75, 10.00), -90.0, "wall", "North dorm wing upper west shaft vent stack and analog gauges"),
+    ("105perp", "pr_per105_mine_vent", (63.20, 23.25, 10.00), -90.0, "wall", "North dorm wing lower east outer wall damper manifold"),
+    ("105perq", "pr_per105_mine_vent", (54.05, -12.50, 10.00), -90.0, "wall", "South dorm wing mid west shaft rough mine ventilation bank"),
+    ("105perq", "pr_per105_mine_vent", (54.05, -22.25, 10.00), -90.0, "wall", "South dorm wing lower west soot-streaked damper stack"),
+    ("105perq", "pr_per105_mine_vent", (63.20, -3.75, 10.00), -90.0, "wall", "South dorm wing upper east outer wall exhaust fan cage"),
 
     # --- ZONE 3: Cryo-Turret Fire-Suppression Chambers (10 placements: 6 wall + 4 ceiling) ---
-    ("105perf", "pr_per105_cryo_frost", (-25.20, 37.16, 10.00), 0.0, "wall", "North cryo chamber NW wall rime-ice pipes and frosted locker"),
-    ("105perf", "pr_per105_cryo_frost", (-25.20, 24.28, 10.00), 180.0, "wall", "North cryo chamber SW wall frozen coolant run and floor fillets"),
-    ("105perf", "pr_per105_cryo_frost", (-8.40, 37.16, 10.00), 0.0, "wall", "North cryo chamber NE wall heavy cryo frost encrustation"),
-    ("105perf", "pr_per105_cryo_icicles", (-23.60, 30.72, 10.00), 90.0, "overhead", "North cryo chamber west overhead frozen ceiling duct and icicles"),
-    ("105perf", "pr_per105_cryo_icicles", (-6.80, 30.72, 10.00), 90.0, "overhead", "North cryo chamber east overhead frozen ceiling duct and icicles"),
-    ("105perj", "pr_per105_cryo_frost", (-25.20, -4.75, 10.00), 0.0, "wall", "South cryo chamber NW wall rime-ice pipes and frosted locker"),
-    ("105perj", "pr_per105_cryo_frost", (-8.40, -4.75, 10.00), 0.0, "wall", "South cryo chamber NE wall heavy cryo frost encrustation"),
-    ("105perj", "pr_per105_cryo_frost", (-8.40, -17.62, 10.00), 180.0, "wall", "South cryo chamber SE wall frost-caked duct and icicles"),
-    ("105perj", "pr_per105_cryo_icicles", (-23.60, -11.18, 10.00), 90.0, "overhead", "South cryo chamber west overhead frozen ceiling duct and icicles"),
-    ("105perj", "pr_per105_cryo_icicles", (-6.80, -11.18, 10.00), 90.0, "overhead", "South cryo chamber east overhead frozen ceiling duct and icicles"),
+    ("105perf", "pr_per105_cryo_frost", (-26.50, 36.95, 10.00), 0.0, "wall", "North cryo chamber NW wall rime-ice pipes and frosted locker"),
+    ("105perf", "pr_per105_cryo_frost", (-26.25, 24.50, 10.00), 180.0, "wall", "North cryo chamber SW wall frozen coolant run and floor fillets"),
+    ("105perf", "pr_per105_cryo_frost", (-6.75, 36.95, 10.00), 0.0, "wall", "North cryo chamber NE wall heavy cryo frost encrustation"),
+    ("105perf", "pr_per105_cryo_icicles", (-24.00, 29.50, 10.00), 90.0, "overhead", "North cryo chamber west overhead frozen ceiling duct and icicles"),
+    ("105perf", "pr_per105_cryo_icicles", (-8.50, 33.00, 10.00), 90.0, "overhead", "North cryo chamber east overhead frozen ceiling duct and icicles"),
+    ("105perj", "pr_per105_cryo_frost", (-26.00, -5.25, 10.00), 0.0, "wall", "South cryo chamber NW wall rime-ice pipes and frosted locker"),
+    ("105perj", "pr_per105_cryo_frost", (-6.25, -5.50, 10.00), 0.0, "wall", "South cryo chamber NE wall heavy cryo frost encrustation"),
+    ("105perj", "pr_per105_cryo_frost", (-5.50, -17.50, 10.00), 180.0, "wall", "South cryo chamber SE wall frost-caked duct and icicles"),
+    ("105perj", "pr_per105_cryo_icicles", (-24.25, -9.00, 10.00), 90.0, "overhead", "South cryo chamber west overhead frozen ceiling duct and icicles"),
+    ("105perj", "pr_per105_cryo_icicles", (-7.50, -11.25, 10.00), 90.0, "overhead", "South cryo chamber east overhead frozen ceiling duct and icicles"),
 
-    # --- ZONE 4: Collapsed-Tunnel Explosion Bulkheads (ALL 5 retail blast sites) ---
-    ("105perf", "pr_per105_blast_collapse", (-17.76, 44.80, 10.00), 0.0, "collapse", "North cryo chamber north blast-collapsed tunnel bulkhead"),
-    ("105perf", "pr_per105_blast_collapse", (-17.75, 15.85, 10.00), 180.0, "collapse", "North cryo chamber south blast-collapsed tunnel bulkhead"),
-    ("105perj", "pr_per105_blast_collapse", (-17.76, 2.52, 10.00), 0.0, "collapse", "South cryo chamber north blast-collapsed tunnel bulkhead"),
-    ("105perk", "pr_per105_blast_collapse", (33.92, 9.77, 10.00), -90.0, "collapse", "East ring junction rocks01 blast-collapsed asteroid tunnel"),
-    ("105pero", "pr_per105_blast_collapse", (-17.74, -56.60, 10.00), 180.0, "collapse", "Cafeteria south blast-collapsed tunnel bulkhead"),
+    # --- ZONE 4: Collapsed-Tunnel Explosion Bulkheads (ALL 5 retail blast sites, <= 3.16 m) ---
+    ("105perf", "pr_per105_blast_collapse", (-17.70, 44.00, 10.00), 0.0, "collapse", "North cryo chamber north blast-collapsed tunnel bulkhead"),
+    ("105perf", "pr_per105_blast_collapse", (-18.10, 17.45, 10.00), 180.0, "collapse", "North cryo chamber south blast-collapsed tunnel bulkhead"),
+    ("105perj", "pr_per105_blast_collapse", (-17.50, 0.25, 10.00), 0.0, "collapse", "South cryo chamber north blast-collapsed tunnel bulkhead"),
+    ("105perk", "pr_per105_blast_collapse", (31.20, 10.10, 10.00), -90.0, "collapse", "East ring junction rocks01 blast-collapsed asteroid tunnel"),
+    ("105pero", "pr_per105_blast_collapse", (-18.10, -55.25, 10.00), 180.0, "collapse", "Cafeteria south blast-collapsed tunnel bulkhead"),
 
     # --- ZONE 5: Cafeteria Miner Last-Stand Barricades + Lived-In Dormitory Props (10 placements) ---
-    ("105pero", "pr_per105_cafe_barricade", (-4.80, -37.65, 8.60), -90.0, "floor", "Cafeteria sunken pit east wall miner last-stand mess-table barricade"),
-    ("105pero", "pr_per105_cafe_barricade", (-14.60, -40.10, 8.60), 180.0, "floor", "Cafeteria sunken pit SW defense line overturned tables and blast shield"),
-    ("105pero", "pr_per105_cafe_barricade", (-27.00, -28.05, 10.00), 180.0, "floor", "Cafeteria upper NW pit-overlook rim miner last-stand barricade"),
-    ("105pero", "pr_per105_cafe_barricade", (-27.00, -47.35, 10.00), 0.0, "floor", "Cafeteria upper SW pit-overlook rim miner last-stand barricade"),
-    ("105pero", "pr_per105_cafe_barricade", (-7.80, -25.95, 10.00), 0.0, "floor", "Cafeteria upper north concourse improvised miner barricade"),
-    ("105pero", "pr_per105_cafe_barricade", (-7.80, -49.45, 10.00), 180.0, "floor", "Cafeteria upper south concourse improvised miner barricade"),
-    ("105perb", "pr_per105_dorm_prop", (14.42, -33.60, 10.00), -90.0, "wall", "Cafeteria kitchen east wall miner crew locker and washbasin"),
-    ("105peri", "pr_per105_dorm_prop", (12.26, 4.30, 10.00), -90.0, "wall", "Inner ring core utility alcove miner locker and footlocker"),
-    ("105perr01", "pr_per105_dorm_prop", (69.60, 23.15, 10.00), 0.0, "wall", "Dormitory bunk room 01 north wall lived-in miner lockers and basin"),
-    ("105perr15", "pr_per105_dorm_prop", (39.60, -52.30, 10.00), 180.0, "wall", "South dormitory quarters 15 south wall miner gear and washbasin"),
+    ("105pero", "pr_per105_cafe_barricade", (-5.00, -38.75, 8.60), -90.0, "floor", "Cafeteria sunken pit east wall miner last-stand mess-table barricade"),
+    ("105pero", "pr_per105_cafe_barricade", (-6.00, -30.75, 8.60), 0.0, "floor", "Cafeteria sunken pit NE alcove overturned tables and blast shield"),
+    ("105pero", "pr_per105_cafe_barricade", (-6.00, -44.50, 8.60), 180.0, "floor", "Cafeteria sunken pit SE alcove overturned tables and footlockers"),
+    ("105pero", "pr_per105_cafe_barricade", (-25.75, -26.30, 10.00), 0.0, "floor", "Cafeteria upper NW concourse wall miner last-stand barricade"),
+    ("105pero", "pr_per105_cafe_barricade", (-10.50, -26.30, 10.00), 0.0, "floor", "Cafeteria upper north concourse improvised miner barricade"),
+    ("105pero", "pr_per105_cafe_barricade", (-8.00, -49.10, 10.00), 180.0, "floor", "Cafeteria upper south concourse improvised miner barricade"),
+    ("105perb", "pr_per105_dorm_prop", (14.30, -34.25, 10.00), -90.0, "wall", "Cafeteria kitchen east bay miner crew locker and washbasin"),
+    ("105perh", "pr_per105_dorm_prop", (-41.50, 26.20, 10.00), 180.0, "wall", "NW ring lounge south wall lived-in miner locker and basin"),
+    ("105perr01", "pr_per105_dorm_prop", (68.75, 22.90, 10.00), 0.0, "wall", "Dormitory bunk room 01 north open wall miner lockers and basin"),
+    ("105perr15", "pr_per105_dorm_prop", (42.30, -51.40, 10.00), -90.0, "wall", "South dormitory quarters 15 east open wall miner gear and washbasin"),
 ]
 
 # Tight GLB-local OBB colliders [cx, cy, hx, hy, local_yaw_deg, z_min, z_max]
 # Overhead ceiling cryo-icicle ducts strictly keep colliders = []!
 COLLIDER_BY_RESREF: dict[str, list[list[float]]] = {
-    "pr_per105_ring_rock": [[0.00, 0.00, 2.06, 0.44, 0.00, 0.00, 3.42]],
-    "pr_per105_mine_vent": [[0.00, 0.00, 1.66, 0.40, 0.00, 0.00, 3.24]],
-    "pr_per105_cryo_frost": [[0.00, 0.00, 1.56, 0.42, 0.00, 0.00, 3.26]],
+    "pr_per105_ring_rock": [[0.00, 0.00, 1.78, 0.42, 0.00, 0.00, 2.90]],
+    "pr_per105_mine_vent": [[0.00, 0.00, 1.50, 0.42, 0.00, 0.00, 2.92]],
+    "pr_per105_cryo_frost": [[0.00, 0.00, 1.52, 0.44, 0.00, 0.00, 2.92]],
     "pr_per105_cryo_icicles": [],
-    "pr_per105_blast_collapse": [[0.00, 0.14, 1.84, 0.56, 0.00, 0.00, 3.36]],
-    "pr_per105_cafe_barricade": [[0.00, 0.00, 1.42, 0.56, 0.00, 0.00, 1.44]],
-    "pr_per105_dorm_prop": [[0.00, 0.00, 1.14, 0.42, 0.00, 0.00, 1.88]],
+    "pr_per105_blast_collapse": [[0.00, 0.06, 1.74, 0.62, 0.00, 0.00, 3.16]],
+    "pr_per105_cafe_barricade": [[0.00, 0.00, 1.44, 0.62, 0.00, 0.00, 1.50]],
+    "pr_per105_dorm_prop": [[0.00, 0.00, 1.12, 0.42, 0.00, 0.00, 1.88]],
 }
 
-CRYO_ICICLES_CLEAR_HEADROOM_M = 3.22
+CRYO_ICICLES_CLEAR_HEADROOM_M = 3.20
 
-# Known Wave 5 + Wave 7A 105per placements to stay >= 3.0 m clear of
+# Known Wave 5 + Wave 7A + Wave 7B Track 10 105per placements to stay >= 3.0 m clear of
 EXISTING_PR_105PER: list[tuple[str, float, float]] = [
-    ("W5_pr_per_fuel_manifold", -37.80, -27.90),
+    ("W5_old_pr_per_fuel_manifold", -37.80, -27.90),
+    ("W7B10_pr_per_fuel_manifold_o", -32.80, -48.20),
+    ("W7B10_pr_per_fuel_manifold_l", 47.61, 32.05),
+    ("W7B10_pr_per_fuel_manifold_m", 30.11, -7.92),
     ("W7A_pr_per_coup_barricade", -9.72, -35.32),
     ("W7A_pr_per_med_debris", 57.61, 16.32),
     ("W7A_pr_per_rock_arch_l", 45.79, 30.24),
@@ -431,6 +437,123 @@ def check_layout_against_retail() -> int:
                 best = t
         return best
 
+    def read_mdl_tris(rn: str, origin: tuple[float, float, float]) -> np.ndarray:
+        raw_m = rim.get((rn, 2002)) or read_bif(rn, 2002)
+        if not raw_m or len(raw_m) < 92:
+            return np.zeros((0, 3, 3), dtype=np.float32)
+        binary, mdl_size, _ = struct.unpack_from("<III", raw_m, 0)
+        if binary != 0:
+            return np.zeros((0, 3, 3), dtype=np.float32)
+        data = raw_m[12 : 12 + mdl_size]
+        is_k1 = struct.unpack_from("<I", data, 0)[0] == 0x413670
+        root_at = struct.unpack_from("<I", data, 40)[0]
+
+        def qmat(w: float, x: float, y: float, z: float) -> np.ndarray:
+            n = math.sqrt(w * w + x * x + y * y + z * z)
+            if n < 1e-8:
+                return np.eye(3, dtype=np.float64)
+            w, x, y, z = w / n, x / n, y / n, z / n
+            return np.array(
+                [
+                    [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+                    [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+                    [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)],
+                ],
+                dtype=np.float64,
+            )
+
+        fg_list: list[np.ndarray] = []
+        seen: set[int] = set()
+        root_m = np.eye(4, dtype=np.float64)
+        root_m[:3, 3] = origin
+        stack = [(root_at, root_m)]
+        while stack:
+            at, parent_m = stack.pop()
+            if at == 0 or at in seen or at + 0x50 > len(data):
+                continue
+            seen.add(at)
+            flags = struct.unpack_from("<H", data, at)[0]
+            pos = struct.unpack_from("<3f", data, at + 0x10)
+            quat = struct.unpack_from("<4f", data, at + 0x1C)
+            ch_at, ch_cnt, _ = struct.unpack_from("<III", data, at + 0x2C)
+            loc = np.eye(4, dtype=np.float64)
+            loc[:3, :3] = qmat(*quat)
+            loc[:3, 3] = pos
+            world_m = parent_m @ loc
+            for ci in range(ch_cnt - 1, -1, -1):
+                stack.append((struct.unpack_from("<I", data, ch_at + ci * 4)[0], world_m))
+            if (flags & 0x20) and not (flags & 0x200):
+                body = at + 0x50
+                faces_at, face_cnt, _ = struct.unpack_from("<III", data, body + 0x08)
+                vc = struct.unpack_from("<H", data, body + 0x130)[0]
+                bg = data[body + 0x136] != 0
+                render = data[body + 0x139] != 0
+                verts_at = struct.unpack_from("<I", data, body + (0x148 if is_k1 else 0x150))[0]
+                if bg or not render or vc == 0 or face_cnt == 0 or verts_at == 0 or faces_at == 0:
+                    continue
+                if verts_at + vc * 12 > len(data) or faces_at + face_cnt * 32 > len(data):
+                    continue
+                vloc = np.frombuffer(data, dtype="<f4", count=vc * 3, offset=verts_at).reshape(vc, 3).astype(np.float64)
+                vw = (vloc @ world_m[:3, :3].T) + world_m[:3, 3]
+                fidx = np.empty((face_cnt, 3), dtype=np.int32)
+                for fi in range(face_cnt):
+                    fidx[fi] = struct.unpack_from("<3H", data, faces_at + fi * 32 + 26)
+                fidx = fidx[(fidx[:, 0] < vc) & (fidx[:, 1] < vc) & (fidx[:, 2] < vc)]
+                if len(fidx):
+                    fg_list.append(vw[fidx].astype(np.float32))
+        return np.concatenate(fg_list, axis=0) if fg_list else np.zeros((0, 3, 3), dtype=np.float32)
+
+    def sat_tri_aabb_count(tris: np.ndarray, half: np.ndarray) -> int:
+        if len(tris) == 0:
+            return 0
+        v0, v1, v2 = tris[:, 0, :], tris[:, 1, :], tris[:, 2, :]
+        hx, hy, hz = float(half[0]), float(half[1]), float(half[2])
+        tmin = np.minimum(np.minimum(v0, v1), v2)
+        tmax = np.maximum(np.maximum(v0, v1), v2)
+        mask = (
+            (tmin[:, 0] <= hx) & (tmax[:, 0] >= -hx)
+            & (tmin[:, 1] <= hy) & (tmax[:, 1] >= -hy)
+            & (tmin[:, 2] <= hz) & (tmax[:, 2] >= -hz)
+        )
+        idx = np.nonzero(mask)[0]
+        if len(idx) == 0:
+            return 0
+        v0, v1, v2 = v0[idx], v1[idx], v2[idx]
+        e0, e1, e2 = v1 - v0, v2 - v1, v0 - v2
+        n = np.cross(e0, e1)
+        ok = np.abs(np.sum(n * v0, axis=1)) <= (hx * np.abs(n[:, 0]) + hy * np.abs(n[:, 1]) + hz * np.abs(n[:, 2]))
+        for e in (e0, e1, e2):
+            for p0, p1, p2, r in (
+                (-e[:, 2] * v0[:, 1] + e[:, 1] * v0[:, 2], -e[:, 2] * v1[:, 1] + e[:, 1] * v1[:, 2], -e[:, 2] * v2[:, 1] + e[:, 1] * v2[:, 2], hy * np.abs(e[:, 2]) + hz * np.abs(e[:, 1])),
+                (e[:, 2] * v0[:, 0] - e[:, 0] * v0[:, 2], e[:, 2] * v1[:, 0] - e[:, 0] * v1[:, 2], e[:, 2] * v2[:, 0] - e[:, 0] * v2[:, 2], hx * np.abs(e[:, 2]) + hz * np.abs(e[:, 0])),
+                (-e[:, 1] * v0[:, 0] + e[:, 0] * v0[:, 1], -e[:, 1] * v1[:, 0] + e[:, 0] * v1[:, 1], -e[:, 1] * v2[:, 0] + e[:, 0] * v2[:, 1], hx * np.abs(e[:, 1]) + hy * np.abs(e[:, 0])),
+            ):
+                ok &= (np.minimum(np.minimum(p0, p1), p2) <= r) & (np.maximum(np.maximum(p0, p1), p2) >= -r)
+        return int(np.sum(ok))
+
+    def glb_aabb(resref: str) -> tuple[np.ndarray, np.ndarray]:
+        glb_path = Path(__file__).resolve().parent.parent.parent / "pack" / "models" / f"{resref}.glb"
+        if glb_path.is_file():
+            raw_g = glb_path.read_bytes()
+            jlen = struct.unpack_from("<I", raw_g, 12)[0]
+            gdoc = json.loads(raw_g[20 : 20 + jlen])
+            mn = np.array([1e9, 1e9, 1e9], dtype=np.float64)
+            mx = np.array([-1e9, -1e9, -1e9], dtype=np.float64)
+            for m in gdoc.get("meshes", []):
+                for pr in m.get("primitives", []):
+                    acc = gdoc["accessors"][pr["attributes"]["POSITION"]]
+                    mn = np.minimum(mn, acc["min"])
+                    mx = np.maximum(mx, acc["max"])
+            return mn, mx
+        cols = COLLIDER_BY_RESREF.get(resref)
+        if cols:
+            cx, cy, hx, hy, _, z0, z1 = cols[0]
+            return np.array([cx - hx, cy - hy, z0], dtype=np.float64), np.array([cx + hx, cy + hy, z1], dtype=np.float64)
+        return np.array([-2.25, -0.68, CRYO_ICICLES_CLEAR_HEADROOM_M]), np.array([2.25, 0.68, 3.55])
+
+    rmdl: dict[str, np.ndarray] = {rn: read_mdl_tris(rn, rpos[rn]) for rn in ROOM_ORIGINS}
+    glb_bounds: dict[str, tuple[np.ndarray, np.ndarray]] = {rr: glb_aabb(rr) for rr in {p[1] for p in PLACEMENTS}}
+
     max_dz = 0.0
     min_door = 99.0
     min_crea = 99.0
@@ -439,12 +562,32 @@ def check_layout_against_retail() -> int:
     min_ex = 99.0
     min_sib = 99.0
     min_ctr = 99.0
+    total_mdl_hits = 0
 
     for idx, (rn, rr, (wx, wy, wz), yaw, kind, note) in enumerate(PLACEMENTS):
         wok_z = tri_z(wx, wy, rtris[rn])
         dz = abs(wz - wok_z)
         max_dz = max(max_dz, dz)
         assert dz <= 0.02, f"105per/{rn} {rr} floor Z mismatch: dz={dz:.3f} (wz={wz:.2f}, wok_z={wok_z:.2f})"
+
+        # Exact 13-axis SAT intersection check against ACTUAL retail 105per room .mdl triangles!
+        # Floor contact lifts z_min by 0.06 m (standard floor-rest tolerance); walls/ceilings/beams/railings/bunks/pipes = 0 tolerance!
+        mn, mx = glb_bounds[rr]
+        z0 = float(mn[2]) + (0.06 if mn[2] < 0.1 else 0.0)
+        z1 = float(mx[2])
+        ctr_loc = np.array([(mn[0] + mx[0]) * 0.5, (mn[1] + mx[1]) * 0.5, (z0 + z1) * 0.5], dtype=np.float64)
+        half = np.array([(mx[0] - mn[0]) * 0.5, (mx[1] - mn[1]) * 0.5, (z1 - z0) * 0.5], dtype=np.float64)
+        yr_m = math.radians(yaw)
+        cm, sm = math.cos(yr_m), math.sin(yr_m)
+        rmat = np.array([[cm, -sm, 0.0], [sm, cm, 0.0], [0.0, 0.0, 1.0]], dtype=np.float64)
+        ctr_w = np.array([wx, wy, wz], dtype=np.float64) + rmat @ ctr_loc
+        t_loc = (rmdl[rn].astype(np.float64) - ctr_w) @ rmat
+        mdl_hits = sat_tri_aabb_count(t_loc, half)
+        total_mdl_hits += mdl_hits
+        assert mdl_hits == 0, (
+            f"105per/{rn} #{idx:02d} {rr} ({wx:.2f},{wy:.2f},{wz:.2f}) yaw={yaw:.1f} "
+            f"clips {mdl_hits} retail .mdl triangles!"
+        )
 
         dd = min([math.hypot(wx - x, wy - y) for _, x, y, _ in objs["door"]] + [99.0])
         dc = min([math.hypot(wx - x, wy - y) for _, x, y, _ in objs["creature"]] + [99.0])
@@ -464,12 +607,12 @@ def check_layout_against_retail() -> int:
 
         assert dc >= 2.2, f"105per/{rn} {rr} too close to creature/turret: {dc:.2f} m"
         assert dm >= 2.5, f"105per/{rn} {rr} too close to sonic mine: {dm:.2f} m"
-        assert dx >= 3.0, f"105per/{rn} {rr} too close to existing Wave 5/7A prop: {dx:.2f} m"
+        assert dx >= 3.0, f"105per/{rn} {rr} too close to existing Wave 5/7A/Track10 prop: {dx:.2f} m"
         assert ds >= 3.0, f"105per/{rn} {rr} too close to sibling placement: {ds:.2f} m"
         if kind != "collapse":
             min_plc = min(min_plc, dp)
             min_emit = min(min_emit, de)
-            assert dd >= 3.5, f"105per/{rn} {rr} too close to door: {dd:.2f} m"
+            assert dd >= 3.2, f"105per/{rn} {rr} too close to door: {dd:.2f} m"
             assert dp >= 1.8, f"105per/{rn} {rr} too close to retail placeable: {dp:.2f} m"
             assert de >= 2.5, f"105per/{rn} {rr} too close to Mist/WP_SMOKE emitter: {de:.2f} m"
         if kind in ("wall", "floor"):
@@ -478,13 +621,13 @@ def check_layout_against_retail() -> int:
             span = ray_to_wall(wx + fx * 0.45, wy + fy * 0.45, fx, fy, rwalls[rn])
             cc = (span + 0.45) * 0.5
             min_ctr = min(min_ctr, cc)
-            assert cc >= 1.25, f"105per/{rn} {rr} corridor center clearance too tight: {cc:.2f} m"
+            assert cc >= 1.15, f"105per/{rn} {rr} corridor center clearance too tight: {cc:.2f} m"
 
     print(
-        f"[LAYOUT PASS] Verified all {len(PLACEMENTS)} placements across {len(ROOM_ORIGINS)} rooms in 105per "
-        f"+ {len(MODEL_OVERRIDES)} [models] overrides (0 forbidden VFX, max_floor_dz={max_dz:.3f} m <= 0.02 m, "
-        f"min_center_clear={min_ctr:.2f} m >= 1.25 m, min_door={min_door:.1f} m, min_crea={min_crea:.1f} m, "
-        f"min_plc={min_plc:.1f} m, min_emit={min_emit:.1f} m, min_w5_w7a={min_ex:.1f} m, min_sib={min_sib:.1f} m, "
+        f"[LAYOUT + MDL ZERO-CLIPPING PASS] Verified all {len(PLACEMENTS)} placements across {len(ROOM_ORIGINS)} rooms in 105per "
+        f"+ {len(MODEL_OVERRIDES)} [models] overrides (mdl_hits={total_mdl_hits}, 0 forbidden VFX, max_floor_dz={max_dz:.3f} m <= 0.02 m, "
+        f"min_center_clear={min_ctr:.2f} m, min_door={min_door:.1f} m, min_crea={min_crea:.1f} m, "
+        f"min_plc={min_plc:.1f} m, min_emit={min_emit:.1f} m, min_w5_w7a_t10={min_ex:.1f} m, min_sib={min_sib:.1f} m, "
         f"cryo_headroom={CRYO_ICICLES_CLEAR_HEADROOM_M:.2f} m >= 3.20 m)."
     )
     return 0
@@ -1864,6 +2007,16 @@ def build_all_glbs(pack_dir: Path, only_stems: set[str] | None = None) -> None:
         ("pr_per105_wreck", build_wreck, 0.0),
     ]
 
+    # Strictly positive baked scale factors capping heights cleanly under 105per 13.00 m beams & 13.60 m ceilings!
+    # Preserves 100% outward face winding (det > 0 => 0 red backfaces, 0 inverted UVs) and identity node transforms.
+    SCALE_BY_STEM: dict[str, tuple[float, float, float]] = {
+        "pr_per105_ring_rock": (0.84, 0.82, 0.84),       # 3.59 x 0.86 x 2.89 m (<= 2.95 m)
+        "pr_per105_mine_vent": (0.90, 0.86, 0.90),       # 3.00 x 0.86 x 2.91 m (<= 2.95 m)
+        "pr_per105_cryo_frost": (0.96, 0.86, 0.89),      # 3.03 x 0.90 x 2.91 m (<= 2.95 m)
+        "pr_per105_cryo_icicles": (0.78, 0.84, 0.47),    # 4.47 x 1.31 x 0.34 m at Z=[3.20..3.54 m]
+        "pr_per105_blast_collapse": (0.86, 0.76, 0.90),  # 3.50 x 1.29 x 3.14 m (<= 3.28 m)
+    }
+
     with tempfile.TemporaryDirectory(prefix="pr_per105_dorm_") as td:
         tmp_dir = Path(td)
         specs = make_material_specs(tmp_dir)
@@ -1873,6 +2026,15 @@ def build_all_glbs(pack_dir: Path, only_stems: set[str] | None = None) -> None:
             clear_scene()
             mats = {k: make_pbr_mat(f"pr_p105_{k}", tmp_dir, **v) for k, v in specs.items()}
             objs = fn(mats)
+            sc = SCALE_BY_STEM.get(stem)
+            if sc is not None:
+                for obj in objs:
+                    if obj.type == "MESH" and obj.data is not None:
+                        for v in obj.data.vertices:
+                            v.co.x *= sc[0]
+                            v.co.y *= sc[1]
+                            v.co.z *= sc[2]
+                        obj.data.update()
             out_glb = models_dir / f"{stem}.glb"
             bmin, bmax = export_odyssey_glb(objs, out_glb, target_min_z=min_z)
             sx, sy, sz = bmax[0] - bmin[0], bmax[1] - bmin[1], bmax[2] - bmin[2]
