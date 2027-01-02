@@ -161,8 +161,8 @@ UFC_DOJO_SPEC: list[dict[str, Any]] = [
         "dramatic_stakes": "climactic",
         "voice": "zac",
         "dsp": "ufc_cantina_pa",
-        "temperature": 0.68,
-        "seed": 9505,
+        "temperature": 0.74,
+        "seed": 9917,
         "acting_direction": (
             "Mandatory party relay cage-match signature call -- big, booming, theatrical "
             "Taris-announcer drumroll pause before belting out 'the next contestant!'."
@@ -222,13 +222,13 @@ UFC_DOJO_SPEC: list[dict[str, Any]] = [
         "voice": "zac",
         "dsp": "ufc_cantina_pa",
         "temperature": 0.64,
-        "seed": 9558,
+        "seed": 9983,
         "acting_direction": (
             "Sharp, electric ring intro for Echani-trained Tala the Viper -- crisp reverence "
             "for her martial pedigree turning into cage-fight hype."
         ),
         "text": "Trained on Echani mats and spoiling for a brawl -- Tala the Viper!",
-        "directed": "Trained on Ee'tchahnee mats and spoiling for a brawl! Tala the Viper!",
+        "directed": "Trained on EhChani mats and spoiling for a brawl! Tala the Viper!",
     },
     {
         "group": "ufc_dojo",
@@ -423,13 +423,13 @@ UFC_DOJO_SPEC: list[dict[str, Any]] = [
         "voice": "tara",
         "dsp": "ufc_gym_backroom",
         "temperature": 0.58,
-        "seed": 9516,
+        "seed": 9993,
         "acting_direction": (
             "Cool, razor-edged martial challenge -- steady pride in her Echani training, "
             "quiet confidence inviting a real sparring test."
         ),
         "text": "Step onto the mat whenever you're ready. I want to see how your footwork holds up under real Echani pressure.",
-        "directed": "Step onto the mat whenever you're ready. I want to see how your footwork holds up under real E'chahnee pressure.",
+        "directed": "Step onto the mat whenever you're ready. I want to see how your footwork holds up under real EhChani pressure.",
     },
     {
         "group": "ufc_dojo",
@@ -490,7 +490,7 @@ UNHYPHENATED_PHONETICS: list[tuple[str, str]] = [
     (r"\bNar Shaddaa's\b", "Nar Shaddah's"),
     (r"\bNar Shaddaa\b", "Nar Shaddah"),
     (r"\bVeyn Kell\b", "Vane Kell"),
-    (r"\bEchani\b", "Ee'tchahnee"),
+    (r"\bEchani\b", "EhChani"),
 ]
 
 STAKES_TEMPERATURE: dict[str, float] = {
