@@ -27,9 +27,10 @@
 //! Persistence uses ONLY `PR_DAN_POL_M` (`12` B, `Image::extended`, `0` vanilla `KIND_NUMBER`
 //! slots), shared `PR_CYCLE_MASK_A` bit 5 (`0x20`), and canonical signed-`i8` faction scores via
 //! [`crate::faction_bridge::adjust_rep_with_notice`]. All commit scripts are Escape-safe reply
-//! actions with action-side DC re-verification and idempotent bitmask guards. All dialogue nodes
-//! carry `sound: [0; 16], sound_exists: 0, no_vo: 1` (Rule 10) alongside [`VO_ACTING_NOTES`] for
-//! Entry #42 Lane C Orpheus-3B voice production. Pure 7-bit ASCII throughout.
+//! actions with action-side DC re-verification and idempotent bitmask guards. All 23 original
+//! spoken NPC entries carry bespoke Rule 10 Orpheus-3B WAV + binary `LIP V1.0` bindings
+//! (`pr_w5_dan01..23`), while the computer console (`pr_dp_enclv`) and player replies remain
+//! silent (`sound: [0; 16], sound_exists: 0, no_vo: 1`). Pure 7-bit ASCII throughout.
 
 use tsl_dialogue::model::{
     Camera, Dlg, Link, LocText, Node, Res, Stage, angle_cycle, res_from_text,
@@ -289,8 +290,8 @@ const VEYN_E2_OPEN: &str = "Watch your footing around the flagstone cracks. Veyn
 const VEYN_E3_DETAILS: &str = "Everyone treats the Enclave ruins like a graveyard, which is why nobody noticed the audit logs still humming inside the ridge terminal. Whoever commits the custody charter at that console decides whether the sublevel vaults stay sealed for Khoonda, get stripped for Czerka and the Exchange, or fall under an armed frontier quarantine.";
 
 /// Complete Entry #42 Rule 10 VO direction manifest for all 23 original spoken NPC entries in
-/// `dantooine_politics.rs` (0 canonical voice cloning; `sound: [0; 16]` on every DLG node until
-/// Lane C synthesizes and verifies matching bespoke WAV + LIP pairs).
+/// `dantooine_politics.rs` (0 canonical voice cloning; wired live to verified bespoke 48 kHz
+/// WAV + binary `LIP V1.0` pairs in `pack/override/pr_w5_dan01..23.{wav,lip}`).
 pub const VO_ACTING_NOTES: &[VoActingNote] = &[
     // Elara Venn (601dan, pr_dp_trust) -- weathered, sharp-eyed agrarian factor; never naive.
     VoActingNote {
@@ -837,9 +838,11 @@ fn rlink(index: u32) -> Link {
     link(index, "")
 }
 
-/// Strictly Rule 10 compliant node: `speaker == []`, `sound == [0; 16]`, `sound_exists == 0`,
-/// `no_vo == 1` (zero mismatched retail speech reuse; zero `GetSpeaker` abort bugs).
-fn node(text: &str, script: &str, links: Vec<Link>) -> Node {
+/// Rule 10 compliant spoken dialogue entry: empty `speaker` (zero `GetSpeaker` aborts),
+/// setting `no_vo = 0, sound_exists = 1, wait_flags = 2` when a verified bespoke `vo` ResRef
+/// is supplied, and staying strictly silent when `vo` is empty.
+fn voiced_entry(text: &str, vo: &str, script: &str, links: Vec<Link>) -> Node {
+    let has_vo = !vo.is_empty();
     let link_count = links.len() as u32;
     Node {
         speaker: Vec::new(),
@@ -851,11 +854,11 @@ fn node(text: &str, script: &str, links: Vec<Link>) -> Node {
         param_str: Vec::new(),
         param_str2: Vec::new(),
         unskippable: 0,
-        wait_flags: 0,
+        wait_flags: if has_vo { 2 } else { 0 },
         delay: 0,
         delay_source: 0,
-        no_vo: 1,
-        sound: [0; 16],
+        no_vo: u32::from(!has_vo),
+        sound: res(vo),
         quest: Vec::new(),
         quest_entry: 0,
         plot_index: -1,
@@ -864,7 +867,7 @@ fn node(text: &str, script: &str, links: Vec<Link>) -> Node {
         fade_color: [0; 3],
         fade_length: 0,
         fade_delay: 0,
-        sound_exists: 0,
+        sound_exists: u8::from(has_vo),
         alien_race: 0,
         emotion: 4,
         facial_anim: 0,
@@ -874,6 +877,11 @@ fn node(text: &str, script: &str, links: Vec<Link>) -> Node {
         link_count,
         source: 0,
     }
+}
+
+/// Strictly silent Rule 10 node for computer terminals and player replies.
+fn node(text: &str, script: &str, links: Vec<Link>) -> Node {
+    voiced_entry(text, "", script, links)
 }
 
 fn wrap_dlg(computer_type: u8, starting: Vec<Link>, entries: Vec<Node>, replies: Vec<Node>) -> Dlg {
@@ -918,26 +926,30 @@ fn wrap_dlg(computer_type: u8, starting: Vec<Link>, entries: Vec<Node>, replies:
 pub fn build_trust_dlg() -> Dlg {
     let entries = vec![
         // E0: Resolved in favor of Land-Trust (Light or Martial Dark)
-        node(
+        voiced_entry(
             ELARA_E0_DONE_TRUST,
+            "pr_w5_dan01",
             "",
             vec![link(5, S_CHK_WIS15), link(6, S_CHK_INT16), rlink(7)],
         ),
         // E1: Resolved in favor of Salvager Syndicate (foreclosure / extortion)
-        node(
+        voiced_entry(
             ELARA_E1_DONE_SYND,
+            "pr_w5_dan02",
             "",
             vec![link(5, S_CHK_WIS15), link(6, S_CHK_INT16), rlink(7)],
         ),
         // E2: Resolved via Fierce Sovereign Undivided Frontier Charter
-        node(
+        voiced_entry(
             ELARA_E2_DONE_UNDIV,
+            "pr_w5_dan03",
             "",
             vec![link(5, S_CHK_WIS15), link(6, S_CHK_INT16), rlink(7)],
         ),
         // E3: Open greeting (Escape-safe: script == "")
-        node(
+        voiced_entry(
             ELARA_E3_OPEN,
+            "pr_w5_dan04",
             "",
             vec![
                 rlink(0),
@@ -947,8 +959,9 @@ pub fn build_trust_dlg() -> Dlg {
             ],
         ),
         // E4: Detailed breakdown & 3 charter choices (Light, Martial Dark, Sovereign Purple)
-        node(
+        voiced_entry(
             ELARA_E4_DETAILS,
+            "pr_w5_dan05",
             "",
             vec![
                 link(1, S_LAND_OPEN),
@@ -960,38 +973,44 @@ pub fn build_trust_dlg() -> Dlg {
             ],
         ),
         // E5: Light Side resolution reaction
-        node(
+        voiced_entry(
             ELARA_E5_LS_OUTCOME,
+            "pr_w5_dan06",
             "",
             vec![link(5, S_CHK_WIS15), link(6, S_CHK_INT16), rlink(7)],
         ),
         // E6: Brutal Martial Dark Side resolution reaction (pro-Khoonda dominance, zero cartoon evil)
-        node(
+        voiced_entry(
             ELARA_E6_DS_MARTIAL,
+            "pr_w5_dan07",
             "",
             vec![link(5, S_CHK_WIS15), link(6, S_CHK_INT16), rlink(7)],
         ),
         // E7: Fierce Sovereign Undivided/Purple Frontier Charter reaction
-        node(
+        voiced_entry(
             ELARA_E7_PURPLE_OUTCOME,
+            "pr_w5_dan08",
             "",
             vec![link(5, S_CHK_WIS15), link(6, S_CHK_INT16), rlink(7)],
         ),
         // E8: [Wisdom 15] Cycles deduction reaction (Republic Collapse Cadence)
-        node(
+        voiced_entry(
             ELARA_E8_WIS15_REPLY,
+            "pr_w5_dan09",
             "",
             vec![link(0, S_LAND_OPEN), link(6, S_CHK_INT16), rlink(7)],
         ),
         // E9: [Intelligence 16] Cycles audit reaction (Republic Collapse Cadence)
-        node(
+        voiced_entry(
             ELARA_E9_INT16_REPLY,
+            "pr_w5_dan10",
             "",
             vec![link(0, S_LAND_OPEN), link(5, S_CHK_WIS15), rlink(7)],
         ),
         // E10: Resolved via Cold Extortion on Dax Korren
-        node(
+        voiced_entry(
             ELARA_E10_DONE_EXTORT,
+            "pr_w5_dan22",
             "",
             vec![link(5, S_CHK_WIS15), link(6, S_CHK_INT16), rlink(7)],
         ),
@@ -1063,16 +1082,17 @@ pub fn build_trust_dlg() -> Dlg {
 pub fn build_salv_dlg() -> Dlg {
     let entries = vec![
         // E0: Resolved via Syndicate foreclosure
-        node(DAX_E0_DONE_SYND, "", vec![rlink(5)]),
+        voiced_entry(DAX_E0_DONE_SYND, "pr_w5_dan11", "", vec![rlink(5)]),
         // E1: Resolved in favor of Land-Trust
-        node(DAX_E1_DONE_TRUST, "", vec![rlink(5)]),
+        voiced_entry(DAX_E1_DONE_TRUST, "pr_w5_dan12", "", vec![rlink(5)]),
         // E2: Resolved via Fierce Sovereign Undivided Frontier Charter
-        node(DAX_E2_DONE_UNDIV, "", vec![rlink(5)]),
+        voiced_entry(DAX_E2_DONE_UNDIV, "pr_w5_dan13", "", vec![rlink(5)]),
         // E3: Open greeting (Escape-safe)
-        node(DAX_E3_OPEN, "", vec![rlink(0), rlink(5)]),
+        voiced_entry(DAX_E3_OPEN, "pr_w5_dan14", "", vec![rlink(0), rlink(5)]),
         // E4: Balance-sheet pitch & choices
-        node(
+        voiced_entry(
             DAX_E4_DETAILS,
+            "pr_w5_dan15",
             "",
             vec![
                 link(1, S_LAND_OPEN),
@@ -1082,11 +1102,11 @@ pub fn build_salv_dlg() -> Dlg {
             ],
         ),
         // E5: Syndicate foreclosure outcome
-        node(DAX_E5_FORECLOSE, "", vec![rlink(5)]),
+        voiced_entry(DAX_E5_FORECLOSE, "pr_w5_dan16", "", vec![rlink(5)]),
         // E6: Brutal extortion outcome
-        node(DAX_E6_EXTORT, "", vec![rlink(5)]),
+        voiced_entry(DAX_E6_EXTORT, "pr_w5_dan17", "", vec![rlink(5)]),
         // E7: Revisit after Cold Extortion
-        node(DAX_E7_DONE_EXTORT, "", vec![rlink(5)]),
+        voiced_entry(DAX_E7_DONE_EXTORT, "pr_w5_dan23", "", vec![rlink(5)]),
     ];
     let replies = vec![
         // R0: Hear the syndicate's pitch (Escape-safe journal briefing log only)
@@ -1135,13 +1155,13 @@ pub fn build_salv_dlg() -> Dlg {
 pub fn build_auditor_dlg() -> Dlg {
     let entries = vec![
         // E0: Enclave Ruin Charter protected / quarantined
-        node(VEYN_E0_DONE_PROTECT, "", vec![rlink(2)]),
+        voiced_entry(VEYN_E0_DONE_PROTECT, "pr_w5_dan18", "", vec![rlink(2)]),
         // E1: Enclave Ruin Charter liquidated to Czerka/Exchange
-        node(VEYN_E1_DONE_EXPLOIT, "", vec![rlink(2)]),
+        voiced_entry(VEYN_E1_DONE_EXPLOIT, "pr_w5_dan19", "", vec![rlink(2)]),
         // E2: Open greeting (Escape-safe)
-        node(VEYN_E2_OPEN, "", vec![rlink(0), rlink(2)]),
+        voiced_entry(VEYN_E2_OPEN, "pr_w5_dan20", "", vec![rlink(0), rlink(2)]),
         // E3: Details pointing to the Enclave Ruin Charter Terminal on the northwest ridge
-        node(VEYN_E3_DETAILS, "", vec![rlink(1), rlink(2)]),
+        voiced_entry(VEYN_E3_DETAILS, "pr_w5_dan21", "", vec![rlink(1), rlink(2)]),
     ];
     let replies = vec![
         node(
@@ -1995,18 +2015,39 @@ mod tests {
     #[test]
     fn rule_8_9_10_invariants_pure_ascii_empty_sound_and_vo_manifest_parity() {
         // 1. Every DLG node across all 4 dialogues has pure 7-bit ASCII, zero '*'/'{}', zero
-        //    raw internal IDs, empty speaker (zero GetSpeaker aborts), and Rule 10 empty sound.
+        //    raw internal IDs, empty speaker (zero GetSpeaker aborts), live bespoke VO bindings
+        //    matching VO_ACTING_NOTES on all 23 spoken NPC entries, and strictly silent terminal
+        //    / reply nodes.
         let mut known_scripts: std::collections::HashSet<&str> =
             ALL_DAN_POL_RESREFS.iter().copied().collect();
         known_scripts.insert("");
+        let expected_vo_map: std::collections::HashMap<(&str, usize), &str> = VO_ACTING_NOTES
+            .iter()
+            .map(|n| ((n.dlg_resref, n.entry_index), n.proposed_vo_resref))
+            .collect();
 
         for (dlg_name, dlg) in all_dlgs() {
             assert!(!dlg.starting.is_empty(), "{dlg_name}: missing starting links");
             for (ei, e) in dlg.entries.iter().enumerate() {
                 assert!(e.speaker.is_empty(), "{dlg_name} E{ei}: speaker must be empty");
-                assert_eq!(e.sound, [0; 16], "{dlg_name} E{ei}: Rule 10 sound must be [0; 16]");
-                assert_eq!(e.sound_exists, 0, "{dlg_name} E{ei}: Rule 10 sound_exists must be 0");
-                assert_eq!(e.no_vo, 1, "{dlg_name} E{ei}: Rule 10 no_vo must be 1");
+                if let Some(&expected_vo) = expected_vo_map.get(&(dlg_name, ei)) {
+                    assert_eq!(
+                        e.sound,
+                        res(expected_vo),
+                        "{dlg_name} E{ei}: must bind bespoke VO '{expected_vo}'"
+                    );
+                    assert_eq!(e.sound_exists, 1, "{dlg_name} E{ei}: sound_exists must be 1");
+                    assert_eq!(e.no_vo, 0, "{dlg_name} E{ei}: no_vo must be 0");
+                    assert_eq!(e.wait_flags, 2, "{dlg_name} E{ei}: wait_flags must be 2");
+                } else {
+                    assert_eq!(
+                        e.sound, [0; 16],
+                        "{dlg_name} E{ei}: terminal/silent entry must have sound == [0; 16]"
+                    );
+                    assert_eq!(e.sound_exists, 0, "{dlg_name} E{ei}: silent sound_exists must be 0");
+                    assert_eq!(e.no_vo, 1, "{dlg_name} E{ei}: silent no_vo must be 1");
+                    assert_eq!(e.wait_flags, 0, "{dlg_name} E{ei}: silent wait_flags must be 0");
+                }
                 assert_eq!(
                     e.script, [0; 16],
                     "{dlg_name} E{ei}: Escape-safety requires entry script == [0; 16]"
@@ -2096,6 +2137,30 @@ mod tests {
                 "VO_ACTING_NOTES drift on {} {}",
                 note.dlg_resref, note.node_id
             );
+
+            // Verify matching on-disk 48 kHz mono PCM16 WAV + binary LIP V1.0 in pack/override/.
+            let pack_override = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("..")
+                .join("..")
+                .join("pack")
+                .join("override");
+            let wav_path = pack_override.join(format!("{}.wav", note.proposed_vo_resref));
+            let lip_path = pack_override.join(format!("{}.lip", note.proposed_vo_resref));
+            let wav_bytes = std::fs::read(&wav_path)
+                .unwrap_or_else(|e| panic!("missing WAV {}: {e}", wav_path.display()));
+            assert!(wav_bytes.len() > 44 && &wav_bytes[0..4] == b"RIFF" && &wav_bytes[8..12] == b"WAVE");
+            assert_eq!(u16::from_le_bytes([wav_bytes[20], wav_bytes[21]]), 1, "PCM16");
+            assert_eq!(u16::from_le_bytes([wav_bytes[22], wav_bytes[23]]), 1, "mono");
+            assert_eq!(
+                u32::from_le_bytes([wav_bytes[24], wav_bytes[25], wav_bytes[26], wav_bytes[27]]),
+                48_000,
+                "48 kHz"
+            );
+            let lip_bytes = std::fs::read(&lip_path)
+                .unwrap_or_else(|e| panic!("missing LIP {}: {e}", lip_path.display()));
+            let lip = tsl_formats::lip::Lip::parse(&lip_bytes)
+                .unwrap_or_else(|e| panic!("invalid LIP {}: {e:?}", lip_path.display()));
+            assert!(lip.length > 0.5 && lip.curve(0.0).is_some(), "valid LIP curve");
         }
 
         // 3. Journal entries pure ASCII, planetary.2da row 0 (Dantooine), and zero leaked IDs.
