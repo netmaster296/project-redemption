@@ -274,7 +274,7 @@ env_detail_strength = 0.26
 # 104per - Peragus - Asteroid Exterior (Wave 7: Molten-Core-Only Vacuum Lighting)
 [modules.104per]
 category = "void_exterior"
-sun_direction = [0.854, -0.458, 0.242]
+sun_direction = [0.8460, -0.4537, 0.2800]
 sun_diffuse = [0.96, 0.50, 0.18]
 sun_intensity = 1.05
 sun_ambient = [0.04, 0.03, 0.03]
