@@ -34,8 +34,8 @@ use tsl_sim::disturbances::{
 };
 use tsl_sim::faction_bridge::{self, FactionId, GOTO_ASCENDANT_MIN};
 use tsl_sim::resonance_cascades::{
-    self, CausalFaultLine, ForceSightOrigin, ResonanceId, ResonanceMapFlashpoint,
-    ResonanceStatus,
+    self, CausalFaultLine, EmbargoBrokerStance, ForceSightOrigin, ResonanceId,
+    ResonanceMapFlashpoint, ResonanceStatus, Wave7RippleId,
 };
 use tsl_sim::script::Runner;
 
@@ -333,6 +333,46 @@ fn resonance_route_line(origin: i32, target: i32, id: ResonanceId) -> String {
     format!("{o} -> {t}")
 }
 
+fn wave7_ripple_card_lines(
+    id: Wave7RippleId,
+    stance: Option<EmbargoBrokerStance>,
+) -> (&'static str, &'static str, &'static str) {
+    match id {
+        Wave7RippleId::TsfEmbargoNarShaddaa => match stance {
+            Some(EmbargoBrokerStance::SmugglerCover) => (
+                "[ACTIVE] EMBARGO COVER",
+                "SRC: CITADEL TSF BAN",
+                "RIPPLE: SMUGGLER COVER",
+            ),
+            Some(EmbargoBrokerStance::SurchargeAndHunters) | None => (
+                "[ACTIVE] HUTT EMBARGO",
+                "SRC: CITADEL TSF BAN",
+                "RIPPLE: BOUNTY SURCHARGE",
+            ),
+        },
+        Wave7RippleId::TsfEmbargoOnderon => (
+            "[ACTIVE] IZIZ CUSTOMS",
+            "SRC: CITADEL TSF BAN",
+            "RIPPLE: PORT LOCKDOWN",
+        ),
+        Wave7RippleId::SeveredThreadsDantooine => (
+            "[ACTIVE] KHOONDA FALLOUT",
+            "SRC: SEVERED CONTACTS",
+            "RIPPLE: MILITIA LOCKDOWN",
+        ),
+        Wave7RippleId::SeveredThreadsKorriban => (
+            "[ACTIVE] VALLEY ALERT",
+            "SRC: SEVERED CONTACTS",
+            "RIPPLE: SITH TELEMETRY",
+        ),
+        Wave7RippleId::OpposeForceCascadeReflection => (
+            "[ACTIVE] FORCE REFUSAL",
+            "SRC: MATERIAL LEDGER",
+            "RIPPLE: COLD AUDIT",
+        ),
+    }
+}
+
 fn resonance_ripple_line(
     id: ResonanceId,
     status: ResonanceStatus,
@@ -494,31 +534,41 @@ impl EchoMapOverlay {
                 .max_by_key(|fp| fp_rank(fp))
                 .or_else(|| self.resonance.flashpoints.iter().max_by_key(|fp| fp_rank(fp)))?;
 
-            let spoiler_guarded = picked.status == ResonanceStatus::Sensed
+            let spoiler_guarded = picked.wave7_ripple.is_none()
+                && picked.status == ResonanceStatus::Sensed
                 && picked.requires_goto
                 && !goto_unlocked;
-            let header = resonance_header_label(
-                picked.resonance,
-                picked.fault_line,
-                picked.status,
-                spoiler_guarded,
-            )
-            .to_string();
+            let (header, source_line, ripple_line) =
+                if let Some((w7_id, w7_stance)) = picked.wave7_ripple {
+                    let (hdr, src, rip) = wave7_ripple_card_lines(w7_id, w7_stance);
+                    (hdr.to_string(), src.to_string(), rip.to_string())
+                } else {
+                    (
+                        resonance_header_label(
+                            picked.resonance,
+                            picked.fault_line,
+                            picked.status,
+                            spoiler_guarded,
+                        )
+                        .to_string(),
+                        fault_line_short(picked.fault_line).to_string(),
+                        resonance_ripple_line(
+                            picked.resonance,
+                            picked.status,
+                            picked.requires_goto,
+                            goto_unlocked,
+                        )
+                        .to_string(),
+                    )
+                };
 
             let title_lines = wrap_ascii_upper(picked.label, 24, 2);
-            let source_line = fault_line_short(picked.fault_line).to_string();
             let route_line =
                 resonance_route_line(picked.origin_planet, picked.planet, picked.resonance);
-            let ripple_line = resonance_ripple_line(
-                picked.resonance,
-                picked.status,
-                picked.requires_goto,
-                goto_unlocked,
-            )
-            .to_string();
             let accent_rgb = match picked.status {
                 ResonanceStatus::Active
-                    if picked.resonance == ResonanceId::ShadowHandOverTelos =>
+                    if picked.wave7_ripple.is_none()
+                        && picked.resonance == ResonanceId::ShadowHandOverTelos =>
                 {
                     [0.92, 0.72, 0.34]
                 }
@@ -2973,6 +3023,7 @@ mod tests {
                     requires_goto: false,
                     label: "Korriban Dark Nexus Echo",
                     detail: "Dark resonance arcs toward Korriban.",
+                    wave7_ripple: None,
                 }],
                 dormant: Vec::new(),
             },
@@ -3075,6 +3126,7 @@ mod tests {
                         def.title
                     },
                     detail: def.sense_vision,
+                    wave7_ripple: None,
                 };
                 let ov = EchoMapOverlay {
                     label: 0x2000,
@@ -3119,5 +3171,147 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn wave7_flashpoint_cards_render_accurate_non_inverted_tooltips_and_gate_telos_oppose() {
+        let assert_card_bounds = |tag: &str, card: &ResonanceTooltipCard| {
+            let all_lines = std::iter::once(&card.header)
+                .chain(card.title_lines.iter())
+                .chain(std::iter::once(&card.source_line))
+                .chain(std::iter::once(&card.route_line))
+                .chain(std::iter::once(&card.ripple_line))
+                .chain(std::iter::once(&card.goto_line));
+            for line in all_lines {
+                assert!(line.is_ascii(), "{tag}: non-ASCII line `{line}`");
+                assert!(
+                    line.len() <= 24,
+                    "{tag}: line exceeds 24 chars ({}): `{line}`",
+                    line.len()
+                );
+                assert!(
+                    !line.contains("PR_") && !line.contains("RES_"),
+                    "{tag}: leaked dev ID in `{line}`"
+                );
+            }
+        };
+
+        let make_overlay = |r: &Runner, selected_planet: i32| -> EchoMapOverlay {
+            let res = ResonanceOverlayState::from_runner(r);
+            let state = tsl_sim::disturbances::galaxy_echo_state(r);
+            EchoMapOverlay {
+                label: 0x3000,
+                active: true,
+                force_sight_owned: true,
+                nodes: retail_nodes_for_state(&state),
+                state,
+                selected_planet,
+                resonance: res,
+            }
+        };
+
+        // 1) Nar Shaddaa SmugglerCover (TSF Hostile <= -25, Exchange friendly >= +10):
+        //    MUST show SMUGGLER COVER (NEVER HUNTER AMBUSH!).
+        let mut r_nar_cover = make_resonance_test_runner();
+        faction_bridge::write_raw_u8(&mut r_nar_cover, resonance_cascades::GLOBAL_TEL_GOLEM_FSIGHT, 1);
+        let _ = faction_bridge::set_rep(&mut r_nar_cover, FactionId::Tsf, -30);
+        let _ = faction_bridge::set_rep(&mut r_nar_cover, FactionId::Exchange, 12);
+        let ov_nar_cover = make_overlay(&r_nar_cover, PLANET_NAR_SHADDAA);
+        let tip_nar_cover = ov_nar_cover.build_resonance_tooltip().expect("Nar Shaddaa cover card");
+        assert_card_bounds("nar_cover", &tip_nar_cover);
+        assert_eq!(tip_nar_cover.header, "[ACTIVE] EMBARGO COVER");
+        assert_eq!(tip_nar_cover.source_line, "SRC: CITADEL TSF BAN");
+        assert_eq!(tip_nar_cover.route_line, "CITADEL -> NAR SHADDAA");
+        assert_eq!(tip_nar_cover.ripple_line, "RIPPLE: SMUGGLER COVER");
+        assert!(!tip_nar_cover.ripple_line.contains("HUNTER AMBUSH"));
+
+        // 2) Nar Shaddaa SurchargeAndHunters (TSF Hostile <= -25, unfriendly Exchange/Hutts):
+        let mut r_nar_hunt = make_resonance_test_runner();
+        faction_bridge::write_raw_u8(&mut r_nar_hunt, resonance_cascades::GLOBAL_TEL_GOLEM_FSIGHT, 1);
+        let _ = faction_bridge::set_rep(&mut r_nar_hunt, FactionId::Tsf, -30);
+        let _ = faction_bridge::set_rep(&mut r_nar_hunt, FactionId::Exchange, -5);
+        let _ = faction_bridge::set_rep(&mut r_nar_hunt, FactionId::Hutts, -5);
+        let ov_nar_hunt = make_overlay(&r_nar_hunt, PLANET_NAR_SHADDAA);
+        let tip_nar_hunt = ov_nar_hunt.build_resonance_tooltip().expect("Nar Shaddaa surcharge card");
+        assert_card_bounds("nar_surcharge", &tip_nar_hunt);
+        assert_eq!(tip_nar_hunt.header, "[ACTIVE] HUTT EMBARGO");
+        assert_eq!(tip_nar_hunt.source_line, "SRC: CITADEL TSF BAN");
+        assert_eq!(tip_nar_hunt.route_line, "CITADEL -> NAR SHADDAA");
+        assert_eq!(tip_nar_hunt.ripple_line, "RIPPLE: BOUNTY SURCHARGE");
+
+        // 3) Onderon Iziz Customs Alert (TSF Hostile <= -25):
+        //    MUST NEVER claim GRENN DOSSIER while TSF is hostile!
+        let ov_ond = make_overlay(&r_nar_hunt, PLANET_ONDERON);
+        let tip_ond = ov_ond.build_resonance_tooltip().expect("Onderon customs card");
+        assert_card_bounds("onderon_customs", &tip_ond);
+        assert_eq!(tip_ond.header, "[ACTIVE] IZIZ CUSTOMS");
+        assert_eq!(tip_ond.source_line, "SRC: CITADEL TSF BAN");
+        assert_eq!(tip_ond.route_line, "CITADEL -> ONDERON");
+        assert_eq!(tip_ond.ripple_line, "RIPPLE: PORT LOCKDOWN");
+        assert!(!tip_ond.ripple_line.contains("GRENN DOSSIER"));
+
+        // 4) Dantooine & Korriban Severed Contacts (`PR_THREADS_CUT >= 1`):
+        //    Dantooine MUST NEVER show TELOS VERDICT / ECOLOGICAL COURT / FLEET RELAY SYNC!
+        //    Korriban MUST NEVER show REFUGEE TIDE / DISPLACED TIDE / HUNTER AMBUSH!
+        let mut r_threads = make_resonance_test_runner();
+        faction_bridge::write_raw_u8(&mut r_threads, resonance_cascades::GLOBAL_TEL_GOLEM_FSIGHT, 1);
+        faction_bridge::write_raw_u8(&mut r_threads, "PR_THREADS_CUT", 2);
+
+        let ov_dan = make_overlay(&r_threads, PLANET_DANTOOINE);
+        let tip_dan = ov_dan.build_resonance_tooltip().expect("Dantooine fallout card");
+        assert_card_bounds("dantooine_fallout", &tip_dan);
+        assert_eq!(tip_dan.header, "[ACTIVE] KHOONDA FALLOUT");
+        assert_eq!(tip_dan.source_line, "SRC: SEVERED CONTACTS");
+        assert_eq!(tip_dan.route_line, "CITADEL -> DANTOOINE");
+        assert_eq!(tip_dan.ripple_line, "RIPPLE: MILITIA LOCKDOWN");
+        assert!(!tip_dan.header.contains("TELOS VERDICT"));
+        assert!(!tip_dan.source_line.contains("ECOLOGICAL COURT"));
+        assert!(!tip_dan.ripple_line.contains("FLEET RELAY SYNC"));
+
+        let ov_kor = make_overlay(&r_threads, PLANET_KORRIBAN);
+        let tip_kor = ov_kor.build_resonance_tooltip().expect("Korriban telemetry card");
+        assert_card_bounds("korriban_telemetry", &tip_kor);
+        assert_eq!(tip_kor.header, "[ACTIVE] VALLEY ALERT");
+        assert_eq!(tip_kor.source_line, "SRC: SEVERED CONTACTS");
+        assert_eq!(tip_kor.route_line, "CITADEL -> KORRIBAN");
+        assert_eq!(tip_kor.ripple_line, "RIPPLE: SITH TELEMETRY");
+        assert!(!tip_kor.header.contains("REFUGEE TIDE"));
+        assert!(!tip_kor.source_line.contains("DISPLACED TIDE"));
+        assert!(!tip_kor.ripple_line.contains("HUNTER AMBUSH"));
+
+        // 5) Telos Oppose-Force Reflection gating:
+        //    5a) Un-committed `PR_OPPOSE_FORCE = 1` + Early Force Sight MUST NOT hijack PLANET_TELOS!
+        let mut r_opp = make_resonance_test_runner();
+        faction_bridge::write_raw_u8(&mut r_opp, resonance_cascades::GLOBAL_TEL_GOLEM_FSIGHT, 1);
+        faction_bridge::write_raw_u8(&mut r_opp, "PR_OPPOSE_FORCE", 1);
+        let res_opp_uncommitted = ResonanceOverlayState::from_runner(&r_opp);
+        assert!(
+            !res_opp_uncommitted.flashpoints.iter().any(|fp| matches!(
+                fp.wave7_ripple,
+                Some((Wave7RippleId::OpposeForceCascadeReflection, _))
+            )),
+            "un-committed PR_OPPOSE_FORCE must not emit OpposeForceCascadeReflection flashpoint"
+        );
+
+        //    5b) Committed `WAVE7_BIT_OPPOSE_REFLECT` emits accurate Force Refusal card (NEVER ORBITAL DEF GRID!).
+        faction_bridge::write_raw_u8(
+            &mut r_opp,
+            resonance_cascades::GLOBAL_RES_EXEC_B,
+            resonance_cascades::core::WAVE7_BIT_OPPOSE_REFLECT,
+        );
+        let ov_tel = make_overlay(&r_opp, PLANET_TELOS);
+        let tip_tel = ov_tel.build_resonance_tooltip().expect("Telos force refusal card");
+        assert_card_bounds("telos_oppose", &tip_tel);
+        assert_eq!(tip_tel.header, "[ACTIVE] FORCE REFUSAL");
+        assert_eq!(tip_tel.source_line, "SRC: MATERIAL LEDGER");
+        assert_eq!(tip_tel.route_line, "PERAGUS -> TELOS");
+        assert_eq!(tip_tel.ripple_line, "RIPPLE: COLD AUDIT");
+        assert!(!tip_tel.ripple_line.contains("ORBITAL DEF GRID"));
+
+        // Composite full 532x214 overlay cleanly with Wave 7 cards active (zero panics).
+        let mut rgba = vec![0u8; 532 * 214 * 4];
+        ov_tel.composite(&mut rgba, 532, 214, 1.25);
+        ov_kor.composite(&mut rgba, 532, 214, 1.25);
+        assert!(rgba.iter().any(|&b| b > 0));
     }
 }

@@ -1,8 +1,8 @@
-# Project Redemption — Global Campaign Faction Reputation Matrix
+# Project Redemption -- Global Campaign Faction Reputation Matrix
 
-> **Scope:** Exhaustive, ground-truth campaign reputation specification covering **all 120 retail KOTOR II `global.jrl` plots** AND **all 19 Project Redemption custom simulation modules** across the **12 locked galactic factions (`PR_REP_*`)**, the **White/Black Flag Reputation Popup HUD**, the **strict Post-Citadel-Droid-Rescue Activation Gate (ZERO Peragus impact)**, and cross-swarm ledger collision immunity (`7b4daae5` + `03cec081` + `60e76963`).
+> **Scope:** Exhaustive, ground-truth campaign reputation specification covering **all 120 retail KOTOR II `global.jrl` plots** AND **all Project Redemption custom simulation modules (Waves 1-7)** across the **12 locked galactic factions (`PR_REP_*`)**, the **White/Black Flag Reputation Popup HUD**, the **strict Post-Citadel-Droid-Rescue Activation Gate (ZERO Peragus impact)**, **Entry #77 "Cutting the Threads of the Force" & TSF Docking Embargo (`063`/`118`/`099`)**, and cross-swarm ledger collision immunity (`80bf724f` + `60e76963` + `03cec081` + `7b4daae5`).
 >
-> **Verification Baseline:** Binary-audited directly against retail KOTOR II `global.jrl` (120 categories), `globalcat.2da`, `201tel..209tel` `.dlg`/`.ncs` scripts, unified live-deployed **`main` @ `e051557`** (`Image::extended` unlimited `PR_*` store = 0 vanilla `KIND_NUMBER` slots consumed on both Vanilla and 897-row TSLRCM), and Executive Command `80bf724f`'s [`EXILE_CYCLES_AND_RPG_SYSTEMS_SPEC.md`](EXILE_CYCLES_AND_RPG_SYSTEMS_SPEC.md) + [`COORDINATION.md`](../COORDINATION.md) Rules 9–10.
+> **Verification Baseline:** Binary-audited directly against retail KOTOR II `global.jrl` (120 categories), `globalcat.2da`, `201tel..209tel` `.dlg`/`.ncs` scripts, unified **`main` @ `7e05475`** (Wave 5 `d80d91c` -> `8a76a52` + Entry #115 v3 Ebon Hawk PBR `7e05475`; `Image::extended` unlimited `PR_*` store = 0 vanilla `KIND_NUMBER` slots consumed on both Vanilla and 897-row TSLRCM), Wave 6 Lane B **`3c4e2d3`** (active in Entry #118 Chief Adversarial QA), Wave 7 `80bf724f` `603738e` (`PR_OPPOSE_FORCE`, `PR_PERAGUS_EX`, `PR_DARO_HAGGLE`), [`EXILE_CYCLES_AND_RPG_SYSTEMS_SPEC.md`](EXILE_CYCLES_AND_RPG_SYSTEMS_SPEC.md), Wave 6 `docs/CHIASMIC_NARRATIVE_BLUEPRINT.md` (queued on `3c4e2d3`), and [`COORDINATION.md`](../COORDINATION.md) (Rules 9-13; Entries #69-#119).
 
 ---
 
@@ -14,8 +14,8 @@
 |---:|---|---|---|---|
 | 0 | `Tsf` | `PR_REP_TSF` | `TSF` | Citadel bounties, Samhan sting, TSF orbital interdiction patrols |
 | 1 | `Exchange` | `PR_REP_EXCH` | `EXCH` | Samhan smuggling, Luxa/Slusk, Module 099 contraband, Nar Shaddaa syndicate |
-| 2 | `Ithorians` | `PR_REP_ITHOR` | `ITHOR` | Citadel restoration, Module 118, Telos Surface Q1–Q3 & Land Court |
-| 3 | `Czerka` | `PR_REP_CZERKA` | `CZRK` | Jana Lorso, Batono, Module 063, Telos Surface Q1–Q3 & Land Court |
+| 2 | `Ithorians` | `PR_REP_ITHOR` | `ITHOR` | Citadel restoration, Module 118, Telos Surface Q1-Q3 & Land Court |
+| 3 | `Czerka` | `PR_REP_CZERKA` | `CZRK` | Jana Lorso, Batono, Module 063, Telos Surface Q1-Q3 & Land Court |
 | 4 | `Republic` | `PR_REP_REPUB` | `REP` | Citadel Trade Hub (`PR_CIT_PROSP`), Iziz Charter, Khoonda defense, Admiral Onasi |
 | 5 | `OnderonRoyalists` | `PR_REP_OND_ROY` | `ROY` | Queen Talia, Iziz Ecological Charter, Onderon loyalist fleet |
 | 6 | `OnderonSeparatists` | `PR_REP_OND_SEP` | `SEP` | General Vaklu, Iziz sabotage, Onderon coup irregulars |
@@ -33,16 +33,16 @@
 | `-59 ..= -25` | **Hostile** | Active retaliation hit squads (e.g., killing both Luxa & Slusk hits `-25` immediately!) |
 | `-24 ..= -10` | **Wary** | Cold reactivity, surcharges, restricted vendor/intel access |
 | `-9 ..= +9` | **Neutral** | Starting baseline (`0`) |
-| `+10 ..= +24` | **Favored** | **Tier 1 Content Unlock at `+15`** — midgame contacts, side leads, starter faction perks |
-| `+25 ..= +49` | **Trusted** | **Tier 2 Content Unlock at `+30`** — fleet/garrison backing, faction orbital craft (`Aegis-IV`, `Viper-K`, `Verdant-7`), midgame summits |
-| `+50 ..= +100` | **Revered** | **Tier 3 Content Unlock at `+50`** — apex faction champion assets in the **Telos Palindrome / Ravager Siege** |
+| `+10 ..= +24` | **Favored** | **Tier 1 Content Unlock at `+15`** -- midgame contacts, side leads, starter faction perks |
+| `+25 ..= +49` | **Trusted** | **Tier 2 Content Unlock at `+30`** -- fleet/garrison backing, faction orbital craft (`Aegis-IV`, `Viper-K`, `Verdant-7`), midgame summits |
+| `+50 ..= +100` | **Revered** | **Tier 3 Content Unlock at `+50`** -- apex faction champion assets in the **Telos Palindrome / Ravager Siege** |
 
 *(G0-T0 Shadow Network: `Locked` pre-recruitment; `Active` `< +35`; `Ascendant` `>= +35` unlocking `ShadowHandOverTelos`.)*
 
 ### 1.3 White Flag / Black Flag Reputation Popup HUD (`statussummary_p`)
 
-- **Stylized White Flag (`pack/ui/pr_rep_flag_pos.{png,tga}`, 256×256 RGBA):** Emitted via `event::REP_GAINED = 13` (carrying faction index `0..=11`) with pure-white `[1.0, 1.0, 1.0]` border tint and banner text **`"<Faction Name>: Rep Gained"`** (e.g., `"Ithorians: Rep Gained"`, `"Telos Security Force: Rep Gained"`).
-- **Stylized Black Flag (`pack/ui/pr_rep_flag_neg.{png,tga}`, 256×256 RGBA):** Emitted via `event::REP_LOST = 14` (carrying faction index `0..=11`) with pure-white `[1.0, 1.0, 1.0]` border tint and banner text **`"<Faction Name>: Rep Lost"`** (high-contrast obsidian banner with gunmetal/muted-crimson trim so it reads unmistakably on dark translucent `statussummary_p` at 32 px).
+- **Stylized White Flag (`pack/ui/pr_rep_flag_pos.{png,tga}`, 256x256 RGBA):** Emitted via `event::REP_GAINED = 13` (carrying faction index `0..=11`) with pure-white `[1.0, 1.0, 1.0]` border tint and banner text **`"<Faction Name>: Rep Gained"`** (e.g., `"Ithorians: Rep Gained"`, `"Telos Security Force: Rep Gained"`).
+- **Stylized Black Flag (`pack/ui/pr_rep_flag_neg.{png,tga}`, 256x256 RGBA):** Emitted via `event::REP_LOST = 14` (carrying faction index `0..=11`) with pure-white `[1.0, 1.0, 1.0]` border tint and banner text **`"<Faction Name>: Rep Lost"`** (high-contrast obsidian banner with gunmetal/muted-crimson trim so it reads unmistakably on dark translucent `statussummary_p` at 32 px).
 - **Multi-Faction Stacking:** When a single quest shifts multiple factions (e.g., `restdroid` delivery to Chodo Habat -> `+8 Ithorians, -6 Czerka`), each active delta queues its own flag popup cleanly without clobbering alignment or companion influence rows.
 - **Routing Rule (HARD INVARIANT):** EVERY Rust module that modifies `PR_REP_*` MUST route through `faction_bridge::adjust_rep_with_notice(...)` (never raw `set_global`), guaranteeing both **strict post-droid-rescue gating** and **automatic White/Black Flag popup emission**.
 
@@ -52,7 +52,7 @@
 
 ### 2.1 Binary-Verified Retail Unlock Quest (`[084] restdroid` / `203TEL_DroidInt_1`)
 
-Binary inspection of `global.jrl`, `201tel`, `204tel`, and `209tel` confirms the exact first Citadel Station faction quest is **`[084] restdroid` — "Replacement Restoration Droid"** (`PlanetID = 9`), driven by `KIND_NUMBER` global **`203TEL_DroidInt_1`** (`a_setm1status.ncs` / `a_thugs_enter.ncs`):
+Binary inspection of `global.jrl`, `201tel`, `204tel`, and `209tel` confirms the exact first Citadel Station faction quest is **`[084] restdroid` -- "Replacement Restoration Droid"** (`PlanetID = 9`), driven by `KIND_NUMBER` global **`203TEL_DroidInt_1`** (`a_setm1status.ncs` / `a_thugs_enter.ncs`):
 
 | `203TEL_DroidInt_1` | Exact Retail Game State | Reputation Gate State |
 |---:|---|---|
@@ -69,9 +69,10 @@ Binary inspection of `global.jrl`, `201tel`, `204tel`, and `209tel` confirms the
 2. **Exact Activation Condition:** Returns `true` ONLY if:
    - `PR_REP_UNLOCKED > 0` (latched `u8` global, 15 B), **OR**
    - **`203TEL_DroidInt_1 >= 4`** (exact droid delivery to Habat `4` or Lorso `5`), **OR**
+   - **Post-Peragus Hub Crime Latch (`cut_the_threads.rs::ensure_hub_crime_reputation_unlocked`, Entry #77):** Unprovoked civilian or plot-keyholder murder inside a civilized hub (`TelosCitadel`, `DantooineKhoonda`, `OnderonIziz`, `NarShaddaa`) strictly *after* Peragus/Harbinger (`!is_pre_telos_locked_module`) immediately sets `PR_REP_UNLOCKED = 1` so massacring Citadel citizens prior to droid turn-in can never evade faction penalties or TSF security response, **OR**
    - Late-save / post-Citadel fallbacks: `203TEL_Habat >= 4 || 200TEL_Control > 0 || 262TEL_Escape_Telos > 0 || 351NAR_Ebon_Released > 0 || 401DXN_Visited > 0 || 501OND_Iziz_Visited > 0 || 605DAN_Enclave_Open > 0`.
-3. **One-Shot Reputation Onboarding Notice (`PR_REP_INTRO_DONE`, 17 B — Rule 9 Brevity & Rule 10 VO Compliance):**
-   - Per Executive Command `80bf724f` **Rule 9** (System Briefing Brevity, implemented in `80bf724f` `@kreia-whisper`'s `faction_bridge.rs` pass; see [`EXILE_CYCLES_AND_RPG_SYSTEMS_SPEC.md`](EXILE_CYCLES_AND_RPG_SYSTEMS_SPEC.md) §6.1), `pr_rep_intro` is strictly a crisp 1-sentence pure-ASCII notice (`"[Your actions will influence your reputation with the various factions in the galaxy.]"` -> `"Continue."`) with **zero multi-paragraph action recaps** and **zero mismatched retail VO (`sound == ""`, Rule 10)**, firing cleanly post-custody on Citadel Station while keeping Peragus/Harbinger 100% immune.
+3. **One-Shot Reputation Onboarding Notice (`PR_REP_INTRO_DONE`, 17 B -- Rule 9 Brevity & Rule 10 VO Compliance):**
+   - Per Executive Command `80bf724f` **Rule 9** (System Briefing Brevity, merged on `main` @ `d80d91c` -> `7e05475`; see [`EXILE_CYCLES_AND_RPG_SYSTEMS_SPEC.md`](EXILE_CYCLES_AND_RPG_SYSTEMS_SPEC.md) Sec 6.1), `pr_rep_intro` is strictly a crisp 1-sentence pure-ASCII notice (`"[Your actions will influence your reputation with the various factions in the galaxy.]"` -> `"Continue."`) with **zero multi-paragraph action recaps** and **zero mismatched retail VO (`sound == ""`, Rule 10)**, firing cleanly post-custody on Citadel Station while keeping Peragus/Harbinger 100% immune.
 
 ### 2.3 Four Pre-Droid-Rescue / Flag-Bypass Leaks Closed in Wave 3
 
@@ -96,9 +97,9 @@ Binary inspection of `global.jrl`, `201tel`, `204tel`, and `209tel` confirms the
 
 | Global Key | Bytes | Owner / Scope | Collision Rule |
 |---|---:|---|---|
-| `PR_REP_APPLIED_A` | 16 | Shared parity (`7b4daae5` + `03cec081` `faction_bridge.rs`): Killers, Batono, Samhan, Luxa/Slusk, Fuel (`bits 0..7`) | Exact 1:1 bit parity — whichever evaluator runs first sets the bit; **zero double-grants** |
-| `PR_REP_APPLIED_B` | 16 | Shared parity: Citadel Ithor/Czerka (bug-fixed!), Surface Q1–Q3, Land Court, G0-T0 unlock, Atris (`bits 0..7`) | Exact 1:1 bit parity — **zero double-grants** |
-| `PR_REP_APPLIED_C` | 16 | Shared parity: Nar Shaddaa Refugees/Serroco/Exchange/Hutts, Onderon Civil War, Dxun, Khoonda, G0-T0 Stab (`bits 0..7`) | Exact 1:1 bit parity — **zero double-grants** |
+| `PR_REP_APPLIED_A` | 16 | Shared parity (`7b4daae5` + `03cec081` `faction_bridge.rs`): Killers, Batono, Samhan, Luxa/Slusk, Fuel (`bits 0..7`) | Exact 1:1 bit parity -- whichever evaluator runs first sets the bit; **zero double-grants** |
+| `PR_REP_APPLIED_B` | 16 | Shared parity: Citadel Ithor/Czerka (bug-fixed!), Surface Q1-Q3, Land Court, G0-T0 unlock, Atris (`bits 0..7`) | Exact 1:1 bit parity -- **zero double-grants** |
+| `PR_REP_APPLIED_C` | 16 | Shared parity: Nar Shaddaa Refugees/Serroco/Exchange/Hutts, Onderon Civil War, Dxun, Khoonda, G0-T0 Stab (`bits 0..7`) | Exact 1:1 bit parity -- **zero double-grants** |
 | `PR_REP_UNLOCKED` | 15 | `03cec081` Wave 3: Post-droid-rescue activation latch (`0/1`) | Strict Peragus/pre-rescue firewall |
 | `PR_REP_INTRO_DONE` | 17 | `03cec081` Wave 3: One-shot post-droid-rescue Reputation Explanation flag (`0/1`) | Fires once on `gui_state == 0` after unlock |
 | `PR_REP_BRG_MASK` | 15 | `03cec081` Wave 1: `PR_TSF_AMBUSH`, `PR_OND_DIP_END`, `PR_203_THGD_DS` (`bits 0..7`) | Dedicated `03cec081` ledger |
@@ -111,18 +112,18 @@ Binary inspection of `global.jrl`, `201tel`, `204tel`, and `209tel` confirms the
 
 ## 4. Complete 120-Plot Retail KOTOR II `global.jrl` Campaign Matrix
 
-### 4.1 Prologue (`001ebo`) & Peragus / Harbinger (`101per..107per`, `151har..154har`) — **STRICT ZERO IMPACT (12 Plots)**
+### 4.1 Prologue (`001ebo`) & Peragus / Harbinger (`101per..107per`, `151har..154har`) -- **STRICT ZERO IMPACT (12 Plots)**
 
 *Every plot below is hard-blocked by `is_reputation_active(runner) == false`. Zero deltas, zero retroactive triggers, zero popups.*
 
 - **Ebon Hawk Prologue (4):** `tutorial_garage`, `tutorial_heal_pc`, `tutorial_3CFD`, `tutorial_fix_ebo`
 - **Peragus & Harbinger (8):** `MedBayMur`, `OrbitalDriftCharts`, `RecentHistory`, `RecoverEbonHawk`, `RescuePC`, `RescueT3`, `TurboliftLockdown`, `VoiceprintProtocol`
 
-### 4.2 Universal / Companion / Rules (`PlanetID = -1` / `2`) — **ZERO FACTION IMPACT (9 Plots)**
+### 4.2 Universal / Companion / Rules (`PlanetID = -1` / `2`) -- **ZERO FACTION IMPACT (9 Plots)**
 
 - `PcForce`, `ForceChain`, `LightsaberQuest`, `GalacticHistory`, `pazaak_rules`, `pazaak_rules2`, `RebuildHK47`, `LostJedi` *(planetary Jedi Master outcomes award faction rep via their planet plots below)*, `hkfactory` *(leads into `telosfactory` below)*.
 
-### 4.3 Citadel Station & Telos (`201tel..209tel`, `231tel..262tel`, `220tel..222tel`, `851nih..852nih`) — **28 Plots**
+### 4.3 Citadel Station & Telos (`201tel..209tel`, `231tel..262tel`, `220tel..222tel`, `851nih..852nih`) -- **28 Plots**
 
 | # | `global.jrl` Tag | Plot Name | Retail Globals & Values | Ledger / Status | Signed-`i8` Reputation Impact |
 |---:|---|---|---|---|---|
@@ -146,13 +147,13 @@ Binary inspection of `global.jrl`, `201tel`, `204tel`, and `209tel` confirms the
 | 18 | `fuel` | New Fuel Source (Vogga) | `200TEL_Fuel >= 4`, `351NAR_Fuel_Shipment > 0` | `PR_REP_APPLIED_A:7` | Secure Sleyheron fuel route: `HUTT +10, TSF +10, REP +10` |
 | 19 | `Yima` | Yima's Suspicion (Atallo) | `201TEL_Q_Yima` | Cut/TSLRCM optional | Expose Atallo: `TSF +6, CZRK -4` / Blackmail: `TSF -4, EXCH +4` |
 | 20 | `ehstolen` | Ebon Hawk: Stolen! | `201TEL_Shuttle_Ready`, `262TEL_Escape_Telos` | Milestone | Handled via Ithorian/Czerka arcs, Polar Atris (`B:7`), & Post-Polar TSF Hail |
-| 21 | `EscapeMiningFacility` | Telos Surface Mining Shaft (cut) | — | Cut/unused | **ZERO** |
+| 21 | `EscapeMiningFacility` | Telos Surface Mining Shaft (cut) | -- | Cut/unused | **ZERO** |
 | 22 | `JediRelics` | Polar Academy Handmaiden Relics | `262TEL_Hand_Relic_OK` | Companion only | **ZERO** |
 | 23 | `fuel_sith` | Fuel Sabotage (Ravager Siege) | `220TEL_Battle_Over`, `221TEL_Sith_Dead` | Phase 6 Siege | Save Citadel fuel line w/ Onderon troops: `TSF +8, REP +6, ROY +5` |
 | 24 | `DestroyRavager` / `DefeatDarthNihilus` | Ravager Endgame (`851nih`/`852nih`) | `851NIH_Bomb_Ravager`, `852NIH_Nihilus_Dead` | Endgame climax | `REP +15, TSF +15, MAND +10` |
 | 25 | `telosfactory` / `generation51` | HK Factory (`M4-78`/TSLRCM) | `000_HK_Droid_Function` | TSLRCM optional | Shut down HK-50/51: `REP +6, TSF +4` / Activate HK-51 army: `GOTO +8` |
 
-### 4.4 Nar Shaddaa (`301nar..352nar`) — **22 Plots**
+### 4.4 Nar Shaddaa (`301nar..352nar`) -- **22 Plots**
 
 | # | `global.jrl` Tag | Plot Name | Retail Globals | Ledger / Status | Signed-`i8` Reputation Impact |
 |---:|---|---|---|---|---|
@@ -168,7 +169,7 @@ Binary inspection of `global.jrl`, `201tel`, `204tel`, and `209tel` confirms the
 | 10 | `30007` / `30010` | Power Shortage & Fassa's Freighters | `303NAR_PylonPower`, `303NAR_PylonAccess` | Midgame side | Fix pylons & route freighters for Fassa: `HUTT +8, REP +4` |
 | 11 | `30008` | Will Work for Fuel (Odis) | `300NAR_ODIS_EMPLOYEED` | Midgame side | Hire Odis w/ Vogga/Fassa: `HUTT +5, REF +4` / Lunar Shadow: `REF +5` |
 | 12 | `30011` | Wayward Captain (Lunar Shadow) | `303NAR_LUN` | Midgame side | Return/replace captain: `REF +4, HUTT +3` / Kill crew: `HUTT -6, EXCH +4` |
-| 13 | `30012` | Naming of the Gand (Ossluk) | — | Minor flavor | Keep secret: `EXCH +2` / Leak: `EXCH -2` |
+| 13 | `30012` | Naming of the Gand (Ossluk) | -- | Minor flavor | Keep secret: `EXCH +2` / Leak: `EXCH -2` |
 | 14 | `LandingRights` | Landing Rights (Red Eclipse) | `301NAR_Red_Eclipse_At`, `301NAR_Tribute_Level` | Midgame side | Wipe Red Eclipse: `REF +6, EXCH -6` / Extort tribute: `EXCH +8, REF -6` |
 | 15 | `DroidRetrieval` / `EbonHawkIDSignature` / `droid_warehouse` / `DroidWarehousePuzzle` / `DroidEspionage` | Tienn Tubb, Kodin & Vogga's Warehouse | `301NAR_Droid_Quest`, `301NAR_ID_Quest`, `303NAR_Got_Codes`, `303NAR_Goto_Ware` | Midgame side | Threaten/kill Kodin: `EXCH -6` / Buy cleanly: `REF +3` / Expose transponder hijack: `HUTT +6, GOTO -5` |
 | 16 | `VoggatheHutt` / `dancer` / `VoggaHorde` | Vogga the Hutt & Vault | `303NAR_Dancer`, `303NAR_Vogga_Asleep`, `000_Goto_Hutts` | `PR_REP_APPLIED_C:3` | Accord: `HUTT +12, GOTO +8` / Raid Vault (`Vogga_Asleep`): `HUTT -12` / Dancer: `HUTT +5` |
@@ -176,7 +177,7 @@ Binary inspection of `global.jrl`, `201tel`, `204tel`, and `209tel` confirms the
 | 18 | `bithstd` | Experiment in Delivery (Bith) | `303NAR_Goto_Bith` | G0-T0 hook | Investigate signal: `GOTO +4` (when unlocked) |
 | 19 | *(Visquis & G0-T0's Yacht)* | Nar Shaddaa Climax (`351nar`) | `300NAR_Exchange_Favor`, `351NAR_Ebon_Released`, `000_Goto_Paid` | `PR_REP_APPLIED_B:6`, `C:2`, `C:7` | Unlocks `PR_GOTO_UNLOCKED = 1` + Exchange Favor (`+16 / -18`) + G0-T0 Stabilization (`+18 GOTO`) |
 
-### 4.5 Dxun (`401dxn..411dxn`) — **8 Plots**
+### 4.5 Dxun (`401dxn..411dxn`) -- **8 Plots**
 
 | # | `global.jrl` Tag | Plot Name | Retail Globals | Ledger / Status | Signed-`i8` Reputation Impact |
 |---:|---|---|---|---|---|
@@ -189,7 +190,7 @@ Binary inspection of `global.jrl`, `201tel`, `204tel`, and `209tel` confirms the
 | 7 | `zchallenge` | Zakkeg Challenge | `403DXN_Zakkeg_Ch` | Midgame side | Bring Zakkeg ear (`ID=99`): `MAND +6` |
 | 8 | *(Freedon Nadd Tomb)* | Tomb of Freedon Nadd (`411dxn`) | `411DXN_Complete` | Folded w/ `C:5` | Break Sith ritual on Dxun: `ROY +6, REP +6` (on top of `C:5` `MAND +28`) |
 
-### 4.6 Onderon (`501ond..512ond`) — **6 Plots**
+### 4.6 Onderon (`501ond..512ond`) -- **6 Plots**
 
 | # | `global.jrl` Tag | Plot Name | Retail Globals | Ledger / Status | Signed-`i8` Reputation Impact |
 |---:|---|---|---|---|---|
@@ -199,7 +200,7 @@ Binary inspection of `global.jrl`, `201tel`, `204tel`, and `209tel` confirms the
 | 4 | `escape_merchant` | Escape from Merchant Quarter | `502OND_End_First`, `503OND_Tobin_Battle` | Transition | Handled in `master_palace` / `deadline` |
 | 5 | `master_palace` / `deadline` | Onderon Civil War (Queen Talia vs General Vaklu) | `500OND_Civil_War`, `506OND_End`, `500OND_DarkSide_Iziz` | `PR_REP_APPLIED_C:4` | Save Talia & Kavar: `ROY +35, SEP -40, REP +15`<br>Back Vaklu: `SEP +35, ROY -40, REP -15` |
 
-### 4.7 Dantooine (`601dan..650dan`) — **15 Plots**
+### 4.7 Dantooine (`601dan..650dan`) -- **15 Plots**
 
 | # | `global.jrl` Tag | Plot Name | Retail Globals | Ledger / Status | Signed-`i8` Reputation Impact |
 |---:|---|---|---|---|---|
@@ -213,7 +214,7 @@ Binary inspection of `global.jrl`, `201tel`, `204tel`, and `209tel` confirms the
 | 8 | `ghostrest` | Ghosts to Rest (Salvager Bodies/Will) | `605DAN_Daraala_Ghosts` | Midgame side | Honest return: `REP +4` / Forge will to steal salvage: `REP -4, EXCH +3` |
 | 9 | `lostshad` / `relicpast` | Master Vrook & Enclave Sublevel | `604DAN_Vrook_Status`, `605DAN_Enclave_Open` | `PR_REP_MID_EX:7` | Rescue Vrook (`ID=90`): `REP +8, EXCH -6` / Ship Vrook to Exchange (`ID=70`): `EXCH +12, REP -10` |
 
-### 4.8 Korriban (`701kor..711kor`) & Malachor V (`901mal..904mal`) — **ZERO Retail Secular Faction Impact (5 Retail Plots)**
+### 4.8 Korriban (`701kor..711kor`) & Malachor V (`901mal..904mal`) -- **ZERO Retail Secular Faction Impact (5 Retail Plots)**
 
 - Retail plots `traces`, `Trapped`, `hidden_power`, `jedi_tomb`, `MassShadowGenerator`: **ZERO secular faction deltas** (pure Force/Alignment/Philosophy trials in `torment_philosophy.rs` & epilogue mirror in `telos_palindrome.rs`).
 - *(Note: Wave 5B custom module `korriban_echoes.rs` adds an optional Czerka Salvage vs. Force-Sensitive Scavenger Archive dispute on `701kor`/`702kor` tracked in Section 5.4 below.)*
@@ -222,11 +223,11 @@ Binary inspection of `global.jrl`, `201tel`, `204tel`, and `209tel` confirms the
 
 ## 5. Complete Project Redemption Custom Content Reputation Matrix (All 19 Sim Modules)
 
-### 5.1 Already Covered & Live-Wired (10 Modules — All Routed Through `faction_bridge` + Gated on `PR_REP_UNLOCKED`)
+### 5.1 Already Covered & Live-Wired (10 Modules -- All Routed Through `faction_bridge` + Gated on `PR_REP_UNLOCKED`)
 
 | # | Module (`engine/sim/src/`) | Custom Journals / Globals | Signed-`i8` Faction Impacts & Status |
 |---:|---|---|---|
-| 1 | `telos_surface_politics.rs` | `pr_tel_disp`, `pr_tel_court` (`PR_TEL_DISPUTE_Q1..3`, `PR_TEL_COURT_RULING`, `PR_REP_APPLIED_B:2..5`) | Q1–Q3: Ithorian (`+8/-6`, Q3 `+9/-7`), Czerka (`+8/-6`, Q3 `+9/-7`), Balanced (`+4/+4/+4 Rep`, etc.). Land Court: Ithor (`+20/-30`), Czerka (`+20/-30`), Third-Way (`-10 Ith, -10 Cz, +10 Rep, +10 GOTO`). |
+| 1 | `telos_surface_politics.rs` | `pr_tel_disp`, `pr_tel_court` (`PR_TEL_DISPUTE_Q1..3`, `PR_TEL_COURT_RULING`, `PR_REP_APPLIED_B:2..5`) | Q1-Q3: Ithorian (`+8/-6`, Q3 `+9/-7`), Czerka (`+8/-6`, Q3 `+9/-7`), Balanced (`+4/+4/+4 Rep`, etc.). Land Court: Ithor (`+20/-30`), Czerka (`+20/-30`), Third-Way (`-10 Ith, -10 Cz, +10 Rep, +10 GOTO`). |
 | 2 | `telos_ambush.rs` | `PR_TSF_AMBUSH` (`PR_REP_BRG_MASK:0`) | Standard Escort (`+12 TSF, +6 REP, -10 EXCH`), Lawgiver (`+15 TSF, +10 REP, -12 EXCH`), Dark Plunder (`-18 TSF, -14 EXCH`), Boarding/LightFlee/Flawed proportional deltas. |
 | 3 | `onderon_diplomat.rs` | `pr_ond_dip`, `PR_OND_DIP_END` (`PR_REP_BRG_MASK:1`) | LS Charter (`+12 ROY, +8 REP, -8 CZRK`), Neutral (`+6 ROY, +5 REP`), DS Sabotage (`+12 SEP, +8 CZRK, -12 ROY`). |
 | 4 | `phase_b.rs` (`203_thugd1..4`) | `PR_203_THGD_DS` (`PR_REP_BRG_MASK:4..7`) | `-3 EXCH` per Exchange door guard slaughtered (`-12` max; gated post-droid-rescue!). |
@@ -237,11 +238,11 @@ Binary inspection of `global.jrl`, `201tel`, `204tel`, and `209tel` confirms the
 | 9 | `resonance_cascades.rs` | `PR_G0T0_DIR_MASK`, `PR_RES_EXEC_A/B` | All 6 G0-T0 Shadow Directives steering all 12 factions + `PR_CIT_PROSP` + `PR_REP_STAB` (strictly locked pre-G0-T0). |
 | 10 | `telos_palindrome.rs` | `PR_TEL_PALINDROME`, `PR_PAL_SIEGE_A/B` | Reads all 12 factions + Orbital Grid for Battle of Citadel Station, *Ravager* Clan Ordo vanguard (`MAND >= +30`), & Trayus mirror. |
 
-### 5.2 Intentionally ZERO Faction Impact (Pure Force / Mythic / Peragus — Keep at `0`)
+### 5.2 Intentionally ZERO Faction Impact (Pure Force / Mythic / Peragus -- Keep at `0`)
 
-- `disturbances.rs` (`106per` Disturbance I + `154har` Malachor Echo — Peragus/Harbinger!)
+- `disturbances.rs` (`106per` Disturbance I + `154har` Malachor Echo -- Peragus/Harbinger!)
 - `polar_vision.rs` (`261tel` White Silence Force Disturbance)
-- `phase_c.rs` (Tactical Savant Holoprojector, Disturbances II–V `605dan/301nar/401dxn/701kor`, True Sith Emperor `904mal`)
+- `phase_c.rs` (Tactical Savant Holoprojector, Disturbances II-V `605dan/301nar/401dxn/701kor`, True Sith Emperor `904mal`)
 - `undivided.rs` (Kreia / party / Visas Ravager meditation)
 - `torment_philosophy.rs` (High-INT Socratic epiphanies; `204tel` ruthless DS/Purple already preserves vanilla `a_set204habat`)
 - `ithorian_attack.rs` (spawns the `204tel` raid driving retail `204TEL_Mercs_Dead == 3` -> `LEDGER_B:0`)
@@ -259,23 +260,71 @@ Binary inspection of `global.jrl`, `201tel`, `204tel`, and `209tel` confirms the
 | 6 | **Galactic Swoop Racing Circuit** (one-time track & Cup wins) | `phase_d.rs` (`PR_SWOOP_WINS`, `PR_SWOOP_CUP`) | Direct `first_win` | Telos: `TSF +3` \| Dantooine: `REP +3` \| Onderon: `ROY +3` \| Nar Shaddaa: `HUTT +5` \| Grand Prix Cup (`== 1`): `HUTT +6, EXCH +5` |
 | 7 | **8 Non-Ambush Space Sorties** (`first_clear == true` only; `TelosExchangeAmbush` already on `PR_TSF_AMBUSH`!) | `phase_d.rs` (`PR_SPACE_MISSIONS`, `PR_SPC_MISS2`, `record_space_mission_result`) | `CUST_B:0..7` | `PeragusDebris` *(post-Telos)*: `TSF +6, REP +5, EXCH -4, CZRK -4`<br>`RepublicConvoyEscort`: `REP +10, TSF +6, EXCH -6`<br>`OnderonBlockade`: `ROY +10, REP +6, SEP -10`<br>`DxunMandalorianRaid`: `MAND +12`<br>`NarShaddaaConvoy`: `REP +8, EXCH -8, REF +4`<br>`NalHuttaYachtHeist`: `HUTT -12, EXCH +8, REP +5`<br>`ExchangeShadowFleet` (*Vision*): `EXCH -12, REP +8, GOTO +6`<br>`UnknownRegionsVanguard`: `REP +10, MAND +8, GOTO +6`<br>*(Shooting neutral ships penalty: `REP -5, TSF -4`)* |
 
-### 5.4 Wave 5A+5B Lane B Planetary & Prestige Expansion Modules (Isolated Worktrees off `main` @ `e051557`)
+### 5.4 Wave 5A+5B Lane B Planetary & Prestige Expansion Modules (MERGED ON `main` @ `d80d91c` -> `7e05475`)
 
-*(All `PR_*` globals live in `Image::extended` [0 vanilla slots]; all faction shifts route strictly through `faction_bridge::apply_faction_delta` / `adjust_rep_with_notice` gated on `PR_REP_UNLOCKED`; all custom spoken lines enforce Rule 10 `sound == ""` staging with Entry #42 stakes-matched acting direction in `docs/VO_MANIFEST_WAVE5_LANEB.md`.)*
+*(All `PR_*` globals live in `Image::extended` [0 vanilla slots]; all faction shifts route strictly through `faction_bridge::apply_faction_delta` / `adjust_rep_with_notice` gated on `PR_REP_UNLOCKED`; all custom spoken lines enforce Rule 10 staging with Entry #42 stakes-matched acting direction in [`VO_MANIFEST_WAVE5_LANEB.md`](VO_MANIFEST_WAVE5_LANEB.md).)*
 
-| # | Module (`engine/sim/src/`) | Branch & Globals | Signed-`i8` Faction Impacts & Cycles Integration |
+| # | Module (`engine/sim/src/`) | Status & Globals | Signed-`i8` Faction Impacts & Cycles Integration |
 |---:|---|---|---|
-| 1 | `korriban_echoes.rs` (`701kor`/`702kor`) | `feat/w5-korriban-echoes` (`PR_KOR_ECHO_M` 13 B) | Czerka Salvage Expedition vs. Force-Sensitive Scavenger Archive dispute shifting `PR_REP_CZERKA`, `PR_REP_REPUB`, `PR_REP_GOTO` (with brutal/judgmental DS & fierce Purple options) + paired `WIS 16 / INT 16` Cycles setting `PR_CYCLE_MASK_A` bit `6` (`0x40`). |
-| 2 | `dantooine_politics.rs` (`601dan`/`605dan`) | `feat/w5-dantooine-politics` (`PR_DAN_POL_M` 12 B) | Khoonda Land-Trust vs. Salvager Syndicate & Enclave Ruin Arbitration shifting `PR_REP_REPUB`, `PR_REP_EXCH`, `PR_REP_CZERKA`, `PR_REP_GOTO` (clear of Lt. Maris Tane & Mikal) + paired `WIS 15 / INT 16` Cycles setting `PR_CYCLE_MASK_A` bit `5` (`0x20`). |
-| 3 | `onderon_politics.rs` (`502ond`/`401dxn`) | `feat/w5-onderon-politics` (`PR_OND_POL_M` 12 B) | Iziz Merchant Guild Blockade (`pr_ond_sadek`, skipped if `502OND_Riot == 1`) & Dxun Arms Embargo (`pr_dxn_vesh`) shifting `PR_REP_OND_ROY`, `PR_REP_OND_SEP`, `PR_REP_MAND`, `PR_REP_REPUB`, `PR_REP_GOTO` + paired `WIS 15 / INT 16` Cycles setting `PR_CYCLE_MASK_A` bit `4` (`0x10`) — zero overlap with Lane C `onderon_diplomat.rs`. |
-| 4 | `planetary_whispers.rs`, `companion_cycles.rs`, `undivided_prestige.rs` | `feat/w5-{planetary-whispers,companion-cycles,undivided-prestige}` (`PR_KREIA_TELE_B`, `PR_COMP_CYC_M` 13 B, `PR_UND_PRESTIGE` 15 B) | **ZERO direct secular faction deltas** — pure Force-Bond Kreia telepathic interjections, calm `003ebo` companion Cycles & Faction-Resonance cross-commentary (read-only reads on `PR_REP_*`), and Level 15 Undivided Prestige selection (`Echo Duelist` / `Echo Historian` / `Echo Manipulator` + 6 Classic Unlock). |
+| 1 | `korriban_echoes.rs` (`701kor`/`702kor`) | **MERGED ON `main`** (`PR_KOR_ECHO_M` 13 B) | Czerka Salvage Expedition vs. Force-Sensitive Scavenger Archive dispute shifting `PR_REP_CZERKA`, `PR_REP_REPUB`, `PR_REP_GOTO` (with brutal/judgmental DS & fierce Purple options) + paired `WIS 16 / INT 16` Cycles setting `PR_CYCLE_MASK_A` bit `6` (`0x40`). |
+| 2 | `dantooine_politics.rs` (`601dan`/`605dan`) | **MERGED ON `main`** (`PR_DAN_POL_M` 12 B) | Khoonda Land-Trust vs. Salvager Syndicate & Enclave Ruin Arbitration shifting `PR_REP_REPUB`, `PR_REP_EXCH`, `PR_REP_CZERKA`, `PR_REP_GOTO` (clear of Lt. Maris Tane & Mikal; Battle-of-Khoonda guard active) + paired `WIS 15 / INT 16` Cycles setting `PR_CYCLE_MASK_A` bit `5` (`0x20`). |
+| 3 | `onderon_politics.rs` (`502ond`/`401dxn`) | **MERGED ON `main`** (`PR_OND_POL_M` 12 B) | Iziz Merchant Guild Blockade (`pr_ond_sadek`, skipped if `502OND_Riot == 1`) & Dxun Arms Embargo (`pr_dxn_vesh`) shifting `PR_REP_OND_ROY`, `PR_REP_OND_SEP`, `PR_REP_MAND`, `PR_REP_REPUB`, `PR_REP_GOTO` + paired `WIS 15 / INT 16` Cycles setting `PR_CYCLE_MASK_A` bit `4` (`0x10`) -- zero overlap with Lane C `onderon_diplomat.rs`. |
+| 4 | `planetary_whispers.rs`, `companion_cycles.rs`, `undivided_prestige.rs` | **MERGED ON `main`** (`PR_KREIA_TELE_B`, `PR_COMP_CYC_M` 13 B, `PR_UND_PRESTIGE` 15 B) | **ZERO direct secular faction deltas** -- pure Force-Bond Kreia telepathic interjections, calm `003ebo` companion Cycles & Faction-Resonance cross-commentary (read-only reads on `PR_REP_*`; expanded in Wave 7 with `PR_OPPOSE_FORCE` reactions), and Level 15 Undivided Prestige selection (`Echo Duelist` / `Echo Historian` / `Echo Manipulator` + 6 Classic Unlock). |
+
+### 5.5 Wave 6 & Wave 7 Systems Reputation, Embargo & Anti-Farm Matrix (`3c4e2d3` + `603738e` + Wave 7 Lane B)
+
+#### A. Entry #77 -- "Cutting the Threads of the Force" (`cut_the_threads.rs`, `3c4e2d3`)
+
+All penalties route strictly through `faction_bridge::adjust_rep_with_notice`, emitting Black Flag HUD popups and escalating `PR_TSF_HEAT` (`0..=100`). Vanilla hostile bosses (`npc_azkul`, `203_slusk`, `207_luxa`/`203_luxa`, `overseer`) are strictly excluded from severed-thread penalties.
+
+| `PR_THREADS_CUT` Bit | Severed Plot Thread / Crime Class | Lootable Override Datapad | Signed-`i8` Faction Penalties | Kill-XP Policy (`kill_xp.rs`) |
+|---:|---|---|---|---|
+| `0 (0x01)` | `CitadelIthorian` (Ithorian Citadel Stewardship) | `pr_ctt_dp_ith` | `ITHOR -40, TSF -20` | Unarmed = **`0 XP`** / Armed = Normal XP |
+| `1 (0x02)` | `CitadelCzerka` (Czerka Citadel Executive) | `pr_ctt_dp_czk` | `CZRK -40, TSF -15` | Unarmed = **`0 XP`** / Armed = Normal XP |
+| `2 (0x04)` | `CitadelTsfCommand` (TSF Citadel Command) | `pr_ctt_dp_tsf` | `TSF -35, REP -15` | Unarmed = **`0 XP`** / Armed = Normal XP |
+| `3 (0x08)` | `CitadelExchange` (Citadel Exchange Command) | `pr_ctt_dp_exc` | `EXCH -25` | Unarmed = **`0 XP`** / Armed = Normal XP |
+| `4 (0x10)` | `NarShaddaaRefugeeBoss` (Refugee Quad Overseer) | `pr_ctt_dp_nar` | `EXCH -15` | Unarmed = **`0 XP`** / Armed = Normal XP |
+| `5 (0x20)` | `OnderonPortAuthority` (Iziz Starport Authority) | `pr_ctt_dp_ond` | `ROY -25, REP -10` | Unarmed = **`0 XP`** / Armed = Normal XP |
+| `6 (0x40)` | `DantooineKhoonda` (Khoonda Administration) | `pr_ctt_dp_dan` | `REP -30` | Unarmed = **`0 XP`** / Armed = Normal XP |
+| `7 (0x80)` | `CitadelCivilianMassacre` & Unarmed Hub Civilians | *(none -- pure crime)* | Citadel: `TSF -15` \| Dantooine: `REP -12` \| Onderon: `ROY -12, SEP -6` \| Nar Shaddaa: `REF -12, EXCH -5` | **STRICTLY `0 XP`** (`SuppressInnocentZeroXp`) |
+
+#### B. Anti-Farm `0 XP` vs. Real-XP Escalating Hub Security Squad Matrix (`PR_TSF_HEAT`, `cut_the_threads.rs`)
+
+| `PR_TSF_HEAT` Band | `SecurityResponseTier` | Squad Size (Cap `4` Active) | CR / Base HP / AC | Hub Responder Identity (`pr_ctt_sec_*`) | Kill-XP Policy |
+|---|---|---:|---|---|---|
+| `0` | `Calm` | `0` | -- | None | -- |
+| `1..=2` | `PatrolAlert` | `2` | `CR 4.0` / `72 HP` / `AC 4` | Citadel: TSF Patrol Troopers \| Dantooine: Khoonda Militia \| Onderon: Iziz Garrison \| Nar Shaddaa: Sector Enforcers | **REAL Combat XP** (`NormalCombatXp`) |
+| `3..=5` | `HeavyRiot` | `3` | `CR 7.0` / `118 HP` / `AC 7` | Citadel: TSF Heavy Riot Squad \| Planetary heavy garrison/enforcer squads | **REAL Combat XP** (`NormalCombatXp`) |
+| `6..=100` | `TacticalHunter` | `3` | `CR 11.0` / `170 HP` / `AC 10` | Citadel: TSF Tactical Strike Officers \| Apex hub hunter squads | **REAL Combat XP** (`NormalCombatXp`) |
+
+#### C. "All Roads Lead to Telos" -- TSF Docking Embargo Port Routing (`PR_TEL_DOCK_PORT`, `presentation.rs`)
+
+Triggered live on `StartNewModule("201TEL")` whenever `is_reputation_active(runner) && PR_REP_TSF <= -25` (`TSF_EMBARGO_THRESHOLD == TIER_HOSTILE_MAX`):
+
+| `PR_TEL_DOCK_PORT` | Telos Citadel Port | Standing Requirement | Docking Fee | Softlock Guarantee |
+|---:|---|---|---|---|
+| `0` | **Docking Module 126** (TSF Starport) | `PR_REP_TSF > -25` (Sealed when `<= -25`!) | `0 cr` | Standard vanilla arrival when not embargoed |
+| `1` | **Module 063** (Czerka Corporate Port -- Auditor Veyra Sol) | `PR_REP_CZERKA >= 0` (Neutral+) | `0 cr` | Full Citadel access under Czerka transponder cover |
+| `2` | **Module 118** (Ithorian Restoration Port -- Moomo Rel) | `PR_REP_ITHOR >= 0` (Neutral+) | `0 cr` | Full Citadel access via nadir restoration beacon |
+| `3` | **Module 099** (Exchange Undercity Slip -- Kess Vorn) | `PR_REP_EXCH >= -9` (Neutral+); Emergency fallback if all 3 ports below threshold | **`250 cr`** if Neutral (`-9..=+9`); **`0 cr`** if Favored+ (`>= +10`); **`500 cr`** emergency unlogged clamp (tabbed if broke) | **100% Zero-Softlock Guarantee** -- an embargoed Exile can ALWAYS dock on Telos |
+
+#### D. Other Wave 6 & Wave 7 Systems -- Faction Neutrality & Orthogonality
+
+| System / Module | Branch / Globals | Faction & Alignment Interaction |
+|---|---|---|
+| **Living Swoop Leaderboards (`phase_d.rs` / `phase_d_arcade.rs`, Entry #69)** | `3c4e2d3` (`43` `PR_SWP_*` keys) | Retains existing one-time Track/Cup faction awards (`Sec 5.3 #6`); dynamic comeback rival bounties (`1,000 / 1,750 / 2,500 cr`, max `3` tiers/track, `SwoopLeague::Standard` only) grant **0 repeatable faction rep** (zero rep farm). |
+| **`207tel` Fight Dojo & Party Relay (`phase_a.rs`, Entries #70-#71)** | `3c4e2d3` (`PR_UFC_RLY_MASK`, `PR_UFC_DOJO_IDX`) | Retains one-time belt faction awards (`CUST_A:4..7`); Party Relay matches and all-3-KO `1 HP` lounge recovery grant **0 repeatable faction rep**. |
+| **Chiasmic Blueprint & Triumvirate Alignment (`telos_palindrome.rs` / `torment_philosophy.rs` / `cycles_echoes.rs`, Entries #89-#91)** | `3c4e2d3` (`0` new globals) | Reads live 12-faction `PR_REP_*` matrix for Citadel Siege (`PR_PAL_SIEGE_A/B`) and Trayus Core Oracle Prophecy invariants (`[JACK SIGN-OFF REQUIRED -- ENTRY #91 HOLD]` preserved strictly intact). |
+| **Wave 7 Executive (`oppose_force.rs`, `early_wisint_checks.rs`, `citadel_hangar_shop.rs`, Entry #117)** | `603738e` (`PR_OPPOSE_FORCE`, `PR_PERAGUS_EX`, `PR_DARO_HAGGLE`) | `PR_OPPOSE_FORCE` & `PR_PERAGUS_EX` have **STRICTLY ZERO secular faction impact & ZERO LS/DS/Purple drift** (Peragus remains 100% locked!). `PR_DARO_HAGGLE` (`5%/10%/15%` Persuade discounts at Module 074) never bypasses `Aegis-IV` / `Viper-K` / `Verdant-7` faction standing gates. |
+| **Wave 7 Lane B Cascades & Companions (`resonance_cascades.rs`, `companion_cycles.rs`, Entry #119)** | `feat/w7-{resonance-cascades-w7,companion-cycles-r12}` (`0` new globals) | Read-only consumers of `PR_THREADS_CUT`, `PR_TSF_HEAT`, `PR_TEL_DOCK_PORT`, `PR_OPPOSE_FORCE`, and `PR_REP_*` -- surfacing galactic resonance ripples & alignment-orthogonal companion reactions with zero unintended faction or alignment drift. |
 
 ---
 
 ## 6. Balanced Progression Pacing Audit (No 100%-Completion Grind)
 
 - **Reasonable Pro-Exchange Exile Leaving Telos:** Help Samhan (`+14`) + 2 incremental thefts (`+6`) + pick Luxa or Slusk (`+15`) = **`+35 EXCH`** (`Trusted` -> immediately unlocks Nar Shaddaa Exchange Power-Vacuum Summit & Module 099 *Viper-K*!).
-- **Reasonable Pro-TSF Lawman Leaving Telos:** Escaped Killers (`+12`) + Batono (`+10`) + Bust Samhan (`+12`) + Batu Rem lead (`+5`) = **`+39 TSF`** (`Trusted` -> immediately unlocks *Aegis-IV* Patrol Cutter, `RES_TSF_INTEL`, & Citadel Defense Grid — and killing BOTH Luxa & Slusk drops Exchange to **`-40`** `Hostile`, triggering Nar Shaddaa Citadel-Revenge Hit Squad!).
-- **Reasonable Pro-Ithorian Exile Leaving Telos:** Deliver `restdroid` (`+8`) + B-4D4 mainframe (`+8`) + Defend `204tel` (`+15`) = **`+31 ITHOR`** (`Trusted` on Citadel alone -> `Revered +50+` with Telos Surface Q1–Q3 & Land Court!).
-- **Reasonable Pro-Czerka Exile Leaving Telos:** Deliver `restdroid` (`+8`) + Corrun Falt (`+6`) + Defend Czerka (`+8`) + Takeover (`+15`) = **`+37 CZRK`** (`Trusted` on Citadel alone -> `Revered +50+` with Surface Q1–Q3 & Land Court!).
-- **Peragus & Early Citadel (Pre-Droid Rescue):** **Strictly `0` across all 12 factions, `0` popups!**
+- **Reasonable Pro-TSF Lawman Leaving Telos:** Escaped Killers (`+12`) + Batono (`+10`) + Bust Samhan (`+12`) + Batu Rem lead (`+5`) = **`+39 TSF`** (`Trusted` -> immediately unlocks *Aegis-IV* Patrol Cutter, `RES_TSF_INTEL`, & Citadel Defense Grid -- and killing BOTH Luxa & Slusk drops Exchange to **`-40`** `Hostile`, triggering Nar Shaddaa Citadel-Revenge Hit Squad!).
+- **Reasonable Pro-Ithorian Exile Leaving Telos:** Deliver `restdroid` (`+8`) + B-4D4 mainframe (`+8`) + Defend `204tel` (`+15`) = **`+31 ITHOR`** (`Trusted` on Citadel alone -> `Revered +50+` with Telos Surface Q1-Q3 & Land Court!).
+- **Reasonable Pro-Czerka Exile Leaving Telos:** Deliver `restdroid` (`+8`) + Corrun Falt (`+6`) + Defend Czerka (`+8`) + Takeover (`+15`) = **`+37 CZRK`** (`Trusted` on Citadel alone -> `Revered +50+` with Surface Q1-Q3 & Land Court!).
+- **Brutal / Embargoed Exile (Entry #77):** Attacking TSF command (`-35 TSF`) or massacring Citadel civilians (`-15 TSF` each, `0 XP`) drops `PR_REP_TSF <= -25`, immediately sealing Docking Module `126` on future Telos arrivals (`pr_ctt_embargo`) while keeping Telos 100% reachable via Czerka Mod `063`, Ithorian Mod `118`, or Exchange Mod `099` (`250 cr` / `0 cr` / `500 cr` emergency clamp) with escalating real-XP TSF security squads responding in-hub.
+- **Peragus & Early Citadel (Pre-Droid Rescue, Non-Murder):** **Strictly `0` across all 12 factions, `0` popups!**
