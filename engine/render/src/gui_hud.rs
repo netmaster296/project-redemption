@@ -2039,15 +2039,32 @@ impl State {
         Ok(())
     }
 
-    /// The module's map object as it stands.
+    /// The module's canonical map object (returns the stashed `201tel`/`202tel` base map while
+    /// Module 074's off-grid minimap overlay is active so `sync_area_map_to_server` always
+    /// persists the module's native `res_x` fog-of-war bitmap rather than M074's `res_x = 16`).
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn map(&self) -> &AreaMap {
-        &self.map
+        if self.m074_map_active {
+            &self.base_map
+        } else {
+            &self.map
+        }
     }
 
-    /// Mutable access to the module's map (for NWScript `RevealMap` presentation requests).
+    /// Mutable access to the module's canonical map (for NWScript `RevealMap` presentation
+    /// requests; targets `base_map` while Module 074's overlay is active).
     pub fn map_mut(&mut self) -> &mut AreaMap {
-        &mut self.map
+        if self.m074_map_active {
+            &mut self.base_map
+        } else {
+            &mut self.map
+        }
+    }
+
+    /// The currently displayed HUD minimap (Module 074 overlay while inside M074, else `map`).
+    #[cfg(test)]
+    pub fn active_map(&self) -> &AreaMap {
+        &self.map
     }
 
     #[cfg_attr(not(test), allow(dead_code))]
@@ -2223,8 +2240,8 @@ mod tests {
         };
         state.update(&mut w, &controls, &m074_f, 0.0).unwrap();
         assert!(state.m074_map_active);
-        assert!(state.map().member(0).is_some(), "leader inside Module 074 must project cleanly onto M074 minimap");
-        assert!(state.map().is_world_point_explored(234.0, -124.5), "Module 074 minimap must be fully explored");
+        assert!(state.active_map().member(0).is_some(), "leader inside Module 074 must project cleanly onto M074 minimap");
+        assert!(state.active_map().is_world_point_explored(234.0, -124.5), "Module 074 minimap must be fully explored");
         w.take_draws();
         state.draw(&mut w, &controls, 0.0).unwrap();
         let d1 = w.take_draws();
@@ -2245,6 +2262,59 @@ mod tests {
             d2.iter().any(|d| matches!(d, Draw::Image { name, .. } if name == b"lbl_map201tel")),
             "HUD minimap must restore lbl_map201tel immediately upon exiting Module 074"
         );
+    }
+
+    #[test]
+    fn m074_overlay_preserves_201tel_native_fog_of_war_persistence_bitmap() {
+        let Some((mut w, controls, mut state)) = hud() else { return };
+        let retail_f = FrameIn {
+            leader: Some([0.0, 0.0, 0.0]),
+            party_positions: vec![[0.0, 0.0, 0.0]],
+            camera_forward: [0.0, 1.0, 0.0],
+            ..Default::default()
+        };
+        state.update(&mut w, &controls, &retail_f, 0.0).unwrap();
+        let (base_bits, (_, base_res_x, base_res_y)) = state
+            .map()
+            .map_data()
+            .expect("201tel must expose native AreaMapData");
+        let base_bits = base_bits.to_vec();
+        assert_eq!(base_res_x, 24, "201tel native fog-of-war grid must have res_x == 24");
+
+        // Enter Module 074: active_map() switches to M074 (res_x == 16), while map() / map_mut()
+        // keep returning 201tel's native res_x == 24 bitmap so sync_area_map_to_server never
+        // corrupts save-state fog-of-war!
+        let m074_pos = tsl_sim::citadel_hangar_shop::YARD_ENTRY_POS;
+        let m074_f = FrameIn {
+            leader: Some(m074_pos),
+            party_positions: vec![m074_pos],
+            camera_forward: [0.0, 1.0, 0.0],
+            ..Default::default()
+        };
+        state.update(&mut w, &controls, &m074_f, 0.0).unwrap();
+        assert!(state.m074_map_active);
+
+        let (m074_bits, (_, m074_res_x, _)) = state
+            .active_map()
+            .map_data()
+            .expect("active_map must expose M074 overlay bitmap");
+        assert_eq!(m074_res_x, 16, "Module 074 display overlay uses res_x == 16");
+        assert!(!m074_bits.is_empty());
+
+        let (persisted_bits, (_, persisted_res_x, persisted_res_y)) = state
+            .map()
+            .map_data()
+            .expect("state.map() must still expose 201tel canonical bitmap inside M074");
+        assert_eq!(persisted_res_x, 24, "persisted res_x must remain 201tel's native 24, not M074's 16");
+        assert_eq!(persisted_res_y, base_res_y);
+        assert_eq!(persisted_bits, base_bits.as_slice());
+
+        // map_mut() must also target 201tel's canonical base_map while inside Module 074.
+        let (_, (_, mut_res_x, _)) = state
+            .map_mut()
+            .map_data()
+            .expect("state.map_mut() must target 201tel canonical bitmap inside M074");
+        assert_eq!(mut_res_x, 24);
     }
 
     /// The party button's tooltip: after the manager's delay of resting on BTN_CHAR1 the panel
