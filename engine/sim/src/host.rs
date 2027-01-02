@@ -1296,6 +1296,15 @@ impl Host<'_> {
         if !self.observer.nested(script) {
             return void();
         }
+        // Classic-mode Consular / Jedi Support AI (AISTATE = 13 / 0x0d) live combat hook:
+        // routes party Force casters through `tsl_ai::jedi_support::choose_jedi_support_action`
+        // when `!classic_vanilla_only`, leaving vanilla mode, styles 9/11/12, non-Force style 13
+        // Grenadiers, and non-combat events untouched on retail `k_ai_master`.
+        if script.eq_ignore_ascii_case("k_ai_master")
+            && crate::ai::try_jedi_support_combat_round(self.runner, target, var)
+        {
+            return void();
+        }
         let Some(ncs) = self.runner.scripts.get(&self.runner.server, script) else {
             *self.runner.stats.missing_scripts.entry(script.to_string()).or_default() += 1;
             return void();
