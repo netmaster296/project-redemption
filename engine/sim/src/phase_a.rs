@@ -217,10 +217,15 @@ const S_UFC_GO_DAN: &str = "pr_ufc_go_dan";
 const S_UFC_GO_OND: &str = "pr_ufc_go_ond";
 const S_UFC_GO_NAR: &str = "pr_ufc_go_nar";
 
-/// Adjoining Telos Cantina (`207tel`) Octagonal Cage-Match Dueling Ring Chamber situated
-/// directly north of the `207tel` Swoop Lounge, physically connected via a flush wall cutout,
-/// real bidirectional `DOR_TEL14` blast door, and stitched cross-room walkmesh (`207tel_1` <->
-/// `pr_tel_ring_room`). Every square meter fits cleanly inside `lbl_map207tel` (`Y <= -6.44`).
+/// Adjoining Telos Cantina (`207tel`) 2-Chamber Underground Fight Dojo situated directly north
+/// of the `207tel` Swoop Lounge, physically connected via a flush wall cutout, real bidirectional
+/// `DOR_TEL14` blast door + secret sliding archive bookcase (`[28.80, -19.30, 10.20]`), and
+/// stitched cross-room walkmesh (`207tel_1` <-> `pr_tel_ring_room`):
+/// - Chamber 1 (Lobby / Workout Gym): `X in [24.0..33.6], Y in [-18.8..-11.2], Z = 10.20`
+/// - East Connecting Archway: `X = 33.6..34.55, Y in [-15.1..-11.9], Z = 10.20`
+/// - Chamber 2 (`~10.0 m` UFC-Sized East Octagon): centered `[39.20, -13.50, 10.20]`
+///   (`visual apothem = 5.00 m`, `walk apothem = 4.65 m` -> `X in [34.55..43.85], Y in [-18.15..-8.85]`).
+/// Every square meter fits cleanly inside `lbl_map207tel` (`X < 48.35`, `Y <= -6.44`) per Entry #112!
 pub const TEL_RING_Z: f32 = 10.20;
 /// Visual steel cage fence apothem (`5.00 m`, `10.0 m` flat-to-flat -- UFC regulation cage scale).
 pub const TEL_RING_VISUAL_APOTHEM: f32 = 5.00;
@@ -233,14 +238,31 @@ pub const TEL_RING_WALK_APOTHEM: f32 = 4.65;
 pub const TEL_RING_CORRIDOR_HALF_W: f32 = 1.35;
 /// Retail `207tel_1.wok` north Swoop Lounge walkable floor edge Y coordinate.
 pub const TEL_RING_SEAM_Y: f32 = -20.258;
+/// Locked zero-save-breakage placeable anchor for `pr_tel_ring_rm` / `pr_tel_ring_room.glb`
+/// (Entry #112 contract: stays `[28.80, -12.40, 10.20]` so every existing `207tel` save aligns!).
 pub const TEL_RING_CENTER: [f32; 3] = [28.80, -12.40, TEL_RING_Z];
-pub const TEL_RING_PC: [f32; 3] = [26.30, -12.40, TEL_RING_Z];
-pub const TEL_RING_OPP: [f32; 3] = [31.30, -12.40, TEL_RING_Z];
-/// Fresh west corner starting mark inside the `~9-10 m` UFC Octagon for each relay challenger.
+/// Chamber 1 Separate Underground Lobby / Workout Gym bounds (Entry #112).
+pub const TEL_DOJO_LOBBY_X_MIN: f32 = 24.00;
+pub const TEL_DOJO_LOBBY_X_MAX: f32 = 33.60;
+pub const TEL_DOJO_LOBBY_Y_MIN: f32 = -18.80;
+pub const TEL_DOJO_LOBBY_Y_MAX: f32 = -11.20;
+const TEL_DOJO_LOBBY_CENTER: [f32; 3] = [28.80, -15.00, TEL_RING_Z];
+/// East Connecting Archway from Chamber 1 Lobby/Gym into Chamber 2 East Octagon (Entry #112).
+pub const TEL_DOJO_ARCH_X: f32 = 33.60;
+pub const TEL_DOJO_ARCH_Y_MIN: f32 = -15.10;
+pub const TEL_DOJO_ARCH_Y_MAX: f32 = -11.90;
+/// Chamber 2 `~10.0 m` UFC-Sized East Octagon center (Entry #112: `local [+10.40, -1.10, 0.0]`).
+pub const TEL_OCTAGON_CENTER: [f32; 3] = [39.20, -13.50, TEL_RING_Z];
+/// Fresh west corner starting mark inside Chamber 2 East Octagon (`[36.70, -13.50, 10.20]`).
+pub const TEL_RING_PC: [f32; 3] = [36.70, -13.50, TEL_RING_Z];
+/// Fresh east corner starting mark inside Chamber 2 East Octagon (`[41.70, -13.50, 10.20]`).
+pub const TEL_RING_OPP: [f32; 3] = [41.70, -13.50, TEL_RING_Z];
+/// Fresh west corner starting mark inside the `~9-10 m` UFC East Octagon for each relay challenger.
 pub const TEL_RING_CORNER_CHALLENGER: [f32; 3] = TEL_RING_PC;
-/// Fresh east corner starting mark inside the `~9-10 m` UFC Octagon for the defending fighter.
+/// Fresh east corner starting mark inside the `~9-10 m` UFC East Octagon for the defending fighter.
 pub const TEL_RING_CORNER_DEFENDER: [f32; 3] = TEL_RING_OPP;
-pub const TEL_RING_ANN: [f32; 3] = [26.70, -15.70, TEL_RING_Z];
+/// Ring Announcer Jax Vorn inside Chamber 1 Lobby/Gym beside the East Archway (`X in [24.6..33.0], Y in [-18.2..-11.8]`).
+pub const TEL_RING_ANN: [f32; 3] = [31.80, -12.30, TEL_RING_Z];
 /// Single flush, bidirectional `DOR_TEL14` doorway recessed cleanly inside the north wall
 /// (`piece124` wall plane `Y = -19.524`, `X = 28.80`, `0.30 m` clear of east wall corner `30.84`
 /// and clear of all chairs; placed at `Y = -19.30` so the 0.35 m-thick door's front face sits
@@ -251,28 +273,29 @@ pub const TEL_RING_ENTRY_DOOR: [f32; 3] = TEL_RING_DOOR_POS;
 pub const TEL_RING_ENTRY_LAND: [f32; 3] = [28.80, -15.80, TEL_RING_Z];
 pub const TEL_RING_EXIT_DOOR: [f32; 3] = TEL_RING_DOOR_POS;
 pub const TEL_CANTINA_RETURN: [f32; 3] = [28.80, -21.30, TEL_RING_Z];
-/// Concealed archive bookcase trigger along the Swoop Lounge north wall west of the Dojo entrance
-/// (`0.60 m` clear of the `27.45..30.15` corridor jamb and `2.45 m` east of `pr_ring_scr_2`).
-pub const TEL_DOJO_BOOKCASE_POS: [f32; 3] = [26.85, -20.85, TEL_RING_Z];
-/// Non-overlapping Fight Dojo lounge recovery spots (`>= 1.2 m` apart and `>= 1.2 m` clear of
-/// every retail `207tel.git` placeable/chair and door) where all 3 party members wake up
-/// together at `1 HP` after an all-party KO fade-to-black.
+/// Concealed sliding archive bookcase door (`pr_tel_dojo_bookcase.glb`) flush in `207tel_1`'s
+/// north wall cutout (`local [0.0, -6.90, 0.0]` -> world `[28.80, -19.30, 10.20]`, Entry #112 1:1).
+pub const TEL_DOJO_BOOKCASE_POS: [f32; 3] = [28.80, -19.30, TEL_RING_Z];
+/// Non-overlapping Chamber 1 Fight Dojo Lobby/Gym recovery spots (`X in [24.6..33.0], Y in [-18.2..-11.8]`,
+/// `>= 1.4 m` apart and clear of all gym NPCs & retail Cantina obstacles) where all 3 party members
+/// wake up together at `1 HP` after an all-party KO fade-to-black.
 pub const TEL_DOJO_LOUNGE_RECOVERY_SPOTS: [[f32; 3]; 3] = [
-    TEL_CANTINA_RETURN,
-    [28.50, -23.20, TEL_RING_Z],
-    [30.05, -21.85, TEL_RING_Z],
+    [28.80, -15.80, TEL_RING_Z],
+    [27.50, -16.40, TEL_RING_Z],
+    [30.10, -16.40, TEL_RING_Z],
 ];
 
-const TEL_RING_TORV_HOME: [f32; 3] = [25.30, -13.90, TEL_RING_Z];
-const TEL_RING_VEXX_HOME: [f32; 3] = [31.90, -14.70, TEL_RING_Z];
-const TEL_RING_TALA_HOME: [f32; 3] = [31.70, -9.90, TEL_RING_Z];
-const TEL_RING_KORR_HOME: [f32; 3] = [25.90, -9.90, TEL_RING_Z];
+// All 4 off-duty fighters lounge & train strictly inside Chamber 1 Lobby/Gym (`X in [24.6..33.0], Y in [-18.2..-11.8]`).
+const TEL_RING_TORV_HOME: [f32; 3] = [25.60, -16.80, TEL_RING_Z];
+const TEL_RING_VEXX_HOME: [f32; 3] = [31.80, -17.10, TEL_RING_Z];
+const TEL_RING_TALA_HOME: [f32; 3] = [29.80, -12.20, TEL_RING_Z];
+const TEL_RING_KORR_HOME: [f32; 3] = [25.80, -12.40, TEL_RING_Z];
 
-// Off-duty shadowboxing micro-shift offsets (`<= 0.42 m`, strictly inside the `4.65 m` Octagon walkmesh).
-const TEL_RING_TORV_SHADOW: [f32; 3] = [25.65, -13.65, TEL_RING_Z];
-const TEL_RING_VEXX_SHADOW: [f32; 3] = [31.55, -14.45, TEL_RING_Z];
-const TEL_RING_TALA_SHADOW: [f32; 3] = [31.35, -10.20, TEL_RING_Z];
-const TEL_RING_KORR_SHADOW: [f32; 3] = [26.25, -10.20, TEL_RING_Z];
+// Off-duty shadowboxing micro-shift offsets (`<= 0.43 m`, strictly inside Chamber 1 Lobby/Gym).
+const TEL_RING_TORV_SHADOW: [f32; 3] = [25.95, -16.55, TEL_RING_Z];
+const TEL_RING_VEXX_SHADOW: [f32; 3] = [31.45, -16.85, TEL_RING_Z];
+const TEL_RING_TALA_SHADOW: [f32; 3] = [29.50, -12.50, TEL_RING_Z];
+const TEL_RING_KORR_SHADOW: [f32; 3] = [26.15, -12.70, TEL_RING_Z];
 
 // =================================================================================================
 // Wave 6 Fight Dojo & Party Relay Generic Core + Rule 10/12/13 VO Staging Tables (Entries #70/#71)
@@ -748,30 +771,47 @@ pub fn module_lights(module: &str) -> Vec<PhaseALight> {
                 colour: [0.56, 0.38, 0.16],
                 radius: 5.5,
             },
-            // Adjoining North Telos Underground Octagon Cage-Match Pit: darker, moodier, rougher
-            // lighting (focused pale-sodium overhead cage pool + dim warm-amber corner work-lamps).
+            // Chamber 1 Underground Lobby / Workout Gym (`X=[24.0..33.6], Y=[-18.8..-11.2]`)
             PhaseALight {
-                position: [TEL_RING_CENTER[0], TEL_RING_CENTER[1], TEL_RING_Z + 4.1],
-                colour: [0.52, 0.56, 0.58],
+                position: [TEL_DOJO_LOBBY_CENTER[0], TEL_DOJO_LOBBY_CENTER[1], TEL_RING_Z + 3.6],
+                colour: [0.56, 0.44, 0.24],
+                radius: 9.5,
+            },
+            PhaseALight {
+                position: [25.50, -14.80, TEL_RING_Z + 2.8],
+                colour: [0.52, 0.34, 0.16],
+                radius: 6.5,
+            },
+            // East Archway threshold lamp (`X = 33.6, Y = -13.5`) guiding sight into Chamber 2 Octagon
+            PhaseALight {
+                position: [TEL_DOJO_ARCH_X, TEL_OCTAGON_CENTER[1], TEL_RING_Z + 2.8],
+                colour: [0.58, 0.40, 0.18],
+                radius: 6.5,
+            },
+            // Chamber 2 `~10 m` East Octagon Cage-Match Pit (`[39.20, -13.50, 10.20]`):
+            // focused pale-sodium overhead cage pool + 4 dim warm-amber corner work-lamps.
+            PhaseALight {
+                position: [TEL_OCTAGON_CENTER[0], TEL_OCTAGON_CENTER[1], TEL_RING_Z + 4.1],
+                colour: [0.54, 0.56, 0.58],
                 radius: 10.5,
             },
             PhaseALight {
-                position: [TEL_RING_CENTER[0] - 3.5, TEL_RING_CENTER[1] - 3.5, TEL_RING_Z + 2.6],
+                position: [TEL_OCTAGON_CENTER[0] - 3.5, TEL_OCTAGON_CENTER[1] - 3.5, TEL_RING_Z + 2.6],
                 colour: [0.55, 0.34, 0.14],
                 radius: 6.5,
             },
             PhaseALight {
-                position: [TEL_RING_CENTER[0] + 3.5, TEL_RING_CENTER[1] - 3.5, TEL_RING_Z + 2.6],
+                position: [TEL_OCTAGON_CENTER[0] + 3.5, TEL_OCTAGON_CENTER[1] - 3.5, TEL_RING_Z + 2.6],
                 colour: [0.55, 0.34, 0.14],
                 radius: 6.5,
             },
             PhaseALight {
-                position: [TEL_RING_CENTER[0] - 3.5, TEL_RING_CENTER[1] + 3.5, TEL_RING_Z + 2.6],
+                position: [TEL_OCTAGON_CENTER[0] - 3.5, TEL_OCTAGON_CENTER[1] + 3.5, TEL_RING_Z + 2.6],
                 colour: [0.55, 0.34, 0.14],
                 radius: 6.5,
             },
             PhaseALight {
-                position: [TEL_RING_CENTER[0] + 3.5, TEL_RING_CENTER[1] + 3.5, TEL_RING_Z + 2.6],
+                position: [TEL_OCTAGON_CENTER[0] + 3.5, TEL_OCTAGON_CENTER[1] + 3.5, TEL_RING_Z + 2.6],
                 colour: [0.55, 0.34, 0.14],
                 radius: 6.5,
             },
@@ -1394,7 +1434,7 @@ pub fn tick_telos_dojo_ambient(runner: &mut Runner, time_secs: f32) -> Option<&'
     }
     emit_dojo_system_bark(runner, speaker_id, line.speaker_name, line.text);
 
-    // Gentle shadowboxing step strictly inside `is_inside_telos_ring_octagon` when idle!
+    // Gentle shadowboxing step strictly inside Chamber 1 Lobby/Gym when idle!
     if runner.queue_mut(speaker_id).nodes.is_empty() {
         let cur = runner
             .creature_of(speaker_id)
@@ -1402,8 +1442,8 @@ pub fn tick_telos_dojo_ambient(runner: &mut Runner, time_secs: f32) -> Option<&'
             .unwrap_or(line.home_pos);
         let d_home = (cur[0] - line.home_pos[0]).hypot(cur[1] - line.home_pos[1]);
         let dst = if d_home < 0.15 { line.shadow_pos } else { line.home_pos };
-        if is_inside_telos_ring_octagon(dst) {
-            let yaw = (TEL_RING_CENTER[1] - dst[1]).atan2(TEL_RING_CENTER[0] - dst[0]);
+        if is_inside_telos_dojo_lobby(dst) {
+            let yaw = (TEL_DOJO_LOBBY_CENTER[1] - dst[1]).atan2(TEL_DOJO_LOBBY_CENTER[0] - dst[0]);
             if let crate::script::Answer::Push(vals) = runner.engine_call(
                 "Location",
                 &[
@@ -2553,6 +2593,7 @@ fn spawn_placeable(
     let skip_collision = tag.eq_ignore_ascii_case("pr_tel_ring_rm")
         || tag.eq_ignore_ascii_case("pr_tel_ring_en")
         || tag.eq_ignore_ascii_case("pr_tel_ring_ex")
+        || tag.eq_ignore_ascii_case("pr_dojo_bcase")
         || tag.starts_with("pr_bz_arch_");
     if let Some(area) = runner.server.area.as_mut() {
         p.object.area = area.header.id;
@@ -2858,21 +2899,44 @@ fn set_telos_ring_door_locked(runner: &mut Runner, locked: bool, set_open: Optio
     }
 }
 
-/// Returns `true` when `pos` lies inside the walkable `TEL_RING_WALK_APOTHEM` (`4.65 m`)
-/// flat-sided regular octagon OR its `2.70 m`-wide connecting South vestibule corridor
-/// (`x in [27.45, 30.15]`, `y in [-20.26, -17.05]`) centered at `TEL_RING_CENTER`.
-pub fn is_inside_telos_ring_octagon(pos: [f32; 3]) -> bool {
-    let rx = pos[0] - TEL_RING_CENTER[0];
-    let ry = pos[1] - TEL_RING_CENTER[1];
-    let dx = rx.abs();
-    let dy = ry.abs();
-    let in_oct = dx <= TEL_RING_WALK_APOTHEM
+/// Returns `true` when `pos` lies strictly inside Chamber 2's walkable `~10 m` UFC East Octagon
+/// centered at `TEL_OCTAGON_CENTER` (`[39.20, -13.50, 10.20]`, `apothem = 4.65 m` -> `X in [34.55..43.85]`,
+/// `Y in [-18.15..-8.85]`).
+pub fn is_inside_telos_east_octagon(pos: [f32; 3]) -> bool {
+    let dx = (pos[0] - TEL_OCTAGON_CENTER[0]).abs();
+    let dy = (pos[1] - TEL_OCTAGON_CENTER[1]).abs();
+    dx <= TEL_RING_WALK_APOTHEM
         && dy <= TEL_RING_WALK_APOTHEM
-        && (dx + dy) * FRAC_1_SQRT_2 <= TEL_RING_WALK_APOTHEM;
-    let in_south_corridor = dx <= TEL_RING_CORRIDOR_HALF_W
-        && ry <= -TEL_RING_WALK_APOTHEM
+        && (dx + dy) * FRAC_1_SQRT_2 <= TEL_RING_WALK_APOTHEM
+}
+
+/// Returns `true` when `pos` lies strictly inside Chamber 1's Separate Underground Lobby / Workout
+/// Gym (`X in [24.0..33.6], Y in [-18.8..-11.2]`, Entry #112).
+pub fn is_inside_telos_dojo_lobby(pos: [f32; 3]) -> bool {
+    pos[0] >= TEL_DOJO_LOBBY_X_MIN
+        && pos[0] <= TEL_DOJO_LOBBY_X_MAX
+        && pos[1] >= TEL_DOJO_LOBBY_Y_MIN
+        && pos[1] <= TEL_DOJO_LOBBY_Y_MAX
+}
+
+/// Returns `true` when `pos` lies inside the connected `207tel` 2-Chamber Underground Fight Dojo:
+/// - South vestibule doorway corridor (`X in [27.45..30.15], Y in [-20.26..-18.80]`)
+/// - Chamber 1 Lobby / Workout Gym (`X in [24.0..33.6], Y in [-18.8..-11.2]`)
+/// - East Connecting Archway (`X in [33.60..34.55], Y in [-15.10..-11.90]`)
+/// - Chamber 2 `~10 m` East Octagon (`[39.20, -13.50]`, `apothem = 4.65 m`)
+pub fn is_inside_telos_ring_octagon(pos: [f32; 3]) -> bool {
+    if is_inside_telos_east_octagon(pos) || is_inside_telos_dojo_lobby(pos) {
+        return true;
+    }
+    let in_south_corridor = (pos[0] - TEL_RING_CENTER[0]).abs() <= TEL_RING_CORRIDOR_HALF_W
+        && pos[1] <= TEL_DOJO_LOBBY_Y_MIN
         && pos[1] >= TEL_RING_SEAM_Y - 0.02;
-    in_oct || in_south_corridor
+    let oct_west_x = TEL_OCTAGON_CENTER[0] - TEL_RING_WALK_APOTHEM;
+    let in_east_archway = pos[0] >= TEL_DOJO_ARCH_X
+        && pos[0] <= oct_west_x
+        && pos[1] >= TEL_DOJO_ARCH_Y_MIN
+        && pos[1] <= TEL_DOJO_ARCH_Y_MAX;
+    in_south_corridor || in_east_archway
 }
 
 fn build_3d_aabb_tree(
@@ -3186,11 +3250,18 @@ fn split_207tel_north_doorway(
     Some((p_l, p_r))
 }
 
-/// Appends the Telos Cantina Octagonal Cage-Match Dueling Ring walkable floor room
-/// (`pr_tel_ring_room`: regular flat-sided 8-sided walkable `Metal` octagon with `apothem = 4.65 m`
-/// + `2.70 m`-wide connecting South vestibule corridor stitched directly into `207tel_1.wok`'s
-/// north Swoop Lounge edge via cross-room perimeter transitions `0 <-> ring_idx`) into `207tel`'s
-/// walkmesh (shared by both server `tsl-sim` and client `tsl-render` `Area::load`).
+/// Appends the `207tel` 2-Chamber Underground Fight Dojo walkable floor room (`pr_tel_ring_room`,
+/// Entry #112 / Entry #125 1:1 geometry):
+/// - `2.70 m`-wide South vestibule corridor (`X in [27.45..30.15]`, stitched directly into
+///   `207tel_1.wok` north Swoop Lounge edge via cross-room perimeter transitions `0 <-> ring_idx`)
+/// - Chamber 1 Separate Underground Lobby / Workout Gym (`X in [24.0..33.6], Y in [-18.8..-11.2]`)
+/// - East Connecting Archway (`X in [33.60..34.55], Y in [-15.10..-11.90]`)
+/// - Chamber 2 `~10.0 m` UFC-Sized East Octagon centered at `[39.20, -13.50, 10.20]`
+///   (`walk apothem = 4.65 m`, `X in [34.55..43.85], Y in [-18.15..-8.85]`)
+///
+/// All 22 walkable `Metal` triangles are strictly CCW with zero T-junctions, exact conforming
+/// half-edge adjacency, a single head-to-tail chained 20-edge CCW perimeter loop (Entry #112
+/// `perimeter_crossings` invariant), and inward-facing vertical `Nonwalk` walls on every solid edge.
 pub fn append_telos_ring_walkmesh(walkmesh: &mut tsl_walkmesh::Area) {
     if walkmesh
         .rooms
@@ -3200,7 +3271,7 @@ pub fn append_telos_ring_walkmesh(walkmesh: &mut tsl_walkmesh::Area) {
         return;
     }
     let walkable_mask = walkmesh.materials.masks.walkable;
-    // Prefer KOTOR II `surfacemat.2da` row 10 (`Metal`) for steel cage flooring.
+    // Prefer KOTOR II `surfacemat.2da` row 10 (`Metal`) for steel dojo/cage flooring.
     let walk_mat = if (walkable_mask & (1 << 10)) != 0 {
         10u32
     } else if (walkable_mask & (1 << 3)) != 0 {
@@ -3210,18 +3281,16 @@ pub fn append_telos_ring_walkmesh(walkmesh: &mut tsl_walkmesh::Area) {
     } else {
         10u32
     };
-    // Prefer KOTOR II `surfacemat.2da` row 7 (`Nonwalk`) for the outer cage boundary & corridor walls.
+    // Prefer KOTOR II `surfacemat.2da` row 7 (`Nonwalk`) for vertical walls & cage boundary.
     let nonwalk_mat = if (walkable_mask & (1 << 7)) == 0 {
         7u32
     } else {
         (!walkable_mask).trailing_zeros()
     };
 
-    const SIDES: usize = 8;
-    const SKIRT_APOTHEM: f32 = 6.20;
-    let [cx, cy, z] = TEL_RING_CENTER;
-    let x_l = cx - TEL_RING_CORRIDOR_HALF_W;
-    let x_r = cx + TEL_RING_CORRIDOR_HALF_W;
+    let z = TEL_RING_Z;
+    let x_l = TEL_RING_CENTER[0] - TEL_RING_CORRIDOR_HALF_W;
+    let x_r = TEL_RING_CENTER[0] + TEL_RING_CORRIDOR_HALF_W;
     let ring_idx = walkmesh.rooms.len() as i32;
 
     // Stitch directly into `207tel_1.wok` (room 0) whenever present!
@@ -3236,109 +3305,119 @@ pub fn append_telos_ring_walkmesh(walkmesh: &mut tsl_walkmesh::Area) {
         ([x_l, TEL_RING_SEAM_Y, z], [x_r, TEL_RING_SEAM_Y, z], -1i32)
     };
 
+    let [ox, oy, _] = TEL_OCTAGON_CENTER;
     let cos_half = FRAC_PI_8.cos();
     let r_in = TEL_RING_WALK_APOTHEM / cos_half;
-    let r_out = SKIRT_APOTHEM / cos_half;
+    let oct_west_x = ox - TEL_RING_WALK_APOTHEM; // 34.55
 
-    // Vertices:
-    //   0: center `[cx, cy, z]`
-    //   1..=8: inner walkable octagon (`22.5° + k*45°`; South wall is side k=5: v6 -> v7)
-    //   9..=16: outer cage boundary skirt (`22.5° + k*45°`; South outer edge is v14 -> v15)
-    //   17..=20: South corridor (`A_L`, `A_R` on y = cy - 4.65; `B_L = seam_l`, `B_R = seam_r`)
-    //   21..=22: South outer skirt split anchors (`O_L`, `O_R` on y = cy - SKIRT_APOTHEM)
-    //   23..=26: Top vertices of vertical corridor side walls (`Z = z + 3.60`)
-    let mut vertices = Vec::with_capacity(27);
-    vertices.push([cx, cy, z]);
-    for k in 0..SIDES {
-        let theta = (k as f32 + 0.5) * FRAC_PI_4;
-        vertices.push([cx + r_in * theta.cos(), cy + r_in * theta.sin(), z]);
-    }
-    for k in 0..SIDES {
-        let theta = (k as f32 + 0.5) * FRAC_PI_4;
-        vertices.push([cx + r_out * theta.cos(), cy + r_out * theta.sin(), z]);
-    }
-    let y_south = cy - TEL_RING_WALK_APOTHEM;
-    let y_outer = (cy - SKIRT_APOTHEM).max(seam_l[1].max(seam_r[1]) + 0.05);
-    let v_al = vertices.len() as u32; // 17
-    vertices.push([x_l, y_south, z]);
-    let v_ar = vertices.len() as u32; // 18
-    vertices.push([x_r, y_south, z]);
-    let v_bl = vertices.len() as u32; // 19 (`seam_l`, shared exact edge with room 0!)
-    vertices.push(seam_l);
-    let v_br = vertices.len() as u32; // 20 (`seam_r`, shared exact edge with room 0!)
-    vertices.push(seam_r);
-    let v_ol = vertices.len() as u32; // 21
-    vertices.push([x_l, y_outer, z]);
-    let v_or = vertices.len() as u32; // 22
-    vertices.push([x_r, y_outer, z]);
-    let wall_top = z + 3.60;
-    let v_alt = vertices.len() as u32; // 23
-    vertices.push([x_l, y_south, wall_top]);
-    let v_art = vertices.len() as u32; // 24
-    vertices.push([x_r, y_south, wall_top]);
-    let v_blt = vertices.len() as u32; // 25
-    vertices.push([seam_l[0], seam_l[1], wall_top]);
-    let v_brt = vertices.len() as u32; // 26
-    vertices.push([seam_r[0], seam_r[1], wall_top]);
+    let mut vertices: Vec<[f32; 3]> = Vec::with_capacity(64);
+    let mut push_v = |p: [f32; 3]| -> u32 {
+        let idx = vertices.len() as u32;
+        vertices.push(p);
+        idx
+    };
 
-    // 12 conforming walkable `Metal` triangles (zero T-junctions, strictly CCW from +Z):
-    //   F0..F4: sides k=0..4 (`[0, 1, 2]` .. `[0, 5, 6]`)
-    //   F5..F7: South wall k=5 split at `A_L` & `A_R` (`[0, 6, A_L]`, `[0, A_L, A_R]`, `[0, A_R, 7]`)
-    //   F8..F9: sides k=6..7 (`[0, 7, 8]`, `[0, 8, 1]`)
-    //   F10..F11: Connecting South vestibule corridor quad (`[A_L, B_L, B_R]`, `[A_L, B_R, A_R]`)
+    // Chamber 1 Lobby/Gym interior star center + 8 CCW perimeter vertices
+    let v_lc = push_v(TEL_DOJO_LOBBY_CENTER);
+    let v_sw = push_v([TEL_DOJO_LOBBY_X_MIN, TEL_DOJO_LOBBY_Y_MIN, z]);
+    let v_al = push_v([x_l, TEL_DOJO_LOBBY_Y_MIN, z]);
+    let v_ar = push_v([x_r, TEL_DOJO_LOBBY_Y_MIN, z]);
+    let v_se = push_v([TEL_DOJO_LOBBY_X_MAX, TEL_DOJO_LOBBY_Y_MIN, z]);
+    let v_eb = push_v([TEL_DOJO_ARCH_X, TEL_DOJO_ARCH_Y_MIN, z]);
+    let v_et = push_v([TEL_DOJO_ARCH_X, TEL_DOJO_ARCH_Y_MAX, z]);
+    let v_ne = push_v([TEL_DOJO_LOBBY_X_MAX, TEL_DOJO_LOBBY_Y_MAX, z]);
+    let v_nw = push_v([TEL_DOJO_LOBBY_X_MIN, TEL_DOJO_LOBBY_Y_MAX, z]);
+
+    // South vestibule corridor Cantina seam endpoints (shared exact edge with room 0 `207tel_1`!)
+    let v_bl = push_v(seam_l);
+    let v_br = push_v(seam_r);
+
+    // Chamber 2 East Octagon center + 8 CCW vertices (`22.5 deg + k*45 deg`) + West archway splits
+    let v_oc = push_v(TEL_OCTAGON_CENTER);
+    let mut oct_v = [0u32; 8];
+    for (k, slot) in oct_v.iter_mut().enumerate() {
+        let theta = (k as f32 + 0.5) * FRAC_PI_4;
+        *slot = push_v([ox + r_in * theta.cos(), oy + r_in * theta.sin(), z]);
+    }
+    let v_o_at = push_v([oct_west_x, TEL_DOJO_ARCH_Y_MAX, z]);
+    let v_o_ab = push_v([oct_west_x, TEL_DOJO_ARCH_Y_MIN, z]);
+
+    // 22 conforming walkable `Metal` triangles (zero T-junctions, strictly CCW from +Z):
+    //   8 Chamber 1 Lobby/Gym + 2 South Vestibule + 2 East Archway + 10 Chamber 2 East Octagon
     let mut faces: Vec<[u32; 3]> = vec![
-        [0, 1, 2],          // F0
-        [0, 2, 3],          // F1
-        [0, 3, 4],          // F2
-        [0, 4, 5],          // F3
-        [0, 5, 6],          // F4
-        [0, 6, v_al],       // F5 (SW wall slice)
-        [0, v_al, v_ar],    // F6 (South gate mouth -> shares side 1 with F11 side 2)
-        [0, v_ar, 7],       // F7 (SE wall slice)
-        [0, 7, 8],          // F8
-        [0, 8, 1],          // F9
-        [v_al, v_bl, v_br], // F10 (Corridor W/S half; side 1 B_L->B_R transitions to room 0!)
-        [v_al, v_br, v_ar], // F11 (Corridor E/N half -> side 2 touches F6 side 1)
+        // Chamber 1 Lobby/Gym fan around `v_lc`
+        [v_lc, v_sw, v_al],
+        [v_lc, v_al, v_ar],
+        [v_lc, v_ar, v_se],
+        [v_lc, v_se, v_eb],
+        [v_lc, v_eb, v_et],
+        [v_lc, v_et, v_ne],
+        [v_lc, v_ne, v_nw],
+        [v_lc, v_nw, v_sw],
+        // South Vestibule Corridor (`v_bl -> v_br` transitions to room 0 `207tel_1`)
+        [v_al, v_bl, v_br],
+        [v_al, v_br, v_ar],
+        // East Archway Bridge (`X: 33.60 -> 34.55`, `Y: -15.10 -> -11.90`)
+        [v_eb, v_o_ab, v_o_at],
+        [v_eb, v_o_at, v_et],
+        // Chamber 2 East Octagon fan around `v_oc` (West flat edge `oct_v[3] -> oct_v[4]` split at `v_o_at`/`v_o_ab`)
+        [v_oc, oct_v[0], oct_v[1]],
+        [v_oc, oct_v[1], oct_v[2]],
+        [v_oc, oct_v[2], oct_v[3]],
+        [v_oc, oct_v[3], v_o_at],
+        [v_oc, v_o_at, v_o_ab],
+        [v_oc, v_o_ab, oct_v[4]],
+        [v_oc, oct_v[4], oct_v[5]],
+        [v_oc, oct_v[5], oct_v[6]],
+        [v_oc, oct_v[6], oct_v[7]],
+        [v_oc, oct_v[7], oct_v[0]],
     ];
     let walkable_count = faces.len();
     let mut materials = vec![walk_mat; walkable_count];
     let mut normals = vec![[0.0, 0.0, 1.0]; walkable_count];
     let mut distances = vec![-z; walkable_count];
 
-    // Exact conforming half-edge adjacency for all 12 walkable faces (`face * 3 + side` or `-1`).
-    let adjacency: Vec<[i32; 3]> = vec![
-        [9 * 3 + 2, -1, 3],          // F0
-        [2, -1, 2 * 3],              // F1
-        [3 + 2, -1, 3 * 3],          // F2
-        [2 * 3 + 2, -1, 4 * 3],      // F3
-        [3 * 3 + 2, -1, 5 * 3],      // F4
-        [4 * 3 + 2, -1, 6 * 3],      // F5
-        [5 * 3 + 2, 11 * 3 + 2, 7 * 3], // F6
-        [6 * 3 + 2, -1, 8 * 3],      // F7
-        [7 * 3 + 2, -1, 9 * 3],      // F8
-        [8 * 3 + 2, -1, 0],          // F9
-        [-1, -1, 11 * 3],            // F10
-        [10 * 3 + 2, -1, 6 * 3 + 1], // F11
-    ];
-    // Single 12-edge closed CCW perimeter loop around the octagon + South vestibule corridor,
-    // with edge F10.s1 (`B_L -> B_R`) carrying `transition = south_transition` (`0` = `207tel_1`)!
-    let edges: Vec<tsl_formats::bwm::PerimeterEdge> = [
-        (1u32, -1),                      // F0.s1  (1 -> 2)
-        (4, -1),                         // F1.s1  (2 -> 3)
-        (7, -1),                         // F2.s1  (3 -> 4)
-        (10, -1),                        // F3.s1  (4 -> 5)
-        (13, -1),                        // F4.s1  (5 -> 6)
-        (16, -1),                        // F5.s1  (6 -> A_L)
-        (10 * 3, -1),                    // F10.s0 (A_L -> B_L)
-        (10 * 3 + 1, south_transition),  // F10.s1 (B_L -> B_R -> room 0 `207tel_1`!)
-        (11 * 3 + 1, -1),                // F11.s1 (B_R -> A_R)
-        (7 * 3 + 1, -1),                 // F7.s1  (A_R -> 7)
-        (8 * 3 + 1, -1),                 // F8.s1  (7 -> 8)
-        (9 * 3 + 1, -1),                 // F9.s1  (8 -> 1)
-    ]
-    .into_iter()
-    .map(|(edge, transition)| tsl_formats::bwm::PerimeterEdge { edge, transition })
-    .collect();
+    // Exact conforming half-edge adjacency + head-to-tail chained single CCW perimeter loop!
+    let mut edge_map: std::collections::HashMap<(u32, u32), usize> =
+        std::collections::HashMap::with_capacity(walkable_count * 3);
+    for (fi, f) in faces.iter().enumerate() {
+        for s in 0..3 {
+            edge_map.insert((f[s], f[(s + 1) % 3]), fi * 3 + s);
+        }
+    }
+    let mut adjacency = vec![[-1i32; 3]; walkable_count];
+    let mut boundary_by_start: std::collections::HashMap<u32, (u32, u32)> =
+        std::collections::HashMap::with_capacity(24);
+    for (fi, f) in faces.iter().enumerate() {
+        for s in 0..3 {
+            let u = f[s];
+            let v = f[(s + 1) % 3];
+            if let Some(&opp) = edge_map.get(&(v, u)) {
+                adjacency[fi][s] = opp as i32;
+            } else {
+                boundary_by_start.insert(u, ((fi * 3 + s) as u32, v));
+            }
+        }
+    }
+    let mut edges: Vec<tsl_formats::bwm::PerimeterEdge> =
+        Vec::with_capacity(boundary_by_start.len());
+    let mut cur_v = v_sw;
+    while let Some(&(edge_id, next_v)) = boundary_by_start.get(&cur_v) {
+        let transition = if cur_v == v_bl && next_v == v_br {
+            south_transition
+        } else {
+            -1
+        };
+        edges.push(tsl_formats::bwm::PerimeterEdge {
+            edge: edge_id,
+            transition,
+        });
+        cur_v = next_v;
+        if cur_v == v_sw || edges.len() >= boundary_by_start.len() {
+            break;
+        }
+    }
+    debug_assert_eq!(edges.len(), boundary_by_start.len());
     let perimeters = vec![edges.len() as u32];
 
     let push_nonwalk = |faces: &mut Vec<[u32; 3]>,
@@ -3366,38 +3445,47 @@ pub fn append_telos_ring_walkmesh(walkmesh: &mut tsl_walkmesh::Area) {
         distances.push(d);
     };
 
-    // Non-walkable outer cage boundary skirt around all 7 non-South sides + West & East of South
-    // corridor (leaving the South corridor strictly OPEN to room 0!).
-    for k in 0..SIDES {
-        let in0 = (k + 1) as u32;
-        let in1 = ((k + 1) % SIDES + 1) as u32;
-        let out0 = (k + 1 + SIDES) as u32;
-        let out1 = ((k + 1) % SIDES + 1 + SIDES) as u32;
-        if k == 5 {
-            // Only SW (`x <= x_l`) and SE (`x >= x_r`) skirts — NEVER block the corridor opening!
-            for tri in [
-                [in0, out0, v_ol],
-                [in0, v_ol, v_al],
-                [v_ar, v_or, out1],
-                [v_ar, out1, in1],
-            ] {
-                push_nonwalk(&mut faces, &mut materials, &mut normals, &mut distances, &vertices, tri);
-            }
-        } else {
-            for tri in [[in0, out0, out1], [in0, out1, in1]] {
-                push_nonwalk(&mut faces, &mut materials, &mut normals, &mut distances, &vertices, tri);
-            }
+    // Extrude inward-facing vertical `Nonwalk` walls (`Z = z .. z + 3.60`) on EVERY solid boundary
+    // edge of the 2-chamber perimeter (leaving ONLY the South Cantina doorway seam open!).
+    let wall_top = z + 3.60;
+    let base_vert_count = vertices.len();
+    let mut top_of: Vec<Option<u32>> = vec![None; base_vert_count];
+    for pe in &edges {
+        if pe.transition >= 0 {
+            continue;
         }
-    }
-    // Vertical inward-facing `Nonwalk` corridor side walls along West (`X = x_l`, normal `+X`)
-    // and East (`X = x_r`, normal `-X`) so walkers & camera stay strictly inside the vestibule.
-    for tri in [
-        [v_al, v_alt, v_blt],
-        [v_al, v_blt, v_bl],
-        [v_br, v_brt, v_art],
-        [v_br, v_art, v_ar],
-    ] {
-        push_nonwalk(&mut faces, &mut materials, &mut normals, &mut distances, &vertices, tri);
+        let fi = (pe.edge / 3) as usize;
+        let s = (pe.edge % 3) as usize;
+        let u = faces[fi][s];
+        let v = faces[fi][(s + 1) % 3];
+        let u_top = *top_of[u as usize].get_or_insert_with(|| {
+            let p = vertices[u as usize];
+            let idx = vertices.len() as u32;
+            vertices.push([p[0], p[1], wall_top]);
+            idx
+        });
+        let v_top = *top_of[v as usize].get_or_insert_with(|| {
+            let p = vertices[v as usize];
+            let idx = vertices.len() as u32;
+            vertices.push([p[0], p[1], wall_top]);
+            idx
+        });
+        push_nonwalk(
+            &mut faces,
+            &mut materials,
+            &mut normals,
+            &mut distances,
+            &vertices,
+            [u, u_top, v_top],
+        );
+        push_nonwalk(
+            &mut faces,
+            &mut materials,
+            &mut normals,
+            &mut distances,
+            &vertices,
+            [u, v_top, v],
+        );
     }
 
     let mut indices: Vec<usize> = (0..faces.len()).collect();
@@ -3657,6 +3745,24 @@ fn migrate_legacy_207tel_ring_objects(runner: &mut Runner) {
         area.walkmeshes.remove(&ObjectId(pid));
     }
 
+    // 2b. Relocate any legacy-saved `pr_dojo_bcase` cleanly onto `TEL_DOJO_BOOKCASE_POS`
+    //     (`[28.80, -19.30, 10.20]`) and strip any carrier `StaticBox` / `.pwk` collision so
+    //     the sliding bookcase never blocks open `pr_tel_ring_dr`!
+    if let Some(bid) = find_placeable_by_tag(runner, TAG_DOJO_BOOKCASE)
+        && let Some(area) = runner.server.area.as_mut()
+    {
+        if let Some(Thing::Placeable(p)) = area.objects.get_mut(&ObjectId(bid)) {
+            let cur = p.object.position();
+            let dist_sq = (cur[0] - TEL_DOJO_BOOKCASE_POS[0]).powi(2)
+                + (cur[1] - TEL_DOJO_BOOKCASE_POS[1]).powi(2);
+            if dist_sq > 0.04 {
+                area.set_position(ObjectId(bid), TEL_DOJO_BOOKCASE_POS.map(f32::to_bits), true);
+            }
+        }
+        area.remove_static_box(ObjectId(bid));
+        area.walkmeshes.remove(&ObjectId(bid));
+    }
+
     // 3. Ensure the single real bidirectional `DOR_TEL14` door exists flush in the north wall and
     //    self-heal any stale-locked ring door (unlock + open + restore weapons) when no active
     //    1v1 cage bout is currently underway!
@@ -3702,7 +3808,7 @@ fn migrate_legacy_207tel_ring_objects(runner: &mut Runner) {
     // 5. If a legacy save had the Exile inside any older ring layout (e.g. `[62, -24]`,
     //    `[28.5, -10.2]`, `[28.5, -2.5]`, or `000020 - Game19`'s `[27.468, -12.078]`), rescue them
     //    cleanly to `TEL_RING_ENTRY_LAND` while leaving an Exile already saved inside the new
-    //    connected Octagon undisturbed!
+    //    2-Chamber Fight Dojo (including East Octagon `X in [34.55..43.85]`) undisturbed!
     let exile_id = crate::disturbances::exile_pc(runner);
     if let Some(exile) = exile_id {
         let cur = runner
@@ -3710,7 +3816,7 @@ fn migrate_legacy_207tel_ring_objects(runner: &mut Runner) {
             .map(|c| c.data.object.position())
             .unwrap_or(TEL_CANTINA_RETURN);
         let in_north_ring_zone = cur[0] >= 18.0 && cur[1] > -19.0;
-        if cur[0] > 42.0
+        if cur[0] > 48.0
             || (in_north_ring_zone && (old_ring_migrated || !is_inside_telos_ring_octagon(cur)))
         {
             teleport_creature(runner, exile, TEL_RING_ENTRY_LAND, FRAC_PI_2);
@@ -3732,7 +3838,7 @@ fn migrate_legacy_207tel_ring_objects(runner: &mut Runner) {
             .creature_of(cid)
             .map(|c| c.data.object.position())
             .unwrap_or(TEL_CANTINA_RETURN);
-        let trapped_north = cur[0] > 42.0
+        let trapped_north = cur[0] > 48.0
             || (cur[0] >= 18.0
                 && cur[1] > -19.0
                 && (old_ring_migrated || !is_inside_telos_ring_octagon(cur) || is_unarmed_ring_bout(runner)));
@@ -5560,19 +5666,29 @@ mod tests {
         assert!(((kp[0] - ap[0]).powi(2) + (kp[1] - ap[1]).powi(2)).sqrt() > 0.5, "companions must not stack: kreia={kp:?} atton={ap:?}");
         assert!((tp[0] - t3_cantina_pos[0]).abs() < 0.02 && (tp[1] - t3_cantina_pos[1]).abs() < 0.02);
 
-        // Exile saved ALREADY inside NEW octagon `[27.2, -12.4, 10.20]` MUST NOT be yanked back!
-        let inside_new_oct = [27.2f32, -12.4, TEL_RING_Z];
-        teleport_creature(&mut r, exile, inside_new_oct, 0.0);
-        // Corrupt door lock/static flags & verify unconditional repair when not in a bout!
-        if let Some(Thing::Door(d)) = r.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(door_id)) {
-            d.locked = 1;
-            d.is_static = 1;
+        // Exile saved ALREADY inside Chamber 1 Lobby (`[27.2, -12.4]`) OR East Octagon east side
+        // (`[43.50, -13.50]`, `42.0..43.85`) MUST NOT be falsely ejected!
+        for safe_spot in [[27.2f32, -12.4, TEL_RING_Z], [43.50f32, -13.50, TEL_RING_Z]] {
+            teleport_creature(&mut r, exile, safe_spot, 0.0);
+            if let Some(Thing::Door(d)) = r.server.area.as_mut().unwrap().objects.get_mut(&ObjectId(door_id)) {
+                d.locked = 1;
+                d.is_static = 1;
+            }
+            migrate_legacy_207tel_ring_objects(&mut r);
+            let pc_after = r.creature_of(exile).unwrap().data.object.position();
+            assert!(
+                (pc_after[0] - safe_spot[0]).abs() < 0.02 && (pc_after[1] - safe_spot[1]).abs() < 0.02,
+                "Exile saved at valid 2-chamber spot {safe_spot:?} must NOT be yanked back, got {pc_after:?}"
+            );
         }
+        // Legacy `[28.80, -9.90]` behind Chamber 1's north wall (`Y = -11.2`) IS rescued cleanly!
+        teleport_creature(&mut r, exile, [28.80, -9.90, TEL_RING_Z], 0.0);
         migrate_legacy_207tel_ring_objects(&mut r);
-        let pc_after = r.creature_of(exile).unwrap().data.object.position();
+        let rescued_behind = r.creature_of(exile).unwrap().data.object.position();
         assert!(
-            (pc_after[0] - inside_new_oct[0]).abs() < 0.02 && (pc_after[1] - inside_new_oct[1]).abs() < 0.02,
-            "Exile saved inside new octagon must NOT be yanked back to entry land, got {pc_after:?}"
+            (rescued_behind[0] - TEL_RING_ENTRY_LAND[0]).abs() < 0.05
+                && (rescued_behind[1] - TEL_RING_ENTRY_LAND[1]).abs() < 0.05,
+            "legacy save behind Chamber 1 north wall must rescue cleanly, got {rescued_behind:?}"
         );
         if let Some(Thing::Door(d)) = r.server.area.as_ref().unwrap().get(ObjectId(door_id)) {
             assert_eq!(d.locked, 0, "idle cage door must be unlocked after migration");
@@ -5651,48 +5767,97 @@ mod tests {
             {
                 let area = lr.server.area.as_ref().unwrap();
                 let wm = &area.walkmesh;
+                // Verify `pr_tel_ring_room` perimeter edges are chained strictly head-to-tail (Entry #112)!
+                let dojo_room = wm
+                    .rooms
+                    .iter()
+                    .find(|rm| rm.model.as_str().eq_ignore_ascii_case("pr_tel_ring_room"))
+                    .and_then(|rm| rm.walkmesh.as_ref())
+                    .expect("pr_tel_ring_room walkmesh");
+                assert_eq!(dojo_room.perimeters, vec![dojo_room.edges.len() as u32]);
+                assert!(dojo_room.edges.len() >= 18);
+                for idx in 0..dojo_room.edges.len() {
+                    let e0 = dojo_room.edges[idx].edge as usize;
+                    let e1 = dojo_room.edges[(idx + 1) % dojo_room.edges.len()].edge as usize;
+                    let v_end = dojo_room.faces[e0 / 3][((e0 % 3) + 1) % 3];
+                    let v_start = dojo_room.faces[e1 / 3][e1 % 3];
+                    assert_eq!(v_end, v_start, "perimeter edge {idx} not chained head-to-tail!");
+                }
+                // Verify Chamber 2 East Octagon (`[39.20, -13.50]`, apothem 4.65 m) walkability & outer wall block!
                 for k in 0..8 {
                     let ang = (k as f32) * FRAC_PI_4;
                     let inside = [
-                        TEL_RING_CENTER[0] + 4.40 * ang.cos(),
-                        TEL_RING_CENTER[1] + 4.40 * ang.sin(),
+                        TEL_OCTAGON_CENTER[0] + 4.40 * ang.cos(),
+                        TEL_OCTAGON_CENTER[1] + 4.40 * ang.sin(),
                         TEL_RING_Z + 0.3,
                     ];
                     assert!(
                         wm.position_walkable(inside).unwrap_or(false),
-                        "angle {} deg at r=4.40m must be walkable inside octagon",
+                        "East Octagon angle {} deg at r=4.40m must be walkable",
                         k * 45
                     );
-                    if k != 6 {
+                    if k != 4 {
+                        // k=4 (180 deg) opens West into the East Archway! All other 7 sides block at r=5.10 m.
                         let outside = [
-                            TEL_RING_CENTER[0] + 5.10 * ang.cos(),
-                            TEL_RING_CENTER[1] + 5.10 * ang.sin(),
+                            TEL_OCTAGON_CENTER[0] + 5.10 * ang.cos(),
+                            TEL_OCTAGON_CENTER[1] + 5.10 * ang.sin(),
                             TEL_RING_Z + 0.3,
                         ];
                         assert!(
                             !wm.position_walkable(outside).unwrap_or(false),
-                            "angle {} deg at r=5.10m must be blocked by non-walkable cage skirt",
+                            "East Octagon angle {} deg at r=5.10m must be blocked by cage wall",
                             k * 45
                         );
                     }
                 }
-                // Entire connecting corridor from Cantina (`-21.2`) through doorway (`-19.5`) into Ring (`-15.8`) is walkable!
-                for y in [-21.2f32, -20.4, -20.1, -19.5, -18.5, -17.5, -16.5, -15.8] {
+                // Entire connecting corridor from Cantina (`-21.2`) through doorway (`-19.3`) into Chamber 1 (`-15.8`) is walkable!
+                for y in [-21.2f32, -20.4, -20.1, -19.5, -19.3, -18.5, -17.5, -16.5, -15.8] {
                     assert!(
                         wm.position_walkable([28.80, y, TEL_RING_Z + 0.3]).unwrap_or(false),
                         "corridor point [28.80, {y}] must be walkable"
                     );
                 }
-                // Flanking West/East of corridor is blocked!
+                // Flanking West/East of South vestibule & north of Chamber 1 (`Y = -10.5`) are blocked!
                 for blocked_pt in [
-                    [27.0, -18.5, TEL_RING_Z + 0.3],
-                    [30.6, -18.5, TEL_RING_Z + 0.3],
+                    [27.0, -19.5, TEL_RING_Z + 0.3],
+                    [30.6, -19.5, TEL_RING_Z + 0.3],
+                    [28.8, -10.5, TEL_RING_Z + 0.3],
+                    [23.5, -15.0, TEL_RING_Z + 0.3],
                 ] {
-                    assert!(!wm.position_walkable(blocked_pt).unwrap_or(false), "corridor side {blocked_pt:?} must be blocked");
+                    assert!(!wm.position_walkable(blocked_pt).unwrap_or(false), "exterior point {blocked_pt:?} must be blocked");
                 }
-                // When door is CLOSED: `test_direct_line_hit` MUST be blocked in BOTH directions!
+                // Chamber 1 Lobby (`[28.80, -13.50]`) -> East Archway (`[33.60..34.55, -13.50]`) -> East Octagon (`[41.70, -13.50]`):
+                // MUST be `DirectLine::Clear` in BOTH directions including continuous 2.8 cm micro-steps!
                 let walker = tsl_walkmesh::Walker::new(0, 0.35, 0.5, 1.8);
                 let mut hit_info = tsl_walkmesh::WalkHitInfo::new();
+                let lobby_arch_start = [28.80f32, -13.50, TEL_RING_Z];
+                let oct_arch_end = [41.70f32, -13.50, TEL_RING_Z];
+                assert_eq!(
+                    crate::direct_line::test_direct_line_hit(area, &walker, lobby_arch_start, oct_arch_end, 0.35, 1.8, &mut hit_info),
+                    Ok(tsl_walkmesh::DirectLine::Clear),
+                    "East Archway Lobby -> East Octagon must be DirectLine::Clear"
+                );
+                assert_eq!(
+                    crate::direct_line::test_direct_line_hit(area, &walker, oct_arch_end, lobby_arch_start, 0.35, 1.8, &mut hit_info),
+                    Ok(tsl_walkmesh::DirectLine::Clear),
+                    "East Archway East Octagon -> Lobby must be DirectLine::Clear"
+                );
+                let mut x = 28.80f32;
+                while x < 41.70 {
+                    let nx = (x + 0.028).min(41.70);
+                    let res = crate::direct_line::test_direct_line_hit(
+                        area,
+                        &walker,
+                        [x, -13.50, TEL_RING_Z],
+                        [nx, -13.50, TEL_RING_Z],
+                        0.35,
+                        1.8,
+                        &mut hit_info,
+                    );
+                    assert_eq!(res, Ok(tsl_walkmesh::DirectLine::Clear), "archway micro-step {x:.3}->{nx:.3} blocked: {hit_info:?}");
+                    x = nx;
+                }
+                // When door is CLOSED: `test_direct_line_hit` MUST be blocked in BOTH directions!
                 let fwd_closed = crate::direct_line::test_direct_line_hit(area, &walker, cantina_pt, ring_pt, 0.35, 1.8, &mut hit_info);
                 let rev_closed = crate::direct_line::test_direct_line_hit(area, &walker, ring_pt, cantina_pt, 0.35, 1.8, &mut hit_info);
                 assert_eq!(fwd_closed, Ok(tsl_walkmesh::DirectLine::Object), "closed DOR_TEL14 must block Cantina -> Ring");
@@ -6761,9 +6926,40 @@ mod tests {
                 );
             }
         }
-        // All 4 shadowboxing targets lie strictly inside the walkable Octagon!
-        for sh in [TEL_RING_TORV_SHADOW, TEL_RING_VEXX_SHADOW, TEL_RING_TALA_SHADOW, TEL_RING_KORR_SHADOW] {
-            assert!(is_inside_telos_ring_octagon(sh), "shadow spot {sh:?} outside octagon");
+        // Verify Chamber 1 Lobby/Gym containment (`X in [24.6..33.0], Y in [-18.2..-11.8]`) for
+        // Announcer, all 4 fighters, all 4 shadowboxing targets, AND all 3 KO recovery spots!
+        let in_gym_safe_box = |p: [f32; 3]| {
+            p[0] >= 24.6 && p[0] <= 33.0 && p[1] >= -18.2 && p[1] <= -11.8
+        };
+        for (label, pos) in [
+            ("announcer", TEL_RING_ANN),
+            ("torv", TEL_RING_TORV_HOME),
+            ("vexx", TEL_RING_VEXX_HOME),
+            ("tala", TEL_RING_TALA_HOME),
+            ("korr", TEL_RING_KORR_HOME),
+            ("shadow_torv", TEL_RING_TORV_SHADOW),
+            ("shadow_vexx", TEL_RING_VEXX_SHADOW),
+            ("shadow_tala", TEL_RING_TALA_SHADOW),
+            ("shadow_korr", TEL_RING_KORR_SHADOW),
+            ("lounge_0", TEL_DOJO_LOUNGE_RECOVERY_SPOTS[0]),
+            ("lounge_1", TEL_DOJO_LOUNGE_RECOVERY_SPOTS[1]),
+            ("lounge_2", TEL_DOJO_LOUNGE_RECOVERY_SPOTS[2]),
+        ] {
+            assert!(
+                in_gym_safe_box(pos) && is_inside_telos_dojo_lobby(pos),
+                "{label} {pos:?} must sit inside Chamber 1 Lobby/Gym X=[24.6..33.0], Y=[-18.2..-11.8]"
+            );
         }
+        // Bout corners & East Octagon center sit strictly inside Chamber 2 East Octagon (`[39.20, -13.50]`)!
+        assert!(is_inside_telos_east_octagon(TEL_OCTAGON_CENTER));
+        assert!(is_inside_telos_east_octagon(TEL_RING_CORNER_CHALLENGER));
+        assert!(is_inside_telos_east_octagon(TEL_RING_CORNER_DEFENDER));
+        assert!(!is_inside_telos_east_octagon(TEL_RING_CENTER), "pr_tel_ring_rm anchor stays in Chamber 1");
+        assert!(
+            module_lights("207tel")
+                .iter()
+                .any(|l| (l.position[0] - TEL_OCTAGON_CENTER[0]).hypot(l.position[1] - TEL_OCTAGON_CENTER[1]) < 1.0),
+            "module_lights(\"207tel\") must illuminate Chamber 2 East Octagon [39.20, -13.50]"
+        );
     }
 }
