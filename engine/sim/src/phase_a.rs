@@ -4182,6 +4182,7 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
     let cyc_added = crate::cycles_echoes::ensure_module_hooks(runner);
     let dual_comp_added = crate::dual_companions::ensure_module_hooks(runner);
     let whisp_added = crate::planetary_whispers::ensure_module_hooks(runner);
+    let per_caf_added = crate::peragus_cafeteria::ensure_module_spawns(runner);
     crate::citadel_orbital::ensure_globals(runner);
     crate::torment_philosophy::ensure_globals(runner);
     let ext_added = ond_dip_added
@@ -4199,7 +4200,8 @@ pub fn ensure_module_spawns(runner: &mut Runner) -> usize {
         + pal_added
         + cyc_added
         + dual_comp_added
-        + whisp_added;
+        + whisp_added
+        + per_caf_added;
     let module = active_module_lower(runner);
     if !is_phase_a_module(&module) {
         return ext_added;
