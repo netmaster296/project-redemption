@@ -245,7 +245,7 @@ pub const COMPANION_CYCLES_EXCHANGES: [CompanionCycleExchange; 14] = [
     },
     CompanionCycleExchange {
         id: "baodur_amplifier_int",
-        title: "The Gravity Horn of Malachor",
+        title: "Malachor Field Anomaly",
         dlg_resref: "baodur",
         hub_strrefs: BAODUR_HUB_STRREFS,
         speaker_name: "Bao-Dur",
@@ -259,7 +259,7 @@ pub const COMPANION_CYCLES_EXCHANGES: [CompanionCycleExchange; 14] = [
         sets_cycle_a_mandalore: false,
         exile_opening: "[Intelligence 16] Look at the generator as an engineer, Bao-Dur. Crushing hulls was physics -- killing that many Force-sensitives at once turned Malachor into an amplifier.",
         npc_counter_1: "I have run the field equations in my sleep for five years, General. The mass shadow should have decayed once the tectonic shelves settled -- yet the orbital readings never quieted. It behaves less like debris and more like a struck tuning fork.",
-        exile_press: "Every fresh scar from Telos outward rings on that same frequency. Whatever watches past the Rim heard Malachor strike.",
+        exile_press: "Those orbital spikes never decayed from Malachor through Telos. Whatever watches past the Rim logged the detonation the day it fired.",
         npc_concession_2: "That thought chills me more than the battle itself. If my weapon turned a war wound into a beacon for something beyond Republic space, then I owe the galaxy one last piece of engineering to silence it.",
         vo_resref_beat1: "pr_w5_cc_bd03",
         vo_resref_beat2: "pr_w5_cc_bd04",
@@ -284,7 +284,7 @@ pub const COMPANION_CYCLES_EXCHANGES: [CompanionCycleExchange; 14] = [
         sets_cycle_a_mandalore: false,
         exile_opening: "[Wisdom 16] You read the galaxy through the Force alone, Visas. Look past Nihilus's hunger to the dark past the Rim -- is it empty, or crowded?",
         npc_counter_1: "My former master's hunger is a jagged, starving void -- it tears at the Force because it cannot bear its own emptiness. Yet beyond the farthest stars I have felt something far colder: countless wills aligned in terrible discipline, feeding on the wars of this galaxy like a clangorous rapture.",
-        exile_press: "Then Nihilus is only a symptom of a wider war, not its author. Ending him saves Telos, not what waits past the border for the next wound.",
+        exile_press: "Then Nihilus is only a symptom of a wider war, not its author. Ending him saves Telos, not what waits past the border for the next Republic collapse.",
         npc_concession_2: "Yes... through you I see that silence does not have to mean submission. Wherever that distant chord calls from, I will stand beside you and look upon it without turning blind again.",
         vo_resref_beat1: "pr_w5_cc_vs01",
         vo_resref_beat2: "pr_w5_cc_vs02",
@@ -294,7 +294,7 @@ pub const COMPANION_CYCLES_EXCHANGES: [CompanionCycleExchange; 14] = [
     },
     CompanionCycleExchange {
         id: "visas_twin_wounds_int",
-        title: "Katarr and Malachor in Harmonic",
+        title: "Katarr and Malachor",
         dlg_resref: "visasmarr",
         hub_strrefs: VISAS_HUB_STRREFS,
         speaker_name: "Visas Marr",
@@ -442,7 +442,7 @@ pub const COMPANION_CYCLES_EXCHANGES: [CompanionCycleExchange; 14] = [
     // --- CROSS-COMMENTARY BIT 6: Bao-Dur on Telos Restoration Ripples & Cycle Telemetry -----------
     CompanionCycleExchange {
         id: "baodur_cross_telos",
-        title: "Sensor Echoes from Telos",
+        title: "Telos Relay Traffic",
         dlg_resref: "baodur",
         hub_strrefs: BAODUR_HUB_STRREFS,
         speaker_name: "Bao-Dur",
@@ -467,7 +467,7 @@ pub const COMPANION_CYCLES_EXCHANGES: [CompanionCycleExchange; 14] = [
     // --- CROSS-COMMENTARY BIT 7: Multi-Cycle Convergence (Visas Marr OR HK-47 once >= 3 Cycles!) --
     CompanionCycleExchange {
         id: "visas_cross_convergence",
-        title: "Drawing Together",
+        title: "Pattern Across the Rim",
         dlg_resref: "visasmarr",
         hub_strrefs: VISAS_HUB_STRREFS,
         speaker_name: "Visas Marr",
@@ -479,9 +479,9 @@ pub const COMPANION_CYCLES_EXCHANGES: [CompanionCycleExchange; 14] = [
         xp_reward: 240,
         influence_delta: 5,
         sets_cycle_a_mandalore: false,
-        exile_opening: "The worlds we have crossed are starting to point the same way, Visas. Do you feel them drawing together?",
+        exile_opening: "Every world we crossed points to the same campaign, Visas. What do you see when you put them together?",
         npc_counter_1: "Yes. Across every world you have walked, at first those scars rang as scattered wounds. Now they pull together like strings drawn tight across an unseen frame, all vibrating toward the dark beyond the Outer Rim.",
-        exile_press: "Then these are not separate crises anymore. Whatever waits past the frontier is already answering.",
+        exile_press: "Then none of these crises were isolated. Someone past the frontier is already moving on the fallout.",
         npc_concession_2: "And for the first time since Katarr died, I do not dread what waits at the end of that chord. Walk forward, and I will witness it beside you.",
         vo_resref_beat1: "pr_w5_cc_vs05",
         vo_resref_beat2: "pr_w5_cc_vs06",
@@ -503,7 +503,7 @@ pub const COMPANION_CYCLES_EXCHANGES: [CompanionCycleExchange; 14] = [
         xp_reward: 240,
         influence_delta: 5,
         sets_cycle_a_mandalore: false,
-        exile_opening: "We have tracked the same fractures across several sectors, HK-47. What does your tactical model read?",
+        exile_opening: "Three sectors hit by the same institutional breakdown, HK-47. What does your tactical model read?",
         npc_counter_1: "Observation: Across multiple planetary collapse zones, the probability of one Jedi exile surviving both local factions and an ancient cosmic conspiracy should have dropped below two percent. Yet here we stand, steadily accumulating heavily armed associates.",
         exile_press: "Either the Force tolerates stubborn outliers, or one independent mind broke the model.",
         npc_concession_2: "Gleeful Affirmation: Let us continue introducing catastrophic variance into the enemy's century-long timetable, Master. Few things warm my power core like ruining an immortal mastermind's schedule.",
@@ -1922,8 +1922,9 @@ mod tests {
             }
         }
 
-        // Rule 12 & 13 mechanical lint across ALL non-frozen Exile lines, titles, and ALL 5 Wave 7 Oppose exchanges:
-        // pure 7-bit ASCII, concise 1-2 sentence chunks (<= 215 chars, zero `\n\n`), zero banned purple prose,
+        // Hardened Rule 12 (Entry #138) & Rule 13 mechanical lint across ALL non-frozen Exile lines,
+        // titles, and ALL 5 Wave 7 Oppose exchanges: pure 7-bit ASCII, concise 1-2 sentence chunks
+        // (<= 215 chars, zero `\n\n`), zero banned purple prose or lazy "echo"/"wound" filler,
         // zero canon leaks (`Canderous`, `Rekkiad`, `True Sith`).
         let banned = [
             "palindrome",
@@ -1936,6 +1937,13 @@ mod tests {
             "cosmic ledger",
             "tapestry",
             "crescendo",
+            "echo",
+            "hollow pull",
+            "unbroken chain",
+            "wound",
+            "cold fracture",
+            "cold shear",
+            "harmonic",
         ];
         let check_line = |label: &str, text: &str| {
             assert!(text.is_ascii() && !text.is_empty(), "{label}: non-ASCII or empty");
