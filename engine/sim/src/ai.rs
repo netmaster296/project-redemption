@@ -28,7 +28,7 @@ use tsl_world::rules_view::RulesView;
 
 use crate::area::Thing;
 use crate::events::{ScriptEvent, script_event};
-use crate::script::{ENGINE_LOCATION, Engine, Runner};
+use crate::script::Runner;
 
 /// Retail KOTOR II `k_ai_master` combat-round & determination event IDs (`k_inc_switch.nss`).
 const KOTOR_DEFAULT_EVENT_ON_COMBAT_ROUND_END: i32 = 1003;
@@ -53,6 +53,10 @@ const EFFECT_FORCE_IMMUNITY: u16 = 50;
 /// Maximum vertical elevation delta (meters) allowed for targeting allies and hostiles
 /// so multi-deck catwalk companions never target or cast through steel decking.
 const MAX_CLASSIC_VERTICAL_DELTA_M: f32 = 4.5;
+
+/// Maximum 2D distance (meters) at which a non-solo companion will adopt the party leader's
+/// active attack target when the companion cannot directly see that target yet.
+const MAX_LEADER_TARGET_ADOPT_RANGE_M: f32 = 25.0;
 
 /// The AI can be switched off (TSL_SIM_NO_AI set): the round's search finds no target, as
 /// before tsl-ai.
@@ -272,8 +276,41 @@ fn collect_active_buff_timers(
     timers
 }
 
+fn compute_ally_max_hp(
+    tables: &tsl_world::tables::RuleTables,
+    creatures: &[&tsl_world::Creature],
+    view: &RulesView<'_>,
+    base_server: &tsl_world::rules_view::RulesServer,
+    c: &tsl_world::Creature,
+    hp: i32,
+) -> i32 {
+    let raw_max_hp = c.object.max_hp as i32 + c.object.bonus_hp as i32;
+    let virtual_hp = if c.stats.is_pc == 1
+        && c.object.max_hp == 0
+        && !c.stats.rules.level_stats.is_empty()
+        && base_server.played_npc != -1
+    {
+        let mut pc_server = base_server.clone();
+        pc_server.played_npc = -1;
+        let pc_view = RulesView::new(tables, creatures.to_vec(), pc_server);
+        tsl_rules::creature::max_hit_points_virtual(&pc_view, c.object.id, true)
+    } else {
+        tsl_rules::creature::max_hit_points_virtual(view, c.object.id, true)
+    };
+    virtual_hp
+        .map(|m| i32::from(m) + c.object.bonus_hp as i32)
+        .unwrap_or(raw_max_hp)
+        .max(hp)
+        .max(1)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn collect_jedi_support_allies(
     runner: &Runner,
+    tables: &tsl_world::tables::RuleTables,
+    creatures: &[&tsl_world::Creature],
+    view: &RulesView<'_>,
+    base_server: &tsl_world::rules_view::RulesServer,
     caster_id: u32,
     caster_pos: [f32; 3],
     leader_id: u32,
@@ -307,9 +344,7 @@ fn collect_jedi_support_allies(
             }
         }
         let hp = c.data.object.current_hit_points() as i32;
-        let max_hp = (c.data.object.max_hp as i32 + c.data.object.bonus_hp as i32)
-            .max(hp)
-            .max(1);
+        let max_hp = compute_ally_max_hp(tables, creatures, view, base_server, &c.data, hp);
         allies.push(ClassicAllyHealth {
             object_id: id,
             hp,
@@ -326,20 +361,35 @@ fn find_jedi_support_hostile_target(
     caster_id: u32,
     caster_pos: [f32; 3],
     leader_id: u32,
+    solo: bool,
 ) -> Option<ClassicHostileTarget> {
     let area = runner.server.area.as_ref()?;
     let caster_in_combat = crate::combat::in_combat(runner, caster_id);
 
-    // 1. Prefer the party leader's active hostile target (focus-fire parity with retail).
+    // 1. When not in Solo Mode, prefer the party leader's active hostile target (focus-fire
+    //    parity with retail), capped to local combat proximity (<= 25 m 2D or directly seen;
+    //    vertical delta <= 4.5 m enforced by `creature_is_live_hostile`) so parked/distant
+    //    companions never snatch invisible cross-module targets behind walls.
     let mut chosen_id: Option<u32> = None;
-    if leader_id != INVALID {
+    if !solo && leader_id != INVALID {
         let leader_target = crate::combat::field(
             runner,
             leader_id,
             tsl_combat::creature_field::ATTACK_TARGET,
         );
-        if creature_is_live_hostile(runner, caster_id, caster_pos, leader_target) {
-            chosen_id = Some(leader_target);
+        if creature_is_live_hostile(runner, caster_id, caster_pos, leader_target)
+            && let Some(lt) = runner.creature_of(leader_target)
+        {
+            let lt_dist = dist_2d(caster_pos, lt.data.object.position());
+            let lt_seen = runner.server.state(caster_id).is_some_and(|s| {
+                s.perception
+                    .visible
+                    .iter()
+                    .any(|e| e.id == leader_target && e.seen())
+            });
+            if lt_dist <= MAX_LEADER_TARGET_ADOPT_RANGE_M || lt_seen {
+                chosen_id = Some(leader_target);
+            }
         }
     }
 
@@ -566,25 +616,13 @@ pub fn try_jedi_support_combat_round(
     }
 
     let config = ClassicSupportConfig::default();
-    let Some(target) = find_jedi_support_hostile_target(runner, caster_id, caster_pos, leader_id) else {
+    let Some(target) =
+        find_jedi_support_hostile_target(runner, caster_id, caster_pos, leader_id, solo)
+    else {
         // No live hostile target -> let vanilla k_ai_master run CancelCombat + ActionFollowLeader.
         return false;
     };
-    let allies = collect_jedi_support_allies(
-        runner,
-        caster_id,
-        caster_pos,
-        leader_id,
-        DEFAULT_CASTER_MAX_RANGE_M,
-    );
     let active_buff_remaining_s = collect_active_buff_timers(runner, caster_id, leader_id);
-    let ctx = ClassicSupportContext {
-        ai_style: caster_ai_style,
-        allies,
-        target: Some(target),
-        active_buff_remaining_s,
-        config,
-    };
 
     let decision = {
         let Some(tables) = runner.server.rules.rule_tables.as_ref() else {
@@ -603,7 +641,26 @@ pub fn try_jedi_support_combat_round(
             .collect();
         let mut server = crate::creature_stats::rules_server(runner);
         server.party_item_casts = repository_casts_of(&runner.server.party.items, tables);
-        let view = RulesView::new(tables, creatures, server);
+        let base_server = server.clone();
+        let view = RulesView::new(tables, creatures.clone(), server);
+        let allies = collect_jedi_support_allies(
+            runner,
+            tables,
+            &creatures,
+            &view,
+            &base_server,
+            caster_id,
+            caster_pos,
+            leader_id,
+            DEFAULT_CASTER_MAX_RANGE_M,
+        );
+        let ctx = ClassicSupportContext {
+            ai_style: caster_ai_style,
+            allies,
+            target: Some(target),
+            active_buff_remaining_s,
+            config,
+        };
         match choose_jedi_support_action(&view, ObjectId(caster_id), &ctx) {
             Ok(action) => action,
             Err(_) => return false,
@@ -617,20 +674,6 @@ pub fn try_jedi_support_combat_round(
             class_slot,
             ..
         } => {
-            crate::listen::speak(
-                runner,
-                caster_id,
-                b"GEN_I_WAS_ATTACKED",
-                crate::listen::volume::SILENT_TALK,
-            );
-            runner.clear_all_actions(caster_id, true);
-            clear_ai_combat_round_actions(runner, caster_id);
-            crate::combat::set_field(
-                runner,
-                caster_id,
-                tsl_combat::creature_field::SECOND_TARGET,
-                INVALID,
-            );
             let pos = runner
                 .thing(target_id)
                 .map_or(caster_pos, |t| t.object().position());
@@ -654,10 +697,48 @@ pub fn try_jedi_support_combat_round(
                 0xff,
                 0,
             ];
+            let saved_nodes = runner.server.state(caster_id).map(|s| s.actions.nodes.clone());
+            let saved_round_actions = runner
+                .creature_of(caster_id)
+                .map(|c| c.data.combat_round.actions.clone());
+            let saved_second_target = crate::combat::field(
+                runner,
+                caster_id,
+                tsl_combat::creature_field::SECOND_TARGET,
+            );
+            runner.clear_all_actions(caster_id, true);
+            clear_ai_combat_round_actions(runner, caster_id);
+            crate::combat::set_field(
+                runner,
+                caster_id,
+                tsl_combat::creature_field::SECOND_TARGET,
+                INVALID,
+            );
             let queued = crate::cast::add_cast_spell_actions(runner, caster_id, &args);
             if queued == 0 {
+                if let Some(nodes) = saved_nodes {
+                    runner.queue_mut(caster_id).nodes = nodes;
+                }
+                if let Some(actions) = saved_round_actions
+                    && let Some(area) = runner.server.area.as_mut()
+                    && let Some(Thing::Creature(c)) = area.objects.get_mut(&ObjectId(caster_id))
+                {
+                    c.data.combat_round.actions = actions;
+                }
+                crate::combat::set_field(
+                    runner,
+                    caster_id,
+                    tsl_combat::creature_field::SECOND_TARGET,
+                    saved_second_target,
+                );
                 return false;
             }
+            crate::listen::speak(
+                runner,
+                caster_id,
+                b"GEN_I_WAS_ATTACKED",
+                crate::listen::volume::SILENT_TALK,
+            );
             signal_combat_round_end_user_defined(runner, caster_id, event_var);
             true
         }
@@ -665,26 +746,14 @@ pub fn try_jedi_support_combat_round(
             target_id,
             desired_distance_m,
         } => {
-            let Some(target_pos) = runner.thing(target_id).map(|t| t.object().position()) else {
-                return false;
-            };
-            if !pos_is_finite(target_pos) {
+            if runner.thing(target_id).is_none() {
                 return false;
             }
-            let dx = caster_pos[0] - target_pos[0];
-            let dy = caster_pos[1] - target_pos[1];
-            let d = (dx * dx + dy * dy).sqrt();
-            let (ux, uy) = if d > 1e-4 { (dx / d, dy / d) } else { (1.0, 0.0) };
             let stand_off = if desired_distance_m.is_finite() && desired_distance_m > 1.0 {
                 desired_distance_m
             } else {
                 config.ideal_standoff_m
             };
-            let goal = [
-                target_pos[0] + ux * stand_off,
-                target_pos[1] + uy * stand_off,
-                caster_pos[2],
-            ];
             crate::listen::speak(
                 runner,
                 caster_id,
@@ -693,14 +762,17 @@ pub fn try_jedi_support_combat_round(
             );
             runner.clear_all_actions(caster_id, true);
             clear_ai_combat_round_actions(runner, caster_id);
-            let loc_handle = runner.new_engine(Engine::Location {
-                position: goal,
-                orientation: [-ux, -uy, 0.0],
-            });
+            // Use `ActionMoveToObject` with `stand_off` range so pathfinding walks cleanly along
+            // the live area walkmesh toward the target and stops at mid-range (~10.5 m) without
+            // ever projecting an unvalidated off-walkmesh point inside walls or pits.
             let _ = runner.action_call(
                 caster_id,
-                "ActionMoveToLocation",
-                &[Value::Engine(ENGINE_LOCATION, loc_handle), Value::Int(1)],
+                "ActionMoveToObject",
+                &[
+                    Value::Object(target_id),
+                    Value::Int(1),
+                    Value::Float(stand_off),
+                ],
                 None,
             );
             signal_combat_round_end_user_defined(runner, caster_id, event_var);
@@ -1079,7 +1151,8 @@ mod tests {
             Some((spell_id::DESTROY_DROID as u32, f.foe_id))
         );
 
-        // 2. Out-of-range enemy (20 m > 14 m) with Valor active -> queues MOVE_TO_POINT at ~10.5 m!
+        // 2. Out-of-range enemy (20 m > 14 m) with Valor active -> queues walkmesh-safe
+        //    `ActionMoveToObject(foe_id, 1, 10.5)` (`MOVE_TO_POINT` + `CHECK_MOVE_TO_OBJECT_RADIUS`)!
         let mut far = fixture(150, [20.0, 0.0, 0.0], 6);
         if let Some(Thing::Creature(c)) = far
             .runner
@@ -1096,17 +1169,33 @@ mod tests {
             c.data.effects.push(Effect::of(e));
         }
         execute_k_ai_master(&mut far.runner, far.kreia_id, KOTOR_HENCH_EVENT_ON_COMBAT_ROUND_END);
-        let move_node = far
+        let st = far
             .runner
             .server
             .state(far.kreia_id)
-            .and_then(|s| s.actions.nodes.iter().find(|n| n.kind == action_kind::MOVE_TO_POINT))
-            .expect("out-of-range Consular must queue mid-range reposition move");
-        let dest = [move_node.float(0), move_node.float(1), move_node.float(2)];
-        let dist_to_foe = dist_2d(dest, [20.0, 0.0, 0.0]);
+            .expect("caster action state");
+        let move_node = st
+            .actions
+            .nodes
+            .iter()
+            .find(|n| n.kind == action_kind::MOVE_TO_POINT)
+            .expect("out-of-range Consular must queue MOVE_TO_POINT via ActionMoveToObject");
+        assert_eq!(
+            move_node.object(4),
+            far.foe_id,
+            "MOVE_TO_POINT must walk toward the live target object"
+        );
+        let check_node = st
+            .actions
+            .nodes
+            .iter()
+            .find(|n| n.kind == action_kind::CHECK_MOVE_TO_OBJECT_RADIUS)
+            .expect("ActionMoveToObject must pair MOVE_TO_POINT with CHECK_MOVE_TO_OBJECT_RADIUS");
+        assert_eq!(check_node.object(0), far.foe_id);
+        let stand_off = check_node.float(2);
         assert!(
-            (dist_to_foe - 10.5).abs() < 0.25,
-            "reposition destination must hold ~10.5 m mid-range stand-off, got {dist_to_foe}"
+            (stand_off - 10.5).abs() < 0.01,
+            "ActionMoveToObject stand-off range must be 10.5 m, got {stand_off}"
         );
 
         // 3. Out of FP -> clean weapon fallback (queues attack action, NOT a Force cast)!
@@ -1357,6 +1446,120 @@ mod tests {
             first_queued_round_spell(&perc.runner, perc.kreia_id),
             Some((spell_id::MASTER_VALOR as u32, perc.kreia_id)),
             "unstealthed Consular seeing a hostile via k_ai_master(2002) must open with Valor"
+        );
+    }
+
+    #[test]
+    fn chargen_pc_zero_raw_max_hp_uses_lvlstatlist_virtual_max_hp_for_urgent_heal() {
+        // Real CharGen Exile (`is_pc == 1`) has raw `object.max_hp == 0`, with true max HP
+        // computed from `LvlStatList` + CON mod via `max_hit_points_virtual` (10 levels *
+        // (8 hit_die + 2 CON) = 100 HP). At 25 HP (25% <= 40%), Kreia MUST urgently heal!
+        let mut f = fixture(25, [10.0, 0.0, 0.0], 6);
+        if let Some(Thing::Creature(exile)) = f
+            .runner
+            .server
+            .area
+            .as_mut()
+            .unwrap()
+            .objects
+            .get_mut(&ObjectId(f.exile_id))
+        {
+            exile.data.stats.is_pc = 1;
+            exile.data.object.max_hp = 0;
+            exile.data.object.current_hp = 25;
+            exile.data.stats.rules.ability_modifiers = [0, 0, 2, 0, 0, 0]; // CON +2
+            exile.data.stats.rules.classes[0].level = 10;
+            exile.data.stats.rules.level_stats = vec![
+                tsl_world::stats::LevelStats {
+                    skill_points: 0,
+                    ability: 0,
+                    hit_die: 8,
+                    class: CLASS_JEDI_CONSULAR,
+                    force: 8,
+                    known: Vec::new(),
+                    removed: Vec::new(),
+                    skill_changes: [0; 8],
+                    feats: Vec::new(),
+                };
+                10
+            ];
+        }
+        execute_k_ai_master(
+            &mut f.runner,
+            f.kreia_id,
+            KOTOR_HENCH_EVENT_ON_COMBAT_ROUND_END,
+        );
+        assert_eq!(
+            first_queued_round_spell(&f.runner, f.kreia_id),
+            Some((spell_id::MASTER_HEAL as u32, f.exile_id)),
+            "Kreia must compute real virtual max HP (100) for CharGen PC (raw max_hp=0) and cast Master Heal at 25 HP"
+        );
+    }
+
+    #[test]
+    fn solo_mode_and_distant_unseen_leader_targets_are_never_snatched_across_rooms() {
+        // 1. Solo Mode (`solo_mode == true`): parked Kreia behind closed doors must NOT snatch
+        //    the scouting leader's hostile target (even at 10 m or 35 m away)!
+        let mut solo = fixture(150, [35.0, 0.0, 0.0], 6);
+        solo.runner.server.party.table.as_mut().unwrap().solo_mode = true;
+        crate::combat::set_field(
+            &mut solo.runner,
+            solo.kreia_id,
+            tsl_combat::creature_field::IN_COMBAT,
+            0,
+        );
+        assert!(
+            !try_jedi_support_combat_round(
+                &mut solo.runner,
+                solo.kreia_id,
+                KOTOR_HENCH_EVENT_ON_COMBAT_ROUND_END
+            ),
+            "Solo Mode parked Kreia must ignore leader's remote 35 m target"
+        );
+        assert_eq!(first_queued_round_spell(&solo.runner, solo.kreia_id), None);
+
+        // Even if the leader fights 10 m away while solo_mode == true and Kreia isn't perceiving
+        // or fighting the foe herself, Solo Mode skips Step 1 (`leader_target`) completely.
+        let mut solo_near = fixture(150, [10.0, 0.0, 0.0], 6);
+        solo_near
+            .runner
+            .server
+            .party
+            .table
+            .as_mut()
+            .unwrap()
+            .solo_mode = true;
+        crate::combat::set_field(
+            &mut solo_near.runner,
+            solo_near.kreia_id,
+            tsl_combat::creature_field::IN_COMBAT,
+            0,
+        );
+        assert!(
+            !try_jedi_support_combat_round(
+                &mut solo_near.runner,
+                solo_near.kreia_id,
+                KOTOR_HENCH_EVENT_ON_COMBAT_ROUND_END
+            ),
+            "Solo Mode must skip leader target adoption completely"
+        );
+
+        // 2. Non-solo mode (`solo_mode == false`): unseen leader target 35 m away (> 25 m cap)
+        //    must NOT be snatched across rooms behind walls!
+        let mut far_unseen = fixture(150, [35.0, 0.0, 0.0], 6);
+        crate::combat::set_field(
+            &mut far_unseen.runner,
+            far_unseen.kreia_id,
+            tsl_combat::creature_field::IN_COMBAT,
+            0,
+        );
+        assert!(
+            !try_jedi_support_combat_round(
+                &mut far_unseen.runner,
+                far_unseen.kreia_id,
+                KOTOR_HENCH_EVENT_ON_COMBAT_ROUND_END
+            ),
+            "non-solo companion must not adopt an unseen leader target 35 m away (> 25 m cap)"
         );
     }
 }
