@@ -3747,6 +3747,7 @@ impl Viewer {
                 }
                 if let Some((sim_id, hp, fp)) = vitals {
                     o.sync_pc_vitals(sim_id, hp, fp);
+                    sync_snap_vitals_from_server(self.last_sim_snap.as_mut(), o.server(), sim_id);
                 }
                 for (eid, ehp) in enemy_hps {
                     o.sync_enemy_hp(eid, ehp);
@@ -4289,17 +4290,13 @@ impl Viewer {
             pt.set_overlay_state(in_dialog, ui_capturing);
         }
         self.sim_snap_elapsed += dt;
-        let pc_switched = self
+        let pc_needs_sync = self
             .overlay
             .as_deref()
             .and_then(|o| o.server())
-            .is_some_and(|s| {
-                let controlled = s.party.controlled_creature();
-                controlled != tsl_nwscript::commands::INVALID
-                    && self.last_sim_snap.as_ref().is_some_and(|snap| snap.pc_id != controlled)
-            });
+            .is_some_and(|s| sim_snapshot_needs_immediate_sync(s, self.last_sim_snap.as_ref()));
         if self.playtest.is_some()
-            && (self.sim_snap_dirty || pc_switched || self.last_sim_snap.is_none() || self.sim_snap_elapsed >= 0.15)
+            && (self.sim_snap_dirty || pc_needs_sync || self.last_sim_snap.is_none() || self.sim_snap_elapsed >= 0.15)
         {
             self.sim_snap_dirty = false;
             self.sim_snap_elapsed = 0.0;
@@ -4451,6 +4448,7 @@ impl Viewer {
                     && let Some(o) = self.overlay.as_mut()
                 {
                     o.sync_pc_vitals(sim_id, hp, fp);
+                    sync_snap_vitals_from_server(self.last_sim_snap.as_mut(), o.server(), sim_id);
                 }
                 for (eid, ehp) in pt.take_sim_enemy_hp_sync() {
                     if let Some(o) = self.overlay.as_mut() {
@@ -5559,6 +5557,7 @@ impl Viewer {
             if pt.is_live_enabled() {
                 if let Some((sim_id, hp, fp)) = pt.take_sim_vitals_sync() {
                     o.sync_pc_vitals(sim_id, hp, fp);
+                    sync_snap_vitals_from_server(self.last_sim_snap.as_mut(), o.server(), sim_id);
                 }
                 for (eid, ehp) in pt.take_sim_enemy_hp_sync() {
                     o.sync_enemy_hp(eid, ehp);
@@ -6768,6 +6767,78 @@ pub(crate) fn step_triggers(prev: (bool, bool), triggers: (f32, f32)) -> ((bool,
 /// put what the player sees out of step with what the mouse picks and where the reticles go (the user's 15c).
 fn play_like(current: &Camera, play_fov: f32) -> Camera {
     Camera { fov: play_fov, ..current.clone() }
+}
+
+/// O(1) per-frame check deciding whether `tsl-sim` party vitals or active leader changed since
+/// `last_snap`, requiring an immediate same-frame [`SimPartySnapshot`] push BEFORE
+/// `PlaytestHook::post_play_frame()` ticks FP regen / Redeemed combat and flushes `sync_pc_vitals`.
+///
+/// Without this same-frame check, a `tsl-sim` `EffectHeal` (such as the `152har` Harbinger
+/// repaired medical droid `g_assassindrd01`, `a_koltoheal`, vanilla Force Heal, or Medpacs)
+/// landing between 150 ms snapshot polls gets overwritten back down to stale pre-heal HP whenever
+/// Redeemed's out-of-combat FP regen (7.0 FP/s = 1 integer tick every 143 ms < 150 ms!) or combat
+/// FP spend/refund sets `sim_vitals_dirty = true` and writes `(pc_id, stale_hp, new_fp)` to sim!
+fn sim_snapshot_needs_immediate_sync(server: &tsl_sim::server::Server, last_snap: Option<&SimPartySnapshot>) -> bool {
+    let controlled = server.party.controlled_creature();
+    if controlled == tsl_nwscript::commands::INVALID {
+        return false;
+    }
+    let Some(snap) = last_snap else {
+        return true;
+    };
+    if snap.pc_id != controlled {
+        return true;
+    }
+    let Some(area) = server.area.as_ref() else {
+        return false;
+    };
+    let live_pc_hp = area.creature(tsl_world::ObjectId(controlled)).map(|c| {
+        (c.data.object.current_hit_points() as i32).clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16
+    });
+    if live_pc_hp.is_some_and(|hp| hp != snap.current_hp) {
+        return true;
+    }
+    if server.area_header.has_mini_game == 0 {
+        for comp in &snap.companions {
+            let live_comp_hp = area.creature(tsl_world::ObjectId(comp.sim_id)).map(|c| {
+                (c.data.object.current_hit_points() as i32).clamp(0, i32::from(i16::MAX)) as i16
+            });
+            if live_comp_hp != Some(comp.current_hp) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Keeps `last_snap` in lockstep with `o.sync_pc_vitals(sim_id, hp, fp)` by reading the exact
+/// post-writeback `current_hit_points()` and `current_force_points` from `tsl-sim`, so Redeemed
+/// writebacks (including Valor / Min1HP clamping) never cause spurious re-snapshots while any
+/// genuine `tsl-sim` HP change triggers an immediate same-frame snapshot.
+fn sync_snap_vitals_from_server(
+    last_snap: Option<&mut SimPartySnapshot>,
+    server: Option<&tsl_sim::server::Server>,
+    sim_id: u32,
+) {
+    let Some(snap) = last_snap else {
+        return;
+    };
+    if snap.pc_id != sim_id {
+        return;
+    }
+    if let Some((live_hp, live_fp)) = server
+        .and_then(|s| s.area.as_ref())
+        .and_then(|a| a.creature(tsl_world::ObjectId(sim_id)))
+        .map(|c| {
+            let hp = (c.data.object.current_hit_points() as i32)
+                .clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16;
+            let fp = c.data.stats.rules.current_force_points.max(0);
+            (hp, fp)
+        })
+    {
+        snap.current_hp = live_hp;
+        snap.current_fp = live_fp;
+    }
 }
 
 #[cfg(test)]
@@ -9119,5 +9190,92 @@ mod redeemed_platform_tests {
         assert_eq!(*mines.borrow(), vec!["g_i_trapkit001".to_string()]);
         assert_eq!(*kills.borrow(), vec![42, 99]);
         assert_eq!(*vitals.borrow(), vec![(7, 88, 64)]);
+    }
+
+    #[test]
+    fn sim_heal_triggers_immediate_snapshot_before_fp_regen_writeback_can_clobber_it() {
+        let mut server = blank_server();
+        let pc_id = 0x101u32;
+        let atton_id = 0x102u32;
+        let mut pc = Creature::new(ObjectId(pc_id));
+        pc.stats.is_pc = 1;
+        pc.party_member = 1;
+        pc.object.max_hp = 60;
+        pc.object.current_hp = 20;
+        pc.stats.force_points = 50;
+        pc.stats.rules.current_force_points = 10;
+
+        let mut atton = Creature::new(ObjectId(atton_id));
+        atton.party_member = 1;
+        atton.object.max_hp = 40;
+        atton.object.current_hp = 10;
+
+        server.party.creatures = vec![pc_id, atton_id];
+        server.party.client_slots = vec![pc_id, atton_id];
+        server.party.controlled = Some(pc_id);
+        for c in [pc, atton] {
+            add_test_creature(&mut server, c);
+        }
+
+        let scene = Scene::blank();
+        let mut snap = SimPartySnapshot::from_server_with(&server, &scene, Some(0), None, |id| match id {
+            0x102 => Some(1),
+            _ => None,
+        })
+        .expect("snapshot built");
+        assert_eq!((snap.current_hp, snap.current_fp), (20, 10));
+        assert_eq!(snap.companions.len(), 1);
+        assert_eq!(snap.companions[0].current_hp, 10);
+
+        // 1. Steady state: PC & companion HP match last_snap -> NO redundant re-snapshot!
+        assert!(
+            !sim_snapshot_needs_immediate_sync(&server, Some(&snap)),
+            "Idle frame with unchanged HP must not trigger immediate re-snapshot"
+        );
+
+        // 2. Medical droid EffectHeal raises PC HP 20 -> 35 in tsl-sim mid-interval:
+        //    MUST trigger immediate same-frame snapshot so Redeemed adopts 35 HP BEFORE FP regen
+        //    sets sim_vitals_dirty and flushes sync_pc_vitals!
+        if let Some(tsl_sim::area::Thing::Creature(c)) = server.area.as_mut().unwrap().objects.get_mut(&ObjectId(pc_id)) {
+            c.data.object.current_hp = 35;
+        }
+        assert!(
+            sim_snapshot_needs_immediate_sync(&server, Some(&snap)),
+            "tsl-sim EffectHeal on controlled PC MUST trigger immediate same-frame snapshot"
+        );
+        snap.current_hp = 35;
+        assert!(!sim_snapshot_needs_immediate_sync(&server, Some(&snap)));
+
+        // 3. Redeemed writeback (e.g. taking -5 damage + +1 FP regen -> 30 HP / 11 FP) kept in
+        //    lockstep via `sync_snap_vitals_from_server`: no spurious re-snapshot on idle next frame!
+        if let Some(tsl_sim::area::Thing::Creature(c)) = server.area.as_mut().unwrap().objects.get_mut(&ObjectId(pc_id)) {
+            c.data.object.current_hp = 30;
+            c.data.stats.rules.current_force_points = 11;
+        }
+        sync_snap_vitals_from_server(Some(&mut snap), Some(&server), pc_id);
+        assert_eq!((snap.current_hp, snap.current_fp), (30, 11));
+        assert!(
+            !sim_snapshot_needs_immediate_sync(&server, Some(&snap)),
+            "Post-writeback lockstep must not trigger spurious re-snapshot on idle frame"
+        );
+
+        // 4. Medical droid EffectHeal raises companion Atton HP 10 -> 20 in tsl-sim:
+        //    MUST also trigger immediate same-frame snapshot for HUD & companion_brains!
+        if let Some(tsl_sim::area::Thing::Creature(c)) = server.area.as_mut().unwrap().objects.get_mut(&ObjectId(atton_id)) {
+            c.data.object.current_hp = 20;
+        }
+        assert!(
+            sim_snapshot_needs_immediate_sync(&server, Some(&snap)),
+            "tsl-sim EffectHeal on party companion MUST trigger immediate same-frame snapshot"
+        );
+        snap.companions[0].current_hp = 20;
+        assert!(!sim_snapshot_needs_immediate_sync(&server, Some(&snap)));
+
+        // 5. Switching controlled PC to Atton triggers immediate snapshot even if HP didn't move.
+        server.party.controlled = Some(atton_id);
+        assert!(
+            sim_snapshot_needs_immediate_sync(&server, Some(&snap)),
+            "Controlled party switch MUST trigger immediate snapshot"
+        );
     }
 }
