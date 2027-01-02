@@ -2145,30 +2145,26 @@ pub fn build_tsf_hail_dlg_with_speaker(sponsor: TelosSponsor, speaker_tag: &[u8]
     let leader = sponsor.leader_name();
     let owner_phrase = sponsor.shuttle_owner_phrase();
     let sponsor_aside = match sponsor {
-        TelosSponsor::Ithorians => {
-            "Habat's aides are probably still drafting a formal voucher for the docking desk"
-        }
-        TelosSponsor::Czerka => {
-            "Lorso's office never misses a chance to remind someone whose credits buy the fuel"
-        }
+        TelosSponsor::Ithorians => "Habat's aides are still drafting the docking voucher",
+        TelosSponsor::Czerka => "Lorso's office never forgets who pays for the fuel",
     };
 
     let hub_links = vec![rlink(5), rlink(6), rlink(7), rlink(8), rlink(9)];
 
     let e1_text = format!(
-        "That explains why a flagged hull climbed off the polar cap at full burn. Officer Mei-Lin Korr, Citadel Dispatch -- Warrant 126-B is cleared, and {leader} already logged a Module 126 shuttle pass for {owner_phrase} bay under your ID."
+        "That explains a flagged hull leaving the polar cap at full burn. Officer Mei-Lin Korr -- Warrant 126-B is cleared, and {leader} logged a Module 126 pass for {owner_phrase} bay."
     );
     let e2_text = format!(
-        "Your impound biometrics matched three seconds past the ionosphere, but regs require a logged verbal challenge to purge Warrant 126-B. Officer Mei-Lin Korr -- cleared to depart, and {leader} filed a Module 126 shuttle pass for {owner_phrase} bay."
+        "Biometrics matched past the ionosphere, but regs require a verbal purge for Warrant 126-B. Officer Mei-Lin Korr -- cleared, and {leader} opened {owner_phrase} Module 126 shuttle bay."
     );
     let e3_text = format!(
-        "Save the threats for the Exchange; I track forty orbital lanes and don't bargain over open comms. Officer Mei-Lin Korr -- biometrics verify, Warrant 126-B is cleared, and {leader} opened {owner_phrase} Module 126 shuttles to your ID."
+        "Save threats for the Exchange; I track forty lanes without bargaining. Officer Mei-Lin Korr -- Warrant 126-B is cleared, and {leader} opened {owner_phrase} Module 126 shuttles."
     );
     let e4_text = format!(
-        "Officer Mei-Lin Korr, Citadel Dispatch -- Warrant 126-B is purged and your departure corridor is green. {leader} also filed a standing Module 126 surface-shuttle pass for {owner_phrase} bay under your code."
+        "Officer Mei-Lin Korr, Citadel Dispatch -- Warrant 126-B is purged and your departure lane is green. {leader} also logged a Module 126 shuttle pass for {owner_phrase} bay."
     );
     let e6_text = format!(
-        "Oh, you will next time you dock -- {sponsor_aside}; surface-charter clearances route straight through TSF Traffic Control the second they're signed."
+        "Oh, you will next time you dock -- {sponsor_aside}; surface-charter clearances route straight through TSF Traffic Control once signed."
     );
 
     let entries = vec![
@@ -2204,7 +2200,7 @@ pub fn build_tsf_hail_dlg_with_speaker(sponsor: TelosSponsor, speaker_tag: &[u8]
         entry_node(&e6_text, S_ACT_ASK_SPN, vec![rlink(5), rlink(7), rlink(8), rlink(9)]),
         // E7: Lore bridge to 202tel TSF HQ Back Offices & Shuttle Hangar
         entry_node(
-            "Entertainment Module 081, behind Lieutenant Grenn's desk down the west service corridor. It's the only hub linking both Residential 082 and Docking 126, and I've cleared the staging crates off the security hold for your ID.",
+            "Entertainment Module 081, down the west service corridor behind Grenn's desk. It's the sole hub linking 082 and Docking 126, and I've cleared the crates off your security hold.",
             "",
             vec![rlink(5), rlink(6), rlink(8), rlink(9)],
         ),
@@ -2346,16 +2342,16 @@ pub fn build_korr_office_dlg_with_orbital(
     );
 
     let e0_text = format!(
-        "Officer Mei-Lin Korr -- live and without carrier static. Your transponder is green, and {leader}'s shuttle pass at {bay} is logged active; what do you need?"
+        "Officer Mei-Lin Korr -- live without static. Your transponder is green and {leader}'s pass at {bay} is active. What do you need?"
     );
     let e1_dark = format!(
-        "You made it past the staging crates without threatening a customs droid. Officer Mei-Lin Korr -- your pass at {bay} is still active; talk if you want patrol work."
+        "Past the crates without threatening a customs droid. Officer Mei-Lin Korr -- your pass at {bay} is active. Talk if you want patrol work."
     );
     let e11_int = format!(
-        "The pilot who caught my biometric cross-check before I finished the hail. Officer Mei-Lin Korr -- your transponder and {leader}'s pass at {bay} are green; what brings you back here?"
+        "The pilot who caught my biometric check mid-hail. Officer Mei-Lin Korr -- {leader}'s pass at {bay} is green. What brings you here?"
     );
     let e12_purp = format!(
-        "Still refusing to let station rules set your course. Officer Mei-Lin Korr -- your transponder and {leader}'s shuttle pass at {bay} are active; what do you need?"
+        "Still setting your own course past station regs. Officer Mei-Lin Korr -- {leader}'s pass at {bay} is active. What do you need?"
     );
     // FROZEN WAVE 5 (`pr_w5_kor02..05`) -- DO NOT MODIFY!
     let e16_int_cycle = format!(
@@ -2384,7 +2380,7 @@ pub fn build_korr_office_dlg_with_orbital(
         entry_node(&e1_dark, "", main_links.clone()),
         // E2: Canon Citadel Station urban/transit hub explanation (082 <-> 081 <-> 126)
         entry_node(
-            "Pure geometry: Residential 082 only connects to Entertainment 081, which is the sole hub linking both 082 and Docking 126. Putting our ops floor and patrol hangar behind 081 cuts cutter response time in half.",
+            "Pure geometry: Residential 082 only links to Entertainment 081, the sole hub bridging 082 and Docking 126. Putting ops and our hangar behind 081 halves cutter response time.",
             S_ACT_TOPO_READ,
             vec![
                 clink(13, S_CHK_KORR_WIS),
@@ -2395,7 +2391,7 @@ pub fn build_korr_office_dlg_with_orbital(
         ),
         // E3: Patrol Warrant #1 briefing
         entry_node(
-            "Exchange skiffs are tailgating ore barges along the 126-to-081 lane and dropping transponders inside the transfer pylon blind spots. Sweep the lane under Warrant One and disable the runners for six hundred credits.",
+            "Exchange skiffs are tailgating ore barges on the 126-to-081 lane, dropping transponders behind transfer pylons. Sweep the lane under Warrant One for six hundred credits.",
             "",
             vec![rlink(8), rlink(9)],
         ),
@@ -2408,7 +2404,7 @@ pub fn build_korr_office_dlg_with_orbital(
         ),
         // E5: Warrant #1 completion debrief
         entry_node(
-            "Telemetry verified -- two Exchange runners grounded and three ore barges docked intact. Six hundred credits wired to your account, and your standing with TSF and Republic Logistics is updated.",
+            "Telemetry verified -- two Exchange runners disabled and three ore barges docked intact. Six hundred credits wired, and your TSF and Republic standing is updated.",
             S_ACT_PAT1_FIN,
             vec![
                 clink(13, S_CHK_KORR_WIS),
@@ -2418,7 +2414,7 @@ pub fn build_korr_office_dlg_with_orbital(
         ),
         // E6: Patrol Warrant #2 briefing
         entry_node(
-            "Now the Exchange is running spoofed Republic diplomatic transponders outside the main ring to slip heavy contraband past customs. Warrant Two authorizes full outer-ring interdiction for a thousand credits.",
+            "Now Exchange couriers are spoofing Republic diplomatic transponders outside the ring to slip heavy contraband past customs. Warrant Two pays a thousand credits for interdiction.",
             "",
             vec![rlink(10), rlink(9)],
         ),
@@ -2570,11 +2566,11 @@ pub fn build_ops_terminal_dlg(status: TsfDispatchStatus) -> Dlg {
 
 pub fn build_ops_terminal_dlg_with_dossier(status: TsfDispatchStatus, dossier_summary: &str) -> Dlg {
     let patrol_label = match status.patrol_stage {
-        TsfPatrolStage::None => "NONE ASSIGNED (Warrant #1 Available)",
-        TsfPatrolStage::Warrant1Active => "ACTIVE -- Warrant #1: 126-to-081 Unflagged Transponder Sweep",
-        TsfPatrolStage::Warrant1Done => "CLEARED -- Warrant #1 Complete (Warrant #2 Available)",
-        TsfPatrolStage::Warrant2Active => "ACTIVE -- Warrant #2: Outer-Ring Blockade Interdiction",
-        TsfPatrolStage::Warrant2Done => "ALL PRIORITY WARRANTS CLEARED -- Sector Green",
+        TsfPatrolStage::None => "NONE (Warrant #1 Open)",
+        TsfPatrolStage::Warrant1Active => "Warrant #1 Active (126-081)",
+        TsfPatrolStage::Warrant1Done => "Warrant #1 Cleared (#2 Open)",
+        TsfPatrolStage::Warrant2Active => "Warrant #2 Active (Outer Ring)",
+        TsfPatrolStage::Warrant2Done => "All Warrants Cleared",
     };
 
     let dock_banner = if status.tsf_rep <= crate::cut_the_threads::TSF_EMBARGO_THRESHOLD {
@@ -2582,13 +2578,14 @@ pub fn build_ops_terminal_dlg_with_dossier(status: TsfDispatchStatus, dossier_su
     } else {
         "CLEARED -- WARRANT 126-B PURGED"
     };
+    let charter_tag = match status.sponsor {
+        TelosSponsor::Ithorians => "Habat (Bay 2)",
+        TelosSponsor::Czerka => "Lorso (Bay 3)",
+    };
     let e0_text = format!(
-        "[TSF OPS TERMINAL -- MOD 081] Hull: EBON HAWK [{dock_banner}]. Charter: {} ({}). TSF {:+} | Exchange {:+}. Patrol: {}.",
-        status.sponsor.leader_name(),
-        status.sponsor.docking_bay_label(),
+        "[TSF OPS -- MOD 081] EBON HAWK [{dock_banner}]. Charter: {charter_tag}. TSF {:+} | Exch {:+}. Patrol: {patrol_label}.",
         status.tsf_rep,
         status.exch_rep,
-        patrol_label,
     );
 
     let entries = vec![
@@ -2612,13 +2609,13 @@ pub fn build_ops_terminal_dlg_with_dossier(status: TsfDispatchStatus, dossier_su
         ),
         // E1: Citadel Station Transit Hub & Scramble Doctrine readout
         entry_node(
-            "[TRANSIT TOPOLOGY -- MOD 081] Ring Spine: 082 <-> 081 (TSF HQ & Hangar) <-> 126. Residential 082 has no direct rail to Docking 126, giving Module 081 symmetric scramble coverage to both arcs.",
+            "[TOPOLOGY -- MOD 081] Spine: 082 <-> 081 (TSF HQ/Hangar) <-> 126. No direct 082-to-126 rail gives Module 081 symmetric scramble coverage to both arcs.",
             S_ACT_TOPO_READ,
             vec![rlink(7)],
         ),
         // E2: [Computer Use 10] Smuggling corridor triangulation bonus
         entry_node(
-            "[SENSOR GRID RECALIBRATED] Comparing 126-to-081 freight timestamps exposed three transponder-drop blind spots behind the transfer pylons. Alerts uploaded to Korr's board (+200 XP, +4 TSF, -3 Exchange).",
+            "[GRID RECALIBRATED] Comparing 126-to-081 freight timestamps flagged three pylon blind spots. Alerts uploaded to Korr's board (+200 XP, +4 TSF, -3 Exchange).",
             S_ACT_OPS_CMP,
             vec![rlink(7)],
         ),
@@ -2728,10 +2725,13 @@ pub fn build_ops_terminal_dlg_with_dossier(status: TsfDispatchStatus, dossier_su
 // --- 5. TSF Shuttle Hangar Launch Terminal (`pr_tsf_hangar`) ----------------------------------------
 
 pub fn build_hangar_terminal_dlg(status: TsfDispatchStatus) -> Dlg {
+    let bay_tag = match status.sponsor {
+        TelosSponsor::Ithorians => "126 Bay 2 (Ithorians)",
+        TelosSponsor::Czerka => "126 Bay 3 (Czerka)",
+    };
     let e0_text = format!(
-        "[TSF HANGAR BAY -- MOD 081] Field: NOMINAL | TSF {:+} | Charter: {}. Deck craft: Aegis-IV Cutter [Center] + Shuttles Citadel-Two/Three; launch lanes green.",
+        "[TSF HANGAR -- MOD 081] Field: NOMINAL | TSF {:+} | Bay: {bay_tag}. Craft: Aegis-IV Cutter [Center] + Citadel-Two/Three; launch lanes green.",
         status.tsf_rep,
-        status.sponsor.docking_bay_label(),
     );
     let entries = vec![
         entry_node(
@@ -4054,7 +4054,8 @@ mod tests {
             "[She studies the orbital ring projection for a long beat, then gives a dry, impressed nod] That's the memo Lieutenant Grenn hates reading twice."
         ));
 
-        // 3. Entry #138 Hardened Rule 12 banned-slop & Rule 13 brevity lint on all non-frozen nodes!
+        // 3. Entry #138 Hardened Rule 12 banned-slop & Rule 13 strict <= 190c lint on all non-frozen nodes
+        //    across both sponsors, every patrol stage, and embargo vs cleared states!
         let banned = [
             "echo",
             "wound",
@@ -4071,36 +4072,61 @@ mod tests {
             "her voice stays steady",
             "a measured pause",
         ];
-        let dlgs: [(&str, Dlg, &[usize]); 6] = [
-            ("pr_tsf_hail", hail, &[0, 5, 8]),
-            ("pr_tsf_portal", build_portal_dlg(), &[]),
-            ("pr_tsf_korr", korr, &[4, 8, 10, 15, 16]),
-            ("pr_tsf_opsterm", build_ops_terminal_dlg(st), &[10]),
-            ("pr_tsf_hangar", build_hangar_terminal_dlg(st), &[]),
-            ("pr_tsf_deck", build_deck_officer_dlg(st), &[]),
-        ];
-        for (name, dlg, frozen) in dlgs {
-            for (i, e) in dlg.entries.iter().enumerate() {
-                if frozen.contains(&i) {
-                    continue;
-                }
-                let t = txt_of(e);
-                let low = t.to_ascii_lowercase();
-                assert!(
-                    t.len() <= 265,
-                    "{name} E{i} exceeds Rule 13 brevity ceiling ({} chars): {t}",
-                    t.len()
-                );
-                for b in banned {
-                    assert!(!low.contains(b), "{name} E{i} contains Entry #138 banned phrase `{b}`");
-                }
-            }
-            for (i, rep) in dlg.replies.iter().enumerate() {
-                let t = txt_of(rep);
-                let low = t.to_ascii_lowercase();
-                assert!(t.len() <= 210, "{name} R{i} too long ({} chars)", t.len());
-                for b in banned {
-                    assert!(!low.contains(b), "{name} R{i} contains Entry #138 banned phrase `{b}`");
+        for sponsor in [TelosSponsor::Ithorians, TelosSponsor::Czerka] {
+            for stage in [
+                TsfPatrolStage::None,
+                TsfPatrolStage::Warrant1Active,
+                TsfPatrolStage::Warrant1Done,
+                TsfPatrolStage::Warrant2Active,
+                TsfPatrolStage::Warrant2Done,
+            ] {
+                for tsf_rep in [12i8, -30] {
+                    let s = TsfDispatchStatus {
+                        hail_done: true,
+                        tsf_hangar_open: true,
+                        sponsor,
+                        patrol_stage: stage,
+                        tsf_rep,
+                        exch_rep: -6,
+                        repub_rep: 8,
+                    };
+                    let dlgs: [(&str, Dlg, &[usize]); 6] = [
+                        ("pr_tsf_hail", build_tsf_hail_dlg(sponsor), &[0, 5, 8]),
+                        ("pr_tsf_portal", build_portal_dlg(), &[]),
+                        ("pr_tsf_korr", build_korr_office_dlg_with_orbital(s, 72, 2), &[4, 8, 10, 15, 16]),
+                        ("pr_tsf_opsterm", build_ops_terminal_dlg(s), &[10]),
+                        ("pr_tsf_hangar", build_hangar_terminal_dlg(s), &[]),
+                        ("pr_tsf_deck", build_deck_officer_dlg(s), &[]),
+                    ];
+                    for (name, dlg, frozen) in dlgs {
+                        for (i, e) in dlg.entries.iter().enumerate() {
+                            if frozen.contains(&i) {
+                                continue;
+                            }
+                            let t = txt_of(e);
+                            let low = t.to_ascii_lowercase();
+                            assert!(
+                                t.len() <= 190,
+                                "{name} ({sponsor:?}/{stage:?}/rep={tsf_rep}) E{i} exceeds Rule 13 <=190c ceiling ({} chars): {t}",
+                                t.len()
+                            );
+                            for b in banned {
+                                assert!(!low.contains(b), "{name} E{i} contains Entry #138 banned phrase `{b}`");
+                            }
+                        }
+                        for (i, rep) in dlg.replies.iter().enumerate() {
+                            let t = txt_of(rep);
+                            let low = t.to_ascii_lowercase();
+                            assert!(
+                                t.len() <= 190,
+                                "{name} ({sponsor:?}/{stage:?}) R{i} exceeds Rule 13 <=190c ceiling ({} chars): {t}",
+                                t.len()
+                            );
+                            for b in banned {
+                                assert!(!low.contains(b), "{name} R{i} contains Entry #138 banned phrase `{b}`");
+                            }
+                        }
+                    }
                 }
             }
         }
