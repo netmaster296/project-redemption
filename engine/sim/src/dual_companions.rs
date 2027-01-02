@@ -2152,6 +2152,9 @@ mod tests {
         if let Some(Thing::Creature(c)) = r.server.area.as_mut().unwrap().objects.get_mut(&pc_oid) {
             c.data.stats.good_evil = 50;
         }
+        // Earned tight proximity Undivided Mastery requires >= 50 cumulative shifts (15 + 15 + 24 = 54).
+        crate::undivided::set_global(&mut r.server, "G_PC_Light_Total", 15);
+        crate::undivided::set_global(&mut r.server, "G_PC_Dark_Total", 15);
         crate::disturbances::award_undivided_alignment(&mut r, 3);
         assert_eq!(
             crate::creature_stats::rules_server(&r).balance_cha_bonus,
