@@ -724,12 +724,6 @@ def build_pr_ebon_nav_seats(cache: EbonHawkMaterialCache) -> list[bpy.types.Obje
     for pos, yaw, sc, ped_h, hb in seats:
         _add_flight_seat_parts(bms, pos, yaw, scale=sc, pedestal_h=ped_h, high_back=hb)
 
-    # Low-profile brushed-steel & gunmetal rear-console deck conduit covers replacing `ck_scush[0..5]`
-    add_beveled_box(bms["gunmetal"], (3.36, -3.34, 1.88), (0.56, 0.56, 0.16), bevel=0.025)
-    add_beveled_box(bms["steel"],    (3.36, -3.34, 1.97), (0.46, 0.46, 0.03), bevel=0.008)
-    add_beveled_box(bms["gunmetal"], (8.12, -3.14, 1.88), (1.56, 1.02, 0.16), bevel=0.025)
-    add_beveled_box(bms["steel"],    (8.12, -3.14, 1.97), (1.42, 0.88, 0.03), bevel=0.008)
-
     mat_map = {
         "steel": "eh_brushed_steel",
         "gunmetal": "eh_gunmetal_frame",
